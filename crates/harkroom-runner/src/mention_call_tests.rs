@@ -356,7 +356,19 @@ fn call<'a>(
         },
     };
     // C5 스케줄러가 부르는 입구(패닉 지킴)로 부른다.
-    let panicked = run_mention_guarded(ledger, &slots, book, clients, l, sched, inputs, |_| None);
+    let end = run_mention_guarded(
+        ledger,
+        &slots,
+        book,
+        clients,
+        l,
+        sched,
+        inputs,
+        None,
+        |_| None,
+    );
+    let panicked = matches!(end, Guarded::Panicked);
+    drop(end);
     assert!(!slots.is_open("m7"), "멘션 자리는 호출 안에서 닫혔다");
     panicked
 }

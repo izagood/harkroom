@@ -234,6 +234,8 @@ pub trait MentionHooks {
     fn release_slot(&mut self, thread_key: &str);
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str);
     fn log(&mut self, line: &str);
+    /// 턴이 이어진다 — [`crate::mention_hooks::SchedulerHooks::carry_on`].
+    fn carry_on(&mut self) {}
 }
 
 /// 멘션 하나의 deps.
@@ -515,6 +517,9 @@ impl<I: MentionIo, H: MentionHooks> RunDeps<AttemptError> for MentionDeps<'_, I,
     }
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str) {
         self.hooks.turn_ended(thread_key, mention_id);
+    }
+    fn carry_on(&mut self) {
+        self.hooks.carry_on();
     }
 }
 

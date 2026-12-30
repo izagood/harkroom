@@ -31,6 +31,8 @@ pub trait SchedulerHooks {
     fn executable_missing(&mut self);
     fn release_slot(&mut self, thread_key: &str);
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str);
+    /// 이 호출은 여기서 끝나지만 턴은 이어진다(부품을 다시 짓는다) — 자리 놓기·턴 끝은 다음 호출의 몫이다.
+    fn carry_on(&mut self) {}
 }
 
 /// 오퍼레이터에 턴 임대를 알리는 길(실물 `LinkClient`).
@@ -507,6 +509,9 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     }
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str) {
         self.scheduler.turn_ended(thread_key, mention_id);
+    }
+    fn carry_on(&mut self) {
+        self.scheduler.carry_on();
     }
     fn log(&mut self, line: &str) {
         eprintln!("[mentionScheduler] {}: {line}", self.key);
