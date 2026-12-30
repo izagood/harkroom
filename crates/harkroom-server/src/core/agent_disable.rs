@@ -240,6 +240,26 @@ pub(super) async fn with_retry<T, F: Future<Output = sqlx::Result<T>>>(
     }
 }
 
+/// `job` 을 한 번 해 보고, 실패하면 부른 쪽을 세우지 않게 따로 띄워 다시 해 본다([`retry_after`]). 끝내 안 되면 로그 한 줄이다.
+/// `job` 은 다시 할 때마다 지금 값을 읽어야 한다 — 그 사이 바뀐 것을 옛 값으로 덮지 않게.
+pub(super) async fn now_or_later<F: Future<Output = sqlx::Result<()>> + Send + 'static>(
+    what: &'static str,
+    job: impl Fn() -> F + Send + Sync + 'static,
+) {
+    let Err(failed) = job().await else {
+        return;
+    };
+    log(what, &failed);
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            if let Err(e) = retry_after(failed, job).await {
+                log(what, &e);
+            }
+        },
+    ));
+}
+
 /// `job` 이 `failed` 로 한 번 실패한 뒤 — [`PUSH_RETRY`] 만큼 쉬며 다시 해 본다. 끝내 안 되면 마지막 오류다.
 async fn retry_after<T, F: Future<Output = sqlx::Result<T>>>(
     mut failed: sqlx::Error,

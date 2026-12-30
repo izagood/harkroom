@@ -172,41 +172,47 @@ pub async fn allow_add(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
-    if res.is_ok() {
-        super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
-    }
-    // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
-    if let Ok(xc::Added {
-        new_harness: Some(h),
-        ..
-    }) = &res
-    {
-        let detail = json!({ "credentialId": credential_id, "added": [h] });
-        audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
-        let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
-            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
-        audit(
-            &st,
-            &parts,
-            &me,
-            "secret.grant.suspended",
-            &agent_id,
-            detail,
-        )
-        .await;
-    }
-    match res {
-        Ok(added) => {
-            let session = super::decide_routes::human_session(&me, &auth);
-            super::grant_pause::notify_line(&me, session, added.stopped);
-            let detail = json!({ "credentialId": credential_id, "keyGranted": added.key_granted });
-            let action = "exec.credential.allow_added";
-            audit(&st, &parts, &me, action, &agent_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 넣기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let res = xc::allow_add_harness(&st.write, &me, &auth, &agent_id, &credential_id).await;
+        if res.is_ok() {
+            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
         }
-        Err(e) => fail(e),
-    }
+        // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
+        if let Ok(xc::Added {
+            new_harness: Some(h),
+            ..
+        }) = &res
+        {
+            let detail = json!({ "credentialId": credential_id, "added": [h] });
+            audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
+            let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
+            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
+            audit(
+                &st,
+                &parts,
+                &me,
+                "secret.grant.suspended",
+                &agent_id,
+                detail,
+            )
+            .await;
+        }
+        match res {
+            Ok(added) => {
+                let session = super::decide_routes::human_session(&me, &auth);
+                super::grant_pause::notify_line(&me, session, added.stopped);
+                let detail =
+                    json!({ "credentialId": credential_id, "keyGranted": added.key_granted });
+                let action = "exec.credential.allow_added";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
+        }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn allow_remove(
@@ -215,18 +221,23 @@ pub async fn allow_remove(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    // 「키 넣기」 줄이 어느 목록에도 안 남으면 그 키(비밀)까지 같은 tx 로 지워진다 — 감사에 그 사실만 남긴다(비밀 id·이름 없음).
-    match xc::allow_remove_full(&st.write, &me, &auth, &agent_id, &credential_id).await {
-        Ok(done) => {
-            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
-            let detail = json!({ "credentialId": credential_id,
+    // 빼기부터 답까지 한 일이다 — 요청이 끊겨도, 빠졌으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        // 「키 넣기」 줄이 어느 목록에도 안 남으면 그 키(비밀)까지 같은 tx 로 지워진다 — 감사에 그 사실만 남긴다(비밀 id·이름 없음).
+        match xc::allow_remove_full(&st.write, &me, &auth, &agent_id, &credential_id).await {
+            Ok(done) => {
+                super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
+                let detail = json!({ "credentialId": credential_id,
                 "keyDeleted": done.key_deleted, "grantRevoked": done.grant_revoked });
-            let action = "exec.credential.allow_removed";
-            audit(&st, &parts, &me, action, &agent_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
+                let action = "exec.credential.allow_removed";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn set_default(

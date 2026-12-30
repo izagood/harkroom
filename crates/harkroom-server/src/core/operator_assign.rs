@@ -464,20 +464,7 @@ pub async fn put_assignment(
         // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
         super::device_allow::sync(Some(&agent_id));
 
-        // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
-        if let Some(prev) = previous.as_deref()
-            && prev != operator_id
-        {
-            core.hub.send(
-                prev,
-                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-            );
-        }
-        // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-        db!(
-            super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, Some(&operator_id))
-                .await
-        );
+        // 감사는 보내기보다 먼저 — 배정은 이미 저장됐으니 보내기가 어떻게 끝나든 남는다.
         record_audit(
             &core.write,
             AuditEntry {
@@ -489,6 +476,26 @@ pub async fn put_assignment(
                 detail: json!({ "operatorId": operator_id, "previous": previous }),
             },
         )
+        .await;
+
+        // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
+        if let Some(prev) = previous.as_deref()
+            && prev != operator_id
+        {
+            core.hub.send(
+                prev,
+                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+            );
+        }
+        // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
+        // 못 보냈으면 뒤에서 다시 해 본다: 배정은 저장됐으니 답은 성공이다.
+        let (c, agent, to) = (core.clone(), agent_id.clone(), operator_id.clone());
+        super::agent_disable::now_or_later("assignment push", move || {
+            let (c, agent, to) = (c.clone(), agent.clone(), to.clone());
+            async move {
+                super::agent_disable::push_lines(&c.pool, &c.hub, &agent, Some(&to)).await
+            }
+        })
         .await;
         core.events.emit(
             json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
