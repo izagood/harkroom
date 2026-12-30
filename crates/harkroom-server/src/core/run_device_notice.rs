@@ -33,12 +33,13 @@ const NAME_MAX: usize = 80;
 /// 번역 인자 하나의 상한 — 비밀 이름이 이보다 길면 번역을 싣지 않는다. 이름을 자르지 않고 본문을 그대로 보이게 한다.
 const I18N_MAX_ARG: usize = 200;
 
-/// 견줄 것이 없는 에이전트를 모두 지금 기기로 적는다.
+/// 견줄 것이 없는 에이전트를 모두 지금 기기로 적는다. 꺼 둔 에이전트는 지금 도는 기기가 없으므로 빈 목록이다 — 켜면 기기마다 알린다.
 pub const SEED_SQL: &str = concat!(
     "insert into agent_run_device_known (agent_id, devices) ",
     super::run_device::run_device_ctes!("true"),
-    " select ag.id, coalesce(array_agg(distinct b.operator_id) filter (where b.awake), '{}') \
-        from ag left join basis b on b.agent_id = ag.id group by ag.id \
+    " select a.id, coalesce(array_agg(distinct b.operator_id) filter (where b.awake), '{}') \
+        from account a left join basis b on b.agent_id = a.id \
+       where a.kind = 'agent' and a.deleted_at is null group by a.id \
       on conflict (agent_id) do nothing"
 );
 
@@ -186,7 +187,7 @@ pub fn notice_line(
         (false, n) => format!("그 기기에서 열리는 비밀: {names}, 다른 사람이 허락한 것 {n}개"),
     };
     let body = format!(
-        "🖥️ 이제 {handle} 에이전트가 기기 「{name}」에서도 돌 수 있다 · {opens} · 원하지 않으면 에이전트 설정의 「쓰는 차례」에서 그 줄을 빼거나 그 기기에서 풀을 지운다"
+        "🖥️ 이제 {handle} 에이전트가 기기 「{name}」에서도 돌 수 있다 · {opens} · 멈추려면 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다"
     );
     let key = match (secrets.is_empty(), others) {
         (true, 0) => "system.runDevice.added",

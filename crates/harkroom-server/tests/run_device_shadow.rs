@@ -761,6 +761,16 @@ async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
         .unwrap()
     };
 
+    // 처음 적을 때 꺼져 있던 에이전트.
+    let resting = agent(&pool, "rdn-resting", &me).await;
+    run(&pool, set, &[&resting]).await;
+    put_line(&pool, &resting, &p, &me).await;
+    let switch = async |who: &str, off: &str| {
+        let sql = format!("update account set disabled_at = {off} where id = $1::uuid");
+        run(&pool, &sql, &[who]).await;
+    };
+    switch(&resting, "now()").await;
+
     // 켤 때 있던 기기는 알리지 않는다.
     sqlx::query(SEED_SQL).execute(&pool).await.unwrap();
     check(&st, &ag).await.unwrap();
@@ -823,11 +833,22 @@ async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
 
     // 꺼 둔 사이에는 적은 것을 지우지 않는다 — 다시 켜도 있던 기기는 새것이 아니다.
     for off in ["now()", "null"] {
-        let sql = format!("update account set disabled_at = {off} where id = $1::uuid");
-        run(&pool, &sql, &[&ag]).await;
+        switch(&ag, off).await;
         check(&st, &ag).await.unwrap();
     }
     assert_eq!(heard().await.len(), 4);
+
+    // 처음 적을 때 꺼져 있던 에이전트는 켜면 돌 수 있는 기기를 모두 알린다. 서버가 다시 떠도 그대로다.
+    let told = "select coalesce(string_agg(meta->'runDevice'->>'operatorId', ',' order by meta->'runDevice'->>'operatorId'), '') \
+                  from message where author_id = $1::uuid and meta ? 'runDevice'";
+    sqlx::query(SEED_SQL).execute(&pool).await.unwrap();
+    check(&st, &resting).await.unwrap();
+    assert_eq!(one(&pool, told, &[&resting]).await, "");
+    switch(&resting, "null").await;
+    sweep(&st).await.unwrap();
+    let mut both = [a.clone(), b.clone()];
+    both.sort();
+    assert_eq!(one(&pool, told, &[&resting]).await, both.join(","));
 
     // 새로 만든 에이전트의 처음 기기는 알리지 않는다.
     let fresh = agent(&pool, "rdn-fresh", &me).await;
