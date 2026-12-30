@@ -60,6 +60,30 @@ void main() {
     expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
   });
 
+  test('모델이 안 맞아 비켜 간 까닭에 모델 이름을 적는다', () {
+    MessageRow down(Object? model) => _line('tier_down', {
+          'fromTier': 1,
+          'toTier': 2,
+          'reason': 'model',
+          'model': model,
+          'to': {'name': 'team key', 'kind': 'key'},
+        });
+    expect(systemText(down('glm-4.6'), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음');
+    expect(systemText(down('glm-4.6'), accounts, en), 'qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — no Tier 1 connection can run the model glm-4.6 right now');
+    expect(systemText(down(null), accounts, ko), isNull);
+  });
+
+  test('모델 서버에 닿지 못해 넘어간 까닭을 적는다', () {
+    final m = _line('tier_down', {
+      'fromTier': 1,
+      'toTier': 2,
+      'reason': 'unreachable',
+      'to': {'name': 'Local login', 'kind': 'local'},
+    });
+    expect(systemText(m, accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 모델 서버에 닿지 못함');
+    expect(systemText(m, accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line couldn\'t reach the model server');
+  });
+
   test('연결은 그대로고 하네스만 바뀌면 같은 이름을 두 번 적지 않는다', () {
     final m = _line('pref_miss', {
       'miss': 'no_harness',

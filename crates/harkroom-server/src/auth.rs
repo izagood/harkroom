@@ -145,6 +145,18 @@ fn agent_header(headers: &HeaderMap) -> Result<Option<&str>, ()> {
     first.to_str().map(Some).map_err(|_| ())
 }
 
+/// 살아 있는(지우거나 끄지 않은) 에이전트 계정.
+async fn live_agent(pool: &PgPool, id: &str) -> Result<Option<AccountRow>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "select ",
+        account_cols!(),
+        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// 인증 미들웨어가 받는 두 풀. 판정(읽기)은 `read`, 기록(세션 연장·PAT 사용 시각)은 `write` 로 한다 — 읽기 역할로는 그 기록이
 /// 조용히 실패한다(S5.2 P4d). `write` 가 없으면(쓰기 풀이 꺼진 앞단) 기록을 시도하지 않는다 — TS 로 가는 요청이 그대로 연장한다.
 #[derive(Clone)]
@@ -218,6 +230,19 @@ pub async fn resolve_with(
         if !is_uuid(agent_id) {
             return Ok(Resolved::NotAssigned);
         }
+        let op_id = auth.operator.as_ref().expect("set above").id.clone();
+        if let Some(runs) = crate::core::run_device::gate(agent_id, &op_id).await? {
+            let a = if runs {
+                live_agent(pool, agent_id).await?
+            } else {
+                None
+            };
+            let Some(a) = a else {
+                return Ok(Resolved::NotAssigned);
+            };
+            auth.account = Some(a.into());
+            return Ok(Resolved::Ok(Box::new(auth)));
+        }
         let agent: Option<AccountRow> = sqlx::query_as(concat!(
             "select ",
             account_cols!(),
@@ -225,7 +250,7 @@ pub async fn resolve_with(
               where asg.operator_id = $1::uuid and asg.agent_id = $2::uuid \
                 and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
         ))
-        .bind(&auth.operator.as_ref().expect("set above").id)
+        .bind(&op_id)
         .bind(agent_id)
         .fetch_optional(pool)
         .await?;
@@ -235,18 +260,9 @@ pub async fn resolve_with(
                 Ok(Resolved::Ok(Box::new(auth)))
             }
             None => {
-                let op_id = auth.operator.as_ref().expect("set above").id.clone();
                 // MO2b 켬: 배정이 없으면 허용 표로 판정한다. 읽지 못했으면 「배정 없음」(403)이 아니라 오류(5xx)다 — 받지 않는 것은 같다.
                 if crate::core::gate_shadow::admits(agent_id, &op_id).await? {
-                    let a: Option<AccountRow> = sqlx::query_as(concat!(
-                        "select ",
-                        account_cols!(),
-                        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
-                    ))
-                    .bind(agent_id)
-                    .fetch_optional(pool)
-                    .await?;
-                    if let Some(a) = a {
+                    if let Some(a) = live_agent(pool, agent_id).await? {
                         auth.account = Some(a.into());
                         return Ok(Resolved::Ok(Box::new(auth)));
                     }
@@ -331,6 +347,9 @@ const INTERNAL: &str = r#"{"error":{"code":"internal","message":"internal error"
 pub async fn layer(State(pools): State<AuthPools>, mut req: Request, next: Next) -> Response {
     match resolve_with(&pools.read, pools.write.as_ref(), req.headers(), true).await {
         Ok(Resolved::Ok(auth)) => {
+            if crate::core::setting_guard::closed(req.method(), req.uri().path(), &auth) {
+                return error(StatusCode::FORBIDDEN, crate::core::setting_guard::CLOSED);
+            }
             req.extensions_mut().insert(*auth);
             next.run(req).await
         }

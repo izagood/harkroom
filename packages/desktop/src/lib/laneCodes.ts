@@ -9,7 +9,7 @@ export type LaneCodeKey =
   | 'lane.code.lane_unset' | 'lane.code.not_granted' | 'lane.code.not_found' | 'lane.code.grant_suspended'
   | 'lane.code.secret_expired' | 'lane.code.no_lease' | 'lane.code.bg_unsupported' | 'lane.code.harness_unsupported'
   | 'lane.code.bad_model' | 'lane.code.workspace_protected' | 'lane.code.harness_version' | 'lane.code.harness_login_present' | 'lane.code.lane_setup' | 'lane.code.turn_key_missing' | 'lane.code.interactive_unsupported'
-  | 'lane.code.combo_pool_unknown' | 'lane.code.combo_refused' | 'lane.code.key_cap' | 'lane.code.sandbox_missing' | 'lane.code.relay_unavailable' | 'lane.code.device_key_owner_only' | 'lane.code.key_owner_only' | 'lane.code.call_too_old' | 'lane.code.unknown';
+  | 'lane.code.combo_pool_unknown' | 'lane.code.combo_refused' | 'lane.code.key_cap' | 'lane.code.sandbox_missing' | 'lane.code.relay_unavailable' | 'lane.code.device_key_owner_only' | 'lane.code.key_owner_only' | 'lane.code.call_too_old' | 'lane.code.model_unreachable' | 'lane.code.unknown';
 
 /** 터미널 거절(러너 `interactive_unsupported`)은 실패 카드 코드가 아니라 거절 문장의 머리다 — 같은 표에서 문장을 고른다. */
 export const INTERACTIVE_UNSUPPORTED_PREFIX = 'interactive_unsupported';
@@ -39,6 +39,7 @@ export function laneCodeKey(raw: unknown): LaneCodeKey {
     case 'device_key_owner_only': return 'lane.code.device_key_owner_only';
     case 'key_owner_only': return 'lane.code.key_owner_only';
     case 'call_too_old': return 'lane.code.call_too_old';
+    case 'model_unreachable': return 'lane.code.model_unreachable';
     case 'combo_not_allowed': case 'combo_unusable': case 'combo_thread_mismatch': case 'combo_mode_mismatch': case 'combo_bad_url': case 'combo_bad_answer':
       return 'lane.code.combo_refused';
     default: return 'lane.code.unknown';
@@ -88,6 +89,23 @@ export function laneCodeText(t: Translate, raw: unknown, harness?: string | null
   }
   if (key === 'lane.code.lane_setup') return t(key, { action: t('agents.restart.label') });
   return t(key);
+}
+
+/**
+ * 모델과 연결의 짝이 안 맞아 띄우지 않은 실패(`failure.modelMismatch`, 서버가 적는다)의 문장. 재료가 틀리면 `null` — 부르는 쪽이 코드
+ * 문장으로 물러난다.
+ */
+export function modelMismatchText(t: Translate, raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { connection, model, from, holdsTier } = raw as Record<string, unknown>;
+  const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200;
+  if (!ok(connection) || !ok(model)) return null;
+  switch (from) {
+    case 'agent': return t('lane.mismatch.agent', { connection, model });
+    case 'thread': return t(holdsTier === true ? 'lane.mismatch.threadHeld' : 'lane.mismatch.thread', { connection, model });
+    case 'key': return t('lane.mismatch.key', { connection, model });
+    default: return null;
+  }
 }
 
 /** 터미널 열기 오류 문장이 러너의 API 키 거절인가(`interactive_unsupported: …`). 서버가 문장을 그대로 실어 온다. */

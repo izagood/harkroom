@@ -12,7 +12,7 @@ use crate::directory::{internal, json_err};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// 자동화 하나가 볼 수 있는 채널 수.
 pub const CHANNELS_MAX: usize = 20;
@@ -84,12 +84,24 @@ pub async fn check(
     if !is_failure(trigger) {
         return Ok(None);
     }
+    check_in(&mut *read.acquire().await?, owner, trigger).await
+}
+
+/// [`check`] 를 부르는 쪽의 연결에서.
+pub(crate) async fn check_in(
+    conn: &mut PgConnection,
+    owner: &str,
+    trigger: &Value,
+) -> Result<Option<Refusal>, sqlx::Error> {
+    if !is_failure(trigger) {
+        return Ok(None);
+    }
     if !available() {
         return Ok(Some(Refusal::Off));
     }
     let ids = trigger.get("channelIds").and_then(Value::as_array);
     for id in ids.into_iter().flatten().filter_map(Value::as_str) {
-        if !sees_channel(read, owner, id).await? {
+        if !sees_channel_in(conn, owner, id).await? {
             return Ok(Some(Refusal::Hidden));
         }
     }
@@ -119,10 +131,18 @@ pub(crate) async fn sees_channel(
     owner: &str,
     id: &str,
 ) -> Result<bool, sqlx::Error> {
+    sees_channel_in(&mut *read.acquire().await?, owner, id).await
+}
+
+async fn sees_channel_in(
+    conn: &mut PgConnection,
+    owner: &str,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
     let standard: Option<bool> =
         sqlx::query_scalar("select kind <> 'dm' from channel where id = $1::uuid")
             .bind(id)
-            .fetch_optional(read)
+            .fetch_optional(&mut *conn)
             .await?;
     if standard != Some(true) {
         return Ok(false);
@@ -130,7 +150,7 @@ pub(crate) async fn sees_channel(
     let gate: Option<(bool, bool)> = sqlx::query_as(crate::core::msg_post::gate_sql())
         .bind(id)
         .bind(owner)
-        .fetch_optional(read)
+        .fetch_optional(&mut *conn)
         .await?;
     Ok(gate.is_some_and(|(visible, _)| visible))
 }

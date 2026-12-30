@@ -414,6 +414,13 @@ pub async fn handle(
                         .await,
                 );
             }
+            if matches!(tool, super::settings::GET | super::settings::CHANGE) {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                let guard = writes.leak.clone();
+                return super::settings::handle(st, guard, &me, tool, &args, op, c).await;
+            }
             if tool == "news.told" {
                 let st = writes.post.as_ref()?;
                 return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
@@ -609,6 +616,7 @@ fn lifecycle_reply(
     // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
     let tools_list =
         crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
+    let tools_list = super::settings::tools_list(tools_list);
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {
@@ -646,7 +654,7 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial", "delegation.close"];
 
 /// [`super::writes::answer`] 에 넘기는 원인 글.
 fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
@@ -1166,7 +1174,7 @@ mod tests {
     #[test]
     fn write_cause_is_operator_only_for_carrying_tools() {
         let c = Some("00000000-0000-4000-8000-000000000001");
-        for tool in ["pr.watch", "switch.trial"] {
+        for tool in ["pr.watch", "switch.trial", "delegation.close"] {
             assert_eq!(write_cause(tool, false, c), None, "{tool}");
             assert_eq!(write_cause(tool, true, c), c, "{tool}");
             assert_eq!(write_cause(tool, true, None), None, "{tool}");

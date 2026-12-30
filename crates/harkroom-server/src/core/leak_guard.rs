@@ -26,6 +26,8 @@ pub const LEAK_GUARD_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_version.version", "SELECT"),
     ("secret_version.sealed", "SELECT"),
     ("secret_version.revoked_at", "SELECT"),
+    ("exec_key_link.secret_id", "SELECT"),
+    ("exec_key_link.env", "SELECT"),
     ("secret_access_log.secret_id", "INSERT"),
     ("secret_access_log.secret_name", "INSERT"),
     ("secret_access_log.agent_id", "INSERT"),
@@ -57,10 +59,69 @@ const NEEDLES_SQL: &str = "select q.id::text, q.name, q.kind, q.version::int8, q
        join secret_version v on v.secret_id = s.id and v.revoked_at is null and v.sealed is not null \
       where g.agent_id = $1::uuid) q";
 
-/// [`NEEDLES_SQL`] 의 행이 있는가만.
+/// 같은 부여로 걸린 키의 추가 설정 — `(비밀 id, 이름, env)`. `$1` 에이전트.
+const ENV_SQL: &str = "select distinct s.id::text, s.name, k.env::text \
+       from secret_grant g join secret s on s.id = g.secret_id \
+       join exec_key_link k on k.secret_id = s.id and k.env <> '{}'::jsonb \
+      where g.agent_id = $1::uuid";
+
+/// 저장된 키의 추가 설정 전부 — 허락과 상관없이.
+const EVERY_ENV_SQL: &str = "select s.id::text, s.name, k.env::text \
+       from secret s join exec_key_link k on k.secret_id = s.id and k.env <> '{}'::jsonb";
+
+type EnvRow = (String, String, String);
+
+/// 추가 설정 한 벌에서 비밀로 볼 값들을 견줄 꼴로(기준은 `harkroom_proto::exec_key_env_secret`). 걸리면 그 키의 이름으로 알린다.
+/// 열 수 없으면 `None`.
+fn open_env(keyring: &SecretKeyring, (id, name, env): EnvRow) -> Option<Vec<LeakSecret>> {
+    let env = super::exec_key_enter::StoredEnv::read(Some(&env))?.open(Some(keyring), &id)?;
+    let values = harkroom_proto::exec_key_env_secret::secret_values(
+        env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        &super::secret_mask::secret_shapes,
+    );
+    let hit = LeakHit { id, name };
+    Some(
+        values
+            .into_iter()
+            .map(|v| LeakSecret::new(hit.clone(), SecretBytes::from_vec(v.into_bytes())))
+            .collect(),
+    )
+}
+
+/// 이 에이전트에게 부여된 키의 추가 설정에서 비밀로 볼 값들. 못 여는 줄은 검사하지 못하므로 비밀 id 만 로그에 남긴다.
+pub(crate) async fn env_secrets(
+    pool: &PgPool,
+    keyring: &SecretKeyring,
+    agent_id: &str,
+) -> sqlx::Result<Vec<LeakSecret>> {
+    let rows: Vec<EnvRow> = sqlx::query_as(ENV_SQL)
+        .bind(agent_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let id = r.0.clone();
+            let opened = open_env(keyring, r);
+            if opened.is_none() {
+                eprintln!(
+                    "leak guard: extra settings of secret {id} cannot be opened — not checked"
+                );
+            }
+            opened
+        })
+        .flatten()
+        .collect())
+}
+
+/// [`NEEDLES_SQL`]·[`ENV_SQL`] 의 행이 있는가만.
 const HAS_NEEDLES_SQL: &str = "select exists (select 1 \
        from secret_grant g join secret s on s.id = g.secret_id \
        join secret_version v on v.secret_id = s.id and v.revoked_at is null and v.sealed is not null \
+      where g.agent_id = $1::uuid) \
+    or exists (select 1 \
+       from secret_grant g join secret s on s.id = g.secret_id \
+       join exec_key_link k on k.secret_id = s.id and k.env <> '{}'::jsonb \
       where g.agent_id = $1::uuid)";
 
 const RECORD_SQL: &str = "insert into secret_access_log (secret_id, secret_name, agent_id, operator_id, result, reason) \
@@ -127,28 +188,8 @@ impl LeakGuard {
             .bind(agent_id)
             .fetch_all(&self.pool)
             .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for r in rows {
-            let id: String = r.get(0);
-            let name: String = r.get(1);
-            let kind = match r.get::<String, _>(2).as_str() {
-                "file" => SecretKind::File,
-                _ => SecretKind::Text,
-            };
-            let version: i64 = r.get(3);
-            let sealed: String = r.get(4);
-            let Some(value): Option<SecretBytes> = keyring.open(
-                &sealed,
-                &SecretAad {
-                    secret_id: &id,
-                    version,
-                    kind,
-                },
-            ) else {
-                continue;
-            };
-            out.push(LeakSecret::new(LeakHit { id, name }, value));
-        }
+        let mut out: Vec<LeakSecret> = rows.iter().filter_map(|r| open(keyring, r)).collect();
+        out.extend(env_secrets(&self.pool, keyring, agent_id).await?);
         Ok(out)
     }
 
@@ -217,6 +258,43 @@ impl LeakGuard {
     }
 }
 
+/// 보관소의 살아 있는 비밀 값 전부 — 허락과 상관없이.
+const EVERY_SQL: &str = "select s.id::text, s.name, s.kind, v.version::int8, v.sealed \
+       from secret s join secret_version v on v.secret_id = s.id and v.revoked_at is null and v.sealed is not null";
+
+/// 저장된 비밀 전부를 견줄 꼴로. 키가 없거나 하나라도 열리지 않으면 `None` — 부르는 쪽은 값을 믿지 않는다. 저장된 것이 없으면 빈 목록이다.
+pub(crate) async fn every_secret(
+    conn: &mut sqlx::PgConnection,
+    guard: Option<&LeakGuard>,
+) -> sqlx::Result<Option<Vec<LeakSecret>>> {
+    let rows = sqlx::query(EVERY_SQL).fetch_all(&mut *conn).await?;
+    let envs: Vec<EnvRow> = sqlx::query_as(EVERY_ENV_SQL).fetch_all(conn).await?;
+    let keyring = guard.and_then(|g| g.keyring.as_ref());
+    let values: Option<Vec<LeakSecret>> = rows.iter().map(|r| open(keyring?, r)).collect();
+    let extra: Option<Vec<Vec<LeakSecret>>> =
+        envs.into_iter().map(|r| open_env(keyring?, r)).collect();
+    Ok(values.zip(extra).map(|(mut v, e)| {
+        v.extend(e.into_iter().flatten());
+        v
+    }))
+}
+
+/// `(id, name, kind, version, sealed)` 한 줄을 연다.
+fn open(keyring: &SecretKeyring, r: &sqlx::postgres::PgRow) -> Option<LeakSecret> {
+    let (id, name): (String, String) = (r.get(0), r.get(1));
+    let kind = match r.get::<String, _>(2).as_str() {
+        "file" => SecretKind::File,
+        _ => SecretKind::Text,
+    };
+    let aad = SecretAad {
+        secret_id: &id,
+        version: r.get(3),
+        kind,
+    };
+    let value: SecretBytes = keyring.open(&r.get::<String, _>(4), &aad)?;
+    Some(LeakSecret::new(LeakHit { id, name }, value))
+}
+
 /// TS `SECRET_IN_BODY` 400.
 pub(crate) fn secret_in_body() -> axum::response::Response {
     crate::directory::json_err(
@@ -241,6 +319,36 @@ mod tests {
         // 키링 없는 가드의 「걸린 비밀이 있나」는 같은 from·where 를 본다.
         let from_where = &inner[inner.find("from").unwrap()..];
         assert!(norm(HAS_NEEDLES_SQL).contains(&norm(from_where)));
+        let env_from = &ENV_SQL[ENV_SQL.find("from").unwrap()..];
+        assert!(norm(HAS_NEEDLES_SQL).contains(&norm(env_from)));
+    }
+
+    /// 추가 설정은 비밀로 볼 값만 걸리고, 키 값과 함께 걸려도 그 키 이름으로 한 번만 알린다. 못 열면 없는 것으로 치지 않는다.
+    #[test]
+    fn extra_settings_are_checked_like_the_key_itself() {
+        let ring = crate::secrets::keyring::test_ring();
+        let env = harkroom_proto::exec_key_env::parse_env(&serde_json::json!({
+            "MY_TOKEN": "opaque-value", "AWS_REGION": "us-east-1", "DEBUG": "true"
+        }))
+        .unwrap();
+        let sealed = crate::core::exec_key_enter::seal_env(&ring, "s1", &env).unwrap();
+        let row = |id: &str| {
+            let column = serde_json::json!({ "$sealed": sealed }).to_string();
+            (id.to_owned(), "gateway".to_owned(), column)
+        };
+        let mut all = open_env(&ring, row("s1")).unwrap();
+        let hit = LeakHit {
+            id: "s1".into(),
+            name: "gateway".into(),
+        };
+        let key = SecretBytes::from_vec(b"the-model-key".to_vec());
+        all.push(LeakSecret::new(hit.clone(), key));
+        let find = |t: &str| crate::secrets::leak::find_in_texts(&all, &[t]);
+        assert_eq!(find("out: opaque-value"), vec![hit.clone()]);
+        assert_eq!(find("the-model-key opaque-value"), vec![hit.clone()]);
+        assert_eq!(find("AWS_REGION=us-east-1 DEBUG=true"), []);
+        assert_eq!(find_in_bytes(&all, b"\x00opaque-value\xff"), [hit]);
+        assert!(open_env(&ring, row("s2")).is_none());
     }
 
     /// 키 env 가 없어 꺼진 가드는 쥐지 않는다 → 에이전트 업로드는 TS 가 받는다(security #2353 막음 #1).

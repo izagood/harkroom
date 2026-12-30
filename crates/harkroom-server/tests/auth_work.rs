@@ -10,7 +10,7 @@ use harkroom_server::core::mcp::message_ask::answer_plain;
 use harkroom_server::core::mcp::msg_post::{
     answer as answer_message, answer_call, answer_fail, answer_report,
 };
-use harkroom_server::core::mcp::writes::CLOSE_ITEMS_SQL;
+use harkroom_server::core::mcp::writes::{CLOSE_ITEMS_SQL, delegation_close};
 use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::report_ack;
 use harkroom_server::core::turn_lease::{Issue, issue};
@@ -1170,9 +1170,16 @@ impl World {
     /// `who` 가 원인 글 `cause` 로 돌다 사용 한도로 멈췄다 — 새 대기 줄이 섰나.
     async fn stalled(&self, who: &Account, root: &str, cause: &str) -> bool {
         use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
-        let got = schedule_line(&self.st, &self.ch, root, &who.id, Wait::KeyCap, Some(cause))
-            .await
-            .unwrap();
+        let got = schedule_line(
+            &self.st,
+            &self.ch,
+            root,
+            &who.id,
+            Wait::Until(0),
+            Some(cause),
+        )
+        .await
+        .unwrap();
         matches!(got, Scheduled::Posted(_))
     }
 
@@ -1309,7 +1316,7 @@ async fn a_quota_wait_is_kept_apart_by_who_asked() {
             &x.ch,
             &head,
             &x.bot.id,
-            Wait::KeyCap,
+            Wait::Until(0),
             cause.map(String::as_str),
         )
         .await
@@ -13874,4 +13881,672 @@ async fn a_stop_in_the_first_threads_channel_leaves_the_step_turn_blank() {
         let want = if stopped { None } else { work };
         assert_eq!(x.lease_work_of(&l).await, want, "{stopped}");
     }
+}
+
+/// 닫고 다시 맡긴 위임 — 사람이 다른 스레드에서 시킨 일을 bot 이 작업 스레드에서 `aw-second` 와 `aw-third` 에게 맡겼고, third 의 보고로 다시 깬
+/// 턴이 second 의 위임을 닫는다.
+struct Redo {
+    /// 사람이 시킨 글(그 스레드의 머리)과 그 뿌리 일.
+    task: String,
+    root: String,
+    /// 작업 스레드.
+    head: String,
+    /// second 의 첫 위임과 그 일.
+    given: String,
+    old: String,
+    /// 다시 깬 턴의 원인 글과 임대.
+    cause: String,
+    lease: String,
+}
+
+impl World {
+    async fn redo_start(&self, before_waking: &str) -> Redo {
+        let second = self.agent_named("aw-second").await;
+        let third = self.agent_named("aw-third").await;
+        let (task, root, l) = self.started(&self.a, None).await;
+        let head = self.head_by(&self.bot, &task).await;
+        let m = self
+            .call(
+                &self.bot,
+                Some(&task),
+                &self.ch,
+                &head,
+                "aw-second",
+                "report",
+            )
+            .await;
+        let old = self.stamped(&m, &second, "team_delegated").await.unwrap();
+        let cause = self
+            .call(
+                &self.bot,
+                Some(&task),
+                &self.ch,
+                &head,
+                "aw-third",
+                "report",
+            )
+            .await;
+        self.end(&l).await;
+        match before_waking {
+            "" => {}
+            "wake handled" | "wake open" | "wake closed later" => {
+                self.say(&self.a, None, "@aw-bot something else").await;
+            }
+            "delegate wake open" => {
+                self.say(&self.a, None, "@aw-second something else").await;
+            }
+            "lead stopped" => self.person_stop_line(&self.bot, json!({}), "0").await,
+            "delegate stopped" => self.person_stop_line(&second, json!({}), "0").await,
+            other => panic!("{other}"),
+        }
+        if before_waking == "wake handled" {
+            self.run(
+                "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and origin = 'human_post'",
+                &[&self.bot.id],
+            )
+            .await;
+        }
+        let l = self.lease_of(&third, &cause).await;
+        self.report(&third, &cause, &self.ch, &head).await;
+        self.end(&l).await;
+        if before_waking == "wake closed later" {
+            self.run(
+                "update wake set state = 'done', closed_at = now() where account_id = $1::uuid and origin = 'human_post'",
+                &[&self.bot.id],
+            )
+            .await;
+        }
+        let lease = self.lease(&cause).await;
+        assert_eq!(self.turn(&cause).await, Some(root.clone()));
+        Redo {
+            given: self.delegation_of(&m).await,
+            task,
+            root,
+            head,
+            old,
+            cause,
+            lease,
+        }
+    }
+
+    /// bot 이 원인 글 `cause` 의 턴에서 second 의 위임을 닫는다.
+    async fn close_second(&self, head: &str, cause: Option<&str>) {
+        let args = json!({ "threadRootId": head, "delegate": "aw-second" });
+        let out = delegation_close(&self.pool, &self.bot, &args, cause)
+            .await
+            .unwrap();
+        assert!(out.contains("closed\\\":1"), "{out}");
+    }
+
+    async fn call_second(&self, head: &str, cause: &str) -> String {
+        self.call(
+            &self.bot,
+            Some(cause),
+            &self.ch,
+            head,
+            "aw-second",
+            "report",
+        )
+        .await
+    }
+
+    async fn closed_lease(&self, delegation: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "select closed_lease_id::text from team_delegation_item where delegation_id = $1::uuid",
+        )
+        .bind(delegation)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// 위임자의 턴이 닫고 곧바로 같은 담당에게 다시 맡겼으면 앞 일은 멈춘 것이 아니다 — 앞 위임을 다른 턴이 걸었어도, 다른 턴이 함께 돌아도 같다.
+#[tokio::test]
+async fn a_piece_closed_and_given_again_goes_on() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    agent(&x.pool, "aw-third", &x.a.0).await;
+    for how in [
+        "plain",
+        "wake handled",
+        "another turn beside",
+        "lease given again",
+        "woken before by the same post",
+        "replaced later",
+        "old step kept",
+    ] {
+        let r = x
+            .redo_start(if how == "wake handled" { how } else { "" })
+            .await;
+        let mut beside = None;
+        match how {
+            "another turn beside" => {
+                // 앞 위임보다 먼저 선 깨움의 턴이 아직 돈다.
+                x.run(
+                    "update secret_turn_lease set ended_at = null where cause_message_id = $1::uuid",
+                    &[&r.task],
+                )
+                .await;
+                beside = Some(r.task.clone());
+            }
+            "lease given again" => {
+                x.end(&r.lease).await;
+                x.run(
+                    "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                            expires_at, auth_work_id, reissue_of) \
+                     select 'again', agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, auth_work_id, id \
+                       from secret_turn_lease where id = $1::uuid",
+                    &[&r.lease],
+                )
+                .await;
+            }
+            "woken before by the same post" => {
+                x.run(
+                    "insert into wake (account_id, message_id, reason, state, origin, created_at, closed_at) \
+                     select account_id, message_id, reason, 'done', origin, created_at - interval '1 hour', created_at - interval '59 minutes' \
+                       from wake where account_id = $1::uuid and message_id = $2::uuid and reason = 'delegation_done'",
+                    &[&x.bot.id, &r.cause],
+                )
+                .await;
+                x.run(
+                    "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                            created_at, expires_at, ended_at) \
+                     select 'before', agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                            created_at - interval '1 hour', created_at, created_at - interval '59 minutes' \
+                       from secret_turn_lease where id = $1::uuid",
+                    &[&r.lease],
+                )
+                .await;
+            }
+            "old step kept" => {
+                x.run(
+                    "update team_delegation set plan_step_id = 's1' where id = $1::uuid",
+                    &[&r.given],
+                )
+                .await;
+            }
+            _ => {}
+        }
+        x.close_second(&r.head, Some(&r.cause)).await;
+        assert!(x.closed_lease(&r.given).await.is_some(), "{how}");
+        assert_eq!(x.canceled(&r.old).await, Some(true), "{how}: 닫기만 함");
+        let m = x.call_second(&r.head, &r.cause).await;
+        let new = x.stamped(&m, &second, "team_delegated").await.unwrap();
+        if how == "old step kept" {
+            assert_eq!(x.canceled(&r.old).await, Some(true), "다른 단계");
+            let d = x.delegation_of(&m).await;
+            x.run(
+                "update team_delegation set plan_step_id = 's1' where id = $1::uuid",
+                &[&d],
+            )
+            .await;
+        }
+        if how == "replaced later" {
+            x.end(&r.lease).await;
+            x.run(
+                "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                        expires_at, auth_work_id) \
+                 select 'later', agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, auth_work_id \
+                   from secret_turn_lease where id = $1::uuid",
+                &[&r.lease],
+            )
+            .await;
+            let again = x.call_second(&r.head, &r.cause).await;
+            assert_eq!(x.closed_as(&m).await.as_deref(), Some("superseded"));
+            assert_ne!(x.stamped(&again, &second, "team_delegated").await, None);
+        }
+        assert_eq!(x.canceled(&r.old).await, Some(false), "{how}");
+        assert_eq!(x.canceled(&new).await, Some(false), "{how}");
+        // 닫힌 위임으로 돌던 담당의 턴이 부르면 그 일이 이어진다.
+        let l = x.lease_of(&second, &x.message_of(&r.given).await).await;
+        assert_eq!(
+            x.turn_of(&second, &x.message_of(&r.given).await).await,
+            Some(r.old.clone()),
+            "{how}"
+        );
+        x.end(&l).await;
+        // 뒤의 일이나 부모 일이 멈추면 앞 일도 멈춘 것이다.
+        x.mark_stopped(if how == "plain" { &r.root } else { &new })
+            .await;
+        assert_eq!(x.canceled(&r.old).await, Some(true), "{how}: 멈춤");
+        if let Some(t) = beside {
+            x.run(
+                "update secret_turn_lease set ended_at = now() where cause_message_id = $1::uuid",
+                &[&t],
+            )
+            .await;
+        }
+    }
+}
+
+impl World {
+    async fn message_of(&self, delegation: &str) -> String {
+        sqlx::query_scalar("select message_id::text from team_delegation where id = $1::uuid")
+            .bind(delegation)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// 사람의 말로 깬 턴이 맡기고, 닫고, 다시 맡긴 것도 잇는다. 그 말보다 먼저 맡긴 위임이면 비운다.
+#[tokio::test]
+async fn a_turn_woken_by_a_person_carries_only_what_it_gave() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, root, l, m, old) = x.handed().await;
+    x.close_second(&head, Some(&head)).await;
+    x.call_second(&head, &head).await;
+    assert_eq!(x.canceled(&old).await, Some(false));
+    x.end(&l).await;
+
+    // 그 턴이 맡기기 전이라도 턴이 선 뒤에 다른 말이 왔거나, 턴을 깨운 길을 모르면 비운다.
+    for how in ["called before giving", "unknown origin"] {
+        let (head, _, l) = x.started(&x.a, None).await;
+        if how == "called before giving" {
+            let p = x.say(&x.a, None, "@aw-bot wait").await;
+            x.run(
+                "update wake set state = 'done', closed_at = now() where message_id = $1::uuid",
+                &[&p],
+            )
+            .await;
+        }
+        let m = x.call_second(&head, &head).await;
+        let old = x.stamped(&m, &second, "team_delegated").await.unwrap();
+        x.close_second(&head, Some(&head)).await;
+        x.call_second(&head, &head).await;
+        if how == "unknown origin" {
+            assert_eq!(x.canceled(&old).await, Some(false));
+            x.run(
+                "update wake set auth_work_id = null, origin = 'unrecorded' where message_id = $1::uuid and account_id = $2::uuid",
+                &[&head, &x.bot.id],
+            )
+            .await;
+        }
+        assert_eq!(x.canceled(&old).await, Some(true), "{how}");
+        x.end(&l).await;
+    }
+
+    let (head, _, l, m2, old) = x.handed().await;
+    let card = x.ask(&head, &head).await;
+    x.end(&l).await;
+    x.answer(&card, &x.a.0.id).await;
+    let l = x.lease(&card).await;
+    assert!(x.turn(&card).await.is_some());
+    x.close_second(&head, Some(&card)).await;
+    let n = x.call_second(&head, &card).await;
+    assert_ne!(x.stamped(&n, &second, "team_delegated").await, None);
+    assert_eq!(x.canceled(&old).await, Some(true));
+    x.end(&l).await;
+    assert_ne!(m, m2);
+    assert!(!root.is_empty());
+}
+
+/// 같은 턴·같은 일이 아니거나 하나로 정해지지 않거나 사람의 말이 있었으면 닫힌 일은 멈춘 것이다.
+#[tokio::test]
+async fn a_piece_closed_and_given_again_is_a_stop_when_unsure() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for how in [
+        "wake open",
+        "wake closed later",
+        "delegate wake open",
+        "lead stopped",
+        "delegate stopped",
+        "closed without a cause",
+        "closed by another turn",
+        "given again by another turn",
+        "given to another agent",
+        "given in another thread",
+        "given again twice",
+        "closed twice",
+        "two closed and one given",
+        "closed outside the lease",
+        "lease ended before",
+        "lease expired before",
+        "lease gone",
+        "lease without a work",
+        "lease of another agent",
+        "no wake",
+        "wake of an unknown origin",
+        "another parent",
+        "heir canceled",
+        "heir timed out",
+        "heir idle",
+        "heir too old",
+        "delegate off",
+        "post",
+        "post in the first thread",
+        "post deleted",
+        "old post edited",
+        "old post edited again after",
+        "button",
+        "card answered",
+        "card closed",
+        "lead called elsewhere",
+        "delegate called elsewhere",
+        "call canceled",
+        "terminal opened",
+        "stopped between",
+    ] {
+        let early = matches!(
+            how,
+            "wake open"
+                | "wake closed later"
+                | "delegate wake open"
+                | "lead stopped"
+                | "delegate stopped"
+        );
+        let r = x.redo_start(if early { how } else { "" }).await;
+        let card = x.ask(&r.head, &r.cause).await;
+        let mut turns = vec![];
+        let mut closing = Some(r.cause.clone());
+        match how {
+            "closed without a cause" => closing = None,
+            "closed by another turn" => {
+                x.run(
+                    "update secret_turn_lease set ended_at = null where cause_message_id = $1::uuid",
+                    &[&r.task],
+                )
+                .await;
+                closing = Some(r.task.clone());
+            }
+            _ => {}
+        }
+        if how == "two closed and one given" {
+            // 같은 담당·단계에 열린 위임이 둘이고, 이 턴이 둘 다 닫는다.
+            let other = x.call_second(&r.head, &r.cause).await;
+            x.run(
+                "update team_delegation_item set outcome = null, closed_reason = null, closed_at = null where delegation_id = $1::uuid",
+                &[&r.given],
+            )
+            .await;
+            let args =
+                json!({ "threadRootId": r.head, "delegationId": x.delegation_of(&other).await });
+            delegation_close(&x.pool, &x.bot, &args, Some(&r.cause))
+                .await
+                .unwrap();
+        }
+        x.close_second(&r.head, closing.as_deref()).await;
+        assert_eq!(
+            x.closed_lease(&r.given).await.is_none(),
+            closing.is_none(),
+            "{how}"
+        );
+        // 닫은 뒤, 다시 맡기기 전.
+        match how {
+            "post" => {
+                x.say(&x.a, Some(&r.head), "hold on").await;
+            }
+            "post in the first thread" => {
+                x.say(&x.a, Some(&r.task), "hold on").await;
+                x.quiet(&r.task).await;
+            }
+            "post deleted" => {
+                let p = x.say(&x.a, Some(&r.head), "hold on").await;
+                x.quiet(&r.head).await;
+                x.run(
+                    "update message set deleted_at = now() where id = $1::uuid",
+                    &[&p],
+                )
+                .await;
+            }
+            "old post edited" => {
+                x.run(
+                    "update message set edited_at = now() where id = $1::uuid",
+                    &[&r.task],
+                )
+                .await;
+            }
+            "button" => {
+                x.run(
+                    "insert into message (channel_id, thread_root_id, author_id, body, kind, meta) \
+                     select channel_id, id, $2::uuid, 'pressed', 'system', '{\"uiAction\":{}}' from message where id = $1::uuid",
+                    &[&r.head, &x.a.0.id],
+                )
+                .await;
+            }
+            "card answered" | "card closed" => {
+                let sql = match how {
+                    "card answered" => {
+                        "update message set meta = jsonb_set(meta, '{ask,answeredAt}', to_jsonb(now())) where id = $1::uuid"
+                    }
+                    _ => {
+                        "update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now())) where id = $1::uuid"
+                    }
+                };
+                x.run(sql, &[&card]).await;
+            }
+            "lead called elsewhere" => {
+                x.say(&x.a, None, "@aw-bot stop that").await;
+            }
+            "delegate called elsewhere" => {
+                x.say(&x.b, None, "@aw-second stop that").await;
+            }
+            "call canceled" => {
+                let p = x.say(&x.a, None, "@aw-bot stop that").await;
+                x.run(
+                    "update wake set state = 'canceled', closed_at = now() where message_id = $1::uuid",
+                    &[&p],
+                )
+                .await;
+            }
+            "terminal opened" => {
+                x.run(
+                    "insert into audit_log (action, target) values ('agent.interactive.opened', $1)",
+                    &[&x.bot.id],
+                )
+                .await;
+            }
+            "stopped between" => {
+                x.person_stop_line(&second, json!({ "via": "delegator" }), "0")
+                    .await
+            }
+            _ => {}
+        }
+        // 다시 맡기기.
+        let mut to = &second;
+        let m = match how {
+            "given again by another turn" => {
+                x.run(
+                    "update secret_turn_lease set ended_at = null where cause_message_id = $1::uuid",
+                    &[&r.task],
+                )
+                .await;
+                x.call_second(&r.head, &r.task).await
+            }
+            "given to another agent" => {
+                to = &third;
+                x.call(&x.bot, Some(&r.cause), &x.ch, &r.head, "aw-third", "report")
+                    .await
+            }
+            "given in another thread" => {
+                let other = x.head_by(&x.bot, &r.cause).await;
+                x.call_second(&other, &r.cause).await
+            }
+            _ => x.call_second(&r.head, &r.cause).await,
+        };
+        let d = x.delegation_of(&m).await;
+        let new = x.stamped(&m, to, "team_delegated").await.unwrap();
+        match how {
+            "given again twice" => {
+                x.call_second(&r.head, &r.cause).await;
+            }
+            "closed twice" => {
+                x.close_second(&r.head, Some(&r.cause)).await;
+                turns.push(x.call_second(&r.head, &r.cause).await);
+            }
+            "closed outside the lease" => {
+                x.run(
+                    "update team_delegation_item set closed_at = (select created_at - interval '1 second' from secret_turn_lease \
+                        where id = $1::uuid) where delegation_id = $2::uuid",
+                    &[&r.lease, &r.given],
+                )
+                .await;
+            }
+            "lease ended before" => {
+                x.run(
+                    "update secret_turn_lease set ended_at = (select closed_at from team_delegation_item where delegation_id = $2::uuid) \
+                      where id = $1::uuid",
+                    &[&r.lease, &r.given],
+                )
+                .await;
+            }
+            "lease expired before" => {
+                x.run(
+                    "update secret_turn_lease set expires_at = (select closed_at from team_delegation_item where delegation_id = $2::uuid) \
+                      where id = $1::uuid",
+                    &[&r.lease, &r.given],
+                )
+                .await;
+            }
+            "lease gone" => {
+                x.run(
+                    "delete from secret_turn_lease where id = $1::uuid",
+                    &[&r.lease],
+                )
+                .await;
+            }
+            "lease without a work" => {
+                x.run(
+                    "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+                    &[&r.lease],
+                )
+                .await;
+            }
+            "lease of another agent" => {
+                x.run(
+                    "update secret_turn_lease set agent_id = $2::uuid where id = $1::uuid",
+                    &[&r.lease, &second.id],
+                )
+                .await;
+            }
+            "no wake" => {
+                x.run(
+                    "delete from wake where message_id = $1::uuid and account_id = $2::uuid",
+                    &[&r.cause, &x.bot.id],
+                )
+                .await;
+            }
+            "wake of an unknown origin" => {
+                x.run(
+                    "update wake set auth_work_id = null, origin = 'unrecorded' where message_id = $1::uuid and account_id = $2::uuid",
+                    &[&r.cause, &x.bot.id],
+                )
+                .await;
+            }
+            "another parent" => {
+                let (_, other, l) = x.started(&x.a, None).await;
+                x.end(&l).await;
+                x.run(
+                    "update auth_work set parent_id = $2::uuid, root_id = $2::uuid where id = $1::uuid",
+                    &[&new, &other],
+                )
+                .await;
+            }
+            "heir canceled" => x.outcome(&d, "canceled", None).await,
+            "heir timed out" => x.outcome(&d, "timeout", None).await,
+            "heir idle" => x.outcome(&d, "closed", Some("idle")).await,
+            "heir too old" => x.outcome(&d, "closed", Some("max_age")).await,
+            "delegate off" => {
+                x.run(
+                    "update account set disabled_at = now() where id = $1::uuid",
+                    &[&second.id],
+                )
+                .await;
+            }
+            // 그 사이에 고치고 뒤에 또 고친 글은 마지막 때만 남는다.
+            "old post edited again after" => {
+                x.run(
+                    "update message set edited_at = now() where id = $1::uuid",
+                    &[&r.task],
+                )
+                .await;
+            }
+            _ => {}
+        }
+        assert_eq!(x.canceled(&r.old).await, Some(true), "{how}");
+        x.end(&r.lease).await;
+        x.run(
+            "update secret_turn_lease set ended_at = now() where cause_message_id = $1::uuid and ended_at is null",
+            &[&r.task],
+        )
+        .await;
+        x.run(
+            "update account set disabled_at = null, last_off_at = null where id = $1::uuid",
+            &[&second.id],
+        )
+        .await;
+        drop(turns);
+    }
+}
+
+impl World {
+    /// 그 스레드의 사람 글이 낸 깨움을 지운다 — 아무도 깨우지 않은 글로 만든다.
+    async fn quiet(&self, root: &str) {
+        self.run(
+            "delete from wake w using message m where m.id = w.message_id and m.thread_root_id = $1::uuid \
+                and w.origin in ('human_post', 'human_reply')",
+            &[root],
+        )
+        .await;
+    }
+}
+
+/// 닫은 턴을 적지 못해도 닫기는 되고, 이을 일을 읽지 못해도 그 일만 멈춘 것으로 남는다.
+#[tokio::test]
+async fn an_unreadable_closing_turn_changes_nothing_else() {
+    let Some(x) = world().await else { return };
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    let r = x.redo_start("").await;
+    x.run(
+        "create function aw_refuse() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$",
+        &[],
+    )
+    .await;
+    x.run(
+        "create trigger aw_refuse before update of closed_lease_id on team_delegation_item for each row execute function aw_refuse()",
+        &[],
+    )
+    .await;
+    x.close_second(&r.head, Some(&r.cause)).await;
+    assert_eq!(x.closed_lease(&r.given).await, None);
+    x.run("drop trigger aw_refuse on team_delegation_item", &[])
+        .await;
+    x.end(&r.lease).await;
+
+    let r = x.redo_start("").await;
+    x.close_second(&r.head, Some(&r.cause)).await;
+    x.call_second(&r.head, &r.cause).await;
+    assert_eq!(x.canceled(&r.old).await, Some(false));
+    let role = format!("aw_reader_{}", std::process::id());
+    let mut c = x.pool.acquire().await.unwrap();
+    for sql in [
+        format!("create role {role}"),
+        format!("grant select on all tables in schema public to {role}"),
+        format!("revoke select on wake from {role}"),
+        format!("set role {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *c)
+            .await
+            .unwrap();
+    }
+    let old = wake_origin::canceled(&mut c, &r.old).await;
+    let root = wake_origin::canceled(&mut c, &r.root).await;
+    for sql in [
+        "reset role".to_owned(),
+        format!("drop owned by {role}"),
+        format!("drop role {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *c)
+            .await
+            .unwrap();
+    }
+    assert_eq!(old, Some(true));
+    assert_eq!(root, Some(false));
+    assert!(!third.id.is_empty());
 }

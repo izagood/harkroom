@@ -47,6 +47,12 @@ describe('자격 길 줄 문장', () => {
     expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection is out of quota or logged out');
   });
 
+  it('모델 서버에 닿지 못해 넘어간 까닭을 적는다', () => {
+    const m = line('tier_down', { fromTier: 1, toTier: 2, reason: 'unreachable', to: { name: 'Local login', kind: 'local' } });
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 모델 서버에 닿지 못함');
+    expect(systemText(m, accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection couldn\'t reach the model server');
+  });
+
   it('연결과 하네스를 함께 정해 두었으면 연결 이름만 적는다', () => {
     const m = line('pref_miss', { miss: 'limited', pref: { name: 'team key', harness: 'codex' }, to: { name: 'pool', kind: 'pool', harness: 'claude-code' } });
     expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key) 대신 「pool」(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');
@@ -57,8 +63,17 @@ describe('자격 길 줄 문장', () => {
     expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(고른 모델) 대신 「team key」(으)로 돎 — 까닭: 선호한 AI 도구를 쓸 수 없음');
   });
 
+  it('모델이 안 맞아 비켜 간 까닭에 모델 이름을 적는다', () => {
+    const d = line('tier_down', { fromTier: 1, toTier: 2, reason: 'model', model: 'glm-4.6', to: { name: 'team key', kind: 'key' } });
+    expect(systemText(d, accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음');
+    expect(systemText(d, accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — no Tier 1 connection can run the model glm-4.6 right now');
+    const p = line('pref_miss', { miss: 'model', model: 'glm-4.6', pref: { name: 'pool', harness: null }, to: { name: 'team key', kind: 'key', harness: 'claude-code' } });
+    expect(systemText(p, accounts, ko)).toBe('qa-cc-sub: 선호(pool) 대신 「team key」(으)로 돎 — 까닭: 선호한 연결은 glm-4.6 모델을 쓸 수 없음');
+  });
+
   it('재료가 틀리면 번역하지 않는다(본문으로 물러남)', () => {
     const bad: MessageRow[] = [
+      line('tier_down', { fromTier: 1, toTier: 2, reason: 'model', to: { name: 'p', kind: 'pool' } }),
       line('pref_miss', { miss: 'weird', pref: { harness: 'codex' }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),
       line('pref_miss', { miss: 'busy', pref: { name: null, harness: null }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),
       line('pref_miss', { miss: 'busy', pref: { harness: 7 }, to: { name: 'p', kind: 'pool', harness: 'claude-code' } }),

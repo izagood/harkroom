@@ -132,6 +132,7 @@ fn files(w: &World) -> TurnFiles {
         mcp_config_path: w.turn_cfg.clone(),
         opencode_turn_config: None,
         owned_turn_config: None,
+        lane_shell_env: None,
     };
     TurnFiles::of(&plan, &w.root, "t1")
 }
@@ -144,6 +145,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
             turn_key_values: vec![w.key.clone()],
             lease_dir: Some(w.lease.clone()),
             link: crate::link_secrets::LinkSecrets::default(),
+            lane_values: vec![],
         },
         scrub: RecordScrub {
             key: "k",

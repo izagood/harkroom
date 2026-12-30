@@ -28,6 +28,8 @@ pub const EXEC_COMBO_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
     ("secret.id", "SELECT"),
     ("secret.name", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
+    // 넣은 키는 전용 길(`exec_key_edit`)로만 고친다.
+    ("secret.exec_entered", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
@@ -153,7 +155,7 @@ pub const KEY_LINK_LIST_SQL: &str = concat!(
 /// 쓰는 사람(`$1`)이 그 비밀(`$4`, id)의 소유자일 때만 들어간다 — 남의 비밀을 꽂지 못한다. 이름은 그 줄에서 베낀다.
 pub const KEY_LINK_INSERT_SQL: &str = "insert into exec_key_link (name, base_url, secret_id, secret_name, created_by) \
      select $2, $3, s.id, s.name, $1::uuid \
-       from secret s where s.id = $4::uuid and s.owner_account_id = $1::uuid \
+       from secret s where s.id = $4::uuid and s.owner_account_id = $1::uuid and not s.exec_entered \
      returning id::text";
 
 /// 고칠 때는 소유자 검사가 둘이다 — 고치는 사람이 **지금 가리키는 비밀**(`cur`)과 **새로 가리킬 비밀**(`s`) 둘 다의 소유자여야 한다.
@@ -163,8 +165,8 @@ pub const KEY_LINK_UPDATE_SQL: &str = "update exec_key_link k \
         set name = $3, base_url = $4, secret_id = s.id, secret_name = s.name, updated_at = now() \
        from secret s \
       where k.id = $2::uuid \
-        and s.id = $5::uuid and s.owner_account_id = $1::uuid \
-        and exists (select 1 from secret cur where cur.id = k.secret_id and cur.owner_account_id = $1::uuid) \
+        and s.id = $5::uuid and s.owner_account_id = $1::uuid and not s.exec_entered \
+        and exists (select 1 from secret cur where cur.id = k.secret_id and cur.owner_account_id = $1::uuid and not cur.exec_entered) \
      returning k.id::text";
 
 pub const KEY_LINK_EXISTS_SQL: &str =

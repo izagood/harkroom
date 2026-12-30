@@ -116,6 +116,12 @@ fn sess(sid: &str, agent: &str, ch: &str, root: &str, at: &str) -> Value {
             "harness": "claude", "mode": "mention", "startedAt": at })
 }
 
+/// 그 세션의 턴을 띄운 글을 싣는다.
+fn caused(mut s: Value, cause: &str) -> Value {
+    s["causeMessageId"] = json!(cause);
+    s
+}
+
 /// 러너 하나를 허브에 붙이고 세션을 알린다. 러너가 받은 프레임을 돌려준다.
 fn runner(
     hub: &RelayHub,
@@ -272,7 +278,10 @@ async fn turn_cancel_answers_like_ts() {
         &a,
         &["cancel"],
         vec![
-            sess(&sa1, &a, &ch, &root, "2026-11-18T00:00:01.000Z"),
+            caused(
+                sess(&sa1, &a, &ch, &root, "2026-11-18T00:00:01.000Z"),
+                &root,
+            ),
             sess(&sa2, &a, &ch, &other_root, "2026-11-18T00:00:02.000Z"),
         ],
     );
@@ -345,7 +354,7 @@ async fn turn_cancel_answers_like_ts() {
     assert_eq!(
         au[0].2,
         json!({ "sessionId": sa1, "channelId": ch, "threadRootId": root, "via": "delegator",
-                "confirmed": false, "confirm": "runner_cannot_ack" })
+                "confirmed": false, "confirm": "runner_cannot_ack", "causeMessageId": root })
     );
 
     // ── a 의 의무가 닫혔으니 남은 팀원은 b 뿐 — 다시 눌러도 a 는 대상이 아니다 ──

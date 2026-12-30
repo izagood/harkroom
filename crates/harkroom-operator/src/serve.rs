@@ -1081,6 +1081,9 @@ pub fn spawn_server_link(
                     .get("providerLane")
                     .and_then(crate::local_agents::read_provider_lane_config)
             }
+            fn model_reachable(&self, base_url: &str, env: &[(String, String)]) -> bool {
+                crate::model_reach::reachable(base_url, env)
+            }
         }
         let _ = bridge.lane.set(std::sync::Arc::new(Lane {
             frames: std::sync::Arc::clone(&frames),
@@ -1640,6 +1643,7 @@ pub fn spawn_server_link(
         eprintln!("서버 프레임(아직 처리 안 함): {ty}");
     });
     let self_url = base_url.clone();
+    let close_owner = std::sync::Arc::clone(&owner);
     let self_token = token.clone();
     let handle_token = token.clone();
     let handle_link = link.clone();
@@ -1672,17 +1676,25 @@ pub fn spawn_server_link(
         open_frames.reset_synced();
         lock_claims(&open_claims).on_open();
         // 소유자는 붙을 때마다 새로 읽는다(TS selfOwner) — 그 사이 온 personal assign 은 답을 기다린다.
-        owner.begin();
-        let (owner, u, t, tr) = (
+        // 못 읽으면 이 연결이 사는 동안 간격을 두고 다시 묻고, 읽으면 그 사이 거절한 배정을 다시 본다.
+        let turn = owner.begin();
+        let (owner, u, t, tr, frames) = (
             std::sync::Arc::clone(&owner),
             self_url.clone(),
-            self_token.get(),
+            self_token.clone(),
             to_server.clone(),
+            std::sync::Arc::clone(&open_frames),
         );
         let _ = std::thread::Builder::new()
             .name("operators-self".into())
             .spawn(move || {
-                owner.set(crate::community::read_self(tr.as_ref(), &u, &t));
+                crate::community::read_owner_until_known(
+                    &owner,
+                    turn,
+                    &|| crate::community::read_self(tr.as_ref(), &u, &t.get()),
+                    &std::thread::sleep,
+                    &|| frames.recheck(),
+                );
             });
         // 재접속 사이에 놓친 세션 목록을 다시 낸다(TS community.ts onOpen).
         mux.resync();
@@ -1692,6 +1704,7 @@ pub fn spawn_server_link(
     }));
     opts.on_close = Some(Box::new(move |reason: &str| {
         close_frames.reset_synced();
+        close_owner.stop();
         // 다음 연결의 hello 가 다시 싣는다 — 그 전에는 다시 올리지 않는다.
         *close_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = None;
         eprintln!("서버와 끊겼다: {base_url} — {reason}");

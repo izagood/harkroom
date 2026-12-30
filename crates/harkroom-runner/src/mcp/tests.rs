@@ -221,6 +221,23 @@ fn fail_carries_only_present_fields() {
     );
 }
 
+/// 429 로 접은 부름은 글 대신 대기 줄이 섰다는 답을 받는다. 서버의 거절은 오류다 — 러너가 읽음 처리하지 않는다.
+#[test]
+fn fail_takes_a_waiting_answer_and_a_refusal_is_an_error() {
+    let f = Fake::with(vec![
+        ok(json!({"waiting":true,"already":false})),
+        ok(json!({"error":{"code":"wait_off","message":"quota wait is off"}})),
+    ]);
+    let c = HarkroomMcpClient::new(&f, "v");
+    let opts = FailOpts {
+        retryable: true,
+        code: Some("rate_limited".into()),
+        ..Default::default()
+    };
+    assert!(c.fail("c", "b", Some("r"), &opts).is_ok());
+    assert!(c.fail("c", "b", Some("r"), &opts).is_err());
+}
+
 #[test]
 fn fail_carries_wait_until_when_present() {
     let f = Fake::with(vec![

@@ -709,7 +709,7 @@ curl -fsS http://localhost:3400/healthz | python3 -c 'import json,sys; print(jso
 3. 로그를 본다. 오퍼레이터: 데이터 디렉터리의 `operator/operator-v1.log`(앱이 띄운 경우),
    `~/Library/Logs/harkroom-operator.<8자>.log`(launchd 템플릿), `journalctl --user -u harkroom-operator`
    (systemd). 러너: 같은 디렉터리의 `operator/runner-<agentId>.log` — 러너가 배정을 거절당했으면
-   (`personal_on_foreign_operator`·`mcp_config_write_failed`) 오퍼레이터 로그에 사유가 있다.
+   (`personal_on_foreign_operator`·`operator_owner_unknown`(소유자를 아직 확인하지 못함 — 스스로 다시 묻는다)·`mcp_config_write_failed`) 오퍼레이터 로그에 사유가 있다.
 4. 러너가 뜨면 쌓인 것을 처리한다. 설계가 at-least-once이므로 **늦게라도 답한다** —
    inbox 항목은 읽음 처리 전까지 남는다.
 

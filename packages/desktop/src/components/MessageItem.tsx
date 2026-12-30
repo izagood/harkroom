@@ -3,6 +3,7 @@ import { SecretNoticeAction } from './SecretNoticeAction';
 import { MergeDenialPanel } from './MergeDenialPanel';
 import { PermissionOncePanel } from './PermissionOncePanel';
 import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
+import { SettingAskCard, readSettingAsk } from './SettingAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
@@ -221,9 +222,10 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
   const ownerAsk = readOwnerAsk(message.meta);
+  const settingAsk = readSettingAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
   // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
-  const shownBody = ownerAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -265,6 +267,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
+  /** 설정을 바꾸거나 되돌린 줄 — 「기록」이 그 묶음의 변경 기록을 연다. */
+  const settingChange = isSystem ? message.meta.settingChange as { batchId?: unknown } | null | undefined : null;
+  const settingBatch = typeof settingChange?.batchId === 'string' ? settingChange.batchId : null;
   /**
    * 스킬 제안 알림에서 승인 화면으로 가는 진입점(#311 요구 5).
    *
@@ -914,6 +919,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
+                  {settingBatch && onOpenSettings && <>{' · '}<button type="button" data-testid="setting-change-open"
+                    className="text-link underline underline-offset-2" onClick={() => onOpenSettings('setting-changes', settingBatch)}>{t('settingChanges.open')}</button></>}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
                   {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
                     /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
@@ -948,7 +955,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
             {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
             {ownerAsk && <OwnerAskCard message={message} ask={ownerAsk} />}
-            {!serverCard && !ownerAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
+            {settingAsk && <SettingAskCard message={message} ask={settingAsk} />}
+            {!serverCard && !ownerAsk && !settingAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
             {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}

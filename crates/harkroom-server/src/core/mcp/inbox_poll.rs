@@ -236,11 +236,13 @@ async fn fold_old_runner(
     if ids.is_empty() {
         return Some(());
     }
-    // 켜져 있으면 깨움 행도 같은 문장에서 닫는다(꺼져 있으면 [`FOLD_SQL`] 과 같은 문장 하나).
-    // 깨움 행 정본이면 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]). 아니면 지금 길.
-    crate::core::wake_only::mark_read_for(fold?, &me.id, &me.kind, &ids)
-        .await
-        .ok()?;
+    // 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]). 처리한 읽음이 아니라서 준 번호만 닫는다.
+    if me.kind == "agent" {
+        crate::core::wake_only::mark_read_only(fold?, &me.id, &ids).await
+    } else {
+        crate::core::wake_write::mark_read(fold?, &me.id, &ids).await
+    }
+    .ok()?;
     Some(())
 }
 

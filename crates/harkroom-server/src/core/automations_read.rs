@@ -113,7 +113,7 @@ pub(crate) const CREATE_SQL: &str = concat!(
 pub(crate) const PATCH_SQL: &str = concat!(
     "with w as (update automation set ",
     "name = coalesce($3, name), body = coalesce($4, body), channel_id = coalesce($5::uuid, channel_id), ",
-    "trigger = $6::jsonb, enabled = $7, ",
+    "trigger = coalesce($6::jsonb, trigger), enabled = coalesce($7, enabled), ",
     "next_at = case when $8 then $9::timestamptz else next_at end, ",
     "paused_reason = case when $10 then null else paused_reason end, ",
     "consecutive_failures = case when $10 then 0 else consecutive_failures end, ",
@@ -141,18 +141,26 @@ const RUNS_SQL: &str = concat!(
 );
 
 /// `GET /automations` — `failureTrigger` 는 이 서버가 「같은 실패가 되풀이되면」을 새로 받는가다(앱은 참일 때만 그 칸을 보인다),
-/// `failureTriggerCalls` 는 되풀이되면 실제로 부르는가다(거짓이면 세기만 한다).
+/// `edits` 는 승인을 기다리는 수정 제안([`super::automation_edit`]), `failureTriggerCalls` 는 되풀이되면 실제로 부르는가다(거짓이면 세기만 한다).
 pub async fn list_automations(
     State(read): State<Arc<PgPool>>,
     RequireAccount(me, _): RequireAccount,
 ) -> Response {
+    let edits: String = match sqlx::query_scalar(super::automation_edit::LIST_SQL)
+        .bind(&me.id)
+        .fetch_one(read.as_ref())
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return internal(e),
+    };
     match sqlx::query_scalar::<_, String>(LIST_SQL)
         .bind(&me.id)
         .fetch_one(read.as_ref())
         .await
     {
         Ok(rows) => json_ok(format!(
-            "{{\"automations\":{rows},{}}}",
+            "{{\"automations\":{rows},\"edits\":{edits},{}}}",
             super::automation_failure::list_fields()
         )),
         Err(e) => internal(e),

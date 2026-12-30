@@ -604,3 +604,82 @@ fn generic_account_requests_pass_socket_gate_for_codex_pools() {
     assert_eq!(out[5]["ok"], false);
     assert_eq!(out[5]["error"]["code"], "bad-payload", "{}", out[5]);
 }
+
+/// 등록 중인 키로 모델 목록 받기 — 밖이 답하지 않는 동안 같은 접속의 다른 요청이 막히지 않고, 못 받은 까닭은 정해진 코드뿐이며,
+/// 답과 로그에 키·주소가 없다. 주소는 오퍼레이터가 다시 본다.
+#[test]
+fn key_models_fetch_answers_a_code_and_never_the_key_or_address() {
+    use std::io::Read;
+    const KEY: &str = "sk-fake-register-key";
+    let home = short_home();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harkroom-operator"))
+        .args(["serve", "--base-url", "https://km.example.com", "--home"])
+        .arg(&home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let mut err_out = child.stderr.take().unwrap();
+    let log = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err_out.read_to_string(&mut s);
+        s
+    });
+    let a = Op {
+        child,
+        first: serde_json::from_str(line.trim()).unwrap(),
+    };
+    let sock = a.first["listening"].as_str().unwrap().to_string();
+    let mut c = Client::connect(&sock);
+    c.send(&hello(&Client::token_for(&sock)));
+    assert_eq!(c.recv().unwrap()["type"], "hello");
+
+    // 받기만 하고 답하지 않는 자리 — TLS 인사를 기다리는 동안 ping 이 먼저 답한다.
+    let hang = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = hang.local_addr().unwrap().port().to_string();
+    let base = format!("https://127.0.0.1:{port}");
+    let ty = "operatorKeyModelsFetch";
+    c.send(&json!({"id":"m","type":ty,"payload":{"baseUrl":base,"key":KEY}}));
+    let (held, _) = hang.accept().unwrap();
+    c.send(&json!({"id":"p","type":"ping"}));
+    assert_eq!(c.recv().unwrap()["id"], "p");
+    drop(held);
+    let got = c.recv().unwrap();
+    assert_eq!(
+        got,
+        json!({"id":"m","ok":true,"payload":{"failed":"unreachable"}})
+    );
+
+    for bad in [
+        json!({"baseUrl":format!("http://127.0.0.1:{port}"),"key":KEY}),
+        json!({"baseUrl":base,"key":""}),
+        json!({"key":KEY}),
+    ] {
+        c.send(&json!({"id":"b","type":ty,"payload":bad}));
+        let r = c.recv().unwrap();
+        assert_eq!(r["error"]["code"], "bad-payload", "{r}");
+        let r = r.to_string();
+        assert!(!r.contains(KEY) && !r.contains(&port), "{r}");
+    }
+
+    // 러너 role 접속은 이 요청에 닿지 못한다.
+    let mut runner = Client::connect(&sock);
+    let mut h = hello(&Client::token_for(&sock));
+    h["role"] = json!("runner");
+    runner.send(&h);
+    runner.send(&json!({"id":"r","type":ty,"payload":{"baseUrl":base,"key":KEY}}));
+    while let Some(v) = runner.recv() {
+        assert_ne!(v["ok"], true, "{v}");
+    }
+    hang.set_nonblocking(true).unwrap();
+    assert!(hang.accept().is_err(), "앱의 첫 요청 말고는 부르지 않는다");
+
+    drop(a);
+    let log = log.join().unwrap();
+    assert!(!log.contains(KEY) && !log.contains(&port), "{log}");
+    let _ = std::fs::remove_dir_all(&home);
+}

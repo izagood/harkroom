@@ -1959,7 +1959,7 @@ class StringsEn implements Strings {
   @override
   String get threadStatusMyTurn => 'Your turn';
   @override
-  String get threadStatusStuck => 'Stuck';
+  String get threadStatusStuck => 'Blocked';
   @override
   String get threadStatusDone => 'Done';
   @override
@@ -2462,8 +2462,13 @@ class StringsEn implements Strings {
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
         'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
-        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
+        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
+        'system.setting.changed': '{agentId} changed settings ({n}): {names}',
+        'system.setting.deleted': '{agentId} deleted an agent: {names}',
+        'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
+        'system.setting.skillDeleted': '{agentId} deleted a skill: {names}',
+        'system.setting.reverted': '↩ {actorId} undid a settings change: {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -2511,8 +2516,11 @@ class StringsEn implements Strings {
         'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
-        'reason.quota': 'is out of quota or logged out',
-        'reason.key_cap': 'hit its key budget cap',
+        'miss.model': 'the preferred connection can\'t use the model {model}',
+        'reason.quota': 'every Tier {fromTier} line is out of quota or logged out',
+        'reason.key_cap': 'every Tier {fromTier} line hit its key budget cap',
+        'reason.unreachable': 'every Tier {fromTier} line couldn\'t reach the model server',
+        'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
       };
 
   @override
@@ -2781,4 +2789,312 @@ class StringsEn implements Strings {
 
   @override
   String get ownerAskRanOut => 'The 1-hour approval ran out · never used · the agent has to ask again';
+
+  @override
+  String settingAskTitle(String agent) => '$agent wants to change Harkroom settings';
+
+  @override
+  String settingAskTitleDelete(String agent, String name) => '$agent wants to delete “$name”';
+
+  @override
+  String settingAskCaption(String owner) => 'Changes settings · only $owner can decide';
+
+  @override
+  String settingAskWaiting(String owner) => 'Waiting for $owner · only $owner can see what would change';
+
+  @override
+  String get settingAskChangedHands => 'You can no longer decide this card · the person in charge or the permissions changed';
+
+  @override
+  String get settingAskLoading => 'Loading the changes…';
+
+  @override
+  String get settingAskLoadFailed => 'Couldn\'t load the changes';
+
+  @override
+  String get settingAskLocked => 'You can approve once the changes are shown';
+
+  @override
+  String get settingAskWhyLabel => 'Why it asks';
+
+  @override
+  String get settingAskWhyDelete => 'Deleting can\'t be undone';
+
+  @override
+  String get settingAskWhySelfChange => 'It changes its own settings';
+
+  @override
+  String get settingAskWhyOtherDelegate => 'It changes another agent that is allowed to change settings';
+
+  @override
+  String get settingAskWhyPoolCrosses => 'The agent could run on another account or billing';
+
+  @override
+  String get settingAskWhyModelCrosses => 'The new model may run on another account or billing';
+
+  @override
+  String get settingAskWhyAdminAgent => 'It changes an admin agent';
+
+  @override
+  String get settingAskWhyNotAsked => 'You didn\'t ask for this directly';
+
+  @override
+  String get settingAskWhyOthersSpoke => 'Other people wrote in this thread';
+
+  @override
+  String get settingAskActionAgentCreated => 'create';
+
+  @override
+  String get settingAskActionAgentUpdated => 'change settings';
+
+  @override
+  String get settingAskActionAgentDeleted => 'delete';
+
+  @override
+  String get settingAskFieldHandle => 'Handle';
+
+  @override
+  String get settingAskFieldDisplayName => 'Display name';
+
+  @override
+  String get settingAskFieldInstructions => 'Instructions';
+
+  @override
+  String get settingAskFieldModel => 'Model';
+
+  @override
+  String get settingAskEmpty => '(none)';
+
+  @override
+  String get settingAskTo => 'to';
+
+  @override
+  String get settingAskWithheld => 'hidden (contains a stored secret)';
+
+  @override
+  String get settingAskUnknownChannel => 'a channel you can\'t see';
+
+  @override
+  String settingAskSameLines(int count) => '$count unchanged';
+
+  @override
+  String settingAskDiffCount(int total, int added, int removed) => 'Lines: $total · added $added · removed $removed';
+
+  @override
+  String settingAskDiffNew(int added) => 'Lines added: $added';
+
+  @override
+  String get settingAskIrreversible => 'Deleting can\'t be undone. This goes away or stops with it:';
+
+  @override
+  String get settingAskLossMemories => 'Memories';
+
+  @override
+  String get settingAskLossTokens => 'Tokens';
+
+  @override
+  String get settingAskLossSecretGrants => 'Secret access';
+
+  @override
+  String get settingAskLossReservations => 'Scheduled check-ins';
+
+  @override
+  String get settingAskLossAutomations => 'Automations that call this agent';
+
+  @override
+  String settingAskCount(int count) => '$count';
+
+  @override
+  String get settingAskUnknown => 'unknown (couldn\'t count)';
+
+  @override
+  String settingAskOthersAutomations(int count) => 'other people\'s: $count';
+
+  @override
+  String get settingAskAutomationNote => 'The automations stay, but have no one to call. Automations that call a team are not counted.';
+
+  @override
+  String get settingAskDeleteNote => 'What it has written stays. To pause it instead, deny this and disable the agent in the desktop app settings.';
+
+  @override
+  String settingAskPauses(int count) => 'Approving pauses secret access until it is approved again: $count';
+
+  @override
+  String get settingAskApprove => 'Approve and change';
+
+  @override
+  String get settingAskApproveDelete => 'Approve and delete';
+
+  @override
+  String get settingAskDeny => 'Deny';
+
+  @override
+  String get settingAskSending => 'Sending…';
+
+  @override
+  String get settingAskContentChanged => 'Nothing was changed. The details were reloaded — check them and press again.';
+
+  @override
+  String settingAskSendFailed(String why) => 'Couldn\'t save · $why · you can press again';
+
+  @override
+  String settingAskSendUnsure(String why) => 'Couldn\'t confirm it was saved · $why · you can press again';
+
+  @override
+  String get settingAskFailOffline => 'you\'re offline';
+
+  @override
+  String get settingAskFailServer => 'the server didn\'t answer';
+
+  @override
+  String get settingAskFailOff => 'changing settings is turned off';
+
+  @override
+  String settingAskFailUnknown(String code) => 'unknown reason ($code)';
+
+  @override
+  String settingAskApproved(String who, String time) => 'Approved and changed · $who · $time';
+
+  @override
+  String settingAskApprovedDelete(String who, String time) => 'Approved and deleted · $who · $time';
+
+  @override
+  String settingAskDenied(String who, String time) => 'Denied · $who · $time · nothing was changed';
+
+  @override
+  String get settingAskExpired => 'Expired · closed without an answer · nothing was changed';
+
+  @override
+  String get settingAskClosedChanged => 'Closed · settings or permissions changed in the meantime, so nothing was applied · the agent has to ask again';
+
+  @override
+  String get settingAskClosedRevoked => 'Closed · the agent is no longer allowed to change settings · nothing was changed';
+
+  @override
+  String get settingAskFieldChannels => 'Channel';
+  @override
+  String get settingAskFieldPool => 'Order of use';
+
+  @override
+  String settingAskTitleDeleteAutomation(String agent, String name) => '$agent wants to delete the automation “$name”';
+
+  @override
+  String get settingAskActionAutomationCreated => 'create automation';
+
+  @override
+  String get settingAskActionAutomationUpdated => 'change automation';
+
+  @override
+  String get settingAskActionAutomationDeleted => 'delete automation';
+
+  @override
+  String get settingAskFieldName => 'Name';
+
+  @override
+  String get settingAskFieldBody => 'Message';
+
+  @override
+  String get settingAskFieldTrigger => 'Starts when';
+
+  @override
+  String get settingAskFieldChannelId => 'Posts to';
+
+  @override
+  String get settingAskFieldDebounceSec => 'Collect events for (seconds)';
+
+  @override
+  String get settingAskFieldEnabled => 'Turned on';
+
+  @override
+  String get settingAskOn => 'On';
+
+  @override
+  String get settingAskOff => 'Off';
+
+  @override
+  String get settingAskSpeaksAsMe => 'If you approve, this automation posts under your name.';
+
+  @override
+  String get settingAskAutomationDeleteNote => 'It stops posting. What it already posted stays. To pause it instead, deny this and turn it off in Settings.';
+  @override
+  String automationTriggerDaily(String at) => 'Every day at $at';
+  @override
+  String automationTriggerWeekly(String days, String at) => 'Every $days at $at';
+  @override
+  String automationTriggerMonthly(int day, String at) => 'Day $day of every month at $at';
+  @override
+  String get automationTriggerWebhook => 'When another service calls';
+  @override
+  String automationTriggerFailure(int count) => 'When the same failure repeats · channels: $count';
+  @override
+  String get automationEventPush => 'Push';
+  @override
+  String get automationEventPrMerged => 'Pull request merged';
+  @override
+  String get automationEventRelease => 'Release published';
+  @override
+  String get automationEventWorkflow => 'Workflow run finished';
+  @override
+  String get automationChangeAdded => 'Added files only';
+  @override
+  String get automationChangeModified => 'Modified files only';
+  @override
+  String get automationChangeRemoved => 'Removed files only';
+  @override
+  String timeZoneOf(String city) => '$city time';
+  @override
+  List<String> get automationWeekdays => const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  @override
+  Map<String, String> get timeZoneCities => const {'Asia/Seoul': 'Seoul', 'Asia/Tokyo': 'Tokyo', 'Asia/Shanghai': 'Shanghai', 'Asia/Singapore': 'Singapore', 'Australia/Sydney': 'Sydney', 'Europe/London': 'London', 'Europe/Paris': 'Paris', 'Europe/Berlin': 'Berlin', 'America/New_York': 'New York', 'America/Chicago': 'Chicago', 'America/Los_Angeles': 'Los Angeles'};
+  @override
+  String get settingAskNow => 'Now';
+  @override
+  String get settingAskNext => 'After';
+  @override
+  String get settingAskSideCompany => 'Company';
+  @override
+  String get settingAskSidePersonal => 'Personal';
+  @override
+  String get settingAskSideNone => 'Not marked company or personal';
+  @override
+  String get settingAskSideUnknown => 'Company or personal unknown';
+  @override
+  String get settingAskAnyDevice => 'Account signed in on the agent’s device';
+  @override
+  String settingAskDeviceLogin(String name) => 'Device login ($name)';
+  @override
+  String settingAskTier(int n) => 'Tier $n';
+
+  @override
+  String settingAskTitleDeleteSkill(String agent, String name) => '$agent wants to delete the skill “$name”';
+
+  @override
+  String get settingAskWhySkillTools => 'The skill can allow tools or run commands';
+
+  @override
+  String get settingAskWhySkillFlagged => 'The write check flagged this skill';
+
+  @override
+  String get settingAskActionSkillCreated => 'create skill';
+
+  @override
+  String get settingAskActionSkillUpdated => 'change skill';
+
+  @override
+  String get settingAskActionSkillDeleted => 'delete skill';
+
+  @override
+  String get settingAskFieldSkillBody => 'Skill text';
+
+  @override
+  String get settingAskConfirmsSkill => 'If you approve, you confirm this text, and agents allowed to change settings get it too.';
+
+  @override
+  String get settingAskSkillDeleteNote => 'It is removed from every agent. To pause it instead, deny this and ask the agent to turn it off, not delete it.';
+
+  @override
+  String get settingAskActionChannelMemberAdded => 'add to channel';
+
+  @override
+  String get settingAskActionChannelMemberRemoved => 'remove from channel';
 }

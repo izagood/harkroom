@@ -19,7 +19,7 @@ use super::device_allow::with_line_pools;
 use super::operator_assign::{DEFINITION_SQL, held_back, mark_pool};
 use super::operator_hub::OperatorHub;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::time::Duration;
 
 /// 이 에이전트의 일이 걸린 스레드 — 살아 있는 턴 · 넘겨받은 일 · 넘긴 일 · 예약.
@@ -98,7 +98,7 @@ pub(super) async fn off_among(pool: &PgPool, ids: &[String]) -> sqlx::Result<Vec
         .await
 }
 
-/// 이 중 쉬게 해 둔 에이전트.
+/// 이 중 쉬게 해 둔 에이전트. 정의 보내기 차례([`in_order`]) 안에서 읽는다(시한이 있다).
 const RESTING_AMONG_SQL: &str = "select account_id::text from agent_config \
       where account_id = any($1::uuid[]) and stop_requested_at is not null";
 
@@ -106,10 +106,13 @@ async fn resting_among(pool: &PgPool, ids: &[String]) -> sqlx::Result<Vec<String
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    sqlx::query_scalar(RESTING_AMONG_SQL)
+    let mut tx = read_tx(pool).await?;
+    let out = sqlx::query_scalar(RESTING_AMONG_SQL)
         .bind(ids)
-        .fetch_all(pool)
-        .await
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(out)
 }
 
 /// 정의를 보낸 **뒤에** 부른다 — 그 사이 꺼졌으면 같은 기기들에서 거두고 `true`. 이보다 늦게 꺼지면 끄는 쪽의 신호가 뒤에 간다.
@@ -146,36 +149,33 @@ pub async fn push_lines(
     only: Option<&str>,
 ) -> sqlx::Result<()> {
     let sent = in_order(async {
-        if held_back(pool, agent).await? {
+        let mut tx = read_tx(pool).await?;
+        if held_back(&mut *tx, agent).await? {
             return Ok(vec![]);
         }
-        let assigned: Option<String> = sqlx::query_scalar(
-            "select operator_id::text from agent_assignment where agent_id = $1::uuid",
-        )
-        .bind(agent)
-        .fetch_optional(pool)
-        .await?;
-        let extra = super::gate_shadow::extra_devices(agent).await?;
-        // 허용으로만 받은 기기에는 풀 표지를 단다.
-        let targets: Vec<(String, bool)> = assigned
+        // 다른 풀의 연결을 얻기 전에 이 연결을 돌려준다.
+        tx.commit().await?;
+        // 배정이 아닌 기기에는 풀 표지를 단다.
+        let targets: Vec<(String, bool)> = super::gate_shadow::targets_in_turn(pool, agent)
+            .await?
             .into_iter()
-            .map(|d| (d, false))
-            .chain(extra.into_iter().map(|d| (d, true)))
             .filter(|(d, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(d)))
             .collect();
         if targets.is_empty() {
             return Ok(vec![]);
         }
+        let mut tx = read_tx(pool).await?;
         let def: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
             .bind(agent)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let Some(def) = def.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
             return Ok(vec![]);
         };
         let mut out = Vec::with_capacity(targets.len());
         for (op, extra) in targets {
-            let def = with_line_pools(mark_pool(def.clone(), extra), agent, &op).await;
+            let def = with_line_pools(mark_pool(def.clone(), extra), agent, &op).await?;
             out.push((op, def));
         }
         // 다 읽은 뒤 기다림 없이 보낸다 — 시간 상한에 걸리면 하나도 안 나간 것이다.
@@ -185,8 +185,14 @@ pub async fn push_lines(
         Ok(out.into_iter().map(|(op, _)| op).collect::<Vec<_>>())
     })
     .await?;
-    if !sent.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
-        withdraw_from_removed(pool, hub, agent, &sent).await;
+    // 도는 기기를 줄에서 정하면 셈에서 빠진 기기도 여기서 거둔다 — 줄·풀·로그인이 바뀐 뒤가 모두 이 길로 온다.
+    let mut seen = super::run_device::reach_now(agent)
+        .await?
+        .unwrap_or_default();
+    seen.retain(|d| only.is_none_or(|o| o.eq_ignore_ascii_case(d)) && !sent.contains(d));
+    seen.extend(sent.iter().cloned());
+    if !seen.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
+        withdraw_from_removed(pool, hub, agent, &seen).await;
     }
     Ok(())
 }
@@ -219,6 +225,7 @@ pub(super) fn spawn_push_lines(pool: &PgPool, agents: Vec<String>, only: Option<
 /// 정의를 보내는 길(여기·재접속·재시작)은 모두 이것으로 읽기부터 보내기까지를 감싼다.
 ///
 /// 쥔 채로는 [`PUSH_LIMIT`] 까지만 있는다: 멈춘 쿼리 하나가 모든 정의 보내기를 세우지 않게. 넘으면 `job` 을 버리고 오류로 끝난다.
+/// 버려도 DB 에서 돌던 문장은 남으므로, `job` 의 읽기는 [`read_tx`] 로 연다.
 /// `job` 은 다 읽은 뒤 기다림 없이 보내야 한다 — 그래야 버려진 것이 「하나도 안 보냄」이다. 안에서 이 함수를 다시 부르면 멈춘다.
 pub(super) async fn in_order<T>(job: impl Future<Output = sqlx::Result<T>>) -> sqlx::Result<T> {
     let _order = PUSH_ORDER.lock().await;
@@ -232,6 +239,14 @@ static PUSH_ORDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// 정의 보내기 한 차례가 [`PUSH_ORDER`] 를 쥘 수 있는 시간. 평소에는 짧은 읽기 몇 번이다.
 const PUSH_LIMIT: Duration = Duration::from_secs(10);
 
+/// 차례 안의 읽기를 여는 말. 문장 하나의 시한이 [`PUSH_LIMIT`] 보다 짧아, 멈춘 읽기는 DB 가 먼저 끊고 연결이 풀로 돌아온다.
+const READ_BEGIN: &str = "begin; set local statement_timeout = '5s'";
+
+/// 차례([`in_order`]) 안에서 읽을 트랜잭션 — 시한은 이 트랜잭션에만 걸린다. 다른 풀에서 읽기 전에 닫는다(연결을 둘 쥐지 않게).
+pub(super) async fn read_tx(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+    pool.begin_with(READ_BEGIN).await
+}
+
 /// 요청 밖에서 보내는 일이 실패했을 때 다시 해 보는 간격 — 그 뒤에는 다음 재접속이 다시 보낸다.
 const PUSH_RETRY: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
 
@@ -239,13 +254,25 @@ const PUSH_RETRY: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(1
 pub(super) async fn with_retry<T, F: Future<Output = sqlx::Result<T>>>(
     job: impl Fn() -> F,
 ) -> sqlx::Result<T> {
+    match job().await {
+        Ok(v) => Ok(v),
+        Err(e) => retry_after(e, job).await,
+    }
+}
+
+/// `job` 이 `failed` 로 한 번 실패한 뒤 — [`PUSH_RETRY`] 만큼 쉬며 다시 해 본다. 끝내 안 되면 마지막 오류다.
+async fn retry_after<T, F: Future<Output = sqlx::Result<T>>>(
+    mut failed: sqlx::Error,
+    job: impl Fn() -> F,
+) -> sqlx::Result<T> {
     for wait in PUSH_RETRY {
+        tokio::time::sleep(wait).await;
         match job().await {
             Ok(v) => return Ok(v),
-            Err(_) => tokio::time::sleep(wait).await,
+            Err(e) => failed = e,
         }
     }
-    job().await
+    Err(failed)
 }
 
 /// 정의를 보낸 **뒤에** 부른다 — 대상을 읽고 보내는 사이에 빠진 기기가 있으면 다시 거둔다. 빼는 쪽의 `unassign` 이 우리 `assign` 보다
@@ -253,22 +280,48 @@ pub(super) async fn with_retry<T, F: Future<Output = sqlx::Result<T>>>(
 /// 그 사이 쉬게 한 에이전트는 어느 기기에서도 돌지 않으므로 모두 거둔다.
 ///
 /// 읽기와 보내기를 [`in_order`] 안에서 한다: 그 사이 도로 넣은 기기에는 넣은 쪽의 `assign` 이 이 `unassign` 뒤에 간다.
-/// 거둔 기기를 돌려준다(다시 읽지 못하면 거두지 않고 빈 목록).
+/// 거둔 기기를 돌려준다. 다시 읽지 못하면 빈 목록을 주고, 부른 쪽을 세우지 않게 따로 띄워 다시 해 본다([`retry_after`]).
 pub(super) async fn withdraw_from_removed(
     pool: &PgPool,
     hub: &OperatorHub,
     agent: &str,
     devices: &[String],
 ) -> Vec<String> {
+    let failed = match withdraw_removed_once(pool, hub, agent, devices).await {
+        Ok(gone) => return gone,
+        Err(e) => e,
+    };
+    log("device re-read", &failed);
+    let (pool, hub) = (pool.clone(), hub.clone());
+    let (agent, devices) = (agent.to_owned(), devices.to_vec());
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            let again = || withdraw_removed_once(&pool, &hub, &agent, &devices);
+            if let Err(e) = retry_after(failed, again).await {
+                log("device re-read retry", &e);
+            }
+        },
+    ));
+    vec![]
+}
+
+/// `devices` 가운데 지금 이 에이전트를 돌릴 수 없는 기기에서 거둔다. 언제 다시 해도 된다 — 그때의 기기와 쉬는지를 읽는다.
+async fn withdraw_removed_once(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    devices: &[String],
+) -> sqlx::Result<Vec<String>> {
     in_order(async {
         let now = if resting_among(pool, &[agent.to_owned()]).await?.is_empty() {
-            super::gate_shadow::devices_for(pool, agent).await?
+            super::gate_shadow::targets_in_turn(pool, agent).await?
         } else {
             vec![]
         };
         let gone: Vec<String> = devices
             .iter()
-            .filter(|d| !now.contains(d))
+            .filter(|d| !now.iter().any(|(n, _)| n == *d))
             .cloned()
             .collect();
         for op in &gone {
@@ -277,18 +330,16 @@ pub(super) async fn withdraw_from_removed(
         Ok(gone)
     })
     .await
-    .unwrap_or_else(|e| {
-        log("device re-read", &e);
-        vec![]
-    })
 }
 
 /// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠졌거나 쉬게 된 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
 /// [`withdraw_from_removed`] 와 같은 까닭으로 [`in_order`] 안에서 한다. 다시 읽지 못하면 둘 다 보내지 않는다(기기는 회수하지 않는다).
+/// `conn` 은 정의를 보낸 연결이다 — 그 사이 다시 붙었으면 새 연결에는 보내지 않는다.
 pub(super) async fn finish_resync(
     pool: &PgPool,
     hub: &OperatorHub,
     operator: &str,
+    conn: u64,
     mut sent: Vec<String>,
 ) -> sqlx::Result<()> {
     in_order(async {
@@ -297,12 +348,13 @@ pub(super) async fn finish_resync(
         sent.retain(|a| {
             let stays = now.contains(a) && !resting.contains(a);
             if !stays {
-                hub.send(operator, &super::device_allow::withdraw_frame(a));
+                hub.send_on(operator, conn, &super::device_allow::withdraw_frame(a));
             }
             stays
         });
-        hub.send(
+        hub.send_on(
             operator,
+            conn,
             &json!({ "type": "assign.synced", "agentIds": sent }),
         );
         Ok(())

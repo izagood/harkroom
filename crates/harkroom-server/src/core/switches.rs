@@ -163,7 +163,7 @@ pub const STALL_LADDER: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
+/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(풀리는 때를 실은 한도)이 위임 의무를
 /// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
 /// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
 /// 끄면 새 실패 글은 다시 의무를 닫는다(이미 걸린 예약은 한 번 깨우고 끝난다).
@@ -187,7 +187,7 @@ pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
 
 /// 한도 대기의 지난 시각 물러서기(`quota_wait::stale_wait_ms`). `on` 이면 풀리는 때가 **이미 지난** 한도 실패의 대기 줄을
 /// 늘 1분 뒤가 아니라, 그 스레드에서 같은 에이전트가 최근에 세운 그런 줄 수만큼 벌려(1분 → 2분 → 4분 … 최대 1시간) 세운다.
-/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패·키 하루 상한은 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
+/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패는 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
 /// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 실패부터 다시 1분 뒤다.
 pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
     key: "HARKROOM_QUOTA_WAIT_BACKOFF",
@@ -382,6 +382,7 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    KEY_DEVICES,
     COMMAND_LOOK,
     REPORT_LEDGER,
     PR_LINK,
@@ -393,7 +394,16 @@ pub const REGISTRY: &[Switch] = &[
     QUIET_LINE,
     THREAD_PROGRESS,
     FAILURE_REPEAT,
+    SETTING_CHANGE,
 ];
+
+/// `on` 이면 사람이 지정한 에이전트가 하크룸 설정을 바꾸는 판정이 열린다(`setting_judge`). 권한을 넓히는 스위치라 등급은 카드다.
+pub const SETTING_CHANGE: Switch = Switch {
+    key: "HARKROOM_SETTING_CHANGE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
 /// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다([`super::failure_call`]). 에이전트를 저절로 부르게 되므로 등급은 카드다.
@@ -521,6 +531,15 @@ pub const OWNER_MEMORY: Switch = Switch {
 pub const RELAY_OTHERS: Switch = Switch {
     key: "HARKROOM_RELAY_OTHERS",
     values: &["off", "refuse", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// API 키 줄을 사람이 고른 기기에서만 쓴다(`exec_line_device`). `shadow` 이면 막았을 것만 적고 그대로 두며, `on` 이면 고르기·꺼내기에서
+/// 막는다. 고르지 않은 기기의 턴이 멈출 수 있으므로 등급은 카드다. 서버 전체에 하나로 읽는다.
+pub const KEY_DEVICES: Switch = Switch {
+    key: "HARKROOM_KEY_DEVICES",
+    values: &["off", "shadow", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -839,7 +858,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 48);
+        assert_eq!(REGISTRY.len(), 50);
+        assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
+        assert_eq!(SETTING_CHANGE.default, "off");
+        assert_eq!(SETTING_CHANGE.grade, Grade::Card);
         assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
         assert_eq!(FAILURE_REPEAT.default, "off");
         assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
@@ -892,6 +914,10 @@ mod tests {
         assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
         assert_eq!(RELAY_OTHERS.default, "off");
         assert_eq!(RELAY_OTHERS.grade, Grade::Card);
+        assert_eq!(KEY_DEVICES.key, "HARKROOM_KEY_DEVICES");
+        assert_eq!(KEY_DEVICES.values, ["off", "shadow", "on"]);
+        assert_eq!(KEY_DEVICES.default, "off");
+        assert_eq!(KEY_DEVICES.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);

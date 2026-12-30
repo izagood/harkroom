@@ -451,6 +451,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         let keys = env_turn_keys(&assembled.plan);
         let mcp_path = assembled.plan.mcp_config_path.clone();
         let oc_turn_config = assembled.plan.opencode_turn_config.clone();
+        let shell_env_file = assembled.plan.lane_shell_env.clone();
         let launch = assembled.launch_plan(prep.secrets, false);
         let Assembled {
             files,
@@ -470,11 +471,14 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         });
         let cause = prep.cause.clone();
         let spawn_turn_id = turn_id.to_string();
-        let spawn_lane_env = lane_env.clone();
+        let spawn_lane_env = lane_env
+            .clone()
+            .map(|env| crate::lane_shell_env::with_file(env, shell_env_file.as_deref()));
         // 띄우는 자리에서 감시용 가림 목록을 지을 재료(값은 이 시도의 조립에서만 온다).
         let notice_keys = secrets.turn_key_values.clone();
         let notice_lease = secrets.lease_dir.clone();
         let notice_link = secrets.link.clone();
+        let notice_lane = secrets.lane_values.clone();
         let pat = self.pat;
         let input = AttemptInput {
             plan: launch,
@@ -494,6 +498,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 let keys_ref: Vec<&str> = notice_keys.iter().map(String::as_str).collect();
                 let notice = TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref())
                     .with_link(&notice_link)
+                    .with_values(&notice_lane)
                     .notice_secrets();
                 parts.borrow_mut().spawn(
                     SpawnArgs {

@@ -1,4 +1,5 @@
 //! 구독 풀이 바뀌면 기기가 [다시 시작]·재접속 없이 새 정의(`linePools`)를 받는지 실제 Postgres 와 가짜 기기 셋으로 본다.
+//! 도는 기기를 「쓰는 차례」의 줄에서 정할 때(`run_device`) 정의가 가고 거둬지는 기기도 같은 판에서 본다.
 //! 기기 하나는 배정, 하나는 허용 줄로만 이 에이전트를 돌리고, 셋째는 같은 주인이지만 상관없는 기기다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
@@ -11,7 +12,9 @@ use harkroom_server::core::events::Hub;
 use harkroom_server::core::exec_combo_routes::ExecComboState;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
-use harkroom_server::core::{device_allow, exec_credential_routes, gate_shadow};
+use harkroom_server::core::{
+    agent_disable, device_allow, exec_credential_routes, gate_shadow, run_device,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -89,11 +92,47 @@ async fn assigns(ws: &mut Ws) -> Vec<(String, Vec<String>)> {
     seen
 }
 
-#[tokio::test]
-async fn devices_learn_pool_changes_without_a_restart() {
+async fn lock(pool: &PgPool, sql: &'static str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    tx
+}
+
+/// 이 DB 에 잠금을 기다리는 문장이 있나.
+async fn lock_wait(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "select exists (select 1 from pg_locks where not granted \
+           and database = (select oid from pg_database where datname = current_database()))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn waiting(pool: &PgPool) {
+    for _ in 0..200 {
+        if lock_wait(pool).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("잠금을 기다리지 않는다");
+}
+
+/// 시험마다 새로 세우는 판 — 사람 하나, 에이전트 하나, 기기 셋(배정 · 허용 줄만 · 상관없음).
+struct World {
+    pool: PgPool,
+    base: String,
+    human: String,
+    sess: String,
+    bot: String,
+    ops: Vec<(String, String)>,
+}
+
+async fn world() -> Option<World> {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
-        return;
+        return None;
     };
     let pool = PgPool::connect(&url).await.unwrap();
     let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
@@ -127,7 +166,7 @@ async fn devices_learn_pool_changes_without_a_restart() {
     )
     .await;
 
-    // 운영과 같은 스위치 — 프로세스에 하나라 이 파일에는 시험이 하나뿐이다.
+    // 운영과 같은 스위치 — 프로세스에 하나다(nextest 는 시험마다 프로세스를 따로 띄운다).
     cred_tier::enable(cred_tier::Mode::On);
     gate_shadow::enable(write.clone(), true);
     device_allow::enable(write.clone());
@@ -163,6 +202,7 @@ async fn devices_learn_pool_changes_without_a_restart() {
             },
             auth(),
             cors,
+            false,
             false,
             false,
         )
@@ -201,7 +241,29 @@ async fn devices_learn_pool_changes_without_a_restart() {
         &[&bot, &ops[1].0, &human],
     )
     .await;
+    Some(World {
+        pool,
+        base,
+        human,
+        sess,
+        bot,
+        ops,
+    })
+}
 
+#[tokio::test]
+async fn devices_learn_pool_changes_without_a_restart() {
+    let Some(World {
+        pool,
+        base,
+        human,
+        sess,
+        bot,
+        ops,
+    }) = world().await
+    else {
+        return;
+    };
     // 둘째·셋째 기기에만 풀이 있다. 아직 아무 줄에도 안 넣었으니 정의에 풀이 없다.
     let mut one = hello(&base, &ops[0].1, json!([])).await;
     let mut two = hello(&base, &ops[1].1, json!(["team"])).await;
@@ -264,4 +326,162 @@ async fn devices_learn_pool_changes_without_a_restart() {
     let (s, b) = req(&base, Method::DELETE, &gone, &sess, "").await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     assert_eq!(assigns(&mut one).await, plain);
+
+    // 줄을 지우는 커밋의 답을 기다리다 요청이 끊겨도, 지워졌으면 기기가 안다.
+    one.close(None).await.unwrap();
+    let mut one = hello(&base, &ops[0].1, json!(["team"])).await;
+    assert_eq!(assigns(&mut one).await, plain);
+    let line = id(
+        &pool,
+        "select id::text from exec_credential where kind = 'pool' and pool_name = 'team' and owner_account_id = $1::uuid",
+        &[&human],
+    )
+    .await;
+    let path = format!("/exec/agents/{bot}/credentials/{line}");
+    let (s, b) = req(&base, Method::PUT, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(assigns(&mut one).await, with);
+    for sql in [
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        "create constraint trigger hold_commit after delete on exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+    ] {
+        run(&pool, sql, &[]).await;
+    }
+    let tx = lock(&pool, "select pg_advisory_xact_lock(77)").await;
+    let (b2, s2) = (base.clone(), sess.clone());
+    let gone = format!("/exec/credentials/{line}");
+    let job = tokio::spawn(async move { req(&b2, Method::DELETE, &gone, &s2, "").await });
+    waiting(&pool).await;
+    job.abort();
+    let _ = job.await;
+    assert!(assigns(&mut one).await.is_empty());
+    tx.rollback().await.unwrap();
+    assert_eq!(assigns(&mut one).await, plain);
+
+    // 풀 목록 읽기가 멈추면 목록이 빠진 정의를 보내지 않고 오류로 끝난다 — 버려진 읽기도 DB 에 남지 않는다.
+    let tx = lock(
+        &pool,
+        "lock table agent_exec_credential in access exclusive mode",
+    )
+    .await;
+    let hub = process_hub().unwrap();
+    let push = agent_disable::push_lines(&pool, &hub, &bot, None);
+    let (sent, ()) = tokio::join!(push, waiting(&pool));
+    assert!(sent.is_err());
+    assert!(!lock_wait(&pool).await, "버려진 읽기가 DB 에 남았다");
+    tx.rollback().await.unwrap();
+    assert!(assigns(&mut one).await.is_empty());
+}
+
+/// 조용해질 때까지 온 정의 프레임 — `assign` 은 풀 표지까지(`assign`·`assign+pool`), `synced` 는 이 에이전트가 들었을 때만.
+async fn told(ws: &mut Ws, bot: &str) -> Vec<&'static str> {
+    let mut seen = Vec::new();
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(1500), ws.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+        let mine = v["agentId"] == bot;
+        match v["type"].as_str().unwrap() {
+            "assign" if mine && v["definition"]["runnerPool"] == true => seen.push("assign+pool"),
+            "assign" if mine => seen.push("assign"),
+            "unassign" if mine => seen.push("unassign"),
+            "assign.synced" if v["agentIds"].as_array().unwrap().contains(&json!(bot)) => {
+                seen.push("synced")
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// 줄에서 정하면: 풀이 있는 기기 전부가 정의를 받고, 풀·로그인·줄이 빠진 기기는 바로 거둬진다. 배정은 어느 쪽도 바꾸지 않는다.
+#[tokio::test]
+async fn turned_on_definitions_follow_the_lines() {
+    let Some(World {
+        pool,
+        base,
+        human,
+        sess,
+        bot,
+        ops,
+    }) = world().await
+    else {
+        return;
+    };
+    run_device::enable(pool.clone());
+    let mut one = hello(&base, &ops[0].1, json!([])).await;
+    let mut two = hello(&base, &ops[1].1, json!(["team"])).await;
+    let mut three = hello(&base, &ops[2].1, json!(["team"])).await;
+    macro_rules! all {
+        () => {
+            tokio::join!(
+                told(&mut one, &bot),
+                told(&mut two, &bot),
+                told(&mut three, &bot)
+            )
+        };
+    }
+    // 목록이 비었다 — 배정·허용 줄이 있어도 보내지 않는다.
+    assert_eq!(all!(), (vec![], vec![], vec![]));
+
+    let line = id(
+        &pool,
+        "select id::text from exec_credential where kind = 'pool' and pool_name = 'team' and owner_account_id = $1::uuid",
+        &[&human],
+    )
+    .await;
+    let path = format!("/exec/agents/{bot}/credentials/{line}");
+    let (s, b) = req(&base, Method::PUT, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let pushed = vec!["assign+pool"];
+    // 배정됐지만 풀이 없는 기기는 받지 않는다(남아 있던 것이 있으면 거둔다).
+    assert_eq!(all!(), (vec!["unassign"], pushed.clone(), pushed.clone()));
+
+    // 배정 기기에 풀이 생기고, 둘째 기기의 로그인이 모두 풀린다 — 각각 그 기기에만 간다.
+    say(
+        &mut one,
+        json!({ "type": "account.pools", "accountPools": { "claude-code": ["team"] } }),
+    )
+    .await;
+    say(
+        &mut two,
+        json!({ "type": "account.pools", "accountPools": { "claude-code": ["team"] },
+            "accountPoolSizes": { "claude-code": { "team": { "accounts": 1, "usable": 0 } } } }),
+    )
+    .await;
+    assert_eq!(all!(), (vec!["assign"], vec!["unassign"], vec![]));
+
+    // 배정을 풀어도 풀이 있는 기기는 계속 돈다.
+    let assignment = format!("/accounts/agents/{bot}/assignment");
+    let (s, b) = req(&base, Method::DELETE, &assignment, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(all!(), (vec![], vec!["unassign"], vec![]));
+
+    // 다시 붙으면 셈에 든 것만 묶음에 실린다.
+    one.close(None).await.unwrap();
+    let mut one = hello(&base, &ops[0].1, json!(["team"])).await;
+    assert_eq!(told(&mut one, &bot).await, ["assign+pool", "synced"]);
+
+    // [다시 시작]도 셈에 든 기기로만 간다.
+    let restart = format!("/accounts/agents/{bot}/restart");
+    let (s, b) = req(&base, Method::POST, &restart, &sess, "{}").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (a, b, c) = tokio::join!(
+        told(&mut one, &bot),
+        told(&mut two, &bot),
+        told(&mut three, &bot)
+    );
+    assert_eq!((a, b, c), (pushed.clone(), vec![], pushed));
+
+    // 줄을 빼면 모두 거둔다.
+    let (s, b) = req(&base, Method::DELETE, &path, &sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let gone = vec!["unassign"];
+    let (a, b, c) = tokio::join!(
+        told(&mut one, &bot),
+        told(&mut two, &bot),
+        told(&mut three, &bot)
+    );
+    assert_eq!((a, b, c), (gone.clone(), gone.clone(), gone));
 }
