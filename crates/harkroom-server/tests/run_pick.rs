@@ -189,25 +189,49 @@ impl X {
 
     /// 러너가 올리는 실패 글 — 선 글의 본문.
     async fn fail(&self, root: &str) -> String {
-        self.fail_from(root, None).await
+        self.fail_from(root, None, None).await
     }
 
-    async fn fail_from(&self, root: &str, cause: Option<&str>) -> String {
+    async fn fail_from(&self, root: &str, cause: Option<&str>, turn: Option<&str>) -> String {
         let post = PostState {
             read: self.pool.clone(),
             write: self.pool.clone(),
             implicit_ok: true,
         };
         let args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
-                           "code": "provider_lane", "laneCode": "combo_unusable" });
-        let out = answer_fail(&post, &self.me(), &args, cause, None, true)
+                           "waitUntil": "2999-01-01T00:00:00+09:00", "code": "provider_lane", "laneCode": "combo_unusable" });
+        let out = answer_fail(&post, &self.me(), &args, cause, turn, true)
             .await
             .expect("failure post");
         assert!(!out.contains("\"isError\":true"), "{out}");
         one(
             &self.pool,
-            "select body from message where thread_root_id = $1::uuid and author_id = $2::uuid order by seq desc limit 1",
+            "select body from message where thread_root_id = $1::uuid and author_id = $2::uuid and meta->>'kind' = 'failure' order by seq desc limit 1",
             &[root, &self.bot],
+        )
+        .await
+    }
+}
+
+impl X {
+    /// 이 스레드의 마지막 실패 글에 실린 멈춤 재료.
+    async fn stop_meta(&self, root: &str) -> Value {
+        sqlx::query_scalar(
+            "select coalesce(meta->'failure'->'turnPick', 'null'::jsonb) from message \
+              where thread_root_id = $1::uuid and author_id = $2::uuid and meta->>'kind' = 'failure' order by seq desc limit 1",
+        )
+        .bind(root)
+        .bind(&self.bot)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn waits(&self) -> String {
+        one(
+            &self.pool,
+            "select count(*)::text from agent_wake where account_id = $1::uuid and canceled_at is null",
+            &[&self.bot],
         )
         .await
     }
@@ -338,6 +362,8 @@ impl X {
 
 #[tokio::test]
 async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — nextest 는 시험마다 프로세스가 따로다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
     let Some(x) = setup().await else { return };
     let first = x.pool_line("rp-first", "1", "0").await;
     let last = x.pool_line("rp-last", "2", "1").await;
@@ -412,10 +438,21 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
     );
     assert_eq!(x.picks().await, "0");
     assert_eq!(
+        x.stop_meta(&root).await,
+        json!({ "name": "rp-last", "miss": "limited" })
+    );
+    assert_eq!(
+        x.waits().await,
+        "0",
+        "멈춘 부름은 기다렸다 다시 뜨지 않는다"
+    );
+    assert_eq!(
         x.fail(&root).await,
         "러너 글",
         "지정이 없으면 러너 글 그대로"
     );
+    assert_eq!(x.stop_meta(&root).await, Value::Null);
+    assert_eq!(x.waits().await, "1", "지정이 없는 한도 실패는 기다린다");
     x.unlimit().await;
 
     // ── 4-1. 다른 스레드에서 불린 턴과 불린 글을 모르는 턴은 지정도 거두기도 못 하고, 실패 글로도 지정을 끝내지 못한다.
@@ -428,7 +465,9 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
         let none = turn_credential::answer(&x.pool, &x.write, &x.me(), &args, None).await;
         assert!(none.unwrap().contains("other_thread"));
     }
-    assert_eq!(x.fail_from(&root, Some(&far)).await, "러너 글");
+    assert_eq!(x.fail_from(&root, Some(&far), None).await, "러너 글");
+    let turn = Some("00000000-0000-4000-8000-000000000003");
+    assert_eq!(x.fail_from(&root, None, turn).await, "러너 글");
     assert_eq!(x.picks().await, "1");
 
     // ── 4-2. 주인이 시킨 턴의 지정은 다른 사람이 시킨 턴이 덮거나 거두지 못한다. 주인이 시킨 턴은 된다.

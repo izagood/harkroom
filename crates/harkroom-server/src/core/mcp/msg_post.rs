@@ -706,8 +706,17 @@ async fn model_mismatch(
     })
 }
 
-/// 이 스레드의 턴에 지정된 연결을 끝내고, 「꼭 이 연결로」 때문에 못 돈 턴이면 (실패 글, 연결 줄 id). `refused` 는 러너가 자격 거절로
-/// 알린 실패인가 — 이미 시작한 턴은 그때만 이 까닭이다. 다른 스레드에서 불린 턴(`cause`)의 실패 글은 이 스레드의 지정을 건드리지 않는다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+/// 「꼭 이 연결로」 때문에 돌지 못한 턴.
+struct PickStop {
+    body: String,
+    credential: Option<String>,
+    name: Option<String>,
+    miss: Option<crate::core::cred_tier::Miss>,
+}
+
+/// 이 스레드의 턴에 지정된 연결을 끝내고, 「꼭 이 연결로」 때문에 못 돈 턴이면 그 까닭. `refused` 는 러너가 자격 거절로 알린 실패인가 —
+/// 이미 시작한 턴은 그때만 이 까닭이다. 지정은 이 스레드에서 불린 턴과 러너의 실패 글만 끝낸다. 못 읽으면 `None`: 러너가 적은 글이
+/// 그대로 선다.
 async fn turn_pick_failed(
     w: &sqlx::PgPool,
     agent: &str,
@@ -715,16 +724,19 @@ async fn turn_pick_failed(
     channel: &str,
     refused: bool,
     cause: Option<&str>,
-) -> Option<(String, Option<String>)> {
+    turn: Option<&str>,
+) -> Option<PickStop> {
     use crate::core::{cred_tier, run_pick};
     let read = async {
         if !run_pick::on(agent) {
             return Ok(None);
         }
-        // 원인 글이 없는 것은 러너가 스스로 올린 실패다.
-        if let Some(c) = cause
-            && !run_pick::in_thread(w, c, root).await?
-        {
+        // 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패다.
+        let ours = match cause {
+            Some(c) => run_pick::in_thread(w, c, root).await?,
+            None => turn.is_none(),
+        };
+        if !ours {
             return Ok(None);
         }
         // 지우기 전에 까닭을 읽는다.
@@ -735,8 +747,12 @@ async fn turn_pick_failed(
         if !s.required || (s.started && !refused) {
             return Ok(None);
         }
-        let body = run_pick::fail_body(s.name.as_deref(), miss);
-        Ok::<_, sqlx::Error>(Some((body, s.credential_id)))
+        Ok::<_, sqlx::Error>(Some(PickStop {
+            body: run_pick::fail_body(s.name.as_deref(), miss),
+            credential: s.credential_id,
+            name: s.name,
+            miss,
+        }))
     };
     read.await.unwrap_or_else(|e| {
         eprintln!(
@@ -745,6 +761,21 @@ async fn turn_pick_failed(
         );
         None
     })
+}
+
+/// 앱이 「꼭 이 연결로」 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
+/// 까닭은 이것 하나라 모델 짝 재료는 뺀다.
+fn put_turn_pick(meta: &mut Map<String, Value>, stop: &PickStop) {
+    if let Some(Value::Object(failure)) = meta.get_mut("failure") {
+        failure.remove("modelMismatch");
+        failure.insert(
+            "turnPick".into(),
+            serde_json::json!({
+                "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
+                "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
+            }),
+        );
+    }
 }
 
 /// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다. `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지
@@ -1022,20 +1053,25 @@ pub async fn answer_fail(
     if operator
         && me.kind == "agent"
         && let Some(root) = f.args.post.thread_root.clone()
-        && let Some((body, line)) = turn_pick_failed(
+        && let Some(stop) = turn_pick_failed(
             &st.write,
             &me.id,
             &root,
             &f.args.channel,
             f.lane_code == Some("combo_unusable"),
             cause,
+            turn,
         )
         .await
     {
-        f.args.post.body = body;
-        if let Some(c) = line {
-            put_credential(&mut meta, &c);
+        put_turn_pick(&mut meta, &stop);
+        if let Some(c) = &stop.credential {
+            put_credential(&mut meta, c);
         }
+        f.args.post.body = stop.body;
+        // 멈춘 채 끝난 부름이다 — 한도가 풀리는 때가 실려 있어도 기다렸다 다시 뜨지 않는다.
+        f.wait_until_ms = None;
+        f.wait_only = false;
     }
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리
