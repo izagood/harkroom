@@ -136,6 +136,58 @@ void main() {
     expect(calls.last, 'POST /setting-approvals/m1/approve {"digest":"d1"}');
   });
 
+  testWidgets('쓰는 차례는 지금과 바꾼 뒤를 줄마다 회사·개인과 함께 적는다', (tester) async {
+    detail = () => _json({
+          ..._edit,
+          'why': ['pool_crosses'],
+          'changes': [
+            {
+              'action': 'agent.updated', 'agentId': 'ag1', 'name': 'builder',
+              'fields': {
+                'pool': {
+                  'before': [{'id': 'a', 'name': 'pool a1', 'kind': 'pool', 'pool': 'main', 'side': 'company', 'order': 1}],
+                  'after': [
+                    {'id': 'b', 'name': 'pool b2', 'kind': 'pool', 'pool': 'home', 'side': 'personal', 'order': 1},
+                    {'id': 'c', 'name': 'local', 'kind': 'local', 'anyDevice': true, 'order': 2},
+                    {'id': 'd', 'name': 'claude-code login 11e413', 'kind': 'local', 'side': 'company', 'order': 3},
+                    {'id': 'e', 'name': 'theirs', 'kind': 'pool', 'order': 4},
+                  ],
+                },
+              },
+            },
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('쓰는 차례'), findsOneWidget);
+    expect(find.text('1. main (pool a1) · 회사'), findsOneWidget);
+    expect(
+      find.text('1. home (pool b2) · 개인\n2. 돌릴 기기에 로그인한 계정 · 회사/개인 표시 없음\n'
+          '3. 기기 로그인 (claude-code login 11e413) · 회사\n4. theirs · 회사/개인 모름'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('한 묶음에 줄이 둘이면 지금과 바꾼 뒤를 모두 단계로 적는다', (tester) async {
+    Map<String, Object?> line(String name, int order) => {'id': name, 'name': name, 'kind': 'pool', 'side': 'company', 'order': order};
+    detail = () => _json({
+          ..._edit,
+          'why': ['pool_crosses'],
+          'changes': [
+            {
+              'action': 'agent.updated', 'agentId': 'ag1', 'name': 'builder',
+              'fields': {
+                'pool': {'before': [line('A', 1), line('B', 2)], 'after': [line('A', 1), line('B', 1)]},
+              },
+            },
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('1단계 · A · 회사\n2단계 · B · 회사'), findsOneWidget);
+    expect(find.text('1단계 · A · 회사\n1단계 · B · 회사'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
   testWidgets('지우기는 함께 사라지는 것을 적고, 세지 못한 것은 모름이라고 한다', (tester) async {
     detail = () => _json(_delete);
     await show(tester, {});

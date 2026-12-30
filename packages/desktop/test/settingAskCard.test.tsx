@@ -95,6 +95,26 @@ describe('SettingAskCard', () => {
     expect(screen.getByTestId('setting-ask-field-channels').textContent).toContain('(없음) → 에서내가 볼 수 없는 채널');
   });
 
+  it('쓰는 차례는 지금과 바꾼 뒤를 줄마다 회사·개인과 함께 적는다', async () => {
+    const pool = {
+      before: [{ id: 'a', name: 'pool a1', kind: 'pool', pool: 'main', side: 'company', order: 1 }],
+      after: [{ id: 'b', name: 'pool b2', kind: 'pool', pool: 'home', side: 'personal', order: 1 }, { id: 'c', name: 'local', kind: 'local', anyDevice: true, order: 2 }, { id: 'd', name: 'claude-code login 11e413', kind: 'local', side: 'company', order: 3 }, { id: 'e', name: 'theirs', kind: 'pool', order: 4 }],
+    };
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['pool_crosses'], changes: [{ action: 'agent.updated', agentId: 'x', name: 'old-bot', fields: { pool } }] })) });
+    show(card());
+    const text = (await screen.findByTestId('setting-ask-field-pool')).textContent;
+    expect(text).toBe('쓰는 차례지금1. main (pool a1) · 회사바꾼 뒤1. home (pool b2) · 개인2. 돌릴 기기에 로그인한 계정 · 회사/개인 표시 없음3. 기기 로그인 (claude-code login 11e413) · 회사4. theirs · 회사/개인 모름');
+  });
+
+  it('한 묶음에 줄이 둘이면 지금과 바꾼 뒤를 모두 단계로 적는다', async () => {
+    const line = (name: string, order: number) => ({ id: name, name, kind: 'pool', side: 'company', order });
+    const pool = { before: [line('A', 1), line('B', 2)], after: [line('A', 1), line('B', 1)] };
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['pool_crosses'], changes: [{ action: 'agent.updated', agentId: 'x', name: 'old-bot', fields: { pool } }] })) });
+    show(card());
+    const text = (await screen.findByTestId('setting-ask-field-pool')).textContent;
+    expect(text).toBe('쓰는 차례지금1단계 · A · 회사2단계 · B · 회사바꾼 뒤1단계 · A · 회사1단계 · B · 회사');
+  });
+
   it('지우기는 함께 사라지는 것을 적고, 세지 못한 것은 모름이라고 한다', async () => {
     setup({ settingApproval: vi.fn(async () => DELETE) });
     show(card());

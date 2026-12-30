@@ -157,6 +157,16 @@ abstract class Strings {
   String get settingAskClosedChanged;
   String get settingAskClosedRevoked;
   String get settingAskFieldChannels;
+  String get settingAskFieldPool;
+  String get settingAskNow;
+  String get settingAskNext;
+  String get settingAskSideCompany;
+  String get settingAskSidePersonal;
+  String get settingAskSideNone;
+  String get settingAskSideUnknown;
+  String get settingAskAnyDevice;
+  String settingAskDeviceLogin(String name);
+  String settingAskTier(int n);
   String get settingAskActionChannelMemberAdded;
   String get settingAskActionChannelMemberRemoved;
 
@@ -3201,6 +3211,14 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskClosedChanged': s.settingAskClosedChanged,
       'settingAskClosedRevoked': s.settingAskClosedRevoked,
       'settingAskFieldChannels': s.settingAskFieldChannels,
+      'settingAskFieldPool': s.settingAskFieldPool,
+      'settingAskNow': s.settingAskNow,
+      'settingAskNext': s.settingAskNext,
+      'settingAskSideCompany': s.settingAskSideCompany,
+      'settingAskSidePersonal': s.settingAskSidePersonal,
+      'settingAskSideNone': s.settingAskSideNone,
+      'settingAskSideUnknown': s.settingAskSideUnknown,
+      'settingAskAnyDevice': s.settingAskAnyDevice,
       'settingAskActionChannelMemberAdded': s.settingAskActionChannelMemberAdded,
       'settingAskActionChannelMemberRemoved': s.settingAskActionChannelMemberRemoved,
     };

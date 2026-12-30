@@ -9,6 +9,7 @@ use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_combo_routes::ExecComboState;
 use harkroom_server::core::exec_credential as xc;
 use harkroom_server::core::exec_credential_routes;
+use harkroom_server::core::operator_pools::PRESENCE_UPSERT_SQL;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -173,11 +174,11 @@ impl X {
             .unwrap()
     }
 
-    async fn crosses(&self, agent: &str, after: &[&str]) -> Option<bool> {
+    async fn crosses(&self, agent: &str, person: &str, after: &[&str]) -> Option<bool> {
         let after: Vec<String> = after.iter().map(|s| s.to_string()).collect();
         // 쓰기 역할로 — 줄 잠금이 이 기능의 GRANT 로 서는지 함께 본다.
         let mut tx = self.write.begin().await.unwrap();
-        crosses(&mut tx, agent, &after).await.unwrap()
+        crosses(&mut tx, agent, person, &after).await.unwrap()
     }
 }
 
@@ -383,23 +384,32 @@ async fn a_change_is_direct_only_within_one_marked_side() {
     }
 
     // 한 번도 정하지 않은 에이전트는 도는 기기의 로그인으로 돈다 — 어느 쪽인지 모른다.
-    assert_eq!(x.crosses(&bot, &[&c1]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1]).await, None);
     x.uses(&bot, &[&c1]).await;
-    assert_eq!(x.crosses(&bot, &[&c2, &c1]).await, Some(false));
-    assert_eq!(x.crosses(&bot, &[&p1]).await, Some(true));
-    assert_eq!(x.crosses(&bot, &[&c1, &p1]).await, Some(true));
-    assert_eq!(x.crosses(&bot, &[&bare]).await, None);
-    assert_eq!(x.crosses(&bot, &[&c1, &bare]).await, None);
-    assert_eq!(x.crosses(&bot, &[]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c2, &c1]).await, Some(false));
+    assert_eq!(x.crosses(&bot, &owner, &[&p1]).await, Some(true));
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, &p1]).await, Some(true));
+    assert_eq!(x.crosses(&bot, &owner, &[&bare]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, &bare]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[]).await, None);
     let ghost = "00000000-0000-4000-8000-000000000000";
-    assert_eq!(x.crosses(&bot, &[&c1, ghost]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, ghost]).await, None);
     // 지금 쓰는 쪽에 표시가 없어도 모른다.
     x.uses(&bot, &[&c1, &bare]).await;
-    assert_eq!(x.crosses(&bot, &[&c1]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1]).await, None);
     // 표시를 지우면 그때부터 모른다.
     x.uses(&bot, &[&c1]).await;
     x.mark("ac-owner", &c1, Value::Null).await;
-    assert_eq!(x.crosses(&bot, &[&c2]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c2]).await, None);
+    // 남이 주인인 키 줄의 표시는 믿지 않는다 — 넣을 때도, 이미 쓰고 있을 때도.
+    let other = x.human("ac-other", "member").await;
+    let (theirs, _) = x.key_line(&other, "ac-five").await;
+    let s = x.mark("ac-other", &theirs, json!("company")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    x.uses(&bot, &[&c2]).await;
+    assert_eq!(x.crosses(&bot, &owner, &[&c2, &theirs]).await, None);
+    x.uses(&bot, &[&c2, &theirs]).await;
+    assert_eq!(x.crosses(&bot, &owner, &[&c2]).await, None);
 }
 
 #[tokio::test]
@@ -433,4 +443,77 @@ async fn pointing_a_key_line_elsewhere_clears_its_mark() {
     .await;
     assert_eq!(x.side(&line).await, None);
     assert_eq!(x.side(&kept).await.as_deref(), Some("personal"));
+}
+
+#[tokio::test]
+async fn a_new_device_on_a_marked_pool_clears_the_mark() {
+    let Some(x) = setup().await else { return };
+    let owner = x.human("ap-owner", "member").await;
+    let (first, second) = (
+        x.device("ap-first", &owner).await,
+        x.device("ap-second", &owner).await,
+    );
+    let line = x.pool_line(&first, "ap-pool").await;
+    let other = x.pool_line(&first, "ap-other").await;
+    // 표시 칸의 GRANT 가 없는 자리에서도 지워지는지는 트리거가 맡는다 — 기기 보고가 쓰는 문장 그대로 쓴다.
+    let report = async |device: &str, usable: i32| {
+        sqlx::query(PRESENCE_UPSERT_SQL)
+            .bind(device)
+            .bind("claude-code")
+            .bind("ap-pool")
+            .bind(usable)
+            .bind(4)
+            .execute(&x.pool)
+            .await
+            .unwrap();
+    };
+    report(&first, 1).await;
+    for l in [&line, &other] {
+        x.mark("ap-owner", l, json!("personal")).await;
+    }
+    report(&first, 2).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("personal"));
+    report(&second, 1).await;
+    assert_eq!(x.side(&line).await, None);
+    assert_eq!(x.side(&other).await.as_deref(), Some("personal"));
+    // 다시 적으면 두 기기가 수를 보고해도 남는다.
+    x.mark("ap-owner", &line, json!("company")).await;
+    report(&first, 3).await;
+    report(&second, 3).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("company"));
+}
+
+#[tokio::test]
+async fn a_key_value_from_someone_else_clears_the_mark() {
+    let Some(x) = setup().await else { return };
+    let owner = x.human("an-owner", "member").await;
+    let bot = x.agent("an-bot", &owner).await;
+    let (line, link) = x.key_line(&owner, "an-key").await;
+    let (kept, _) = x.key_line(&owner, "an-kept").await;
+    let secret = x
+        .id(
+            "select secret_id::text from exec_key_link where id = $1::uuid",
+            &[&link],
+        )
+        .await;
+    for l in [&line, &kept] {
+        x.mark("an-owner", l, json!("company")).await;
+    }
+    let put = async |version: i32, by: Option<&str>| {
+        sqlx::query("insert into secret_version(secret_id, version, sealed, size_bytes, created_by) values ($1::uuid, $2, 'x', 1, $3::uuid)")
+            .bind(&secret)
+            .bind(version)
+            .bind(by)
+            .execute(&x.write)
+            .await
+            .unwrap();
+    };
+    put(1, Some(&owner)).await;
+    assert_eq!(x.side(&line).await.as_deref(), Some("company"));
+    for (version, by) in [(2, Some(bot.as_str())), (3, None)] {
+        x.mark("an-owner", &line, json!("company")).await;
+        put(version, by).await;
+        assert_eq!(x.side(&line).await, None, "{by:?}");
+    }
+    assert_eq!(x.side(&kept).await.as_deref(), Some("company"));
 }

@@ -2952,10 +2952,11 @@ async fn main() {
                     setting_delegate::enable();
                     // 바꾸는 도구 — 권한이 빠지면 지정·판정은 두고 도구만 닫는다.
                     use harkroom_server::core::{
-                        agent_create, channel_members, grant_keep, setting_apply,
+                        agent_create, channel_members, grant_keep, setting_apply, setting_pool,
                     };
                     let needed = [
                         setting_apply::PRIVILEGES,
+                        setting_pool::PRIVILEGES,
                         agent_create::AGENT_CREATE_PRIVILEGES,
                         agent_create::AGENT_PATCH_PRIVILEGES,
                         agent_create::AGENT_RENAME_PRIVILEGES,

@@ -299,6 +299,7 @@ pub mod setting_change;
 pub mod setting_delegate;
 pub mod setting_guard;
 pub mod setting_judge;
+pub mod setting_pool;
 pub mod settings_rest;
 pub mod shared_instructions;
 pub mod shared_instructions_apply;
