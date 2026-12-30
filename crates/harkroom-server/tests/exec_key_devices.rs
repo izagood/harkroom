@@ -809,8 +809,13 @@ async fn turned_on_a_key_opens_only_on_a_device_it_was_given() {
     assert_eq!(e.pick(&e.a).await, "key");
     assert_eq!(e.key_on("kd-a", &e.a).await.0, 200);
     assert_eq!(named("kd-a", &e.a).await, 200);
+    assert!(e.status(&e.a).await.0.get("keyDevicesRun").is_none());
 
     run_device::enable(e.pool.clone());
+    // 앱은 이 칸으로 「고를 때까지 돌지 않는다」와 「고르면 그 기기에서 돈다」를 안다.
+    let line = e.status(&e.a).await.0;
+    assert_eq!(line["keyDevices"], Value::Null);
+    assert_eq!(line["keyDevicesRun"], json!(true));
     // 구독 풀이 있어 두 기기 모두 이 에이전트를 돌리지만, 키는 기기를 고를 때까지 닫힌다.
     for (name, d) in [("kd-a", &e.a), ("kd-b", &e.b)] {
         assert_eq!(e.pick(d).await, "sub", "{name}");

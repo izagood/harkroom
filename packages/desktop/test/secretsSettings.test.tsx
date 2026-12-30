@@ -526,6 +526,17 @@ describe('정지된 부여 다시 허락', () => {
     expect(await within(dlg).findByText(/alpha 는 정해진 실행 기기가 없다/)).toBeTruthy();
   });
 
+  it('기본 기기에서 돌지 않는 에이전트에게 주면(operator_not_allowed) 다음에 할 일을 말한다', async () => {
+    setup({ putSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'that operator cannot run this agent'); }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    await screen.findByTestId('secret-grant-alpha');
+    pickAgent('gamma');
+    fireEvent.click(screen.getByRole('button', { name: '주기' }));
+    expect(await screen.findByText(/지금 실행 기기에서 돌지 않아 주지 못했다.*「쓰는 차례」/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('that operator');
+  });
+
   it('비밀을 준 기기에서 돌지 않으면(operator_not_allowed) 거두고 다시 주라고 말한다', async () => {
     setup({ ...machines, listSecretGrants: vi.fn(async () => [paused()]), reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
     render(<SecretsSettings />);

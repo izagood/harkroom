@@ -586,6 +586,7 @@ function useExplain() {
         case 'not_own_agent': return t('secrets.errNotOwnAgent');
         case 'secret_expired': return t('secrets.errExpired');
         case 'not_assigned': return t('secrets.errNotAssigned');
+        case 'operator_not_allowed': return t('secrets.errDevice');
         default: break;
       }
       if (err.status === 403) return t('secrets.errForbidden');
@@ -1208,6 +1209,7 @@ function accessText(t: ReturnType<typeof useT>, r: SecretAccessView): string {
     grant_suspended: t('secrets.why.suspended'), secret_expired: t('secrets.why.expired'), rate_limited: t('secrets.why.rateLimited'),
     lease_invalid: t('secrets.why.lease'), not_own_agent: t('secrets.why.notOwnAgent'), owner_inactive: t('secrets.why.ownerInactive'),
     step_up_required: t('secrets.why.stepUp'),
+    operator_not_allowed: t('secrets.why.deviceNotRunning'), device_check_failed: t('secrets.why.deviceUnchecked'), key_device: t('secrets.why.keyDevice'),
   };
   return t('secrets.accessDenied', { why: (r.reason && known[r.reason]) ?? r.reason ?? '?' });
 }

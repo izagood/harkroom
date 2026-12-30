@@ -1048,7 +1048,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <KeyDevicesForm agentId={agentId} credentialId={row.id} name={name} status={status}
                   choices={data.opsState === 'failed' ? null : [...data.ops.values()].filter((o) => data.myOperators.has(o.id) && o.revokedAt == null).map((o) => ({
                     id: o.id, name: data.opNames.get(o.id) ?? noName, live: live(o.id), current: o.id === runsOnOperatorId,
-                    runsAgent: status.devices.some((d) => d.operatorId === o.id),
+                    runsAgent: status.keyDevicesRun === true || status.devices.some((d) => d.operatorId === o.id),
                   }))}
                   onDirty={setKeyFormDirty}
                   onStale={() => void load(true)}
