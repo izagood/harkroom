@@ -4,6 +4,7 @@
 --   다시 띄울 때(한도·연결 끊김 뒤 다시 시도)는 같은 지정을 따르고, 그 부름이 닫히면 지정도 끝난다. `set_cause_id` 는 지정을 적은 턴의
 --   글이다 — 그 턴 자신은 따르지 않는다.
 --   `credential_id` 는 연결이 지워지면 비운다(줄은 남긴다): 「꼭 이 연결로」가 말없이 다른 연결로 도는 일이 없게.
+--   `set_by_owner` 는 에이전트의 주인이 시킨 턴이 적은 지정인가다. 아직 안 쓴 그런 지정은 주인이 시킨 턴만 바꾼다.
 --   모델·기기를 고르게 되면 이 표에 칸을 더한다.
 -- - `agent_credential_pref`: 에이전트의 선호 연결 종류. 줄이 없으면 정하지 않은 것이다. 사람만 적는다.
 --
@@ -15,6 +16,7 @@ create table turn_run_pick (
   credential_id  uuid references exec_credential(id) on delete set null,
   required       boolean not null default false,
   set_cause_id   uuid,
+  set_by_owner   boolean not null default false,
   used_cause_id  uuid,
   set_at         timestamptz not null default now(),
   primary key (agent_id, thread_root_id)

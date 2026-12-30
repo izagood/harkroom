@@ -189,6 +189,10 @@ impl X {
 
     /// 러너가 올리는 실패 글 — 선 글의 본문.
     async fn fail(&self, root: &str) -> String {
+        self.fail_from(root, None).await
+    }
+
+    async fn fail_from(&self, root: &str, cause: Option<&str>) -> String {
         let post = PostState {
             read: self.pool.clone(),
             write: self.pool.clone(),
@@ -196,7 +200,7 @@ impl X {
         };
         let args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
                            "code": "provider_lane", "laneCode": "combo_unusable" });
-        let out = answer_fail(&post, &self.me(), &args, None, None, true)
+        let out = answer_fail(&post, &self.me(), &args, cause, None, true)
             .await
             .expect("failure post");
         assert!(!out.contains("\"isError\":true"), "{out}");
@@ -346,7 +350,7 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
             .await
             .contains("run_pick_off")
     );
-    run_pick::set_turn(&x.pool, &x.bot, &root, &last, true, None)
+    run_pick::set_turn(&x.pool, &x.bot, &root, &last, true, None, true)
         .await
         .unwrap();
     assert_eq!(x.turn(&root, &root).await.0, first);
@@ -413,6 +417,38 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
         "지정이 없으면 러너 글 그대로"
     );
     x.unlimit().await;
+
+    // ── 4-1. 다른 스레드에서 불린 턴과 불린 글을 모르는 턴은 지정도 거두기도 못 하고, 실패 글로도 지정을 끝내지 못한다.
+    let clear = json!({ "threadRootId": root, "credentialId": null });
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, true), &c).await;
+    let far = x.call(None, &x.owner).await;
+    for args in [set(&first, false), clear.clone()] {
+        assert!(x.tool(args.clone(), &far).await.contains("other_thread"));
+        let none = turn_credential::answer(&x.pool, &x.write, &x.me(), &args, None).await;
+        assert!(none.unwrap().contains("other_thread"));
+    }
+    assert_eq!(x.fail_from(&root, Some(&far)).await, "러너 글");
+    assert_eq!(x.picks().await, "1");
+
+    // ── 4-2. 주인이 시킨 턴의 지정은 다른 사람이 시킨 턴이 덮거나 거두지 못한다. 주인이 시킨 턴은 된다.
+    let guest = x.call(Some(&root), &x.other).await;
+    for args in [set(&first, false), clear.clone()] {
+        assert!(x.tool(args, &guest).await.contains("owner_pick"));
+    }
+    let kept = run_pick::next_turn(&x.pool, &x.bot, &root).await.unwrap();
+    assert_eq!(
+        kept.map(|p| (p.credential_id, p.required)),
+        Some((Some(last.clone()), true))
+    );
+    // 그 턴이 지정을 쓰고 나면 자기 다음 턴을 지정할 수 있다.
+    assert_eq!(x.turn(&root, &guest).await.0, last);
+    let ok = x.tool(set(&first, false), &guest).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    let c = x.call(Some(&root), &x.owner).await;
+    let ok = x.tool(clear, &c).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    assert_eq!(x.picks().await, "0");
 
     // ── 5. 연결이 지워져도 「꼭 이 연결로」 는 다른 줄로 넘어가지 않는다.
     let gone = x.pool_line("rp-gone", "1", "2").await;

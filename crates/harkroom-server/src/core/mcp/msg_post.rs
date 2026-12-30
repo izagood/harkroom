@@ -707,17 +707,24 @@ async fn model_mismatch(
 }
 
 /// 이 스레드의 턴에 지정된 연결을 끝내고, 「꼭 이 연결로」 때문에 못 돈 턴이면 (실패 글, 연결 줄 id). `refused` 는 러너가 자격 거절로
-/// 알린 실패인가 — 이미 시작한 턴은 그때만 이 까닭이다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+/// 알린 실패인가 — 이미 시작한 턴은 그때만 이 까닭이다. 다른 스레드에서 불린 턴(`cause`)의 실패 글은 이 스레드의 지정을 건드리지 않는다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
 async fn turn_pick_failed(
     w: &sqlx::PgPool,
     agent: &str,
     root: &str,
     channel: &str,
     refused: bool,
+    cause: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     use crate::core::{cred_tier, run_pick};
     let read = async {
         if !run_pick::on(agent) {
+            return Ok(None);
+        }
+        // 원인 글이 없는 것은 러너가 스스로 올린 실패다.
+        if let Some(c) = cause
+            && !run_pick::in_thread(w, c, root).await?
+        {
             return Ok(None);
         }
         // 지우기 전에 까닭을 읽는다.
@@ -1021,6 +1028,7 @@ pub async fn answer_fail(
             &root,
             &f.args.channel,
             f.lane_code == Some("combo_unusable"),
+            cause,
         )
         .await
     {

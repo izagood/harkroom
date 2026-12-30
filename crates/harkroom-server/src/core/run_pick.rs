@@ -14,6 +14,7 @@
 //!   기기가 있으면 그 기기를 기다린다. 표시가 없으면 아래 차례로 고르고 한 줄을 남긴다([`super::cred_route`]).
 //! - 고를 수 있는 것은 허용 목록 안의 줄뿐이다. 첫 단계 밖의 줄은 그 턴을 시킨 사람이 에이전트의 주인일 때만 지정된다 — 사람이 스레드에
 //!   고를 때와 같은 문이다([`super::thread_credential::tier_pick_allowed`]).
+//! - 턴은 자기가 불린 스레드의 지정만 적고 거둔다([`in_thread`]). 주인이 시킨 턴의 지정은 쓰이기 전까지 주인이 시킨 턴만 바꾼다.
 use super::cred_tier::{Miss, TierRow};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -156,7 +157,7 @@ pub async fn load_live(
 }
 
 /// 임대 발급이 볼 지정.
-pub async fn load_for_lease(
+async fn load_for_lease(
     conn: &mut sqlx::PgConnection,
     agent: &str,
     root: &str,
@@ -172,9 +173,21 @@ pub async fn load_for_lease(
     Ok(row.map(turn_pick))
 }
 
+/// 임대가 따를 지정을 읽고 쓴 것으로 적는다. 하나라도 실패하면 부르는 쪽이 저장점을 되돌린다 — 임대는 그래도 나간다.
+pub async fn take_for_lease(
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    root: &str,
+    lease: &str,
+) -> sqlx::Result<Option<TurnPick>> {
+    let turn = load_for_lease(&mut *conn, agent, root, lease).await?;
+    use_for_lease(conn, agent, root, lease).await?;
+    Ok(turn)
+}
+
 /// 임대가 나간다 — 지정을 이 부름이 쓴 것으로 적는다. 앞 부름이 쓴 지정이면 끝난 것이라 지운다. 발급 tx 안에서 부르므로 임대가
 /// 되돌려지면(기다림) 쓴 것도 되돌려진다.
-pub async fn use_for_lease(
+async fn use_for_lease(
     conn: &mut sqlx::PgConnection,
     agent: &str,
     root: &str,
@@ -256,7 +269,19 @@ pub async fn set_kind(
 pub const OWNER_SQL: &str = "select exists (select 1 from agent_config \
       where account_id = $1::uuid and owner_account_id = $2::uuid)";
 
-/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글.
+/// 글 `cause` 가 `root` 스레드에 서 있나 — 턴은 자기가 불린 스레드의 지정만 다룬다. 없는 글이면 아니다.
+pub async fn in_thread(pool: &sqlx::PgPool, cause: &str, root: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select 1 from message where id = $1::uuid and coalesce(thread_root_id, id) = $2::uuid)",
+    )
+    .bind(cause)
+    .bind(root)
+    .fetch_one(pool)
+    .await
+}
+
+/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 아직 안 쓴 주인 쪽 지정을 다른
+/// 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
 pub async fn set_turn(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -264,30 +289,43 @@ pub async fn set_turn(
     credential: &str,
     required: bool,
     cause: Option<&str>,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "insert into turn_run_pick (agent_id, thread_root_id, credential_id, required, set_cause_id) \
-         values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid) \
+    by_owner: bool,
+) -> sqlx::Result<bool> {
+    let n = sqlx::query(
+        "insert into turn_run_pick as p (agent_id, thread_root_id, credential_id, required, set_cause_id, set_by_owner) \
+         values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6) \
          on conflict (agent_id, thread_root_id) do update set credential_id = excluded.credential_id, \
-           required = excluded.required, set_cause_id = excluded.set_cause_id, used_cause_id = null, set_at = now()",
+           required = excluded.required, set_cause_id = excluded.set_cause_id, set_by_owner = excluded.set_by_owner, \
+           used_cause_id = null, set_at = now() \
+         where excluded.set_by_owner or not p.set_by_owner or p.used_cause_id is not null",
     )
     .bind(agent)
     .bind(root)
     .bind(credential)
     .bind(required)
     .bind(cause)
+    .bind(by_owner)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(n > 0)
 }
 
 /// 다음 턴의 지정을 거둔다. 지금 도는 턴이 쓴 지정은 그 부름이 다시 뜰 때 필요하므로 두고 `false` 다.
-pub async fn clear_turn(pool: &sqlx::PgPool, agent: &str, root: &str) -> sqlx::Result<bool> {
+/// 주인 쪽 지정은 `by_owner` 일 때만 거둔다.
+pub async fn clear_turn(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    root: &str,
+    by_owner: bool,
+) -> sqlx::Result<bool> {
     let n = sqlx::query(
-        "delete from turn_run_pick where agent_id = $1::uuid and thread_root_id = $2::uuid and used_cause_id is null",
+        "delete from turn_run_pick where agent_id = $1::uuid and thread_root_id = $2::uuid and used_cause_id is null \
+           and ($3 or not set_by_owner)",
     )
     .bind(agent)
     .bind(root)
+    .bind(by_owner)
     .execute(pool)
     .await?
     .rows_affected();

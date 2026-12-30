@@ -1843,14 +1843,11 @@ pub async fn load_pref(
         None
     };
     // 꺼져 있으면 표를 읽지 않는다.
-    let (turn, kind, sub_first) = if run_pick::on(agent_id) {
-        (
-            run_pick::load_live(&mut *conn, agent_id, thread_root_id).await?,
-            run_pick::load_kind(&mut *conn, agent_id).await?,
-            true,
-        )
+    let sub_first = run_pick::on(agent_id);
+    let (turn, kind) = if sub_first {
+        load_run_pick(conn, agent_id, thread_root_id).await?
     } else {
-        (None, None, false)
+        (None, None)
     };
     Ok(Pref {
         credential_id,
@@ -1859,6 +1856,35 @@ pub async fn load_pref(
         kind,
         sub_first,
     })
+}
+
+/// 턴 지정과 선호 종류. 저장점을 따로 둔다 — 못 읽어도 사람이 스레드에 고른 연결은 남는다.
+async fn load_run_pick(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+) -> sqlx::Result<(Option<TurnPick>, Option<Kind>)> {
+    use sqlx::Connection as _;
+    let mut sp = conn.begin().await?;
+    let read = async {
+        let turn = run_pick::load_live(&mut sp, agent_id, thread_root_id).await?;
+        Ok::<_, sqlx::Error>((turn, run_pick::load_kind(&mut sp, agent_id).await?))
+    }
+    .await;
+    match read {
+        Ok(v) => {
+            sp.commit().await?;
+            Ok(v)
+        }
+        Err(e) => {
+            sp.rollback().await?;
+            eprintln!(
+                "front: turn credential pick read failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            Ok((None, None))
+        }
+    }
 }
 
 /// [`load_pref`] 를 안쪽 저장점에서 읽는다 — 읽기가 실패해도 바깥 tx(임대 발급)를 깨뜨리지 않고 선호 없음으로 간다.

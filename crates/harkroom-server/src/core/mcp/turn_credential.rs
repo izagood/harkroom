@@ -4,6 +4,7 @@
 //! - 다른 에이전트의 턴은 지정할 수 없다 — 대상 칸이 없다. 선호 종류는 읽히기만 하고 여기서 바꿀 수 없다.
 //! - 스위치 `HARKROOM_RUN_PICK` 이 켜졌을 때만 목록에 실린다. 꺼져 있을 때 부르면 `run_pick_off` 다.
 //! - 사람이 이 스레드의 연결을 골라 두었으면 지정하지 않는다(`thread_pinned`) — 그 연결이 먼저라 지정해도 쓰이지 않는다.
+//! - 지정과 거두기는 이 턴이 불린 스레드에서만 된다(`other_thread`). 주인이 시킨 턴의 지정은 주인이 시킨 턴만 바꾼다(`owner_pick`).
 //! - 답에는 연결의 id·이름·종류만 싣는다. 주소·비밀·풀 이름·기기는 싣지 않는다.
 use super::respond::text_result;
 use super::tools::err;
@@ -145,21 +146,39 @@ async fn run(
     ask: Ask,
     cause: Option<&str>,
 ) -> sqlx::Result<String> {
+    if ask != Ask::Read && !called_here(w, root, cause).await? {
+        return Ok(err(
+            "other_thread",
+            "only a turn that was called in this thread can change the connection of its next turn",
+        ));
+    }
+    let owned = || {
+        err(
+            "owner_pick",
+            "the connection of the next turn was picked in a turn the agent's owner asked for; only such a turn can change it",
+        )
+    };
     match ask {
         Ask::Read => {}
         Ask::Clear => {
-            if run_pick::clear_turn(w, &me.id, root).await? {
+            let by_owner = asked_by_owner(w, &me.id, cause).await?;
+            if run_pick::clear_turn(w, &me.id, root, by_owner).await? {
                 note(w, me, root, json!({ "credentialId": null })).await;
+            } else if run_pick::next_turn(w, &me.id, root).await?.is_some() {
+                return Ok(owned());
             }
         }
         Ask::Set {
             credential,
             required,
         } => {
-            if let Some((code, m)) = refused(w, &me.id, root, &credential, cause).await? {
+            let by_owner = asked_by_owner(w, &me.id, cause).await?;
+            if let Some((code, m)) = refused(w, &me.id, root, &credential, by_owner).await? {
                 return Ok(err(code, m));
             }
-            run_pick::set_turn(w, &me.id, root, &credential, required, cause).await?;
+            if !run_pick::set_turn(w, &me.id, root, &credential, required, cause, by_owner).await? {
+                return Ok(owned());
+            }
             let detail = json!({ "credentialId": credential, "required": required });
             note(w, me, root, detail).await;
         }
@@ -173,13 +192,25 @@ async fn run(
     ))
 }
 
+/// 이 턴을 띄운 글이 이 스레드에 있나. 띄운 글을 모르면 아니다.
+async fn called_here(w: &PgPool, root: &str, cause: Option<&str>) -> sqlx::Result<bool> {
+    match cause {
+        Some(c) => run_pick::in_thread(w, c, root).await,
+        None => Ok(false),
+    }
+}
+
+async fn asked_by_owner(w: &PgPool, agent: &str, cause: Option<&str>) -> sqlx::Result<bool> {
+    Ok(principal_read::asker(w, agent, cause).await? == principal_read::Asker::Owner)
+}
+
 /// 지정할 수 없는 까닭. 첫 단계 밖의 줄은 이 턴을 시킨 사람이 에이전트의 주인일 때만 된다 — 시킨 사람을 모르면 안 된다.
 async fn refused(
     w: &PgPool,
     agent: &str,
     root: &str,
     credential: &str,
-    cause: Option<&str>,
+    by_owner: bool,
 ) -> sqlx::Result<Option<(&'static str, &'static str)>> {
     if super::msg_post::pinned_credential(w, root, agent)
         .await
@@ -190,9 +221,10 @@ async fn refused(
             "a person picked the connection of this thread, and that pick comes first",
         )));
     }
-    let owner = match principal_read::asker(w, agent, cause).await? {
-        principal_read::Asker::Owner => crate::core::owner_memory::owner(w, agent).await,
-        _ => None,
+    let owner = if by_owner {
+        crate::core::owner_memory::owner(w, agent).await
+    } else {
+        None
     };
     let me = owner.as_deref().unwrap_or_default();
     Ok(

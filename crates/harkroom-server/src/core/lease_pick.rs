@@ -116,10 +116,10 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         multi,
                     )
                     .await?;
-                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽으면 위에서 읽은 것을 쓴다.
+                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽거나 못 적으면 위에서 읽은 것을 쓴다.
                     if super::run_pick::on(t.agent_id) {
                         let mut inner = sp.begin().await?;
-                        match super::run_pick::load_for_lease(
+                        match super::run_pick::take_for_lease(
                             &mut inner,
                             t.agent_id,
                             t.thread_root_id,
@@ -128,20 +128,13 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         .await
                         {
                             Ok(turn) => {
-                                super::run_pick::use_for_lease(
-                                    &mut inner,
-                                    t.agent_id,
-                                    t.thread_root_id,
-                                    t.lease_id,
-                                )
-                                .await?;
                                 inner.commit().await?;
                                 pref.turn = turn;
                             }
                             Err(e) => {
                                 inner.rollback().await?;
                                 eprintln!(
-                                    "front: turn credential pick read failed ({})",
+                                    "front: turn credential pick failed ({})",
                                     crate::db_trace::kind(&e)
                                 );
                             }
