@@ -97,12 +97,12 @@ export function laneCodeText(t: Translate, raw: unknown, harness?: string | null
  */
 export function modelMismatchText(t: Translate, raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') return null;
-  const { connection, model, from } = raw as Record<string, unknown>;
+  const { connection, model, from, holdsTier } = raw as Record<string, unknown>;
   const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200;
   if (!ok(connection) || !ok(model)) return null;
   switch (from) {
     case 'agent': return t('lane.mismatch.agent', { connection, model });
-    case 'thread': return t('lane.mismatch.thread', { connection, model });
+    case 'thread': return t(holdsTier === true ? 'lane.mismatch.threadHeld' : 'lane.mismatch.thread', { connection, model });
     case 'key': return t('lane.mismatch.key', { connection, model });
     default: return null;
   }

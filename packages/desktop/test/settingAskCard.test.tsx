@@ -95,6 +95,26 @@ describe('SettingAskCard', () => {
     expect(screen.getByTestId('setting-ask-field-channels').textContent).toContain('(없음) → 에서내가 볼 수 없는 채널');
   });
 
+  it('쓰는 차례는 지금과 바꾼 뒤를 줄마다 회사·개인과 함께 적는다', async () => {
+    const pool = {
+      before: [{ id: 'a', name: 'pool a1', kind: 'pool', pool: 'main', side: 'company', order: 1 }],
+      after: [{ id: 'b', name: 'pool b2', kind: 'pool', pool: 'home', side: 'personal', order: 1 }, { id: 'c', name: 'local', kind: 'local', anyDevice: true, order: 2 }, { id: 'd', name: 'claude-code login 11e413', kind: 'local', side: 'company', order: 3 }, { id: 'e', name: 'theirs', kind: 'pool', order: 4 }],
+    };
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['pool_crosses'], changes: [{ action: 'agent.updated', agentId: 'x', name: 'old-bot', fields: { pool } }] })) });
+    show(card());
+    const text = (await screen.findByTestId('setting-ask-field-pool')).textContent;
+    expect(text).toBe('쓰는 차례지금1. main (pool a1) · 회사바꾼 뒤1. home (pool b2) · 개인2. 돌릴 기기에 로그인한 계정 · 회사/개인 표시 없음3. 기기 로그인 (claude-code login 11e413) · 회사4. theirs · 회사/개인 모름');
+  });
+
+  it('한 묶음에 줄이 둘이면 지금과 바꾼 뒤를 모두 단계로 적는다', async () => {
+    const line = (name: string, order: number) => ({ id: name, name, kind: 'pool', side: 'company', order });
+    const pool = { before: [line('A', 1), line('B', 2)], after: [line('A', 1), line('B', 1)] };
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['pool_crosses'], changes: [{ action: 'agent.updated', agentId: 'x', name: 'old-bot', fields: { pool } }] })) });
+    show(card());
+    const text = (await screen.findByTestId('setting-ask-field-pool')).textContent;
+    expect(text).toBe('쓰는 차례지금1단계 · A · 회사2단계 · B · 회사바꾼 뒤1단계 · A · 회사1단계 · B · 회사');
+  });
+
   it('지우기는 함께 사라지는 것을 적고, 세지 못한 것은 모름이라고 한다', async () => {
     setup({ settingApproval: vi.fn(async () => DELETE) });
     show(card());
@@ -110,6 +130,42 @@ describe('SettingAskCard', () => {
     show(card({ status: 'granted', decidedBy: 'own' }));
     expect((await screen.findByTestId('setting-ask-losses')).textContent).not.toContain('거절하고');
     expect(screen.getByTestId('setting-ask-result').textContent).toContain('✓ 승인하고 지웠다');
+  });
+
+  it('자동화를 만드는 카드는 조건·채널을 말로 적고, 승인하면 내 이름으로 나간다고 알린다', async () => {
+    useActiveStore.getState().set({ channels: [{ id: 'c1', name: 'task' }] as never });
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['not_asked'], changes: [{
+      action: 'automation.created', agentId: null, automationId: null, name: 'morning', speaksAsOwner: true,
+      fields: {
+        body: { before: null, after: '@builder look' }, channelId: { before: null, after: 'c1' }, enabled: { before: null, after: true },
+        trigger: { before: null, after: { kind: 'failure', channelIds: ['c1', 'c9'] } },
+      },
+    }] })) });
+    show(card());
+    expect((await screen.findByTestId('setting-ask-change')).textContent).toContain('morning · 자동화를 새로 만든다');
+    expect(screen.getByTestId('setting-ask-field-channelId').textContent).toContain('#task');
+    expect(screen.getByTestId('setting-ask-field-trigger').textContent).toContain('#task, ');
+    expect(screen.getByTestId('setting-ask-field-enabled').textContent).toContain('켬');
+    expect(screen.getByTestId('setting-ask-field-body').textContent).toContain('+ @builder look');
+    expect(screen.getByTestId('setting-ask-speaks').textContent).toContain('내 이름으로');
+  });
+
+  it('에이전트가 쓴 본문을 고치는 카드는 내 이름으로 나간다고 하지 않는다', async () => {
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, changes: [{
+      action: 'automation.updated', agentId: null, automationId: 'a1', name: 'morning', fields: { body: { before: 'one', after: 'two' } },
+    }] })) });
+    show(card());
+    await screen.findByTestId('setting-ask-field-body');
+    expect(screen.queryByTestId('setting-ask-speaks')).toBeNull();
+  });
+
+  it('자동화를 지우는 카드는 자동화라고 말한다', async () => {
+    setup({ settingApproval: vi.fn(async () => ({ ...DELETE, losses: null, changes: [{ action: 'automation.deleted', agentId: null, automationId: 'a1', name: 'nightly', fields: { deleted: { before: false, after: true } } }] })) });
+    show(card());
+    await screen.findByTestId('setting-ask-change');
+    expect(screen.getByRole('heading').textContent).toBe('builder 가 「nightly」 자동화를 지우려 한다');
+    expect(approve().textContent).toBe('승인하고 지우기');
+    expect(screen.queryByTestId('setting-ask-speaks')).toBeNull();
   });
 
   it('저장하지 못하면 까닭을 적고 다시 누를 수 있다', async () => {

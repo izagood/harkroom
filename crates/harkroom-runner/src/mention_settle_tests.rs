@@ -544,6 +544,109 @@ fn unreachable_model_hands_the_call_over_once_when_the_server_marked_it() {
     assert!(l.attempt(2).unwrap().not_before > 100);
 }
 
+fn lane_rate_limited() -> TurnEnd {
+    TurnEnd::ProviderLane {
+        code: "rate_limited".into(),
+        recallable: true,
+    }
+}
+
+/// 키를 꺼내는 요청이 두 번 막힌 뒤 처음 닿지 못한 것이면 실패로 닫지 않고 서버에 알려 넘긴다.
+#[test]
+fn unreachable_after_two_rate_limits_is_still_reported_and_handed_over() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    for _ in 0..2 {
+        settle(&mut l, &mut d, 2, tried, lane_rate_limited(), false, false);
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    assert_eq!(tried, 3);
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 1));
+}
+
+/// 넘기지 못하는 서버면 같은 순서에서도 닿지 못한 횟수만으로 몫을 다 쓴 뒤에 알린다.
+#[test]
+fn rate_limits_do_not_use_up_the_unreachable_looks() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        ..Fake::default()
+    };
+    let mut ends = vec![lane_rate_limited(), lane_rate_limited()];
+    ends.extend((1..MODEL_UNREACHABLE_TRIES).map(|_| unreachable()));
+    for end in ends {
+        settle(&mut l, &mut d, 2, tried, end, false, false);
+        assert!(d.fails.is_empty(), "{tried}");
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.fails[0].lane_code.as_deref(), Some("model_unreachable"));
+    assert_eq!(l.unreachable_count(2), 0, "결말로 횟수를 지운다");
+}
+
+/// 구독 한도로 키에 넘어온 부름도 그 키의 서버에 닿지 못하면 한 번 더 넘긴다 — 두 1회는 따로다.
+#[test]
+fn a_call_moved_by_a_quota_can_still_leave_an_unreachable_key() {
+    let (mut l, tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    let quota = TurnEnd::Quota {
+        resets_at: None,
+        api_line: None,
+        marked: true,
+    };
+    settle(&mut l, &mut d, 2, tried, quota, false, false);
+    l.release(2, "c:t");
+    let tried = l.start(&[2], "c:t");
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert!(d.fails.is_empty());
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 2));
+}
+
+/// 로그인이 없어 키로 넘어온 부름도 그 키의 서버에 닿지 못하면 한 번 더 넘긴다. 또 닿지 못하면 더 넘기지 않고 기기 문제로 닫는다.
+#[test]
+fn a_call_moved_by_a_missing_login_can_still_leave_an_unreachable_key_once() {
+    let (mut l, mut tried) = started(&[2]);
+    let mut d = Fake {
+        now: 100,
+        marks_unreachable: true,
+        ..Fake::default()
+    };
+    let no_login = TurnEnd::LoginRefused {
+        err_text: "로그인 없음".into(),
+        marked: true,
+    };
+    for end in [no_login, unreachable()] {
+        settle(&mut l, &mut d, 2, tried, end, false, false);
+        assert!(d.fails.is_empty() && d.read.is_empty());
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    assert_eq!((d.unreachable_reports, d.lease_released), (1, 2));
+    for _ in 1..MODEL_UNREACHABLE_TRIES {
+        settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+        assert!(d.fails.is_empty());
+        assert_eq!(d.lease_released, 2, "닿지 못해 넘기기는 한 번뿐이다");
+        l.release(2, "c:t");
+        tried = l.start(&[2], "c:t");
+    }
+    settle(&mut l, &mut d, 2, tried, unreachable(), false, false);
+    assert_eq!(d.fails.len(), 1);
+    assert_eq!(d.fails[0].lane_code.as_deref(), Some("model_unreachable"));
+}
+
 /// 옛 서버(적지 않음)면 조용히 몇 번 더 보고, 그래도 안 되면 기기 문제라고 알린다 — 키를 확인하라고 하지 않는다.
 #[test]
 fn unreachable_model_fails_as_a_device_problem_after_a_few_looks() {
@@ -792,7 +895,7 @@ fn workspace_protected_points_to_folder_not_key_settings() {
     assert!(!f.what.contains("API 주소") && !reason.contains("API 주소"));
 }
 
-/// H6: 어긋남(Rebuild)의 앞 두 번은 바로 다시 띄울 수 있게(not_before = 지금) 두고, 그 뒤로는 15초씩 미룬다 · 맞으면 셈을 지운다.
+/// H6: 어긋남(Rebuild)의 앞 두 번은 놓지 않고 그 자리에서 다시 짓고(시도 수·장부 그대로), 그 뒤로는 15초씩 미룬다 · 맞으면 셈을 지운다.
 #[test]
 fn lease_gate_rebuild_is_fast_then_slow() {
     let (mut l, tried) = started(&[2]);
@@ -800,12 +903,14 @@ fn lease_gate_rebuild_is_fast_then_slow() {
         now: 100,
         ..Fake::default()
     };
+    let before = l.attempt(2).unwrap();
     for _ in 0..crate::mention_ledger::REBUILD_FAST_MAX {
         assert_eq!(
             lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-            LeaseGate::Deferred
+            LeaseGate::Rebuild
         );
-        assert_eq!(l.attempt(2).unwrap().not_before, 100);
+        assert_eq!(l.attempt(2), Some(before));
+        assert_eq!(l.holding_entries(), vec![2]);
     }
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
@@ -822,13 +927,12 @@ fn lease_gate_rebuild_is_fast_then_slow() {
     );
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-        LeaseGate::Deferred
+        LeaseGate::Rebuild
     );
-    assert_eq!(l.attempt(2).unwrap().not_before, 100);
     assert!(d.fails.is_empty());
 }
 
-/// X5c: 하네스 어긋남(Rebuild)은 조용히 미뤘다가(다음 준비가 그 하네스로 다시 짓는다) 상한이면 돌리지 않고 실패로 알린다.
+/// X5c: 하네스 어긋남(Rebuild)은 조용히 다시 짓다가 상한이면 돌리지 않고 실패로 알린다.
 #[test]
 fn lease_gate_rebuild_defers_then_gives_up_without_running() {
     let (mut l, tried) = started(&[2]);
@@ -838,7 +942,7 @@ fn lease_gate_rebuild_defers_then_gives_up_without_running() {
     };
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Rebuild),
-        LeaseGate::Deferred
+        LeaseGate::Rebuild
     );
     assert!(d.fails.is_empty() && d.read.is_empty());
     d.now = 100 + LEASE_WAIT_MAX_MS;

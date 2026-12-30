@@ -706,7 +706,8 @@ async fn model_mismatch(
     })
 }
 
-/// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다.
+/// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다. `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지
+/// 않은 것일 때만 있다.
 fn put_model_mismatch(
     meta: &mut Map<String, Value>,
     connection: &str,
@@ -714,18 +715,19 @@ fn put_model_mismatch(
 ) {
     use crate::core::{cred_line::plain_label, model_pair::From};
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
-        failure.insert(
-            "modelMismatch".into(),
-            serde_json::json!({
-                "connection": plain_label(connection),
-                "model": plain_label(&m.model),
-                "from": match m.from {
-                    From::Key => "key",
-                    From::Thread => "thread",
-                    From::Agent => "agent",
-                },
-            }),
-        );
+        let mut v = serde_json::json!({
+            "connection": plain_label(connection),
+            "model": plain_label(&m.model),
+            "from": match m.from {
+                From::Key => "key",
+                From::Thread => "thread",
+                From::Agent => "agent",
+            },
+        });
+        if m.holds_tier {
+            v["holdsTier"] = Value::Bool(true);
+        }
+        failure.insert("modelMismatch".into(), v);
     }
 }
 
@@ -1376,6 +1378,7 @@ async fn post_service(
     let origin = Origin {
         wake_origin: None,
         human_session: false,
+        calls_as: None,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
@@ -1753,6 +1756,7 @@ async fn post_full(
     let origin = Origin {
         wake_origin: None,
         human_session: false,
+        calls_as: None,
         lane_cause: None,
         ui: a.ui.clone(),
         plan_auto_stamp: None,

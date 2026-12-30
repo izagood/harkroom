@@ -318,11 +318,56 @@ async fn a_line_that_cannot_use_the_model_is_skipped_or_refused_with_names() {
         fx.asks(&bot, &root).await,
         (Err("model_mismatch"), "combo_unusable".to_owned())
     );
-    let (_, failure) = fx.fail(&bot, &root).await;
+    let (body, failure) = fx.fail(&bot, &root).await;
+    assert!(
+        body.contains("에이전트 책임자만") && !body.contains("대신 쓸 연결"),
+        "{body}"
+    );
     assert_eq!(
         failure["modelMismatch"],
-        json!({ "connection": "team pool", "model": "glm-4.6", "from": "thread" })
+        json!({ "connection": "team pool", "model": "glm-4.6", "from": "thread", "holdsTier": true })
     );
+    // 같은 단계에 모델과 맞는 키가 모든 기기에서 모델 서버에 닿지 못해도 붙든 단계는 풀리지 않는다 — 뒤 단계의 키로 가지 않고
+    // 그 키로 돌아 닿지 못한 까닭이 드러난다.
+    let near = one(
+        &fx.pool,
+        "with l as (insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+           values ('mp-near', 'https://near.example.com', $1::uuid, 'mp-key', $2::uuid) returning id) \
+         insert into exec_credential(name, kind, harnesses, key_link_id) \
+         select 'near key', 'key', array['claude-code'], l.id from l returning id::text",
+        &[&fx.secret, &fx.owner],
+    )
+    .await;
+    run(
+        &fx.pool,
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+         values ($1::uuid, $2::uuid, false, 5, 1, $3::uuid)",
+        &[&bot, &near, &fx.owner],
+    )
+    .await;
+    assert_eq!(fx.asks(&bot, &root).await, same(&near));
+    run(
+        &fx.pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, $2::uuid, 'unreachable', now() + interval '10 minutes', now())",
+        &[&near, &fx.op],
+    )
+    .await;
+    assert_eq!(fx.asks(&bot, &root).await, same(&near));
+    // 주인이 고른 모델이면 닿지 못한 단계를 지나 다음 단계로 간다.
+    run(
+        &fx.pool,
+        "update thread_agent_model set set_by = $1::uuid where agent_id = $2::uuid",
+        &[&fx.owner, &bot],
+    )
+    .await;
+    assert_eq!(fx.asks(&bot, &root).await, same(&fx.key));
+    run(
+        &fx.pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &near],
+    )
+    .await;
     run(
         &fx.pool,
         "update thread_agent_model set set_by = $1::uuid where agent_id = $2::uuid",

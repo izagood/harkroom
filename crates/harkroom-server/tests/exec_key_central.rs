@@ -857,6 +857,13 @@ async fn the_giving_device_is_recorded_for_each_agent() {
         &[a],
     )
     .await;
+    // 아직 안 고른 옛 줄은 키를 다시 줘도 좁혀지지 않는다.
+    const OPEN: &str =
+        "update agent_exec_credential set devices_open = $2::boolean where agent_id = $1::uuid";
+    run(&pool, OPEN, &[&first, "true"]).await;
+    let old = kc::give(&pool, &me, &s, id, &first, Some(b)).await.unwrap();
+    assert!(old.already && old.device == Recorded::No);
+    run(&pool, OPEN, &[&first, "false"]).await;
     let filled = kc::give(&pool, &me, &s, id, &first, Some(b)).await.unwrap();
     assert!(filled.already && filled.device == Recorded::Now);
     const HAS: &str = "select count(*) from agent_exec_credential_device \

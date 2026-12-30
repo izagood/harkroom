@@ -51,17 +51,22 @@ class SettingField {
 }
 
 class SettingChange {
-  const SettingChange({required this.action, required this.name, required this.fields});
+  const SettingChange({required this.action, required this.name, required this.fields, this.speaksAsMe = false});
 
   final String action;
   final String name;
   final List<SettingField> fields;
 
-  bool get deletes => action == 'agent.deleted';
+  bool get deletes => action == 'agent.deleted' || deletesAutomation;
+  bool get deletesAutomation => action == 'automation.deleted';
+
+  /// 승인하면 이 자동화의 글이 승인한 사람 이름으로 나간다. 에이전트가 쓴 본문을 고치는 것이면 서버가 싣지 않는다.
+  final bool speaksAsMe;
 
   factory SettingChange.fromJson(Map<String, Object?> j) => SettingChange(
         action: j['action'] as String,
         name: j['name'] as String,
+        speaksAsMe: j['speaksAsOwner'] == true,
         fields: [
           for (final e in ((j['fields'] as Map?) ?? const {}).entries)
             SettingField(

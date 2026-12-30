@@ -2470,6 +2470,7 @@ class StringsKo implements Strings {
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
+        'system.setting.automationDeleted': '{agentId}: 자동화를 지웠다 — {names}',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -2520,6 +2521,7 @@ class StringsKo implements Strings {
         'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
         'reason.quota': '{fromTier}단계 모두 사용 한도 소진·로그인 끊김',
         'reason.key_cap': '{fromTier}단계 모두 키 예산 상한 도달',
+        'reason.unreachable': '{fromTier}단계 모두 모델 서버에 닿지 못함',
         'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
       };
 
@@ -2825,7 +2827,7 @@ class StringsKo implements Strings {
   String get settingAskWhyOtherDelegate => '설정 변경을 맡은 다른 에이전트를 바꾼다';
 
   @override
-  String get settingAskWhyPoolCrosses => '다른 계정이나 결제로 돌게 된다';
+  String get settingAskWhyPoolCrosses => '다른 계정이나 결제로 돌 수 있다';
 
   @override
   String get settingAskWhyModelCrosses => '모델을 바꾸면 다른 계정이나 결제로 돌 수 있다';
@@ -2970,6 +2972,98 @@ class StringsKo implements Strings {
 
   @override
   String get settingAskFieldChannels => '채널';
+  @override
+  String get settingAskFieldPool => '쓰는 차례';
+
+  @override
+  String settingAskTitleDeleteAutomation(String agent, String name) => '${_iga(agent)} 「$name」 자동화를 지우려 한다';
+
+  @override
+  String get settingAskActionAutomationCreated => '자동화를 새로 만든다';
+
+  @override
+  String get settingAskActionAutomationUpdated => '자동화를 바꾼다';
+
+  @override
+  String get settingAskActionAutomationDeleted => '자동화를 지운다';
+
+  @override
+  String get settingAskFieldName => '이름';
+
+  @override
+  String get settingAskFieldBody => '보낼 글';
+
+  @override
+  String get settingAskFieldTrigger => '시작 조건';
+
+  @override
+  String get settingAskFieldChannelId => '보낼 채널';
+
+  @override
+  String get settingAskFieldDebounceSec => '모아서 보내기(초)';
+
+  @override
+  String get settingAskFieldEnabled => '켜짐';
+
+  @override
+  String get settingAskOn => '켬';
+
+  @override
+  String get settingAskOff => '끔';
+
+  @override
+  String get settingAskSpeaksAsMe => '승인하면 이 자동화의 글은 내 이름으로 나간다.';
+
+  @override
+  String get settingAskAutomationDeleteNote => '더 이상 글을 보내지 않는다. 지금까지 보낸 글은 남는다. 잠시 멈추려면 거절하고 설정에서 끈다.';
+  @override
+  String automationTriggerDaily(String at) => '매일 $at';
+  @override
+  String automationTriggerWeekly(String days, String at) => '매주 $days $at';
+  @override
+  String automationTriggerMonthly(int day, String at) => '매월 $day일 $at';
+  @override
+  String get automationTriggerWebhook => '다른 서비스가 부를 때';
+  @override
+  String automationTriggerFailure(int count) => '채널 $count개에서 같은 실패가 되풀이될 때';
+  @override
+  String get automationEventPush => 'push';
+  @override
+  String get automationEventPrMerged => 'PR 머지';
+  @override
+  String get automationEventRelease => '릴리스 게시';
+  @override
+  String get automationEventWorkflow => '워크플로 실행 끝';
+  @override
+  String get automationChangeAdded => '추가된 파일만';
+  @override
+  String get automationChangeModified => '수정된 파일만';
+  @override
+  String get automationChangeRemoved => '삭제된 파일만';
+  @override
+  String timeZoneOf(String city) => '$city 시간';
+  @override
+  List<String> get automationWeekdays => const ['일', '월', '화', '수', '목', '금', '토'];
+  @override
+  Map<String, String> get timeZoneCities => const {'Asia/Seoul': '서울', 'Asia/Tokyo': '도쿄', 'Asia/Shanghai': '상하이', 'Asia/Singapore': '싱가포르', 'Australia/Sydney': '시드니', 'Europe/London': '런던', 'Europe/Paris': '파리', 'Europe/Berlin': '베를린', 'America/New_York': '뉴욕', 'America/Chicago': '시카고', 'America/Los_Angeles': '로스앤젤레스'};
+  @override
+  String get settingAskNow => '지금';
+  @override
+  String get settingAskNext => '바꾼 뒤';
+  @override
+  String get settingAskSideCompany => '회사';
+  @override
+  String get settingAskSidePersonal => '개인';
+  @override
+  String get settingAskSideNone => '회사/개인 표시 없음';
+  @override
+  String get settingAskSideUnknown => '회사/개인 모름';
+  @override
+  String get settingAskAnyDevice => '돌릴 기기에 로그인한 계정';
+  @override
+  String settingAskDeviceLogin(String name) => '기기 로그인 ($name)';
+  @override
+  String settingAskTier(int n) => '$n단계';
 
   @override
   String get settingAskActionChannelMemberAdded => '채널에 넣는다';

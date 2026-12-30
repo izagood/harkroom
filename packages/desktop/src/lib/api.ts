@@ -4,7 +4,7 @@ import type { DeviceRunner } from './deviceRunner';
 import type { AgentActivityView as VisibleTurn } from '@harkroom/shared';
 import type { AgentActivityView, AgentStateView } from './agentStates';
 import type {
-  AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
+  AutomationEditView, AutomationIngressIssued, AutomationRunView, AutomationTrigger, AutomationView,
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
@@ -102,7 +102,10 @@ export interface OwnerApprovalView {
 
 /** 설정 변경 승인 카드의 내용(`GET /setting-approvals/:id`). 서버가 비밀을 가린 값만 온다. 세지 못한 수는 null 이다. */
 export interface SettingApprovalChange {
-  action: string; agentId: string | null; name: string;
+  /** 자동화를 바꾸는 줄이면 `agentId` 는 비고 `automationId` 가 온다. */
+  action: string; agentId: string | null; automationId?: string | null; name: string;
+  /** 승인하면 이 자동화의 글이 승인한 사람 이름으로 나간다. 에이전트가 쓴 본문을 고치는 것이면 오지 않는다. */
+  speaksAsOwner?: boolean;
   fields: Record<string, { before?: unknown; after?: unknown; beforeWithheld?: boolean }>;
 }
 export interface SettingApprovalView {
@@ -2066,11 +2069,14 @@ export class ApiClient {
   failureTrigger = false;
   /** 되풀이되면 실제로 부르는가. 거짓이면 세기만 한다. */
   failureTriggerCalls = false;
+  /** 승인을 기다리는 수정 제안. [`listAutomations`] 가 채우고, 옛 서버는 싣지 않아 비어 있다. */
+  automationEdits: AutomationEditView[] = [];
 
   async listAutomations(): Promise<AutomationView[]> {
-    const got = await this.req<{ automations: AutomationView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
+    const got = await this.req<{ automations: AutomationView[]; edits?: AutomationEditView[]; failureTrigger?: boolean; failureTriggerCalls?: boolean }>('GET', '/automations');
     this.failureTrigger = got.failureTrigger === true;
     this.failureTriggerCalls = got.failureTriggerCalls === true;
+    this.automationEdits = got.edits ?? [];
     return got.automations;
   }
 
@@ -2095,6 +2101,16 @@ export class ApiClient {
   /** 에이전트 제안 승인(072). 승인하면 내 이름으로 글이 나가기 시작한다. */
   async approveAutomation(id: string): Promise<AutomationView> {
     return (await this.req<{ automation: AutomationView }>('POST', `/automations/${id}/approve`)).automation;
+  }
+
+  /** 수정 제안 승인 — 본 제안(`editId`)이 그 사이 바뀌었으면 409 `edit_changed`. */
+  async approveAutomationEdit(id: string, editId: string): Promise<AutomationView> {
+    return (await this.req<{ automation: AutomationView }>('POST', `/automations/${id}/edits/${editId}/approve`)).automation;
+  }
+
+  /** 수정 제안 거절 — 자동화는 그대로다. */
+  declineAutomationEdit(id: string, editId: string): Promise<void> {
+    return this.req('DELETE', `/automations/${id}/edits/${editId}`);
   }
 
   deleteAutomation(id: string): Promise<void> {

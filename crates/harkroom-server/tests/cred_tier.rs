@@ -95,8 +95,8 @@ async fn allow(
     .await;
     run(
         pool,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid, true)",
         &[agent, credential, position, tier, added_by],
     )
     .await;
@@ -1092,7 +1092,7 @@ async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
     assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
 }
 
-/// X5b security 낮음 — 기기 안 적은 자격(키 — 기기 안 적은 부여 · 기기 없는 로컬도 같은 `h_agent`)의 「어디서든」(`h_agent`)은 잡기 `entitled!` 와 같은 기기 범위다.
+/// X5b security 낮음 — 기기 안 적은 자격(키 — 기기 안 적은 부여 · 기기 없는 로컬도 같은 `h_run`)의 「어디서든」(`h_run`)은 잡기 `entitled!` 와 같은 기기 범위다.
 /// codex 가 허용 표에만 있는 기기 B 에 깔렸고 배정은 A 다: 여러 기기 잡기가 꺼져 있으면 B 는 그 에이전트를 못 잡으니
 /// 1단계 (codex, 로컬)은 anywhere=거짓 → 2단계로 넘어간다. 여러 기기 잡기가 켜지면 B 도 잡을 수 있으니 1단계가 살아 있다.
 #[tokio::test]

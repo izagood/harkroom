@@ -186,6 +186,14 @@ pub async fn load(
 
 /// 실패 글의 본문(순수) — 어느 모델과 연결이 안 맞는지, 무엇을 고치면 되는지.
 pub fn fail_body(connection: &str, m: &Misfit) -> String {
+    if m.holds_tier {
+        return format!(
+            "(시작하지 않았습니다 — 「{}」 연결은 {} 모델을 쓸 수 없습니다. 이 스레드에서 고른 모델을 바꾼 뒤 다시 불러 주세요. \
+             다음 단계의 연결로 넘어가는 모델은 에이전트 책임자만 고를 수 있습니다.)",
+            super::cred_line::plain_label(connection),
+            super::cred_line::plain_label(&m.model),
+        );
+    }
     let fix = match m.from {
         From::Key => "그 키에 적은 모델을",
         From::Thread => "이 스레드에서 고른 모델을",
@@ -220,6 +228,7 @@ mod tests {
             secret_id: None,
             key_model: None,
             key_env: None,
+            key_device: true,
             channel: None,
         }
     }

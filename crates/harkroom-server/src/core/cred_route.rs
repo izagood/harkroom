@@ -295,6 +295,9 @@ pub fn route_line(
                 (None, Limit::Quota) => {
                     format!("{from_tier}단계 모두 사용 한도 소진·로그인 끊김")
                 }
+                (None, Limit::Unreachable) => {
+                    format!("{from_tier}단계 모두 모델 서버에 닿지 못함")
+                }
             };
             let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());
             let mut detail = json!({ "fromTier": from_tier, "toTier": to_tier, "reason": tag,

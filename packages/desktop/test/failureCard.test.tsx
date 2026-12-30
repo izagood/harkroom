@@ -296,6 +296,10 @@ describe('FailureCard — API 키 연결(designer v3 ④)', () => {
     expect(agent).toContain('「team pool」 연결은 glm-4.6 모델을 쓸 수 없고 지금 대신 쓸 연결도 없어');
     expect(agent).toContain('에이전트 설정의 모델을 바꾸거나');
     expect(line({ connection: 'team pool', model: 'glm-4.6', from: 'thread' })).toContain('이 스레드에서 고른 모델을 바꾸거나');
+    // 책임자가 아닌 사람이 고른 스레드 모델이면 「대신 쓸 연결도 없다」·「연결을 더하라」고 하지 않는다.
+    const held = line({ connection: 'team pool', model: 'glm-4.6', from: 'thread', holdsTier: true });
+    expect(held).toContain('이 스레드에서 고른 모델을 바꾼 뒤 다시 불러라. 다음 단계의 연결로 넘어가는 모델은 에이전트 책임자만 고를 수 있다');
+    expect(held).not.toMatch(/대신 쓸 연결|연결을 더한/);
     expect(line({ connection: 7, model: 'glm-4.6', from: 'agent' })).toContain('실행 기기가 이 스레드의 연결을 받지 않아');
   });
 

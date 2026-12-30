@@ -21,7 +21,7 @@
 //! ([`Ledger::mark_read_result`]) — 턴을 다시 띄우지 않고 다음 폴에 읽음 처리만 다시 한다.
 //! 통지 본문은 [`FailNotice`] 값으로 넘기고 문구 조립은 받는 쪽(B4-2 멘션 턴 본체) 몫이다 — 화면 원문은 여기 없다.
 
-use crate::mention_ledger::{GateRequeueOutcome, Ledger};
+use crate::mention_ledger::{GateRequeueOutcome, Ledger, RebuildWait};
 use crate::mention_scheduler::{MODEL_REJECT_MAX, RATE_LIMIT_FOLD_MS};
 use crate::turn_notice::retry_reason;
 
@@ -40,7 +40,7 @@ pub enum LeaseState {
     TierWait,
     /// 무응답.
     Unreachable,
-    /// X5c — 임대가 부품과 다른 하네스를 실었다. 임대는 쥔 채 조용히 미루고 다음 준비가 그 하네스로 다시 짓는다.
+    /// X5c — 임대가 부품과 다른 하네스·모델을 실었다. 임대는 쥔 채 그 값으로 다시 짓는다.
     Rebuild,
 }
 
@@ -51,6 +51,8 @@ pub enum LeaseGate {
     Run,
     /// 조용히 미뤘다 — 이 턴은 여기서 끝(시도로 세지 않음).
     Deferred,
+    /// 임대도 자리도 놓지 않고 그 자리에서 부품을 다시 짓는다 — 턴은 아직 도는 중이다.
+    Rebuild,
     /// 상한까지 409 — 실패 통지·읽음 처리까지 했다.
     GaveUp,
 }
@@ -318,8 +320,10 @@ pub fn lease_gate(
     }
     if state == LeaseState::Rebuild {
         let now = deps.now();
-        if ledger.rebuild_wait(lead, tried, now) {
-            return LeaseGate::Deferred;
+        match ledger.rebuild_wait(lead, tried, now) {
+            RebuildWait::Now => return LeaseGate::Rebuild,
+            RebuildWait::Later => return LeaseGate::Deferred,
+            RebuildWait::GiveUp => {}
         }
     }
     ledger.lease_settled(lead);
@@ -548,18 +552,19 @@ pub fn settle(
             fail_and_finish(ledger, deps, lead, &notice, "임대 없음");
         }
         // 잠깐 끊긴 것일 수 있어 바로 실패로 닫지 않는다. 서버가 받아 적었으면 임대를 놓고 새로 청한다 — 다른 기기나 다음 자격으로
-        // 간다. 아니면 이 기기에서 조용히 몇 번 더 본다(한 번에 몇 초다).
+        // 간다. 아니면 이 기기에서 조용히 몇 번 더 본다(한 번에 몇 초다). 횟수는 이 까닭만 센다 — 다른 까닭으로 쉰 시도가 몫을 줄이지 않는다.
         TurnEnd::ProviderLane { code, .. }
             if code == crate::fail_text::MODEL_UNREACHABLE_CODE
-                && tried < MODEL_UNREACHABLE_TRIES =>
+                && ledger.unreachable_count(lead) + 1 < MODEL_UNREACHABLE_TRIES =>
         {
-            if deps.report_unreachable() && ledger.quota_requeue(lead, tried) {
+            let seen = ledger.note_unreachable(lead);
+            if deps.report_unreachable() && ledger.unreachable_requeue(lead, tried) {
                 deps.release_lease();
                 deps.log("이 기기에서 모델 서버에 닿지 못했다 — 다른 자격·기기로 다시 청한다");
                 return;
             }
             deps.log(&format!(
-                "이 기기에서 모델 서버에 닿지 못했다 ({tried}/{MODEL_UNREACHABLE_TRIES}) — 잠시 뒤 다시 본다"
+                "이 기기에서 모델 서버에 닿지 못했다 ({seen}/{MODEL_UNREACHABLE_TRIES}) — 잠시 뒤 다시 본다"
             ));
             let now = deps.now();
             ledger.retry_quietly(lead, tried, now);

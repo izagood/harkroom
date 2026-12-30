@@ -47,6 +47,12 @@ describe('자격 길 줄 문장', () => {
     expect(systemText(down(), accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection is out of quota or logged out');
   });
 
+  it('모델 서버에 닿지 못해 넘어간 까닭을 적는다', () => {
+    const m = line('tier_down', { fromTier: 1, toTier: 2, reason: 'unreachable', to: { name: 'Local login', kind: 'local' } });
+    expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 모델 서버에 닿지 못함');
+    expect(systemText(m, accounts, en)).toBe('qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 connection couldn\'t reach the model server');
+  });
+
   it('연결과 하네스를 함께 정해 두었으면 연결 이름만 적는다', () => {
     const m = line('pref_miss', { miss: 'limited', pref: { name: 'team key', harness: 'codex' }, to: { name: 'pool', kind: 'pool', harness: 'claude-code' } });
     expect(systemText(m, accounts, ko)).toBe('qa-cc-sub: 선호(team key) 대신 「pool」(으)로 돎 — 까닭: 선호한 연결이 한도 소진·로그인 끊김');

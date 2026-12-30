@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { MessageRow } from '@harkroom/shared';
+import type { AutomationTrigger, MessageRow } from '@harkroom/shared';
 import { ApiError, type SettingApprovalChange, type SettingApprovalView } from '../lib/api';
+import { describeTrigger } from '../lib/automation';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
@@ -29,8 +30,8 @@ export function readSettingAsk(meta: Record<string, unknown> | undefined): Setti
 }
 
 const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
-const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'channels'] as const;
-const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed'] as const;
+const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'pool', 'channels', 'name', 'body', 'trigger', 'channelId', 'debounceSec', 'enabled'] as const;
+const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed', 'automation.created', 'automation.updated', 'automation.deleted'] as const;
 /** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
 const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
 const whyOf = (k: string, t: Translate) => (known(WHY, k) ? t(`settingAsk.why.${k}`) : k);
@@ -42,6 +43,9 @@ function nameOf(accounts: Names, id: string | null, t: Translate): string {
   const a = id && Object.hasOwn(accounts, id) ? accounts[id] : undefined;
   return a?.displayName || a?.handle || t('common.someone');
 }
+
+interface Deleted { name: string; automation: boolean }
+const isDelete = (c: SettingApprovalChange) => c.action === 'agent.deleted' || c.action === 'automation.deleted';
 
 const UNLOCK_MS = 500;
 /** 끝난 것으로 읽는 거절 — 카드의 상태가 곧 바뀌어 온다. */
@@ -61,8 +65,8 @@ export function SettingAskCard({ message, ask }: { message: MessageRow; ask: Set
   const accounts = useActiveStore((s) => s.accounts);
   const mine = useActiveStore((s) => s.me?.id === ask.ownerId && s.me?.kind === 'human');
   const [gone, setGone] = useState(false);
-  // 지우는 카드면 지울 에이전트의 이름. 정하는 사람의 화면만 안다.
-  const [deletes, setDeletes] = useState<string | null>(null);
+  // 지우는 카드면 지울 것의 이름. 정하는 사람의 화면만 안다.
+  const [deletes, setDeletes] = useState<Deleted | null>(null);
   const decides = mine && !gone;
   const pending = ask.status === 'pending';
   const agent = nameOf(accounts, ask.agentId, t);
@@ -70,7 +74,7 @@ export function SettingAskCard({ message, ask }: { message: MessageRow; ask: Set
   return (
     <CardFrame origin="server_grant" grantCaption={t('settingAsk.caption', { owner })}>
       <section data-testid="setting-ask-card" data-status={ask.status} data-decides={decides}>
-        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{decides && deletes !== null ? t('settingAsk.titleDelete', { agent, name: deletes }) : t('settingAsk.title', { agent })}</h4>
+        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{decides && deletes !== null ? t(deletes.automation ? 'settingAsk.titleDeleteAutomation' : 'settingAsk.titleDelete', { agent, name: deletes.name }) : t('settingAsk.title', { agent })}</h4>
         {decides
           ? <DeciderPart message={message} pending={pending} onGone={() => setGone(true)} onDeletes={setDeletes} />
           : pending && (
@@ -129,15 +133,40 @@ export function changedLines(before: string, after: string): { lines: Line[]; to
   return { lines, total: a.length, added: count('+'), removed: count('−') };
 }
 
-function Value({ v, name }: { v: unknown; name: string }) {
+function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
   const t = useT();
+  const locale = useLocale();
   const channels = useActiveStore((s) => s.channels);
   if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return <span className="text-fg-muted">{t('settingAsk.empty')}</span>;
   if (name === 'channels' && Array.isArray(v)) {
     return <>{v.map((id) => channels.find((c) => c.id === id)).map((c) => (c ? `#${c.name}` : t('settingAsk.unknownChannel'))).join(', ')}</>;
   }
+  if (name === 'channelId') {
+    const c = channels.find((x) => x.id === v);
+    return <>{c ? `#${c.name}` : t('settingAsk.unknownChannel')}</>;
+  }
+  if (name === 'enabled') return <>{t(v === true ? 'settingAsk.on' : 'settingAsk.off')}</>;
+  if (name === 'trigger' && typeof v === 'object') return <TriggerText trigger={v as AutomationTrigger} locale={locale} t={t} channels={channels} />;
+  if (name === 'pool' && Array.isArray(v)) return <ol className="list-none">{v.map((l, i) => <li key={i}>{lineText(l as PoolLine, tiered, t)}</li>)}</ol>;
   return <>{typeof v === 'string' ? v : JSON.stringify(v)}</>;
 }
+
+/** 시작 조건의 요약. 지켜볼 채널은 수가 아니라 이름으로 적는다 — 어느 채널인지가 승인할 내용이다. */
+function TriggerText({ trigger, locale, t, channels }: { trigger: AutomationTrigger; locale: string; t: Translate; channels: { id: string; name: string | null }[] }) {
+  const watched = trigger.kind === 'failure'
+    ? ` · ${trigger.channelIds.map((id) => channels.find((c) => c.id === id)).map((c) => (c ? `#${c.name}` : t('settingAsk.unknownChannel'))).join(', ')}` : '';
+  return <>{describeTrigger(trigger, locale, t)}{watched}</>;
+}
+
+/** 쓰는 차례의 한 줄. `anyDevice` 는 기기를 정하지 않은 로그인 줄이고, 그 밖의 줄에 `side` 칸이 없으면 정하는 사람의 줄이 아니라 표시를 모르는 것이다. */
+interface PoolLine { order: number; name: string; kind?: string; pool?: string; anyDevice?: boolean; side?: 'company' | 'personal' | null }
+function lineText(l: PoolLine, tiered: boolean, t: Translate): string {
+  const side = l.side === 'company' || l.side === 'personal' ? l.side : l.side === undefined && !l.anyDevice ? 'unknown' : 'none';
+  const name = l.anyDevice ? t('execCred.localName') : l.kind === 'local' ? t('settingAsk.deviceLogin', { name: l.name }) : l.pool ? `${l.pool} (${l.name})` : l.name;
+  return `${tiered ? `${t('execCred.tier.n', { n: l.order })} ·` : `${l.order}.`} ${name} · ${t(`settingAsk.side.${side}`)}`;
+}
+/** 한 묶음에 줄이 둘 이상인가 — 그러면 번호가 되풀이되므로 단계로 적는다. */
+const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
 
 function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
   const t = useT();
@@ -145,7 +174,7 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
   const label = fieldOf(name, t);
   const long = [before, after].some((v) => typeof v === 'string' && (v.length > LONG || v.includes('\n')));
   let body: ReactNode;
-  if (long || name === 'instructions') {
+  if (long || name === 'instructions' || name === 'body') {
     const { lines, total, added, removed } = changedLines(typeof before === 'string' ? before : '', typeof after === 'string' ? after : '');
     body = (
       <>
@@ -158,6 +187,16 @@ function FieldRow({ name, change }: { name: string; change: SettingApprovalChang
             ? <span key={i} className="block text-fg-muted">… {t('settingAsk.sameLines', { count: l.same })}</span>
             : <span key={i} className={`block ${l.mark === '−' ? 'text-fg-muted' : ''}`}>{l.mark} {l.text}</span>))}
         </pre>
+      </>
+    );
+  } else if (name === 'pool') {
+    const tiered = sharesTier(before) || sharesTier(after);
+    body = (
+      <>
+        <p className="text-meta text-fg-muted">{t('settingAsk.now')}</p>
+        {beforeWithheld ? <p className="text-fg-muted">{t('settingAsk.withheld')}</p> : <Value v={before} name={name} tiered={tiered} />}
+        <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.next')}</p>
+        <div className="font-semibold"><Value v={after} name={name} tiered={tiered} /></div>
       </>
     );
   } else {
@@ -200,7 +239,7 @@ function Losses({ losses, pending }: { losses: NonNullable<SettingApprovalView['
 }
 
 function DeciderPart({ message, pending, onGone, onDeletes }: {
-  message: MessageRow; pending: boolean; onGone: () => void; onDeletes: (name: string | null) => void;
+  message: MessageRow; pending: boolean; onGone: () => void; onDeletes: (deleted: Deleted | null) => void;
 }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -228,9 +267,11 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
 
   const view = load.state === 'ready' ? load.view : null;
   const digest = view?.digest ?? null;
-  const deletes = view?.changes.find((c) => c.action === 'agent.deleted')?.name ?? null;
+  const gone = view?.changes.find(isDelete);
+  const deletes = gone?.name ?? null;
+  const automation = gone?.action === 'automation.deleted';
   // 그리기 전에 알린다 — 늦으면 지운 카드에 「바꿨다」가 한 번 보인다.
-  useLayoutEffect(() => onDeletes(deletes), [deletes, onDeletes]);
+  useLayoutEffect(() => onDeletes(deletes === null ? null : { name: deletes, automation }), [deletes, automation, onDeletes]);
   useEffect(() => {
     if (!digest) return;
     const timer = setTimeout(() => setUnlocked(digest), UNLOCK_MS);
@@ -268,7 +309,9 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
           {view.changes.map((c, i) => (
             <div key={i} data-testid="setting-ask-change" className="mt-2 border-t border-border pt-1.5">
               <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {actionOf(c.action, t)}</p>
-              {c.action !== 'agent.deleted' && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
+              {!isDelete(c) && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
+              {pending && c.speaksAsOwner && <p data-testid="setting-ask-speaks" className="mt-1 text-meta text-fg">▲ {t('settingAsk.speaksAsMe')}</p>}
+              {pending && c.action === 'automation.deleted' && <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.automationDeleteNote')}</p>}
             </div>
           ))}
           {view.losses && <Losses losses={view.losses} pending={pending} />}

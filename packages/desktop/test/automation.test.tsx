@@ -3,10 +3,10 @@
  * 자동이라는 사실은 이름줄의 ⚡ 칩 하나가 말한다. 사람이 친 글에는 칩이 없다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, act, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import type { AutomationRunView, AutomationView } from '@harkroom/shared';
 import { ApiError } from '../src/lib/api';
-import { setController, type Controller } from '../src/state/controller';
+import { getController, setController, type Controller } from '../src/state/controller';
 import { AutomationsSettings } from '../src/components/settings/AutomationsSettings';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -468,6 +468,74 @@ describe('같은 실패가 되풀이될 때', () => {
       expect((await screen.findByRole('alert')).textContent).toBe(text);
       cleanup();
     }
+  });
+
+  it('비공개·보관된 채널은 이름 옆에 글자로 적고, 목록에 없는 채널만 볼 수 없는 채널이다', async () => {
+    const proposal = { ...saved([C1, C2, 'gone']), enabled: false, approvedAt: null, proposedBy: 'g1' };
+    show({ listAutomations: vi.fn(async () => [proposal]) });
+    act(() => useAppStore.setState({ channels: [
+      { id: C1, name: 'ops', kind: 'standard', visibility: 'private', archivedAt: null },
+      { id: C2, name: 'old', kind: 'standard', visibility: 'public', archivedAt: '2026-12-01T00:00:00Z' },
+    ] as never }));
+    await waitFor(() => expect(screen.getByTestId('automation-watched').textContent).toBe('지켜볼 채널🔒ops (비공개), #old (보관됨), (볼 수 없는 채널)'));
+    expect(screen.getByTestId('automation-summary').textContent).toContain('→ 🔒ops (비공개)');
+  });
+
+  const change = (over: object) => ({
+    id: 'e1', automationId: 'f1', proposedBy: 'g1', name: null, body: null, channelId: null, trigger: null, debounceSec: null, createdAt: '2026-12-02T00:00:00Z', ...over,
+  });
+
+  it('수정 제안은 바뀌는 칸만 지금 값과 바꿀 값으로 보이고, 본 제안 번호로 승인한다', async () => {
+    const approveAutomationEdit = vi.fn(async () => ({}));
+    const hook = { ...saved([]), trigger: { kind: 'webhook' }, enabled: false, ingressEnabledAt: '2026-12-01T00:00:00Z' };
+    show({
+      listAutomations: vi.fn(async () => [hook]), approveAutomationEdit,
+      automationEdits: [change({ trigger: { kind: 'failure', channelIds: [C1, C2] }, body: '@fixer 원인을 찾아 줘' })],
+    });
+    const row = await screen.findByTestId('automation-edit');
+    expect(screen.getByTestId('automation-change-watch').textContent).toBe('지켜볼 채널지금없음바꿀 값#task, #dev');
+    expect(screen.getByTestId('automation-change-body').textContent).toBe('본문지금@fixer 봐 줘바꿀 값@fixer 원인을 찾아 줘');
+    expect(screen.queryByTestId('automation-change-name')).toBeNull();
+    expect(screen.queryByTestId('automation-change-target')).toBeNull();
+    expect(screen.getByTestId('automation-edit-off')).toBeTruthy();
+    expect(screen.getByTestId('automation-edit-key')).toBeTruthy();
+    expect(row.textContent).toContain('지금은 세기만 하고 부르지 않는다.');
+    // 바뀌는 내용이 [승인]보다 먼저 온다.
+    const ok = screen.getByRole('button', { name: '승인' });
+    expect(screen.getByTestId('automation-change-body').compareDocumentPosition(ok) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(ok);
+    await waitFor(() => expect(approveAutomationEdit).toHaveBeenCalledWith('f1', 'e1'));
+  });
+
+  it('거절은 제안만 거둔다', async () => {
+    const declineAutomationEdit = vi.fn(async () => {});
+    show({ declineAutomationEdit, automationEdits: [change({ name: '새 이름' })] });
+    fireEvent.click(await screen.findByRole('button', { name: '거절' }));
+    await waitFor(() => expect(declineAutomationEdit).toHaveBeenCalledWith('f1', 'e1'));
+  });
+
+  it('본 뒤에 제안이 바뀌었으면 까닭을 적고 새 내용을 보인다', async () => {
+    const api = {
+      baseUrl: 'https://c.example.com', failureTrigger: true, automationEdits: [change({ name: '첫 이름' })],
+      listAutomations: vi.fn(async () => [saved([C2])]),
+      approveAutomationEdit: vi.fn(async () => { getController().api.automationEdits = next as never; throw new ApiError(409, 'edit_changed', 'raw english'); }),
+    };
+    let next = [change({ id: 'e2', name: '둘째 이름' })];
+    show(api);
+    fireEvent.click(await screen.findByRole('button', { name: '승인' }));
+    await waitFor(() => expect(screen.getByTestId('automation-edit').textContent).toContain('둘째 이름'));
+    expect(screen.getByRole('alert').textContent).toContain('그 사이 제안이 바뀌었거나 이미 처리됐다.');
+    // 제안이 아예 사라졌으면 까닭은 그 자동화의 줄에 남는다.
+    next = [];
+    fireEvent.click(screen.getByRole('button', { name: '승인' }));
+    await waitFor(() => expect(screen.queryByTestId('automation-edit')).toBeNull());
+    expect(screen.getByRole('alert').textContent).toContain('이미 처리됐다.');
+  });
+
+  it('수정 제안을 모르는 서버에서는 줄이 서지 않는다', async () => {
+    show({});
+    await screen.findByTestId('automation-row');
+    expect(screen.queryByTestId('automation-proposals')).toBeNull();
   });
 
   it('부를 에이전트를 바꾸면 맨 앞 이름만 바뀐다', () => {

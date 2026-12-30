@@ -466,21 +466,26 @@ pub fn event(
     }
 }
 
-/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·h_here·h_ops·h_agent)와 `live` 를 앞에서 정한다.
+/// 두 판이 같이 쓰는 몸통 — `a`(하네스 후보: harness·h_here·h_ops·h_run)와 `live` 를 앞에서 정한다.
 /// 「어디서든」(`anywhere`)은 (h, c) **짝**으로 본다(security X5b 막음 1) — 그 자격을 실제로 쓰는 기기에 h 가 깔렸나:
 /// - `h_ops`: h 가 깔린 살아 있는 기기 id 들. `null` 이면 가리지 않음(첫 하네스·집합 판이 아님).
-/// - `h_agent`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 곳이 있나 — 잡기 `work_claim::entitled!` 와 같은 조건:
+/// - `h_run`: 그 에이전트를 **잡을 수 있는** 살아 있는 기기 중 h 가 깔린 것들(`null` 이면 가리지 않음) — 잡기 `work_claim::entitled!` 와 같은 조건:
 ///   허용 줄이 있고, personal 이면 주인 기기, 여러 기기 잡기가 꺼져 있으면 그 기기가 배정이어야 한다
 ///   (켜지면 [`super::work_claim::multi_sql`] 로 `ASSIGNED_HERE` 한 조각만 빠진다 — [`load_with_devices`]).
 ///   배정 ∪ 허용 표로 넓게 보면 「허용 표에만 있는 기기에 h」가 anywhere=참을 만들어, 아무도 못 잡는데 다음 단계로 안 넘긴다.
 ///
-/// - `run_ops`: `h_ops` 가운데 그 에이전트를 잡을 수 있는 기기(`h_agent` 와 같은 조건)와 이 턴의 기기(`$3`). `null` 이면 가리지 않음.
+/// - `run_ops`: `h_run` 과 이 턴의 기기(`$3`, h 가 깔렸을 때). `null` 이면 가리지 않음.
 ///
 /// 기기 로그인 줄은 `c.operator_id`, 기기를 적은 키 부여는 `sg.operator_id` 가 `h_ops` 안에 있어야 한다. 풀 줄은 있음 줄의
 /// `p.operator_id` 가 `run_ops` 안에 있어야 한다 — 풀 하나를 여러 기기가 같이 쓰므로, 그 에이전트가 못 도는 기기에 남은 풀을 세면
-/// 아무도 못 쓰는 줄을 기다리며 다음 단계로 안 넘어간다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_agent`.
+/// 아무도 못 쓰는 줄을 기다리며 다음 단계로 안 넘어간다. 키(기기 안 적은 부여)·기기 없는 로컬은 `h_run` 에 기기가 하나라도 있어야 한다.
 ///
-/// 한도 표지(L1, [`super::exec_line_status::limit_hits`]): 키는 어느 기기 표지든 걸린다. 기기 없는 로컬(공유 줄)은
+/// 키 줄은 사람이 고른 기기(`kd.ids`, `exec_key_devices` — migration 327)로 한 번 더 좁힌다: `here` 는 이 턴의 기기가, `anywhere` 는
+/// 살아 있고 이 에이전트를 잡을 수 있고 모델 서버에 닿는 기기 하나가 그 안에 있어야 한다. 고른 기기가 다 꺼지면 그 단계는 「쓸 줄 없음」이라 다음
+/// 단계로 넘긴다. `kd.ids` 가 `null` 이면 아직 안 고른 옛 줄이거나 스위치(`$5`)가 꺼져 있다(전처럼).
+///
+/// 한도 표지(L1, [`super::exec_line_status::mark_hits`]): 키는 어느 기기 표지든 걸린다 — 다만 `unreachable`(그 기기에서 모델
+/// 서버에 닿지 못함)은 그 기기에만 걸린다. 그 에이전트가 돌 수 있는 기기가 모두 닿지 못해야 다음 단계로 간다. 기기 없는 로컬(공유 줄)은
 /// **이 턴의 기기(`$3`) 표지만** 걸린다(H12-A) — 그 줄은 기기마다 다른 로그인이라 한 기기의 한도로 다른 기기·에이전트의
 /// 로컬을 막지 않는다. `anywhere` 도 같은 기기로 본다: 이 기기에서 로컬이 한도면 그 단계의 다른 줄로, 단계에 남은 줄이
 /// 없으면 다음 단계로 넘긴다(전에 표지가 줄 전체에 걸리던 때와 같은 넘김).
@@ -501,6 +506,7 @@ macro_rules! tier_body {
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                        and (sg.operator_id is null or sg.operator_id = $3::uuid) \
                        and (sg.channel_id is null or sg.channel_id = $4::uuid)) and a.h_here \
+                     and coalesce($3::uuid = any (kd.ids), true) \
                    when c.kind = 'local' and c.operator_id is null then a.h_here \
                    when c.kind = 'local' then c.operator_id = $3::uuid and a.h_here \
                      and exists (select 1 from live o where o.id = c.operator_id and o.owner_account_id = c.owner_account_id) \
@@ -513,12 +519,26 @@ macro_rules! tier_body {
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                        where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
                          and (sg.channel_id is null or sg.channel_id = $4::uuid) \
-                         and (case when sg.operator_id is null then a.h_agent \
-                              else exists (select 1 from live o where o.id = sg.operator_id) \
-                                and (a.h_ops is null or sg.operator_id = any (a.h_ops)) end)) \
+                         and (case when sg.operator_id is not null then exists (select 1 from live o where o.id = sg.operator_id) \
+                                and (a.h_ops is null or sg.operator_id = any (a.h_ops)) \
+                                and (kd.ids is null or (sg.operator_id = any (kd.ids) \
+                                  and (coalesce(a.h_run, a.k_run) is null or sg.operator_id = any (coalesce(a.h_run, a.k_run))))) \
+                                and not exists (select 1 from exec_credential_limit lm \
+                                  where lm.credential_id = c.id and lm.until > now() \
+                                    and lm.reason = 'unreachable' and lm.operator_id = sg.operator_id) \
+                              when kd.ids is null then (a.h_run is null or cardinality(a.h_run) > 0) and exists ( \
+                                select 1 from unnest(coalesce(a.run_ops, array[$3::uuid])) as d(id) \
+                                 where not exists (select 1 from exec_credential_limit lm \
+                                   where lm.credential_id = c.id and lm.until > now() \
+                                     and lm.reason = 'unreachable' and lm.operator_id = d.id)) \
+                              else exists (select 1 from live o where o.id = any (kd.ids) \
+                                and (coalesce(a.h_run, a.k_run) is null or o.id = any (coalesce(a.h_run, a.k_run))) \
+                                and not exists (select 1 from exec_credential_limit lm \
+                                  where lm.credential_id = c.id and lm.until > now() \
+                                    and lm.reason = 'unreachable' and lm.operator_id = o.id)) end)) \
                      and not exists (select 1 from exec_credential_limit lm \
-                       where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap') \
-                   when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
+                       where lm.credential_id = c.id and lm.until > now() and lm.reason not in ('key_cap', 'unreachable')) \
+                   when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid)) \
                    when c.kind = 'local' then exists (select 1 from live o \
@@ -540,7 +560,7 @@ macro_rules! tier_body {
               (select lm.reason from exec_credential_limit lm \
                 where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'key_cap' and lm.reason <> 'auth' \
                   and (lm.operator_id is null or lm.operator_id = $3::uuid \
-                       or (c.kind = 'key')) \
+                       or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited, \
               (select p.usable from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as usable, \
               (select p.capacity from credential_presence p where p.credential_id = c.id and p.operator_id = $3::uuid) as capacity, \
@@ -553,6 +573,7 @@ macro_rules! tier_body {
          from agent_exec_credential x \
          join exec_credential c on c.id = x.credential_id ", $join, " \
          left join exec_key_link l on l.id = c.key_link_id \
+         left join lateral (select exec_key_devices(x.agent_id, c.id) as ids where c.kind = 'key' and $5::boolean) kd on true \
         where x.agent_id = $1::uuid \
         order by x.tier, x.position, x.is_default desc, x.added_at, x.credential_id \
         limit 256")
@@ -567,10 +588,45 @@ pub const TIER_SQL: &str = concat!(
           where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
        ), a as ( \
          select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
-                true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, true as h_agent, true as in_set, null::text as last_harness \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, null::uuid[] as h_run, null::uuid[] as k_run, true as in_set, null::text as last_harness \
        ) ",
     tier_body!("cross join a")
 );
+
+/// [`TIER_SQL`] 의 키 기기 판 — 고르지 않은 기기를 막을 때([`super::exec_line_device::enforced`])만 쓴다. 다른 것은 `k_run` 하나다:
+/// 그 에이전트를 잡을 수 있는 살아 있는 기기([`TIER_SQL_MULTI`] 의 `h_run` 과 같은 조건, 하네스는 안 본다). 고른 기기가 켜져 있어도
+/// 그 에이전트를 못 잡으면 아무도 못 쓰는 줄을 기다리지 않고 다음 단계로 넘긴다. 키가 아닌 줄은 이 칸을 읽지 않는다.
+pub const TIER_SQL_KEY_RUN: &str = concat!(
+    "with live as ( \
+         select o.id, o.owner_account_id from operator o \
+          where o.revoked_at is null and o.last_seen_at > now() - make_interval(secs => 120) \
+       ), a as ( \
+         select coalesce((select g.harness from agent_config g where g.account_id = $1::uuid), 'claude-code') as harness, \
+                true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, null::uuid[] as h_run, \
+                array(select i.id from live i \
+                     join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
+                   where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+                       and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as k_run, \
+                true as in_set, null::text as last_harness \
+       ) ",
+    tier_body!("cross join a")
+);
+
+/// [`TIER_SQL_KEY_RUN`] 이 더 읽는 것. 없으면 [`TIER_SQL`] 로 고른다(고른 기기가 켜져 있는지만 본다).
+pub const KEY_RUN_PRIVILEGES: &[(&str, &str)] = &[
+    ("agent_assignment", "SELECT"),
+    ("agent_operator_allow", "SELECT"),
+    ("agent_config.credential_scope", "SELECT"),
+    ("agent_config.owner_account_id", "SELECT"),
+];
+
+static KEY_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `main.rs` 가 [`KEY_RUN_PRIVILEGES`] 를 본 뒤 한 번 부른다.
+pub fn enable_key_run() {
+    KEY_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// H2 — [`TIER_SQL`] 의 **줄 하네스** 판(`CRED_TIER=on` ∧ [`HARNESS_PICK_PRIVILEGES`] 있을 때만, H0 D1·D8′·D9).
 /// 후보 = 허용 줄 하나 = (자격, 줄 하네스 `agent_exec_credential.harness`) — X5b 의 「하네스 집합 × 줄」 곱은 없앴다(security r2).
@@ -579,7 +635,7 @@ pub const TIER_SQL: &str = concat!(
 ///   (`harness_ok` 거짓) — 247 옮기기가 기본 하네스 밖으로 채운 옛 키 줄이 배포만으로 열리지 않는다(security #3).
 /// - D9: 기기의 「그 하네스 있음」은 **모든 하네스**를 hello 의 `harnesses[h].installed` 로 본다(X5b 의 자리 1 면제 없앰).
 ///   하네스 보고가 아예 없는 옛 기기는 기본 하네스만 있다고 본다.
-/// - `T*` 재료(`anywhere`)는 (h, c) 짝으로 본다 — `h_ops`(h 가 깔린 살아 있는 기기)·`h_agent`(그 에이전트를 잡을 수 있는
+/// - `T*` 재료(`anywhere`)는 (h, c) 짝으로 본다 — `h_ops`(h 가 깔린 살아 있는 기기)·`h_run`(그 에이전트를 잡을 수 있는
 ///   기기에 h, [`tier_body!`] 머리말).
 /// - D8′: `last_harness` = 그 (에이전트, 스레드)의 가장 최근 임대 하네스 — [`pick_in`] 이 `T*` 안 점수 차가
 ///   [`STICKY_SCORE`] 안이면 그 하네스 줄을 먼저 본다.
@@ -613,8 +669,8 @@ pub const TIER_SQL_MULTI: &str = concat!(
                 array(select i.id from inst i \
                    where (i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) \
                      and (i.id = $3::uuid or i.id in (select r.id from runs r))) as run_ops, \
-                exists (select 1 from inst i join runs r on r.id = i.id \
-                   where i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) as h_agent, \
+                array(select i.id from inst i join runs r on r.id = i.id \
+                   where i.hs -> lh.harness ->> 'installed' = 'true' or (i.hs is null and lh.harness = d.harness)) as h_run, null::uuid[] as k_run, \
                 (exists (select 1 from agent_harness ah where ah.agent_id = $1::uuid and ah.harness = lh.harness) \
                    or (not d.has_set and lh.harness = d.harness)) as in_set, \
                 d.last_harness \
@@ -645,15 +701,20 @@ fn with_login_missing(sql: &str) -> String {
     )
 }
 
-/// 고르기 문장(단일 판·집합 판) — 로그인 없음 표지를 쓰는 서버면 그것을 거는 판이다.
-fn tier_sql(multi: bool) -> &'static str {
+/// 고르기 문장(단일 판·집합 판 · `key_run` 이면 단일 판의 키 기기 판) — 로그인 없음 표지를 쓰는 서버면 그것을 거는 판이다.
+fn tier_sql(multi: bool, key_run: bool) -> &'static str {
     static SINGLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static MULTI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    match (super::cred_limit::login_missing_on(), multi) {
-        (false, false) => TIER_SQL,
-        (false, true) => TIER_SQL_MULTI,
-        (true, false) => SINGLE.get_or_init(|| with_login_missing(TIER_SQL)),
-        (true, true) => MULTI.get_or_init(|| with_login_missing(TIER_SQL_MULTI)),
+    let (sql, on) = match (multi, key_run) {
+        (true, _) => (TIER_SQL_MULTI, &MULTI),
+        (false, true) => (TIER_SQL_KEY_RUN, &KEY),
+        (false, false) => (TIER_SQL, &SINGLE),
+    };
+    if super::cred_limit::login_missing_on() {
+        on.get_or_init(|| with_login_missing(sql))
+    } else {
+        sql
     }
 }
 
@@ -697,9 +758,9 @@ pub async fn load_with(
     .await
 }
 
-/// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_agent` 가
+/// [`load_with`] — 여러 기기 잡기(`multi_device`, X4a-2)를 부르는 쪽이 정한다(시험용). 켜져 있으면 집합 판의 `h_run` 가
 /// 잡기 문장처럼 「이 기기가 배정」 조각([`super::work_claim::ASSIGNED_HERE`])을 뺀 판을 쓴다. 단일 판(`multi` 거짓)은
-/// `h_agent` 가 늘 참이라 바뀌지 않는다.
+/// `h_run` 이 늘 `null` 이라 바뀌지 않는다 — 키 기기 판([`TIER_SQL_KEY_RUN`])의 `k_run` 만 같은 조각을 뺀다.
 pub async fn load_with_devices(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -733,15 +794,19 @@ async fn load_rows(
     multi_device: bool,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
+    let by_device = super::exec_line_device::enforced();
+    let key_run = by_device && KEY_RUN.load(std::sync::atomic::Ordering::Relaxed);
     let sql = match (multi, multi_device) {
-        (true, true) => super::work_claim::multi_sql(tier_sql(true)),
-        (multi, _) => tier_sql(multi),
+        (true, true) => super::work_claim::multi_sql(tier_sql(true, false)),
+        (false, true) if key_run => super::work_claim::multi_sql(tier_sql(false, true)),
+        (multi, _) => tier_sql(multi, key_run),
     };
     let rows = sqlx::query(sql)
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
         .bind(lease_channel)
+        .bind(by_device)
         .fetch_all(&mut *conn)
         .await?;
     let Some(first) = rows.first() else {
@@ -769,6 +834,8 @@ async fn load_rows(
                 secret_id: r.try_get(9)?,
                 key_model: r.try_get("key_model")?,
                 key_env: r.try_get("key_env")?,
+                // 이 기기에서 쓰나는 `here` 가, 고른 기기가 살아 있나는 `anywhere` 가 본다.
+                key_device: true,
                 channel: r.try_get(10)?,
             },
             tier: r.try_get("tier")?,
@@ -930,7 +997,7 @@ pub fn settle_exhausted(
         _ => None,
     };
     if held.is_none()
-        && verdict == Err(Denial::WrongOperator)
+        && verdict.as_ref().is_err_and(|d| d.off_device())
         && let Some((c, h)) = limited_line(rows, operator_id, lease_channel)
     {
         return (Ok(c), Some(h));
@@ -1590,6 +1657,7 @@ mod tests {
                 base_url: None,
                 secret_id: None,
                 key_model: None,
+                key_device: true,
                 key_env: None,
                 channel: None,
             },
@@ -2043,24 +2111,24 @@ mod tests {
     fn local_limit_is_read_per_device_so_a_shared_local_line_only_blocks_the_marked_device() {
         // H12-A — 기기 없는 로컬 줄의 표지는 이 턴의 기기(`$3`) 것만 본다: `limited`·`anywhere` 둘 다.
         assert!(TIER_SQL.contains(
-            "when c.kind = 'local' and c.operator_id is null then a.h_agent and not exists (select 1 from exec_credential_limit lm \
+            "when c.kind = 'local' and c.operator_id is null then (a.h_run is null or cardinality(a.h_run) > 0) and not exists (select 1 from exec_credential_limit lm \
                        where lm.credential_id = c.id and lm.until > now() and lm.reason <> 'auth' \
                          and (lm.operator_id is null or lm.operator_id = $3::uuid))"
         ));
         assert!(TIER_SQL.contains(
             "or lm.operator_id = $3::uuid \
-                       or (c.kind = 'key')) \
+                       or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited"
         ));
         assert!(TIER_SQL_MULTI.contains(
-            "or (c.kind = 'key')) \
+            "or ((c.kind = 'key') and lm.reason <> 'unreachable')) \
                 order by lm.until desc limit 1) as limited"
         ));
     }
 
     #[test]
     fn a_login_missing_mark_counts_only_for_the_agent_and_harness_that_reported_it() {
-        for sql in [TIER_SQL, TIER_SQL_MULTI] {
+        for sql in [TIER_SQL, TIER_SQL_KEY_RUN, TIER_SQL_MULTI] {
             // 켜지 않은 서버는 표지를 보지 않고, 더 읽는 칸도 없다.
             assert_eq!(sql.matches(NO_AUTH_MARK).count(), 3);
             assert!(!sql.contains("limit_noted_at"));
@@ -2140,7 +2208,7 @@ mod tests {
         assert!(!TIER_SQL_MULTI.contains("position from agent_harness"));
         // D8′ — 지난 하네스.
         assert!(TIER_SQL_MULTI.contains("as last_harness"));
-        // h_agent 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_agent 에 한 번만(여러 기기 판은 그것만 뺀다).
+        // h_run 는 잡기 entitled! 와 같다 — 허용 줄 필수 · 「이 기기가 배정」 조각은 h_run 에 한 번만(여러 기기 판은 그것만 뺀다).
         use super::super::work_claim::{ASSIGNED_HERE, multi_text};
         assert_eq!(TIER_SQL_MULTI.matches(ASSIGNED_HERE).count(), 1);
         assert!(TIER_SQL_MULTI.contains("join agent_operator_allow al on al.agent_id = $1::uuid"));
@@ -2161,6 +2229,10 @@ mod tests {
                 .to_owned()
         };
         assert_eq!(body(TIER_SQL), body(TIER_SQL_MULTI));
+        assert_eq!(body(TIER_SQL), body(TIER_SQL_KEY_RUN));
+        // 키 기기 판만 단일 판에서 허용 표를 읽고, 「이 기기가 배정」 조각도 한 번이다.
+        assert!(!TIER_SQL.contains("agent_operator_allow"));
+        assert_eq!(TIER_SQL_KEY_RUN.matches(ASSIGNED_HERE).count(), 1);
     }
 
     #[test]
@@ -2304,6 +2376,16 @@ mod tests {
         assert_eq!(settle(&rows, Err(Denial::WrongOperator)), refused);
         let rows = vec![held(row("p", "pool", 1)), limited(key_row("k", 1))];
         assert_eq!(settle(&rows, Err(Denial::WrongOperator)), Ok(key));
+        // 같은 단계의 맞는 키가 모델 서버에 닿지 못해도 뒤 단계로 풀리지 않는다. 다른 기기에서만 닿으면 그 기기를 기다린다.
+        let mut far = key_row("k", 1);
+        far.limited_here = Some(Limit::Unreachable);
+        let mut rows = vec![held(row("p", "pool", 1)), far, key_row("z", 2)];
+        assert_eq!(pick(&rows, OP, None), Tier::Wait { t_star: 1 });
+        rows[1].anywhere = false;
+        assert_eq!(pick(&rows, OP, None), Tier::Exhausted);
+        let near = fits(&rows[1], OP, None).unwrap();
+        let later = fits(&rows[2], OP, None).unwrap();
+        assert_eq!(settle(&rows, Ok(later)), Ok(near));
         // 같은 단계의 맞는 줄로는 가고, 그 줄이 다른 기기에만 있으면 기다린다.
         let mut rows = vec![held(row("p", "pool", 1)), key_row("k", 1), key_row("z", 2)];
         assert_eq!(picked(&pick(&rows, OP, None)).as_deref(), Some("k"));

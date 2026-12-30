@@ -1924,8 +1924,11 @@ export interface FailureMeta {
      * 바로 가는 데 쓴다. 고정이 없거나 줄이 지워졌으면 없다. 이름·주소는 싣지 않는다.
      */
     credentialId?: string;
-    /** 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳. */
-    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent' };
+    /**
+     * 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳.
+     * `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지 않은 것일 때만 있다.
+     */
+    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent'; holdsTier?: true };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -3312,6 +3315,21 @@ export interface AutomationView {
    * 한 번도 안 돌았으면 null. 옛 서버는 안 준다(undefined).
    */
   lastRun?: AutomationLastRun | null;
+}
+
+/**
+ * 이미 있는 자동화의 수정 제안(`GET /automations` 의 `edits`). null 인 칸은 「그대로」다. 다시 제안하면 `id` 가 바뀌고, 승인·거절은 본 `id` 에만 듣는다.
+ */
+export interface AutomationEditView {
+  id: string;
+  automationId: string;
+  proposedBy: string;
+  name: string | null;
+  body: string | null;
+  channelId: string | null;
+  trigger: AutomationTrigger | null;
+  debounceSec: number | null;
+  createdAt: string;
 }
 
 export interface AutomationLastRun {

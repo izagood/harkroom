@@ -981,7 +981,18 @@ async fn main() {
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_line_device as d;
         match write::missing_in(w, d::LINE_DEVICE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => d::enable(),
+            Ok(m) if m.is_empty() => {
+                d::enable();
+                // 기기 목록 바꾸기는 지우기 권한이 더 있어야 한다.
+                match write::missing_in(w, d::DEVICE_SET_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => d::enable_set(),
+                    Ok(m) => eprintln!("front: exec key devices off — missing privileges {m:?}"),
+                    Err(e) => eprintln!(
+                        "front: exec key devices off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    ),
+                }
+            }
             Ok(m) => eprintln!("front: exec line device off — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: exec line device off — privilege check failed ({})",
@@ -2938,6 +2949,30 @@ async fn main() {
         }
         _ => None,
     };
+    // 자동화 글의 글쓴이(331) — 권한이 없으면 글은 늘 주인 이름으로 나가고, 에이전트는 자동화를 바로 고치지 못한다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::{
+            automation_create, automation_delete, automation_edit, automation_patch,
+            automation_speaker, perm_card,
+        };
+        let needed = [
+            automation_speaker::PRIVILEGES,
+            automation_create::AUTOMATION_CREATE_PRIVILEGES,
+            automation_patch::AUTOMATION_PATCH_PRIVILEGES,
+            automation_delete::AUTOMATION_DELETE_PRIVILEGES,
+            automation_edit::AUTOMATION_EDIT_PRIVILEGES,
+            perm_card::PERM_CARD_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, &[]).await {
+            Ok(m) if m.is_empty() => automation_speaker::enable(),
+            Ok(m) => eprintln!("front: automation speaker off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: automation speaker off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
     let setting_delegate_write = match &state.write {
         Some(w) => {
@@ -2952,10 +2987,11 @@ async fn main() {
                     setting_delegate::enable();
                     // 바꾸는 도구 — 권한이 빠지면 지정·판정은 두고 도구만 닫는다.
                     use harkroom_server::core::{
-                        agent_create, channel_members, grant_keep, setting_apply,
+                        agent_create, channel_members, grant_keep, setting_apply, setting_pool,
                     };
                     let needed = [
                         setting_apply::PRIVILEGES,
+                        setting_pool::PRIVILEGES,
                         agent_create::AGENT_CREATE_PRIVILEGES,
                         agent_create::AGENT_PATCH_PRIVILEGES,
                         agent_create::AGENT_RENAME_PRIVILEGES,
@@ -7918,6 +7954,11 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
                 if ct::no_busy() { "dropped" } else { "kept" },
                 ct::NO_BUSY_ENV
             );
+            match write::missing_in(pool, ct::KEY_RUN_PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => ct::enable_key_run(),
+                Ok(m) => eprintln!("front: key device run check off — missing privileges {m:?}"),
+                Err(_) => eprintln!("front: key device run check off — privilege check failed"),
+            }
             // X5b — 하네스 집합으로 고르기(`on` 일 때만 쓰인다). 권한이 없으면 첫 하네스 하나로 고른다(지금 그대로) — 기동은 막지 않는다.
             match write::missing_in(pool, ct::HARNESS_PICK_PRIVILEGES, &[]).await {
                 Ok(m) if m.is_empty() => {
@@ -8931,6 +8972,14 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
                 }
                 Err(e) => {
                     eprintln!("front: automation work record off — privilege check failed: {e}")
+                }
+            }
+            use harkroom_server::core::automation_speaker;
+            match write::missing_in(&pool, automation_speaker::PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => automation_speaker::enable_sweep(),
+                Ok(m) => eprintln!("front: automation speaker not read — missing privileges {m:?}"),
+                Err(e) => {
+                    eprintln!("front: automation speaker not read — privilege check failed: {e}")
                 }
             }
             eprintln!("front: loop automation on");

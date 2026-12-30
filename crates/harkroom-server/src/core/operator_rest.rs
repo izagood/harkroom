@@ -284,6 +284,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_all(&mut *tx)
                 .await
             );
+            db!(super::exec_line_device::replace_in(&mut tx, old, &new_id).await);
             let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
