@@ -611,8 +611,15 @@ async fn turned_on_a_call_reaches_the_device_with_the_pool() {
         &[&channel, &me],
     )
     .await;
+    // 읽기 연결이 하나뿐이다 — 부르는 길이 연결을 쥔 채 기기를 읽으면 시한까지 기다리다 「닿지 않음」이 된다.
+    let narrow = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(3))
+        .connect(&url)
+        .await
+        .unwrap();
     let st = PostState {
-        read: pool.clone(),
+        read: narrow.clone(),
         write: pool.clone(),
         implicit_ok: true,
     };
@@ -660,7 +667,7 @@ async fn turned_on_a_call_reaches_the_device_with_the_pool() {
     assert!(got.contains("not connected"), "{got}");
     assert_eq!(open().await, "0");
 
-    run_device::enable(pool.clone());
+    run_device::enable(narrow);
     let got = call().await;
     assert!(!got.contains("not connected"), "{got}");
     assert_eq!(open().await, "1");
