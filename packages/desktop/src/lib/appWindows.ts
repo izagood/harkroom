@@ -72,6 +72,8 @@ export interface AppWindowEntry {
   paneWidth?: number;
   /** 미리보기 창이 그릴 첨부(판 하나). `target.kind === 'artifact'` 일 때만 있다. */
   attachment?: AttachmentRow;
+  /** 재시작 복원이 연 창이다 — 여럿이 한꺼번에 뜨므로 첫 읽기가 줄을 선다(`lib/windowLoad.ts`). */
+  restored?: boolean;
 }
 
 /**
@@ -87,6 +89,7 @@ export interface OpenOptions {
   paneWidth?: number;
   /** 미리보기 창이 그릴 첨부. 없으면 미리보기 창을 열지 않는다(`blocked`). */
   attachment?: AttachmentRow;
+  restored?: boolean;
 }
 
 interface AppWindowsState {
@@ -142,6 +145,7 @@ export function openAppWindow(target: AppWindowTarget, opts: OpenOptions = {}): 
   const entry: AppWindowEntry = {
     key, target, win, pinned: false, communityId: opts.communityId ?? null,
     ...(opts.paneWidth ? { paneWidth: opts.paneWidth } : {}),
+    ...(opts.restored ? { restored: true } : {}),
     ...(target.kind === 'artifact' ? { attachment: opts.attachment } : {}),
   };
   adoptStyles(win.document);
@@ -346,7 +350,7 @@ export function restoreAppWindows(communityId: string | null): number {
   let opened = 0;
   for (const s of loadSavedAppWindows().filter((w) => w.communityId === communityId)) {
     const paneWidth = typeof s.paneWidth === 'number' && Number.isFinite(s.paneWidth) ? s.paneWidth : undefined;
-    const r = openAppWindow(s.target, { communityId, pinned: s.pinned, paneWidth });
+    const r = openAppWindow(s.target, { communityId, pinned: s.pinned, paneWidth, restored: true });
     if (r.kind === 'opened') opened++;
   }
   return opened;

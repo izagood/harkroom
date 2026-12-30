@@ -24,7 +24,7 @@ import { Menu } from '../Menu';
 import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
 import { useNames } from './accountNames';
 import { DeviceLogins, SideBand, SidePanel, SideTag, sideLines } from './AccountSide';
-import { AddKeyPanel, KeyLines, keyTitles, useExecKeys, type KeyAdded } from './ConnectionKeys';
+import { AddKeyPanel, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
@@ -237,14 +237,20 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
 function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: string) => void }) {
   const t = useT();
   const nameOf = useNames();
+  const noDevice = done.noDevice ?? [];
+  // 기기를 골라야 하는 에이전트는 바로 그 설정으로 갈 수 있게 한다.
+  const links = done.agentId ? [done.agentId] : noDevice;
   return (
-    <p role="status" data-testid="ai-key-added" className="mb-4 flex flex-wrap items-center gap-2">
+    <div className="mb-4 space-y-1.5">
+    <p role="status" data-testid="ai-key-added" className="flex flex-wrap items-center gap-2">
       <Mark kind="ok">{done.agents > 0 ? t('aiKeys.added.given', { name: done.title, count: done.agents }) : t('aiKeys.added.only', { name: done.title })}</Mark>
       {done.suspended > 0 && <Mark kind="attention">{t('aiKeys.added.stopped', { count: done.suspended })}</Mark>}
-      {done.agentId && onOpenAgent && (
-        <button type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${done.agentId}#run`)}>{t('aiKeys.added.open', { name: nameOf(done.agentId) })}</button>
-      )}
+      {onOpenAgent && links.map((id) => (
+        <button key={id} type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${id}#run`)}>{t('aiKeys.added.open', { name: nameOf(id) })}</button>
+      ))}
     </p>
+    {noDevice.length > 0 && <NoDeviceNote agentIds={noDevice} />}
+    </div>
   );
 }
 

@@ -1109,6 +1109,25 @@ async fn merge(
             "core 는 합치기의 대상이 아니다 — memory.set 으로 써라",
         ));
     }
+    // 합칠 대상이 아닌 이름의 판 — 오타면 정작 대상의 판이 빠진 것이고, from 에서 빠뜨린 것이면 그 내용이 합쳐지지 않는다.
+    let stray: Vec<String> = expect
+        .iter()
+        .flatten()
+        .map(|(s, _)| s.as_str())
+        .filter(|s| *s != into && !from_in.contains(s))
+        .map(str::to_owned)
+        .collect();
+    if !stray.is_empty() {
+        return Some(err_obj(
+            &Obj::default()
+                .v("code", "not_merge_target")
+                .v("slugs", stray)
+                .v(
+                    "message",
+                    "ifUpdatedAt 에 into·from 에 없는 이름(slugs)이 있다 — 이름을 고치거나, 합칠 기억이면 from 에 넣거나, 아니면 빼라. 아무것도 바꾸지 않았다.",
+                ),
+        ));
+    }
     if let Some(r) = kind_refusal(kind) {
         return Some(r);
     }
@@ -1355,10 +1374,8 @@ async fn merge_tx(
         return Ok(MergeOutcome::NotFound(missing));
     }
     // from 도 본다 — 읽은 뒤 from 에 더해진 내용은 합친 본문에 없는 채 보관된다.
-    let extra = expect.iter().map(|(s, _)| s.as_str());
-    let extra: Vec<&str> = extra.filter(|s| !all.contains(s)).collect();
     let mut bad = vec![];
-    for slug in all.iter().copied().chain(extra) {
+    for slug in all.iter().copied() {
         let want = expect.iter().find(|(s, _)| s == slug).map(|(_, at)| at);
         let same = match (get(slug), want) {
             (None, None | Some(None)) => true,

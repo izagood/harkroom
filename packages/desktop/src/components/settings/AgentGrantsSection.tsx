@@ -27,7 +27,7 @@ import { Segmented } from '../Segmented';
 import { buildForest, decidableBy, descendantCount, pendingForRoot, type ForestNode } from '../../lib/delegationForest';
 import { DelegationChildren, PendingDelegations, type DelegationActions } from './DelegationTree';
 import { errorText } from '../../lib/errorText';
-import { TOOL_CAP, ToolAllowForm, ToolAllowRows, clearExpiredToolAllows, renewToolAllow } from './ToolAllowGrants';
+import { TOOL_CAP, ToolAllowForm, ToolAllowRows, ToolRevokeDetail, clearExpiredToolAllows, renewToolAllow, revokeToolAllow } from './ToolAllowGrants';
 
 const CAP = 'repo.merge' as const;
 /** 읽기 전용 저장소 grant(`pr.status`) — scope 규칙은 머지와 같다. 머지 grant 는 읽기를 품는다(서버 판정 read OR merge). */
@@ -681,10 +681,11 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             : revoking.capability === READ_CAP
             ? t('agents.grants.revokeReadTitle', { repo: repoLabel(revoking.scope) })
             : t('agents.grants.revokeTitle', { repo: repoLabel(revoking.scope) })}
+          detailKind={revoking.repoPath ? 'note' : 'preview'}
           detail={revoking.capability === SECRET_CAP
             ? t('agents.grants.secretCreateRevokeDetail')
             : revoking.capability === TOOL_CAP
-            ? t('toolAllow.revokeDetail', { handle: agent.handle })
+            ? <ToolRevokeDetail g={revoking} rows={toolGrants} handle={agent.handle} />
             : revoking.capability === 'api.call'
             ? t('apiGrant.revokeDetail', { handle: agent.handle })
             : revoking.capability === READ_CAP
@@ -703,8 +704,8 @@ export function AgentGrantsSection({ agent, canGrant, canRevoke, disabled, local
             const g = revoking;
             setRevoking(null);
             void run(async () => {
-              // 시킨 사람마다 줄이 따로인 서버에서는 같은 명령의 줄이 여럿이다 — 그 줄 하나만 거둔다.
-              if (g.id && (g.hidden || g.principal)) await getController().deleteGrantById(agent.id, g.id);
+              if (g.capability === TOOL_CAP) await revokeToolAllow(agent.id, g, toolGrants);
+              else if (g.id && (g.hidden || g.principal)) await getController().deleteGrantById(agent.id, g.id);
               else await getController().deleteGrant(agent.id, g.capability, g.scope);
               // 만료된 줄이 바뀌었으니 「N개는 남겼다」의 수는 이제 틀리다(다시 주기도 같다).
               if (g.capability === TOOL_CAP) setKeptExpired(0);
