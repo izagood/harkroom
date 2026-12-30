@@ -259,6 +259,9 @@ pub struct Material {
     pub agent_owner: Option<String>,
     pub devices: Vec<DeviceRow>,
     pub lines: Vec<LineRow>,
+    /// 줄 판([`lines_sql`])만 — 책임자가 볼 때 그 책임자의 폐기 안 된 기기 전부. 풀이 이 가운데 하나에 있으면 넣어진다.
+    #[serde(default)]
+    pub own_devices: Option<Vec<String>>,
 }
 
 /// 그 줄을 그 기기에서 못 쓰는 까닭. 화면이 문구를 고르는 코드다.
@@ -357,7 +360,9 @@ pub fn status_sql() -> &'static str {
 pub fn lines_sql(base: &str) -> String {
     let device = "'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), ";
     let tail = "or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), ";
+    let owner = "'agentOwner', g.owner_account_id, ";
     assert!(base.starts_with("select ") && base.contains(device) && base.contains(tail));
+    assert!(base.contains(owner));
     format!(
         "{} {}",
         super::run_device::run_device_ctes!("a.id = $1::uuid"),
@@ -371,6 +376,15 @@ pub fn lines_sql(base: &str) -> String {
         .replacen(
             tail,
             &format!("or exists (select 1 from basis b where b.operator_id = o.id) {tail}"),
+            1,
+        )
+        .replacen(
+            owner,
+            &format!(
+                "{owner}'ownDevices', case when g.owner_account_id = $2::uuid then \
+                 (select coalesce(json_agg(po.id order by po.id), '[]'::json) from operator po \
+                   where po.owner_account_id = g.owner_account_id and po.revoked_at is null) end, "
+            ),
             1,
         )
     )
@@ -736,8 +750,12 @@ pub fn with_runners(mut answer: Value, runner_on: impl Fn(&str) -> Value) -> Val
 }
 
 /// 계정 풀을 목록에 넣을 때 서버가 견주는 기기 id — 풀이 이 가운데 하나에 있어야 넣어진다(`exec_credential` 의 넣기 조건과 같다).
-/// `wide`(기기 더하기 켜짐)면 배정 ∪ 더한 기기, 아니면 배정 기기만. 화면이 [추가]를 미리 끄는 데 쓴다 — 최종 판정은 넣기다.
+/// 도는 기기를 줄에서 정하면 책임자의 기기 전부다. 그 밖에는 `wide`(기기 더하기 켜짐)면 배정 ∪ 더한 기기, 아니면 배정 기기만.
+/// 화면이 [추가]를 미리 끄는 데 쓴다 — 최종 판정은 넣기다.
 pub fn pool_devices(m: &Material, wide: bool) -> Value {
+    if let Some(own) = &m.own_devices {
+        return json!(own);
+    }
     m.devices
         .iter()
         .filter(|d| d.assigned || (wide && d.allowed))
@@ -939,6 +957,7 @@ mod tests {
             agent_owner: Some(OWNER.into()),
             devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
             lines,
+            own_devices: None,
         }
     }
 
@@ -953,6 +972,9 @@ mod tests {
         m.devices = vec![dev(D1, OWNER, true), dev(D2, OWNER, false)];
         assert_eq!(pool_devices(&m, false), json!([D1]));
         assert_eq!(pool_devices(&m, true), json!([D1, D2]));
+        // 도는 기기를 줄에서 정하면 책임자의 기기 전부 — 배정·허용은 세지 않는다.
+        m.own_devices = Some(vec![D2.into()]);
+        assert_eq!(pool_devices(&m, false), json!([D2]));
     }
 
     #[test]
@@ -1179,6 +1201,7 @@ mod tests {
                 let t = lines_sql(base);
                 assert!(t.starts_with("with ag as ("), "{t}");
                 assert_eq!(t.matches("'runs', exists").count(), 1);
+                assert_eq!(t.matches("'ownDevices', case").count(), 1);
                 assert_eq!(t.matches("from basis b where").count(), 2);
                 assert!(t.contains("$3::boolean or g.owner_account_id = $2::uuid"));
             }

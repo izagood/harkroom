@@ -645,6 +645,8 @@ async fn remove_by(
             .execute(&mut *tx)
             .await?;
     }
+    // 이 기기를 고른 비밀 허락 주기·다시 승인과 줄을 선다 — 그쪽은 이 잠금 안에서 허용 줄을 확인한다.
+    super::grant_keep::lock(&mut tx, agent).await?;
     let done = sqlx::query(
         "delete from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = $2::uuid \
            and not exists (select 1 from agent_assignment a \
@@ -1107,6 +1109,7 @@ mod tests {
             agent_owner: Some("owner".into()),
             devices: vec![dev("base", true), dev("extra", false)],
             lines,
+            own_devices: None,
         };
         // 로컬 줄만으로는 더한 기기가 서지 않는다.
         assert!(!line_on_device(

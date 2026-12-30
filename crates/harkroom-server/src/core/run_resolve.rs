@@ -547,6 +547,7 @@ mod tests {
             agent_owner: Some(OWNER.into()),
             devices: vec![dev("op-1"), dev("op-2")],
             lines,
+            own_devices: None,
         }
     }
 

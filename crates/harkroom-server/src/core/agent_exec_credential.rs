@@ -733,6 +733,15 @@ mod tests {
         }
     }
 
+    /// 바꿀 글자가 없으면 [`on_lines`] 는 조용히 옛 문장을 쓴다 — 세 문장 모두 정확히 한 번 있어야 한다.
+    #[test]
+    fn unchosen_key_lines_close_in_every_statement() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+            assert!(!sql.contains(KEY_CHOSEN), "{sql}");
+        }
+    }
+
     /// 기기 로그인 줄(로컬 + 기기) — 그 기기의 턴에서만. 다른 기기·폐기된 기기면 `WrongOperator`(로컬로 낮추지 않는다).
     #[test]
     fn device_local_line_runs_only_on_its_own_device() {
