@@ -220,6 +220,10 @@ pub fn parse_claim(body: &Body) -> Result<(String, String, Option<String>), &'st
     Ok((code, name, replaces))
 }
 
+/// 다시 등록한 기기(`$2`)가 옛 등록(`$1`)과 같은 기기라고 적는다. 여러 번 다시 등록해도 맨 처음 id 를 잇는다.
+const FIRST_SQL: &str = "update operator n set first_operator_id = coalesce(o.first_operator_id, o.id) \
+      from operator o where o.id = $1::uuid and n.id = $2::uuid";
+
 /// `POST /operators/claim` — 인증 없음(코드가 인증). 새 행·옛 행 폐기·배정 이동·비밀 grant 세우기는 한 트랜잭션.
 pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
     let (body, _, parts) = tri!(body_auth(req).await);
@@ -264,6 +268,11 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             .await
         );
         if let Some(label) = hit {
+            db!(sqlx::query(FIRST_SQL)
+                .bind(old)
+                .bind(&new_id)
+                .execute(&mut *tx)
+                .await);
             db!(super::mcp_login_revoke::on_device_revoked(&mut tx, old).await);
             if let Some(label) = label {
                 row = db!(sqlx::query_scalar(concat!(

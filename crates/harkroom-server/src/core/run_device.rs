@@ -59,9 +59,12 @@ macro_rules! run_device_ctes {
          from line l join agent_assignment s on s.agent_id = l.agent_id \
          join operator o on o.id = s.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
          left join credential_presence p on p.credential_id = l.cred_id and p.operator_id = o.id \
-        where l.how = 'old' and (not l.is_pool or p.credential_id is not null) \
-          and (exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
-               or not exists (select 1 from secret_turn_lease n where n.agent_id = l.agent_id)) \
+        where l.how = 'old' \
+          and (not l.is_pool \
+               or (p.credential_id is not null \
+                   and (exists (select 1 from secret_turn_lease t join operator r on r.id = t.operator_id \
+                                 where t.agent_id = l.agent_id and coalesce(r.first_operator_id, r.id) = coalesce(o.first_operator_id, o.id)) \
+                        or not exists (select 1 from secret_turn_lease n where n.agent_id = l.agent_id)))) \
      )"
         )
     };
@@ -356,7 +359,7 @@ mod tests {
     fn the_shadow_and_the_check_share_one_basis() {
         let basis = |q: &'static str| {
             let from = q.find("), line as (").unwrap();
-            let end = "where n.agent_id = l.agent_id))";
+            let end = "where n.agent_id = l.agent_id))))";
             &q[from..from + q[from..].find(end).unwrap() + end.len()]
         };
         let shadow = basis(super::super::run_device_shadow::PAIRS_SQL);
