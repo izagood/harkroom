@@ -75,13 +75,15 @@ export function KeyDevicesNote({ rowId, status, nameOf }: { rowId: string; statu
   );
 }
 
-export function KeyDevicesForm({ agentId, credentialId, name, status, choices, onDone, onStale }: {
+export function KeyDevicesForm({ agentId, credentialId, name, status, choices, onDone, onStale, onDirty }: {
   agentId: string; credentialId: string; name: string; status: ExecLineStatus;
   /** 내 기기. 읽지 못했으면 null — 그때는 고를 수 없다. */
   choices: readonly KeyDeviceChoice[] | null;
   onDone: (saved: boolean) => void;
   /** 저장하려는데 목록이 그 사이 바뀌어 있었다 — 부르는 화면이 줄 상태를 다시 읽는다. */
   onStale?: () => void;
+  /** 저장하지 않은 선택이 있나 — 있으면 부르는 화면이 이 칸을 말없이 닫지 않는다. */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const formRef = useRef<HTMLFormElement>(null);
@@ -101,6 +103,7 @@ export function KeyDevicesForm({ agentId, credentialId, name, status, choices, o
   const dropped = (before ?? []).some((id) => !picked.has(id));
   const changed = before === null ? ids.length > 0 : dropped || ids.some((id) => !before.includes(id));
   const ready = choices !== null && changed && !busy;
+  useEffect(() => { onDirty?.(changed); return () => onDirty?.(false); }, [changed, onDirty]);
   const toggle = (id: string) => setPicked((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
   const submit = (e: FormEvent) => {
     e.preventDefault();
