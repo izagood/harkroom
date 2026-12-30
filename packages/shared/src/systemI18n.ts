@@ -112,6 +112,8 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.credRoute.prefBack': ['agentId'],
   'system.credRoute.tierDown': ['agentId'],
   'system.credRoute.tierUp': ['agentId'],
+  'system.credRoute.turnMiss': ['agentId'],
+  'system.credRoute.kindMiss': ['agentId'],
   'system.skill.proposed': ['slug'],
   'system.skill.proposedFlagged': ['slug', 'reason'],
   'system.chatApproval.negated': [],

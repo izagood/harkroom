@@ -1931,6 +1931,11 @@ export interface FailureMeta {
      */
     modelMismatch?: { connection: string; model?: string; from: 'key' | 'thread' | 'agent' | 'missing'; holdsTier?: true };
     /**
+     * 「꼭 이 연결로」 지정한 연결을 못 써서 턴을 시작하지 않았다(서버가 적는다). 앱은 실패 카드 대신 한 줄로 그린다.
+     * `name` 은 연결 이름(지워졌으면 null), `miss` 는 못 쓴 까닭의 꼬리표(모르면 null).
+     */
+    turnPick?: { name: string | null; miss: string | null };
+    /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
      * (그래도 🙋 다 — 누구 차례인지 모를 뿐 사람이 풀어야 하는 것은 같다).

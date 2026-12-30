@@ -33,7 +33,7 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
   return RECORD_KEY.test(parsed.key) ? 'record' : 'response';
 }
 
-const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴' } as const;
+const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴', turn_miss: '↪', kind_miss: '↪' } as const;
 
 /**
  * 기록 줄의 색 — 경고색(warning)은 사람이 알아차려야 할 단계 넘어감(⤵)에만 `tier` 로 입힌다.

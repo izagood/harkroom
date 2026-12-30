@@ -1832,6 +1832,17 @@ abstract class Strings {
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
 
+  /// 턴에 지정한 연결의 이름(따옴표째) · 지정한 뒤 지워진 연결. 데스크톱 `credRoute.pickNamed`·`credRoute.pickUnnamed` 와 같다.
+  String credRoutePickNamed(String name);
+  String get credRoutePickUnnamed;
+
+  /// 「꼭 이 연결로」 때문에 시작하지 않은 턴. [name] 이 없으면 지워진 연결이다. 데스크톱 `credRoute.stop` 과 같다.
+  String credRouteStop(String agent, String? name, String why);
+
+  /// 선호 연결의 종류. 데스크톱 `prefKind.*` 와 같다.
+  String get prefKindSubscription;
+  String get prefKindApiKey;
+
   /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
   String get threadModelHarnessDefault;
   String get threadModelSettingsModel;

@@ -1991,6 +1991,22 @@ export class ApiClient {
   async setAgentExecCredentialTierGroups(agentId: string, groups: string[][]): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credential-tiers`, { groups });
   }
+  /**
+   * 에이전트의 선호 연결 종류. 이 기능이 꺼진 서버(409)·옛 서버(404)·읽을 수 없는 사람(403)이면 null 이고 화면은 그 칸을 그리지 않는다.
+   */
+  async agentCredentialPreference(agentId: string): Promise<CredentialPreference | null> {
+    try {
+      const r = await this.req<{ kind: CredentialPreferenceKind | null }>('GET', `/exec/agents/${agentId}/credential-preference`);
+      return { kind: r.kind === 'subscription' || r.kind === 'api_key' ? r.kind : null };
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
+  /** 선호 연결 종류를 정하거나(null 이면) 비운다. 그 에이전트의 소유자만. 읽기가 답한 뒤에만 부른다. */
+  async setAgentCredentialPreference(agentId: string, kind: CredentialPreferenceKind | null): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credential-preference`, { kind });
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -2316,6 +2332,11 @@ export class ApiClient {
     return this.req('DELETE', `/skills/${encodeURIComponent(slug)}`);
   }
 }
+
+/** 선호 연결의 종류 — 구독(풀·기기 로그인) 또는 API 키. */
+export type CredentialPreferenceKind = 'subscription' | 'api_key';
+/** 에이전트의 선호 연결. `kind` 가 null 이면 정하지 않은 것이다. */
+export interface CredentialPreference { kind: CredentialPreferenceKind | null }
 
 /** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
 export interface ExecCredentialRow {

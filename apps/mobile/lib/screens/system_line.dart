@@ -43,6 +43,8 @@ String systemRecordIcon(MessageRow m) {
   if (key.startsWith('system.threadModel.')) return '⚙';
   switch (credRouteOf(m)) {
     case 'pref_miss':
+    case 'turn_miss':
+    case 'kind_miss':
       return '↪';
     case 'pref_back':
       return '↩';

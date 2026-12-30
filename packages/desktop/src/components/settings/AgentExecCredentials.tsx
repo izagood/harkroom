@@ -41,6 +41,7 @@ import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection'
 import { ReasonNote, type ReasonAction } from './ReasonNote';
 import { EditExecKeyForm } from './EditExecKeyForm';
 import { LineModelRow } from './LineModel';
+import { PreferConnection } from './PreferConnection';
 import { AddExecKeyForm, harnessName } from './ExecKeyForms';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -49,13 +50,14 @@ import { deviceWhyKey, hasRunnerNote, notOnDevice, type PoolDevice } from './Dev
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
+import { ApiError, canRenamePool, poolMaybeOn, type CredentialPreference, type CredentialPreferenceKind, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
 import type { DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { poolPlace, saveFailure, type PoolPlace, type SaveFailure } from '../../lib/poolPlace';
 import { deviceLive, rowUse, tierUse, type RowUse, type TierUse } from '../../lib/tierUse';
+import { orderSteps, prefKindOf } from '../../lib/prefOrder';
 import type { LocalUsage } from '../../lib/localUsage';
 import { execLineNames } from '../../lib/execLineName';
 import { serviceName } from './serviceName';
@@ -183,6 +185,8 @@ type Loaded = {
   keyLines: ReadonlyMap<string, { entered: boolean; secretName: string | null }>;
   /** 단계 그룹(P3·P4) — 단계 순서대로 줄 id 묶음. 단계 고르기가 꺼진 서버·옛 서버·소유자·관리자 아님·실패면 null 이고 한 목록으로 그린다. */
   groups: string[][] | null;
+  /** 선호 연결 — 그 기능이 꺼진 서버·옛 서버·읽을 수 없는 사람이면 null 이고 칸을 그리지 않는다. */
+  pref: CredentialPreference | null;
   /** H7 — 서버가 줄마다 그 줄의 하네스로 고른다(`lineHarness`). 참이면 줄이 기본 하네스와 달라도 흐리지 않는다. */
   lineHarness: boolean;
   /** 연결마다 모델을 고르는 서버인가. 거짓이면 모델 칸을 그리지 않는다. */
@@ -211,7 +215,9 @@ interface Saving {
   op: 'add' | 'change';
   /** 누른 줄. 줄이 없는 동작(단계 옮기기 등)이면 null 이고 목록 위에 적는다. */
   id: string | null;
-  done: (d: Pick<Loaded, 'allowed' | 'groups'>) => boolean;
+  done: (d: Pick<Loaded, 'allowed' | 'groups' | 'pref'>) => boolean;
+  /** 선호 연결을 고른 것 — 실패를 그 칸 아래에 적는다. */
+  pref?: true;
   /** 400 이 「그 사이 목록이 바뀜」을 뜻하는 동작인가. */
   staleOn400?: boolean;
 }
@@ -379,7 +385,11 @@ function limitText(t: ReturnType<typeof useT>, mark: LimitMark, spent: { by: 'se
 }
 
 /** 넘어감 알림(에이전트 설정 8판) — 뒤 단계를 쓰는 중 · 쓸 수 있는 연결이 없음 · 모름. 넘어가지 않은 것이 확실하면 부르지 않는다. */
-function TierUseNotice({ use, name, now }: { use: TierUse; name: string | null; now: number }) {
+function TierUseNotice({ use, name, now, byOrder }: {
+  use: TierUse; name: string | null; now: number;
+  /** 선호 연결이 순서를 바꿨다 — 단계가 아니라 「실제로 쓰는 순서」의 번호로 말한다. */
+  byOrder: boolean;
+}) {
   const t = useT();
   const locale = useLocale();
   const retryVars = 'retry' in use && use.retry ? { time: clock(use.retry.at, locale, now), m: use.retry.tier + 1 } : null;
@@ -387,19 +397,19 @@ function TierUseNotice({ use, name, now }: { use: TierUse; name: string | null; 
   let lines: string[];
   if (use.kind === 'over') {
     const n = use.tier + 1;
-    const front = use.tier === 1 ? t('execCred.using.frontOne') : t('execCred.using.frontMany', { last: use.tier });
-    title = name !== null ? t('execCred.using.titleOne', { n, name }) : t('execCred.using.titleMany', { n });
+    const front = use.tier === 1 ? t(byOrder ? 'preferConn.using.frontOne' : 'execCred.using.frontOne') : t(byOrder ? 'preferConn.using.frontMany' : 'execCred.using.frontMany', { last: use.tier });
+    title = name !== null ? t(byOrder ? 'preferConn.using.titleOne' : 'execCred.using.titleOne', { n, name }) : t(byOrder ? 'preferConn.using.titleMany' : 'execCred.using.titleMany', { n });
     lines = [
-      ...(name === null ? [t('execCred.using.picks', { n, count: use.count })] : []),
+      ...(name === null ? [t(byOrder ? 'preferConn.using.picks' : 'execCred.using.picks', { n, count: use.count })] : []),
       t(use.allLimited ? 'execCred.using.whyLimit' : 'execCred.using.whyOther', { front }),
-      retryVars ? t('execCred.using.nextRetry', { ...retryVars, n }) : t('execCred.using.nextBack', { front }),
+      retryVars ? t(byOrder ? 'preferConn.using.nextRetry' : 'execCred.using.nextRetry', { ...retryVars, n }) : t(byOrder ? 'preferConn.using.nextBack' : 'execCred.using.nextBack', { front }),
     ];
   } else if (use.kind === 'none') {
     title = t('execCred.using.noneTitle');
-    lines = [retryVars ? t('execCred.using.noneRetry', retryVars) : t('execCred.using.noneCheck')];
+    lines = [retryVars ? t(byOrder ? 'preferConn.using.noneRetry' : 'execCred.using.noneRetry', retryVars) : t('execCred.using.noneCheck')];
   } else {
-    title = t('execCred.using.unknownTitle');
-    lines = [t('execCred.using.unknownBody')];
+    title = t(byOrder ? 'preferConn.using.unknownTitle' : 'execCred.using.unknownTitle');
+    lines = [t(byOrder ? 'preferConn.using.unknownBody' : 'execCred.using.unknownBody')];
   }
   return (
     <div role="status" data-testid="exec-tier-notice" data-kind={use.kind}
@@ -480,7 +490,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const loadSeq = useRef(0);
   /** 목록을 다시 읽는다. `keep` = 못 읽어도 그리던 목록을 둔다(실패를 적은 줄이 사라지지 않게). 읽은 것을 돌려주고, 못 읽었으면 null. */
-  const load = useCallback(async (keep = false): Promise<Pick<Loaded, 'allowed' | 'groups'> | null> => {
+  const load = useCallback(async (keep = false): Promise<Pick<Loaded, 'allowed' | 'groups' | 'pref'> | null> => {
     loadSeq.current += 1;
     try {
       const api = getController().api;
@@ -488,19 +498,22 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       // 줄 상태·단계 그룹은 곁들이는 칸이다 — 못 읽어도(옛 서버·주인이 아님·실패) 자격 칸은 그대로 선다.
       const readLines = async () => { try { return await api.agentExecLines(agentId); } catch { return null; } };
       const readGroups = async () => { try { return await api.agentExecCredentialTierGroups(agentId); } catch { return null; } };
-      const [all, mine, ops, status, groups] = await Promise.all([
+      // 못 읽은 것(undefined)은 꺼진 것(null)과 가른다 — 잠깐의 실패로 칸이 사라지지 않게.
+      const readPref = async () => { try { return await api.agentCredentialPreference(agentId); } catch { return undefined; } };
+      const [all, mine, ops, status, groups, pref] = await Promise.all([
         api.execCredentials(),
         api.agentExecCredentials(agentId),
         api.operators().catch(() => null),
         readLines(),
         readGroups(),
+        readPref(),
       ]);
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true, lineModels: mine.lineModels === true }));
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, pref: pref === undefined ? (d === null || d === 'error' ? null : d.pref) : pref, lineHarness: mine.lineHarness === true, lineModels: mine.lineModels === true }));
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
-      const now = { allowed: mine.credentials, groups };
+      const now = { allowed: mine.credentials, groups, pref: pref ?? null };
       setFailed((f) => (f === null || f.done(now) || deviceSolved(f, all, status?.poolDevices) ? null : f.why === 'unknownServer' ? { ...f, why: 'server' } : f));
       return now;
     } catch {
@@ -633,12 +646,43 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   /** 서버의 까닭 코드 → 문구. 모르는 코드(새 서버가 더한 것)는 뭉뚱그려 적는다 — 코드를 그대로 보이지 않는다. */
   const whyText = (why: string | undefined): string => t(deviceWhyKey(why));
 
+  const openAddKey = () => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); };
+  const prefRows = loaded ? new Map(loaded.allowed.map((r) => [r.id, r])) : null;
+  /** 선호를 정했고 그 종류의 연결이 있다 — 이때만 단계 순서와 실제 순서가 다르다. */
+  const prefKind = loaded?.pref?.kind && loaded.groups && loaded.allowed.some((r) => prefKindOf(r) === loaded.pref!.kind) ? loaded.pref.kind : null;
+  const prefSteps = loaded?.pref && loaded.groups && prefRows ? orderSteps(tierGroupsOf(loaded.groups, orderedIds(loaded.allowed)), prefRows, loaded.pref.kind) : null;
+  const pickPref = (kind: CredentialPreferenceKind | null) => run({ op: 'change', id: null, pref: true, done: (d) => d.pref !== null && d.pref.kind === kind },
+    (api) => api.setAgentCredentialPreference(agentId, kind));
+  const prefFailure = () => {
+    if (!failed?.pref || failed.why === 'stale') return null;
+    const retry: ReasonAction = { label: t('execCred.retry'), disabled: busy, onClick: failed.retry };
+    const note = (mark: 'no' | 'unknown', short: string, detail: string[], action?: ReasonAction) => (
+      <ReasonNote key={failed.why} tone="fail" testId="prefer-connection-failed" mark={mark} short={short} detail={detail} action={action} />
+    );
+    switch (failed.why) {
+      case 'forbidden': return note('no', t('execCred.fail.change.refused'), [t('execCred.fail.why.changeOwner')]);
+      case 'server': return note('no', t('execCred.fail.change.server'), [t('execCred.fail.why.server')], retry);
+      case 'unknownServer': return note('unknown', t('execCred.fail.change.unknownServer'), [t('execCred.fail.why.changeServerMaybe'), t('execCred.fail.why.later')], retry);
+      case 'unknown': return note('unknown', t('execCred.fail.change.unknown'), [t('execCred.fail.why.changeMaybe'), t('execCred.fail.why.changeReload')], retry);
+      default: return note('no', t('execCred.fail.change.refused'), []);
+    }
+  };
+  const names = (d: Pick<Loaded, 'all' | 'allowed' | 'opNames'>) => execLineNames([...d.all, ...d.allowed.filter((r) => !d.all.some((x) => x.id === r.id))], d.opNames, {
+    login: (device) => t('execCred.loginName', { device }), hiddenPool: t('execCred.poolHiddenName'),
+  });
+  const nameIn = (of: ReturnType<typeof names>, row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : [of.get(row.id)?.base ?? row.name, of.get(row.id)?.tag].filter(Boolean).join(' · '));
+  const prefNames = loaded && prefSteps ? names(loaded) : null;
+
   return (
     <section data-testid="exec-credentials" className="space-y-2">
+      {loaded?.pref && prefSteps && prefRows && prefNames && (
+        <PreferConnection value={loaded.pref.kind} steps={prefSteps} nameOf={(id) => nameIn(prefNames, prefRows.get(id)!)}
+          canEdit={canEdit} busy={busy} failure={prefFailure()} onPick={(k) => void pickPref(k)} onAddKey={openAddKey} />
+      )}
       <div className="flex flex-wrap items-baseline gap-3">
         <h3 className="min-w-0 flex-1 text-body font-semibold text-fg-muted">{t('execCred.title')}</h3>
         {canEdit && data !== null && data !== 'error' && addingKey === 0 && (
-          <button type="button" data-testid="exec-key-add-open" className="text-meta text-link hover:underline" onClick={() => { setKeyNote(null); setFreshId(null); setAddingKey((n) => n + 1); }}>
+          <button type="button" data-testid="exec-key-add-open" className="text-meta text-link hover:underline" onClick={openAddKey}>
             {t('execKey.add.open')}
           </button>
         )}
@@ -657,6 +701,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         <ReasonNote mark="unknown" tone="info" testId="exec-devices-stale" short={t('execCred.dev.stale')}
           detail={[t('execCred.dev.stale.detail', { time: clock(loaded.opsAt, locale) }), t('execCred.dev.poll')]} action={reloadAction} />
       )}
+      {prefKind && <p data-testid="prefer-connection-tiers" className="text-meta text-fg"><span aria-hidden className="font-semibold text-state-active">★ </span>{t(prefKind === 'api_key' ? 'preferConn.tiers.api_key' : 'preferConn.tiers.subscription')}</p>}
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
       {keyNote && <p role="status" data-testid="exec-key-note" className={`text-meta ${keyNote === 'modelMissed' ? 'text-warning' : 'text-success'}`}>{keyNote === 'modelMissed' ? `! ${t('lineModel.addedNoModel')}` : t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
@@ -702,10 +747,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasDeviceLogins = data.all.some((r) => r.kind === 'local' && !isLegacyLocal(r));
         // H7 — 줄 하네스 서버면 모든 줄이 자기 하네스로 산다(흐림 없음). 옛 서버·꺼짐이면 에이전트 하네스와 견준다(지금 그대로).
         const fitsRow = (row: ExecCredentialRow) => data.lineHarness || credentialFitsHarness(row, harness);
-        const lineNames = execLineNames([...data.all, ...data.allowed.filter((r) => !data.all.some((x) => x.id === r.id))], data.opNames, {
-          login: (device) => t('execCred.loginName', { device }), hiddenPool: t('execCred.poolHiddenName'),
-        });
-        const rowName = (row: ExecCredentialRow) => (isLegacyLocal(row) ? t('execCred.localName') : [lineNames.get(row.id)?.base ?? row.name, lineNames.get(row.id)?.tag].filter(Boolean).join(' · '));
+        const lineNames = names(data);
+        const rowName = (row: ExecCredentialRow) => nameIn(lineNames, row);
         /** 화면이 지어 부르는 이름인가 — 그러면 고치기 칸은 비워 연다. */
         const autoName = (row: ExecCredentialRow) => lineNames.has(row.id) && lineNames.get(row.id)!.base !== row.name;
         /** 이름 뒤의 서비스 꼬리표. 여러 하네스로 도는 줄(대개 API 키)은 하나로 정할 수 없어 달지 않는다. */
@@ -836,7 +879,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         // 일할 기기가 없으면 「지금 쓰는」 단계도 없다 — 맨 위 띠가 그 사실을 말한다.
         const noDevices = data.lines !== null && [...data.lines.values()].every((l) => l.devices.length === 0);
         const using = groups && !noDevices
-          ? tierUse(groups.map((g) => g.map((id) => ({ id, use: facts.get(id)!.use })))) : null;
+          ? tierUse((prefKind && prefSteps ? prefSteps.map((s) => s.ids) : groups).map((g) => g.map((id) => ({ id, use: facts.get(id)!.use })))) : null;
         const inUse = 'inline-flex items-center whitespace-nowrap rounded-row bg-state-active-surface px-1.5 text-meta font-semibold text-link';
         const iconBtn = 'inline-flex min-h-7 min-w-7 items-center justify-center rounded-row px-1.5 py-0.5 text-meta text-fg-muted hover:bg-surface-sunken disabled:opacity-30';
         const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
@@ -905,6 +948,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           const chipSaysWhy = !!cardDevices?.some((d) => (!notOnDevice(d) && d.state !== 'present') || (notOnDevice(d) && (d.state !== 'absent' || d.operatorId === runsOnOperatorId)));
           const legacyTag = isLegacyLocal(row) && hasDeviceLogins
             ? <span data-testid={`exec-credential-legacy-${row.id}`} title={t('execCred.legacyLocal.hint')} className={tag}>{t('execCred.legacyLocal')}</span> : null;
+          const prefTag = prefKind !== null && prefKindOf(row) === prefKind
+            ? <span data-testid={`exec-credential-preferred-${row.id}`} className={inUse}>★ {t('preferConn.first')}</span> : null;
           /** 줄 아래 늘 보이는 줄들 — 하네스 불일치·못 쓰는 까닭·고정 스레드 수. 풀 카드로 그려도 접힘과 상관없이 남는다. */
           const extraLines = (
             <>
@@ -989,7 +1034,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard kind={row.kind} harness={rowHarness(row) ?? (row.kind === 'key' ? null : harness)} service={serviceName(rowHarness(row) ?? harness)} name={name} devices={cardDevices} thisDeviceId={runsOnOperatorId} notedAbove={notedAbove.get(row.id)}
                     accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={extraLines}
-                    nameExtra={<>{legacyTag}{inUseTag}</>}
+                    nameExtra={<>{legacyTag}{prefTag}{inUseTag}</>}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
                     actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} auto={autoName(row)} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
                 </div>
@@ -1002,6 +1047,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <span className={tag}>{kindLabel(row.kind)}</span>
                   {rowService(row) && <span data-testid={`exec-credential-service-${row.id}`} className={tag}>{rowService(row)}</span>}
                   {legacyTag}
+                  {prefTag}
                   {inUseTag}
                   {stateBadge}
                 </div>
@@ -1072,7 +1118,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <span data-testid={`exec-tier-count-${k + 1}`} className="text-meta text-fg-subtle">
                   {draft ? t('execCred.tier.empty') : t('execCred.tier.rows', { count: rows.length })}
                 </span>
-                {using?.kind === 'over' && using.only === null && using.tier === k && (
+                {using?.kind === 'over' && prefKind === null && using.only === null && using.tier === k && (
                   <span data-testid={`exec-tier-in-use-${k + 1}`} className={inUse}>{t('execCred.using.tier')}</span>
                 )}
                 <span className="flex-1" />
@@ -1112,7 +1158,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
 
         return (
           <>
-            {failed && !failedRowShown && failNote(failed)}
+            {failed && !failed.pref && !failedRowShown && failNote(failed)}
             {!data.configured && (
               <div role="note" data-testid="exec-credentials-unset" className="rounded-row border border-border bg-surface-sunken px-3 py-2 text-meta text-fg-muted">
                 <b>{t('execCred.note.unset.title')}</b>
@@ -1167,11 +1213,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             {groups && ordered.length > 0 && (
               <div data-testid="exec-credentials-tiers" className="space-y-2">
                 {using && (
-                  <TierUseNotice use={using} now={now}
+                  <TierUseNotice use={using} now={now} byOrder={prefKind !== null}
                     name={using.kind === 'over' && using.only !== null ? rowName(allowedById.get(using.only)!) : null} />
                 )}
                 {groups.flatMap((g, k) => [
-                  ...(data.lineModels && k > 0 ? [<p key={`next-${k}`} className="text-center text-meta text-fg-muted"><span aria-hidden>↓ </span>{t('lineModel.nextTier')}</p>] : []),
+                  ...(data.lineModels && k > 0 ? [<p key={`next-${k}`} className="text-center text-meta text-fg-muted">{prefKind === null && <span aria-hidden>↓ </span>}{t(prefKind === null ? 'lineModel.nextTier' : 'preferConn.nextModel')}</p>] : []),
                   tierBox(g, k),
                 ])}
                 {Array.from({ length: emptyTiers }, (_, m) => tierBox([], groups.length + m))}
@@ -1190,7 +1236,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </ol>
             )}
             {data.lineModels && ordered.length > 0 && (
-              <p data-testid="line-model-cost" className="text-meta text-fg-muted">{t('lineModel.costNote')}</p>
+              <p data-testid="line-model-cost" className="text-meta text-fg-muted">{t(prefKind === null ? 'lineModel.costNote' : 'preferConn.costNote')}</p>
             )}
             {data.lineModels && defaultModel && (
               <details data-testid="line-model-default" className="rounded-row border border-border px-3 py-2">
