@@ -3171,6 +3171,8 @@ export const ko = {
   'aiSide.saved': "회사·개인 표시를 저장했다",
   'aiSide.failed': "표시를 바꾸지 못했다",
   'aiSide.saveFailed': { other: "{count}개를 저장하지 못했다({names}): {reason}" },
+  'aiSide.withService': "{name}({service})",
+  'aiSide.namesMore': "{names} 외 {n}개",
   'aiSide.lost': "계정이 바뀌었을 수 있어 표시가 지워졌다: {names}. 다시 고른다.",
   'aiSide.local': "기기에 직접 로그인",
   'aiSide.localHere': "이 기기에 직접 로그인",

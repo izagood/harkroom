@@ -31,10 +31,10 @@ export type KeysState =
   | { kind: 'old' }
   | { kind: 'ready'; keys: ExecKeyRow[] };
 
-export function useExecKeys(): { state: KeysState; reload(): Promise<void> } {
+export function useExecKeys(): { state: KeysState; reload(): Promise<void>; /** 뒤에서 다시 읽기 — 못 읽으면 보이던 목록을 그대로 둔다. */ refresh(): Promise<void> } {
   const [state, setState] = useState<KeysState>({ kind: 'loading' });
   const seq = useRef(0);
-  const reload = useCallback(async () => {
+  const read = useCallback(async (quiet: boolean) => {
     const mine = ++seq.current;
     let next: KeysState;
     try {
@@ -43,10 +43,12 @@ export function useExecKeys(): { state: KeysState; reload(): Promise<void> } {
     } catch (e) {
       next = { kind: e instanceof ApiError && e.status === 403 ? 'denied' : 'error' };
     }
-    if (mine === seq.current) setState(next);
+    if (mine === seq.current) setState((prev) => (quiet && prev.kind === 'ready' && next.kind === 'error' ? prev : next));
   }, []);
+  const reload = useCallback(() => read(false), [read]);
+  const refresh = useCallback(() => read(true), [read]);
   useEffect(() => { void reload(); return () => { seq.current += 1; }; }, [reload]);
-  return { state, reload };
+  return { state, reload, refresh };
 }
 
 /** 줄 이름 — 회사 키는 회사 이름, 직접 정한 주소는 그 호스트. */

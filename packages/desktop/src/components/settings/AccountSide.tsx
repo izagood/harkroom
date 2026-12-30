@@ -68,10 +68,16 @@ export function SideTag({ row, name, devices }: { row: ExecCredentialRow; name: 
   );
 }
 
+/** 문장에 적을 이름. 이름이 겹치는 줄에만 서비스를 붙인다 — Claude 와 ChatGPT 에 같은 이름의 풀이 있을 수 있다. */
+const namesOf = (some: readonly SideLine[], all: readonly SideLine[], t: ReturnType<typeof useT>): string[] => some.map((l) => (
+  all.some((x) => x !== l && x.name === l.name) ? t('aiSide.withService', { name: l.name, service: l.row.harnesses.map(serviceName).join(', ') }) : l.name));
+/** 저장 실패에 적을 이름 수. 더 있으면 수만 적는다 — 까닭이 이름에 밀려나지 않게. */
+const FAILED_NAMES = 3;
+
 /** 표시가 지워진 줄을 말한다. */
 function Lost({ lines, devices }: { lines: readonly SideLine[]; devices: PoolDeviceIndex }) {
   const t = useT();
-  const names = lines.filter((l) => devices.sideLost.has(l.row.id)).map((l) => l.name);
+  const names = namesOf(lines.filter((l) => devices.sideLost.has(l.row.id)), lines, t);
   if (names.length === 0) return null;
   return <p role="status" data-testid="ai-side-lost" className="text-meta text-fg [overflow-wrap:anywhere]">{t('aiSide.lost', { names: names.join(', ') })}</p>;
 }
@@ -114,14 +120,17 @@ export function SidePanel({ lines, devices, onClose }: { lines: readonly SideLin
   const changed = lines.filter((l) => of(l) !== markOf(l.row));
   const fill = (m: Mark) => setPicks(new Map(lines.map((l) => [l.row.id, m])));
   const submit = async () => {
+    if (busy || changed.length === 0) return;
     setBusy(true); setError(null);
-    const failed: string[] = [];
+    const failed: SideLine[] = [];
     let why: unknown;
     for (const l of changed) {
-      try { await save(devices, l.row.id, of(l)); } catch (e) { failed.push(l.name); why = e; }
+      try { await save(devices, l.row.id, of(l)); } catch (e) { failed.push(l); why = e; }
     }
     if (failed.length === 0) { onClose(true); return; }
-    setError(t('aiSide.saveFailed', { count: failed.length, names: failed.join(', '), reason: errorText(why, t, t('aiSide.failed')) }));
+    const shown = namesOf(failed.slice(0, FAILED_NAMES), lines, t).join(', ');
+    const names = failed.length > FAILED_NAMES ? t('aiSide.namesMore', { names: shown, n: failed.length - FAILED_NAMES }) : shown;
+    setError(t('aiSide.saveFailed', { count: failed.length, names, reason: errorText(why, t, t('aiSide.failed')) }));
     setBusy(false);
   };
   const both = (['company', 'personal'] as const);
@@ -159,7 +168,8 @@ export function SidePanel({ lines, devices, onClose }: { lines: readonly SideLin
           </p>
           <RowActions>
             <Button disabled={busy} onClick={() => onClose(false)}>{t('skills.confirm.cancel')}</Button>
-            <Button variant="solid" testId="ai-side-save" disabled={busy || changed.length === 0} ariaBusy={busy} onClick={() => void submit()}>{t('aiSide.save')}</Button>
+            {/* 보내는 동안 `disabled` 로 잠그면 실패했을 때 키보드 초점이 사라진다. */}
+            <Button variant="solid" testId="ai-side-save" disabled={!busy && changed.length === 0} ariaDisabled={busy} ariaBusy={busy} onClick={() => void submit()}>{t('aiSide.save')}</Button>
           </RowActions>
         </div>
         {error && <RowNote testId="ai-side-save-failed">{error}</RowNote>}

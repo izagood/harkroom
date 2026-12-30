@@ -97,9 +97,16 @@ describe('회사·개인 표시', () => {
     const api = setup({ set: async (line) => { if (line === 'k1' && down) throw new Error('x'); } });
     await openPanel();
     fireEvent.click(id('ai-side-all-company'));
+    id('ai-side-save').focus();
+    fireEvent.click(id('ai-side-save'));
+    // 보내는 동안 잠그지 않고 누름만 무시한다 — `disabled` 면 브라우저가 초점을 거둔다.
+    expect((id('ai-side-save') as HTMLButtonElement).disabled).toBe(false);
+    expect(id('ai-side-save').getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(id('ai-side-save'));
     expect((await screen.findByTestId('ai-side-save-failed')).textContent).toContain('1개를 저장하지 못했다(ai.example.com의 API 키)');
     expect(within(id('ai-side-row-k1')).getByRole('radio', { name: '회사' }).getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(id('ai-side-save'));
+    expect(api.setAccountSide).toHaveBeenCalledTimes(4);
     down = false; api.setAccountSide.mockClear();
     fireEvent.click(id('ai-side-save'));
     await screen.findByTestId('ai-side-saved');
@@ -132,6 +139,7 @@ describe('회사·개인 표시', () => {
       else fireEvent.focus(window);
       expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('work');
       expect(id('ai-side-p1').textContent).toContain('표시 없음');
+      if (how === 'close') expect(document.activeElement).toBe(id('ai-add'));
       cleanup();
     }
   });
@@ -175,5 +183,36 @@ describe('회사·개인 표시', () => {
     answer(base());
     expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('work');
     expect(id('ai-side-p2').textContent).toContain('■회사');
+  });
+  it('키 주소가 밖에서 바뀌면 새 주소로 말하고, 키를 다시 못 읽으면 보이던 목록을 둔다', async () => {
+    const rows = base(); rows[2] = { ...rows[2]!, accountSide: 'company' };
+    const api = setup({ rows });
+    await waitFor(() => expect(id('ai-side-k1').textContent).toContain('■회사'));
+    api.execCredentials.mockResolvedValue(base());
+    api.execKeys.mockResolvedValue([{ ...KEY, baseUrl: 'https://other.example.com' }]);
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByTestId('ai-side-lost')?.textContent).toContain('other.example.com'));
+    api.execKeys.mockRejectedValue(new Error('x'));
+    const calls = api.execKeys.mock.calls.length;
+    fireEvent.focus(window);
+    await waitFor(() => expect(api.execKeys.mock.calls.length).toBe(calls + 1));
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect(id('ai-key-k1').textContent).toContain('other.example.com');
+    expect(screen.queryByTestId('ai-keys-error')).toBeNull();
+  });
+  it('이름이 겹치는 연결에만 서비스를 붙이고, 못 보낸 이름은 셋까지만 적는다', async () => {
+    const twin = (side: 'company' | null) => [
+      row('m1', { poolName: 'main', accountSide: side, presence: [] }), row('m2', { poolName: 'main', harnesses: ['codex'], accountSide: side, presence: [] }),
+      row('p1', { poolName: 'work', accountSide: side, presence: [] }), row('p2', { poolName: 'night', accountSide: side, presence: [] }), row('p3', { poolName: 'day', accountSide: side, presence: [] }),
+    ];
+    const api = setup({ rows: twin('company'), set: async () => { throw new Error('x'); } });
+    await waitFor(() => expect(id('ai-side-m1').textContent).toContain('■회사'));
+    api.execCredentials.mockResolvedValue(twin(null));
+    fireEvent.focus(window);
+    expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('main(Claude), main(ChatGPT), work, night, day');
+    await openPanel();
+    fireEvent.click(id('ai-side-all-company'));
+    fireEvent.click(id('ai-side-save'));
+    expect((await screen.findByTestId('ai-side-save-failed')).textContent).toContain('5개를 저장하지 못했다(main(Claude), main(ChatGPT), work 외 2개):');
   });
 });

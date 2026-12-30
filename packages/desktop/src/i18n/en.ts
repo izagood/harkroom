@@ -4649,6 +4649,8 @@ export const en = {
   'aiSide.saved': "Company and personal marks saved",
   'aiSide.failed': "Couldn't change the mark",
   'aiSide.saveFailed': { one: "Couldn't save {count} mark ({names}): {reason}", other: "Couldn't save {count} marks ({names}): {reason}" },
+  'aiSide.withService': "{name} ({service})",
+  'aiSide.namesMore': "{names} and {n} more",
   'aiSide.lost': "The account may have changed, so the mark was cleared: {names}. Choose again.",
   'aiSide.local': "Signed in directly on the device",
   'aiSide.localHere': "Signed in directly on this device",

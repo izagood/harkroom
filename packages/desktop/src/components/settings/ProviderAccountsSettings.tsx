@@ -58,7 +58,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const local = hasClaudeAccountsSurface();
 
   const devices = usePoolDevices();
-  const { state: keys, reload: readKeys } = useExecKeys();
+  const { state: keys, reload: readKeys, refresh: refreshKeys } = useExecKeys();
   // 키를 넣거나 주소를 바꾸면 자격 줄의 표시도 달라진다.
   const reloadKeys = async () => { devices.reload(); await readKeys(); };
   const [sums, setSums] = useState<Record<string, AccountsSummary>>({});
@@ -83,6 +83,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const [sidesSaved, setSidesSaved] = useState(false);
   const savedRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (sidesSaved) savedRef.current?.focus(); }, [sidesSaved]);
+  const addRef = useRef<HTMLDivElement>(null);
   const open = (next: Panel) => { setAdded(null); setDeleted(null); setSidesSaved(false); setPanel(next); };
 
   // 이 기기의 목록을 읽기 전·못 읽었을 때는 「다른 기기에만 있다」고 말할 수 없다.
@@ -98,8 +99,10 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   // 회사·개인 표시는 설정 변경 기능이 켜진 서버에서만. 못 읽었으면 내지 않는다.
   const sidesOn = useSettingDelegates(true)?.enabled === true;
   // 다른 기기에서 로그인하거나 앱 밖에서 바뀌면 서버가 표시를 지운다 — 옛 표시를 보고 고르지 않게 다시 읽는다.
-  const reread = useRef(devices.reload);
-  useEffect(() => { reread.current = devices.reload; });
+  // 키도 함께 읽는다: 주소가 바뀌어 지워진 줄을 옛 주소로 부르지 않게.
+  const rereadAll = () => { devices.reload(); void refreshKeys(); };
+  const reread = useRef(rereadAll);
+  useEffect(() => { reread.current = rereadAll; });
   useEffect(() => {
     if (!sidesOn) return;
     const back = () => reread.current();
@@ -158,7 +161,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
             onRefresh={() => { for (const u of usages) u.refresh(); }}
           />
         )}
-        <div className="relative">
+        <div ref={addRef} className="relative">
           <Menu placement="bottom" className="right-0" items={items} renderTrigger={(p) => (
             <button {...p} type="button" data-testid="ai-add" className="rounded-row border border-fg bg-fg px-3 py-1.5 font-medium text-surface hover:opacity-90">+ {t('aiConn.add')}</button>
           )} />
@@ -175,7 +178,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
           // 거르던 중이면 풀어 새 키가 보이게 한다.
           onAdded={(done) => { setPanel(null); setAdded(done); setFilter(null); void reloadKeys(); }} />
       )}
-      {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} marked={(pool) => !!sides?.some((l) => l.group === 'pool' && l.name === pool && l.row.harnesses.includes(REMOTE_LOGIN_HARNESS) && l.row.accountSide)} onClose={() => setPanel(null)} />}
+      {panel?.kind === 'device' && <OtherDevicePanel key={panel.pool ?? ''} pool={panel.pool} marked={(pool) => !!sides?.some((l) => l.group === 'pool' && l.name === pool && l.row.harnesses.includes(REMOTE_LOGIN_HARNESS) && l.row.accountSide)} onClose={() => { setPanel(null); addRef.current?.querySelector('button')?.focus(); }} />}
       {added && <Added done={added} onOpenAgent={onOpenAgent} />}
       <div ref={setSlot} />
       {marking && <SidePanel lines={sides} devices={devices} onClose={(saved) => { setPanel(null); setSidesSaved(saved); }} />}
