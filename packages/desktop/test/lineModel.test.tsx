@@ -11,6 +11,7 @@ import type { Controller } from '../src/state/controller';
 import { setController } from '../src/state/controller';
 import { useActiveStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
+import type { ModelValue } from '../src/lib/threadModels';
 import { acc } from './helpers/fakeApi';
 
 beforeEach(() => { usePrefsStore.setState({ locale: 'ko' } as never); });
@@ -51,6 +52,22 @@ describe('연결 줄의 모델', () => {
     fireEvent.click(screen.getByTestId('line-model-save-p1'));
     expect((await screen.findByRole('alert')).textContent).toContain('이 연결에서 못 쓰는 모델이다');
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('옮겨 온 빈 줄은 지금 도는 에이전트 기본으로 보이고, 골라야 하는 줄은 「모델을 고른다」다', async () => {
+    setup(row());
+    const label = async () => {
+      const el = await screen.findByLabelText('team key · 모델') as HTMLSelectElement;
+      await waitFor(() => expect(el.disabled).toBe(false));
+      return el.selectedOptions[0]!.textContent;
+    };
+    expect(await label()).toBe('에이전트 기본 (opus)');
+    // 다시 비워 저장하지는 못한다.
+    fireEvent.change(screen.getByPlaceholderText('effort 기본'), { target: { value: 'high' } });
+    expect((screen.getByTestId('line-model-save-k1') as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    setup(row({ needsModel: true }));
+    expect(await label()).toBe('모델을 고른다');
   });
 
   it('책임자가 아니면 고를 수 없고 지금 값만 보인다', () => {
@@ -128,10 +145,10 @@ describe('스레드 고르개', () => {
     { id: 'k1', name: 'team key', kind: 'key', isDefault: false, harness: 'claude-code', tier: 1, pickable: true, model: 'glm-4.6', effort: null, needsModel: false, custom: true },
     { id: 'k2', name: 'spare key', kind: 'key', isDefault: false, harness: 'claude-code', tier: 2, pickable: false },
   ];
-  const open = async (options: ThreadCredentialOption[], connectionId: string | null = null) => {
-    setController({ api: { threadAgentCredentialOptions: vi.fn(async () => options), execKeyModels: vi.fn(async () => null) }, agentModelOptions: vi.fn(async () => OPTIONS) } as unknown as Controller);
-    const onApply = vi.fn(async () => undefined);
-    render(<AgentModelChip agentId="a1" handle="coder" value={null} mode="thread" thread={{ channelId: 'c1', rootId: 'r1' }} connectionId={connectionId} onApply={onApply} onReset={vi.fn()} />);
+  const open = async (options: ThreadCredentialOption[], connectionId: string | null = null, over: { value?: ModelValue; first?: string; onApply?: () => Promise<undefined> } = {}) => {
+    setController({ api: { threadAgentCredentialOptions: vi.fn(async () => options), ...(over.first && { threadAgentCredentials: vi.fn(async () => [{ agentId: 'a1', credentialId: over.first }]) }), execKeyModels: vi.fn(async () => null) }, agentModelOptions: vi.fn(async () => OPTIONS) } as unknown as Controller);
+    const onApply = vi.fn(over.onApply ?? (async () => undefined));
+    render(<AgentModelChip agentId="a1" handle="coder" value={over.value ?? null} mode="thread" thread={{ channelId: 'c1', rootId: 'r1' }} connectionId={connectionId} onApply={onApply} onReset={vi.fn()} />);
     fireEvent.click(screen.getByTestId('model-chip-coder'));
     await screen.findByTestId('model-select');
     return onApply;
@@ -152,6 +169,47 @@ describe('스레드 고르개', () => {
     await waitFor(() => expect(screen.getByTestId('model-connection-p1').getAttribute('aria-checked')).toBe('true'));
     expect(screen.getByTestId('model-connection-p1').textContent).toContain('지금 연결');
     expect((screen.getByTestId('model-apply') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  const checked = (id: string) => screen.getByTestId(`model-connection-${id}`).getAttribute('aria-checked');
+
+  it('먼저 쓸 연결을 안 정했으면 지금 연결(기본)을 골라 둔 채 열고, 그 연결에 저장한다', async () => {
+    const onApply = await open(NEW);
+    await waitFor(() => expect(checked('p1')).toBe('true'));
+    fireEvent.change(screen.getByTestId('model-select'), { target: { value: 'sonnet' } });
+    fireEvent.click(screen.getByTestId('model-apply'));
+    await waitFor(() => expect(onApply).toHaveBeenCalledWith({ model: 'sonnet', effort: null, harness: null, credentialId: 'p1' }));
+    expect(screen.queryByTestId('model-reset-keeps')).toBeNull();
+  });
+
+  it('연결을 모르는 옛 지정보다 연결의 모델을 보인다. 연결을 정하지 않으면 그 한계를 적는다', async () => {
+    await open([{ ...NEW[0]!, model: 'opus' }], null, { value: { model: 'sonnet', effort: null } });
+    await waitFor(() => expect(checked('p1')).toBe('true'));
+    expect((screen.getByTestId('model-select') as HTMLSelectElement).value).toBe('opus');
+    fireEvent.click(screen.getByTestId('model-connection-any'));
+    expect((screen.getByTestId('model-select') as HTMLSelectElement).value).toBe('sonnet');
+    expect(screen.getByTestId('model-connection-any-note').textContent).toContain('모델을 비운 연결에만 쓴다');
+  });
+
+  it('먼저 쓰는 연결이 있으면 되돌리기는 모델만이라고 적는다. 고를 수 없는 연결이어도 다른 연결을 지금 연결로 보이지 않는다', async () => {
+    await open(NEW, null, { first: 'k1' });
+    await waitFor(() => expect(checked('k1')).toBe('true'));
+    expect(screen.getByTestId('model-reset').textContent).toBe('모델만 되돌리기');
+    expect(screen.getByTestId('model-reset-keeps').textContent).toContain('team key 그대로다');
+    cleanup();
+    await open(NEW, null, { first: 'k2' });
+    expect((await screen.findByTestId('model-reset-keeps')).textContent).toContain('spare key 그대로다');
+    expect(checked('any')).toBe('true');
+    expect(screen.getByTestId('model-connection-p1').textContent).not.toContain('지금 연결');
+  });
+
+  it('거절된 까닭은 고정된 단추 줄 안, 단추 위에 선다', async () => {
+    await open(NEW, 'k1', { onApply: async () => { throw new ApiError(400, 'model_not_offered', 'x'); } });
+    await waitFor(() => expect(checked('k1')).toBe('true'));
+    fireEvent.click(screen.getByTestId('model-apply'));
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByTestId('model-actions').contains(alert)).toBe(true);
+    expect(alert.compareDocumentPosition(screen.getByTestId('model-apply')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('옛 서버면 연결 칸을 그리지 않는다', async () => {

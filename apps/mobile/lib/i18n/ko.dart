@@ -192,6 +192,21 @@ class StringsKo implements Strings {
   String get modelLineAny => '연결을 정하지 않음';
 
   @override
+  String get modelLineNow => '지금 연결';
+
+  @override
+  String get modelLineAnyNote => '모델을 비운 연결에만 쓴다. 연결에 모델이 있으면 그 모델이 먼저다.';
+
+  @override
+  String get modelLineKeeps => '먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
+  String get modelLineResetOnly => '모델만 되돌리기';
+
+  @override
+  String get modelLineResetKeeps => '모델을 되돌려도 먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
   String get modelLineTier => '{n}단계';
 
   @override

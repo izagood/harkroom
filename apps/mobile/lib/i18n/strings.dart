@@ -1971,6 +1971,11 @@ abstract class Strings {
   /// 스레드에서 연결의 모델 고르기 — 데스크톱 `lineModel.thread.*` 와 같은 말이다.
   String get modelLineLabel;
   String get modelLineAny;
+  String get modelLineNow;
+  String get modelLineAnyNote;
+  String get modelLineKeeps;
+  String get modelLineResetOnly;
+  String get modelLineResetKeeps;
   String get modelLineTier;
   String get modelLinePick;
   String get modelLineFirst;
@@ -2848,6 +2853,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelNextTurn': s.modelNextTurn,
       'modelLineLabel': s.modelLineLabel,
       'modelLineAny': s.modelLineAny,
+      'modelLineNow': s.modelLineNow,
+      'modelLineAnyNote': s.modelLineAnyNote,
+      'modelLineKeeps': s.modelLineKeeps,
+      'modelLineResetOnly': s.modelLineResetOnly,
+      'modelLineResetKeeps': s.modelLineResetKeeps,
       'modelLineTier': s.modelLineTier,
       'modelLinePick': s.modelLinePick,
       'modelLineFirst': s.modelLineFirst,

@@ -193,6 +193,21 @@ class StringsEn implements Strings {
   String get modelLineAny => 'No specific connection';
 
   @override
+  String get modelLineNow => 'Current connection';
+
+  @override
+  String get modelLineAnyNote => 'Used only by connections without a model. If a connection has its own model, that one comes first.';
+
+  @override
+  String get modelLineKeeps => '{name} is still used first.';
+
+  @override
+  String get modelLineResetOnly => 'Reset model only';
+
+  @override
+  String get modelLineResetKeeps => 'Resetting the model keeps {name} as the connection used first.';
+
+  @override
   String get modelLineTier => 'Tier {n}';
 
   @override

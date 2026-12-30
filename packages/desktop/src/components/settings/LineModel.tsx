@@ -76,14 +76,15 @@ export function FetchModels({ got, onFetch, disabled }: { got: FetchedModels; on
   );
 }
 
-/** 모델 칸 하나(+ effort). `required` 면 비울 수 없다. */
-export function LineModelFields({ name, model, effort, onModel, onEffort, models, required, emptyLabel, disabled }: {
+/** 모델 칸 하나(+ effort). */
+export function LineModelFields({ name, model, effort, onModel, onEffort, models, emptyLabel, disabled }: {
   /** 화면 읽기가 줄을 가르는 이름. */
   name: string;
   model: string; effort: string; onModel(v: string): void; onEffort(v: string): void;
   /** `undefined` = 모름(직접 입력), `null` = 읽는 중. */
   models: HarnessModel[] | undefined | null;
-  required: boolean; emptyLabel: string; disabled?: boolean;
+  /** 비운 값의 이름. 없으면 「모델을 고른다」. */
+  emptyLabel?: string; disabled?: boolean;
 }) {
   const t = useT();
   const efforts = Array.isArray(models) ? models.find((m) => m.id === model)?.efforts : undefined;
@@ -94,10 +95,10 @@ export function LineModelFields({ name, model, effort, onModel, onEffort, models
       <div className="flex flex-wrap items-start gap-2">
         <div className="flex min-w-0 flex-[2_1_12rem] flex-col gap-1">
           <ModelPicker value={model} models={models} onChange={onModel} className={FIELD} disabled={disabled}
-            ariaLabel={`${name} · ${t('agents.run.model')}`} emptyLabel={required ? t('lineModel.pick') : emptyLabel} hideUnknown />
+            ariaLabel={`${name} · ${t('agents.run.model')}`} emptyLabel={emptyLabel ?? t('lineModel.pick')} hideUnknown />
         </div>
         {efforts ? (
-          <select className={`${FIELD} max-w-40 flex-[1_1_7rem] dark:[color-scheme:dark]`} aria-label={effortName} value={effort} disabled={disabled} onChange={(e) => onEffort(e.target.value)}>
+          <select className={`${FIELD} app-select max-w-40 flex-[1_1_7rem] dark:[color-scheme:dark]`} aria-label={effortName} value={effort} disabled={disabled} onChange={(e) => onEffort(e.target.value)}>
             <option value="">{t('lineModel.effortDefault')}</option>
             {[...new Set([...efforts, ...(effort ? [effort] : [])])].map((v) => <option key={v} value={v}>{v}</option>)}
           </select>
@@ -167,6 +168,8 @@ export function LineModelRow({ agentId, row, name, harness, options, agentDefaul
   const custom = keyModels !== null && keyModels !== 'unknown' && keyModels.custom;
   const required = custom || row.needsModel === true;
   const needs = row.needsModel === true && !row.model;
+  // 옮겨 온 빈 줄은 지금 에이전트 기본 모델로 돈다 — 다시 비워 저장할 수 없을 뿐이다.
+  const unset = !required || (!row.model && !row.needsModel);
   const stored = keyModels !== null && keyModels !== 'unknown' && keyModels.custom ? keyModels : null;
   const models = row.kind === 'key' && keyModels === null ? null
     : stored ? (stored.models.length > 0 ? stored.models.map((id) => ({ id })) : undefined)
@@ -196,7 +199,7 @@ export function LineModelRow({ agentId, row, name, harness, options, agentDefaul
     <div data-testid={`line-model-${row.id}`} role="group" aria-label={t('lineModel.group', { name })}
       className="basis-full space-y-1 rounded-row bg-surface-sunken px-3 py-2">
       {missing}
-      <LineModelFields name={name} model={model} effort={effort} models={models} required={required} emptyLabel={empty} disabled={saving}
+      <LineModelFields name={name} model={model} effort={effort} models={models} emptyLabel={unset ? empty : undefined} disabled={saving}
         onModel={(v) => { setModel(v); setNote(null); }} onEffort={(v) => { setEffort(v); setNote(null); }} />
       {stored && (
         <p data-testid={`line-model-list-${row.id}`} className={`text-meta ${stored.failed ? 'text-warning' : 'text-fg-muted'}`}>

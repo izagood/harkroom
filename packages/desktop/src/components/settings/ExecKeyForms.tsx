@@ -369,7 +369,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
           {lineModel && (
             <div data-testid="exec-key-line-model" className="space-y-1 text-meta text-fg-muted">
               <span>{t('agents.run.model')}</span>
-              <LineModelFields name={t('execKey.add.title')} model={model} effort={effort} onModel={setModel} onEffort={setEffort} required emptyLabel="" disabled={busy}
+              <LineModelFields name={t('execKey.add.title')} model={model} effort={effort} onModel={setModel} onEffort={setEffort} disabled={busy}
                 models={got.kind === 'ready' ? got.models.map((id) => ({ id })) : undefined} />
               <FetchModels got={got} onFetch={fetchModels} disabled={busy || !customUrlOk(baseUrl) || value.trim() === '' || keyBad} />
             </div>

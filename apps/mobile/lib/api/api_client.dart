@@ -513,6 +513,17 @@ class ApiClient {
     return row;
   }
 
+  /// 이 스레드에서 이 에이전트가 먼저 쓰는 연결. 정하지 않았으면 null.
+  Future<String?> threadFirstLine(String channelId, String rootId, String agentId) async {
+    final list = _obj(await _send('GET', '/channels/$channelId/threads/$rootId/agent-credentials'))['agentCredentials'];
+    if (list is List) {
+      for (final r in list.whereType<Map>()) {
+        if (r['agentId'] == agentId && r['credentialId'] is String) return r['credentialId'] as String;
+      }
+    }
+    return null;
+  }
+
   /// 이 스레드에서 모델을 고를 수 있는 연결들. 옛 서버면 빈 목록이다.
   Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
     final res = _obj(await _send('GET', '/channels/$channelId/threads/$rootId/agent-credentials/$agentId/options'));

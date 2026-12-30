@@ -167,7 +167,7 @@ function AgentChecks({ impact, picked, onToggle, onRetry, disabled, label, curre
             const pick = models.picks[r.agentId] ?? NO_PICK;
             return (
               <div data-testid={`ai-key-agent-model-${r.agentId}`} className="space-y-1 px-3 pb-2.5 pl-9">
-                <LineModelFields name={nameOf(r.agentId)} model={pick.model} effort={pick.effort} required emptyLabel="" disabled={disabled}
+                <LineModelFields name={nameOf(r.agentId)} model={pick.model} effort={pick.effort} disabled={disabled}
                   models={models.list?.map((id) => ({ id }))}
                   onModel={(model) => models.onPick(r.agentId, { ...pick, model })} onEffort={(effort) => models.onPick(r.agentId, { ...pick, effort })} />
                 {pick.model.trim() === '' && <p className="text-meta font-medium text-warning">! {t('lineModel.needs')}</p>}

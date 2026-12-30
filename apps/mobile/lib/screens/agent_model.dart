@@ -541,7 +541,7 @@ Future<ModelSheetResult?> showAgentModelSheet(
   bool forThread = false,
   bool clearsThread = false,
   ({String channelId, String rootId})? thread,
-  String? connectionId,
+  ThreadAgentModel? row,
 }) => showModalBottomSheet<ModelSheetResult>(
   context: context,
   useRootNavigator: true,
@@ -554,7 +554,7 @@ Future<ModelSheetResult?> showAgentModelSheet(
     forThread: forThread,
     clearsThread: clearsThread,
     thread: thread,
-    connectionId: connectionId,
+    row: row,
   ),
 );
 
@@ -566,12 +566,14 @@ class _ModelSheet extends StatefulWidget {
     required this.forThread,
     required this.clearsThread,
     this.thread,
-    this.connectionId,
+    this.row,
   });
 
   /// 스레드 자리 — 있으면 연결을 고르는 칸을 연다(연결마다 모델을 고르는 서버에서만 그려진다).
   final ({String channelId, String rootId})? thread;
-  final String? connectionId;
+
+  /// 이 스레드의 지금 지정. 무효(stale)면 연결 칸을 채우는 데 쓰지 않는다.
+  final ThreadAgentModel? row;
   final String agentId;
   final String handle;
   final ModelPick? current;
@@ -595,13 +597,45 @@ class _ModelSheetState extends State<_ModelSheet> {
   List<ThreadLineOption> _lines = const [];
   ThreadLineOption? _line;
 
-  void _pickLine(ThreadLineOption? next) => setState(() {
-    if (next?.id == _line?.id) return;
+  /// 이 스레드가 먼저 쓰는 연결. 모델을 되돌려도 이것은 남는다.
+  String? _first;
+
+  /// 사람이 이미 손댔다 — 연결을 늦게 읽어도 고른 값을 덮지 않는다.
+  bool _touched = false;
+
+  void _edit(VoidCallback change) => setState(() {
+    _touched = true;
+    change();
+  });
+
+  ThreadAgentModel? get _row => widget.row?.stale == true ? null : widget.row;
+
+  /// 지금 연결 — 먼저 쓰는 연결, 없으면 기본 연결. 다른 AI 도구로 정한 스레드에서는 기본 연결을 지금 연결로 보지 않는다.
+  ThreadLineOption? get _now {
+    final h = _row?.harness ?? '';
+    for (final l in _lines) {
+      if (_first != null ? l.id == _first : l.isDefault && (h.isEmpty || l.harness == h)) return l;
+    }
+    return null;
+  }
+
+  /// 칸을 서버가 턴에 쓰는 차례로 채운다: 이 연결용으로 고른 것 → 연결의 것 → 연결을 모르는 스레드 지정.
+  void _fill(ThreadLineOption? next) {
+    final row = _row;
+    final here = next != null && row?.credentialId == next.id ? row : null;
+    final loose = row?.credentialId == null &&
+            (next == null || next.harness.isEmpty || (row?.harness ?? '').isEmpty || next.harness == row?.harness)
+        ? row
+        : null;
     _line = next;
     _custom = false;
-    _model.text = next?.model ?? '';
-    _effort = next?.effort ?? '';
-  });
+    _model.text = here?.model ?? next?.model ?? loose?.model ?? '';
+    _effort = here?.effort ?? next?.effort ?? loose?.effort ?? '';
+  }
+
+  void _pickLine(ThreadLineOption? next) {
+    if (next?.id != _line?.id) _edit(() => _fill(next));
+  }
 
   @override
   void didChangeDependencies() {
@@ -610,17 +644,17 @@ class _ModelSheetState extends State<_ModelSheet> {
     _asked = true;
     final at = widget.thread;
     if (at != null) {
-      context.app.threadLineOptions(at.channelId, at.rootId, widget.agentId).then((lines) {
+      (
+        context.app.threadLineOptions(at.channelId, at.rootId, widget.agentId),
+        context.app.threadFirstLine(at.channelId, at.rootId, widget.agentId, fallback: widget.row?.credentialId),
+      ).wait.then((got) {
+        final (lines, first) = got;
         if (!mounted || lines.isEmpty) return;
         setState(() {
           _lines = lines;
-          for (final l in lines) {
-            if (l.pickable && l.id == widget.connectionId) _line = l;
-          }
-          if (_line != null && _model.text.isEmpty) {
-            _model.text = _line!.model ?? '';
-            _effort = _line!.effort ?? '';
-          }
+          _first = first;
+          final now = _now;
+          if (!_touched && now != null && now.pickable) _fill(now);
         });
       });
     }
@@ -653,8 +687,15 @@ class _ModelSheetState extends State<_ModelSheet> {
         : _options?.others[line.harness];
     // 고른 연결에는 모델이 있어야 한다(서버도 같은 것을 거절한다).
     final blocked = line != null && _model.text.trim().isEmpty;
+    final now = _now;
     final choices = [..._lines.where((l) => l.pickable)]
-      ..sort((a, b) => a.tier != b.tier ? a.tier - b.tier : (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+      ..sort((a, b) => a.id == now?.id ? -1 : b.id == now?.id ? 1 : a.tier - b.tier);
+    String nameOf(ThreadLineOption l) => l.kind == 'local' ? t.modelLineLocal : l.name;
+    ThreadLineOption? kept;
+    for (final l in _lines) {
+      if (l.id == _first) kept = l;
+    }
+    final anyNote = [t.modelLineAnyNote, if (kept != null) t.modelLineKeeps.replaceAll('{name}', nameOf(kept))].join(' ');
     final small = Theme.of(context).textTheme.bodySmall;
     final target = _model.text.isNotEmpty ? _model.text : _options?.model;
     List<String>? efforts;
@@ -690,6 +731,10 @@ class _ModelSheetState extends State<_ModelSheet> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
+          // 연결이 많아 길어지면 가운데만 밀린다 — 단추는 늘 보인다.
+          Flexible(child: SingleChildScrollView(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
           if (choices.isNotEmpty) ...[
             Text(t.modelLineLabel, style: Theme.of(context).textTheme.labelMedium),
             Wrap(
@@ -707,7 +752,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                   ChoiceChip(
                     key: Key('model-line-${l.id}'),
                     label: Text(
-                      '${l.kind == 'local' ? t.modelLineLocal : l.name} · ${t.modelLineTier.replaceAll('{n}', '${l.tier}')}'
+                      '${nameOf(l)}${l.id == now?.id ? ' · ${t.modelLineNow}' : ''} · ${t.modelLineTier.replaceAll('{n}', '${l.tier}')}'
                       '${l.needsModel ? ' · ! ${t.modelLinePick}' : ''}',
                     ),
                     selected: line?.id == l.id,
@@ -715,10 +760,15 @@ class _ModelSheetState extends State<_ModelSheet> {
                   ),
               ],
             ),
-            if (line != null) Text(t.modelLineFirst, key: const Key('model-line-first'), style: small),
+            line != null
+                ? Text(t.modelLineFirst, key: const Key('model-line-first'), style: small)
+                : Text(anyNote, key: const Key('model-line-any-note'), style: small),
             if (_lines.any((l) => !l.pickable)) Text(t.modelLineOwnerOnly, key: const Key('model-line-owner-only'), style: small),
             const SizedBox(height: 8),
           ],
+          // [적용]이 잠긴 까닭 — 이 연결에는 모델을 골라야 저장된다.
+          if (blocked)
+            Text('! ${t.modelLinePick}', key: const Key('model-line-needs'), style: small?.copyWith(color: warningColor(context))),
           if (models != null)
             Wrap(
               spacing: 6,
@@ -731,14 +781,14 @@ class _ModelSheetState extends State<_ModelSheet> {
                     '${t.modelDefault}${_options?.model != null ? ' (${_options!.model})' : ''}',
                   ),
                   selected: _model.text.isEmpty,
-                  onSelected: (_) => setState(() => _model.text = ''),
+                  onSelected: (_) => _edit(() => _model.text = ''),
                 ),
                 for (final m in models)
                   ChoiceChip(
                     key: Key('model-option-${m.id}'),
                     label: Text(m.label ?? m.id),
                     selected: _model.text == m.id,
-                    onSelected: (_) => setState(() => _model.text = m.id),
+                    onSelected: (_) => _edit(() => _model.text = m.id),
                   ),
                 ActionChip(
                   key: const Key('model-option-custom'),
@@ -759,7 +809,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                 labelText: t.modelCustom,
                 isDense: true,
               ),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => _edit(() {}),
             ),
           const SizedBox(height: 8),
           Text(t.modelEffort, style: Theme.of(context).textTheme.labelMedium),
@@ -769,14 +819,14 @@ class _ModelSheetState extends State<_ModelSheet> {
               ChoiceChip(
                 label: Text(t.modelEffortDefault),
                 selected: _effort.isEmpty,
-                onSelected: (_) => setState(() => _effort = ''),
+                onSelected: (_) => _edit(() => _effort = ''),
               ),
               for (final e in efforts ?? const <String>[])
                 ChoiceChip(
                   key: Key('effort-option-$e'),
                   label: Text(e),
                   selected: _effort == e,
-                  onSelected: (_) => setState(() => _effort = e),
+                  onSelected: (_) => _edit(() => _effort = e),
                 ),
             ],
           ),
@@ -790,7 +840,11 @@ class _ModelSheetState extends State<_ModelSheet> {
           Text(t.modelCostNote, style: Theme.of(context).textTheme.bodySmall),
           if (widget.forThread)
             Text(t.modelNextTurn, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ))),
           const SizedBox(height: 12),
+          if (kept != null)
+            Text(t.modelLineResetKeeps.replaceAll('{name}', nameOf(kept)), key: const Key('model-reset-keeps'), style: small),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -800,7 +854,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                     Navigator.of(context)
                         .pop((value: (model: null, effort: null), reset: true, credentialId: null)),
                 child: Text(
-                  widget.clearsThread ? t.modelClearThread : t.modelReset,
+                  widget.clearsThread ? t.modelClearThread : kept != null ? t.modelLineResetOnly : t.modelReset,
                 ),
               ),
               const SizedBox(width: 8),
@@ -907,7 +961,7 @@ Future<void> _pickThreadModel(
     current: row == null ? null : (model: row.model, effort: row.effort),
     forThread: true,
     thread: (channelId: channelId, rootId: rootId),
-    connectionId: row?.credentialId,
+    row: row,
   );
   if (result == null || !context.mounted) return;
   final line = result.reset ? null : result.credentialId;

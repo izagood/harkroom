@@ -3118,6 +3118,15 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 이 스레드가 먼저 쓰는 연결. 못 읽으면 [fallback](모델과 함께 정한 연결).
+  Future<String?> threadFirstLine(String channelId, String rootId, String agentId, {String? fallback}) async {
+    try {
+      return await _api!.threadFirstLine(channelId, rootId, agentId);
+    } on Object {
+      return fallback;
+    }
+  }
+
   /// 이 스레드에서 모델을 고를 수 있는 연결들. 못 읽으면 빈 목록 — 고르개가 연결 칸을 그리지 않는다.
   Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
     try {

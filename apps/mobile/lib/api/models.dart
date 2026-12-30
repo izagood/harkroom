@@ -999,12 +999,16 @@ class ThreadAgentModel {
     this.setBy,
     this.setByKind = 'human',
     this.credentialId,
+    this.harness = '',
   });
 
   final String agentId;
 
   /// 이 모델을 쓸 연결. 연결을 정하지 않은 모델이거나 옛 서버면 null.
   final String? credentialId;
+
+  /// 이 모델을 정한 AI 도구. 옛 서버면 빈 문자열.
+  final String harness;
 
   /// 정한 계정(087). 지워졌으면 null.
   final String? setBy;
@@ -1026,6 +1030,7 @@ class ThreadAgentModel {
         setBy: j['setBy'] is String ? j['setBy'] as String : null,
         setByKind: j['setByKind'] == 'agent' ? 'agent' : 'human',
         credentialId: j['credentialId'] is String ? j['credentialId'] as String : null,
+        harness: _str(j['harness']),
       );
 }
 
