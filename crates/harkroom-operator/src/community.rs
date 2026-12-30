@@ -7,8 +7,8 @@
 //! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
 //! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
 use crate::assignments::{
-    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, Sig, SpawnError,
-    SpawnResult, Task,
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN, Sig,
+    SpawnError, SpawnResult, Task,
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
@@ -39,27 +39,92 @@ pub const OWNER_WAIT: Duration = Duration::from_secs(15);
 /// `/operators/self` 의 소유자 id — 붙을 때마다 새로 읽는다(TS `selfOwner`). 읽는 중이면 기다린다.
 #[derive(Default)]
 pub struct OwnerCell {
-    st: Mutex<Option<Option<String>>>,
+    st: Mutex<OwnerRead>,
     cv: Condvar,
+}
+
+#[derive(Default)]
+struct OwnerRead {
+    /// 몇 번째 읽기인가 — 다시 붙거나 끊기면 는다. 앞 연결의 늦은 답이 지금 값을 덮지 않게 한다.
+    turn: u64,
+    /// `None` = 읽는 중, `Some(None)` = 물었지만 모른다.
+    answer: Option<Option<String>>,
 }
 
 impl OwnerCell {
     /// 새로 읽기 시작 — 그 사이 묻는 쪽은 기다린다.
-    pub fn begin(&self) {
-        *lock(&self.st) = None;
+    /// 돌려주는 번호는 [`Self::set`] 이 견준다.
+    pub fn begin(&self) -> u64 {
+        let mut g = lock(&self.st);
+        g.turn += 1;
+        g.answer = None;
+        g.turn
     }
-    pub fn set(&self, owner: Option<String>) {
-        *lock(&self.st) = Some(owner);
+    /// 그 번호의 읽기가 아직 지금 것이면 답을 적고 `true`.
+    pub fn set(&self, turn: u64, owner: Option<String>) -> bool {
+        let mut g = lock(&self.st);
+        if g.turn != turn {
+            return false;
+        }
+        g.answer = Some(owner);
         self.cv.notify_all();
+        true
+    }
+    /// 연결이 끊겼다 — 하던 읽기를 그만둔다. 이미 읽은 값은 두고, 읽는 중이었으면 「모른다」로 둔다.
+    pub fn stop(&self) {
+        let mut g = lock(&self.st);
+        g.turn += 1;
+        g.answer.get_or_insert(None);
+        self.cv.notify_all();
+    }
+    fn is_current(&self, turn: u64) -> bool {
+        lock(&self.st).turn == turn
     }
     /// 답이 오면 그 값, 시한을 넘기면 `None`(모른다 → personal 거절).
     pub fn wait(&self, timeout: Duration) -> Option<String> {
         let g = lock(&self.st);
         let (g, _) = self
             .cv
-            .wait_timeout_while(g, timeout, |s| s.is_none())
+            .wait_timeout_while(g, timeout, |s| s.answer.is_none())
             .unwrap_or_else(|p| p.into_inner());
-        g.clone().flatten()
+        g.answer.clone().flatten()
+    }
+}
+
+/// 소유자를 못 읽었을 때 다시 묻는 간격 — 마지막 값을 되풀이한다.
+const OWNER_RETRY_SECS: [u64; 7] = [1, 2, 4, 8, 16, 32, 60];
+
+/// 소유자를 읽을 때까지 묻는다. 서버의 일시 오류 한 번이 다음 접속 때까지 「주인을 모른다」로 굳지 않게 한다.
+/// 읽으면 `on_known`(거절했던 배정을 다시 잰다)을 부르고 끝난다. 다시 붙거나 끊기면 그만둔다 — 그때는 새 읽기의 몫이다.
+/// 못 읽은 동안은 「모른다」로 두어 personal 배정을 계속 거절한다.
+pub fn read_owner_until_known(
+    cell: &OwnerCell,
+    turn: u64,
+    read: &dyn Fn() -> Option<String>,
+    sleep: &dyn Fn(Duration),
+    on_known: &dyn Fn(),
+) {
+    let mut tries = 0;
+    loop {
+        let owner = read();
+        let known = owner.is_some();
+        if !cell.set(turn, owner) {
+            return;
+        }
+        if known {
+            if tries > 0 {
+                eprintln!("이 기기의 소유자를 확인했다 — 거절했던 배정을 다시 본다");
+            }
+            on_known();
+            return;
+        }
+        let secs = OWNER_RETRY_SECS[tries.min(OWNER_RETRY_SECS.len() - 1)];
+        tries += 1;
+        eprintln!("이 기기의 소유자를 확인하지 못했다 — {secs}초 뒤 다시 묻는다");
+        sleep(Duration::from_secs(secs));
+        if !cell.is_current(turn) {
+            return;
+        }
     }
 }
 
@@ -75,14 +140,11 @@ pub fn read_self(transport: &dyn Transport, base_url: &str, token: &str) -> Opti
                 .map(str::to_string)
         }
         Ok(r) => {
-            eprintln!(
-                "/operators/self 실패({}) — personal 배정은 거절된다: {base_url}",
-                r.status
-            );
+            eprintln!("/operators/self 실패({}): {base_url}", r.status);
             None
         }
         Err(e) => {
-            eprintln!("/operators/self 실패 — personal 배정은 거절된다: {e}");
+            eprintln!("/operators/self 실패: {e}");
             None
         }
     }
@@ -547,6 +609,8 @@ struct Worker {
     /// 버리면 사람이 나중에 허용하거나 풀을 넣어도, 서버가 정의를 다시 보낼 때([다시 시작]·재접속)까지 뜨지 않는다.
     /// 번호는 그 정의가 온 `Assign` 의 것 — 다시 잴 때도 아직 유효한지 견준다.
     pending: HashMap<String, (AgentDefinition, u64)>,
+    /// 이 기기의 소유자를 확인하지 못해 거절한 배정. 확인되면 다시 처리한다 — 서버는 정의를 다시 보내지 않는다.
+    owner_wait: HashMap<String, (AgentDefinition, u64)>,
 }
 
 impl Worker {
@@ -582,6 +646,7 @@ impl Worker {
     /// 받을지 잰 답(`local`)대로 띄우거나 거절한다.
     fn apply(&mut self, def: AgentDefinition, local: Option<LocalAgent>, seq: u64) {
         let agent_id = def.agent_id.clone();
+        self.owner_wait.remove(&agent_id);
         if local.as_ref().is_some_and(|l| !l.auto) {
             self.pending.remove(&agent_id);
         } else {
@@ -622,8 +687,13 @@ impl Worker {
             }
             return;
         }
-        match self.rec.on_assign(&self.base_url, def, Some(local)) {
-            Ok(AssignOutcome::Refused(reason)) => self.refused(agent_id, reason),
+        match self.rec.on_assign(&self.base_url, def.clone(), Some(local)) {
+            Ok(AssignOutcome::Refused(reason)) => {
+                if reason == OWNER_UNKNOWN {
+                    self.owner_wait.insert(agent_id.clone(), (def, seq));
+                }
+                self.refused(agent_id, reason);
+            }
             Ok(_) => {}
             Err(e) => eprintln!("배정 처리 실패: {e}"),
         }
@@ -637,10 +707,21 @@ impl Worker {
             return;
         };
         self.pending.retain(|a, _| keep.contains(a));
+        self.owner_wait.retain(|a, _| keep.contains(a));
+        // 아직 모르면 그대로 둔다 — 같은 거절을 되풀이해 알리지 않는다.
+        if !self.owner_wait.is_empty() && self.rec.owner_known() {
+            for (def, seq) in std::mem::take(&mut self.owner_wait).into_values() {
+                let local = self.rec.local_entry(&def.agent_id);
+                self.assign(def, local, seq);
+            }
+        }
         let defs: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
         for (def, seq) in defs {
             // 그 사이 풀렸거나 더 새 배정이 왔다 — 그 프레임의 처리에 맡긴다.
             if !lock(&self.live).is(&def.agent_id, seq) {
+                continue;
+            }
+            if self.owner_wait.contains_key(&def.agent_id) {
                 continue;
             }
             let had = lock(&self.assigned).contains(&def.agent_id);
@@ -752,6 +833,7 @@ impl AssignmentFrames {
             send,
             new_id,
             pending: HashMap::new(),
+            owner_wait: HashMap::new(),
         };
         let _ = std::thread::Builder::new()
             .name("assignments".into())
@@ -762,6 +844,7 @@ impl AssignmentFrames {
                         Job::Recheck => worker.recheck(),
                         Job::Unassign(agent_id, drain) => {
                             worker.pending.remove(&agent_id);
+                            worker.owner_wait.remove(&agent_id);
                             worker.rec.on_unassign(&worker.base_url, &agent_id, drain);
                             worker.rec.auto_release(&agent_id);
                         }
@@ -773,6 +856,7 @@ impl AssignmentFrames {
                             );
                             if unassigned {
                                 worker.pending.remove(&agent_id);
+                                worker.owner_wait.remove(&agent_id);
                                 worker.rec.on_unassign(&worker.base_url, &agent_id, true);
                                 worker.rec.auto_release(&agent_id);
                             }
