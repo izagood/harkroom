@@ -8,7 +8,7 @@
 //!
 //! 권한이 모자라면([`WORKSPACE_LIMITS_PRIVILEGES`]) DB 를 읽지 않고 env 로 머문다 — 칸 GRANT 가 늦게 깔려도 기동이 깨지지 않는다.
 //!
-//! 쓰는 자리는 요청 길(머지 판정·키 예산·잡기)이라 쓰임마다 DB 를 읽지 않는다. 프로세스에 사본([`snapshot`])을 하나 두고
+//! 쓰는 자리는 요청 길(머지 판정·잡기)이라 쓰임마다 DB 를 읽지 않는다. 프로세스에 사본([`snapshot`])을 하나 두고
 //! [`spawn_refresh`] 가 1분마다, 관리자 저장([`routes`]) 이 저장 직후 새로 읽는다. 사본이 비어 있으면(권한 없음·첫 읽기 전) env 그대로다.
 use crate::auth::{Account, Auth, RequireAccount, RequireAdmin, Via};
 use crate::directory::{internal, json_err, json_ok};
@@ -25,7 +25,6 @@ use std::sync::{Arc, LazyLock, RwLock};
 pub const WORKSPACE_LIMITS_PRIVILEGES: &[(&str, &str)] = &[
     ("workspace_profile.review_gates", "SELECT"),
     ("workspace_profile.merge_scope_owners", "SELECT"),
-    ("workspace_profile.key_daily_token_cap", "SELECT"),
     ("workspace_profile.root_turn_cap", "SELECT"),
     ("workspace_profile.background_daily_max", "SELECT"),
     ("agent_config.account_id", "SELECT"),
@@ -37,7 +36,6 @@ pub const WORKSPACE_LIMITS_PRIVILEGES: &[(&str, &str)] = &[
 pub const WORKSPACE_LIMITS_WRITE_PRIVILEGES: &[(&str, &str)] = &[
     ("workspace_profile.review_gates", "UPDATE"),
     ("workspace_profile.merge_scope_owners", "UPDATE"),
-    ("workspace_profile.key_daily_token_cap", "UPDATE"),
     ("workspace_profile.root_turn_cap", "UPDATE"),
     ("workspace_profile.background_daily_max", "UPDATE"),
     ("agent_config.turn_cap", "UPDATE"),
@@ -46,7 +44,6 @@ pub const WORKSPACE_LIMITS_WRITE_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// 숫자 칸의 범위(마이그 check 와 같다).
-pub const KEY_CAP_RANGE: std::ops::RangeInclusive<i64> = 1..=1_000_000_000_000_000;
 pub const ROOT_TURN_RANGE: std::ops::RangeInclusive<i64> = 1..=10_000;
 pub const BACKGROUND_RANGE: std::ops::RangeInclusive<i64> = 0..=1000;
 /// 에이전트 칸 — 0 은 상한 없음.
@@ -57,31 +54,22 @@ pub const AGENT_CAP_RANGE: std::ops::RangeInclusive<i64> = 0..=256;
 pub struct Row {
     pub review_gates: Option<String>,
     pub merge_scope_owners: Option<String>,
-    pub key_daily_token_cap: Option<i64>,
     pub root_turn_cap: Option<i64>,
     pub background_daily_max: Option<i64>,
 }
 
 /// 한 행을 읽는다. 행이 없으면(077 이 늘 하나 넣는다) 빈 값.
 pub async fn load(pool: &PgPool) -> sqlx::Result<Row> {
-    type Raw = (
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<i32>,
-        Option<i32>,
-    );
-    let r: Option<Raw> =
-        sqlx::query_as(
-            "select review_gates, merge_scope_owners, key_daily_token_cap, root_turn_cap, background_daily_max \
+    type Raw = (Option<String>, Option<String>, Option<i32>, Option<i32>);
+    let r: Option<Raw> = sqlx::query_as(
+        "select review_gates, merge_scope_owners, root_turn_cap, background_daily_max \
              from workspace_profile where id",
-        )
-        .fetch_optional(pool)
-        .await?;
-    Ok(r.map(|(g, o, k, rt, bg)| Row {
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(r.map(|(g, o, rt, bg)| Row {
         review_gates: g,
         merge_scope_owners: o,
-        key_daily_token_cap: k,
         root_turn_cap: rt.map(i64::from),
         background_daily_max: bg.map(i64::from),
     })
@@ -231,7 +219,6 @@ impl<T> Patch<T> {
 pub struct WsPatch {
     pub review_gates: Patch<String>,
     pub merge_scope_owners: Patch<String>,
-    pub key_daily_token_cap: Patch<i64>,
     pub root_turn_cap: Patch<i64>,
     pub background_daily_max: Patch<i64>,
 }
@@ -280,10 +267,6 @@ pub fn parse_ws_patch(body: &Value) -> Result<WsPatch, &'static str> {
                     }
                     _ => return Err("mergeScopeOwners"),
                 }
-            }
-            "keyDailyTokenCap" => {
-                p.key_daily_token_cap =
-                    num_patch(v, &KEY_CAP_RANGE).map_err(|_| "keyDailyTokenCap")?
             }
             "rootTurnCap" => {
                 p.root_turn_cap = num_patch(v, &ROOT_TURN_RANGE).map_err(|_| "rootTurnCap")?
@@ -339,7 +322,7 @@ pub struct LimitsState {
 fn row_json(r: &Row) -> Value {
     json!({
         "reviewGates": r.review_gates, "mergeScopeOwners": r.merge_scope_owners,
-        "keyDailyTokenCap": r.key_daily_token_cap, "rootTurnCap": r.root_turn_cap,
+        "rootTurnCap": r.root_turn_cap,
         "backgroundDailyMax": r.background_daily_max,
     })
 }
@@ -349,7 +332,6 @@ fn effective_json() -> Value {
     json!({
         "reviewGatesSet": !super::review_verdict::Gates::from_env().is_empty(),
         "mergeScopeOwnersSet": !super::merge_scope::Owners::from_env().is_empty(),
-        "keyDailyTokenCap": super::key_budget::cap_from_env(),
         "rootTurnCap": super::root_budget::turn_cap_from_env(),
         "backgroundDailyMax": background_daily_max_now(),
         "agentTurnCap": super::turn_cap::env_cap(),
@@ -452,17 +434,14 @@ pub async fn put_limits(State(st): State<Arc<LimitsState>>, req: Request) -> Res
         "update workspace_profile set \
            review_gates = case when $1 then $2 else review_gates end, \
            merge_scope_owners = case when $3 then $4 else merge_scope_owners end, \
-           key_daily_token_cap = case when $5 then $6 else key_daily_token_cap end, \
-           root_turn_cap = case when $7 then $8::int else root_turn_cap end, \
-           background_daily_max = case when $9 then $10::int else background_daily_max end \
+           root_turn_cap = case when $5 then $6::int else root_turn_cap end, \
+           background_daily_max = case when $7 then $8::int else background_daily_max end \
          where id",
     )
     .bind(p.review_gates.given())
     .bind(p.review_gates.value())
     .bind(p.merge_scope_owners.given())
     .bind(p.merge_scope_owners.value())
-    .bind(p.key_daily_token_cap.given())
-    .bind(p.key_daily_token_cap.value())
     .bind(p.root_turn_cap.given())
     .bind(p.root_turn_cap.value())
     .bind(p.background_daily_max.given())
@@ -699,8 +678,8 @@ mod tests {
             Patch::Set(Some(0))
         );
         assert_eq!(
-            parse_ws_patch(&json!({ "keyDailyTokenCap": 1.5 })),
-            Err("keyDailyTokenCap")
+            parse_ws_patch(&json!({ "keyDailyTokenCap": 1 })),
+            Err("unknown_field")
         );
         assert_eq!(parse_ws_patch(&json!({ "x": 1 })), Err("unknown_field"));
         assert_eq!(

@@ -137,6 +137,7 @@
    "device_key_owner_only",
    "key_owner_only",
    "call_too_old",
+   "model_unreachable",
    "unknown"
   ]
  },

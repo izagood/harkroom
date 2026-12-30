@@ -2464,6 +2464,7 @@ class StringsEn implements Strings {
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
+        'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',

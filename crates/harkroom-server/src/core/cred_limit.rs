@@ -1,6 +1,6 @@
 //! 실행 자격 줄의 **한도 표지**(`exec_credential_limit`) — 갈래와 적기.
 //!
-//! 표지는 「기다리면 풀리는」 한도 둘뿐이다: 구독 사용 한도([`Limit::Quota`])와 키 하루 상한([`Limit::KeyCap`]). 읽는 쪽은 단계
+//! 표지는 「기다리면 풀리는」 한도인 구독 사용 한도([`Limit::Quota`])뿐이다. 옛 서버가 적은 `key_cap`(키 하루 상한, 없앰)은 읽지 않는다. 읽는 쪽은 단계
 //! 고르기([`super::cred_tier`])이고, 표지가 선 줄을 건너뛴다. 그래서 **단계 고르기가 `on` 이고** 표지 쓰기 권한이 있을 때만 적는다
 //! ([`marks_on`]) — 읽을 곳이 없는 서버에는 표지가 쌓이지 않는다.
 
@@ -9,15 +9,12 @@
 pub enum Limit {
     /// 구독 사용 한도.
     Quota,
-    /// 키 하루 상한.
-    KeyCap,
 }
 
 impl Limit {
     pub fn tag(self) -> &'static str {
         match self {
             Limit::Quota => "quota",
-            Limit::KeyCap => "key_cap",
         }
     }
 
@@ -25,7 +22,6 @@ impl Limit {
     pub fn from_tag(s: &str) -> Option<Self> {
         match s {
             "quota" => Some(Limit::Quota),
-            "key_cap" => Some(Limit::KeyCap),
             _ => None,
         }
     }
@@ -50,29 +46,6 @@ pub fn marks_on() -> bool {
     MARKS.get().is_some() && super::cred_tier::mode() == Some(super::cred_tier::Mode::On)
 }
 
-/// 키 하루 상한 표지 — `$1` 자격 줄 · `$2` 풀리는 때(ms, 다음 KST 자정). 적은 때는 서버 시각이다.
-/// 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다.
-pub const MARK_KEY_CAP_SQL: &str = "insert into exec_credential_limit as t (credential_id, reason, until, noted_at) \
-       values ($1::uuid, 'key_cap', to_timestamp($2::bigint / 1000.0), now()) \
-       on conflict (credential_id, operator_id) do update \
-         set reason = case when t.until > excluded.until then t.reason else excluded.reason end, \
-             until = greatest(t.until, excluded.until), \
-             noted_at = now()";
-
-/// 키 하루 상한에 닿은 줄에 표지를 적는다([`marks_on`] 일 때만 부른다) — 풀리는 때는 다음 KST 자정이다.
-pub async fn mark_key_cap(
-    pool: &sqlx::PgPool,
-    credential_id: &str,
-    now_ms: i64,
-) -> sqlx::Result<()> {
-    sqlx::query(MARK_KEY_CAP_SQL)
-        .bind(credential_id)
-        .bind(super::key_budget::next_reset_ms(now_ms))
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------------------------
 // 구독 한도 알림 — 오퍼레이터가 「이 턴이 쓴 풀 줄이 한도에 닿았다」고 알린다(`POST /agent/exec-combo/credential/limit`)
 // ---------------------------------------------------------------------------------------------
@@ -85,6 +58,7 @@ pub const LIMIT_REPORT_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.operator_id", "SELECT"),
     ("secret_turn_lease.credential_id", "SELECT"),
     ("exec_credential", "SELECT"),
+    ("credential_presence", "SELECT"),
 ];
 
 /// 한도에 닿은 때를 그 임대 줄에도 적는 권한(마이그레이션 323). 없으면 알림은 표지만 적고, 다시 주기 판정은 표지의 시각을 본다.
@@ -118,9 +92,10 @@ pub fn quota_until(now_ms: i64, until_ms: i64) -> Option<i64> {
     (until_ms > now_ms).then(|| until_ms.min(now_ms.saturating_add(QUOTA_MAX_MS)))
 }
 
-/// 그 임대(`$1`)가 **실제로 받은** 자격 줄 — 풀 줄이고 그 임대의 기기 것일 때만. 줄 id 는 서버가 임대에서 읽는다
+/// 그 임대(`$1`)가 **실제로 받은** 자격 줄 — 풀 줄이고 그 임대의 기기에 그 풀이 있을 때만(`credential_presence`). 풀 줄 하나를 여러
+/// 기기가 같이 쓰므로 줄의 `operator_id`(첫 기기)로 가리지 않는다. 줄 id 는 서버가 임대에서 읽는다
 /// (부르는 쪽은 줄을 고르지 못한다). 키·로컬 줄, 자격이 안 적힌 임대는 줄이 없다.
-const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id";
+const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'pool'           and exists (select 1 from credential_presence p where p.credential_id = c.id and p.operator_id = l.operator_id)";
 
 /// H12-A — 그 임대(`$1`)가 실제로 받은 **로컬** 줄: 기기 없는 로컬(옛 로컬, 여러 기기·에이전트가 같이 쓰는 줄 하나)이거나
 /// 그 임대 기기의 기기 로그인 줄일 때만. 표지는 늘 **임대의 기기**(`l.operator_id`)로 적는다 — 공유 줄이라도 다른 기기의 로컬은
@@ -133,7 +108,7 @@ const MARK_QUOTA_UPSERT: &str = "on conflict (credential_id, operator_id) do upd
 /// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms) · `$3` 러너가 그 턴에 실제로 쓴 풀 이름. 이름은 **대조만** 한다 —
 /// 임대에 적힌 줄의 풀 이름과 다르면(기동 답과 임대 발급 사이에 표지가 바뀌어 줄이 어긋났다) 적지 않는다. 이름으로 줄을 고르지 않는다.
 /// 적은 때는 서버 시각이고, 풀리는 때는 DB 시각으로 다시 본다
-/// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다([`MARK_KEY_CAP_SQL`] 과 같다).
+/// (지난 때면 적지 않고, 24시간 뒤보다 늦으면 자른다). 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다.
 pub fn mark_quota_sql() -> String {
     format!(
         "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at)          select c.id, l.operator_id, 'quota', least(to_timestamp($2::bigint / 1000.0), now() + interval '24 hours'), now()            {LEASE_POOL_ROW} and c.pool_name = $3 and to_timestamp($2::bigint / 1000.0) > now()          {MARK_QUOTA_UPSERT}"
@@ -222,9 +197,8 @@ mod tests {
 
     #[test]
     fn limit_tags_round_trip_and_unknown_is_none() {
-        for l in [Limit::Quota, Limit::KeyCap] {
-            assert_eq!(Limit::from_tag(l.tag()), Some(l));
-        }
+        assert_eq!(Limit::from_tag(Limit::Quota.tag()), Some(Limit::Quota));
+        assert_eq!(Limit::from_tag("key_cap"), None);
         assert_eq!(Limit::from_tag("auth"), None);
         assert_eq!(Limit::from_tag(""), None);
     }
@@ -251,11 +225,13 @@ mod tests {
     #[test]
     fn quota_mark_names_its_row_from_the_lease_only() {
         let sql = mark_quota_sql();
-        // 줄은 임대에서 읽는다 — 묶는 값은 임대와 때 둘뿐이고, 풀 줄·그 기기 것만이다.
+        // 줄은 임대에서 읽는다 — 풀 줄이고 그 임대의 기기에 그 풀이 있을 때만이다(줄에 적힌 첫 기기로 가리지 않는다).
         assert!(sql.contains("join exec_credential c on c.id = l.credential_id"));
-        assert!(
-            sql.contains("l.id = $1::uuid and c.kind = 'pool' and c.operator_id = l.operator_id")
-        );
+        assert!(sql.contains("l.id = $1::uuid and c.kind = 'pool'"));
+        assert!(sql.contains(
+            "from credential_presence p where p.credential_id = c.id and p.operator_id = l.operator_id"
+        ));
+        assert!(!sql.contains("c.operator_id"));
         // 러너가 쓴 풀 이름은 대조만 한다 — 줄을 고르는 조건(`l.credential_id`)은 그대로다.
         assert!(sql.contains("and c.pool_name = $3 and to_timestamp("));
         assert!(!sql.contains("$4"));

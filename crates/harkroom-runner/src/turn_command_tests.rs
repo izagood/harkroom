@@ -552,3 +552,28 @@ fn claude_every_turn_disables_auto_memory() {
     o.codex_home = Some(Path::new("/codex"));
     assert!(!build(&o).unwrap().env.contains_key(NAME));
 }
+
+/// API 키 턴의 추가 env 파일은 `SessionStart` hook 으로만 간다 — 있던 hook 은 남고, 경로 이름표는 하네스 env 로 새지 않는다.
+#[test]
+fn lane_shell_env_file_becomes_a_session_start_hook() {
+    use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
+    let mut lane = BTreeMap::from([("MY_TOKEN".to_string(), "secret-v".to_string())]);
+    lane.insert(LANE_SHELL_ENV_FILE.into(), "/s/t1.sh".into());
+    let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, Auto, "/op");
+    o.session_id = Some("sid");
+    o.post_tool_since_seq = Some(7);
+    o.provider_env = Some(&lane);
+    let p = build(&o).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&p.args[pos(&p.args, "--settings") + 1]).unwrap();
+    let hooks = v["hooks"].as_object().unwrap();
+    assert!(hooks.contains_key("PreToolUse") && hooks.contains_key("PostToolUse"));
+    let cmd = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(cmd.contains("/s/t1.sh") && cmd.contains("CLAUDE_ENV_FILE"));
+    assert_eq!(v["enabledPlugins"]["cc-plugin-plan@builtin"], false);
+    assert!(!p.args.iter().any(|a| a.contains("secret-v")));
+    assert!(!p.env.contains_key(LANE_SHELL_ENV_FILE));
+    assert_eq!(p.env["MY_TOKEN"], "secret-v");
+}

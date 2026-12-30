@@ -192,6 +192,7 @@ async fn devices_learn_pool_changes_without_a_restart() {
             cors,
             false,
             false,
+            false,
         )
         .router,
     );

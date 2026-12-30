@@ -39,7 +39,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
 import { ReasonNote, type ReasonAction } from './ReasonNote';
-import { AddExecKeyForm, ReplaceExecKeyForm, harnessName } from './ExecKeyForms';
+import { EditExecKeyForm } from './EditExecKeyForm';
+import { AddExecKeyForm, harnessName } from './ExecKeyForms';
 import { boundElsewhere, KeyDevicesForm, KeyDevicesNote } from './KeyDevicesForm';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -943,8 +944,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   ))}
                   {canReplace && (
                     <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-replace-open-${row.id}`}
-                      aria-label={t('execKey.replace.aria', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
-                      {t('execKey.replace.open')}
+                      aria-label={t('execKey.edit.title', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
+                      {t('execKey.edit.open')}
                     </button>
                   )}
                   {row.kind === 'key' && status?.keyDevices !== undefined && (
@@ -1021,8 +1022,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               {!cardDevices && rowActions}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
               {replacing === row.id && (
-                <ReplaceExecKeyForm agentId={agentId} credentialId={row.id} lineNumber={ordered.indexOf(row) + 1}
-                  onDone={(done) => { setReplacing(null); if (done) { setKeyNote('replaced'); void load(); } }} />
+                <EditExecKeyForm credentialId={row.id} title={name} replaceOnly={(v) => getController().api.replaceAgentExecKey(agentId, row.id, v)}
+                  onClose={() => setReplacing(null)} onSaved={() => { setReplacing(null); setKeyNote('replaced'); void load(); }} />
               )}
               {canEdit && pickingDevices === row.id && status?.keyDevices !== undefined && (
                 <KeyDevicesForm agentId={agentId} credentialId={row.id} name={name} status={status}

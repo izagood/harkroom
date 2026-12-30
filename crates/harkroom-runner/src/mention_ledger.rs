@@ -144,6 +144,8 @@ pub struct Ledger {
     quota_requeues: HashSet<i64>,
     /// 429 로 기다린다고 이미 알린 항목 — 항목마다 한 번만 알린다.
     rate_limit_told: HashSet<i64>,
+    /// 이 항목의 첫 턴이 뜬 때 — 429 로 얼마나 쥐었는지 잰다.
+    began: HashMap<i64, u64>,
     /// 이어진 모델 거절 횟수(항목별) — 서버가 세어 주지 못할 때의 수. 다른 실패가 끼거나 결말이 나면 지운다.
     model_rejects: HashMap<i64, u32>,
 }
@@ -385,6 +387,9 @@ impl Ledger {
             if group.iter().any(|id| self.rate_limit_told.remove(id)) {
                 self.rate_limit_told.insert(lead);
             }
+            if let Some(at) = group.iter().filter_map(|id| self.began.remove(id)).min() {
+                self.began.insert(lead, at);
+            }
         }
         for &id in group {
             self.in_flight_entries.insert(id);
@@ -448,6 +453,7 @@ impl Ledger {
         self.rebuilds.remove(&lead);
         self.quota_requeues.remove(&lead);
         self.rate_limit_told.remove(&lead);
+        self.began.remove(&lead);
         self.model_rejects.remove(&lead);
     }
 
@@ -474,6 +480,11 @@ impl Ledger {
                 noticed,
             },
         );
+    }
+
+    /// 이 항목의 첫 턴이 뜬 때 — 처음이면 `now` 로 적는다.
+    pub fn began(&mut self, lead: i64, now: u64) -> u64 {
+        *self.began.entry(lead).or_insert(now)
     }
 
     /// 429 로 기다린다는 알림을 이 항목에서 처음 하는가.

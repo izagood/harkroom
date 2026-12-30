@@ -167,8 +167,8 @@ pub enum Chosen {
         secret_id: String,
         /// 커스텀 줄의 모델(없으면 `None`).
         model: Option<String>,
-        /// 커스텀 줄의 추가 env(이름 순, 규칙 `harkroom_proto::exec_key_env`).
-        env: Vec<(String, String)>,
+        /// 커스텀 줄의 추가 env — 봉인된 채다. 값 사슬을 지난 턴 답에서만 연다.
+        env: super::exec_key_enter::StoredEnv,
     },
 }
 
@@ -305,13 +305,7 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
                 Some(m) if harkroom_proto::exec_key_env::model_ok(m) => Ok(Some(m.to_owned())),
                 Some(_) => Err(()),
             };
-            let env = match row.key_env.as_deref() {
-                None => Ok(Vec::new()),
-                Some(t) => serde_json::from_str::<serde_json::Value>(t)
-                    .ok()
-                    .and_then(|v| harkroom_proto::exec_key_env::parse_env(&v))
-                    .ok_or(()),
-            };
+            let env = super::exec_key_enter::StoredEnv::read(row.key_env.as_deref()).ok_or(());
             match (url, row.secret_id.clone(), model, env) {
                 (Some(base_url), Some(secret_id), Ok(model), Ok(env)) => Ok(Chosen::Key {
                     id,
@@ -363,7 +357,7 @@ pub fn key_body(
     id: &str,
     base_url: &str,
     model: Option<&str>,
-    env: &[(String, String)],
+    env: &harkroom_proto::exec_key_env::ExtraEnv,
     reveal: &str,
 ) -> zeroize::Zeroizing<String> {
     let mut extra = String::new();
@@ -371,11 +365,7 @@ pub fn key_body(
         extra.push_str(&format!("\"model\":{},", s(m)));
     }
     if !env.is_empty() {
-        let o: serde_json::Map<String, serde_json::Value> = env
-            .iter()
-            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-            .collect();
-        extra.push_str(&format!("\"env\":{},", serde_json::Value::Object(o)));
+        extra.push_str(&format!("\"env\":{},", env.to_json()));
     }
     // `reveal` 은 `{` 로 시작하는 객체다 — 앞 칸을 붙여 한 객체로 만든다.
     zeroize::Zeroizing::new(format!(
@@ -950,7 +940,7 @@ mod tests {
             base_url: "https://llm.example.com".into(),
             secret_id: "sid".into(),
             model: None,
-            env: Vec::new(),
+            env: super::super::exec_key_enter::StoredEnv::Plain(Default::default()),
         };
         let b = kind_body(&key);
         assert_eq!(
@@ -977,7 +967,14 @@ mod tests {
         let reveal =
             super::super::agent_secret_reveal::reveal_body("i", "k", "text", None, 3, b"hi");
         assert_eq!(
-            key_body("c", "https://llm.example.com", None, &[], &reveal).as_str(),
+            key_body(
+                "c",
+                "https://llm.example.com",
+                None,
+                &Default::default(),
+                &reveal
+            )
+            .as_str(),
             r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
         );
         assert_eq!(
@@ -985,7 +982,10 @@ mod tests {
                 "c",
                 "https://llm.example.com",
                 Some("vendor/m"),
-                &[("MAX_THINKING_TOKENS".into(), "16000".into())],
+                &harkroom_proto::exec_key_env::parse_env(
+                    &serde_json::json!({"MAX_THINKING_TOKENS": "16000"})
+                )
+                .unwrap(),
                 &reveal
             )
             .as_str(),

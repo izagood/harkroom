@@ -271,6 +271,28 @@ fn a_429_on_a_thread_model_waits_instead_of_blaming_the_model() {
     ] {
         assert!(matches!(end(s), TurnEnd::ThreadModelRejected { .. }), "{s}");
     }
+    // 이름에 rate-limit 이 든 모델의 거절은 거절이다.
+    assert!(matches!(
+        end("API Error: 400 model example-rate-limit is not available"),
+        TurnEnd::ThreadModelRejected { .. }
+    ));
+    // 결제·요금제를 고쳐야 풀리는 429 는 기다리지 않고 실패로 알린다 — 모델 탓도 아니다.
+    for s in [
+        r#"API Error: 429 {"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+        "API Error: Request rejected (429) · Extra usage is required for long context requests",
+        "429 Too Many Requests: check your plan and billing details for model example-model",
+    ] {
+        assert!(
+            matches!(
+                end(s),
+                TurnEnd::Other {
+                    rate_limited: false,
+                    ..
+                }
+            ),
+            "{s}"
+        );
+    }
     // 구독 사용량 한도는 429 기다림이 아니라 한도다.
     assert!(matches!(
         end("You've hit your session limit · resets 3pm (Asia/Seoul)"),
@@ -517,34 +539,6 @@ fn opencode_and_kilo_credential_errors_drive_their_own_axis() {
     assert!(c.account_failure().is_none());
 }
 
-/// 중계가 도는 중에 하루 상한으로 거절한 턴 — 하네스가 로그인 실패처럼 적어도 계정을 넘기지 않고 `key_cap` 으로 닫는다.
-#[test]
-fn a_relay_cap_ends_the_turn_as_key_cap_and_not_as_a_login_failure() {
-    let claude = err(Some(
-        r#"Failed to authenticate. API Error: 403 {"type":"error","error":{"type":"relay_key_cap","code":"relay_key_cap","message":"relay_key_cap"}}"#,
-    ));
-    let mut codex = err(None);
-    codex.marks.harness_turn_error = Some(crate::harness_records::HarnessTurnError {
-        harness: crate::adapter::AgentHarness::Codex,
-        kind: HarnessErrorKind::Other,
-        info: "other".into(),
-        message: "unexpected status 403 Forbidden: relay_key_cap".into(),
-    });
-    for e in [claude, codex] {
-        assert!(e.account_failure().is_none());
-        assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
-        match e.into_turn_end() {
-            TurnEnd::ProviderLane { code, recallable } => {
-                assert_eq!((code.as_str(), recallable), ("key_cap", false));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    // 코드가 없는 403 은 전과 같다.
-    let e = err(Some("Failed to authenticate. API Error: 403 forbidden"));
-    assert!(e.account_failure().is_some());
-}
-
 /// 모델 거절은 하네스가 「없거나 쓸 수 없다」고 말한 꼴만이다. 기다리면 풀리는 답은 모델 이름이 섞여도 지금처럼 다시 시도한다.
 #[test]
 fn model_rejection_is_narrow_and_transient_errors_stay_retryable() {
@@ -618,15 +612,9 @@ fn an_account_refusal_code_switches_the_account_whatever_the_text_says() {
     assert_eq!(e.attempt_end(), AttemptEnd::Credential);
 }
 
-/// 하루 상한은 하네스가 계정 거절 코드를 적어도 계정 문제가 아니다 — 넘기지도 표식을 세우지도 않는다.
+/// 상태 숫자만으로는 계정 문제로 보지 않는다.
 #[test]
-fn a_relay_cap_wins_over_the_account_refusal_code() {
-    let mut e = err(Some("API Error: 403 relay_key_cap"));
-    e.marks.harness_credential_code = Some("authentication_failed");
-    assert!(e.account_failure().is_none());
-    assert_eq!(e.attempt_end(), AttemptEnd::OtherErr);
-    assert!(matches!(e.into_turn_end(), TurnEnd::ProviderLane { .. }));
-    // 상태 숫자만으로는 계정 문제로 보지 않는다.
+fn a_bare_403_is_not_an_account_problem() {
     assert!(
         err(Some("API Error: 403 forbidden"))
             .account_failure()

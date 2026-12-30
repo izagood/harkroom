@@ -27,7 +27,7 @@ pub const CALL_TOO_OLD_CODE: &str = "call_too_old";
 /// 정본 `RETRY_REASON_MAX_CHARS`(모델 거절 사유 자르기).
 const RETRY_REASON_MAX_CHARS: usize = 160;
 
-/// API 키 하루 상한으로 서버가 그 턴의 키를 내주지 않았거나(`key_budget`) 도는 중에 모델 중계가 거절했다 — 설정 문제가 아니라 기다리면 풀린다.
+/// **옛 서버만 낸다** — 키 하루 상한은 없앴다. 새 앱이 아직 안 올린 서버에 붙었을 때 「주소·키를 확인하라」고 잘못 안내하지 않게 문구만 남긴다.
 pub const KEY_CAP_CODE: &str = "key_cap";
 /// 이 기기에 lane 턴 격리 도구(linux bubblewrap)가 없어 띄우지 않았다(B1) — 키 설정이 아니라 기기에 설치할 것.
 pub use crate::lane_sandbox::SANDBOX_MISSING_CODE;
@@ -39,6 +39,9 @@ pub const DEVICE_KEY_OWNER_ONLY_CODE: &str = "device_key_owner_only";
 pub const KEY_OWNER_ONLY_CODE: &str = "key_owner_only";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
+
+/// 이 기기에서 모델 서버까지 연결이 열리지 않아 오퍼레이터가 막았다 — 키 설정이 아니라 기기의 네트워크다.
+pub const MODEL_UNREACHABLE_CODE: &str = "model_unreachable";
 
 /// 키를 꺼내는 요청이 잠깐 몰려 거절됐다 — 키·주소 문제가 아니고 기다리면 풀린다. 러너가 부름을 쥔 채 백오프 뒤 다시 띄운다.
 pub const RATE_LIMITED_CODE: &str = "rate_limited";
@@ -78,9 +81,14 @@ pub fn provider_lane_notice(code: &str) -> String {
                 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러 주세요. 까닭: sandbox_missing)"
             .into();
     }
+    if code == MODEL_UNREACHABLE_CODE {
+        return "(이 기기에서 모델 서버에 닿지 못해 API 키 턴을 띄우지 않았습니다 — 키 설정은 고칠 것이 없습니다. \
+                이 기기의 네트워크나 VPN 연결을 확인한 뒤 다시 불러 주세요. 까닭: model_unreachable)"
+            .into();
+    }
     if code == RELAY_UNAVAILABLE_CODE {
         return "(이 기기의 모델 중계를 쓸 수 없어 API 키 턴을 띄우지 않았습니다 — 오퍼레이터를 다시 띄운 뒤 다시 불러 주세요. \
-                또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소와 키를 확인해 주세요. 까닭: relay_unavailable)"
+                또 멈추면 데스크톱의 에이전트 설정 › 모델 연결에서 API 주소·키·추가 설정을 확인해 주세요. 까닭: relay_unavailable)"
             .into();
     }
     if code == DEVICE_KEY_OWNER_ONLY_CODE {
@@ -223,6 +231,11 @@ pub const CANCELED_CODE: &str = "canceled";
 /// 사람이 [중단] 한 턴의 통지 — 누가 눌렀는지는 싣지 않는다(본문의 `@이름` 은 그 사람을 다시 부른다).
 pub const CANCELED_NOTICE: &str = "(중단 요청을 받아 이 턴을 멈췄습니다 — 다시 시도하지 않습니다. 이어서 하려면 다시 불러 주세요.)";
 
+/// 429 로 접은 부름의 `message.fail` 코드(`laneCode` 인 [`RATE_LIMITED_CODE`] 와 다른 칸이다) — 서버가 대기 줄과 예약을 세운다. 이 코드를 모르는 서버는 입력을 거절하고 글을 세우지 않는다.
+pub const CALL_RATE_LIMITED_CODE: &str = "rate_limited";
+/// 서버가 그 예약을 세우지 못했을 때 서는 글.
+pub const RATE_LIMITED_NOTICE: &str = "(AI 서비스가 요청이 많다며 받지 않아(429) 답하지 못했습니다 — 다시 시도하는 예약도 걸지 못해 여기서 멈췄습니다. 잠시 뒤 다시 불러 주세요)";
+
 /// 꺼진 하네스 통지의 할 일 한 줄.
 pub const HARNESS_OFF_REASON: &str = "에이전트 설정에서 다른 하네스를 고르거나, 이 하네스를 다시 쓰려면 서버와 이 기기의 오퍼레이터에 HARKROOM_EXTRA_HARNESSES=on 을 준 뒤 다시 띄운다";
 
@@ -257,6 +270,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
             screen_line,
         } => stall_notice(*stall_ms, screen_line.as_deref(), screen.as_deref()),
         FailBody::Canceled => CANCELED_NOTICE.into(),
+        FailBody::RateLimited => RATE_LIMITED_NOTICE.into(),
         FailBody::LoginRefused { reason } => login_refused_notice(reason.as_deref()),
         FailBody::Retry { tried, reason } => retry_notice(*tried, reason.as_deref()),
     }

@@ -80,6 +80,7 @@ async fn enter(pool: &PgPool, who: &Account, agent_id: &str, provider: &str) -> 
         secret_id: &secret_id,
         sealed: "kr-v1",
         size_bytes: 6,
+        env: None,
     };
     let body = json!({"provider": provider, "value": "sk-test"});
     let done = ke::enter(pool, who, &session(), agent_id, &body, s)

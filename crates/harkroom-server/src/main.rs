@@ -920,6 +920,27 @@ async fn main() {
         }
         None => false,
     };
+    // 회사/개인 표시 바꾸기(`PUT /exec/credentials/{id}/account-side`, 325) — 그 칸의 UPDATE 가 있을 때만. 없어도 나머지 자격 길은 돈다.
+    let account_side = match &exec_credential {
+        Some(w) => {
+            let needed = harkroom_server::core::account_side::PRIVILEGES;
+            match write::missing_in(w, needed, &[]).await {
+                Ok(m) if m.is_empty() => true,
+                Ok(m) => {
+                    eprintln!("front: account side off — missing privileges {m:?}");
+                    false
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: account side off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    false
+                }
+            }
+        }
+        None => false,
+    };
     // 서버가 맡는 MCP 로그인(`HARKROOM_MCP_LOGIN=on`, 기본 꺼짐). 권한·키링이 다 있을 때만.
     let mcp_login =
         harkroom_server::core::mcp_login_routes::load(state.write.as_ref(), &state.trust).await;
@@ -1070,6 +1091,44 @@ async fn main() {
                 Err(e) => {
                     eprintln!(
                         "front: exec key central off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    // 넣은 키의 설정 고치기(`/exec/keys/{credentialId}/settings`). 권한·키링이 다 있을 때만 — 없으면 이 길만 안 붙는다(404).
+    let exec_key_edit = match &exec_credential {
+        Some(w) => {
+            use harkroom_server::core::exec_key_edit as k;
+            match write::missing_in(w, &k::privileges(), &[]).await {
+                Ok(m) if m.is_empty() => {
+                    match harkroom_server::core::exec_key_enter::load_state(
+                        w.clone(),
+                        state.trust.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some(st)) => Some(st),
+                        Ok(None) => {
+                            eprintln!("front: exec key edit off — secret store has no usable key");
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!("front: exec key edit off — {e}");
+                            None
+                        }
+                    }
+                }
+                Ok(m) => {
+                    eprintln!("front: exec key edit off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: exec key edit off — privilege check failed ({})",
                         db_trace::kind(&e)
                     );
                     None
@@ -2878,6 +2937,59 @@ async fn main() {
             }
         }
         _ => None,
+    };
+    // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
+    let setting_delegate_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::{auth_work_shadow, setting_delegate};
+            let needed = [
+                setting_delegate::PRIVILEGES,
+                auth_work_shadow::SHADOW_PRIVILEGES,
+            ]
+            .concat();
+            match write::missing_in(w, &needed, &[]).await {
+                Ok(m) if m.is_empty() => {
+                    setting_delegate::enable();
+                    // 바꾸는 도구 — 권한이 빠지면 지정·판정은 두고 도구만 닫는다.
+                    use harkroom_server::core::{
+                        agent_create, channel_members, grant_keep, setting_apply,
+                    };
+                    let needed = [
+                        setting_apply::PRIVILEGES,
+                        agent_create::AGENT_CREATE_PRIVILEGES,
+                        agent_create::AGENT_PATCH_PRIVILEGES,
+                        agent_create::AGENT_RENAME_PRIVILEGES,
+                        channel_members::MEMBER_PRIVILEGES,
+                        grant_keep::KEEP_PRIVILEGES,
+                    ]
+                    .concat();
+                    let seqs = agent_create::AGENT_RENAME_SEQUENCE_PRIVILEGES;
+                    match write::missing_in(w, &needed, seqs).await {
+                        Ok(m) if m.is_empty() => harkroom_server::core::mcp::settings::enable(),
+                        Ok(m) => {
+                            eprintln!("front: settings tools off — missing privileges {m:?}")
+                        }
+                        Err(e) => eprintln!(
+                            "front: settings tools off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                    Some(w.clone())
+                }
+                Ok(m) => {
+                    eprintln!("front: setting delegate not ready — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: setting delegate not ready — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
     };
     // S5.4 — grant 거두기(`DELETE /accounts/{id}/grants/{capability}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
     let account_grant_revoke_write = match &state.write {
@@ -5700,6 +5812,7 @@ async fn main() {
                 state.cors.clone(),
                 exec_credential_rename,
                 exec_line_status,
+                account_side,
             );
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
@@ -5731,6 +5844,14 @@ async fn main() {
                 auth.clone(),
                 state.cors.clone(),
             );
+            core_routes.router = core_routes.router.merge(xc.router);
+            core_routes.http.extend(xc.http);
+            core_routes.sockets.extend(xc.sockets);
+        }
+        // 넣은 키의 설정 고치기. 권한·키링이 다 있을 때만.
+        if let Some(st) = exec_key_edit {
+            let xc =
+                harkroom_server::core::exec_key_edit::routes(st, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(xc.router);
             core_routes.http.extend(xc.http);
             core_routes.sockets.extend(xc.sockets);
@@ -6466,6 +6587,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ai.router);
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
+        }
+        // 설정을 바꿔도 되는 에이전트의 지정 3줄(324).
+        if let Some(write) = setting_delegate_write {
+            let sd = harkroom_server::core::setting_delegate::routes(
+                harkroom_server::core::setting_delegate::DelegateState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(sd.router);
+            core_routes.http.extend(sd.http);
+            core_routes.sockets.extend(sd.sockets);
         }
         // S5.4 — 역할 바꾸기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_role_write {
@@ -7745,60 +7880,6 @@ async fn enable_cred_tier(pool: &sqlx::PgPool) {
     }
 }
 
-/// 키 하루 상한(KB3·KB4) — 스위치(`HARKROOM_KEY_BUDGET`, 기본 off)가 켜져 있고 읽기 권한이 다 있을 때만. `shadow` 는 기록만,
-/// `on` 은 상한에 닿은 키의 턴을 거절한다 — 임대에 자격을 적는 권한이 없으면 그림자로 내려간다(합이 비어 거절이 안 걸리므로).
-/// 상한(`HARKROOM_KEY_DAILY_TOKEN_CAP`)이 없으면 켜져 있어도 판정하지 않는다.
-async fn enable_key_budget(pool: &sqlx::PgPool) {
-    use harkroom_server::core::key_budget;
-    let Some(mut mode) = key_budget::mode_from_env() else {
-        return;
-    };
-    if mode == key_budget::Mode::On {
-        match write::missing_in(pool, key_budget::KEY_REFUSE_PRIVILEGES, &[]).await {
-            Ok(m) if m.is_empty() => {}
-            Ok(m) => {
-                eprintln!("front: key budget refusal off (shadow only) — missing privileges {m:?}");
-                mode = key_budget::Mode::Shadow;
-            }
-            Err(_) => {
-                eprintln!("front: key budget refusal off (shadow only) — privilege check failed");
-                mode = key_budget::Mode::Shadow;
-            }
-        }
-    }
-    match write::missing_in(pool, key_budget::KEY_BUDGET_PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
-            eprintln!(
-                "front: key budget on ({}, cap {})",
-                if mode == key_budget::Mode::On {
-                    "refusing"
-                } else {
-                    "shadow"
-                },
-                if key_budget::cap_from_env().is_some() {
-                    "set"
-                } else {
-                    "unset"
-                }
-            );
-            // 중계가 센 값(290)은 표 권한이 있을 때만 합에 넣는다 — 없다고 상한 판정이 꺼지지 않게 따로 본다.
-            use harkroom_server::core::relay_usage::RELAY_USAGE_PRIVILEGES;
-            match write::missing_in(pool, RELAY_USAGE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => key_budget::enable_relay_sum(),
-                Ok(m) => {
-                    eprintln!("front: key budget without relay usage — missing privileges {m:?}")
-                }
-                Err(_) => {
-                    eprintln!("front: key budget without relay usage — privilege check failed")
-                }
-            }
-            key_budget::enable(pool.clone(), mode);
-        }
-        Ok(m) => eprintln!("front: key budget off — missing privileges {m:?}"),
-        Err(_) => eprintln!("front: key budget off — privilege check failed"),
-    }
-}
-
 /// LP0 목적 루프 그림자 측정 — 턴 끝 판정 뒤에 「루프였다면」 건수를 측정에 적는다(기록만). 읽기 권한이 모자라면 켜지 않는다.
 async fn enable_loop_shadow(pool: &sqlx::PgPool) {
     use harkroom_server::core::loop_shadow;
@@ -7847,7 +7928,6 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             enable_others_spoke(pool).await;
             enable_loop_shadow(pool).await;
             enable_root_budget(pool).await;
-            enable_key_budget(pool).await;
             enable_objective_loop(pool).await;
             // FX2b 늦은 판정 — 스위치(`HARKROOM_LATE_JUDGE`, 기본 off). 읽는 것은 판정 권한 안이다. 위임 기한 루프가 돈다.
             let late = turn_end_judge::late_from_env();

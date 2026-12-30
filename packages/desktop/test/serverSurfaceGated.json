@@ -89,6 +89,8 @@
   "PUT /exec/keys/:p/agents/:p/devices": "0.5.999",
   "PUT /exec/keys/:p/models": "0.5.999",
   "PUT /exec/keys/:p/value": "0.5.616",
+  "GET /exec/keys/:p/settings": "0.5.999",
+  "PUT /exec/keys/:p/settings": "0.5.999",
   "PUT /inbox/today/seen": "0.5.631",
   "PUT /mcp-logins/:p/use": "0.5.999",
   "PUT /settings/memory-cleanup": "0.5.87",

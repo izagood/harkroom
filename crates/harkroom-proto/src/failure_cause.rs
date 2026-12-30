@@ -58,6 +58,10 @@ const BY_WHAT: &[(&str, &str)] = &[
     ),
     ("사용량 한도로 답하지 못했다", "quota_exhausted"),
     (
+        "AI 서비스가 요청을 받지 않아(429) 답하지 못했다",
+        "service_busy",
+    ),
+    (
         "API 키를 꺼내는 요청이 몰려 턴을 아직 띄우지 못했다",
         "key_reveal_limited",
     ),
