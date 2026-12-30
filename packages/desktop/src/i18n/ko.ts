@@ -3170,6 +3170,7 @@ export const ko = {
   'aiSide.failed': "표시를 바꾸지 못했다",
   'aiSide.saveFailed': { other: "{count}개를 저장하지 못했다: {reason}" },
   'aiSide.lost': "계정이 바뀌었을 수 있어 표시가 지워졌다: {names}. 다시 고른다.",
+  'aiSide.local': "기기에 직접 로그인",
   'aiSide.localHere': "이 기기에 직접 로그인",
   'aiSide.localElsewhere': "다른 기기에 직접 로그인",
   'aiSide.urlClears': "주소를 바꾸면 이 키의 회사·개인 표시가 지워진다. 저장한 뒤 다시 고른다.",

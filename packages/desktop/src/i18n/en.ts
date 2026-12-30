@@ -4648,6 +4648,7 @@ export const en = {
   'aiSide.failed': "Couldn't change the mark",
   'aiSide.saveFailed': { one: "Couldn't save {count} mark: {reason}", other: "Couldn't save {count} marks: {reason}" },
   'aiSide.lost': "The account may have changed, so the mark was cleared: {names}. Choose again.",
+  'aiSide.local': "Signed in directly on the device",
   'aiSide.localHere': "Signed in directly on this device",
   'aiSide.localElsewhere': "Signed in directly on another device",
   'aiSide.urlClears': "Changing the address clears this key's company or personal mark. Choose again after saving.",

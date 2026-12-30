@@ -14,7 +14,7 @@ import { errorText } from '../../lib/errorText';
 import { getController } from '../../state/controller';
 import { Menu } from '../Menu';
 import { Button } from './primitives';
-import { ChoiceSeg, RowNote, SettingBox, SettingRow, Tag } from './rows';
+import { ChoiceSeg, RowActions, RowNote, SettingBox, SettingRow, Tag } from './rows';
 import { serviceName } from './serviceName';
 import { deviceNames, type PoolDeviceIndex } from './usePoolDevices';
 
@@ -27,6 +27,9 @@ const LOOK: Record<Mark, string> = {
 };
 const markOf = (row: ExecCredentialRow): Mark => row.accountSide ?? 'none';
 const sideOf = (m: Mark): AccountSide | null => (m === 'none' ? null : m);
+
+/** 이 앱이 도는 기기를 모르면 다른 기기라고 말하지 않는다. */
+const whereKey = (row: ExecCredentialRow, devices: PoolDeviceIndex): MessageKey => (devices.thisDeviceId === null ? 'aiSide.local' : row.operatorId === devices.thisDeviceId ? 'aiSide.localHere' : 'aiSide.localElsewhere');
 
 /** 표시할 줄 하나. `group` 은 한 번에 표시하기의 묶음이다. */
 export interface SideLine { row: ExecCredentialRow; group: 'pool' | 'key' | 'local'; name: string; note: string }
@@ -147,8 +150,10 @@ export function SidePanel({ lines, devices, onClose }: { lines: readonly SideLin
           <p data-testid="ai-side-counts" className="mr-auto text-meta text-fg">
             {MARKS.map((m) => `${SIGN[m]} ${t(NAME[m])} ${lines.filter((l) => of(l) === m).length}`).join(' · ')}
           </p>
-          <Button disabled={busy} onClick={() => onClose(false)}>{t('skills.confirm.cancel')}</Button>
-          <Button variant="solid" testId="ai-side-save" disabled={busy || changed.length === 0} ariaBusy={busy} onClick={() => void submit()}>{t('aiSide.save')}</Button>
+          <RowActions>
+            <Button disabled={busy} onClick={() => onClose(false)}>{t('skills.confirm.cancel')}</Button>
+            <Button variant="solid" testId="ai-side-save" disabled={busy || changed.length === 0} ariaBusy={busy} onClick={() => void submit()}>{t('aiSide.save')}</Button>
+          </RowActions>
         </div>
         {error && <RowNote testId="ai-side-save-failed">{error}</RowNote>}
       </div>
@@ -164,7 +169,7 @@ export function DeviceLogins({ lines, devices }: { lines: readonly SideLine[]; d
   return (
     <SettingBox title={t('credKind.local')}>
       {rows.map((l) => (
-        <SettingRow key={l.row.id} testId={`ai-local-${l.row.id}`} note={t(l.row.operatorId === devices.thisDeviceId ? 'aiSide.localHere' : 'aiSide.localElsewhere')}
+        <SettingRow key={l.row.id} testId={`ai-local-${l.row.id}`} note={t(whereKey(l.row, devices))}
           label={<span className="flex flex-wrap items-center gap-1.5"><span>{l.name}</span><SideTag row={l.row} name={l.name} devices={devices} /><Tag>{l.row.harnesses.map(serviceName).join(', ')}</Tag></span>} />
       ))}
     </SettingBox>
@@ -188,7 +193,7 @@ export function sideLines(devices: PoolDeviceIndex, keys: readonly { id: string;
       // 등록을 푼 기기의 줄은 세지 않는다 — 어느 기기인지 말할 수 없다.
       const name = devices.deviceName(row.operatorId);
       if (name === null) continue;
-      out.push({ row, group: 'local', name: name || t('aiConn.unnamedDevice'), note: `${service(row)} · ${t(row.operatorId === devices.thisDeviceId ? 'aiSide.localHere' : 'aiSide.localElsewhere')}` });
+      out.push({ row, group: 'local', name: name || t('aiConn.unnamedDevice'), note: `${service(row)} · ${t(whereKey(row, devices))}` });
     }
   }
   return out;

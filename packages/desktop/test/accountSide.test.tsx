@@ -53,6 +53,8 @@ describe('회사·개인 표시', () => {
     expect(id('ai-side-p2').textContent).toContain('◆개인');
     expect(id('ai-side-k1')).toBeTruthy();
     expect(id('ai-local-d1').textContent).toContain('home-mac');
+    // 이 앱이 도는 기기를 모르면 「다른 기기」라고 하지 않는다.
+    expect(id('ai-local-d1').textContent).not.toContain('다른 기기');
     for (const x of ['x1', 'x2', 'x3', 'x4']) expect(screen.queryByTestId(`ai-side-${x}`)).toBeNull();
   });
   it('기능이 꺼진 서버에서는 아무것도 그리지 않는다', async () => {
