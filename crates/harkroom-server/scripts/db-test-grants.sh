@@ -455,6 +455,7 @@ TESTS=(
   setting_card
   setting_delegate
   setting_tool
+  extra_setting_leak
   stuck_card
   report_post
   thread_progress

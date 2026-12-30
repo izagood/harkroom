@@ -55,7 +55,7 @@ impl SecretBytes {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-    #[cfg(test)]
+    /// 이미 연 봉투에서 떼어 낸 값(키의 추가 설정)을 같은 그릇에 담는다.
     pub(crate) fn from_vec(v: Vec<u8>) -> Self {
         Self(Zeroizing::new(v))
     }

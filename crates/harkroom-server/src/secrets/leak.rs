@@ -132,15 +132,16 @@ pub(crate) fn find_in_texts(secrets: &[LeakSecret], texts: &[&str]) -> Vec<LeakH
     if hay.is_empty() {
         return Vec::new();
     }
-    secrets
+    let hits = secrets
         .iter()
         .filter(|s| {
             s.needles
                 .iter()
                 .any(|n| hay.iter().any(|h| h.contains(n.as_str())))
         })
-        .map(|s| s.hit.clone())
-        .collect()
+        .map(|s| &s.hit)
+        .collect::<Vec<_>>();
+    distinct(hits)
 }
 
 /// TS `findInBytes` — 값 바이트 그대로(8바이트 이상일 때) 또는 바늘의 UTF-8 바이트가 들어 있으면 걸린다.
@@ -148,15 +149,27 @@ pub(crate) fn find_in_bytes(secrets: &[LeakSecret], bytes: &[u8]) -> Vec<LeakHit
     if bytes.len() < LEAK_MIN_CHARS {
         return Vec::new();
     }
-    secrets
+    let hits = secrets
         .iter()
         .filter(|s| {
             let raw = s.raw.as_bytes();
             (raw.len() >= LEAK_MIN_CHARS && contains(bytes, raw))
                 || s.needles.iter().any(|n| contains(bytes, n.as_bytes()))
         })
-        .map(|s| s.hit.clone())
-        .collect()
+        .map(|s| &s.hit)
+        .collect::<Vec<_>>();
+    distinct(hits)
+}
+
+/// 한 비밀에 값이 여럿이면(키 값과 그 추가 설정) 한 번만 알린다. 처음 나온 차례를 지킨다.
+fn distinct(hits: Vec<&LeakHit>) -> Vec<LeakHit> {
+    let mut out: Vec<LeakHit> = Vec::new();
+    for h in hits {
+        if !out.contains(h) {
+            out.push(h.clone());
+        }
+    }
+    out
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {

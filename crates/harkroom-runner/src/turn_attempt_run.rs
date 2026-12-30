@@ -478,6 +478,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         let notice_keys = secrets.turn_key_values.clone();
         let notice_lease = secrets.lease_dir.clone();
         let notice_link = secrets.link.clone();
+        let notice_lane = secrets.lane_values.clone();
         let pat = self.pat;
         let input = AttemptInput {
             plan: launch,
@@ -497,6 +498,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 let keys_ref: Vec<&str> = notice_keys.iter().map(String::as_str).collect();
                 let notice = TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref())
                     .with_link(&notice_link)
+                    .with_values(&notice_lane)
                     .notice_secrets();
                 parts.borrow_mut().spawn(
                     SpawnArgs {
