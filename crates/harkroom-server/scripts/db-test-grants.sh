@@ -547,6 +547,7 @@ TESTS=(
   cred_limit
   no_key_daily_cap
   cred_tier
+  model_pair
   run_resolve
   grant_delegate_daily_cap
   delegation_close_match

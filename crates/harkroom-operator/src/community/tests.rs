@@ -349,14 +349,111 @@ fn owner_cell_waits_and_times_out() {
     let c2 = Arc::clone(&c);
     let h = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(30));
-        c2.set(Some("o1".into()));
+        c2.set(0, Some("o1".into()));
     });
     assert_eq!(c.wait(WAIT), Some("o1".into()));
     h.join().unwrap();
-    c.set(None);
+    c.set(0, None);
     assert_eq!(c.wait(WAIT), None, "답이 「없음」이면 바로 None");
-    c.begin();
+    let turn = c.begin();
     assert_eq!(c.wait(Duration::from_millis(10)), None);
+    // 앞 연결의 늦은 답은 지금 읽기를 덮지 않는다.
+    assert!(!c.set(0, Some("old".into())));
+    assert!(c.set(turn, Some("o2".into())));
+    // 끊겨도 읽은 값은 남는다.
+    c.stop();
+    assert_eq!(c.wait(WAIT), Some("o2".into()));
+}
+
+/// 500 한 번이 다음 접속까지 굳지 않는다 — 간격을 늘리며 다시 묻고, 읽으면 알린 뒤 끝난다.
+#[test]
+fn owner_is_asked_again_until_known() {
+    let cell = OwnerCell::default();
+    let turn = cell.begin();
+    let (reads, known) = (Mutex::new(0), Mutex::new(0));
+    let slept = Mutex::new(vec![]);
+    read_owner_until_known(
+        &cell,
+        turn,
+        &|| {
+            *lock(&reads) += 1;
+            (*lock(&reads) == 10).then(|| "me".to_string())
+        },
+        &|d| {
+            assert_eq!(cell.wait(WAIT), None, "모르는 동안은 바로 「모른다」");
+            lock(&slept).push(d.as_secs());
+        },
+        &|| *lock(&known) += 1,
+    );
+    assert_eq!(*lock(&slept), [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    assert_eq!(*lock(&known), 1);
+    assert_eq!(cell.wait(WAIT), Some("me".into()));
+}
+
+#[test]
+fn owner_retry_stops_when_the_link_closes() {
+    let cell = OwnerCell::default();
+    let turn = cell.begin();
+    let reads = Mutex::new(0);
+    read_owner_until_known(
+        &cell,
+        turn,
+        &|| {
+            *lock(&reads) += 1;
+            None
+        },
+        &|_| cell.stop(),
+        &|| panic!("읽은 적이 없다"),
+    );
+    assert_eq!(*lock(&reads), 1);
+}
+
+/// 소유자를 못 읽어 거절한 배정은, 읽히면 서버가 다시 보내지 않아도 뜬다.
+#[test]
+fn assigns_refused_for_unknown_owner_run_once_it_is_known() {
+    let (f, frames, sent) = setup();
+    let some = |_: &str| Some(LocalAgent::default());
+    *lock(&f.entry) = Some(LocalAgent::default());
+    for (id, owner) in [("mine", "me"), ("theirs", "you"), ("gone", "me")] {
+        frames.on_frame(
+            &assign(def(id, CredentialScope::Personal, Some(owner))),
+            &some,
+        );
+    }
+    frames.on_frame(&synced(&["mine", "theirs", "gone"]), &some);
+    assert!(frames.flush(WAIT));
+    let reasons = || -> Vec<String> {
+        std::mem::take(&mut *lock(&sent))
+            .into_iter()
+            .filter_map(|f| match f {
+                OperatorToServerFrame::RunnerExited { reason, .. } => reason,
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(reasons(), [OWNER_UNKNOWN; 3]);
+    // 아직 모르면 되풀이해 알리지 않는다.
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert!(reasons().is_empty());
+    assert!(lock(&f.spawns).is_empty());
+
+    frames.on_frame(
+        &ServerToOperatorFrame::Unassign {
+            agent_id: "gone".into(),
+            drain: false,
+        },
+        &some,
+    );
+    *lock(&f.owner) = Some("me".into());
+    frames.recheck();
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    let spawned: Vec<String> = lock(&f.spawns).iter().map(|(a, _)| a.clone()).collect();
+    assert_eq!(spawned, ["mine"]);
+    assert!(frames.is_assigned("mine"));
+    // 남의 에이전트는 여전히 거절한다.
+    assert_eq!(reasons(), ["personal_on_foreign_operator"]);
 }
 
 type Seen = Vec<(String, String, Vec<(String, String)>)>;

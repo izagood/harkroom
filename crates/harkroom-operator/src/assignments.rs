@@ -337,6 +337,12 @@ fn take_and_cancel(map: &mut HashMap<String, Cancel>, key: &str) -> Option<Cance
     map.remove(key)
 }
 
+/// 이 기기의 소유자를 확인하지 못해 거절한 personal 배정의 사유 코드. 「소유자가 아니다」와 다르다 — 확인되면 다시 띄운다.
+pub const OWNER_UNKNOWN: &str = "operator_owner_unknown";
+
+/// 다시 띄우려는데 소유자를 모를 때 또 보는 간격.
+const OWNER_UNKNOWN_RETRY_MS: u64 = 30_000;
+
 impl AssignmentReconciler {
     pub fn new(deps: Arc<dyn AssignmentDeps>, opts: AssignmentOptions) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
@@ -370,6 +376,11 @@ impl AssignmentReconciler {
         self.deps.local_entry(agent_id)
     }
 
+    /// 이 기기의 소유자를 아는가.
+    pub fn owner_known(&self) -> bool {
+        self.deps.operator_owner_id().is_some()
+    }
+
     /// [`AssignmentDeps::auto_agents`].
     pub fn auto_agents(&self) -> Vec<String> {
         self.deps.auto_agents()
@@ -391,6 +402,10 @@ impl AssignmentReconciler {
                 let Some(cur) = now else { return };
                 match me.on_assign(&cur.base_url, cur.definition, cur.local) {
                     Err(e) => me.deps.log(&format!("다시 띄우기 실패: {e}")),
+                    // 소유자를 아직 확인하지 못했을 뿐이다 — 여기서 그만두면 확인된 뒤에도 뜨지 않는다.
+                    Ok(AssignOutcome::Refused(r)) if r == OWNER_UNKNOWN => {
+                        me.schedule_reassign(&id, OWNER_UNKNOWN_RETRY_MS);
+                    }
                     // 다시 띄우다 거절됐다(node 없음 등) — 더 예약하지 않는다(끝없는 재기동 고리를 끊는다).
                     Ok(AssignOutcome::Refused(r)) => me
                         .deps
@@ -415,8 +430,14 @@ impl AssignmentReconciler {
         let agent_id = definition.agent_id.clone();
         // 교차 불변식(스펙 §7) — 오퍼레이터는 서버만 믿지 않는다.
         if definition.credential_scope == CredentialScope::Personal {
-            let owner = self.deps.operator_owner_id();
-            if owner.is_none() || owner != definition.owner_account_id {
+            let Some(owner) = self.deps.operator_owner_id() else {
+                self.deps.log(&format!(
+                    "배정을 거절한다: agent={} — personal 자격증명인데 이 기기의 소유자를 확인하지 못했다(확인되면 다시 띄운다)",
+                    definition.handle
+                ));
+                return Ok(AssignOutcome::Refused(OWNER_UNKNOWN.into()));
+            };
+            if definition.owner_account_id.as_ref() != Some(&owner) {
                 self.deps.log(&format!(
                     "배정을 거절한다: agent={} — personal 자격증명인데 이 오퍼레이터의 소유자가 아니다",
                     definition.handle
@@ -1977,19 +1998,33 @@ mod tests {
             .on_assign("u", def(CredentialScope::Personal, Some("me")), None)
             .unwrap();
         assert_eq!(out, AssignOutcome::Spawned);
-        // 모르면(None) 거절
+        // 모르면(None) 거절 — 남의 기기라는 말과 다른 사유로.
         let (f, r) = setup();
         let out = r
             .on_assign("u", def(CredentialScope::Personal, None), None)
             .unwrap();
-        assert_eq!(
-            out,
-            AssignOutcome::Refused("personal_on_foreign_operator".into())
-        );
+        assert_eq!(out, AssignOutcome::Refused(OWNER_UNKNOWN.into()));
         // personal 이 아니면 묻지 않는다
         r.on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(*f.owner_asked.lock().unwrap(), 1);
+    }
+
+    /// 받아 둔 에이전트의 러너가 죽었을 때 마침 소유자를 모르면, 확인될 때까지 거절하되 다시 띄우기를 놓지 않는다.
+    #[test]
+    fn respawn_survives_a_moment_of_unknown_owner() {
+        let (f, r) = setup();
+        *f.owner.lock().unwrap() = Some("me".into());
+        r.on_assign("u", def(CredentialScope::Personal, Some("me")), None)
+            .unwrap();
+        assert_eq!(f.spawns.lock().unwrap().len(), 1);
+        *f.owner.lock().unwrap() = None;
+        r.on_runner_exit("a1", Some(1), None);
+        f.advance(60_000);
+        assert_eq!(f.spawns.lock().unwrap().len(), 1, "모르는 동안은 안 띄운다");
+        *f.owner.lock().unwrap() = Some("me".into());
+        f.advance(60_000);
+        assert_eq!(f.spawns.lock().unwrap().len(), 2);
     }
 
     #[test]
