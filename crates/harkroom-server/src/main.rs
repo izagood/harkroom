@@ -3539,7 +3539,20 @@ async fn main() {
         Some(w) => {
             use harkroom_server::core::mcp::writes as mw;
             match write::missing_in(w, mw::DELEGATION_CLOSE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) if m.is_empty() => {
+                    // 닫은 턴 적기(322) — 없으면 그 칸만 빈다.
+                    match write::missing_in(w, mw::CLOSED_LEASE_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => {}
+                        Ok(m) => eprintln!(
+                            "front: mcp delegation.close (closing turn) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: mcp delegation.close (closing turn) unknown — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                    Some(w.clone())
+                }
                 Ok(m) => {
                     eprintln!("front: mcp delegation.close off — missing privileges {m:?}");
                     refuse_missing_grants(&m);
@@ -6018,6 +6031,11 @@ async fn main() {
             let ac = harkroom_server::core::agent_config_read::routes(
                 harkroom_server::core::agent_config_read::AgentConfigState {
                     read: state.pool.clone(),
+                    shared: harkroom_server::core::agent_config_read::shared_pool(
+                        &state.pool,
+                        &write,
+                    )
+                    .await,
                     write,
                 },
                 auth.clone(),
@@ -6676,6 +6694,7 @@ async fn main() {
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
         }
+        let setting_revert_write = setting_delegate_write.clone();
         // 설정을 바꿔도 되는 에이전트의 지정 3줄과 변경 기록 2줄(324).
         if let Some(write) = setting_delegate_write {
             use harkroom_server::core::setting_log;
@@ -7039,6 +7058,26 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ask.router);
             core_routes.http.extend(ask.http);
             core_routes.sockets.extend(ask.sockets);
+        }
+        // 설정 변경 되돌리기 1줄과 스킬 이전 판 2줄(332).
+        if let Some(write) = setting_revert_write {
+            use harkroom_server::core::setting_revert;
+            let back = setting_revert::routes(
+                setting_revert::RevertState {
+                    post: harkroom_server::core::msg_post::PostState {
+                        read: state.pool.clone(),
+                        write,
+                        implicit_ok,
+                    },
+                    guard: leak_guard_any.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(back.router);
+            core_routes.http.extend(back.http);
+            core_routes.sockets.extend(back.sockets);
         }
         // 설정 변경의 승인 카드 2줄(328).
         if let (Some(ask), Some(storage)) = (chat_ask.clone(), setting_card_storage) {
@@ -9235,10 +9274,14 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 쓰기, 검색 표 작업을 켰을 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on`) | 위에 1 더 | 27 | 54 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
-// 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).
-const _: () = assert!(
-    (harkroom_server::core::mcp::search::SEARCH_CONCURRENCY as u32) < READ_POOL_CONNECTIONS
-);
+// 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·
+// 가벼운 읽기가 돈다. 갈래마다의 상한은 목록·검색의 합을 넘지 않는다.
+const _: () = {
+    use harkroom_server::core::{mcp::search::SEARCH_CONCURRENCY, read_gate};
+    assert!((read_gate::SEATED_MAX as u32) < READ_POOL_CONNECTIONS);
+    assert!(SEARCH_CONCURRENCY <= read_gate::HEAVY_CONCURRENCY);
+    assert!(read_gate::LIST_CONCURRENCY <= read_gate::HEAVY_CONCURRENCY);
+};
 
 fn request_pool_options(max: u32) -> sqlx::postgres::PgPoolOptions {
     sqlx::postgres::PgPoolOptions::new()

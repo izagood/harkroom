@@ -35,6 +35,13 @@ pub const APPLY_PRIVILEGES: &[(&str, &str)] = &[
     ("secret.owner_account_id", "SELECT"),
 ];
 
+/// [`deliver`] 가 읽는 표 — 러너의 설정 조회는 읽기 풀로 돈다(쓰기 풀이 차도 턴이 시작되게).
+pub const DELIVER_READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("account", "SELECT"),
+    ("agent_config", "SELECT"),
+    ("shared_instructions_revision", "SELECT"),
+];
+
 static DELIVER: AtomicBool = AtomicBool::new(false);
 
 /// 턴에 싣기를 켠다. 켜진 뒤 공통 지시문을 못 읽으면 `/agent/config` 가 500 이라 턴이 시작되지 않는다(규칙 없이 도는 것보다 낫다).

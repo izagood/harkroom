@@ -309,10 +309,12 @@ async fn withdraw_removed_once(
 
 /// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠진 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
 /// [`withdraw_from_removed`] 와 같은 까닭으로 [`in_order`] 안에서 한다. 다시 읽지 못하면 둘 다 보내지 않는다(기기는 회수하지 않는다).
+/// `conn` 은 정의를 보낸 연결이다 — 그 사이 다시 붙었으면 새 연결에는 보내지 않는다.
 pub(super) async fn finish_resync(
     pool: &PgPool,
     hub: &OperatorHub,
     operator: &str,
+    conn: u64,
     mut sent: Vec<String>,
 ) -> sqlx::Result<()> {
     in_order(async {
@@ -320,12 +322,13 @@ pub(super) async fn finish_resync(
         sent.retain(|a| {
             let stays = now.contains(a);
             if !stays {
-                hub.send(operator, &super::device_allow::withdraw_frame(a));
+                hub.send_on(operator, conn, &super::device_allow::withdraw_frame(a));
             }
             stays
         });
-        hub.send(
+        hub.send_on(
             operator,
+            conn,
             &json!({ "type": "assign.synced", "agentIds": sent }),
         );
         Ok(())

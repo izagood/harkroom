@@ -32,10 +32,10 @@ export type KeysState =
   | { kind: 'old' }
   | { kind: 'ready'; keys: ExecKeyRow[] };
 
-export function useExecKeys(): { state: KeysState; reload(): Promise<void> } {
+export function useExecKeys(): { state: KeysState; reload(): Promise<void>; /** 뒤에서 다시 읽기 — 못 읽으면 보이던 목록을 그대로 둔다. */ refresh(): Promise<void> } {
   const [state, setState] = useState<KeysState>({ kind: 'loading' });
   const seq = useRef(0);
-  const reload = useCallback(async () => {
+  const read = useCallback(async (quiet: boolean) => {
     const mine = ++seq.current;
     let next: KeysState;
     try {
@@ -44,10 +44,12 @@ export function useExecKeys(): { state: KeysState; reload(): Promise<void> } {
     } catch (e) {
       next = { kind: e instanceof ApiError && e.status === 403 ? 'denied' : 'error' };
     }
-    if (mine === seq.current) setState(next);
+    if (mine === seq.current) setState((prev) => (quiet && prev.kind === 'ready' && next.kind === 'error' ? prev : next));
   }, []);
+  const reload = useCallback(() => read(false), [read]);
+  const refresh = useCallback(() => read(true), [read]);
   useEffect(() => { void reload(); return () => { seq.current += 1; }; }, [reload]);
-  return { state, reload };
+  return { state, reload, refresh };
 }
 
 /** 줄 이름 — 회사 키는 회사 이름, 직접 정한 주소는 그 호스트. */
@@ -370,7 +372,7 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
 }
 
 /** 저장된 키 한 줄. */
-function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: string; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
+function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const nameOf = useNames();
   const [open, setOpen] = useState<'agents' | 'edit' | 'delete' | null>(null);
@@ -397,7 +399,7 @@ function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: st
   const below = open || note ? (
     <div className="space-y-2">
       {open === 'agents' && <EditAgents k={k} title={title} onClose={close} onDone={(text, ok) => { setNote({ ok, text }); if (ok) close(); return onChanged(); }} />}
-      {open === 'edit' && <EditExecKeyForm credentialId={k.id} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
+      {open === 'edit' && <EditExecKeyForm credentialId={k.id} marked={marked} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
         onUnsure={() => void onChanged()} onSaved={() => { close(); setNote({ ok: true, text: t('execKey.edit.done') }); void onChanged(); }} />}
       {open === 'delete' && (
         <ConfirmBand label={t('aiKeys.delete.title', { name: title })} testId={`ai-key-delete-${k.id}`} actions={<>
@@ -413,7 +415,7 @@ function KeyLine({ k, title, onChanged, onDeleting }: { k: ExecKeyRow; title: st
   ) : undefined;
   return (
     <SettingRow testId={`ai-key-${k.id}`} below={below}
-      label={<span className="flex flex-wrap items-center gap-1.5"><span>{title}</span><Tag>{t('credKind.key')}</Tag></span>}
+      label={<span className="flex flex-wrap items-center gap-1.5"><span>{title}</span>{tag}<Tag>{t('credKind.key')}</Tag></span>}
       note={users.length > 0 ? t('aiKeys.usedBy', { names: users.join(', ') }) : t('aiKeys.unusedNote')}>
       <RowActions>
         {users.length === 0 && <Mark kind="attention">{t('aiKeys.unused')}</Mark>}
@@ -497,11 +499,11 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
   );
 }
 
-export function KeyLines({ keys, onChanged, onDeleting }: { keys: ExecKeyRow[]; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
+export function KeyLines({ keys, tagOf, marked, onChanged, onDeleting }: { keys: ExecKeyRow[]; /** 이름 옆의 회사·개인 표시 */ tagOf?(id: string): ReactNode; /** 그 표시가 있나 */ marked?(id: string): boolean; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
   const titles = keyTitles(keys, useT());
   return (
     <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
-      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} onChanged={onChanged} onDeleting={onDeleting} />)}
+      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} tag={tagOf?.(k.id)} marked={marked?.(k.id) === true} onChanged={onChanged} onDeleting={onDeleting} />)}
     </div>
   );
 }

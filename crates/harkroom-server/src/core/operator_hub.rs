@@ -1347,6 +1347,23 @@ impl OperatorHub {
         }
     }
 
+    /// 지금 붙어 있는 연결의 번호 — 다시 붙으면 바뀐다.
+    pub fn conn_of(&self, operator_id: &str) -> Option<u64> {
+        self.lock().live.get(operator_id).map(|e| e.conn)
+    }
+
+    /// 그 연결(`conn`)이 아직 지금 연결일 때만 보낸다 — 견주기와 보내기가 한 잠금 안이라 다음 연결로 새지 않는다.
+    pub fn send_on(&self, operator_id: &str, conn: u64, frame: &Value) -> bool {
+        debug_assert!(
+            parse_server_frame(&frame.to_string()).is_some(),
+            "unknown server frame"
+        );
+        match self.lock().live.get(operator_id) {
+            Some(e) if e.conn == conn => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
+            _ => false,
+        }
+    }
+
     /// TS `runnerOf` — `(operatorId, runnerId)`.
     pub fn runner_of(&self, agent_id: &str) -> Option<(String, String)> {
         let s = self.lock();

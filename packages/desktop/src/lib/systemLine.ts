@@ -21,7 +21,8 @@ export type SystemLineShape = 'record' | 'response';
 // credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
 // credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
 // sharedInstructions: 공통 지시문 주인 알림 — 남이 내 에이전트에 실리는 글을 바꿨다는 기록이다(에이전트의 요청이 아니다).
-const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions)\./;
+// setting: 맡은 에이전트가 설정을 바꾸거나 사람이 되돌린 줄 — 바뀐 것의 기록이고, 옆의 「기록」이 그 내용을 연다.
+const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions|setting)\./;
 
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
@@ -52,7 +53,8 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pic
   const key = parseSystemI18n((message.meta as Record<string, unknown> | undefined)?.i18n)?.key ?? '';
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
-  if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.')) return '⚙';
+  if (key === 'system.setting.reverted') return '↩';
+  if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.') || key.startsWith('system.setting.')) return '⚙';
   if (key.startsWith('system.credRoute.')) {
     const route = credRouteOf(message as Pick<MessageRow, 'kind' | 'meta'>);
     if (route) return CRED_ROUTE_ICON[route];

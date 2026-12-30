@@ -35,7 +35,7 @@
  *
  * UI 문자열은 **영어**다 — 저장소 관례이고 한 번 어겨 되돌린 적이 있다. 주석은 한국어다.
  */
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { CLAUDE_POOL_NAME_PATTERN, resolveAssignThresholds, type ClaudePoolsConfig } from '@harkroom/shared/claudePools';
@@ -80,6 +80,8 @@ export interface AccountsPage {
   hidden: boolean;
   devices: PoolDeviceIndex;
   onSummary(harness: string, next: AccountsSummary): void;
+  /** 연결 이름 옆의 회사·개인 표시. 낼 것이 없으면 비운다. */
+  poolTag?(runnerHarness: string, pool: string): ReactNode;
 }
 export interface AccountsSummary {
   /** 목록을 읽었으면 연결 이름들, 아직이면 null. */
@@ -527,6 +529,7 @@ export function HarnessAccountsSection({ spec, page }: {
             label={(
               <span className="flex flex-wrap items-center gap-1.5">
                 <span data-testid="connection-name">{poolName}</span>
+                {page?.poolTag?.(spec.runnerHarness, pool.name)}
                 <Tag>{t('aiConn.subscription', { service })}</Tag>
                 {isDefault && <Tag tone="now">{t('aiConn.default')}</Tag>}
               </span>

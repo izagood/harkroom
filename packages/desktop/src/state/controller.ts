@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -4210,6 +4210,13 @@ export class Controller {
   approveOwnerApproval(messageId: string, channelId: string, digest: string) {
     return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
   }
+  settingDelegates() { return this.api.settingDelegates(); }
+  giveSettingDelegate(agentId: string) { return this.api.giveSettingDelegate(agentId); }
+  revokeSettingDelegate(agentId: string) { return this.api.revokeSettingDelegate(agentId); }
+  settingChanges(q?: SettingChangeQuery) { return this.api.settingChanges(q); }
+  previewSettingRevert(id: string) { return this.api.previewSettingRevert(id); }
+  applySettingRevert(id: string, fields: string[], digest: string) { return this.api.applySettingRevert(id, fields, digest); }
+  withholdSettingValue(value: string, apply: boolean) { return this.api.withholdSettingValue(value, apply); }
   settingApproval(messageId: string) { return this.api.settingApproval(messageId); }
   /** 설정 변경의 승인 — 거절 까닭을 돌려준다(null 이면 적용됐다). */
   approveSettingApproval(messageId: string, channelId: string, digest: string) {
@@ -4360,6 +4367,9 @@ export class Controller {
   approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
     return this.api.approveSkill(slug, body);
   }
+
+  confirmSkill(slug: string, body: string) { return this.api.confirmSkill(slug, body); }
+  restoreSkill(slug: string, seen: string, body: string) { return this.api.restoreSkill(slug, seen, body); }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {

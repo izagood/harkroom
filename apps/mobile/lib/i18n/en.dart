@@ -2512,6 +2512,7 @@ class StringsEn implements Strings {
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
         'system.setting.skillDeleted': '{agentId} deleted a skill: {names}',
+        'system.setting.reverted': '↩ {actorId} undid a settings change: {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',

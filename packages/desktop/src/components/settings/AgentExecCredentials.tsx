@@ -43,6 +43,7 @@ import { EditExecKeyForm } from './EditExecKeyForm';
 import { LineModelRow } from './LineModel';
 import { PreferConnection } from './PreferConnection';
 import { AddExecKeyForm, harnessName } from './ExecKeyForms';
+import { boundElsewhere, KeyDevicesForm, KeyDevicesNote } from './KeyDevicesForm';
 import { clock } from './AgentPoolChain';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { CredentialKindBadge, KIND_STRIPE, PoolCard } from './PoolCard';
@@ -257,12 +258,12 @@ async function readKeyLines(rows: readonly ExecCredentialRow[]): Promise<Loaded[
 /**
  * 카드에 칩으로 세울 기기 — 이 연결이 있는 기기만(시안 v1). 연결이 없거나 키를 다른 기기에만 준 곳은 뺀다.
  * 하나도 안 남으면 그대로 둔다: 빈 칸으로 두면 왜 못 쓰는지 읽을 수 없다. 에이전트가 도는 기기는 연결이 없어도 남긴다 —
- * 빼면 다른 기기의 칩만 보여 여기서는 못 쓴다는 것을 알 수 없다.
+ * 빼면 다른 기기의 칩만 보여 여기서는 못 쓴다는 것을 알 수 없다. `keep` = 연결이 없어도 남길 기기(키를 쓰려고 골랐는데 못 쓰는 기기).
  */
-export function connectedDevices(devices: PoolDevice[] | null, runsOn: string | null = null): PoolDevice[] | null {
+export function connectedDevices(devices: PoolDevice[] | null, runsOn: string | null = null, keep: readonly string[] = []): PoolDevice[] | null {
   if (!devices) return null;
   const on = devices.filter((d) => !notOnDevice(d));
-  return on.length > 0 ? devices.filter((d) => on.includes(d) || d.operatorId === runsOn) : devices;
+  return on.length > 0 ? devices.filter((d) => on.includes(d) || d.operatorId === runsOn || keep.includes(d.operatorId)) : devices;
 }
 
 /** 실행 줄 목록 안에 서는 「도는 기기」 칸(RT6)에 넘길 것 — 배정·오퍼레이터 목록은 부모가 이미 들고 있다. */
@@ -472,6 +473,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [keyNote, setKeyNote] = useState<'added' | 'replaced' | 'modelMissed' | null>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  /** 「기기 고르기」가 열린 키 줄 · 방금 저장한 키 줄. */
+  const [pickingDevices, setPickingDevices] = useState<string | null>(null);
+  const [devicesSaved, setDevicesSaved] = useState<string | null>(null);
   /** 화면에만 있는 빈 단계 수(D2) — 맨 뒤에 붙는다. 다시 읽으면 0 이다(저장하면 서버가 빈 단계를 뺀다). */
   const [emptyTiers, setEmptyTiers] = useState(0);
   /** ⋯ 메뉴가 열린 단계(0부터) · 끌어다 놓기가 지나는 단계. */
@@ -522,7 +526,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       return null;
     }
   }, [agentId, myId]);
-  useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); void load(); }, [load]);
+  useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); setPickingDevices(null); setDevicesSaved(null); void load(); }, [load]);
   // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
   const unsure = failed !== null && (failed.why === 'unknown' || failed.why === 'unknownServer');
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
@@ -885,8 +889,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const linkBtn = 'min-h-7 px-1.5 text-meta text-link hover:underline';
         const canDrag = canEdit && !!groups && !busy;
 
-        const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners), runsOnOperatorId)
+        const cardDevicesOf = (row: ExecCredentialRow) => connectedDevices(poolDevicesOf(data.lines?.get(row.id), data.opNames, noName, data.deviceRunners), runsOnOperatorId, boundElsewhere(data.lines?.get(row.id)))
           ?.map((d) => {
+            // 「허락이 다른 기기에 묶임」은 줄 아래 글이 푸는 방법까지 적는다.
+            if (boundElsewhere(data.lines?.get(row.id)).includes(d.operatorId)) return { ...d, whyNoted: true };
             const state = d.runner?.state;
             // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
             if ((state === 'running' || state === 'ready') && live(d.operatorId) === false) return { ...d, runner: { ...d.runner, state: 'offline' as const } };
@@ -944,6 +950,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // 기기 상태를 싣는 서버면 세 종류의 줄을 모두 같은 카드·기기 칩으로 그린다(시안 v1). 「이 기기」 = 에이전트가 도는 기기.
           const cardDevices = cardDevicesOf(row);
+          // 고른 기기가 없는 키 줄은 칩 대신 「정한 기기가 없다」 한 줄이다 — 모든 기기를 못 쓰는 칩으로 늘어놓지 않는다.
+          const noKeyDevice = row.kind === 'key' && status?.keyDevicesEnforced === true && status.keyDevices?.length === 0;
           // 못 쓰는 까닭을 기기 칩 아래 줄이 이미 말하면 되풀이하지 않는다.
           const chipSaysWhy = !!cardDevices?.some((d) => (!notOnDevice(d) && d.state !== 'present') || (notOnDevice(d) && (d.state !== 'absent' || d.operatorId === runsOnOperatorId)));
           const legacyTag = isLegacyLocal(row) && hasDeviceLogins
@@ -962,7 +970,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 </div>
               )}
               {/* 어느 기기에서도 못 쓰는 줄은 까닭을 줄로 적는다 — 칩의 title 만으로는 왜 막혔는지 읽히지 않는다. */}
-              {showWhy && !chipSaysWhy && (
+              {row.kind === 'key' && <KeyDevicesNote rowId={row.id} status={status} nameOf={(id) => data.opNames.get(id) ?? noName} />}
+              {showWhy && !chipSaysWhy && !noKeyDevice && !(offWhy === 'grant_other_device' && boundElsewhere(status).length > 0) && (
                 <div data-testid={`exec-credential-why-${row.id}`} className={`text-meta ${cardDevices || state === 'notInstalled' ? 'text-warning' : 'text-danger'}`}>
                   {whyText(offWhy)}
                 </div>
@@ -976,7 +985,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           );
           /** 줄 동작(단계 옮기기·↑↓·맨 위로·키 바꾸기·빼기). 풀 카드 줄은 카드 머리줄 안에 넣어 다른 줄과 폭·열을 맞춘다. */
           const rowActions = canEdit && (
-                <div className="flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                <div className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5 whitespace-nowrap">
                   {tierIdx !== null && (
                     // 끌어다 놓기를 못 쓰는 사람(키보드·화면 읽기)도 같은 일을 한다 — 고르면 바로 저장된다.
                     <select data-testid={`exec-credential-move-${row.id}`} disabled={busy} value=""
@@ -1007,6 +1016,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                       {t('execKey.edit.open')}
                     </button>
                   )}
+                  {row.kind === 'key' && status?.keyDevices !== undefined && (
+                    <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-devices-open-${row.id}`} aria-expanded={pickingDevices === row.id}
+                      aria-label={t('execKey.devices.aria', { name })} onClick={() => { setDevicesSaved(null); setPickingDevices(pickingDevices === row.id ? null : row.id); }}>
+                      {t('execKey.devices.open')}
+                    </button>
+                  )}
                   {/* 키 줄은 빼기 전에 한 번 묻는다 — 「넣기」 줄이면 키도 함께 지워진다(K6). 풀·로컬 줄은 목록에서만 빠진다. */}
                   <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-credential-remove-${row.id}`}
                     aria-label={t('execCred.removeAria', { name })} onClick={() => (row.kind === 'key' && row.keyLinkId
@@ -1033,7 +1048,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               {cardDevices ? (
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard kind={row.kind} harness={rowHarness(row) ?? (row.kind === 'key' ? null : harness)} service={serviceName(rowHarness(row) ?? harness)} name={name} devices={cardDevices} thisDeviceId={runsOnOperatorId} notedAbove={notedAbove.get(row.id)}
-                    accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={extraLines}
+                    hideDevices={noKeyDevice} accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={extraLines}
                     nameExtra={<>{legacyTag}{prefTag}{inUseTag}</>}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
                     actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} auto={autoName(row)} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
@@ -1083,6 +1098,16 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <EditExecKeyForm credentialId={row.id} title={name} replaceOnly={(v) => getController().api.replaceAgentExecKey(agentId, row.id, v)}
                   onClose={() => setReplacing(null)} onSaved={() => { setReplacing(null); setKeyNote('replaced'); void load(); }} />
               )}
+              {canEdit && pickingDevices === row.id && status?.keyDevices !== undefined && (
+                <KeyDevicesForm agentId={agentId} credentialId={row.id} name={name} status={status}
+                  choices={data.opsState === 'failed' ? null : [...data.ops.values()].filter((o) => data.myOperators.has(o.id) && o.revokedAt == null).map((o) => ({
+                    id: o.id, name: data.opNames.get(o.id) ?? noName, live: live(o.id), current: o.id === runsOnOperatorId,
+                    runsAgent: status.devices.some((d) => d.operatorId === o.id),
+                  }))}
+                  onStale={() => void load(true)}
+                  onDone={(saved) => { setPickingDevices(null); if (saved) { setDevicesSaved(row.id); void load(true); } }} />
+              )}
+              {devicesSaved === row.id && <p role="status" data-testid="exec-key-devices-saved" className="basis-full text-meta text-link"><span aria-hidden>✓ </span>{t('execKey.devices.done')}</p>}
               {failedAt(row.id)}
             </li>
           );
@@ -1404,11 +1429,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               const what = kl === undefined ? t('execKey.remove.unknown')
                 : kl.entered ? t('execKey.remove.withKey')
                   : kl.secretName ? t('execKey.remove.legacy', { name: kl.secretName }) : t('execKey.remove.legacyNoName');
+              // 따로 만든 비밀은 줄을 빼도 남고, 이 줄에서 고른 기기 제한만 없어진다.
+              const ls = data.lines?.get(removingRow.id);
+              const unlimits = !kl?.entered && ls?.keyDevicesEnforced === true && !!ls.keyDevices;
               return (
                 <ConfirmDialog
                   title={t('execKey.remove.title', { n: String(removingIdx + 1), name: rowName(removingRow) })}
                   detailKind="note"
-                  detail={<>{what}{pins > 0 && <><br />{t('execKey.remove.pins', { n: String(pins) })}</>}</>}
+                  detail={<>{what}{unlimits && <><br />{t('execKey.remove.devices')}</>}{pins > 0 && <><br />{t('execKey.remove.pins', { n: String(pins) })}</>}</>}
                   confirmLabel={kl?.entered ? t('execKey.remove.confirmWithKey') : t('execKey.remove.confirm')}
                   cancelLabel={t('execKey.cancel')}
                   danger

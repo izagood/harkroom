@@ -148,6 +148,7 @@ mod tests {
         "DELETE /skills/{slug}",
         "POST /skills/{slug}/approve",
         "POST /skills/{slug}/confirm",
+        "POST /skills/{slug}/restore",
         "POST /teams",
         "DELETE /teams/{id}",
         "PATCH /teams/{id}",
@@ -322,6 +323,7 @@ mod tests {
                 "DELETE /permission-requests/{request}/line",
                 "POST /setting-approvals/{messageId}/approve",
                 "POST /setting-changes/withhold",
+                "POST /setting-changes/{id}/revert",
             ],
         ),
         (

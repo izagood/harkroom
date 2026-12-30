@@ -15,6 +15,7 @@
 import { effortOk, FetchModels, LineModelFields, useKeyModels } from './LineModel';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
+import { keyDeviceRefused } from '../../lib/api';
 import { useKeyDevice } from '../../lib/useKeyDevice';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
@@ -120,6 +121,7 @@ function badFieldReason(message: string, t: Translate): string {
 
 /** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
 export function keyFailReason(err: unknown, t: Translate): string {
+  if (keyDeviceRefused(err)) return t('execKey.fail.device');
   if (err instanceof ApiError) {
     if (err.code === 'too_many_keys') return t('execKey.fail.tooMany');
     if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
