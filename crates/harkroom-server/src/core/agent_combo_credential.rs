@@ -157,6 +157,7 @@ async fn choose_line(
     wait_off_device: bool,
 ) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
     use super::cred_tier::StartupGuide;
+    let mut limited = None;
     match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
         .await?
     {
@@ -164,6 +165,7 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
+        Some(StartupGuide::Limited(c, h)) => limited = Some((c, h)),
         _ => {}
     }
     let judged =
@@ -172,9 +174,16 @@ async fn choose_line(
     // 없어도 이 기기에서 쓸 구독이 목록에 있으면 그 줄이다. 없으면 기본 줄의 판정(거절 포함) 그대로다. 기본이 키 줄이면 바꾸지 않는다.
     if root.is_none()
         && !matches!(judged.verdict, Ok(xc::Chosen::Key { .. }))
-        && let Some((c, h)) =
+        && let Some((line, is_limited)) =
             super::cred_tier::threadless_guide(&st.write, agent_id, operator_id).await?
     {
+        if !is_limited {
+            return Ok((Ok(line.0), line.1, false));
+        }
+        limited = Some(line);
+    }
+    // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
+    if let (Err(xc::Denial::WrongOperator), Some((c, h))) = (&judged.verdict, limited) {
         return Ok((Ok(c), h, false));
     }
     Ok((judged.verdict, None, false))
