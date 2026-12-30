@@ -1,0 +1,121 @@
+/**
+ * 「AI 연결」의 회사·개인 표시 — 재는 것: 기능이 켜진 서버에서만 서고, 내 줄만 센다 · 이름으로 미리 채우지 않는다 · 바꾼 줄만 보낸다 ·
+ * 못 보낸 줄은 고른 채로 남는다 · 서버가 지운 표시를 말한다 · 주소를 바꾸기 전에 지워진다고 알린다.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+import { ProviderAccountsSettings } from '../src/components/settings/ProviderAccountsSettings';
+import type { ExecCredentialRow, ExecKeyRow } from '../src/lib/api';
+import { setController, type Controller } from '../src/state/controller';
+import { useActiveStore } from '../src/state/communities';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { acc } from './helpers/fakeApi';
+
+const row = (id: string, over: Partial<ExecCredentialRow>): ExecCredentialRow => ({
+  id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: null, poolName: null, usable: true, mine: true, accountSide: null, ...over,
+});
+const KEY: ExecKeyRow = { id: 'k1', name: 'x', baseUrl: 'https://ai.example.com', provider: 'custom', harnesses: ['claude-code'], kept: true, secretId: 's', agentIds: [] };
+const base = () => [
+  row('p1', { poolName: 'work', presence: [{ operatorId: 'o1', usable: 1 }] }),
+  row('p2', { poolName: 'night', accountSide: 'personal', presence: [] }),
+  row('k1', { kind: 'key', mine: false, keyLinkId: 'l1' }),
+  row('d1', { kind: 'local', operatorId: 'o1' }),
+  // 세지 않는 것: 남의 풀 · 남의 키 · 기기를 가리지 않는 줄 · 목록에 없는 기기.
+  row('x1', { poolName: 'theirs', mine: false }), row('x2', { kind: 'key', mine: false }), row('x3', { kind: 'local' }), row('x4', { kind: 'local', operatorId: 'gone' }),
+];
+
+function setup({ enabled = true, rows = base(), set = async () => undefined }: { enabled?: boolean; rows?: ExecCredentialRow[]; set?: (id: string, side: unknown) => Promise<void> } = {}) {
+  const api = {
+    baseUrl: 'https://example.com',
+    execCredentials: vi.fn(async () => rows), execKeys: vi.fn(async () => [KEY]), setAccountSide: vi.fn(set),
+    execKeySettings: vi.fn(async () => ({ provider: 'custom', custom: true, baseUrl: KEY.baseUrl, model: null, envNames: [] })),
+    editExecKey: vi.fn(async () => ({ id: 'k1' })),
+  };
+  setController({ api, operators: vi.fn(async () => [{ id: 'o1', name: 'home-mac' }]), listAgents: vi.fn(async () => []),
+    settingDelegates: vi.fn(async () => ({ enabled, delegates: [] })) } as unknown as Controller);
+  useActiveStore.getState().set({ me: { ...acc('u1', 'hana'), isAdmin: true }, accounts: { u1: acc('u1', 'hana') } } as never);
+  render(<ProviderAccountsSettings />);
+  return api;
+}
+const id = (x: string) => screen.getByTestId(x);
+const choose = (line: string, name: string) => fireEvent.click(within(id(`ai-side-row-${line}`)).getByRole('radio', { name }));
+const openPanel = async () => { fireEvent.click(await screen.findByTestId('ai-side-open')); return id('ai-side-panel'); };
+
+beforeEach(() => usePrefsStore.getState().setLocale('ko'));
+afterEach(() => { cleanup(); useActiveStore.getState().reset(); usePrefsStore.getState().setLocale('system'); setController(null as unknown as Controller); });
+
+describe('회사·개인 표시', () => {
+  it('내 줄에만 서고, 표시 없는 수를 말한다', async () => {
+    setup();
+    expect((await screen.findByTestId('ai-side-band')).textContent).toContain('연결 3개에');
+    expect(id('ai-side-p1').textContent).toContain('표시 없음');
+    expect(id('ai-side-p2').textContent).toContain('◆개인');
+    expect(id('ai-side-k1')).toBeTruthy();
+    expect(id('ai-local-d1').textContent).toContain('home-mac');
+    for (const x of ['x1', 'x2', 'x3', 'x4']) expect(screen.queryByTestId(`ai-side-${x}`)).toBeNull();
+  });
+  it('기능이 꺼진 서버에서는 아무것도 그리지 않는다', async () => {
+    setup({ enabled: false });
+    await screen.findByTestId('ai-remote-p1');
+    await screen.findByTestId('ai-key-k1');
+    for (const x of ['ai-side-band', 'ai-side-p1', 'ai-side-k1', 'ai-local-d1']) expect(screen.queryByTestId(x)).toBeNull();
+  });
+  it('줄에서 바로 바꾸고, 실패하면 앞 표시를 둔 채 그 줄에 말한다', async () => {
+    const api = setup({ set: async (line) => { if (line === 'p2') throw new Error('x'); } });
+    fireEvent.click(await screen.findByTestId('ai-side-p1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '■ 회사' }));
+    await waitFor(() => expect(id('ai-side-p1').textContent).toContain('■회사'));
+    expect(api.setAccountSide).toHaveBeenCalledWith('p1', 'company');
+    expect(id('ai-side-band').textContent).toContain('연결 2개에');
+    fireEvent.click(id('ai-side-p2'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '? 표시 없음' }));
+    await screen.findByTestId('ai-side-error-p2');
+    expect(api.setAccountSide).toHaveBeenLastCalledWith('p2', null);
+    expect(id('ai-side-p2').textContent).toContain('◆개인');
+  });
+  it('한 번에 표시하기 — 미리 채우지 않고, 바꾼 줄만 보내고, 목록은 떼지 않는다', async () => {
+    const api = setup();
+    await openPanel();
+    expect(id('ai-side-counts').textContent).toBe('■ 회사 0 · ◆ 개인 1 · ? 표시 없음 3');
+    expect((id('ai-side-save') as HTMLButtonElement).disabled).toBe(true);
+    expect(id('ai-remote-p1').closest('[hidden]')).toBeTruthy();
+    fireEvent.click(id('ai-side-all-personal'));
+    choose('k1', '회사'); choose('d1', '표시 없음');
+    expect(id('ai-side-counts').textContent).toBe('■ 회사 1 · ◆ 개인 2 · ? 표시 없음 1');
+    fireEvent.click(id('ai-side-save'));
+    await screen.findByTestId('ai-side-saved');
+    expect(api.setAccountSide.mock.calls).toEqual([['p1', 'personal'], ['k1', 'company']]);
+    expect(screen.queryByTestId('ai-side-panel')).toBeNull();
+    expect(id('ai-side-band').textContent).toContain('연결 1개에');
+  });
+  it('일부를 못 보내면 창을 두고, 다시 저장하면 남은 것만 보낸다', async () => {
+    let down = true;
+    const api = setup({ set: async (line) => { if (line === 'k1' && down) throw new Error('x'); } });
+    await openPanel();
+    fireEvent.click(id('ai-side-all-company'));
+    fireEvent.click(id('ai-side-save'));
+    expect((await screen.findByTestId('ai-side-save-failed')).textContent).toContain('1개를 저장하지 못했다');
+    expect(within(id('ai-side-row-k1')).getByRole('radio', { name: '회사' }).getAttribute('aria-checked')).toBe('true');
+    down = false; api.setAccountSide.mockClear();
+    fireEvent.click(id('ai-side-save'));
+    await screen.findByTestId('ai-side-saved');
+    expect(api.setAccountSide.mock.calls).toEqual([['k1', 'company']]);
+  });
+  it('주소를 바꾸기 전에 표시가 지워진다고 알리고, 지워지면 다시 고르게 한다', async () => {
+    const rows = base(); rows[2] = { ...rows[2]!, accountSide: 'company' };
+    const api = setup({ rows });
+    await screen.findByTestId('ai-side-k1');
+    fireEvent.click(within(id('ai-key-k1')).getByRole('button', { name: /고치기/ }));
+    const form = await screen.findByTestId('key-edit-k1');
+    const url = await within(form).findByDisplayValue(KEY.baseUrl);
+    expect(screen.queryByTestId('key-edit-side')).toBeNull();
+    fireEvent.change(url, { target: { value: 'https://other.example.com' } });
+    expect(id('key-edit-side')).toBeTruthy();
+    fireEvent.change(form.querySelector('input[type="password"]')!, { target: { value: 'test-key-value-000' } });
+    api.execCredentials.mockResolvedValue(base());
+    fireEvent.click(id('key-edit-save'));
+    expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('ai.example.com');
+    expect(id('ai-side-k1').textContent).toContain('표시 없음');
+  });
+});

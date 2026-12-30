@@ -5,6 +5,7 @@ import { useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
 import { Overlay } from '../Overlay';
 import { Value, changedLines, fieldOf, sharesTier } from '../SettingAskCard';
+import { MoreBelow, useMoreBelow } from './moreBelow';
 
 /** 「설정 변경」 화면의 두 탭이 함께 쓰는 조각. */
 
@@ -34,8 +35,10 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 export function LineDiff({ before, after, label }: { before: unknown; after: unknown; label: string }) {
   const t = useT();
   const { lines } = changedLines(str(before), str(after));
+  const { box, more, measure } = useMoreBelow<HTMLUListElement>(after);
   return (
-    <ul aria-label={label} tabIndex={0} className="max-h-72 overflow-y-auto rounded-row border border-border text-meta">
+    <div>
+    <ul ref={box} onScroll={measure} aria-label={label} tabIndex={0} className="max-h-72 overflow-y-auto rounded-row border border-border text-meta">
       {lines.map((l, i) => ('same' in l
         ? <li key={i} className="border-y border-border bg-surface-sunken px-2 py-1 text-fg-muted first:border-t-0 last:border-b-0">⋯ {t('settingAsk.sameLines', { count: l.same })}</li>
         : (
@@ -45,6 +48,8 @@ export function LineDiff({ before, after, label }: { before: unknown; after: unk
           </li>
         )))}
     </ul>
+    {more && <MoreBelow />}
+    </div>
   );
 }
 

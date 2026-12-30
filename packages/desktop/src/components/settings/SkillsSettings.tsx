@@ -84,7 +84,7 @@ export function SkillsSettings({ targetId, onToConfirm }: {
   const [confirmingDisable, setConfirmingDisable] = useState<string | null>(null);
   /** 이전 판으로 돌릴지 묻는 스킬. 그동안 바뀐 줄 대신 돌아갈 내용 전부를 보인다. */
   const [restoring, setRestoring] = useState<string | null>(null);
-  /** 접힌 채 [확인]을 누른 스킬 — 펼치기만 하고, 읽은 뒤 다시 누르게 한다. */
+  /** 접힌 채, 또는 읽는 사이 바뀐 뒤 처음 [확인]을 누른 스킬 — 내용만 보이고, 읽은 뒤 다시 누르게 한다. */
   const [readFirst, setReadFirst] = useState<string | null>(null);
   const [picked, setOnly] = useState<GroupId | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -283,9 +283,9 @@ export function SkillsSettings({ targetId, onToConfirm }: {
                 {t('skills.toConfirm.restore')}
               </Button>
             )}
-            {isAdmin && group !== 'disabled' && !(confirming && last !== null) && (
+            {isAdmin && group !== 'disabled' && (
               <Button variant={group === 'pending' ? 'secondary' : 'danger'} disabled={waiting || confirmingDisable === skill.slug}
-                onClick={() => { setConfirmingApprove(null); setConfirmingDisable(skill.slug); }}>
+                onClick={() => { setConfirmingApprove(null); setRestoring(null); setReadFirst(null); setConfirmingDisable(skill.slug); }}>
                 {group === 'pending' ? t('skills.row.reject') : t('skills.row.disable')}
               </Button>
             )}
@@ -298,8 +298,8 @@ export function SkillsSettings({ targetId, onToConfirm }: {
             {confirming && restoring !== skill.slug && (
               <Button variant="solid" testId={`skill-confirm-${skill.slug}`} disabled={waiting || reading || confirmingDisable === skill.slug}
                 onClick={() => {
-                  // 본문을 접은 채로는 확인하지 않는다.
-                  if (!open) { setExpandedSlug(skill.slug); setReadFirst(skill.slug); return; }
+                  // 본문을 접은 채로는, 그리고 읽는 사이 바뀐 새 내용은 한 번에 확인하지 않는다.
+                  if (!open || (changed.has(skill.slug) && readFirst !== skill.slug)) { setExpandedSlug(skill.slug); setReadFirst(skill.slug); return; }
                   void run(skill.slug, () => getController().confirmSkill(skill.slug, skill.body), t('skills.toConfirm.failed'));
                 }}>
                 <span aria-hidden="true">✓ </span>{t('skills.toConfirm.confirm')}

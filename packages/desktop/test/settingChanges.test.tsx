@@ -276,6 +276,7 @@ describe('값 가리기', () => {
     const c = setup(); show(); openLog();
     fireEvent.click(await screen.findByTestId('setting-withhold-open'));
     fireEvent.change(screen.getByTestId('setting-withhold-value'), { target: { value: 'line-one\nline-two' } });
+    expect(screen.getByTestId('setting-withhold-lines')).toBeTruthy();
     fireEvent.click(button('setting-withhold-find'));
     await waitFor(() => expect(c.withholdSettingValue).toHaveBeenCalledWith('line-one\nline-two', false));
   });

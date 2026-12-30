@@ -25,8 +25,10 @@ const MASK_DOT = '•';
 
 type Loaded = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; now: ExecKeySettings | null };
 
-export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onSaved, onUnsure }: {
+export function EditExecKeyForm({ credentialId, title, marked = false, replaceOnly, onClose, onSaved, onUnsure }: {
   credentialId: string; title: string;
+  /** 회사·개인 표시가 있다 — 주소를 바꾸면 서버가 지운다. */
+  marked?: boolean;
   /** 설정 길이 없는 서버에서 값만 바꾸는 길. */
   replaceOnly(value: string): Promise<unknown>;
   onClose(): void; onSaved(): void;
@@ -148,6 +150,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
                 <input id={id('url')} type="url" className={`mt-1 ${field}`} value={baseUrl} disabled={busy} autoComplete="off" spellCheck={false}
                   aria-invalid={urlBad} aria-describedby={id('url-note')} onChange={(e) => setBaseUrl(e.target.value)} />
                 <p id={id('url-note')} className={note(urlBad)}>{urlBad && <BadMark />}{t(urlBad ? 'execKey.custom.baseUrlBad' : 'execKey.edit.urlNote')}</p>
+                {marked && urlChanged && <p role="status" data-testid="key-edit-side" className="mt-1 break-keep text-meta text-fg"><span aria-hidden="true">! </span>{t('aiSide.urlClears')}</p>}
               </div>
               <div>
                 <label htmlFor={id('model')} className={label}>{t('execKey.custom.model')}</label>
