@@ -34,11 +34,24 @@ use crate::turn_success::{AfterTurnPlan, SilentPath};
 /// 에이전트 링크 — 정의(`/agent/config`)는 `def_ok` 일 때만 읽힌다. 스레드 읽기는 오류(준비 실패 → 정상 끝).
 struct Link {
     def_ok: AtomicBool,
+    /// 임대가 실을 모델(없으면 칸 없음).
+    lease_model: Option<&'static str>,
+    /// 턴 임대를 청한 수.
+    leases: AtomicU32,
+    /// 오퍼레이터에 간 임대 끝 알림 수.
+    lease_ends: AtomicU32,
 }
 
 fn link(def_ok: bool) -> &'static Link {
+    link_with(def_ok, None)
+}
+
+fn link_with(def_ok: bool, lease_model: Option<&'static str>) -> &'static Link {
     Box::leak(Box::new(Link {
         def_ok: AtomicBool::new(def_ok),
+        lease_model,
+        leases: AtomicU32::new(0),
+        lease_ends: AtomicU32::new(0),
     }))
 }
 
@@ -57,10 +70,15 @@ impl RunnerLink for &'static Link {
                             {"repo": "o/r", "number": 2, "channelId": "c", "threadRootId": "t2"},
                         ]}),
                     ),
-                    "/agent/turn-leases" => (
-                        200,
-                        json!({"lease": {"id": "L", "token": "TOK", "expiresAt": "2099-01-01T00:00:00Z"}}),
-                    ),
+                    "/agent/turn-leases" => {
+                        self.leases.fetch_add(1, Ordering::SeqCst);
+                        let mut lease =
+                            json!({"id": "L", "token": "TOK", "expiresAt": "2099-01-01T00:00:00Z"});
+                        if let Some(m) = self.lease_model {
+                            lease["model"] = json!(m);
+                        }
+                        (200, json!({ "lease": lease }))
+                    }
                     _ => (200, json!({})),
                 };
                 RunnerLinkResponse::HttpResponse {
@@ -102,7 +120,9 @@ impl LeaseNotice for Link {
 impl LeaseHandoff for Link {
     fn heartbeat(&self, _c: &str) {}
     fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
-    fn lease_ended(&self, _c: &str) {}
+    fn lease_ended(&self, _c: &str) {
+        self.lease_ends.fetch_add(1, Ordering::SeqCst);
+    }
 }
 impl AgentLink for &'static Link {
     type Operator = Link;
@@ -130,7 +150,13 @@ struct Maker {
     works: Mutex<Vec<Option<String>>>,
     /// 짓개가 패닉할 자리(시험).
     panic_at: Option<&'static str>,
+    /// 짓는 자리마다 부른다(시험이 그 순간의 장부를 본다). 받는 값은 지은 모델.
+    on_build: Option<OnBuild>,
+    /// 지은 모델을 임대와 견주게 싣는가 — `Some(false)` 면 늘 다른 모델로 지었다고 적는다.
+    built: Option<bool>,
 }
+
+type OnBuild = Box<dyn Fn(Option<&str>) + Send + Sync>;
 
 impl Drop for Maker {
     fn drop(&mut self) {
@@ -151,6 +177,8 @@ fn maker(tag: &str) -> Maker {
         seen: Mutex::default(),
         works: Mutex::default(),
         panic_at: None,
+        on_build: None,
+        built: None,
     }
 }
 
@@ -186,9 +214,13 @@ impl CallMaker<&'static Link, Sink> for Maker {
         _clients: &'a AgentClients<&'static Link>,
         _book: &'a LeaseBook,
         target: &MentionTarget,
-        _reads: MentionReads,
+        reads: MentionReads,
         system: SystemInputs,
     ) -> CallInputs<'a, &'static Link, Sink> {
+        let model = reads.turn_model.model.clone();
+        if let Some(f) = &self.on_build {
+            f(model.as_deref());
+        }
         if self.panic_at == Some("call_inputs") {
             panic!("짓개 패닉(시험)");
         }
@@ -288,7 +320,10 @@ impl CallMaker<&'static Link, Sink> for Maker {
             }),
             base: BaseInputs {
                 harness: AgentHarness::ClaudeCode,
-                built_model: None,
+                built_model: self.built.map(|follows| crate::mention_deps::BuiltModel {
+                    model: if follows { model } else { Some("other".into()) },
+                    effort: None,
+                }),
                 can_register_turn_keys: false,
                 state_dir: state,
                 mcp_config_path: state,
@@ -489,4 +524,123 @@ fn work_turn_key_reaches_the_maker_target() {
     let mut works = sh.maker.works.lock().unwrap().clone();
     works.sort();
     assert_eq!(works, vec![None, Some("w1".to_string())]);
+}
+
+/// 임대 모델이 지은 것과 달라 다시 짓는 동안에도 그 멘션은 「도는 턴」이다. 놓으면 그 사이 물러나는 러너가 기다리지 않고 끝나며
+/// 임대를 놓아, 답 없이 끊기고 다시 청해도 409 다. 다시 짓기는 같은 몸통 안에서 끝나고 임대는 한 번만 청한다.
+#[test]
+fn rebuild_for_the_lease_model_stays_in_flight_and_runs_once() {
+    let l = link_with(true, Some("m-key"));
+    let mut m = maker("rebuild");
+    m.built = Some(true);
+    let (sh, rx) = shared(l, m);
+    // 짓는 순간마다: (지은 모델, 러너가 쥔 entry, 멘션 자리가 열렸나).
+    type Built = (Option<String>, Vec<i64>, bool);
+    let seen: Arc<Mutex<Vec<Built>>> = Arc::default();
+    let sh = {
+        let mut sh = Arc::into_inner(sh).unwrap();
+        let (ledger, slots, seen) = (Arc::clone(&sh.ledger), sh.slots.clone(), Arc::clone(&seen));
+        sh.maker.on_build = Some(Box::new(move |model| {
+            seen.lock().unwrap().push((
+                model.map(str::to_string),
+                ledger.lock().unwrap().holding_entries(),
+                slots.is_open("m7"),
+            ));
+        }));
+        Arc::new(sh)
+    };
+    let released = Arc::new(AtomicU32::new(0));
+    let claim = Box::new(Claim(Arc::clone(&released)));
+    let launch = launch_in(&sh, 7, "m7", "t", Some(claim));
+
+    assert_eq!(
+        run_body::<_, Sink, _>(&sh, launch),
+        BodyEnd::Ran { panicked: false }
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (None, vec![7], false),
+            (Some("m-key".to_string()), vec![7], true),
+        ],
+        "다시 지을 때도 쥔 채이고, [중단] 을 받을 자리가 열려 있다"
+    );
+    assert_eq!(l.leases.load(Ordering::SeqCst), 1, "임대는 한 번만 청한다");
+    assert_eq!(released.load(Ordering::SeqCst), 1, "스레드 임대 1회");
+    let ev: Vec<SchedEvent> = rx
+        .try_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SchedEvent::SlotReleased(_) | SchedEvent::TurnEnded { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        ev,
+        vec![
+            SchedEvent::SlotReleased("c:t".into()),
+            SchedEvent::TurnEnded {
+                thread_key: "c:t".into(),
+                mention_id: "m7".into()
+            },
+        ],
+        "자리·턴 끝은 다 끝난 뒤 한 번"
+    );
+    assert!(!sh.ledger.lock().unwrap().thread_in_flight("c:t"));
+    assert!(!sh.slots.is_open("m7"), "끝나면 자리도 닫힌다");
+}
+
+/// 다시 짓는 사이 사람이 [중단] 하면 되살아나지 않는다 — 자리가 이어져 다음 시도가 막히고, 읽음·임대 놓기로 닫힌다.
+#[test]
+fn human_cancel_during_rebuild_ends_the_mention() {
+    let l = link_with(true, Some("m-key"));
+    let mut m = maker("rebuild-cancel");
+    m.built = Some(true);
+    let (sh, rx) = shared(l, m);
+    let sh = {
+        let mut sh = Arc::into_inner(sh).unwrap();
+        let slots = sh.slots.clone();
+        sh.maker.on_build = Some(Box::new(move |model| {
+            if model.is_some() {
+                assert!(slots.cancel("m7", "human-1"), "다시 짓는 중에도 받는다");
+            }
+        }));
+        Arc::new(sh)
+    };
+    let launch = launch_in(&sh, 7, "m7", "t", None);
+    assert_eq!(
+        run_body::<_, Sink, _>(&sh, launch),
+        BodyEnd::Ran { panicked: false }
+    );
+    ended(&rx, 1);
+    assert_eq!(l.lease_ends.load(Ordering::SeqCst), 1, "임대를 놓았다");
+    assert!(sh.book.is_empty());
+    assert!(
+        sh.ledger.lock().unwrap().attempt(7).is_none(),
+        "다시 띄울 기록이 남지 않는다"
+    );
+}
+
+/// 다시 지어도 계속 어긋나면 그 자리에서 되풀이하지 않는다 — 정해진 횟수 뒤 미루고, 자리·턴 끝은 한 번.
+#[test]
+fn endless_mismatch_stops_rebuilding_in_place() {
+    let l = link_with(true, Some("m-key"));
+    let mut m = maker("rebuild-loop");
+    m.built = Some(false);
+    let (sh, rx) = shared(l, m);
+    let launch = launch_in(&sh, 7, "m7", "t", None);
+    assert_eq!(
+        run_body::<_, Sink, _>(&sh, launch),
+        BodyEnd::Ran { panicked: false }
+    );
+    let builds = sh.maker.works.lock().unwrap().len();
+    assert_eq!(builds as u32, 1 + crate::mention_ledger::REBUILD_FAST_MAX);
+    assert_eq!(l.leases.load(Ordering::SeqCst), 1);
+    assert_eq!(ended(&rx, 1).len(), 2, "자리 1·턴 끝 1");
+    assert!(rx.try_recv().is_err());
+    let ledger = sh.ledger.lock().unwrap();
+    assert!(ledger.holding_entries().is_empty());
+    assert!(ledger.attempt(7).unwrap().not_before > 0, "미뤘다");
 }

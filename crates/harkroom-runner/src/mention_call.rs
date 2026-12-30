@@ -20,7 +20,7 @@ use crate::mention_deps::{LaneFn, MentionDeps};
 use crate::mention_hooks::{LeaseBook, LinkHooks, SchedulerHooks};
 use crate::mention_ledger::Ledger;
 use crate::mention_parts::{AfterCtx, AfterFn, MentionParts, WatchLoopFn};
-use crate::mention_run::run_mention;
+use crate::mention_run::{Carried, run_mention_held};
 use crate::mention_sched::OnceRelease;
 use crate::mention_target::build_mention_target;
 use crate::mention_watch::{MentionWatchInputs, mention_watch_loop};
@@ -28,7 +28,7 @@ use crate::pty_turn::PtyTurnSink;
 use crate::relay_session::SessionHandle;
 use crate::turn_after::SilentSaid;
 use crate::turn_attempt::TurnSecrets;
-use crate::turn_attempt_account::{LiveSlot, MentionSlots};
+use crate::turn_attempt_account::{LiveSlot, MentionSlot, MentionSlots};
 use crate::turn_attempt_fold::AfterInputs;
 use crate::turn_attempt_run::{AttemptBase, PtyTurnAttempt};
 use crate::turn_prepare_io::McpPrepareIo;
@@ -155,17 +155,19 @@ pub fn run_mention_call<'a, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) where
+) -> Option<Carried<Option<Arc<SessionHandle>>>>
+where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
     H: SchedulerHooks,
 {
     std::thread::scope(|reactions| {
         run_mention_call_in(
-            reactions, ledger, slots, book, clients, launch, sched, i, open_relay,
+            reactions, ledger, slots, book, clients, launch, sched, i, held, open_relay,
         )
-    });
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::result_large_err)]
@@ -178,8 +180,10 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) where
+) -> Option<Carried<Option<Arc<SessionHandle>>>>
+where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
     H: SchedulerHooks,
@@ -234,11 +238,12 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         base,
         ..
     } = i;
-    run_mention(
+    run_mention_held(
         ledger,
         &mut deps,
         slots,
         launch,
+        held,
         open_relay,
         move |slot: LiveSlot, relay: &Option<Arc<SessionHandle>>| {
             let (ch, root) = (target.channel_id.clone(), target.thread_root_id.clone());
@@ -333,7 +338,7 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
                 None => turn,
             }
         },
-    );
+    )
 }
 
 /// 기록 찾기에 쓰는 멘션 단위 홈(계정 폴더는 시도 문맥에서 온다).
@@ -383,10 +388,20 @@ pub fn noting_outcome<'a>(
     })
 }
 
+/// [`run_mention_guarded`] 의 끝.
+pub enum Guarded {
+    /// 돌렸고 다 놓았다.
+    Ended,
+    /// 임대 값으로 부품을 다시 지어 이어야 한다 — 놓은 것이 없다.
+    Rebuild(Box<Carried<Option<Arc<SessionHandle>>>>),
+    /// 패닉했고 정리했다.
+    Panicked,
+}
+
 /// [`run_mention_call`] 을 패닉에서 지킨다(C5 스케줄러가 부른다). 패닉이면 `run_one` 이 못 간 정리를 한다: 장부(멘션 장부)에서
 /// 그 멘션을 놓고, 임대 장부에 남았으면(이미 `LinkHooks` 패닉 Drop 이 놓았으면 없다) 박동을 멈추고 기록을 가린 뒤 끝을 알린다
-/// — 끝난 멘션의 박동이 계속 늘리지 않게. 패닉이었는지 돌려준다. 이 함수 자체는 패닉하지 않는다(독 든 잠금은 `into_inner`).
-#[allow(clippy::too_many_arguments)]
+/// — 끝난 멘션의 박동이 계속 늘리지 않게. 이 함수 자체는 패닉하지 않는다(독 든 잠금은 `into_inner`).
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 pub fn run_mention_guarded<'a, L, S, H>(
     ledger: &Mutex<Ledger>,
     slots: &MentionSlots,
@@ -395,8 +410,9 @@ pub fn run_mention_guarded<'a, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) -> bool
+) -> Guarded
 where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
@@ -412,10 +428,14 @@ where
     )
     .mention_id;
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_mention_call(ledger, slots, book, clients, launch, sched, i, open_relay)
+        run_mention_call(
+            ledger, slots, book, clients, launch, sched, i, held, open_relay,
+        )
     }));
-    if r.is_ok() {
-        return false;
+    match r {
+        Ok(None) => return Guarded::Ended,
+        Ok(Some(c)) => return Guarded::Rebuild(Box::new(c)),
+        Err(_) => {}
     }
     if book.release(&cause) {
         crate::mention_hooks::LeaseHandoff::lease_ended(clients.operator(), &cause);
@@ -425,7 +445,7 @@ where
         .unwrap_or_else(|p| p.into_inner())
         .release(lead, &thread_key);
     eprintln!("[mentionScheduler] {thread_key}: 멘션 실행이 패닉했다 — 장부를 정리했다");
-    true
+    Guarded::Panicked
 }
 
 #[cfg(test)]

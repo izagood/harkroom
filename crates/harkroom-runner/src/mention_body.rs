@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::adapter::AgentHarness;
 use crate::mention_admit::Launch;
-use crate::mention_call::{CallInputs, run_mention_guarded};
+use crate::mention_call::{CallInputs, Guarded, run_mention_guarded};
 use crate::mention_clients::{AgentClients, AgentLink};
 use crate::mention_hooks::{LeaseBook, SchedulerHooks};
 use crate::mention_inputs::{MentionReads, SystemContext, read_mention, system_inputs};
@@ -27,7 +27,7 @@ use crate::mention_sched::ChannelScheduler;
 use crate::mention_target::{MentionTarget, build_mention_target};
 use crate::pty_turn::PtyTurnSink;
 use crate::relay_session::SessionHandle;
-use crate::turn_attempt_account::{LiveSlot, MentionSlots};
+use crate::turn_attempt_account::{LiveSlot, MentionSlot, MentionSlots};
 
 /// 멘션 하나의 러너 쪽 재료를 짓는다(실물은 L3). 부를 때마다 **새** 값을 돌려준다 — 짓개는 멘션 사이 상태를 쥐지 않는다.
 pub trait CallMaker<L: AgentLink, S: PtyTurnSink>: Send + Sync {
@@ -119,7 +119,44 @@ fn give_back<L: AgentLink, M>(sh: &BodyShared<L, M>, mut launch: Launch) {
 /// `catch_unwind` 안에서, 띄운 뒤는 [`run_mention_guarded`] 안에서 돈다. 준비가 패닉하면 `Launch` 는 아직 이 함수가 쥐고
 /// 있으므로 정의 못 읽음과 같은 정리([`give_back`])를 한다 — 멘션 장부 「도는 중」·턴 자리·턴 끝·임대가 남아 그 스레드가
 /// 러너 재시작까지 멈추는 길이 없다.
-pub fn run_body<L, S, M>(sh: &BodyShared<L, M>, launch: Launch) -> BodyEnd
+///
+/// **임대 값이 부품과 다르면 이 함수 안에서 다시 짓는다**([`Guarded::Rebuild`]) — 장부의 「도는 중」·임대·자리를 쥔 채다. 놓고 다음 폴에
+/// 맡기면 그 사이 물러나는 러너가 이 부름을 기다리지 않고 끝난다. 멘션 자리와 중계 세션도 연 채로 넘겨 그 사이 온 [중단] 을 잃지 않는다.
+/// 횟수는 장부([`crate::mention_ledger::REBUILD_FAST_MAX`])가 묶는다.
+pub fn run_body<L, S, M>(sh: &BodyShared<L, M>, mut launch: Launch) -> BodyEnd
+where
+    L: AgentLink + 'static,
+    S: PtyTurnSink,
+    M: CallMaker<L, S>,
+{
+    let mut carried: Option<Kept> = None;
+    loop {
+        match run_once::<L, S, M>(sh, launch, carried.take()) {
+            Step::End(end) => return end,
+            Step::Again(next) => {
+                let (l, kept) = *next;
+                launch = l;
+                carried = Some(kept);
+            }
+        }
+    }
+}
+
+/// 다시 짓는 동안 연 채로 쥔 중계 세션과 멘션 자리. 칸의 차례가 떨구는 차례다(세션 → 자리).
+struct Kept {
+    relay: Option<Arc<SessionHandle>>,
+    /// 그 세션을 연 하네스 — 다시 지은 하네스가 다르면 새 세션을 연다(자리는 그대로).
+    harness: AgentHarness,
+    slot: MentionSlot,
+}
+
+/// 짓고 돌리기 한 번의 끝.
+enum Step {
+    End(BodyEnd),
+    Again(Box<(Launch, Kept)>),
+}
+
+fn run_once<L, S, M>(sh: &BodyShared<L, M>, launch: Launch, kept: Option<Kept>) -> Step
 where
     L: AgentLink + 'static,
     S: PtyTurnSink,
@@ -157,7 +194,11 @@ where
             )
             .with_turn_key(&launch.thread_key);
             let harness = inputs.base.harness;
-            let panicked = run_mention_guarded(
+            let (held, mut relay) = match kept {
+                Some(k) => (Some(k.slot), k.relay.filter(|_| k.harness == harness)),
+                None => (None, None),
+            };
+            let end = run_mention_guarded(
                 &sh.ledger,
                 &sh.slots,
                 &sh.book,
@@ -165,9 +206,26 @@ where
                 launch,
                 sh.sched.clone(),
                 inputs,
-                |slot| sh.maker.open_relay(slot, &target, harness),
+                held,
+                |slot| {
+                    relay
+                        .take()
+                        .or_else(|| sh.maker.open_relay(slot, &target, harness))
+                },
             );
-            BodyEnd::Ran { panicked }
+            match end {
+                Guarded::Ended => Step::End(BodyEnd::Ran { panicked: false }),
+                Guarded::Panicked => Step::End(BodyEnd::Ran { panicked: true }),
+                Guarded::Rebuild(c) => {
+                    let c = *c;
+                    let kept = Kept {
+                        relay: c.relay,
+                        harness,
+                        slot: c.slot,
+                    };
+                    Step::Again(Box::new((c.launch, kept)))
+                }
+            }
         }
         Ok(None) => {
             eprintln!(
@@ -175,7 +233,7 @@ where
                 launch.thread_key
             );
             give_back(sh, launch);
-            BodyEnd::DefinitionUnreadable
+            Step::End(BodyEnd::DefinitionUnreadable)
         }
         Err(_) => {
             eprintln!(
@@ -183,7 +241,7 @@ where
                 launch.thread_key
             );
             give_back(sh, launch);
-            BodyEnd::PreparePanicked
+            Step::End(BodyEnd::PreparePanicked)
         }
     }
 }
