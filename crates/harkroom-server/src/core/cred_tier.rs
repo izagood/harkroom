@@ -104,7 +104,7 @@ pub const HARNESS_PICK_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_operator_allow", "SELECT"),
     ("agent_config.credential_scope", "SELECT"),
     ("agent_config.owner_account_id", "SELECT"),
-    // P2(s47) — 스레드 모델의 하네스를 선호로 읽는다(하네스 집합 판에서만 읽는다 — 다른 판은 글자로도 안 읽는다).
+    // P2(s47) — 스레드 모델의 하네스를 선호로 읽는다(하네스 집합 판에서만 — 모델 칸은 [`TIER_SQL`] 이 어느 판에서나 읽는다).
     ("thread_agent_model", "SELECT"),
     // H2 — 줄 하네스(migration 247)로 후보를 짓고, D8′ 지난 하네스를 임대에서 읽는다.
     ("agent_exec_credential.harness", "SELECT"),
@@ -500,7 +500,9 @@ macro_rules! tier_body {
                  or (c.owner_account_id is not null and x.added_by = c.owner_account_id)) as allowed, \
               c.operator_id::text, c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
-              l.model as key_model, l.env::text as key_env, \
+              coalesce((select t.model from thread_agent_model t where t.agent_id = $1::uuid and t.thread_root_id = $2::uuid \
+                          and t.credential_id = c.id and t.harness = a.harness), x.model) as line_model, x.needs_model, \
+              l.env::text as key_env, \
               x.tier, \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
@@ -832,7 +834,8 @@ async fn load_rows(
                 pool_name: r.try_get(7)?,
                 base_url: r.try_get(8)?,
                 secret_id: r.try_get(9)?,
-                key_model: r.try_get("key_model")?,
+                line_model: r.try_get("line_model")?,
+                needs_model: r.try_get("needs_model")?,
                 key_env: r.try_get("key_env")?,
                 // 이 기기에서 쓰나는 `here` 가, 고른 기기가 살아 있나는 `anywhere` 가 본다.
                 key_device: true,
@@ -1547,13 +1550,13 @@ pub fn pick_with(
 }
 
 /// 선호를 읽는다. `turn` 고정은 선호가 아니다(D3). 하네스 선호는 하네스 집합 판(`multi`)에서만 본다 — 첫 하네스 하나로
-/// 고르는 판에서는 고를 하네스가 하나뿐이라 선호가 고르기를 바꾸지 못한다. 그 판이 아니면 `thread_agent_model` 을
-/// 글자로도 읽지 않는다(그 권한은 하네스 집합 판에만 있다).
+/// 고르는 판에서는 고를 하네스가 하나뿐이라 선호가 고르기를 바꾸지 못하므로 읽지 않는다.
 pub const PREF_SQL: &str = "select p.credential_id::text from thread_agent_credential p \
      where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.set_by_kind in ('human', 'agent')";
 
+/// 연결까지 고른 스레드 모델(`credential_id`)은 뺀다 — 그 하네스는 그 연결의 것이고, 뒤에 다른 연결을 고르면 그 연결을 막는다.
 pub const PREF_HARNESS_SQL: &str = "select m.harness from thread_agent_model m \
-     where m.agent_id = $1::uuid and m.thread_root_id = $2::uuid";
+     where m.agent_id = $1::uuid and m.thread_root_id = $2::uuid and m.credential_id is null";
 
 pub async fn load_pref(
     conn: &mut sqlx::PgConnection,
@@ -1656,7 +1659,8 @@ mod tests {
                 pool_name: (kind == "pool").then(|| "default".into()),
                 base_url: None,
                 secret_id: None,
-                key_model: None,
+                line_model: None,
+                needs_model: false,
                 key_device: true,
                 key_env: None,
                 channel: None,

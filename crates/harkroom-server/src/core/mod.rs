@@ -180,6 +180,7 @@ pub mod lease_read;
 pub mod lease_work_gap;
 pub mod ledger_mandate;
 pub mod light_work;
+pub mod line_model;
 pub mod link_preview_fetch;
 pub mod link_preview_read;
 pub mod loop_shadow;
