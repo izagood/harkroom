@@ -5,8 +5,10 @@
 //! - 팀장을 깨울 때는 그 위임에 걸린 팀장의 예약도 접는다(TS `foldWakesForDelegation`).
 //! - 신호는 커밋 뒤에 나가야 하므로 outbox 에 넣는다(같은 트랜잭션) — 순서도 TS 그대로: 깨운 팀장의 `inbox.updated` →
 //!   보고처마다 `thread.reportWakes.changed` → 닫힌 대기 줄마다 `message.updated`([`super::wake_preempt::announce`]).
-//! - **던지지 않는다.** 중단 신호는 이미 갔다. 못 닫으면 롤백하고 기한·예약 시각이 그 자리를 메운다(TS 와 같음). 로그에는 오류 종류만.
+//! - **던지지 않는다.** 중단 신호는 이미 갔다. 잠금 오류면 새 트랜잭션으로 한 번 더 하고, 그래도 못 닫으면 롤백하고
+//!   기한·예약 시각이 그 자리를 메운다(TS 와 같음). 로그에는 오류 종류만.
 //! - 문장은 전부 TS 상수를 골든으로 받는다(`cancel_*`·`settled_*`·`fold_wakes_for_delegation`·`stamp_wake_closed`).
+use super::decide_core::LockRetryError;
 use super::wake_preempt::{Preempted, announce};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -27,6 +29,16 @@ pub const SETTLE_CANCEL_PRIVILEGES: &[(&str, &str)] = &[
     ("event_outbox", "INSERT"),
 ];
 
+/// 정리가 닫을 수 있는 위임(에이전트 `$1` 이 담당이거나 위임자, 스레드 `$2`)을 만든 순서로 한 번에 잠근다. 아래의 두 고르기가 담당인 것과
+/// 위임자인 것을 따로 잠그면 그 둘 사이의 순서가 어긋나, 만든 순서로 잠그는 다른 길과 서로 물 수 있다. 무엇을 닫을지는 두 고르기가 정한다.
+/// `$3` 은 기준 시각(없으면 null). 이 정리의 잠금은 모두 `no key` 다 — 그 위임을 부모로 적는 새 위임을 막지 않는다.
+pub const HOLD_SETTLING_SQL: &str = "select d.id::text from team_delegation d \
+      where d.thread_root_id = $2::uuid and ($3::timestamptz is null or d.created_at <= $3::timestamptz) \
+        and ((d.lead_account_id = $1::uuid and d.notified_at is null) \
+             or exists (select 1 from team_delegation_item i where i.delegation_id = d.id \
+                           and i.delegate_account_id = $1::uuid and i.outcome is null)) \
+      order by d.created_at, d.id for no key update of d";
+
 struct Sql {
     as_delegate: String,
     delegate_item: String,
@@ -45,6 +57,9 @@ struct Sql {
     wakes_one_work: String,
     /// 아래로 전하는 멈춤 — 작업 없는(`''`) 예약 가운데 **원인 글이 그 위임을 가리키는** 것만 닫는다([`CAUSE_WAKES_COND`]).
     wakes_cause: String,
+    /// 위 둘에 「그 사람이 시킨 턴이 건 것만」을 더한 꼴 — 시킨 본인의 멈춤이 아래로 전해질 때.
+    wakes_one_work_of: String,
+    wakes_cause_of: String,
     /// F3 뒤늦은 정리 — 위 넷과 같되 기준 시각(마지막 자리 인자, timestamptz 글자)까지 만든 것만 고른다.
     as_delegate_before: String,
     as_lead_before: String,
@@ -62,6 +77,13 @@ fn insert_before(g: &str, anchor: &str, cond: &str) -> String {
     format!("{}{cond}{}", &g[..i], &g[i..])
 }
 
+/// 잠금을 `no key` 로 바꾼 꼴.
+fn no_key(g: &str) -> String {
+    let n = g.matches("\n      for update").count();
+    assert_eq!(n, 1, "golden anchor for update: {g}");
+    g.replace("\n      for update", "\n      for no key update")
+}
+
 fn sql() -> &'static Sql {
     static S: OnceLock<Sql> = OnceLock::new();
     S.get_or_init(|| {
@@ -73,9 +95,14 @@ fn sql() -> &'static Sql {
                 .to_string()
         };
         Sql {
-            as_delegate: frag("cancel_as_delegate"),
+            as_delegate: no_key(&frag("cancel_as_delegate")),
             delegate_item: frag("cancel_delegate_item"),
-            as_lead: frag("cancel_as_lead"),
+            // 위임을 여럿 잠그는 길은 모두 만든 순서다 — 순서가 다르면 서로 기다리다 한쪽의 정리가 통째로 되돌아간다.
+            as_lead: insert_before(
+                &no_key(&frag("cancel_as_lead")),
+                "\n      for no key update",
+                "\n      order by created_at",
+            ),
             lead_items: frag("cancel_lead_items"),
             lead_mark: frag("cancel_lead_mark"),
             still: frag("settled_still"),
@@ -101,15 +128,31 @@ fn sql() -> &'static Sql {
                 "\n      returning",
                 CAUSE_WAKES_COND,
             ),
+            wakes_one_work_of: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                &format!(
+                    " and w.work_key = $3{}",
+                    super::cancel_requester::WORK_WAKES_COND
+                ),
+            ),
+            wakes_cause_of: insert_before(
+                &frag("cancel_wakes_for_turn"),
+                "\n      returning",
+                &format!(
+                    "{CAUSE_WAKES_COND}{}",
+                    super::cancel_requester::CAUSE_WAKES_COND
+                ),
+            ),
             as_delegate_before: insert_before(
-                &frag("cancel_as_delegate"),
+                &no_key(&frag("cancel_as_delegate")),
                 "\n      order by",
                 " and d.created_at <= $3::timestamptz",
             ),
             as_lead_before: insert_before(
-                &frag("cancel_as_lead"),
-                "\n      for update",
-                " and created_at <= $3::timestamptz",
+                &no_key(&frag("cancel_as_lead")),
+                "\n      for no key update",
+                " and created_at <= $3::timestamptz\n      order by created_at",
             ),
             wakes_before: insert_before(
                 &frag("cancel_wakes_for_turn"),
@@ -176,7 +219,7 @@ pub(crate) async fn now_iso(conn: &mut sqlx::PgConnection) -> Result<String, sql
 }
 
 /// 접은 예약 줄들 — 보고처와 대기 줄을 모으고 meta 에 닫힌 시각을 적는다(TS `stampWakeClosed(…, 'canceledAt')`).
-async fn closed_wakes(
+pub(crate) async fn closed_wakes(
     conn: &mut sqlx::PgConnection,
     rows: Vec<(Option<Value>, String)>,
     out: &mut Preempted,
@@ -223,14 +266,17 @@ pub(crate) const SYNC_OPEN_SQL: &str = "update message m \
         and not (m.meta->'delegation'->'open' @> s.open and m.meta->'delegation'->'open' <@ s.open) \
   returning m.id::text";
 
-/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id.
+/// [`SYNC_OPEN_SQL`] — 바뀐 위임 글 id. `lead_stopped` 는 넘긴 쪽이 멈춰서 닫는가(보고 장부의 소식 종류에만 쓴다).
 pub(crate) async fn sync_open(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
+    lead_stopped: bool,
 ) -> Result<Vec<String>, sqlx::Error> {
     if delegations.is_empty() {
         return Ok(Vec::new());
     }
+    // 보고 장부(적기만) — 의무를 닫는 길이 모두 여기를 지나므로 소식도 여기서만 적는다. 꺼져 있으면 아무 문장도 돌지 않는다.
+    super::report_ledger::settled(conn, delegations, lead_stopped).await;
     sqlx::query_scalar(SYNC_OPEN_SQL)
         .bind(delegations)
         .fetch_all(&mut *conn)
@@ -242,7 +288,7 @@ pub(crate) async fn sync_open_announce(
     conn: &mut sqlx::PgConnection,
     delegations: &[String],
 ) -> Result<(), sqlx::Error> {
-    for id in sync_open(conn, delegations).await? {
+    for id in sync_open(conn, delegations, false).await? {
         super::ask_sync::announce_updated(&mut *conn, &id).await?;
     }
     Ok(())
@@ -260,7 +306,7 @@ pub(crate) async fn notify_if_settled(
         .fetch_all(&mut *conn)
         .await?;
     // 글의 열린 목록을 맞추고, 바뀐 글은 `out.updated` 로 — 부르는 쪽의 `announce` 가 `message.updated` 로 알린다.
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), false).await?;
     out.updated.extend(changed);
     if !still.is_empty() {
         return Ok(None);
@@ -325,7 +371,7 @@ pub(crate) async fn close_led(
         .bind(delegation)
         .execute(&mut *conn)
         .await?;
-    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned())).await?;
+    let changed = sync_open(conn, std::slice::from_ref(&delegation.to_owned()), true).await?;
     out.updated.extend(changed);
     sqlx::query(s.lead_mark.as_str())
         .bind(delegation)
@@ -336,46 +382,62 @@ pub(crate) async fn close_led(
 
 /// 그 에이전트가 그 스레드에 **그 작업으로** 건 예약만 닫는다(작업 id 가 정확히 같을 때) — 아래로 전하는 멈춤
 /// ([`super::cancel_down`])이 쓴다. 닫은 대기 줄·보고처는 `out` 에 모은다.
+/// `only` 가 있으면(시킨 본인의 멈춤) 그 사람이 시킨 턴이 건 것만 닫는다.
 pub(crate) async fn close_work_wakes(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     work: &str,
+    only: Option<&str>,
     out: &mut Preempted,
 ) -> Result<(), sqlx::Error> {
     if !crate::core::channels::is_uuid(work) {
         return Ok(());
     }
-    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_one_work.as_str())
-        .bind(thread_root)
-        .bind(agent)
-        .bind(work)
-        .fetch_all(&mut *conn)
-        .await?;
+    let s = sql();
+    let mut q = sqlx::query_as(match only {
+        Some(_) => s.wakes_one_work_of.as_str(),
+        None => s.wakes_one_work.as_str(),
+    })
+    .bind(thread_root)
+    .bind(agent)
+    .bind(work);
+    if let Some(who) = only {
+        q = q.bind(who);
+    }
+    let wakes: Vec<(Option<Value>, String)> = q.fetch_all(&mut *conn).await?;
     closed_wakes(conn, wakes, out).await
 }
 
 /// 그 에이전트가 그 스레드에 건 **작업 없는** 예약 가운데, 원인 글이 그 위임(과 그 작업)을 가리키는 것만 닫는다
 /// ([`CAUSE_WAKES_COND`]) — 아래로 전하는 멈춤([`super::cancel_down`])이 제 스위치가 켜져 있을 때만 쓴다. 닫은 수.
+/// `only` 는 [`close_work_wakes`] 와 같다.
 pub(crate) async fn close_cause_wakes(
     conn: &mut sqlx::PgConnection,
     thread_root: &str,
     agent: &str,
     delegation: &str,
     work: &str,
+    only: Option<&str>,
     out: &mut Preempted,
 ) -> Result<usize, sqlx::Error> {
     use crate::core::channels::is_uuid;
     if !is_uuid(work) || !is_uuid(delegation) {
         return Ok(0);
     }
-    let wakes: Vec<(Option<Value>, String)> = sqlx::query_as(sql().wakes_cause.as_str())
-        .bind(thread_root)
-        .bind(agent)
-        .bind(delegation)
-        .bind(work)
-        .fetch_all(&mut *conn)
-        .await?;
+    let s = sql();
+    let mut q = sqlx::query_as(match only {
+        Some(_) => s.wakes_cause_of.as_str(),
+        None => s.wakes_cause.as_str(),
+    })
+    .bind(thread_root)
+    .bind(agent)
+    .bind(delegation)
+    .bind(work);
+    if let Some(who) = only {
+        q = q.bind(who);
+    }
+    let wakes: Vec<(Option<Value>, String)> = q.fetch_all(&mut *conn).await?;
     let n = wakes.len();
     closed_wakes(conn, wakes, out).await?;
     Ok(n)
@@ -394,6 +456,14 @@ async fn settle_in(
 ) -> Result<Preempted, sqlx::Error> {
     let s = sql();
     let mut out = Preempted::default();
+    // 이 에이전트가 이 스레드에 쓰는 중인 글(부름)이 끝난 뒤에 고른다. 다른 줄을 잠그기 전에 잡는다.
+    super::msg_post::lock_results(conn, agent, thread_root).await?;
+    sqlx::query(HOLD_SETTLING_SQL)
+        .bind(agent)
+        .bind(thread_root)
+        .bind(before)
+        .execute(&mut *conn)
+        .await?;
     // ① 팀원인 미결 의무 — 닫고, 마지막이었으면 팀장을 깨운다.
     let as_delegate: Vec<String> = match before {
         None => {
@@ -575,16 +645,30 @@ async fn settle(
     } else {
         ""
     };
-    let run = async {
+    let run = super::decide_core::retry_lock_once(|| async {
         let mut tx = write.begin().await?;
         let out = settle_in(&mut tx, thread_root, agent, work, before, only).await?;
         announce(&mut tx, &out).await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(out)
-    };
-    match run.await {
+    });
+    let settled = run.await;
+    // 시킨 본인의 멈춤 — 서버가 건 예약과 PR 감시는 위가 커밋된 뒤에 따로 닫는다. 여기서 실패해도 위에서 닫은 것은 그대로다.
+    if let Some(who) = only {
+        super::requester_wakes::close(
+            write,
+            super::requester_wakes::Scope {
+                agent,
+                thread: thread_root,
+                who,
+                delegation: None,
+            },
+        )
+        .await;
+    }
+    match settled {
         Ok(out) => out,
-        Err(e) => {
+        Err(LockRetryError::Exhausted(e) | LockRetryError::Other(e)) => {
             // 값·id 를 남기지 않는다 — 종류만.
             eprintln!(
                 "front: relay cancel could not close delegations/wakes ({}; the stop signal was already sent)",
@@ -642,7 +726,17 @@ mod tests {
             strip(&s.wakes_work_before, " and w.created_at <= $4::timestamptz"),
             s.wakes_work
         );
-        assert!(s.as_lead_before.find("created_at") < s.as_lead_before.find("for update"));
+        assert!(s.as_lead_before.find("created_at") < s.as_lead_before.find("for no key update"));
+        for q in [
+            &s.as_delegate,
+            &s.as_lead,
+            &s.as_delegate_before,
+            &s.as_lead_before,
+            super::HOLD_SETTLING_SQL,
+        ] {
+            assert!(q.contains(" for no key update"), "{q}");
+            assert!(!q.contains("for update"), "{q}");
+        }
     }
 
     #[test]
@@ -671,6 +765,22 @@ mod tests {
             s.wakes
         );
         assert!(!s.wakes_one_work.contains("''"));
+        // 시킨 본인의 멈춤은 같은 문장에 시킨 사람 조건 하나만 더한다.
+        for (of, cond, base) in [
+            (
+                &s.wakes_one_work_of,
+                crate::core::cancel_requester::WORK_WAKES_COND,
+                &s.wakes_one_work,
+            ),
+            (
+                &s.wakes_cause_of,
+                crate::core::cancel_requester::CAUSE_WAKES_COND,
+                &s.wakes_cause,
+            ),
+        ] {
+            assert_eq!(of.matches(cond).count(), 1);
+            assert_eq!(&of.replace(cond, ""), base);
+        }
     }
 
     use super::*;
@@ -678,7 +788,7 @@ mod tests {
     #[test]
     fn golden_loads() {
         let s = sql();
-        assert!(s.as_delegate.contains("for update of d"));
+        assert!(s.as_delegate.contains("for no key update of d"));
         assert!(SYNC_OPEN_SQL.contains("'{delegation,open}'"));
         // 닫는 길은 `open` 칸만 고친다 — 세울 때 적은 담당 칸(`assigned`)은 건드리지 않는다.
         assert!(!SYNC_OPEN_SQL.contains(ASSIGNED_KEY));

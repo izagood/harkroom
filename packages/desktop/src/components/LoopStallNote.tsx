@@ -1,4 +1,4 @@
-import { readLoopStall, type MessageRow } from '@harkroom/shared';
+import { readLoopStall, readStuckCard, type MessageRow } from '@harkroom/shared';
 import { selectAccountNames } from '../lib/accountNames';
 import { quietSpanLabel, stallClockLabel } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
@@ -51,6 +51,18 @@ export function LoopStallGoal({ message, className = '' }: { message: Pick<Messa
   return (
     <p className={`text-meta ${className}`}>
       <CardMessageLink messageId={goalId} testId="ask-loop-stall-goal" className="text-fg-muted underline decoration-dotted underline-offset-2">{t('ask.loopStall.goal')}</CardMessageLink>
+    </p>
+  );
+}
+
+/** 막힘 카드(`meta.stuckCard`)의 작업 스레드 링크 — 옛 카드와 새 틀이 같은 줄을 그린다. 서버가 싣지 않았으면(못 보는 사람이 있을 수 있는 채널) 없다. */
+export function StuckCardThread({ message, className = '' }: { message: Pick<MessageRow, 'meta'>; className?: string }) {
+  const t = useT();
+  const threadId = readStuckCard(message.meta)?.threadId;
+  if (!threadId) return null;
+  return (
+    <p className={`text-meta ${className}`}>
+      <CardMessageLink messageId={threadId} testId="ask-stuck-thread" className="text-fg-muted underline decoration-dotted underline-offset-2">{t('ask.stuck.thread')}</CardMessageLink>
     </p>
   );
 }

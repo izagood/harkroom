@@ -33,7 +33,7 @@ import { ApiError, type ApiClient } from './api';
 import type { AgentActivityView, AgentSessionView, AgentWakeView, MessageRow } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
-import { bodyWithHandles } from './mention';
+import { lineWithHandles } from './mention';
 import { errorTextNow } from './errorText';
 import { ruleTitleFromText } from './threadTitle';
 import { onSessionEnd, sessionNumber } from './sessionEnd';
@@ -244,37 +244,38 @@ export function notifyVisibleTurnsChanged(controller: object): void {
   if (entry) visiblePoller.signal(entry.id);
 }
 
-/** 일하는 에이전트 하나. 한 에이전트가 여러 곳에서 일해도 하나다. */
+/** 일하는 에이전트 하나와 그가 돌리는 일의 수. */
 export interface WorkingAgent {
   agentAccountId: string;
-  /** 일하는 곳(스레드, 없으면 채널)의 수. */
-  places: number;
+  /** 돌고 있는 일의 수. 같은 곳에서 둘이 돌면 둘이다 — 모두 더하면 목록의 길이다. */
+  tasks: number;
   /** 가장 먼저 시작한 일의 시각(ms). 읽을 수 없으면 `null`. */
   since: number | null;
 }
 
-/** 일을 에이전트로 묶는다 — 오래 일한 순서. 메뉴·마우스 올림 창·「에이전트」 화면의 수가 모두 이 길이다. */
+/** 일을 에이전트로 묶는다 — 오래 일한 순서. 마우스 올림 창과 「에이전트」 화면의 에이전트 수가 이 길이다. */
 export function workingAgents(turns: readonly AgentActivityView[]): WorkingAgent[] {
-  const byAgent = new Map<string, { places: Set<string>; since: number | null }>();
+  const byAgent = new Map<string, { tasks: number; since: number | null }>();
   for (const turn of turns) {
-    const agent = byAgent.get(turn.agentAccountId) ?? { places: new Set<string>(), since: null };
-    agent.places.add(`${turn.channelId}/${turn.threadRootId ?? ''}`);
+    const agent = byAgent.get(turn.agentAccountId) ?? { tasks: 0, since: null };
+    agent.tasks += 1;
     const at = Date.parse(turn.startedAt);
     if (Number.isFinite(at)) agent.since = Math.min(agent.since ?? at, at);
     byAgent.set(turn.agentAccountId, agent);
   }
   return [...byAgent]
-    .map(([agentAccountId, a]) => ({ agentAccountId, places: a.places.size, since: a.since }))
+    .map(([agentAccountId, a]) => ({ agentAccountId, tasks: a.tasks, since: a.since }))
     .sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || a.agentAccountId.localeCompare(b.agentAccountId));
 }
 
 export type WorkingAgentsSnapshot =
   /** 첫 답 전 */ | { kind: 'checking' }
   /** 못 읽었거나 서버와 끊겼다 */ | { kind: 'unknown' }
-  | { kind: 'known'; agents: WorkingAgent[] };
+  /** `tasks` 는 돌고 있는 일 전부 — 「에이전트」 화면 머리의 건수와 같은 수다. */
+  | { kind: 'known'; agents: WorkingAgent[]; tasks: number };
 
 /**
- * 왼쪽 메뉴가 늘 보여 주는 「일하는 에이전트」. 「에이전트」 화면과 **같은 폴러의 같은 답**을 센다.
+ * 왼쪽 메뉴가 늘 보여 주는 「돌고 있는 일」. 「에이전트」 화면과 **같은 폴러의 같은 답**을 센다.
  * 바뀌는 것은 신호로 알고, 신호가 없는 일(채널 최상위 등)은 느린 확인이 맞춘다.
  */
 export function useWorkingAgents(): WorkingAgentsSnapshot {
@@ -292,7 +293,7 @@ export function useWorkingAgents(): WorkingAgentsSnapshot {
   }, [activeId, connected]);
   return useMemo(() => {
     if (signedOut || offline || snapshot.kind === 'unknown') return { kind: 'unknown' };
-    return snapshot.kind === 'known' ? { kind: 'known', agents: workingAgents(snapshot.turns) } : snapshot;
+    return snapshot.kind === 'known' ? { kind: 'known', agents: workingAgents(snapshot.turns), tasks: snapshot.turns.length } : snapshot;
   }, [snapshot, signedOut, offline]);
 }
 
@@ -440,7 +441,7 @@ export function useThreadRoots(rootIds: readonly (string | null)[]): Map<string,
  * 않는 이유가 여기 있다: 그 스레드에서 도는 턴이 첫 줄과 다른 일을 하고 있을 수 있고,
  * 화면이 확인한 적 없는 것을 단언하면 사람은 목록을 더 이상 믿지 않는다.
  *
- * `<@id>` 는 반드시 `bodyWithHandles` 를 지난다 — 안 지나면 제목 자리에 uuid 가 뜬다(#271).
+ * `<@id>` 는 반드시 `lineWithHandles` 를 지난다 — 안 지나면 제목 자리에 uuid 가 뜬다(#271).
  */
 export function threadTitle(
   row: MessageRow,
@@ -450,5 +451,5 @@ export function threadTitle(
   teams?: readonly { id: string; name: string }[],
 ): string | null {
   // 걷어내는 규칙(인용표·부른 이름·harkroom:// 링크)은 창 제목과 같은 함수다 — 두 자리의 제목이 다르면 같은 스레드를 못 알아본다.
-  return ruleTitleFromText(bodyWithHandles(row.body, accounts, groups, teams), 120);
+  return ruleTitleFromText(lineWithHandles(row.body, accounts, groups, teams), 120);
 }

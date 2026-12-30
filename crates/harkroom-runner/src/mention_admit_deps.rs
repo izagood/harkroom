@@ -304,7 +304,7 @@ fn notice_value(n: &AdmitNotice) -> (serde_json::Value, String) {
             json!({"key": "controlled", "handle": handle, "pending": pending}),
             format!(
                 "(지금 {handle} 이(가) 직접 조종 중입니다 — 이 멘션은 대기 {pending}건째입니다. \
-                 조종이 끝나면 처리합니다: 터미널에서 하네스를 종료하거나, Agents 탭에서 「조종 끝내기」)"
+                 조종이 끝나면 처리합니다: 터미널에서 AI 도구를 종료하거나, 에이전트 화면에서 「조종 끝내기」)"
             ),
         ),
     }

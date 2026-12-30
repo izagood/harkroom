@@ -337,6 +337,12 @@ fn take_and_cancel(map: &mut HashMap<String, Cancel>, key: &str) -> Option<Cance
     map.remove(key)
 }
 
+/// 이 기기의 소유자를 확인하지 못해 거절한 personal 배정의 사유 코드. 「소유자가 아니다」와 다르다 — 확인되면 다시 띄운다.
+pub const OWNER_UNKNOWN: &str = "operator_owner_unknown";
+
+/// 다시 띄우려는데 소유자를 모를 때 또 보는 간격.
+const OWNER_UNKNOWN_RETRY_MS: u64 = 30_000;
+
 impl AssignmentReconciler {
     pub fn new(deps: Arc<dyn AssignmentDeps>, opts: AssignmentOptions) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
@@ -370,6 +376,11 @@ impl AssignmentReconciler {
         self.deps.local_entry(agent_id)
     }
 
+    /// 이 기기의 소유자를 아는가.
+    pub fn owner_known(&self) -> bool {
+        self.deps.operator_owner_id().is_some()
+    }
+
     /// [`AssignmentDeps::auto_agents`].
     pub fn auto_agents(&self) -> Vec<String> {
         self.deps.auto_agents()
@@ -391,6 +402,10 @@ impl AssignmentReconciler {
                 let Some(cur) = now else { return };
                 match me.on_assign(&cur.base_url, cur.definition, cur.local) {
                     Err(e) => me.deps.log(&format!("다시 띄우기 실패: {e}")),
+                    // 소유자를 아직 확인하지 못했을 뿐이다 — 여기서 그만두면 확인된 뒤에도 뜨지 않는다.
+                    Ok(AssignOutcome::Refused(r)) if r == OWNER_UNKNOWN => {
+                        me.schedule_reassign(&id, OWNER_UNKNOWN_RETRY_MS);
+                    }
                     // 다시 띄우다 거절됐다(node 없음 등) — 더 예약하지 않는다(끝없는 재기동 고리를 끊는다).
                     Ok(AssignOutcome::Refused(r)) => me
                         .deps
@@ -415,8 +430,14 @@ impl AssignmentReconciler {
         let agent_id = definition.agent_id.clone();
         // 교차 불변식(스펙 §7) — 오퍼레이터는 서버만 믿지 않는다.
         if definition.credential_scope == CredentialScope::Personal {
-            let owner = self.deps.operator_owner_id();
-            if owner.is_none() || owner != definition.owner_account_id {
+            let Some(owner) = self.deps.operator_owner_id() else {
+                self.deps.log(&format!(
+                    "배정을 거절한다: agent={} — personal 자격증명인데 이 기기의 소유자를 확인하지 못했다(확인되면 다시 띄운다)",
+                    definition.handle
+                ));
+                return Ok(AssignOutcome::Refused(OWNER_UNKNOWN.into()));
+            };
+            if definition.owner_account_id.as_ref() != Some(&owner) {
                 self.deps.log(&format!(
                     "배정을 거절한다: agent={} — personal 자격증명인데 이 오퍼레이터의 소유자가 아니다",
                     definition.handle
@@ -673,7 +694,23 @@ impl AssignmentReconciler {
         env
     }
 
-    pub fn on_unassign(&self, _base_url: &str, agent_id: &str, drain: bool) {
+    /// 배정 묶음에 없는 에이전트를 배정 표와 다시 띄우기 예약에서 뺀다. 떠 있는 러너에는 신호를 보내지 않는다.
+    pub fn retain_assigned(&self, keep: &HashSet<String>) {
+        let gone: Vec<String> = {
+            let st = self.st();
+            st.assigned
+                .keys()
+                .filter(|a| !keep.contains(*a))
+                .cloned()
+                .collect()
+        };
+        for id in gone {
+            self.forget(&id);
+        }
+    }
+
+    /// 배정과 그것에 달린 표지·예약을 지운다. 회수 예약(`reclaims`)은 둔다 — 물러나는 러너의 SIGKILL 이 남아야 한다.
+    fn forget(&self, agent_id: &str) {
         let respawn = {
             let mut st = self.st();
             st.assigned.remove(agent_id);
@@ -689,6 +726,10 @@ impl AssignmentReconciler {
         if let Some(c) = respawn {
             c();
         }
+    }
+
+    pub fn on_unassign(&self, _base_url: &str, agent_id: &str, drain: bool) {
+        self.forget(agent_id);
         if !self.deps.is_alive(agent_id) {
             return;
         }
@@ -1199,6 +1240,8 @@ mod tests {
         now: Mutex<u64>,
         owner: Mutex<Option<String>>,
         mcp_unwritable: Mutex<bool>,
+        /// 러너의 MCP 설정 파일에 차례로 쓴 이름 목록.
+        mcp_written: Mutex<Vec<Vec<String>>>,
         spawn_err: Mutex<Option<SpawnError>>,
         existing: Mutex<bool>,
         chrome: Mutex<bool>,
@@ -1328,10 +1371,11 @@ mod tests {
             *self.owner_asked.lock().unwrap() += 1;
             self.owner.lock().unwrap().clone()
         }
-        fn mcp_config(&self, _d: &AgentDefinition) -> Result<String, String> {
+        fn mcp_config(&self, d: &AgentDefinition) -> Result<String, String> {
             if *self.mcp_unwritable.lock().unwrap() {
                 Err("disk full".into())
             } else {
+                self.mcp_written.lock().unwrap().push(d.mcp_servers.clone());
                 Ok("/cfg/mcp.json".into())
             }
         }
@@ -1679,6 +1723,51 @@ mod tests {
         assert_eq!(*f.forgets.lock().unwrap(), vec!["runner-1".to_string()]);
     }
 
+    fn with_mcp(names: &[&str]) -> AgentDefinition {
+        AgentDefinition {
+            mcp_servers: names.iter().map(|n| n.to_string()).collect(),
+            ..def(CredentialScope::Community, None)
+        }
+    }
+
+    /// 서버가 MCP 켬·끔 뒤에 보내는 새 정의 — 떠 있는 러너는 건드리지 않고 설정 파일만 바꾼다(러너는 턴마다 그 파일을 읽는다).
+    #[test]
+    fn mcp_toggle_rewrites_the_config_without_touching_the_running_runner() {
+        let (f, r) = setup();
+        r.on_assign("u", with_mcp(&[]), None).unwrap();
+        *f.existing.lock().unwrap() = true;
+        for names in [&["jira"][..], &[]] {
+            assert_eq!(
+                r.on_assign("u", with_mcp(names), None),
+                Ok(AssignOutcome::Already)
+            );
+            assert_eq!(*f.mcp_written.lock().unwrap().last().unwrap(), names);
+        }
+        assert!(f.signals.lock().unwrap().is_empty());
+        assert_eq!(f.spawns.lock().unwrap().len(), 1);
+    }
+
+    /// 쉬던(반납된) 풀 러너는 새 정의를 받으면 한 번 뜬다. 할 일이 없으면 다시 반납하고 되풀이하지 않는다.
+    #[test]
+    fn mcp_toggle_starts_a_parked_pool_runner_once_and_it_parks_again() {
+        let (f, r) = parked();
+        // 턴 칸이 다 차 있어도 뜬다 — 러너가 제 차례를 기다린다.
+        *f.pool_full.lock().unwrap() = true;
+        assert_eq!(
+            r.on_assign("https://srv", with_mcp(&["jira"]), Some(pool())),
+            Ok(AssignOutcome::Spawned)
+        );
+        assert_eq!(spawn_count(&f), 2);
+        park_again(&f, &r);
+        f.advance(60_000);
+        assert_eq!(spawn_count(&f), 2);
+        assert!(f.signals.lock().unwrap().is_empty());
+        // 다음 깨움도 새 정의로 뜬다.
+        *f.pool_full.lock().unwrap() = false;
+        assert_eq!(r.on_wake("a1"), PoolWake::Borrowed);
+        assert_eq!(*f.mcp_written.lock().unwrap().last().unwrap(), ["jira"]);
+    }
+
     #[test]
     fn chrome_host_explicit_one() {
         let (f, r) = setup();
@@ -1929,19 +2018,33 @@ mod tests {
             .on_assign("u", def(CredentialScope::Personal, Some("me")), None)
             .unwrap();
         assert_eq!(out, AssignOutcome::Spawned);
-        // 모르면(None) 거절
+        // 모르면(None) 거절 — 남의 기기라는 말과 다른 사유로.
         let (f, r) = setup();
         let out = r
             .on_assign("u", def(CredentialScope::Personal, None), None)
             .unwrap();
-        assert_eq!(
-            out,
-            AssignOutcome::Refused("personal_on_foreign_operator".into())
-        );
+        assert_eq!(out, AssignOutcome::Refused(OWNER_UNKNOWN.into()));
         // personal 이 아니면 묻지 않는다
         r.on_assign("u", def(CredentialScope::Community, None), None)
             .unwrap();
         assert_eq!(*f.owner_asked.lock().unwrap(), 1);
+    }
+
+    /// 받아 둔 에이전트의 러너가 죽었을 때 마침 소유자를 모르면, 확인될 때까지 거절하되 다시 띄우기를 놓지 않는다.
+    #[test]
+    fn respawn_survives_a_moment_of_unknown_owner() {
+        let (f, r) = setup();
+        *f.owner.lock().unwrap() = Some("me".into());
+        r.on_assign("u", def(CredentialScope::Personal, Some("me")), None)
+            .unwrap();
+        assert_eq!(f.spawns.lock().unwrap().len(), 1);
+        *f.owner.lock().unwrap() = None;
+        r.on_runner_exit("a1", Some(1), None);
+        f.advance(60_000);
+        assert_eq!(f.spawns.lock().unwrap().len(), 1, "모르는 동안은 안 띄운다");
+        *f.owner.lock().unwrap() = Some("me".into());
+        f.advance(60_000);
+        assert_eq!(f.spawns.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -2033,6 +2136,39 @@ mod tests {
         // 배정이 없는 에이전트: 조합 줄이 있으면 막고, 없으면 지금 그대로.
         assert!(r.combo_gate("x", "nobody", &ComboWant::Key));
         assert!(!r.combo_gate("x", "nobody", &ComboWant::Local));
+    }
+
+    /// 묶음에 없는 에이전트는 재기동·풀 훑기 예약까지 지우고, 떠 있는 러너와 묶음에 있는 것은 그대로 둔다.
+    #[test]
+    fn retain_assigned_cancels_respawn_and_pool_sweep_without_a_signal() {
+        let pool = LocalAgent {
+            pool: true,
+            ..Default::default()
+        };
+        for (local, code) in [(LocalAgent::default(), 1), (pool, 0)] {
+            for kept in [false, true] {
+                let (f, r) = setup();
+                r.on_assign(
+                    "u",
+                    def(CredentialScope::Community, None),
+                    Some(local.clone()),
+                )
+                .unwrap();
+                f.kill("a1");
+                r.on_runner_exit("a1", Some(code), None);
+                let keep: HashSet<String> = kept.then(|| "a1".to_string()).into_iter().collect();
+                r.retain_assigned(&keep);
+                f.advance(POOL_SWEEP_MS);
+                let want = if kept { 2 } else { 1 };
+                assert_eq!(f.spawns.lock().unwrap().len(), want, "{code} {kept}");
+                assert_eq!(r.on_wake("a1") == PoolWake::NotMine, !kept);
+            }
+        }
+        let (f, r) = setup();
+        r.on_assign("u", def(CredentialScope::Community, None), None)
+            .unwrap();
+        r.retain_assigned(&HashSet::new());
+        assert!(f.signals.lock().unwrap().is_empty());
     }
 
     /// CR5: 로컬 설정이 키 모드인 에이전트 — 풀 조합으로 다시 뜬 러너(구독 풀)는 조합 줄 없는 스레드가 오면 키 모드로 돌아간다.

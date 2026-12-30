@@ -4,6 +4,7 @@
 use super::*;
 #[cfg(unix)]
 use crate::claude_accounts::ClaudeAccounts;
+use crate::claude_login::GLOBAL_CONFIG_FILE;
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -144,5 +145,54 @@ fn trust_mark_does_not_overwrite_a_broken_or_non_object_config() {
     assert_eq!(doc["keep"], 1);
     assert_eq!(doc["projects"]["/w"]["x"], 2);
     assert_eq!(doc["projects"]["/v"]["hasTrustDialogAccepted"], true);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// 그 계정으로 도는 claude 가 설정 잠금을 쥐고 읽기~쓰기를 하는 사이에는 끼지 않는다 — 둘 다 남는다.
+#[test]
+fn trust_mark_waits_for_the_claude_config_lock_and_keeps_both_writes() {
+    use harkroom_accounts::claude_config_lock::ConfigLock;
+    let root = tmpdir("locked");
+    let acct = root.join("work").join("aria");
+    let file = acct.join(GLOBAL_CONFIG_FILE);
+    fs::write(&file, r#"{"keep":1}"#).unwrap();
+    let held = ConfigLock::acquire(&file).unwrap();
+    let old = fs::read_to_string(&file).unwrap();
+    let (f, dir) = (file.clone(), acct.clone());
+    let marking = std::thread::spawn(move || mark_workspace_trusted(&dir, Path::new("/w")));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(fs::read_to_string(&f).unwrap(), old, "쥔 동안 쓰지 않는다");
+    // 쥔 쪽이 옛 내용에 제 것을 더해 통째로 쓴다.
+    fs::write(&f, r#"{"keep":1,"theirs":2}"#).unwrap();
+    drop(held);
+    assert_eq!(marking.join().unwrap(), Ok(true));
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(doc["keep"], 1);
+    assert_eq!(doc["theirs"], 2);
+    assert_eq!(doc["projects"]["/w"]["hasTrustDialogAccepted"], true);
+    // 잠금도 임시 파일도 남지 않는다.
+    let left: Vec<_> = fs::read_dir(&acct)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains(".lock") || n.contains(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// 설정이 링크면 건드리지 않는다 — 바꿔 쓰면 링크가 일반 파일이 되고, 따라가면 남의 파일을 고친다.
+#[cfg(unix)]
+#[test]
+fn trust_mark_leaves_a_linked_config_alone() {
+    let root = tmpdir("linked");
+    let acct = root.join("work").join("aria");
+    let real = root.join("person.json");
+    fs::write(&real, "{}").unwrap();
+    let file = acct.join(GLOBAL_CONFIG_FILE);
+    let _ = fs::remove_file(&file);
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    assert!(mark_workspace_trusted(&acct, Path::new("/w")).is_err());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "{}");
+    assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
     fs::remove_dir_all(&root).unwrap();
 }

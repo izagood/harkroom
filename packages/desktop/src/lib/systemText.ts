@@ -1,8 +1,8 @@
-import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, type MessageRow } from '@harkroom/shared';
+import { LOOP_ROUND_MAX, UNKNOWN_ACCOUNT_LABEL, parseSystemI18n, readLoopStall, readQuietLine, readStuckCard, type MessageRow } from '@harkroom/shared';
 import { en } from '../i18n/en';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { usePrefsStore } from '../state/prefsStore';
-import { stallClockLabel } from './threadPlan';
+import { blockedSpanLabel, stallClockLabel } from './threadPlan';
 
 /**
  * 시스템 줄을 **앱 언어로** 적는다(i18n P5 ②, 소유자 결정 D1-B).
@@ -44,11 +44,29 @@ export function systemText(
     if (!extra) return null;
     Object.assign(args, extra);
   }
+  if (parsed.key.startsWith('system.threadModel.set')) {
+    const value = threadModelValue(message, t);
+    if (value) args.value = value;
+  }
   if (typeof args.code === 'string') {
     const why = `blocked.why.${args.code}`;
     if (Object.hasOwn(en, why)) args.code = t(why as MessageKey);
   }
   return t(parsed.key as MessageKey, args);
+}
+
+/**
+ * 스레드 모델 줄의 값 — 모델을 비우면 서버가 `value` 에 한국어 이름(「AI 도구 기본 모델」·「설정 모델」)을 넣는다. 그때만
+ * `meta.threadAgentModel` 로 앱 언어의 값을 다시 짓는다. 모델이 있거나 표지가 없거나 모양이 틀리면 `null` — 서버 값을 그대로 쓴다.
+ */
+function threadModelValue(message: Pick<MessageRow, 'meta'>, t: Translate): string | null {
+  const m = (message.meta as Record<string, unknown> | undefined)?.threadAgentModel as Record<string, unknown> | undefined;
+  if (!m || typeof m !== 'object' || (m.model !== null && m.model !== '')) return null;
+  const given = (v: unknown) => v !== null && v !== undefined && v !== '';
+  const harness = routeText(m.harness);
+  const effort = routeText(m.effort);
+  if ((given(m.harness) && !harness) || (given(m.effort) && !effort)) return null;
+  return [harness, t(harness ? 'threadModel.harnessDefault' : 'threadModel.settingsModel'), effort].filter(Boolean).join(' · ');
 }
 
 /**
@@ -85,6 +103,46 @@ export function loopStallText(
   if (s.cap) return `${t('ask.loopStall.capHead')}\n${t('ask.loopStall.capBody', { handle: name, max: LOOP_ROUND_MAX })}`;
   const body = t('ask.loopStall.body', { handle: name, idle: s.idle, round: s.round, max: LOOP_ROUND_MAX });
   return `${t('ask.loopStall.head')}\n${body}`;
+}
+
+/**
+ * 막힘 카드(`meta.stuckCard`)와 풀림 줄(`meta.stuckResolved`)의 본문을 앱 언어로 적는다. 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+ */
+export function stuckCardText(message: Pick<MessageRow, 'meta'>, t: Translate, locale: string): string | null {
+  if (message.meta?.stuckResolved !== undefined) return t('ask.stuck.resolvedLine');
+  const s = readStuckCard(message.meta);
+  if (!s) return null;
+  const span = blockedSpanLabel(s.minutes, locale);
+  const where = s.stage === 'agent' ? t(`ask.stuck.agent.${s.why ?? 'silent'}` as const) : t(`ask.stuck.stage.${s.stage}` as const);
+  const lines = [
+    t(s.ended ? 'ask.stuck.headEnded' : s.again ? 'ask.stuck.headAgain' : 'ask.stuck.head', { span }),
+    t('ask.stuck.where', { where: s.pr ? `${where} · ${clean(s.pr.repo)}#${s.pr.number}` : where }),
+  ];
+  if (s.hidden) lines.push(t('ask.stuck.hidden'));
+  // 서버가 닫은 카드에는 고를 것이 없다.
+  if (s.quota && !s.ended) {
+    lines.push(s.quotaUntil ? t('ask.stuck.quotaUntil', { at: stallClockLabel(Date.parse(s.quotaUntil), Date.now(), locale) }) : t('ask.stuck.quota'));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 조용할 때 한 줄(`meta.quietLine`)을 앱 언어로 적는다. 담당은 지금 이름으로 찾고, 진행 글의 멘션은 `plain` 이 이름으로 바꾼다.
+ * 담당이 실려 왔는데 모르는 계정이거나 표지 모양이 틀리면 `null`(서버 본문). 글로만 그린다.
+ */
+export function quietLineText(
+  message: Pick<MessageRow, 'meta'>, accounts: Record<string, { handle: string }>, t: Translate, locale: string, plain: (text: string) => string,
+): string | null {
+  const q = readQuietLine(message.meta);
+  if (!q) return null;
+  const who = q.agentId && Object.hasOwn(accounts, q.agentId) ? accounts[q.agentId]?.handle : undefined;
+  if (q.agentId && !who) return null;
+  const span = blockedSpanLabel(q.minutes, locale);
+  const parts = [who ? t('speech.quiet.workingBy', { who: clean(who), span }) : t('speech.quiet.working', { span })];
+  if (q.hidden) parts.push(t('speech.quiet.hidden'));
+  else if (q.why === 'ci') parts.push(t('speech.quiet.ci'));
+  else if (q.last) parts.push(t('speech.quiet.last', { ago: blockedSpanLabel(q.last.minutes, locale), text: clean(plain(q.last.text)) }));
+  return parts.join(' · ');
 }
 
 const STALL_STEP_ID = /^s[1-9][0-9]{0,3}$/;
@@ -177,8 +235,8 @@ export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> =
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
   'system.credRoute.tierUp': ['toTier', 'to'],
 });
-const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy'] as const;
-const CRED_ROUTE_REASON = ['quota', 'key_cap'] as const;
+const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy', 'model'] as const;
+const CRED_ROUTE_REASON = ['quota', 'key_cap', 'unreachable', 'model'] as const;
 /** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 여기서도 상한을 둔다(넘으면 버림). */
 const CRED_ROUTE_TEXT_MAX = 200;
 
@@ -206,6 +264,15 @@ function routeTier(v: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 32767 ? v : null;
 }
 
+/** 까닭 한 마디(`tier` 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`. */
+function credRouteWhy(kind: 'miss' | 'reason', tag: string, rawModel: unknown, t: Translate, tier?: number): string | null {
+  const key = `credRoute.${kind}.${tag}` as MessageKey;
+  const args: Record<string, string | number> = tier === undefined ? {} : { fromTier: tier };
+  if (tag !== 'model') return t(key, args);
+  const model = routeText(rawModel);
+  return model && t(key, { ...args, model });
+}
+
 /**
  * 자격 길 줄의 문장 재료를 `meta.credRoute` 에서 꺼낸다(security C3·C4 와 같은 규칙: 모양·길이 검사, 제어·방향 문자 지움,
  * 까닭은 사전에 있는 갈래만). 하나라도 틀리면 `null` — 반쯤 그리지 않고 본문으로 물러난다.
@@ -221,13 +288,15 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
     case 'pref_miss': {
       const pref = r.pref && typeof r.pref === 'object' ? r.pref as Record<string, unknown> : null;
       if (!pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
+      const why = credRouteWhy('miss', r.miss, r.model, t);
+      if (!why) return null;
       // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
       const named = pref.name !== null && pref.name !== undefined;
       const prefHarness = routeText(pref.harness);
       const prefName = named ? routeText(pref.name) : prefHarness && t('credRoute.prefUnnamed');
       if (!prefName) return null;
       // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
-      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
+      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why };
     }
     case 'pref_back':
       return { to: toName };
@@ -236,7 +305,8 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
       const toTier = routeTier(r.toTier);
       if (fromTier === null || toTier === null || typeof r.reason !== 'string'
         || !(CRED_ROUTE_REASON as readonly string[]).includes(r.reason)) return null;
-      return { fromTier, toTier, to: toName, why: t(`credRoute.reason.${r.reason}` as MessageKey) };
+      const why = credRouteWhy('reason', r.reason, r.model, t, fromTier);
+      return why ? { fromTier, toTier, to: toName, why } : null;
     }
     case 'tier_up': {
       const toTier = routeTier(r.toTier);

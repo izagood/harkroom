@@ -98,7 +98,7 @@ export function BlockedCard({ message, onOpenSettings }: { message: MessageRow; 
         <dt className="text-fg-subtle">{t('blocked.reason')}</dt>
         <dd>{t(`blocked.why.${code}` as MessageKey)}</dd>
         <dt className="text-fg-subtle">{t('blocked.today')}</dt>
-        <dd>{t('blocked.count', { n: String(b.count), when: b.lastAt ? new Date(b.lastAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '' })}</dd>
+        <dd>{t('blocked.count', { count: b.count, when: b.lastAt ? new Date(b.lastAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '' })}</dd>
       </dl>
       {done && <p className="mt-1 text-fg" data-testid="blocked-done">{t('blocked.done')}</p>}
       {!done && isOwner && (

@@ -55,15 +55,15 @@ async fn bg_writes_are_counted_and_recorded() {
         let r = call(&p, &w, &me, &job, "memory.set", set(s)).await;
         assert_eq!(r["ok"], true, "{r}");
     }
-    let r = call(
-        &p,
-        &w,
-        &me,
-        &job,
-        "memory.merge",
-        json!({"into":"mem/x/alpha","from":["mem/y/beta"],"value":"merged","kind":"topic"}),
-    )
-    .await;
+    // 판 없는 합치기는 거절되고 건수에 들지 않는다. 답에 실린 판으로 다시 부르면 된다.
+    let mut merge =
+        json!({"into":"mem/x/alpha","from":["mem/y/beta"],"value":"merged","kind":"topic"});
+    let r = call(&p, &w, &me, &job, "memory.merge", merge.clone()).await;
+    assert_eq!(r["error"]["code"], "if_updated_at_required", "{r}");
+    for c in r["error"]["current"].as_array().unwrap() {
+        merge["ifUpdatedAt"][c["slug"].as_str().unwrap()] = c["updatedAt"].clone();
+    }
+    let r = call(&p, &w, &me, &job, "memory.merge", merge).await;
     assert_eq!(r["ok"], true, "{r}");
     let r = call(
         &p,

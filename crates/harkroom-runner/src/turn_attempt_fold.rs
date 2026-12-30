@@ -31,7 +31,7 @@ pub struct OutcomeInputs<'a> {
     pub harness_stall_ms: u64,
     pub stall: StallInputs<'a>,
     /// 종료 뒤 하네스 기록에서 읽은 API 오류.
-    pub recorded_after: Option<&'a str>,
+    pub recorded_after: Option<&'a crate::harness_errors::HarnessApiError>,
     pub turn_model: Option<&'a TurnModel>,
     pub stop_requested_at: Option<String>,
 }

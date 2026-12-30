@@ -1276,14 +1276,16 @@ fn hw_str<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// 사람이 답한 카드인가 — 답(`answeredWith`)·답한 이가 있고, 받는 쪽이 사람(적지 않으면 사람)인 카드.
+/// 사람이 답한 카드인가 — 답(`answeredWith`)·답한 이가 있고, 받는 쪽이 사람(적지 않으면 사람)인 카드. 막힘 카드는 요청한 사람 계정 앞이다.
 fn answered_card(row: &Value) -> Option<&Value> {
-    let ask = row.get("meta")?.get("ask")?;
-    let to_human = ask
-        .get("to")
-        .and_then(|t| t.get("kind"))
-        .and_then(Value::as_str)
-        .is_none_or(|k| k == "human");
+    let meta = row.get("meta")?;
+    let ask = meta.get("ask")?;
+    let to_human = meta.get(super::stuck_card::META_KEY).is_some()
+        || ask
+            .get("to")
+            .and_then(|t| t.get("kind"))
+            .and_then(Value::as_str)
+            .is_none_or(|k| k == "human");
     (to_human && hw_str(ask, "answeredWith").is_some() && hw_str(ask, "answeredBy").is_some())
         .then_some(ask)
 }

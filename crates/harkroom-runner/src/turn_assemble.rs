@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::config::TURN_SECRETS_DIR_ENV;
+use crate::link_secrets::LinkSecrets;
 use crate::provider_lane::LaneFileError;
 use crate::pty::AttentionKind;
 use crate::pty_turn::{
@@ -61,6 +63,7 @@ pub fn assemble_attempt<'a>(
         turn_id: mcp.turn_id.to_string(),
         cause: cause.map(str::to_string),
         keys,
+        workspace: None,
     });
     Ok(Assembled {
         plan,
@@ -69,6 +72,17 @@ pub fn assemble_attempt<'a>(
             pat,
             turn_key_values,
             lease_dir,
+            link: LinkSecrets::read(
+                pat,
+                mcp.runner_env
+                    .get(TURN_SECRETS_DIR_ENV)
+                    .filter(|d| !d.is_empty())
+                    .map(Path::new),
+            ),
+            lane_values: mcp
+                .provider_env
+                .map(crate::secret_mask::lane_secret_values)
+                .unwrap_or_default(),
         },
         turn,
     })
@@ -137,9 +151,11 @@ pub struct PtyTurnArgs<'x> {
 pub fn spawn_pty_turn<S: PtyTurnSink>(
     base: &TurnCommandOptions<'_>,
     a: PtyTurnArgs<'_>,
-    opts: PtyTurnOptions,
+    mut opts: PtyTurnOptions,
     sink: &mut S,
 ) -> PtyOut {
+    opts.login_probe =
+        base.harness == crate::adapter::AgentHarness::ClaudeCode && a.lane_env.is_empty();
     let plan = pty_turn_plan(
         base,
         a.lane_env,

@@ -1,4 +1,4 @@
-//! 되돌리기 어려운 명령 가려내기 — 표([`Table`])를 읽어 명령 한 줄에 **물을 것인지** 답한다. **아직 부르는 곳이 없다.**
+//! 되돌리기 어려운 명령 가려내기 — 표([`Table`])를 읽어 명령 한 줄에 **물을 것인지** 답한다. 지금은 오퍼레이터의 `turn_command_look` 이 불러 **적기만** 한다.
 //!
 //! - 표의 정본은 서버에 하나 있다(`harkroom-server` 의 `core/hard_to_undo.json`). 이 crate 는 읽는 법과 판정만 두고 표를 품지 않는다 —
 //!   표가 바뀌어도 앱을 새로 깔지 않게, 쓰는 쪽은 서버가 준 표를 [`Table::parse`] 로 읽는다.
@@ -321,6 +321,10 @@ pub fn judge(table: Option<&Table>, line: &str, scene: &Scene) -> Verdict {
     // 셸에 넘길 수 없는 글자다 — 안에서 쓰는 표지와 섞이지 않게 읽지 않는다.
     j.over |= line.contains('\0');
     j.line(line, &at);
+    if j.held && j.again {
+        // 글로 적은 치환이 값을 거쳐 실행될 수 있다. 어느 값이 어디로 가는지는 따라가지 않는다.
+        j.blind(line);
+    }
     j.net(line, &at);
     let asks = |want: Option<bool>| j.hits.iter().any(|h| h.ask == want);
     let why = if asks(Some(true)) {
@@ -413,10 +417,100 @@ struct Judge<'a> {
     brought: bool,
     /// 입력이 누구에게 갔는지 틀리게 읽기 쉬운 줄이 있다([`zsh_only`]).
     odd: bool,
+    /// 글로만 적힌 치환이 있다([`Scan::held`]).
+    held: bool,
+    /// 셸이 값을 다시 읽는 자리가 있다([`Scan::again`]).
+    again: bool,
     /// 줄에 적힌 입력 전부.
     inputs: Fed,
     /// 있으면 모든 명령이 이것을 받은 것으로 본다.
     flood: Option<Fed>,
+}
+
+/// `printf` 의 틀이 값을 수로 읽는가.
+fn counts(format: &str) -> bool {
+    format.replace("%%", "").split('%').skip(1).any(|part| {
+        let kind = part.trim_start_matches(|c: char| c.is_ascii_digit() || "-+ #.'".contains(c));
+        !kind.starts_with(['s', 'b', 'q', 'c'])
+    })
+}
+
+/// 셸이 스스로 하는 명령이 값을 셈·첨자·이름으로 다시 읽을 수 있게 적혔는가.
+fn rereads(prog: &str, args: &[Word]) -> bool {
+    let first = args.first();
+    match prog {
+        "[" | "test" | "[[" => {
+            let end = args
+                .iter()
+                .position(|w| w.is("]") || w.is("]]"))
+                .unwrap_or(args.len());
+            let args = &args[..end];
+            // 조건의 이름이 변수에 들었거나, 값 하나가 여러 낱말이 될 수 있다.
+            let hidden = match args {
+                [a] => a.open && !a.quoted,
+                [a, _] => a.open,
+                [_, a, _] => a.open,
+                [_, _, _, ..] => args.iter().any(|w| w.open),
+                [] => false,
+            };
+            let many = |w: &Word| {
+                ["$@", "$*", "[@]", "[*]"]
+                    .iter()
+                    .any(|x| w.text.contains(x))
+            };
+            (prog != "[[" && (hidden || args.iter().any(many)))
+                || args.iter().any(|w| NAMES.contains(&w.text.as_str()))
+        }
+        // 번호를 셈으로 읽는 셸이 있다.
+        "exit" | "return" | "shift" | "break" | "continue" => args.iter().any(|w| {
+            let digits = w.text.strip_prefix('-').unwrap_or(&w.text);
+            !(digits.chars().all(|c| c.is_ascii_digit()) || matches!(digits, "$?" | "$#" | "$$"))
+        }),
+        "printf" => {
+            let format = args.iter().find(|w| w.text != "--");
+            first.is_some_and(|w| w.text.starts_with("-v") || w.open && !w.quoted)
+                || format.is_some_and(|w| args.len() > 1 && (w.open || counts(&w.text)))
+        }
+        "wait" => args.iter().enumerate().any(|(i, w)| {
+            w.text.starts_with("-") && w.text != "-n" || w.open && i + 1 < args.len()
+        }),
+        "set" => args
+            .iter()
+            .any(|w| w.text.contains('A') && w.text.starts_with(['-', '+'])),
+        "export" | "local" | "unset" | "readonly" => args.iter().any(|w| {
+            let name = w.text.split('=').next().unwrap_or("");
+            let name = name.strip_suffix('+').unwrap_or(name);
+            let plain = matches!(name, "-x" | "-p" | "-f" | "-g" | "-v" | "-r" | "--")
+                || !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            !plain
+        }),
+        _ => false,
+    }
+}
+
+/// `set` 이 적힌 글을 다르게 읽게 하는 설정을 켤 수 있는가.
+fn sets_unknown(args: &[Word]) -> bool {
+    let mut it = args.iter();
+    while let Some(w) = it.next() {
+        if w.text == "--" || w.text == "-" {
+            return false;
+        }
+        if w.open || w.glob {
+            return true;
+        }
+        let Some(letters) = w.text.strip_prefix(['-', '+']) else {
+            return false;
+        };
+        let Some((_, name)) = letters.split_once('o') else {
+            continue;
+        };
+        let known = |w: &Word| !w.open && !w.glob && PLAIN_SET.contains(&w.text.as_str());
+        // `-oe 이름` 은 셸마다 다르게 읽는다.
+        if !name.is_empty() || it.next().is_some_and(|w| !known(w)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `a|b*|*c` 꼴 맞추기.
@@ -566,6 +660,62 @@ const GRAMMAR: &[&str] = &[
 const REPEATS: &[&str] = &["for", "while", "until", "select", "repeat", "function"];
 /// 뒤에 적힌 이름의 변수를 `=` 없이 바꾸는 명령.
 const SETTERS: &[&str] = &["read", "printf", "mapfile", "readarray", "getopts", "for"];
+/// 적은 글을 셈으로 읽는 비교.
+const COUNTS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
+/// 적은 글을 변수 이름이나 번호로 읽는 조건.
+const NAMES: &[&str] = &["-v", "-R", "-t"];
+/// 값을 정하면 셸이 셈으로 읽는 변수.
+const NUMBERS: &[&str] = &[
+    "RANDOM",
+    "SRANDOM",
+    "SECONDS",
+    "OPTIND",
+    "LINENO",
+    "COLUMNS",
+    "LINES",
+    "SHLVL",
+    "ERRNO",
+    "UID",
+    "EUID",
+    "GID",
+    "EGID",
+    "PPID",
+    "TTYIDLE",
+    "FUNCNEST",
+    "KEYTIMEOUT",
+    "LISTMAX",
+    "LOGCHECK",
+    "MAILCHECK",
+    "PERIOD",
+    "TMOUT",
+    "BAUD",
+    "DIRSTACKSIZE",
+    "SAVEHIST",
+    "ARGC",
+    "HIST*",
+    "REPORT*",
+    "TRY_BLOCK_*",
+    "EPOCH*",
+    "BASH*",
+    "ZSH_*",
+];
+/// 뒤의 글을 다시 풀지 않는 것으로 아는 `set -o` 의 이름.
+const PLAIN_SET: &[&str] = &[
+    "errexit",
+    "nounset",
+    "pipefail",
+    "xtrace",
+    "verbose",
+    "noglob",
+    "noclobber",
+    "allexport",
+    "errtrace",
+    "functrace",
+    "monitor",
+    "notify",
+    "physical",
+    "posix",
+];
 /// 쓰면 사라지거나 화면으로 가는 곳.
 const SINKS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
 /// mysql 클라이언트가 스스로 하는 것 — 셸을 부르거나 파일을 읽고 쓰거나 다른 서버로 옮긴다.
@@ -1406,6 +1556,8 @@ impl<'t> Judge<'t> {
             steered: false,
             brought: false,
             odd: false,
+            held: false,
+            again: false,
             inputs: Fed {
                 text: None,
                 unseen: false,
@@ -1532,6 +1684,16 @@ impl<'t> Judge<'t> {
             self.gather(&s);
         }
         let words = || s.pieces.iter().flat_map(|p| &p.words);
+        self.held |= s.held;
+        self.again |= s.again
+            || words().any(|w| {
+                let text = w.text.as_str();
+                COUNTS.contains(&text)
+                    || NUMBERS.iter().any(|n| fits(n, var_name(text)))
+                    || w.glob
+                        && text.starts_with('[')
+                        && (text.contains("]=") || text.contains("]+="))
+            });
         self.steered |= words().any(|w| {
             w.text
                 .split('=')
@@ -1847,6 +2009,7 @@ impl<'t> Judge<'t> {
         if !self.spend(size + input.text.map_or(0, str::len)) {
             return;
         }
+        self.again |= rereads(&base(&first.text), &argv[1..]);
         if GRAMMAR.contains(&first.text.as_str()) {
             return;
         }
@@ -1863,6 +2026,9 @@ impl<'t> Judge<'t> {
             self.unread = true;
         }
         let args = &argv[1..];
+        if prog == "set" && sets_unknown(args) {
+            self.blind(&joined(argv));
+        }
         if self.t.shells.contains(&prog) {
             return self.shell(&prog, args, input, at);
         }

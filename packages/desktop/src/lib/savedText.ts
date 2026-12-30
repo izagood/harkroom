@@ -1,4 +1,6 @@
-import type { SavedMessageRow } from '@harkroom/shared';
+import type { AccountView, SavedMessageRow } from '@harkroom/shared';
+import type { Translate } from '../i18n';
+import { shownHandle } from './accountNames';
 
 /** 목록 줄에 보일 두 줄치 글. 이보다 길면 CSS 가 자르기 전에 자른다. */
 const PREVIEW_MAX = 160;
@@ -25,7 +27,7 @@ export function savedPreview(body: string): string {
 export interface SavedPlaceNames {
   channels: readonly { id: string; kind?: string; name?: string | null }[];
   dms: readonly { id: string; memberIds: readonly string[] }[];
-  accounts: Record<string, { handle: string } | undefined>;
+  accounts: Record<string, Pick<AccountView, 'handle' | 'kind' | 'deleted'> | undefined>;
   meId: string | null;
 }
 
@@ -33,10 +35,10 @@ export interface SavedPlaceNames {
  * 글이 있는 곳의 이름. `null` 이면 **이름을 말하지 않는다**: 볼 수 없게 된 글은 채널 목록에 이름이
  * 아직 남아 있더라도 적지 않고, 목록에 없는 채널은 id 를 대신 적지 않는다.
  */
-export function savedPlace(row: SavedMessageRow, names: SavedPlaceNames): string | null {
+export function savedPlace(row: SavedMessageRow, names: SavedPlaceNames, t: Translate): string | null {
   if (row.message === null && !row.deleted) return null;
   const dm = names.dms.find((d) => d.id === row.channelId);
-  if (dm) return dm.memberIds.filter((id) => id !== names.meId).map((id) => names.accounts[id]?.handle ?? '…').join(', ');
+  if (dm) return dm.memberIds.filter((id) => id !== names.meId).map((id) => shownHandle(names.accounts[id], t)).join(', ');
   const channel = names.channels.find((c) => c.id === row.channelId);
   return channel?.name ? `#${channel.name}` : null;
 }

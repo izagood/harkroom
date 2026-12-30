@@ -28,7 +28,10 @@ import { useLocalOperatorId } from '../../lib/useLocalOperatorId';
 import { requestMcpFocus } from '../../lib/mcpFocus';
 import { operatorNameOf } from '../../lib/operatorName';
 import { McpServerDialog } from './McpServerDialog';
+import { isServerLoginTool } from '../../lib/mcpServerLogin';
+import { useMcpLogins } from './McpServerLogin';
 import { remoteMcpState } from '../../lib/mcpRemote';
+import { localNeedsLogin, remoteNeedsLogin } from '../../lib/mcpSignIn';
 import type { SectionId } from './sections';
 import { useT } from '../../i18n/useT';
 import { errorText } from '../../lib/errorText';
@@ -43,7 +46,7 @@ function authNeed(entry: OperatorMcpEntry): 'start' | 'again' | null {
   const st = entry.auth;
   if (!st || entry.transport === 'stdio') return null;
   if (st.state === 'expired' || st.state === 'rejected' || st.state === 'error') return 'again';
-  if (st.state === 'none' && entry.oauth) return 'start';
+  if (st.state === 'none' && localNeedsLogin(entry)) return 'start';
   return null;
 }
 
@@ -77,6 +80,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   const me = useActiveStore((s) => s.me);
   const canEdit = hasCapability(me, 'agent.privileged');
   const localOperatorId = useLocalOperatorId();
+  const logins = useMcpLogins();
   const [registry, setRegistry] = useState<McpServerRow[] | 'error' | null>(null);
   /** 이 머신의 정의. `null` = 모른다(표면 없음·읽기 실패). */
   const [local, setLocal] = useState<OperatorMcpEntry[] | null>(null);
@@ -147,6 +151,18 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
 
   const mcpServers = agent.mcpServers ?? [];
   const off = busy || disabled;
+  /** 서버 로그인으로 쓰는 도구면 그 상태 — 기기의 정의·로그인은 보지 않는다. 남의 에이전트면 그 책임자의 연결을 알 수 없다. */
+  const serverLogin = (n: string): 'ok' | 'reenable' | 'relogin' | 'none' | 'unknown' | null => {
+    const v = logins.view;
+    if (!v || !me || agent.ownerAccountId !== me.id || !isServerLoginTool(n) || !v.uses.includes(n)) return null;
+    if (logins.stale) return 'unknown';
+    const l = v.logins.find((x) => x.provider === n);
+    if (!l) return 'none';
+    if (l.state === 'relogin') return 'relogin';
+    return (v.reenable ?? []).some((r) => r.provider === n && r.agentId === agent.id) ? 'reenable' : 'ok';
+  };
+  /** 켜 둔 도구 가운데 서버 로그인으로 쓰는 것 — 그 로그인은 기기가 아니라 「외부 도구」에서 한다. */
+  const byServer = mcpServers.filter((n) => serverLogin(n) !== null);
   const definedHere = (n: string) => (local === null ? null : local.find((d) => d.name === n) ?? false);
   const kindOf = (n: string) => (Array.isArray(registry) ? registry.find((r) => r.name === n)?.credentialKind : undefined);
 
@@ -166,6 +182,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
 
   /** 켜는 이름에 그 오퍼레이터의 정의가 없을(수 있을) 때 — 켜기는 하되 그 MCP만 빼고 돈다고 말한다. */
   const warnFor = (n: string): string | null => {
+    if (serverLogin(n)) return null;
     if (where.kind === 'here' && definedHere(n) === false) return t('agents.mcp.warnNoDefinitionHere', { name: n });
     if (where.kind === 'remote') {
       const st = remoteState(n);
@@ -188,7 +205,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setError(null); setNotice(null); setWarn(null); setRestarted(false);
-    try { await fn(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { setError(explain(e)); } finally { setBusy(false); logins.reload(); }
   };
 
   const toggle = (n: string, on: boolean) => void run(async () => {
@@ -232,8 +249,22 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     <button type="button" className={LINK} data-testid={testid} onClick={() => goIntegrations(name)}>{label}</button>
   );
 
+  const serverStatus = (n: string, st: NonNullable<ReturnType<typeof serverLogin>>) => {
+    if (st === 'ok') return <span className="text-success" data-testid={`agent-mcp-ready-${n}`}>{t('agents.mcp.stateReady')}</span>;
+    if (st === 'unknown') return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${n}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
+    if (st === 'reenable') return <span className="text-warning" data-testid={`agent-mcp-reenable-${n}`}>{MARK.warn}{t('agents.mcp.reenable')}</span>;
+    return (
+      <>
+        <span className="text-danger" data-testid={`agent-mcp-auth-${n}`}>{MARK.bad}{t(st === 'relogin' ? 'agents.mcp.authWord.rejected' : 'agents.mcp.authWord.needed')}</span>
+        {link(t(st === 'relogin' ? 'agents.mcp.linkSignInAgain' : 'agents.mcp.linkSignIn'), n, `agent-mcp-link-${n}`)}
+      </>
+    );
+  };
+
   /** 줄 끝의 상태. 손이 필요 없어도 적는다 — 비워 두면 괜찮은 것과 모르는 것이 같아 보인다. */
   const status = (row: McpServerRow, on: boolean) => {
+    const server = on ? serverLogin(row.name) : null;
+    if (server) return serverStatus(row.name, server);
     const problem = trouble(row, on);
     if (problem) return problem;
     if (!on) return <span className="text-fg-subtle" data-testid={`agent-mcp-off-${row.name}`}>{t('agents.mcp.stateOff')}</span>;
@@ -295,7 +326,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       }
       if (st.kind === 'defined') {
         const a = st.entry.auth;
-        const need = st.entry.transport !== 'stdio' && (a === 'rejected' || a === 'expired' || a === 'error' || (a === 'none' && st.entry.oauth));
+        const need = st.entry.transport !== 'stdio' && (a === 'rejected' || a === 'expired' || a === 'error' || (a === 'none' && remoteNeedsLogin(st.entry)));
         if (!need) return null;
         const word = a === 'rejected' ? t('agents.mcp.authWord.rejected') : a === 'expired' ? t('agents.mcp.authWord.expired')
           : a === 'error' ? t('agents.mcp.authWord.error') : t('agents.mcp.authWord.needed');
@@ -367,7 +398,12 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
           })}
         </ul>
       )}
-      {where.kind === 'remote' && <p className="mt-2 text-meta text-fg-subtle" data-testid="agent-mcp-remote-hint">{t('agents.mcp.remoteHint', { host: where.name })}</p>}
+      {where.kind === 'remote' && <p className="mt-2 text-meta text-fg-subtle" data-testid="agent-mcp-remote-hint">
+        {[
+          ...(byServer.length === 0 || byServer.length < mcpServers.length ? [t('agents.mcp.remoteHint', { host: where.name })] : []),
+          ...(byServer.length > 0 ? [t('agents.mcp.serverLoginHint')] : []),
+        ].join(' ')}
+      </p>}
       {where.kind === 'none' && <p className="mt-2 text-meta text-fg-subtle">{t('agents.mcp.unassignedHint')}</p>}
 
       {adding && Array.isArray(registry) && (

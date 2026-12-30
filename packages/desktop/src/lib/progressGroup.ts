@@ -1,4 +1,4 @@
-import type { MessageRow } from '@harkroom/shared';
+import { isServerLine, type MessageRow } from '@harkroom/shared';
 
 /**
  * 목록의 한 자리. 보통 메시지 하나이거나, **접힌 진행 묶음**이다.
@@ -54,6 +54,8 @@ export function groupProgress(messages: MessageRow[]): Slot[] {
    */
   const open = new Map<string, Extract<Slot, { kind: 'progress' }>>();
   for (const m of messages) {
+    // 서버가 세운 알림 줄은 글쓴이의 말도 진행도 아니다 — 묶음에 넣지 않고, 열린 묶음을 끝내지도 않는다.
+    if (isServerLine(m)) { slots.push({ kind: 'message', message: m }); continue; }
     if (m.kind !== 'progress') {
       // 이 발화가 **같은 저자의 열린 진행 묶음을 끝내는가**(`endedAt` 주석). 사람의 발화는
       // 남의 묶음을 끝내지 않는다 — 저자가 같아야 한다. 한 번만 찍는다(닫으면 장부에서 뺀다).

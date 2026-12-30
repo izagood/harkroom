@@ -193,3 +193,104 @@ async fn the_shadow_counts_missing_pools_and_changes_nothing() {
         .unwrap();
     assert_eq!(before, after);
 }
+
+/// 사람이 기기에서 지운 풀 — 그 기기의 있음만 거두고, 폐기 안 된 다른 기기에 하나도 없을 때만 에이전트 할당까지 지운다.
+#[tokio::test]
+async fn a_pool_removed_by_hand_leaves_agents_only_when_no_device_has_it() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = account(&pool, "rmpool-owner").await;
+    let d1 = operator(&pool, &owner, "rmpool-d1").await;
+    let d2 = operator(&pool, &owner, "rmpool-d2").await;
+    let other = account(&pool, "rmpool-other").await;
+    let o1 = operator(&pool, &other, "rmpool-o1").await;
+    let agent: String = sqlx::query_scalar(
+        "insert into account(handle, display_name, kind) values ('rmpool-agent', 'a', 'agent') returning id::text",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let have = |n: &[&str]| frame(json!({"type": "hello", "accountPools": {"claude-code": n}}));
+    let shared = report(&pool, &d1, &have(&["rm-shared"])).await.remove(0);
+    let keep = report(&pool, &d1, &have(&["rm-keep"])).await.remove(0);
+    report(&pool, &d2, &have(&["rm-shared"])).await;
+    let foreign = report(&pool, &o1, &have(&["rm-shared"])).await.remove(0);
+    for (i, (id, default)) in [(&shared, true), (&keep, false)].into_iter().enumerate() {
+        sqlx::query(
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by, position, tier) \
+             values ($1::uuid, $2::uuid, $3, $4::uuid, $5, $5 + 1)",
+        )
+        .bind(&agent)
+        .bind(id)
+        .bind(default)
+        .bind(&owner)
+        .bind(i as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let assigned = async || -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "select credential_id::text, is_default from agent_exec_credential \
+              where agent_id = $1::uuid order by position",
+        )
+        .bind(&agent)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let both = vec![(shared.clone(), true), (keep.clone(), false)];
+    // 거두기는 그 일에 필요한 권한만 가진 역할로 돈다.
+    let write = PgPool::connect(&std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or(url))
+        .await
+        .unwrap();
+    let missing_grants =
+        harkroom_server::write::missing_in(&write, op::POOL_FORGET_PRIVILEGES, &[])
+            .await
+            .unwrap();
+    assert!(missing_grants.is_empty(), "{missing_grants:?}");
+    let forget = async |op: &str, v: Value| {
+        let removed = op::removed_pools_for(&frame(v), &["claude-code"]);
+        op::forget_removed(&write, op, &removed).await.unwrap()
+    };
+    let gone = || {
+        json!({"type": "account.pools", "accountPools": {"claude-code": []},
+        "accountPoolsComplete": ["claude-code"], "accountPoolsRemoved": {"claude-code": ["rm-shared"]}})
+    };
+
+    // 목록에서 빠지기만 한 것은 지운 것이 아니다.
+    let missing = json!({"type": "account.pools", "accountPools": {"claude-code": []},
+        "accountPoolsComplete": ["claude-code"]});
+    assert!(forget(&d1, missing).await.is_empty());
+    assert_eq!(assigned().await, both);
+
+    // d2 는 오래 꺼져 있어도 풀을 가진 기기다 — d1 에서 지워도 할당은 남는다.
+    sqlx::query(
+        "update operator set last_seen_at = now() - interval '30 days' where id = $1::uuid",
+    )
+    .bind(&d2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let done = forget(&d1, gone()).await;
+    assert_eq!((done.len(), done[0].deleted), (1, false));
+    assert_eq!(assigned().await, both);
+    // 같은 보고가 되풀이돼도(표식은 붙을 때마다 다시 온다) 다른 기기의 풀을 건드리지 않는다.
+    assert!(forget(&d1, gone()).await.is_empty());
+    assert_eq!(assigned().await, both);
+
+    // 마지막 기기에서 지우면 할당이 빠지고, 남은 줄이 기본이 된다. 남의 같은 이름 풀은 그대로다.
+    let done = forget(&d2, gone()).await;
+    assert_eq!((done.len(), done[0].deleted), (1, true));
+    assert_eq!(assigned().await, vec![(keep.clone(), true)]);
+    let left: bool =
+        sqlx::query_scalar("select exists (select 1 from exec_credential where id = $1::uuid)")
+            .bind(&foreign)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(left);
+}

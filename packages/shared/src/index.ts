@@ -1189,6 +1189,14 @@ export function countsAsReply(kind: MessageRow['kind']): boolean {
   return kind !== 'progress' && kind !== 'wake';
 }
 
+/**
+ * 뿌리의 **답글 수**(`replyCount`)에 드는 글인가 — 서버 `thread_stat.human_reply_count`(마이그 239)와 같은 기준이다:
+ * 결과 발화이고 작업 로그 칸(`work`)이 아닌 글. 칸을 모르는 글(옛 서버)은 센다.
+ */
+export function countsInReplyTotal(m: Pick<MessageRow, 'kind' | 'lane'>): boolean {
+  return countsAsReply(m.kind) && m.lane !== 'work';
+}
+
 /** 글의 칸 표지 값(`message.lane`, 마이그레이션 224의 check 와 같은 목록). */
 export type MessageLane = 'human' | 'work';
 
@@ -1724,6 +1732,86 @@ export function readLoopStall(meta: Record<string, unknown> | null | undefined):
   };
 }
 
+/** 맡긴 일이 막힌 곳 — 서버 `stuck_card.rs`(마이그레이션 310 의 단계). */
+export const STUCK_STAGES = ['checks', 'conflict', 'queue', 'review', 'merge', 'agent'] as const;
+export type StuckStage = (typeof STUCK_STAGES)[number];
+
+/** 맡긴 일이 30분 막히면 서버가 세우는 카드의 표지(`meta.stuckCard`). 서버만 싣는다. */
+export interface StuckCard {
+  stage: StuckStage;
+  /** 담당이 멈춘 까닭 — `stage` 가 `agent` 일 때만. */
+  why?: 'silent' | 'failed' | 'quota';
+  /** 카드를 세울 때까지 막힌 분. */
+  minutes: number;
+  /** 같은 막힘으로 다시 묻는 카드다. */
+  again: boolean;
+  /** 카드의 에이전트가 사용 한도에 걸려 있다. `quotaUntil` 은 풀리는 때(ISO). */
+  quota: boolean;
+  quotaUntil?: string;
+  pr?: { repo: string; number: number };
+  /** 작업 스레드의 머리 글. */
+  threadId?: string;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 PR·작업 스레드를 뺐다. */
+  hidden: boolean;
+  /** 답하기 전에 서버가 닫았다 — `resolved` 막힌 곳이 풀림 · `over` 일이나 PR 이 끝남. */
+  ended?: 'resolved' | 'over';
+}
+
+/** 막힌 분·PR 번호 — 회차가 아니라 천을 쉽게 넘는다([`loopCount`]의 상한을 쓰지 않는다). */
+const positiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+
+/** 막힘 카드의 표지를 읽는다. 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다. */
+export function readStuckCard(meta: Record<string, unknown> | null | undefined): StuckCard | null {
+  const s = meta?.stuckCard as Record<string, unknown> | undefined;
+  if (!s || typeof s !== 'object') return null;
+  if (!(STUCK_STAGES as readonly unknown[]).includes(s.stage) || !positiveInt(s.minutes)) return null;
+  const pr = s.pr as { repo?: unknown; number?: unknown } | undefined;
+  return {
+    stage: s.stage as StuckStage, minutes: s.minutes, again: s.again === true, quota: s.quota === true, hidden: s.hidden === true,
+    ...(s.why === 'silent' || s.why === 'failed' || s.why === 'quota' ? { why: s.why } : {}),
+    ...(typeof s.quotaUntil === 'string' && Number.isFinite(Date.parse(s.quotaUntil)) ? { quotaUntil: s.quotaUntil } : {}),
+    ...(pr && typeof pr.repo === 'string' && positiveInt(pr.number) ? { pr: { repo: pr.repo, number: pr.number } } : {}),
+    ...(typeof s.threadId === 'string' && /^[0-9a-fA-F-]{36}$/.test(s.threadId) ? { threadId: s.threadId } : {}),
+    ...(s.ended === 'resolved' || s.ended === 'over' ? { ended: s.ended } : {}),
+  };
+}
+
+/** 조용할 때 한 줄(`meta.quietLine`) — 맡긴 일이 막히지 않고 도는데 스레드가 조용하면 서버가 세운다(`core/report_post.rs`). */
+export interface QuietLine {
+  /** 도는 분. */
+  minutes: number;
+  /** 작업 채널을 못 보는 사람이 있을 수 있어 아래 칸을 뺐다. */
+  hidden: boolean;
+  /** 담당 에이전트의 계정 id. */
+  agentId?: string;
+  /** 도는 까닭 — `turn` 턴이 돈다 · `ci` PR 의 CI 가 돈다. */
+  why?: 'turn' | 'ci';
+  /** 담당의 마지막 진행 줄과 그때부터 줄이 설 때까지의 분. */
+  last?: { text: string; minutes: number };
+}
+
+/** 조용할 때 한 줄의 표지를 읽는다. 분이 없으면 `null` — 그때 화면은 서버 본문을 그린다. 가린 줄의 나머지 칸은 실려 와도 읽지 않는다. */
+export function readQuietLine(meta: Record<string, unknown> | null | undefined): QuietLine | null {
+  const q = meta?.quietLine as Record<string, unknown> | undefined;
+  if (!q || typeof q !== 'object' || !positiveInt(q.minutes)) return null;
+  if (q.hidden === true) return { minutes: q.minutes, hidden: true };
+  const last = q.last as { text?: unknown; minutes?: unknown } | undefined;
+  return {
+    minutes: q.minutes, hidden: false,
+    ...(typeof q.agentId === 'string' ? { agentId: q.agentId } : {}),
+    ...(q.why === 'turn' || q.why === 'ci' ? { why: q.why } : {}),
+    ...(last && typeof last.text === 'string' && positiveInt(last.minutes) ? { last: { text: last.text, minutes: last.minutes } } : {}),
+  };
+}
+
+/**
+ * 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」. 종류는 `progress` 지만 글쓴이가 일하는 중이라는
+ * 뜻이 아니다. 진행 묶음과 작업 로그에 넣지 않고 본문만 한 줄로 그린다.
+ */
+export function isServerLine(m: Pick<MessageRow, 'kind' | 'meta'>): boolean {
+  return m.kind === 'progress' && (!!m.meta?.quietLine || !!m.meta?.stuckResolved);
+}
+
 /** 대기 줄의 「확인함 · 새로 없음」 표시. 러너가 달고, 서버가 그 시각을 적고, 화면이 그린다 — 줄 주인이 단 것만 뜻이 있다. */
 export const WAKE_CHECKED_EMOJI = '✅';
 
@@ -1824,6 +1912,8 @@ export interface FailureMeta {
      * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
      *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
      * - `canceled`: 사람이 그 턴을 멈췄다. 고장이 아니라 사람이 정한 끝이다 — 🚨 가 아니라 「멈춤」으로 센다.
+     * - `rate_limited`: 입력에만 있는 표지 — 모델 회사의 429 로 러너가 이 부름을 접었다. 서버가 대기 줄·예약을 세우고, 글의 meta 에는
+     *   싣지 않는다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1834,6 +1924,11 @@ export interface FailureMeta {
      * 바로 가는 데 쓴다. 고정이 없거나 줄이 지워졌으면 없다. 이름·주소는 싣지 않는다.
      */
     credentialId?: string;
+    /**
+     * 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳.
+     * `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지 않은 것일 때만 있다.
+     */
+    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent'; holdsTier?: true };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -1852,7 +1947,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled', 'rate_limited'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 
@@ -3184,7 +3279,13 @@ export interface AutomationGithubTrigger {
 /** 범용 hook(065) — GitHub Actions 의 curl 한 줄, CI, Jira 등. 필터 없이 들어오면 돈다. */
 export interface AutomationWebhookTrigger { kind: 'webhook' }
 
-export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger;
+/**
+ * 같은 원인의 실패가 `channelIds` 에서 되풀이되면. 적은 채널만 센다. 부를 에이전트는 본문 맨 앞의 `@handle` 이다.
+ * 서버가 `GET /automations` 에 `failureTrigger: true` 를 실을 때만 새로 저장할 수 있고, `failureTriggerCalls: true` 가 없으면 세기만 하고 부르지 않는다.
+ */
+export interface AutomationFailureTrigger { kind: 'failure'; channelIds: string[] }
+
+export type AutomationTrigger = AutomationSchedule | AutomationGithubTrigger | AutomationWebhookTrigger | AutomationFailureTrigger;
 export type AutomationTriggerKind = AutomationTrigger['kind'] | 'manual';
 
 export interface AutomationView {
@@ -3214,6 +3315,21 @@ export interface AutomationView {
    * 한 번도 안 돌았으면 null. 옛 서버는 안 준다(undefined).
    */
   lastRun?: AutomationLastRun | null;
+}
+
+/**
+ * 이미 있는 자동화의 수정 제안(`GET /automations` 의 `edits`). null 인 칸은 「그대로」다. 다시 제안하면 `id` 가 바뀌고, 승인·거절은 본 `id` 에만 듣는다.
+ */
+export interface AutomationEditView {
+  id: string;
+  automationId: string;
+  proposedBy: string;
+  name: string | null;
+  body: string | null;
+  channelId: string | null;
+  trigger: AutomationTrigger | null;
+  debounceSec: number | null;
+  createdAt: string;
 }
 
 export interface AutomationLastRun {
@@ -3484,8 +3600,8 @@ export interface ThreadPlanView {
   holds?: Record<string, ThreadPlanHold>;
 }
 
-/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도). */
-export const PLAN_QUOTA_WAITS = ['key_cap', 'quota'] as const;
+/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도) · `rate_limit`(모델 회사의 429). */
+export const PLAN_QUOTA_WAITS = ['key_cap', 'quota', 'rate_limit'] as const;
 export type PlanQuotaWait = (typeof PLAN_QUOTA_WAITS)[number];
 
 export interface ThreadPlanHold {
@@ -3557,6 +3673,9 @@ export interface WorkspaceSkillView {
   /** 쓰기 검사(서버 080)에 걸린 제안이면 그 시각과 이유. 옛 서버는 주지 않는다. */
   flaggedAt?: string | null;
   flagReason?: string | null;
+  /** 에이전트가 바로 쓴 본문을 사람이 아직 확인하지 않았으면 그때부터의 시각과, 마지막으로 확인된 본문(없으면 null). 옛 서버는 주지 않는다. */
+  unconfirmedAt?: string | null;
+  confirmedBody?: string | null;
 }
 
 /**

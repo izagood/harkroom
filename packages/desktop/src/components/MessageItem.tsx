@@ -3,9 +3,10 @@ import { SecretNoticeAction } from './SecretNoticeAction';
 import { MergeDenialPanel } from './MergeDenialPanel';
 import { PermissionOncePanel } from './PermissionOncePanel';
 import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
+import { SettingAskCard, readSettingAsk } from './SettingAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
+import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { planTone } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
@@ -22,16 +23,20 @@ import { WorkLogFold } from './WorkLogFold';
 import { threadStateFromFacts, isBlocking, threadStateLabel } from '../lib/threadState';
 import { waitChainFromLinks, chainEnds } from '../lib/waitChain';
 import { FailureCard } from './FailureCard';
+import { bodyRepeatsHarnessError } from '../lib/harnessError';
 import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
 import { A2uiView } from './A2uiView';
-import { Reactions, statusForViewer, statusLabelKey } from './Reactions';
+import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
+import { useElsewhereState } from '../lib/elsewhereStates';
+import { overriddenBy } from '../lib/elsewhereWork';
 import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
 import { TerminalChip } from './TerminalChip';
 import { WakeRow } from './WakeRow';
+import { ServerLineRow } from './ServerLineRow';
 import { NotifiedGapRow } from './NotifiedGapRow';
 import { CallGapRow } from './CallGapRow';
 import { SavedIcon } from './RailIcons';
@@ -41,12 +46,12 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { MessageEditBox } from './MessageEditBox';
 import { bodyAsHandles, displayBody } from '../lib/mention';
 import { bodyForLineCard } from './MandateLineBody';
-import { selectAccountNames, type AccountNames } from '../lib/accountNames';
+import { selectAccountNames, shownHandle, type AccountNames } from '../lib/accountNames';
 import { accountOpen } from '../lib/accountOpen';
-import { stampLabel } from '../lib/day';
+import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText } from '../lib/systemText';
+import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -217,14 +222,16 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
   const ownerAsk = readOwnerAsk(message.meta);
+  const settingAsk = readSettingAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
-  const shownBody = ownerAsk ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
+  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
   const systemLine = systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
-    ?? planStallText(message, accounts, t, locale);
+    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale);
   const planReady = planReadyTitles(message);
 
   /**
@@ -260,6 +267,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
+  /** 설정을 바꾸거나 되돌린 줄 — 「기록」이 그 묶음의 변경 기록을 연다. */
+  const settingChange = isSystem ? message.meta.settingChange as { batchId?: unknown } | null | undefined : null;
+  const settingBatch = typeof settingChange?.batchId === 'string' ? settingChange.batchId : null;
   /**
    * 스킬 제안 알림에서 승인 화면으로 가는 진입점(#311 요구 5).
    *
@@ -370,12 +380,15 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    *
    * 생존은 `connected` 가 false 면 '모른다'다 — `ThreadPanel` 과 같은 규약.
    */
-  const summaryState = useMemo(() => threadStateFromFacts({
+  const elsewhere = useElsewhereState(message.id);
+  const ownState = useMemo(() => threadStateFromFacts({
     row: message,
     myAccountId: myId,
     isAgent: (id) => accounts[id]?.kind === 'agent',
     live: connected ? new Set(online) : null,
   }), [message, myId, accounts, connected, online]);
+  // 다른 스레드에 남은 일이 있으면 「끝남」이라 하지 않는다 — 스레드 머리의 칩과 같은 차례다.
+  const summaryState = ownState && (overriddenBy(ownState, elsewhere) ?? ownState);
 
   /**
    * **말 슬롯**(identity 문서 Task 13) — "누가 누구를 기다린다".
@@ -391,6 +404,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
       links: message.openAskLinks ?? null,
       myAccountId: myId,
       live: connected ? new Set(online) : null,
+      isPerson: (id) => accounts[id]?.kind === 'human',
     });
     const e = chain ? chainEnds(chain) : null;
     /**
@@ -399,7 +413,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
      * 화면이 **자기가 그린 문장과 다른 강조**를 준다. 같은 재료에서 나온 판정을 쓴다.
      */
     return e && chain ? { ...e, mine: chain.end === 'me' } : null;
-  }, [message.openAskLinks, myId, connected, online]);
+  }, [message.openAskLinks, myId, accounts, connected, online]);
 
   /** 이름을 부르는 유일한 자리. 모르면 `…` 다 — 없는 이름을 지어내지 않는다. */
   const nameOf = (id: string): string => accounts[id]?.handle ?? '…';
@@ -415,8 +429,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 고른다.
    */
   // 상태 리액션이 있으면 칩과 같은 값을 읽는다 — 집계(`summaryState`)는 목록을 다시 받아야 바뀌어 칩과 다른 말을 한다.
-  const chipStatus = message.statusReaction && !message.threadRootId
+  const ownStatus = message.statusReaction && !message.threadRootId
     ? statusForViewer(message.statusReaction, message, myId, (id) => accounts[id]?.kind === 'agent') : null;
+  const chipStatus = ownStatus && (statusWithElsewhere(ownStatus, elsewhere) ?? ownStatus);
   const summaryBlocks = chipStatus ? chipStatus.status === 'my-turn' || chipStatus.status === 'stuck' : summaryState !== null && isBlocking(summaryState);
   const summaryText = ((): string => {
     const count = t('message.summary.replies', { count: message.replyCount ?? 0 });
@@ -573,6 +588,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * "에이전트끼리는 접는다"(규칙 04)가 이기고, 사람을 막는 말이 아니므로 그대로 둔다.
    */
   if (message.kind === 'wake') return <WakeRow message={message} />;
+  if (isServerLine(message)) return <ServerLineRow message={message} />;
 
   const menuItems = [
     // 링크 복사와 담기는 **툴바로 올라갔다**(2026-09-09) — 같은 일에 문을 둘 두면
@@ -720,7 +736,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
         최대폭과는 다른 문제다.
       */}
       <div data-testid="message-body-column" className="min-w-0 max-w-[1422px] flex-1">
-        {systemShape !== 'record' && (<div className="flex items-baseline gap-2">
+        {/* 좁은 칸(스레드를 연 채널 200px)에서는 줄을 바꾼다 — 줄이면 시각과 「자동」이 글자마다 쪼개진다. */}
+        {systemShape !== 'record' && (<div className="flex flex-wrap items-baseline gap-2 gap-y-0">
           {/* `data-testid` 를 두는 이유는 위 `author-gutter` 와 같다: 이 자리가 **작성자**의
               것이라는 사실을 회귀선이 클래스 문자열로 더듬지 않게 한다. 아바타(`Identity`)도
               handle 을 sr-only 로 내보내므로 글자로 찾으면 두 곳이 걸려, 이름줄이 다른
@@ -746,7 +763,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             <button
               type="button"
               data-testid="author-name"
-              className="cursor-pointer text-name font-semibold hover:underline"
+              className="cursor-pointer text-left text-name font-semibold hover:underline"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
               // 접근 가능한 이름 앞에 **작성자**를 붙인다. 자기 이름을 부르는 말
               // (`@someone` 이 쓴 "@someone 확인했다")에서는 이름줄 버튼과 본문 멘션 칩이
@@ -755,13 +772,13 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               // 빨개졌다: `mentionClick.test.tsx` 의 `getByRole` 이 둘을 찾았다).
               aria-label={t('message.authorLabel', { name: authorOpen.label })}
               onClick={authorOpen.run}
-            >{author?.handle ?? '…'}</button>
+            >{shownHandle(author, t)}</button>
           ) : (
             <span
               data-testid="author-name"
               className="text-name font-semibold"
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
-            >{author?.handle ?? '…'}</span>
+            >{shownHandle(author, t)}</span>
           )}
           {/* 설정과 어긋난 모델(#600). 배지가 아니라 **경고**다 — 이 자리에 무언가 서 있는
               것 자체가 "확인해 봐라"는 뜻이고, 무엇을 확인하는지는 hover 가 말한다.
@@ -778,7 +795,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           {automation && (
             <span
               data-testid="automation-chip"
-              className="rounded-sm border border-border px-1 text-meta text-fg-subtle"
+              className="shrink-0 whitespace-nowrap rounded-sm border border-border px-1 text-meta text-fg-subtle"
               title={automation.initiatedBy
                 // 에이전트가 돌린 회차(082) — 글은 소유자 이름이지만 누가 눌렀는지는 여기서 말한다.
                 ? t('message.automation.tooltipByAgent', {
@@ -821,7 +838,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             </span>
           )}
           {avcsType && <span className="rounded-sm bg-warning-surface-strong px-1 text-meta text-warning">{avcsType}</span>}
-          <span className="text-meta text-fg-muted">{time}</span>
+          {/* 좁으면 날짜와 시각 사이에서만 꺾인다. */}
+          <span data-testid="message-time" className="break-keep text-meta text-fg-muted">{wrapBeforeClock(time, timeLabel(message.createdAt, locale))}</span>
           {message.editedAt && <span className="text-meta text-fg-muted">{t('chat.message.edited')}</span>}
           {/*
             **담아 둔 표식**(요청 2026-09-09, B안 2026-10-14). `⋯` 메뉴를 열어야만 알 수 있던
@@ -892,7 +910,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 계획판 ready 줄(P6) — 제목이 있으면 「단계 n개:」 머리 + 제목만(id 는 제목이 없을 때만 대신, designer 2).
                        제목은 남이 쓴 글이라 meta 에만 온다. React 텍스트로만 그린다(멘션·링크·마크다운으로 풀지 않음). */
                     ? <>
-                        {t('plan.readyHead', { n: planReady.length })}{' '}
+                        {t('plan.readyHead', { count: planReady.length })}{' '}
                         {planReady.map(({ id, label }, i) => (
                           <span key={id} data-testid="plan-ready-title">{i > 0 && ' · '}{label}</span>
                         ))}
@@ -901,6 +919,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
+                  {settingBatch && onOpenSettings && <>{' · '}<button type="button" data-testid="setting-change-open"
+                    className="text-link underline underline-offset-2" onClick={() => onOpenSettings('setting-changes', settingBatch)}>{t('settingChanges.open')}</button></>}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
                   {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
                     /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
@@ -935,7 +955,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
             {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
             {ownerAsk && <OwnerAskCard message={message} ask={ownerAsk} />}
-            {!serverCard && !ownerAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
+            {settingAsk && <SettingAskCard message={message} ask={settingAsk} />}
+            {!serverCard && !ownerAsk && !settingAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
             {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}

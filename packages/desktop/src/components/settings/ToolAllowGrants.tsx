@@ -17,6 +17,7 @@ import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/en';
 import { isRouteMissing } from '../../lib/threadTurns';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { PlaceRows, rowPlace } from '../GrantPlace';
 
 export const TOOL_CAP = 'tool.allow' as const;
 const DAY = 86_400_000;
@@ -63,6 +64,24 @@ const DANGER: readonly ToolRuleWarning[] = ['runs_arbitrary', 'executes_in_workl
 export function looksCardGranted(g: GrantRow): boolean {
   if (g.expiresAt === null) return false;
   return Math.abs(Date.parse(g.expiresAt) - Date.parse(g.grantedAt) - CARD_TTL_MS) < 10 * 60_000;
+}
+
+/** 위치에 묶이거나 묶여야 하는 줄. 다시 주기는 위치 없이 명령만 보내므로 이런 줄에는 두지 않는다. */
+function placeMatters(g: GrantRow): boolean {
+  return !!g.repoPath || (g.placeState !== undefined && g.placeState !== 'none');
+}
+
+/** 위치로 본 상태 한 줄. 만료된 줄에는 부르지 않는다. */
+function PlaceStateLine({ g, broad }: { g: GrantRow; broad: boolean }) {
+  const t = useT();
+  if (g.placeState !== 'anywhere' && g.placeState !== 'closed') return null;
+  const any = g.placeState === 'anywhere';
+  const key = any ? 'anywhere' : broad ? 'closedBroad' : 'closed';
+  return (
+    <span className={`mt-0.5 block break-keep [overflow-wrap:anywhere] ${any ? 'text-warning' : 'text-fg'}`} data-testid="tool-allow-place-state" data-state={g.placeState}>
+      {any ? '⚠' : '✗'} <b className="font-semibold">{t(`toolAllow.place.${key}.head`)}</b> — {t(`toolAllow.place.${key}.why`)}
+    </span>
+  );
 }
 
 export function WarnBadges({ warnings }: { warnings: readonly ToolRuleWarning[] }) {
@@ -142,12 +161,19 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
         const soon = left !== null && left < 7 * DAY;
         // [30일로] — 카드로 받은 줄, 상한 밖에 남은 위험 줄(지적 2), 끝났거나 7일 안으로 남은 줄. 설정에서 30일로 준 줄에는 하루 뒤에도 달지 않는다.
         const short = looksCardGranted(g) || uncapped || expired || soon;
+        const place = rowPlace(g);
+        // 위치 없이 앞부분만 적어 준 허락 — 위치에 묶는 서버에서는 다시 살아나지 않아 기한이 뜻을 잃는다.
+        const broad = !place && rule.endsWith(':*)');
+        const dead = !expired && g.placeState === 'closed';
+        const canRenew = canGrant && short && !placeMatters(g) && (whose === null || whose === 'mine');
         return (
-          <li key={g.principal ? g.id ?? g.scope : g.scope} className={`grid grid-cols-1 gap-x-3 gap-y-1 px-2 py-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'}`}
+          <li key={g.id ?? g.scope} className={`grid grid-cols-1 gap-x-3 gap-y-1 px-2 py-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'} ${dead ? 'bg-surface-sunken' : ''}`}
             data-testid={`agent-tool-allow-${rule}`} data-expired={expired || undefined}>
             <span className="min-w-0 break-all">
-              <span className="font-mono">{rule}</span>
+              <span className={`font-mono ${dead ? 'line-through' : ''}`}>{rule}</span>
               <WarnBadges warnings={warnings} />
+              {place && <PlaceRows place={place} />}
+              {!expired && <PlaceStateLine g={g} broad={broad} />}
               {whose && (
                 <span data-testid={`tool-allow-for-${g.id ?? rule}`} data-whose={whose} className="mt-0.5 block break-keep text-fg-muted">
                   {whose === 'mine' ? t('toolAllow.for.mine') : whose === 'unknown' ? t('toolAllow.for.unknown')
@@ -161,7 +187,7 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
             </span>
             <span className="text-fg-subtle">
               {/* 만료 없음은 주황 — 잊힌 채 남는 줄이 눈에 걸리게(「마지막 사용」이 없는 동안 남은 표지다). */}
-              {g.expiresAt === null
+              {dead && broad ? '—' : g.expiresAt === null
                 ? <span className="text-warning" data-testid={`tool-allow-no-expiry-${rule}`}>{t('agents.grants.noExpiry')}</span>
                 : expired ? t('agents.grants.expired') : (
                   <span className={soon ? 'text-warning' : undefined} data-testid={soon ? `tool-allow-soon-${rule}` : undefined}>
@@ -170,22 +196,22 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
                   </span>
                 )}
               {/* 상한(#1687) 전에 만료 없이 들어간 위험 규칙 줄 — 서버는 이제 이런 줄을 새로 받지 않는다(security 지적 2). */}
-              {uncapped && (
-                <span className="mt-0.5 block text-warning" data-testid={`tool-allow-uncapped-${rule}`}>{t('toolAllow.uncappedWarning')}</span>
+              {uncapped && !dead && (
+                <span className="mt-0.5 block text-warning" data-testid={`tool-allow-uncapped-${rule}`}>{t(canRenew ? 'toolAllow.uncappedWarning' : 'toolAllow.uncappedRevoke')}</span>
               )}
               {looksCardGranted(g) && (
                 <span className="ml-2 rounded-row bg-accent-surface px-1 text-accent-text" data-testid={`tool-allow-card-${rule}`}>{t('toolAllow.viaCard')}</span>
               )}
             </span>
             <span className="flex gap-2 sm:justify-end">
-              {canGrant && short && (whose === null || whose === 'mine') && (
+              {canRenew && (
                 <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50" disabled={off}
                   aria-label={t('toolAllow.renewAria', { rule })} onClick={() => onRenew(g)}>
                   {expired ? t('toolAllow.renewAgain30d') : t('toolAllow.renew30d')}
                 </button>
               )}
               {/* 사람마다 줄이 따로인데 id 가 없으면 이 줄만 거둘 길이 없다. */}
-              {canRevoke && (!g.principal || g.id) && (
+              {canRevoke && ((!g.principal && !place) || g.id) && (
                 <button className="rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:text-danger disabled:opacity-50" disabled={off}
                   aria-label={t('toolAllow.revokeAria', { rule })} onClick={() => onRevoke(g)}>
                   {t('agents.grants.revoke')}
@@ -214,6 +240,7 @@ export function ToolAllowRows({ rows, kept, onClear, ...list }: Parameters<typeo
   const live = rows.filter((g) => !isExpired(g, now));
   const button = 'rounded-row border border-border px-2 py-0.5 text-meta text-fg hover:bg-surface-sunken disabled:opacity-50';
   return (<>
+    {live.some((g) => g.repo && g.repoPath) && <p className="mt-1 text-meta text-fg-muted" data-testid="tool-allow-branches">· {t('toolAllow.place.branches')}</p>}
     {live.length > 0 && <ToolAllowList rows={live} {...list} />}
     {expired.length > 0 && (
       <div data-testid="tool-allow-expired" className="mt-2">
@@ -242,11 +269,39 @@ export async function clearExpiredToolAllows(agentId: string): Promise<number> {
   } catch (err) {
     if (!isRouteMissing(err)) throw err;
     const now = Date.now();
-    const expired = (await getController().listGrants(agentId)).filter((g) => g.capability === TOOL_CAP && isExpired(g, now));
+    const rows = (await getController().listGrants(agentId)).filter((g) => g.capability === TOOL_CAP);
+    const expired = rows.filter((g) => isExpired(g, now));
     const old = expired.filter((g) => isExpired(g, now - DAY));
-    for (const g of old) await getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+    for (const g of old) await revokeToolAllow(agentId, g, rows);
     return expired.length - old.length;
   }
+}
+
+/** 명령 허용 한 줄을 거둔다. 명령과 채널로 거두면 같은 명령의 줄이 모두 지워지므로, 줄이 여럿일 수 있으면 줄 id 로 그 줄만 거둔다. */
+export function revokeToolAllow(agentId: string, g: GrantRow, rows: readonly GrantRow[]): Promise<void> {
+  const shared = rows.filter((r) => r.scope === g.scope).length > 1;
+  if (g.id && (g.hidden || g.principal || g.repoPath || shared)) return getController().deleteGrantById(agentId, g.id);
+  // 위치가 적힌 줄을 명령으로 거두면 다른 폴더의 허락까지 지워진다 — 줄 id 가 없으면 거두지 않는다.
+  if (g.repoPath) return Promise.reject(new Error('grant id missing'));
+  return getController().deleteGrant(agentId, TOOL_CAP, g.scope);
+}
+
+/** 거두기 창의 글 — 어느 폴더의 허락인지와, 거둔 뒤에도 남는 같은 명령의 허락. */
+export function ToolRevokeDetail({ g, rows, handle }: { g: GrantRow; rows: readonly GrantRow[]; handle: string }) {
+  const t = useT();
+  const place = rowPlace(g);
+  const now = Date.now();
+  const rest = g.hidden ? [] : rows.filter((r) => r !== g && !r.hidden && r.scope === g.scope && !isExpired(r, now));
+  if (!place) return <>{t(rest.some((r) => r.repoPath) ? 'toolAllow.place.revokeAnywhere' : 'toolAllow.revokeDetail', { handle })}</>;
+  return (
+    <span className="flex flex-col gap-2">
+      <PlaceRows place={place} />
+      <span>{t('toolAllow.place.revokeOne')}</span>
+      {rest.some((r) => r.placeState === 'anywhere') && (
+        <span className="text-warning" data-testid="tool-revoke-remains">⚠ {t('toolAllow.place.revokeRemains')}</span>
+      )}
+    </span>
+  );
 }
 
 /** 30일 다시 주기 — 같은 scope 에 PUT 하면 서버가 만료·준 사람을 새 값으로 바꾼다. */
@@ -359,7 +414,7 @@ export function ToolAllowForm({ agent, off, run, onCancel }: {
       {confirmNone && (
         <ConfirmDialog
           title={t('toolAllow.confirmNoneTitle', { handle: agent.handle })}
-          detail={t('toolAllow.confirmNoneDetail', { n: String(good.length * picked.length) })}
+          detail={t('toolAllow.confirmNoneDetail', { count: good.length * picked.length })}
           confirmLabel={t('toolAllow.confirmNoneButton')}
           cancelLabel={t('agents.grants.cancel')}
           detailKind="note"

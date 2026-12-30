@@ -924,8 +924,19 @@ pub fn spawn_server_link(
             },
             |m| m.oauth(),
         );
+        // 갱신이 돌기 전에 단다 — 서버로 옮긴 도구인지 듣기 전에는 갱신하지 않는다.
+        let login_gate = std::sync::Arc::new(crate::mcp_login_move::Gate::default());
+        let held = std::sync::Arc::clone(&login_gate);
+        oauth.set_held(Box::new(move |name: &str| held.holds(name)));
+        let move_oauth = std::sync::Arc::clone(&oauth);
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
+        let server_managed = std::sync::Arc::new(crate::turn_mcp_tokens::ServerManaged::load(
+            crate::turn_mcp_tokens::managed_path(&operator_dir),
+        ));
+        let turn_oauth = std::sync::Arc::clone(&oauth);
+        let turn_managed = std::sync::Arc::clone(&server_managed);
+        let turn_claude = mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf));
         let missing_mcp = crate::community::MissingMcp::default();
         let started_missing = std::sync::Arc::clone(&missing_mcp);
         let deps = SystemDeps {
@@ -938,6 +949,7 @@ pub fn spawn_server_link(
             mcp_registry: operator_dir.join("mcp-servers.json"),
             claude_config: mcp.and_then(|m| m.claude_config_path().map(Path::to_path_buf)),
             oauth,
+            server_managed,
             missing_mcp: std::sync::Arc::clone(&missing_mcp),
             mcp_dir: operator_dir.join("mcp"),
             // 셸 글(hook 명령·허용 규칙·지시문)에 들어간다 — Windows 드라이브 경로는 `/` 로(Git Bash 가 `\` 를 푼다).
@@ -987,6 +999,23 @@ pub fn spawn_server_link(
             operator_dir.join("mcp"),
             Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
         ));
+        let names = std::sync::Arc::clone(&frames);
+        let turn_mcp = std::sync::Arc::new(crate::turn_mcp_tokens::TurnMcpTokens::new(
+            turn_managed,
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+            turn_oauth,
+            operator_dir.join("mcp-servers.json"),
+            turn_claude,
+            operator_dir.join("mcp"),
+        ));
+        let _ = bridge.turn_mcp.set(std::sync::Arc::clone(&turn_mcp));
+        crate::mcp_login_move::start(crate::mcp_login_move::Mover::new(
+            login_gate,
+            move_oauth,
+            turn_mcp,
+            crate::mcp_login_move::http(to_server.clone(), base_url.clone(), token.clone()),
+            Box::new(crate::mcp_oauth::revoke_login),
+        ));
         frames
     };
     // PR 감시 폴러는 배정이 선 뒤에 띄운다 — 서버가 이 오퍼레이터에 배정한 에이전트만 묻는다(로컬 설정에만 남은 칸은 403 만 받는다).
@@ -1005,6 +1034,7 @@ pub fn spawn_server_link(
         log: std::sync::Arc::new(|line: &str| eprintln!("{line}")),
         hello: hello_gen.clone(),
         denied: std::sync::Arc::default(),
+        compared: std::sync::Arc::default(),
     }
     .start();
     let local_of = {
@@ -1050,6 +1080,9 @@ pub fn spawn_server_link(
                     .agent_entry(agent_id)?
                     .get("providerLane")
                     .and_then(crate::local_agents::read_provider_lane_config)
+            }
+            fn model_reachable(&self, base_url: &str, env: &[(String, String)]) -> bool {
+                crate::model_reach::reachable(base_url, env)
             }
         }
         let _ = bridge.lane.set(std::sync::Arc::new(Lane {
@@ -1310,6 +1343,7 @@ pub fn spawn_server_link(
             account_pools,
             account_pool_sizes,
             account_pools_complete,
+            account_pools_removed,
             pool_harnesses,
             ..
         } = &mut hello
@@ -1330,6 +1364,7 @@ pub fn spawn_server_link(
             *account_pools = Some(report.0);
             *account_pool_sizes = Some(Box::new(report.1));
             *account_pools_complete = Some(report.2);
+            *account_pools_removed = Some(report.3).filter(|r| !r.is_empty()).map(Box::new);
         }
         hello
     });
@@ -1608,6 +1643,7 @@ pub fn spawn_server_link(
         eprintln!("서버 프레임(아직 처리 안 함): {ty}");
     });
     let self_url = base_url.clone();
+    let close_owner = std::sync::Arc::clone(&owner);
     let self_token = token.clone();
     let handle_token = token.clone();
     let handle_link = link.clone();
@@ -1640,17 +1676,25 @@ pub fn spawn_server_link(
         open_frames.reset_synced();
         lock_claims(&open_claims).on_open();
         // 소유자는 붙을 때마다 새로 읽는다(TS selfOwner) — 그 사이 온 personal assign 은 답을 기다린다.
-        owner.begin();
-        let (owner, u, t, tr) = (
+        // 못 읽으면 이 연결이 사는 동안 간격을 두고 다시 묻고, 읽으면 그 사이 거절한 배정을 다시 본다.
+        let turn = owner.begin();
+        let (owner, u, t, tr, frames) = (
             std::sync::Arc::clone(&owner),
             self_url.clone(),
-            self_token.get(),
+            self_token.clone(),
             to_server.clone(),
+            std::sync::Arc::clone(&open_frames),
         );
         let _ = std::thread::Builder::new()
             .name("operators-self".into())
             .spawn(move || {
-                owner.set(crate::community::read_self(tr.as_ref(), &u, &t));
+                crate::community::read_owner_until_known(
+                    &owner,
+                    turn,
+                    &|| crate::community::read_self(tr.as_ref(), &u, &t.get()),
+                    &std::thread::sleep,
+                    &|| frames.recheck(),
+                );
             });
         // 재접속 사이에 놓친 세션 목록을 다시 낸다(TS community.ts onOpen).
         mux.resync();
@@ -1660,6 +1704,7 @@ pub fn spawn_server_link(
     }));
     opts.on_close = Some(Box::new(move |reason: &str| {
         close_frames.reset_synced();
+        close_owner.stop();
         // 다음 연결의 hello 가 다시 싣는다 — 그 전에는 다시 올리지 않는다.
         *close_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = None;
         eprintln!("서버와 끊겼다: {base_url} — {reason}");

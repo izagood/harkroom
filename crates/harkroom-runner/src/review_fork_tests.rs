@@ -292,6 +292,8 @@ fn args_golden_matches_ts() {
         "high",
         "--append-system-prompt-file",
         "/c",
+        "--settings",
+        r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#,
         "--permission-mode",
         "dontAsk",
         "--allowedTools",
@@ -332,7 +334,6 @@ fn args_drop_original_allow_deny_and_settings() {
         "Edit(deny-b)",
         "Bash(allow-x:*)",
         "{\"hooks\":{}}",
-        "--settings",
         "--allowed-tools=Bash(eq-form:*)",
         "--tools",
         "Read",
@@ -343,6 +344,13 @@ fn args_drop_original_allow_deny_and_settings() {
         );
     }
     assert_eq!(args.iter().filter(|a| *a == "--allowedTools").count(), 1);
+    // `--settings` 는 내장 계획 플러그인을 끄는 포크 자신의 것 하나뿐이다.
+    let settings: Vec<_> = args.windows(2).filter(|w| w[0] == "--settings").collect();
+    assert_eq!(settings.len(), 1);
+    assert_eq!(
+        settings[0][1],
+        r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#
+    );
     assert_eq!(args.iter().filter(|a| *a == "--disallowedTools").count(), 1);
     let at = |k: &str| args[args.iter().position(|a| a == k).unwrap() + 1].clone();
     assert_eq!(at("--allowedTools"), REVIEW_ALLOWED_TOOLS.join(","));

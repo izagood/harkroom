@@ -178,6 +178,7 @@ async fn post(
     let post = Post {
         channel_id: channel,
         author_id: author,
+        calls_as: None,
         message_id: &message_id,
         stamp: &Stamp::unknown(WakeOrigin::HumanPost),
         told: &[],

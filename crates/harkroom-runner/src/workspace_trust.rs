@@ -16,6 +16,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use harkroom_accounts::claude_config_edit::{PersonEdit, edit_person_json};
+use harkroom_accounts::claude_config_lock::ConfigLock;
 use serde_json::{Map, Value};
 
 /// 신뢰 장부 하나 — 어느 파일에 어떤 형식으로 적는가. 어댑터 표의 `trust` 칸을 풀어 B3d 가 만든다.
@@ -58,100 +60,6 @@ fn pretty(doc: Map<String, Value>) -> io::Result<String> {
     serde_json::to_string_pretty(&Value::Object(doc)).map_err(io::Error::other)
 }
 
-/// [`edit_person_json`] 의 결말.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PersonEdit {
-    Written,
-    /// 이미 그 값이라 쓰지 않았다.
-    Unchanged,
-    /// 링크·일반 파일 아님·못 읽음·깨짐·객체 아님, 또는 두 번 읽는 동안 하네스가 계속 고쳤다 — 쓰지 않았다.
-    Skipped(&'static str),
-}
-
-/// 파일이 지금 어떤 모습인가 — 읽은 뒤 rename 직전까지 하네스가 고쳤는지 본다. 없으면 `None`.
-fn stamp(path: &Path) -> io::Result<Option<(u64, Option<std::time::SystemTime>)>> {
-    match fs::symlink_metadata(path) {
-        Ok(m) => Ok(Some((m.len(), m.modified().ok()))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn temp_beside(path: &Path) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(
-        ".{name}.hk-{}-{nanos}-{}.tmp",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-/// **사람의 실제 설정 파일**(기본 로그인 `<home>/.claude.json`·`<home>/.claude/settings.json`)을 고친다. 하네스가 쉬지 않고
-/// 고치는 파일이고 MCP 설정·계정 상태가 같이 산다(security T2 ①~④):
-/// - 링크·일반 파일이 아니면 쓰지 않는다(rename 이 링크를 일반 파일로 바꾼다). 없으면 빈 문서로 새로 만든다.
-/// - 못 읽거나 깨졌거나 객체가 아니면 **쓰지 않는다** — 빈 문서 위에 쓰면 사람 설정 전체가 덮인다.
-/// - `edit` 가 `false` 면(이미 그 값) 쓰지 않는다. 다른 키·키 순서는 그대로다(`preserve_order`).
-/// - 같은 폴더 임시 파일(0600, 새로 만듦) → rename. rename 직전에 크기·mtime 이 읽을 때와 다르면 한 번 다시 읽고 고친다.
-///   두 번째도 다르면 쓰지 않는다.
-pub fn edit_person_json(
-    path: &Path,
-    mut edit: impl FnMut(&mut Map<String, Value>) -> bool,
-) -> io::Result<PersonEdit> {
-    for _ in 0..2 {
-        let before = stamp(path)?;
-        let mut doc = match before {
-            None => Map::new(),
-            Some(_) => {
-                let m = fs::symlink_metadata(path)?;
-                if !m.file_type().is_file() {
-                    return Ok(PersonEdit::Skipped("일반 파일이 아니다(링크 등)"));
-                }
-                let Ok(text) = fs::read_to_string(path) else {
-                    return Ok(PersonEdit::Skipped("읽지 못했다"));
-                };
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(Value::Object(m)) => m,
-                    _ => return Ok(PersonEdit::Skipped("JSON 객체가 아니다(깨졌거나 쓰는 중)")),
-                }
-            }
-        };
-        if !edit(&mut doc) {
-            return Ok(PersonEdit::Unchanged);
-        }
-        let text = pretty(doc)?;
-        mkdir_parent(path)?;
-        let tmp = temp_beside(path);
-        let wrote = (|| {
-            let mut f = harkroom_os::privfs::create_new_private(&tmp)?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })();
-        if let Err(e) = wrote {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-        if stamp(path)? != before {
-            let _ = fs::remove_file(&tmp);
-            continue;
-        }
-        if let Err(e) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-        return Ok(PersonEdit::Written);
-    }
-    Ok(PersonEdit::Skipped("읽는 동안 하네스가 계속 고쳤다"))
-}
-
 /// 신뢰 한 칸을 문서에 넣는다. 이미 있으면 `false`. 다른 키·순서는 그대로다.
 fn put_trust(doc: &mut Map<String, Value>, workspace_dir: &str) -> bool {
     // 꺼내지 않고 복사한다 — 같은 키에 다시 넣어야 하네스가 쓴 키 순서가 그대로 남는다.
@@ -172,6 +80,15 @@ fn put_trust(doc: &mut Map<String, Value>, workspace_dir: &str) -> bool {
     true
 }
 
+/// 첫 실행을 마쳤다는 표시. 이미 있으면 `false`. 다른 키·순서는 그대로다.
+fn put_onboarding_done(doc: &mut Map<String, Value>) -> bool {
+    if doc.get("hasCompletedOnboarding") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    doc.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+    true
+}
+
 fn person_edit_result(r: io::Result<PersonEdit>) -> io::Result<()> {
     match r? {
         PersonEdit::Skipped(why) => Err(io::Error::other(format!(
@@ -181,17 +98,19 @@ fn person_edit_result(r: io::Result<PersonEdit>) -> io::Result<()> {
     }
 }
 
-/// 신뢰 칸을 적고 **남았는지 다시 읽어 본다** — 쓰는 사이 다른 쓰기가 끼면 칸이 사라질 수 있다.
+/// 칸 하나를 적고 **남았는지 다시 읽어 본다** — 쓰는 사이 다른 쓰기가 끼면 칸이 사라질 수 있다.
 ///
 /// 실측(2026-12-04): 한 계정에 턴 11개가 35초 안에 함께 떴다. 계정의 `.claude.json` 은 턴마다 러너가 신뢰를 적고 그 계정의
 /// claude 들도 쉬지 않고 통째로 다시 쓴다. 한 턴의 칸만 사라져 그 턴의 claude 가 폴더 신뢰 확인창에 섰고 사람이 눌러야 했다
 /// (그 칸은 러너가 적는 꼴이 아니라 claude 기본 꼴로 다시 생겼다 — 러너가 적은 칸이 지워졌다는 흔적).
 /// 그래서 [`edit_person_json`](읽은 뒤 바뀌었으면 다시 읽기 · 임시 파일 → rename)으로 적고, 쓴 뒤 다시 읽어 칸이 없으면
-/// 조금 쉬었다 다시 적는다. 다시 읽기만으로는 **읽은 뒤에** 덮이는 것을 못 잡는다 — 부르는 쪽이 [`trust_lock`] 을 쥐고 부른다.
+/// 조금 쉬었다 다시 적는다. 다시 읽기만으로는 **읽은 뒤에** 덮이는 것을 못 잡는다 — 부르는 쪽이 [`claude_json_lock`] 을 쥐고 부른다.
 /// `Ok(true)` 는 이번에 적었다, `Ok(false)` 는 이미 적혀 있었다. 끝내 못 적으면 마지막 까닭을 돌려준다.
-fn trust_claude_json(
-    workspace_dir: &str,
+///
+/// 적을 칸은 `put` 이 정한다(이미 있으면 `false`) — 신뢰 칸([`put_trust`])과 첫 실행 표시([`put_onboarding_done`])가 같은 길을 쓴다.
+fn put_claude_json(
     path: &Path,
+    put: impl Fn(&mut Map<String, Value>) -> bool,
     mut after_write: impl FnMut(&Path),
 ) -> io::Result<Result<bool, &'static str>> {
     let mut why = "";
@@ -199,14 +118,14 @@ fn trust_claude_json(
         if attempt > 0 {
             std::thread::sleep(TRUST_RETRY_GAP);
         }
-        match edit_person_json(path, |doc| put_trust(doc, workspace_dir))? {
+        match edit_person_json(path, &put)? {
             PersonEdit::Unchanged => return Ok(Ok(attempt > 0)),
             PersonEdit::Written => {
                 after_write(path);
-                if is_trusted(path, workspace_dir) {
+                if already_put(path, &put) {
                     return Ok(Ok(true));
                 }
-                why = "적은 뒤 다른 쓰기가 신뢰 칸을 지웠다";
+                why = "적은 뒤 다른 쓰기가 그 칸을 지웠다";
             }
             PersonEdit::Skipped(w) => {
                 why = w;
@@ -224,36 +143,36 @@ fn trust_claude_json(
 const TRUST_ATTEMPTS: usize = 3;
 const TRUST_RETRY_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// 신뢰를 적는 동안 쥘 claude 설정 잠금([`crate::claude_config_lock`]). 이미 적혀 있거나 일반 파일이 아니면(쓰지 않을 것이다)
+/// 칸을 적는 동안 쥘 claude 설정 잠금([`harkroom_accounts::claude_config_lock`]). 이미 적혀 있거나 일반 파일이 아니면(쓰지 않을 것이다)
 /// 잡지 않는다. 못 잡으면 로그만 남기고 잠금 없이 적는다 — 확인창이 뜰 수는 있어도 턴을 막지는 않는다.
-fn trust_lock(path: &Path, workspace_dir: &str) -> Option<crate::claude_config_lock::ConfigLock> {
-    if is_trusted(path, workspace_dir)
+fn claude_json_lock(
+    path: &Path,
+    put: impl Fn(&mut Map<String, Value>) -> bool,
+) -> Option<ConfigLock> {
+    if already_put(path, put)
         || fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file())
         || mkdir_parent(path).is_err()
     {
         return None;
     }
-    let lock = crate::claude_config_lock::ConfigLock::acquire(path);
+    let lock = ConfigLock::acquire(path);
     if lock.is_none() {
-        eprintln!("[workspaceTrust] claude 설정 잠금을 잡지 못했다 — 잠금 없이 신뢰를 적는다");
+        eprintln!("[workspaceTrust] claude 설정 잠금을 잡지 못했다 — 잠금 없이 적는다");
     }
     lock
 }
 
-/// 지금 파일에 이 작업 폴더의 신뢰 칸이 있나.
-fn is_trusted(path: &Path, workspace_dir: &str) -> bool {
-    read_object(path)
-        .get("projects")
-        .and_then(|p| p.get(workspace_dir))
-        .and_then(|e| e.get("hasTrustDialogAccepted"))
-        == Some(&Value::Bool(true))
+/// 지금 파일에 그 칸이 이미 있나 — 읽은 사본에 넣어 보고 바뀔 것이 없으면 있는 것이다.
+fn already_put(path: &Path, put: impl Fn(&mut Map<String, Value>) -> bool) -> bool {
+    !put(&mut read_object(path))
 }
 
 /// 기본 로그인 claude 의 신뢰 — 사람의 `<home>/.claude.json` 에 **이 작업 폴더 한 칸만**, 엄격한 길로 적는다.
 /// 못 적으면(링크·깨짐·계속 고쳐짐) 쓰지 않고 까닭을 돌려준다 — 사람 설정 위에 빈 문서를 쓰지 않는다.
 pub fn trust_for_claude_person(workspace_dir: &str, path: &Path) -> io::Result<()> {
-    let _lock = trust_lock(path, workspace_dir);
-    match trust_claude_json(workspace_dir, path, |_| {})? {
+    let put = |doc: &mut Map<String, Value>| put_trust(doc, workspace_dir);
+    let _lock = claude_json_lock(path, put);
+    match put_claude_json(path, put, |_| {})? {
         Ok(_) => Ok(()),
         Err(why) => Err(io::Error::other(format!(
             "사람 설정 파일을 고치지 않았다 — {why}"
@@ -262,7 +181,7 @@ pub fn trust_for_claude_person(workspace_dir: &str, path: &Path) -> io::Result<(
 }
 
 /// TS `trustForClaude` — 계정 폴더(격리)의 `.claude.json`. **이미 적혀 있으면 쓰지 않는다**(같은 파일을 보는 하네스와 경합하고,
-/// 하네스의 다른 상태를 덮을 위험). 같은 계정의 다른 턴·claude 와 함께 쓰는 파일이라 [`trust_claude_json`] 의 길로 적는다.
+/// 하네스의 다른 상태를 덮을 위험). 같은 계정의 다른 턴·claude 와 함께 쓰는 파일이라 [`put_claude_json`] 의 길로 적는다.
 /// 그 길로 끝내 못 적으면(링크·깨진 파일 등) 옛 길로 물러선다 — 격리 폴더라 깨진 파일은 최소 문서로 시작한다.
 pub fn trust_for_claude(workspace_dir: &str, path: &Path) -> io::Result<()> {
     trust_for_claude_with(workspace_dir, path, |_| {})
@@ -273,8 +192,9 @@ fn trust_for_claude_with(
     path: &Path,
     after_write: impl FnMut(&Path),
 ) -> io::Result<()> {
-    let _lock = trust_lock(path, workspace_dir);
-    if trust_claude_json(workspace_dir, path, after_write)?.is_ok() {
+    let put = |doc: &mut Map<String, Value>| put_trust(doc, workspace_dir);
+    let _lock = claude_json_lock(path, put);
+    if put_claude_json(path, put, after_write)?.is_ok() {
         return Ok(());
     }
     let mut doc = read_object(path);
@@ -489,7 +409,8 @@ pub fn ensure_bypass_accepted(harness: &str, claude_config_dir: Option<&Path>, h
 /// 턴 준비 관문 — **PTY 를 띄우기 전, 시도마다** 그 시도의 계정 폴더로 부른다(정본 `mentionTurn.ts` 의 차례: 신뢰 → bypass).
 /// 신뢰는 이 턴의 작업 폴더 **하나만** 적는다. codex 홈을 따로 받지 않았으면 codex 가 실제로 읽는 `<home>/.codex` 다.
 /// 실패는 모두 로그만 남기고 턴은 계속한다(경로·값은 로그에 싣지 않는다).
-/// 지금 하지 않는 것: 풀 계정 설정 걷기(`scrub_account_permission_settings`)·계정 관문(`hasCompletedOnboarding`) — L3c-3.
+/// 지금 하지 않는 것: 풀 계정 설정 걷기(`scrub_account_permission_settings`)·풀 계정의 관문(`hasCompletedOnboarding`) — L3c-3.
+/// API 키 전용 폴더의 첫 실행 표시는 [`ensure_lane_onboarding_done`] 이 따로 적는다.
 pub fn prepare_harness_gates(
     harness: crate::adapter::AgentHarness,
     workspace_dir: &str,
@@ -523,6 +444,24 @@ pub fn prepare_harness_gates(
         ensure_workspace_trusted_via_adapter(harness, &real, claude_config_dir, &codex, home);
     }
     ensure_bypass_accepted(harness.as_str(), claude_config_dir, home);
+}
+
+/// API 키 턴의 전용 claude 폴더([`crate::account_lane::provider_lane_account`])에 첫 실행 표시(`hasCompletedOnboarding`)를 적는다.
+///
+/// 이 폴더에는 로그인이 없어 오퍼레이터의 로그인 길(`claude_login::mark_account_gates`)이 지나가지 않는다. 표시가 없으면 새 폴더의
+/// 첫 턴이 테마 선택 화면에 서서 프롬프트를 못 받는다(2.1.358 실측). 풀 계정·기본 로그인 폴더에는 부르지 않는다.
+/// **PTY 를 띄우기 전에** 부른다. 폴더가 링크·남의 것이거나 파일이 링크·깨졌으면 쓰지 않는다. 실패는 로그만 — 턴은 계속한다.
+pub fn ensure_lane_onboarding_done(lane_dir: &Path) {
+    let path = lane_dir.join(".claude.json");
+    let res = crate::account_lane::ensure_lane_dir(lane_dir).and_then(|()| {
+        let _lock = claude_json_lock(&path, put_onboarding_done);
+        put_claude_json(&path, put_onboarding_done, |_| {})?.map_err(io::Error::other)
+    });
+    if let Err(e) = res {
+        eprintln!(
+            "[workspaceTrust] API 키 폴더의 첫 실행 표시 기록 실패(턴은 계속한다 — 첫 실행 화면이 뜨면 준비 대기가 상한에서 사람을 부른다): {e}"
+        );
+    }
 }
 
 /// 신뢰로 열기엔 너무 넓은 자리인가 — 그 경로나 실제 경로가 루트이거나, 집(그 실제 경로 포함)이거나 집의 상위.

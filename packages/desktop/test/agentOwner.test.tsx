@@ -84,7 +84,7 @@ describe('#181 에이전트 소유자 표시', () => {
     render(<Profile accountId="a1" onClose={vi.fn()} />);
 
     const dialog = screen.getByRole('dialog');
-    expect(dialog.textContent).toContain('소유자');
+    expect(dialog.textContent).toContain('책임자');
     expect(dialog.textContent).toContain('@owner');
   });
 
@@ -119,7 +119,7 @@ describe('#181 에이전트 소유자 표시', () => {
 
     const av = render(<Identity account={agent('a1', 'bot', 'u1')} variant="avatar" />);
     expect(av.container.textContent).not.toContain('@owner');
-    expect(av.container.textContent).not.toContain('소유자');
+    expect(av.container.textContent).not.toContain('책임자');
   });
 
   it('사람과 에이전트가 같은 마크업으로 선다 — 소유자 값이 실려 와도 다르지 않다', () => {

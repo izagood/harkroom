@@ -13,23 +13,30 @@ use serde_json::json;
 #[derive(Clone, Debug, PartialEq)]
 enum Err {
     Quota,
+    /// 풀리는 때가 적힌 한도.
+    QuotaUntil(&'static str),
     Credential,
     Waiting,
     Gate,
+    LoginMissing,
     Other(&'static str),
 }
 
 impl AccountFailureClass for Err {
     fn account_failure(&self) -> Option<FailureOf> {
         let kind = match self {
-            Err::Quota => AccountFailureKind::Quota,
+            Err::Quota | Err::QuotaUntil(_) => AccountFailureKind::Quota,
             Err::Credential => AccountFailureKind::Credential,
             Err::Waiting => AccountFailureKind::Gate,
+            Err::LoginMissing => AccountFailureKind::LoginMissing,
             _ => return None,
         };
         Some(FailureOf {
             kind,
-            resets_at: None,
+            resets_at: match self {
+                Err::QuotaUntil(at) => Some((*at).into()),
+                _ => None,
+            },
         })
     }
 }
@@ -38,12 +45,12 @@ impl TurnError for Err {
     fn attempt_end(&self) -> AttemptEnd {
         match self {
             Err::Waiting => AttemptEnd::Waiting,
-            Err::Credential => AttemptEnd::Credential,
+            Err::Credential | Err::LoginMissing => AttemptEnd::Credential,
             _ => AttemptEnd::OtherErr,
         }
     }
     fn harness_api_error(&self) -> bool {
-        matches!(self, Err::Quota)
+        matches!(self, Err::Quota | Err::QuotaUntil(_))
     }
     fn is_gate_requeue(&self) -> bool {
         matches!(self, Err::Gate)
@@ -55,17 +62,31 @@ impl TurnError for Err {
                 api_line: None,
                 marked: false,
             },
+            Err::QuotaUntil(at) => TurnEnd::Quota {
+                resets_at: Some(at.into()),
+                api_line: None,
+                marked: false,
+            },
             Err::Gate => TurnEnd::GateRequeue {
                 why: "passed".into(),
                 queued_config_dir: None,
             },
             Err::Credential => TurnEnd::Other {
                 err_text: "credential".into(),
+                rate_limited: false,
+            },
+            Err::LoginMissing => TurnEnd::Other {
+                err_text: crate::fail_text::LOGIN_MISSING_REASON.into(),
+                rate_limited: false,
             },
             Err::Waiting => TurnEnd::Other {
                 err_text: "waiting".into(),
+                rate_limited: false,
             },
-            Err::Other(t) => TurnEnd::Other { err_text: t.into() },
+            Err::Other(t) => TurnEnd::Other {
+                err_text: t.into(),
+                rate_limited: false,
+            },
         }
     }
 }
@@ -126,6 +147,9 @@ struct Fake {
     open_at_release: Vec<bool>,
     /// H12-B″ — 서버가 한도 표지를 적었다고 답할지.
     pool_marked: bool,
+    /// 서버가 로그인 없음 표지를 적었다고 답할지, 알린 횟수.
+    login_marked: bool,
+    login_told: u32,
 }
 
 impl SettleDeps for Fake {
@@ -135,6 +159,9 @@ impl SettleDeps for Fake {
     fn fail(&mut self, notice: &FailNotice) -> Result<(), String> {
         self.order.push("fail");
         self.fails.push(notice.clone());
+        Ok(())
+    }
+    fn waiting(&mut self, _body: &FailBody) -> Result<(), String> {
         Ok(())
     }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
@@ -188,6 +215,10 @@ impl RunDeps<Err> for Fake {
     ) -> bool {
         self.order.push("pool_exhausted");
         self.pool_marked
+    }
+    fn login_missing(&mut self, _mention_id: &str) -> bool {
+        self.login_told += 1;
+        self.login_marked
     }
     fn before_fail(&mut self, err: &Err, _mention_id: &str) {
         self.order.push("before_fail");
@@ -1046,4 +1077,174 @@ fn handed_over_turn_folds_without_failure_path() {
     );
     assert!(d.before_fail.is_empty() && d.fails.is_empty() && d.read.is_empty());
     assert_eq!((d.fenced_notices, d.lease_released), (1, 1));
+}
+
+/// 거절된 계정 다음 계정이 같은 턴에서 답한다 — 거절된 쪽에만 표식이 서고, 넘긴 기록이 로그에 남고, 실패 글은 없다.
+#[test]
+fn a_refused_account_hands_the_same_turn_to_the_next_one() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![(Err(Err::Credential), true), (ok(None), true)]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert_eq!(
+        t.seen,
+        vec![(Some("a".into()), false), (Some("b".into()), true)]
+    );
+    assert!(
+        d.logs
+            .iter()
+            .any(|l| l == "  m7 계정 전환: a → b (이유: credential)")
+    );
+    assert!(d.fails.is_empty());
+    assert_eq!(d.read, vec![vec![7]]);
+}
+
+/// 모든 계정이 거절되면 한 번 알리고 끝낸다 — 다시 띄우지 않는다.
+#[test]
+fn all_accounts_refused_notifies_once_and_ends() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![
+        (Err(Err::Credential), true),
+        (Err(Err::Credential), true),
+    ]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert_eq!(d.fails.len(), 1);
+    assert!(matches!(d.fails[0].body, FailBody::LoginRefused { .. }));
+    assert_eq!(d.trails[0].len(), 2);
+    assert_eq!(d.read, vec![vec![7]], "읽음 처리해야 다시 뜨지 않는다");
+}
+
+/// 마지막 계정이 거절됐어도 앞에 한도가 섞였으면 한도로 끝낸다 — 가장 먼저 풀리는 때를 싣는다.
+#[test]
+fn a_quota_before_the_refused_account_ends_as_quota_with_the_earliest_reset() {
+    let (late, early) = ("2099-01-02T00:00:00Z", "2099-01-01T00:00:00Z");
+    for (first, second, at, wait) in [
+        (
+            Err::QuotaUntil(late),
+            Err::QuotaUntil(early),
+            Some(early),
+            Some(early),
+        ),
+        (
+            Err::QuotaUntil(early),
+            Err::QuotaUntil(late),
+            Some(early),
+            Some(early),
+        ),
+        (
+            Err::QuotaUntil("곧"),
+            Err::QuotaUntil(late),
+            Some(late),
+            Some(late),
+        ),
+        (Err::QuotaUntil("곧"), Err::Credential, Some("곧"), None),
+        (Err::Credential, Err::Quota, None, None),
+    ] {
+        let s = setup();
+        let mut d = Fake {
+            lane: vec![acc("a"), acc("b"), acc("c")],
+            ..Fake::default()
+        };
+        let mut t = turn(vec![
+            (Err(first), true),
+            (Err(second), true),
+            (Err(Err::Credential), true),
+        ]);
+        run_one(&s.ledger, &mut d, &mut t, s.launch);
+        assert_eq!(d.fails.len(), 1);
+        assert_eq!(
+            d.fails[0].body,
+            FailBody::Quota {
+                resets_at: at.map(str::to_string),
+                wait_until: wait.map(str::to_string),
+            }
+        );
+        assert_eq!(d.read, vec![vec![7]]);
+    }
+}
+
+/// 입력창을 못 본 계정이 섞였으면 그 계정이 다음에 될 수 있다 — 전처럼 다시 띄운다.
+#[test]
+fn a_waiting_account_in_the_trail_keeps_the_retry() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        ..Fake::default()
+    };
+    let mut t = turn(vec![
+        (Err(Err::Waiting), false),
+        (Err(Err::Credential), true),
+    ]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert!(matches!(d.fails[0].body, FailBody::Retry { .. }));
+    assert!(d.read.is_empty());
+}
+
+/// 로그인이 없는 기기 — 서버가 표지를 적었으면 실패 글·읽음 없이 한 번 다시 띄운다. 다음 자격이 없어 또 로그인이 없으면 까닭을 적은
+/// 실패 글로 끝난다. 표지를 못 적은 서버(옛 서버)면 첫 번째에 바로 그 실패 글이다.
+#[test]
+fn a_missing_login_requeues_once_then_fails_with_its_reason() {
+    for marked in [true, false] {
+        let s = setup();
+        let mut d = Fake {
+            lane: vec![None],
+            login_marked: marked,
+            ..Fake::default()
+        };
+        let mut t = turn(vec![(Err(Err::LoginMissing), false)]);
+        run_one(&s.ledger, &mut d, &mut t, s.launch);
+        if marked {
+            assert!(d.fails.is_empty() && d.read.is_empty());
+            assert_eq!(d.lease_released, 1, "임대를 놓아야 새 임대를 받는다");
+            let tried = s.ledger.lock().unwrap().start(&[7], "c:t");
+            let launch = Launch {
+                lead_entry: json!({ "id": 7, "reason": "mention", "messageId": "m7" }),
+                lead_mention: json!({ "id": "m7", "channelId": "c" }),
+                bundled: vec![],
+                anchor: "t".into(),
+                thread_key: "c:t".into(),
+                tried,
+                claim: None,
+                slot_held: true,
+                reservation: None,
+            };
+            let mut t = turn(vec![(Err(Err::LoginMissing), false)]);
+            run_one(&s.ledger, &mut d, &mut t, launch);
+        }
+        assert_eq!(d.fails.len(), 1, "marked={marked}");
+        let FailBody::LoginRefused { reason } = &d.fails[0].body else {
+            panic!("{:?}", d.fails[0].body);
+        };
+        assert_eq!(
+            reason.as_deref(),
+            Some(crate::fail_text::LOGIN_MISSING_REASON),
+            "까닭이 잘리지 않고 그대로 실린다"
+        );
+        assert_eq!(d.read, vec![vec![7]]);
+    }
+}
+
+/// 풀린 로그인이 섞였으면 로그인 없음으로 알리지 않는다 — 다음 줄(키)로 보내는 것은 로그인이 하나도 없을 때뿐이다.
+#[test]
+fn a_mixed_axis_is_not_reported_as_login_missing() {
+    let s = setup();
+    let mut d = Fake {
+        lane: vec![acc("a"), acc("b")],
+        login_marked: true,
+        ..Fake::default()
+    };
+    let mut t = turn(vec![
+        (Err(Err::Credential), true),
+        (Err(Err::LoginMissing), false),
+    ]);
+    run_one(&s.ledger, &mut d, &mut t, s.launch);
+    assert_eq!(d.login_told, 0);
+    assert!(matches!(d.fails[0].body, FailBody::LoginRefused { .. }));
 }

@@ -51,6 +51,21 @@ void main() {
     expect(displayBody(m, accounts, unknownMention: '@?', unknownAccount: '?', t: ko), 'mira님이 채널에 추가됐다.');
   });
 
+  test('스레드 모델 줄 — 모델을 비웠을 때의 값도 앱 언어로', () {
+    MessageRow line(String value, Object? model) {
+      final m = row({'key': 'system.threadModel.set', 'args': {'accountId': id, 'agentId': id, 'value': value}});
+      if (model != null) m.meta['threadAgentModel'] = model;
+      return m;
+    }
+
+    final harness = line('codex · AI 도구 기본 모델 · high', {'model': null, 'effort': 'high', 'harness': 'codex'});
+    expect(systemText(harness, accounts, en), contains("to codex · the AI tool's default model · high."));
+    expect(systemText(harness, accounts, ko), contains('codex · AI 도구 기본 모델 · high 로'));
+    expect(systemText(line('설정 모델', {'model': null, 'effort': null}), accounts, en), contains('to the model in settings.'));
+    expect(systemText(line('opus', {'model': 'opus', 'effort': null}), accounts, en), contains('to opus.'));
+    expect(systemText(line('설정 모델', null), accounts, en), contains('to 설정 모델.'));
+  });
+
   test('실행 자격 넘김 줄 — 한도에 닿은 줄과 이 턴이 돈 줄(R2b)', () {
     final args = {'agentId': id, 'from': 'work sub', 'to': 'team key'};
     final quota = row({'key': 'system.credFailover.quota', 'args': args});

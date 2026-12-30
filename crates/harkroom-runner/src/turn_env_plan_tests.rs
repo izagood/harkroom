@@ -126,6 +126,20 @@ fn preflight_workspace_protected_returns_code_only() {
     assert!(!shown.contains(f.ws.to_str().unwrap()), "{shown}");
 }
 
+/// claude 가 남긴 빈 `.claude/.cc-writes` 만 있으면 API 키 턴이 뜬다. 안에 무엇이 들면 막히고, 하위 이름은 로그에만 남는다.
+#[test]
+fn preflight_passes_empty_cc_writes_only() {
+    let f = fx();
+    let dir = f.ws.join(".claude").join(".cc-writes");
+    fs::create_dir_all(&dir).unwrap();
+    let p = pre(&f, AgentHarness::ClaudeCode, true, Some(MODEL));
+    assert_eq!(code(lane_preflight(&p)), None);
+    fs::write(dir.join("x"), "x").unwrap();
+    let e = lane_preflight(&p).unwrap_err();
+    assert_eq!(e.code(), "workspace_protected");
+    assert!(!e.to_string().contains(".cc-writes"), "{e}");
+}
+
 #[test]
 fn preflight_checks_parent_chain() {
     let f = fx();

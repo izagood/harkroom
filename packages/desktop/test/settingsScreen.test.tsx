@@ -4,6 +4,7 @@ import { useActiveStore as useAppStore, useCommunityRegistry, resetCommunityRegi
 import { setController, type Controller } from '../src/state/controller';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { SETTINGS_GROUPS, navKey } from '../src/components/settings/sections';
+import { setLeaveGuard } from '../src/components/settings/pendingEdits';
 import { en } from '../src/i18n/en';
 import { acc } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -17,10 +18,10 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 /** 무엇을 물어도 답이 오지 않는 컨트롤러 — 어느 섹션이든 「읽는 중」으로 선다. */
-function silentController(): Controller {
+function silentController(answers: object = {}): Controller {
   const never = () => new Promise(() => undefined);
   const deaf = (extra: object = {}) => new Proxy(extra, { get: (t, k) => (k in t ? (t as Record<PropertyKey, unknown>)[k] : k === 'then' ? undefined : never) });
-  return deaf({ api: deaf({ onAccessChange: () => () => undefined }) }) as unknown as Controller;
+  return deaf({ ...answers, api: deaf({ onAccessChange: () => () => undefined }) }) as unknown as Controller;
 }
 
 describe('SettingsScreen', () => {
@@ -106,9 +107,10 @@ describe('SettingsScreen', () => {
    * **목차의 모든 줄이 제 화면을 연다**(설정 10판에서 묶음을 다시 짰다). 줄은 남았는데 렌더 분기가 빠지면
    * 본문이 빈다 — 누른 줄마다 같은 이름의 제목이 정확히 하나 서는지 본다.
    */
-  it('목차의 모든 줄이 같은 이름의 화면을 연다', () => {
-    setController(silentController());
+  it('목차의 모든 줄이 같은 이름의 화면을 연다', async () => {
+    setController(silentController({ settingDelegates: async () => ({ enabled: true, delegates: [] }) }));
     render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    await screen.findByTestId('settings-nav-setting-changes');
     for (const id of SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id))) {
       const nav = screen.getByTestId(`settings-nav-${id}`);
       fireEvent.click(nav);
@@ -119,8 +121,85 @@ describe('SettingsScreen', () => {
     }
   });
 
+  /**
+   * 좁은 창의 목차 패널. jsdom 은 CSS 를 계산하지 않으므로 여기서는 여닫는 상태·초점·`inert` 를 본다 —
+   * 768px 에서 실제로 접히는지는 캡처로 확인한다.
+   */
+  describe('좁은 창의 목차 패널', () => {
+    const open = () => {
+      const toggle = screen.getByTestId('settings-menu-toggle');
+      fireEvent.click(toggle);
+      return toggle;
+    };
+    const state = () => ({
+      expanded: screen.getByTestId('settings-menu-toggle').getAttribute('aria-expanded'),
+      hidden: document.getElementById('settings-menu')!.classList.contains('max-md:hidden'),
+      scrim: screen.queryByTestId('settings-menu-scrim') !== null,
+      mainInert: document.querySelector('main')!.hasAttribute('inert'),
+    });
+    const CLOSED = { expanded: 'false', hidden: true, scrim: false, mainInert: false };
+    const OPEN = { expanded: 'true', hidden: false, scrim: true, mainInert: true };
+
+    it('☰ 로 열면 지금 메뉴에 초점이 가고, 고르면 닫히며 그 화면이 열린다', () => {
+      setController(silentController());
+      render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      const main = document.querySelector('main');
+      expect(state()).toEqual(CLOSED);
+      const toggle = open();
+      expect(state()).toEqual(OPEN);
+      expect(document.activeElement).toBe(screen.getByTestId('settings-nav-profile'));
+
+      fireEvent.click(screen.getByTestId('settings-nav-notifications'));
+      expect(state()).toEqual(CLOSED);
+      expect(document.activeElement).toBe(toggle);
+      expect(screen.getByRole('heading', { name: 'Notifications' })).toBeTruthy();
+      expect(document.querySelector('main')).toBe(main);
+    });
+
+    it.each([
+      ['Esc', () => fireEvent.keyDown(document.body, { key: 'Escape' })],
+      ['바깥 누르기', () => fireEvent.click(screen.getByTestId('settings-menu-scrim'))],
+    ])('%s 는 패널만 닫고 화면은 그대로 둔다', (_, close) => {
+      const onBack = vi.fn();
+      render(<SettingsScreen onBack={onBack} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      const toggle = open();
+      close();
+      expect(state()).toEqual(CLOSED);
+      expect(document.activeElement).toBe(toggle);
+      expect(onBack).not.toHaveBeenCalled();
+      expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy();
+    });
+
+    it('저장 안 한 변경이 있으면 패널을 먼저 닫고 묻는다 — 취소하면 화면이 그대로다', () => {
+      let asked: { inert: boolean; focus: Element | null } | null = null;
+      const off = setLeaveGuard(() => { asked = { inert: state().mainInert, focus: document.activeElement }; });
+      try {
+        render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+        const toggle = open();
+        fireEvent.click(screen.getByTestId('settings-nav-notifications'));
+        expect(asked).toEqual({ inert: false, focus: toggle });
+        expect(state()).toEqual(CLOSED);
+        expect(screen.getByRole('heading', { name: 'Profile' })).toBeTruthy();
+      } finally { off(); }
+    });
+
+    it('창을 넓히면 닫힌다', () => {
+      const real = window.matchMedia;
+      let change = () => {};
+      const mql = { matches: false, addEventListener: (_: string, f: () => void) => { change = f; }, removeEventListener: vi.fn() };
+      window.matchMedia = ((q: string) => (q === '(min-width: 48rem)' ? mql : real(q))) as typeof window.matchMedia;
+      try {
+        render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+        open();
+        mql.matches = true;
+        act(() => change());
+        expect(state()).toEqual(CLOSED);
+      } finally { window.matchMedia = real; }
+    });
+  });
+
   /** 앱의 다른 자리(카드·배너·메뉴·딥링크)가 부르는 섹션 id 전부. 하나라도 목차에서 빠지면 프로필이 대신 열린다. */
-  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'shared-instructions', 'profile'] as const)(
+  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'setting-changes', 'shared-instructions', 'profile'] as const)(
     '다른 곳에서 %s 로 바로 열 수 있다', (id) => {
       setController(silentController());
       render(<SettingsScreen initialSection={id} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);

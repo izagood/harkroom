@@ -1,4 +1,4 @@
-import { isAskOpen, isStoppedStatus, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isAskOpen, isServerLine, isStoppedStatus, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
@@ -109,8 +109,8 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     }
   }
 
-  // 「마지막 말」은 시스템 줄을 건너뛴다(C안 c3 — 서버 `thread_last` 와 같은 기준). 다 시스템 줄이면 마지막 줄.
-  const last = [...messages].reverse().find((m) => m.kind !== 'system') ?? messages[messages.length - 1]!;
+  // 「마지막 말」은 시스템 줄과 서버가 세운 알림 줄을 건너뛴다(서버 `thread_last` 와 같은 기준). 다 그런 줄이면 마지막 줄.
+  const last = [...messages].reverse().find((m) => m.kind !== 'system' && !isServerLine(m)) ?? messages[messages.length - 1]!;
   return decide({
     myTurn: myTurn || gateMine,
     othersTurn: othersTurn || (failed && quiet),

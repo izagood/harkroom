@@ -1,0 +1,740 @@
+//! 에이전트 설정에서 MCP 를 켜고 끄면 기기가 [다시 시작]·재접속 없이 새 정의(`mcpServers`)를 받는지 실제 Postgres 와 가짜 기기 셋으로 본다.
+//! 기기 하나는 배정, 하나는 허용 줄로만 이 에이전트를 돌리고, 셋째는 같은 주인이지만 상관없는 기기다.
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//!
+//! - 켬·끔은 돌릴 수 있는 기기 전부에 `assign` 한 장으로만 간다 — 도는 턴을 건드리는 프레임(`agent.restart`·`unassign`)은 없다.
+//! - 목록이 그대로거나 MCP 와 무관한 저장이면 아무것도 가지 않는다. 쉬게 해 둔 에이전트에도 가지 않는다.
+//! - 끊겨 있던 기기는 다시 붙을 때 새 정의를 받는다.
+//! - 자격 범위를 함께 바꾸면 둘 다 쓴 뒤의 정의가 간다. 정의를 받은 때에는 정지할 비밀 부여가 이미 정지돼 있다.
+//! - 커밋 앞에서 요청이 끊기면 아무것도 바뀌지 않고 가지도 않는다. 커밋된 켬은 요청이 끊겨도 간다.
+//! - 커밋의 답을 기다리는 중에 끊겨도, 저장됐으면 간다.
+//! - 정의 읽기 하나가 멈춰도 다른 보내기는 상한 뒤에 나간다. 차례를 기다리는 사이 빠진 기기에는 아무것도 가지 않는다.
+//! - 멈춘 정의 읽기는 DB 에서도 끊긴다 — 버려진 읽기가 연결을 쥐고 남지 않는다.
+//! - 정의를 보낸 뒤 빠진 기기를 다시 읽지 못하면 조금 뒤 다시 읽어 거둔다.
+//! - 배정을 바꾸거나 지우는 요청이 저장 도중 끊겨도, 저장됐으면 기기에 간다.
+//! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
+mod common;
+
+use axum::http::{Method, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use harkroom_server::auth::{AuthPools, hash_token};
+use harkroom_server::core::events::Hub;
+use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
+use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
+use harkroom_server::core::{agent_create, agent_disable, gate_shadow};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn id(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sql);
+    for b in binds {
+        q = q.bind(b.to_string());
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &'static str, binds: &[&str]) {
+    let mut q = sqlx::query(sql);
+    for b in binds {
+        q = q.bind(b.to_string());
+    }
+    q.execute(pool).await.unwrap();
+}
+
+async fn req(base: &str, m: Method, path: &str, tok: &str, body: &str) -> (StatusCode, Value) {
+    let bearer = format!("Bearer {tok}");
+    let mut h = vec![("authorization", bearer.as_str())];
+    if !body.is_empty() {
+        h.push(("content-type", "application/json"));
+    }
+    let (s, _, b) = common::send(base, m, path, &h, body).await;
+    (s, serde_json::from_str(&b).unwrap_or(Value::Null))
+}
+
+async fn say(ws: &mut Ws, frame: Value) {
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn hello(base: &str, token: &str) -> Ws {
+    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    r.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
+    say(&mut ws, json!({ "type": "hello" })).await;
+    ws
+}
+
+/// 조용해질 때까지 온 프레임 가운데 정의·러너를 움직이는 것 — `assign` 은 켠 MCP 이름까지. 붙을 때의 묶음 끝(`assign.synced`)은 뺀다.
+async fn moves(ws: &mut Ws) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(1200), ws.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+        match v["type"].as_str().unwrap() {
+            "assign" => seen.push(format!(
+                "assign {} {}",
+                v["definition"]["credentialScope"].as_str().unwrap(),
+                v["definition"]["mcpServers"]
+            )),
+            "assign.synced" => {}
+            other => seen.push(other.to_owned()),
+        }
+    }
+    seen
+}
+
+/// 다음 `assign` 이 올 때까지만 읽는다 — 받은 **그 순간**의 DB 를 보려고.
+async fn next_assign(ws: &mut Ws) {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("assign 이 오지 않았다");
+        let Message::Text(t) = m.unwrap().unwrap() else {
+            continue;
+        };
+        if serde_json::from_str::<Value>(t.as_str()).unwrap()["type"] == "assign" {
+            return;
+        }
+    }
+}
+
+const OFF: &str = "assign none []";
+const JIRA: &str = r#"assign none ["jira"]"#;
+
+struct World {
+    pool: PgPool,
+    base: String,
+    sess: String,
+    bot: String,
+    ops: Vec<(String, String)>,
+}
+
+impl World {
+    /// 다른 사람이 주인인 비밀 하나를 만들어 이 에이전트에게 준다 — 에이전트 주인이 MCP 를 고쳐도 남의 비밀은 정지된다.
+    async fn grant(&self, name: &str) {
+        run(
+            &self.pool,
+            "with o as (insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id), \
+             s as (insert into secret(name, kind, owner_account_id) select $1, 'text', id from o returning id, owner_account_id) \
+             insert into secret_grant(secret_id, agent_id, granted_by) select id, $2::uuid, owner_account_id from s",
+            &[name, &self.bot],
+        )
+        .await;
+    }
+
+    /// 아직 살아 있는(정지되지 않은) 부여 수.
+    async fn live_grants(&self) -> i64 {
+        sqlx::query_scalar(
+            "select count(*) from secret_grant where agent_id = $1::uuid and suspended_at is null",
+        )
+        .bind(&self.bot)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 답을 기다리지 않는 저장 — 버리면 요청이 끊긴다.
+    fn patch_later(&self, body: Value) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let (base, sess) = (self.base.clone(), self.sess.clone());
+        let path = format!("/accounts/agents/{}", self.bot);
+        tokio::spawn(
+            async move { req(&base, Method::PATCH, &path, &sess, &body.to_string()).await },
+        )
+    }
+
+    async fn patch(&self, body: Value) {
+        let path = format!("/accounts/agents/{}", self.bot);
+        let (s, b) = req(
+            &self.base,
+            Method::PATCH,
+            &path,
+            &self.sess,
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body} → {b}");
+    }
+}
+
+async fn world() -> Option<World> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let tag = format!("mcp{}", std::process::id());
+    let human = id(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text",
+        &[&format!("{tag}-human")],
+    )
+    .await;
+    let bot = id(
+        &pool,
+        "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        &[&format!("{tag}-bot")],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &human],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into mcp_server(name, credential_kind) values ('jira', 'community'), ('wiki', 'community'), ('mine', 'personal')",
+        &[],
+    )
+    .await;
+    let sess = format!("{tag}-sess");
+    run(
+        &pool,
+        "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+        &[&hash_token(&sess), &human],
+    )
+    .await;
+
+    // 허용 줄로 도는 기기까지 보게 문지기를 켠다(프로세스에 하나 — nextest 는 시험마다 프로세스를 따로 띄운다).
+    gate_shadow::enable(pool.clone(), true);
+    set_process_hub(OperatorHub::new());
+    let auth = || AuthPools {
+        read: pool.clone(),
+        write: Some(pool.clone()),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let hour = Duration::from_secs(3600);
+    let core = OperatorCore::new(
+        pool.clone(),
+        pool.clone(),
+        trust.clone(),
+        Hub::new(),
+        process_hub().unwrap(),
+        OpTiming {
+            heartbeat: hour,
+            last_seen_write: hour,
+            revalidate: hour,
+            cap_touch: hour,
+            ..OpTiming::default()
+        },
+    );
+    let app = router(core, auth(), cors.clone()).merge(
+        agent_create::routes(
+            agent_create::AgentCreateState {
+                pool: pool.clone(),
+                write: Some(pool.clone()),
+                patch_write: Some(pool.clone()),
+                patch_rename: false,
+                patch_disable: true,
+                patch_codex_sandbox: false,
+                trust,
+            },
+            auth(),
+            cors,
+        )
+        .router,
+    );
+    let base = format!("http://{}", common::serve(app).await);
+
+    let mut ops = Vec::new();
+    for n in ["one", "two", "three"] {
+        let (s, rc) = req(
+            &base,
+            Method::POST,
+            "/operators/register-codes",
+            &sess,
+            "{}",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{rc}");
+        let body = json!({ "code": rc["code"], "name": format!("{tag}-{n}") }).to_string();
+        let (s, c) = req(&base, Method::POST, "/operators/claim", &sess, &body).await;
+        assert_eq!(s, StatusCode::OK, "{c}");
+        ops.push((
+            c["operator"]["id"].as_str().unwrap().to_owned(),
+            c["token"].as_str().unwrap().to_owned(),
+        ));
+    }
+    run(
+        &pool,
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &ops[0].0, &human],
+    )
+    .await;
+    run(
+        &pool,
+        "insert into agent_operator_allow(agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &ops[1].0, &human],
+    )
+    .await;
+    Some(World {
+        pool,
+        base,
+        sess,
+        bot,
+        ops,
+    })
+}
+
+#[tokio::test]
+async fn devices_learn_mcp_toggles_without_a_restart() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    let mut three = hello(&w.base, &w.ops[2].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    assert_eq!(moves(&mut two).await, [OFF]);
+    assert!(moves(&mut three).await.is_empty());
+
+    // 켬 → 돌릴 수 있는 두 기기에 정의 한 장씩만. 셋째에는 가지 않는다.
+    w.patch(json!({ "mcpServers": ["jira"] })).await;
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    assert_eq!(moves(&mut two).await, [JIRA]);
+    assert!(moves(&mut three).await.is_empty());
+
+    // 같은 목록을 다시 저장하거나 MCP 와 무관한 칸만 바꾸면 아무것도 가지 않는다.
+    for body in [
+        json!({ "mcpServers": ["jira"] }),
+        json!({ "instructions": "new words" }),
+        json!({ "displayName": "New name", "model": "m", "effort": "high" }),
+        json!({ "mcpServers": ["jira"], "instructions": "more words" }),
+    ] {
+        w.patch(body.clone()).await;
+        assert!(moves(&mut one).await.is_empty(), "{body}");
+        assert!(moves(&mut two).await.is_empty(), "{body}");
+    }
+
+    // 끔.
+    w.patch(json!({ "mcpServers": [] })).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    assert_eq!(moves(&mut two).await, [OFF]);
+
+    // 끊긴 사이 켠다 → 붙어 있는 기기는 바로, 끊겼던 기기는 다시 붙을 때 안다.
+    two.close(None).await.unwrap();
+    drop(two);
+    w.patch(json!({ "mcpServers": ["jira"] })).await;
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut two).await, [JIRA]);
+
+    // 자격 범위와 함께 바꾸면 둘 다 쓴 뒤의 정의다 — 새 MCP 가 옛 범위와 함께 나가지 않는다.
+    w.patch(
+        json!({ "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner" }),
+    )
+    .await;
+    let both = [r#"assign personal ["mine"]"#];
+    assert_eq!(moves(&mut one).await, both);
+    assert_eq!(moves(&mut two).await, both);
+
+    // 쉬게 해 둔 에이전트는 깨우지 않는다.
+    run(
+        &w.pool,
+        "update agent_config set stop_requested_at = now() where account_id = $1::uuid",
+        &[&w.bot],
+    )
+    .await;
+    w.patch(json!({ "mcpServers": [] })).await;
+    assert!(moves(&mut one).await.is_empty());
+    assert!(moves(&mut two).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_last_definition_wins_when_toggles_overlap() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    moves(&mut one).await;
+    for _ in 0..5 {
+        futures_util::future::join_all(
+            [
+                json!(["jira"]),
+                json!([]),
+                json!(["jira", "wiki"]),
+                json!(["wiki"]),
+            ]
+            .map(|l| w.patch(json!({ "mcpServers": l }))),
+        )
+        .await;
+        let now = id(
+            &w.pool,
+            "select coalesce(json_agg(name order by name), '[]')::text from agent_mcp_server where agent_id = $1::uuid",
+            &[&w.bot],
+        )
+        .await;
+        let now: Value = serde_json::from_str(&now).unwrap();
+        if let Some(last) = moves(&mut one).await.last() {
+            assert_eq!(*last, format!("assign none {now}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_dropped_before_the_commit_changes_and_sends_nothing() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    w.grant("mcp-push-dropped").await;
+    // 설정 칸 쓰기를 세워 둔다 — 요청은 MCP 목록을 쓴 뒤, 커밋 앞에서 멈춘다.
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("lock table agent_config in share mode")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = w.patch_later(
+        json!({ "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner" }),
+    );
+    assert!(moves(&mut one).await.is_empty());
+    job.abort();
+    assert!(moves(&mut one).await.is_empty());
+    tx.rollback().await.unwrap();
+    assert!(moves(&mut one).await.is_empty());
+    let on: i64 =
+        sqlx::query_scalar("select count(*) from agent_mcp_server where agent_id = $1::uuid")
+            .bind(&w.bot)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(on, 0, "목록만 남지 않는다");
+    assert_eq!(w.live_grants().await, 1);
+}
+
+#[tokio::test]
+async fn a_committed_toggle_is_sent_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 커밋 뒤의 감사 쓰기(지시문 칸)를 세워 둔다 — 정지할 부여가 없어 저장 트랜잭션은 감사 표를 쓰지 않는다.
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("lock table audit_log in share mode")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = w.patch_later(
+        json!({ "mcpServers": ["mine"], "credentialScope": "personal", "invokeScope": "owner", "instructions": "x" }),
+    );
+    next_assign(&mut one).await;
+    assert!(!job.is_finished(), "답하기 전에 이미 보냈다");
+    job.abort();
+    tx.rollback().await.unwrap();
+    // 끊긴 뒤 다시 붙어도 같은 정의다.
+    one.close(None).await.unwrap();
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [r#"assign personal ["mine"]"#]);
+}
+
+#[tokio::test]
+async fn grants_are_suspended_before_a_device_learns_the_new_mcp() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    w.grant("mcp-push-order").await;
+    // 정지 쓰기를 세워 둔다 — 정지보다 먼저 보내면 이 사이에 정의가 온다.
+    let mut tx = w.pool.begin().await.unwrap();
+    sqlx::query("lock table secret_grant in share mode")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let save = w.patch(json!({ "mcpServers": ["jira"] }));
+    let look = async {
+        assert!(
+            moves(&mut one).await.is_empty(),
+            "부여가 살아 있는데 정의가 왔다"
+        );
+        assert_eq!(w.live_grants().await, 1);
+        tx.rollback().await.unwrap();
+        next_assign(&mut one).await;
+        assert_eq!(w.live_grants().await, 0);
+    };
+    tokio::join!(save, look);
+    // 감사에는 멈춘 수가 그대로 남는다.
+    let n = id(
+        &w.pool,
+        "select detail->>'suspended' from audit_log where action = 'secret.grant.suspended' and target = $1",
+        &[&w.bot],
+    )
+    .await;
+    assert_eq!(n, "1");
+}
+
+const ADVISORY_WAIT: &str = "select exists (select 1 from pg_locks where not granted and locktype = 'advisory' \
+      and database = (select oid from pg_database where datname = current_database()))";
+
+async fn wait_true(pool: &PgPool, sql: &'static str) {
+    for _ in 0..200 {
+        if sqlx::query_scalar::<_, bool>(sql)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out: {sql}");
+}
+
+/// 잠금 77 을 쥔다 — 아래 두 시험이 커밋이나 정의 읽기를 세우는 데 쓴다.
+async fn hold(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(77)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+/// `trigger`(커밋할 때 `hold_commit()` 을 부르는 것)를 단다 — 그 표를 쓴 커밋이 잠금 77 을 기다린다.
+async fn hold_commits(pool: &PgPool, trigger: &'static str) {
+    run(
+        pool,
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        &[],
+    )
+    .await;
+    run(pool, trigger, &[]).await;
+}
+
+#[tokio::test]
+async fn a_toggle_is_sent_even_if_the_request_is_dropped_during_the_commit() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 커밋할 때 도는 트리거로 커밋을 세운다.
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert on agent_mcp_server \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    let tx = hold(&w.pool).await;
+    let job = w.patch_later(json!({ "mcpServers": ["jira"] }));
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    job.abort();
+    assert!(moves(&mut one).await.is_empty());
+    tx.rollback().await.unwrap();
+    assert_eq!(moves(&mut one).await, [JIRA]);
+}
+
+/// 정의를 읽는 첫 질의만 잠금 77 을 기다리게 한다(둘째부터는 그냥 지난다).
+async fn stall_first_read(pool: &PgPool) {
+    for sql in [
+        "alter table agent_mcp_server rename to ams_base",
+        "create sequence hold_n",
+        "create function hold_first() returns boolean language plpgsql volatile as $$ begin \
+           if nextval('hold_n') = 1 then perform pg_advisory_xact_lock_shared(77); end if; return true; end $$",
+        "create view agent_mcp_server as select b.* from (select hold_first() as go) h, ams_base b where h.go",
+    ] {
+        run(pool, sql, &[]).await;
+    }
+}
+
+fn push(w: &World, only: Option<&str>) -> tokio::task::JoinHandle<sqlx::Result<()>> {
+    let (pool, bot, only) = (w.pool.clone(), w.bot.clone(), only.map(str::to_owned));
+    tokio::spawn(async move {
+        let hub = process_hub().unwrap();
+        agent_disable::push_lines(&pool, &hub, &bot, only.as_deref()).await
+    })
+}
+
+#[tokio::test]
+async fn a_stuck_read_does_not_hold_back_other_pushes() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    w.patch(json!({ "mcpServers": ["jira"] })).await;
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    stall_first_read(&w.pool).await;
+    let tx = hold(&w.pool).await;
+    let stuck = push(&w, None);
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    let next = push(&w, None);
+    // 앞 읽기는 끝까지 멈춰 있다 — 상한이 지나면 그것을 버리고 다음 보내기가 나간다.
+    let done = tokio::time::timeout(Duration::from_secs(20), next).await;
+    done.expect("앞 보내기가 놓지 않는다").unwrap().unwrap();
+    assert!(stuck.await.unwrap().is_err());
+    assert_eq!(moves(&mut one).await, [JIRA]);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_removed_while_waiting_for_its_turn_gets_nothing() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    assert_eq!(moves(&mut two).await, [OFF]);
+    stall_first_read(&w.pool).await;
+    let tx = hold(&w.pool).await;
+    let first = push(&w, Some(&w.ops[0].0));
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    let second = push(&w, None);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    run(
+        &w.pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+        &[&w.bot, &w.ops[1].0],
+    )
+    .await;
+    tx.rollback().await.unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(moves(&mut one).await, [OFF, OFF]);
+    assert!(moves(&mut two).await.is_empty(), "빠진 기기에 갔다");
+}
+
+/// 표 하나를 통째로 잠근다 — 그 표를 읽는 문장은 풀 때까지 멈춘다.
+async fn lock_table(
+    pool: &PgPool,
+    lock: &'static str,
+) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *tx).await.unwrap();
+    tx
+}
+
+const LOCK_WAIT: &str = "select exists (select 1 from pg_locks where not granted \
+      and database = (select oid from pg_database where datname = current_database()))";
+
+#[tokio::test]
+async fn a_stuck_read_is_ended_in_the_database_too() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    // 배정·허용·정의를 읽는 자리 하나씩.
+    for lock in [
+        "lock table agent_assignment in access exclusive mode",
+        "lock table agent_operator_allow in access exclusive mode",
+        "lock table agent_mcp_server in access exclusive mode",
+    ] {
+        let tx = lock_table(&w.pool, lock).await;
+        let stuck = push(&w, None);
+        wait_true(&w.pool, LOCK_WAIT).await;
+        assert!(stuck.await.unwrap().is_err(), "{lock}");
+        let left: bool = sqlx::query_scalar(LOCK_WAIT)
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+        assert!(!left, "버려진 읽기가 DB 에 남았다: {lock}");
+        tx.rollback().await.unwrap();
+    }
+    assert!(moves(&mut one).await.is_empty());
+    // 시한은 그 읽기에만 걸린다 — 풀에 돌아온 연결에 남지 않는다.
+    let mut all = Vec::new();
+    while let Some(c) = w.pool.try_acquire() {
+        all.push(c);
+    }
+    assert!(!all.is_empty());
+    for c in &mut all {
+        let t: String = sqlx::query_scalar("select current_setting('statement_timeout')")
+            .fetch_one(&mut **c)
+            .await
+            .unwrap();
+        assert_eq!(t, "0");
+    }
+}
+
+#[tokio::test]
+async fn a_removed_device_is_withdrawn_even_if_the_first_re_read_is_stuck() {
+    let Some(w) = world().await else { return };
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut two).await, [OFF]);
+    // 받을 기기를 읽은 뒤, 정의를 읽는 자리에 세운다.
+    let def = lock_table(
+        &w.pool,
+        "lock table agent_mcp_server in access exclusive mode",
+    )
+    .await;
+    let job = push(&w, None);
+    wait_true(&w.pool, LOCK_WAIT).await;
+    // 그 사이 기기를 빼는 커밋이 오래 걸린다 — 정의는 나가고, 기기를 다시 읽는 일은 시한까지 멈춘다.
+    let mut gone = lock_table(
+        &w.pool,
+        "lock table agent_operator_allow in access exclusive mode",
+    )
+    .await;
+    sqlx::query(
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+    )
+    .bind(&w.bot)
+    .bind(&w.ops[1].0)
+    .execute(&mut *gone)
+    .await
+    .unwrap();
+    def.rollback().await.unwrap();
+    next_assign(&mut two).await;
+    job.await.unwrap().unwrap();
+    gone.commit().await.unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(10), two.next())
+        .await
+        .expect("거두지 않았다");
+    let v: Value = serde_json::from_str(m.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(v["type"], "unassign", "{v}");
+    assert_eq!(v["agentId"], json!(w.bot));
+    assert_eq!(v["drain"], json!(true), "도는 턴은 마친다");
+}
+
+#[tokio::test]
+async fn an_assignment_change_reaches_devices_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    say(
+        &mut two,
+        json!({ "type": "hello", "capabilities": { "agentIds": [w.bot] } }),
+    )
+    .await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    moves(&mut two).await;
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert or update or delete on agent_assignment \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    let path = format!("/accounts/agents/{}/assignment", w.bot);
+    let to_two = json!({ "operatorId": w.ops[1].0 }).to_string();
+    // 첫째에서 둘째로 옮긴다 → 첫째는 놓고 둘째가 받는다. 이어서 배정을 지운다 → 둘째가 놓는다.
+    for (m, body, first, second) in [
+        (Method::PUT, to_two.as_str(), vec!["unassign"], vec![OFF]),
+        (Method::DELETE, "", vec![], vec!["unassign"]),
+    ] {
+        let tx = hold(&w.pool).await;
+        let (base, sess, path, body) = (
+            w.base.clone(),
+            w.sess.clone(),
+            path.clone(),
+            body.to_owned(),
+        );
+        let how = m.clone();
+        let job = tokio::spawn(async move { req(&base, how, &path, &sess, &body).await });
+        wait_true(&w.pool, ADVISORY_WAIT).await;
+        job.abort();
+        let _ = job.await;
+        assert!(moves(&mut one).await.is_empty());
+        assert!(moves(&mut two).await.is_empty());
+        tx.rollback().await.unwrap();
+        assert_eq!(moves(&mut one).await, first, "{m}");
+        assert_eq!(moves(&mut two).await, second, "{m}");
+    }
+    // 끊긴 요청도 감사가 남는다.
+    let n: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where target = $1 and action in ('agent.assigned', 'agent.unassigned')",
+    )
+    .bind(&w.bot)
+    .fetch_one(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 2);
+}

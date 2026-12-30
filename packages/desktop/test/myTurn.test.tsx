@@ -152,6 +152,19 @@ describe('내 차례 — Workspace 배선', () => {
     await waitFor(() => expect(screen.queryByTestId('my-turn-pane')).toBeNull());
   });
 
+  it('막힌 줄의 AI 서비스 오류는 까닭과 할 일로 적고 원문은 접는다', async () => {
+    setController(new Controller(fakeApi({ inboxTodayOpen: vi.fn(async () => open([item({
+      kind: 'blocked', messageId: 'm-fail', options: undefined, failure: { code: null, retryable: true },
+      question: "harness API 에러: Claude Code can't use your Claude subscription, usually because…",
+    })])) })));
+    render(<Workspace onLogout={vi.fn()} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('sidebar-my-turn'));
+    const box = await screen.findByTestId('harness-error');
+    expect(box.textContent).toContain('AI 구독을 쓸 수 없다');
+    expect(within(box).getByTestId('harness-error-raw').hasAttribute('open')).toBe(false);
+    expect(screen.getByTestId('my-turn-pane').textContent).not.toContain('harness API');
+  });
+
   it('옛 서버(404)면 줄을 그리지 않는다', async () => {
     const api = fakeApi({ inboxTodayOpen: vi.fn(async () => { throw new ApiError(404, 'not_found', 'not found'); }) });
     setController(new Controller(api));

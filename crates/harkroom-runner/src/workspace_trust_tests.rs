@@ -632,7 +632,7 @@ fn claude_trust_waits_for_a_claude_save_in_progress() {
     let d = tmp("claude-lock");
     let p = d.join(".claude.json");
     fs::write(&p, r#"{"projects":{},"n":1}"#).unwrap();
-    let held = crate::claude_config_lock::ConfigLock::acquire(&p).unwrap();
+    let held = harkroom_accounts::claude_config_lock::ConfigLock::acquire(&p).unwrap();
     let p2 = p.clone();
     let claude = std::thread::spawn(move || {
         let mut old = json(&p2);
@@ -648,4 +648,125 @@ fn claude_trust_waits_for_a_claude_save_in_progress() {
     assert_eq!(v["n"], 2, "claude 가 쓴 것도 남는다");
     assert!(!d.join(".claude.json.lock").exists(), "잠금을 놓았다");
     let _ = fs::remove_dir_all(&d);
+}
+
+/// API 키 전용 폴더의 첫 실행 표시: 빈 폴더면 새로 적고(0600), 있던 값·키 순서는 남기고, 이미 있으면 파일을 다시 쓰지 않는다.
+#[test]
+fn lane_onboarding_written_once_and_keeps_other_state() {
+    let d = tmp("lane-onboard").join("claude-provider-lane");
+    let p = d.join(".claude.json");
+    ensure_lane_onboarding_done(&d);
+    assert_eq!(
+        json(&p),
+        serde_json::json!({"hasCompletedOnboarding": true})
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    fs::write(
+        &p,
+        r#"{"numStartups":3,"hasCompletedOnboarding":false,"projects":{"/w/b":{"cost":1}},"theme":"dark"}"#,
+    )
+    .unwrap();
+    ensure_lane_onboarding_done(&d);
+    let v = json(&p);
+    assert_eq!(
+        v,
+        serde_json::json!({"numStartups":3,"hasCompletedOnboarding":true,"projects":{"/w/b":{"cost":1}},"theme":"dark"})
+    );
+    let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        ["numStartups", "hasCompletedOnboarding", "projects", "theme"]
+    );
+
+    let marker = r#"{"hasCompletedOnboarding":true,"x":   1}"#;
+    fs::write(&p, marker).unwrap();
+    ensure_lane_onboarding_done(&d);
+    assert_eq!(fs::read_to_string(&p).unwrap(), marker);
+
+    // 깨진 파일은 덮지 않는다.
+    fs::write(&p, "{").unwrap();
+    ensure_lane_onboarding_done(&d);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "{");
+    let _ = fs::remove_dir_all(d.parent().unwrap());
+}
+
+/// 링크는 따라가지 않는다 — 폴더가 링크여도, 파일이 링크여도 그 너머를 고치지 않는다.
+#[cfg(unix)]
+#[test]
+fn lane_onboarding_does_not_follow_links() {
+    let d = tmp("lane-onboard-link");
+    let person = d.join("person");
+    fs::create_dir_all(&person).unwrap();
+    let theirs = person.join(".claude.json");
+    fs::write(&theirs, "{}").unwrap();
+
+    let linked_dir = d.join("linked");
+    std::os::unix::fs::symlink(&person, &linked_dir).unwrap();
+    ensure_lane_onboarding_done(&linked_dir);
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "{}");
+
+    let lane = d.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    std::os::unix::fs::symlink(&theirs, lane.join(".claude.json")).unwrap();
+    ensure_lane_onboarding_done(&lane);
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "{}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// 함께 뜨는 턴들이 신뢰와 첫 실행 표시를 같이 적어도 어느 칸도 잃지 않는다(설정 잠금).
+#[test]
+fn lane_onboarding_and_trust_from_parallel_turns_all_survive() {
+    let root = tmp("lane-onboard-par");
+    let d = root.join("claude-provider-lane");
+    crate::account_lane::ensure_lane_dir(&d).unwrap();
+    let p = d.join(".claude.json");
+    std::thread::scope(|sc| {
+        for i in 0..8 {
+            let (d, p) = (&d, &p);
+            sc.spawn(move || {
+                trust_for_claude(&format!("/w/{i}"), p).unwrap();
+                ensure_lane_onboarding_done(d);
+            });
+        }
+    });
+    let v = json(&p);
+    assert_eq!(v["hasCompletedOnboarding"], true);
+    for i in 0..8 {
+        assert_eq!(
+            v["projects"][format!("/w/{i}")]["hasTrustDialogAccepted"],
+            true
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 첫 실행 표시도 claude 가 설정을 쓰는 중이면 놓을 때까지 기다렸다 적는다 — 표시도 claude 가 쓴 것도 남는다.
+#[test]
+fn lane_onboarding_waits_for_a_claude_save_in_progress() {
+    let root = tmp("lane-onboard-lock");
+    let d = root.join("claude-provider-lane");
+    crate::account_lane::ensure_lane_dir(&d).unwrap();
+    let p = d.join(".claude.json");
+    fs::write(&p, r#"{"projects":{},"n":1}"#).unwrap();
+    let held = harkroom_accounts::claude_config_lock::ConfigLock::acquire(&p).unwrap();
+    let p2 = p.clone();
+    let claude = std::thread::spawn(move || {
+        let mut old = json(&p2);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        old["n"] = 2.into();
+        fs::write(&p2, old.to_string()).unwrap();
+        drop(held);
+    });
+    ensure_lane_onboarding_done(&d);
+    claude.join().unwrap();
+    let v = json(&p);
+    assert_eq!(v["hasCompletedOnboarding"], true);
+    assert_eq!(v["n"], 2, "claude 가 쓴 것도 남는다");
+    assert!(!d.join(".claude.json.lock").exists(), "잠금을 놓았다");
+    let _ = fs::remove_dir_all(&root);
 }

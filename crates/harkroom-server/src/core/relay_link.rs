@@ -74,6 +74,12 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
             if !is_uuid(&op) || !is_uuid(&agent) {
                 return Ok(false);
             }
+            if let Some(runs) = super::run_device::gate(&agent, &op)
+                .await
+                .map_err(check_err)?
+            {
+                return Ok(runs);
+            }
             let assigned = sqlx::query_scalar::<_, i32>(
                 "select 1 from agent_assignment s join account a on a.id = s.agent_id and a.disabled_at is null \
                   where s.operator_id = $1::uuid and s.agent_id = $2::uuid",

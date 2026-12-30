@@ -51,6 +51,7 @@ pub struct OwnedHomes {
     pub omp_home: Option<PathBuf>,
     pub codex_home: Option<PathBuf>,
     pub pi_home: Option<PathBuf>,
+    pub opencode_home: Option<PathBuf>,
 }
 
 impl OwnedHomes {
@@ -61,6 +62,7 @@ impl OwnedHomes {
             omp_home: self.omp_home.as_deref(),
             codex_home: self.codex_home.as_deref(),
             pi_home: self.pi_home.as_deref(),
+            opencode_home: self.opencode_home.as_deref(),
         }
     }
 }
@@ -79,6 +81,8 @@ pub struct AttemptPrep {
     /// 이 멘션이 받은 임대 id — 턴 끝 토큰 줄 꼬리표(F1c-5). 임대 없는 턴은 `None`.
     pub lease_id: Option<String>,
     pub session_id: Option<String>,
+    /// 이 턴의 작업 폴더 — 세션 id 를 모르는 턴의 기록을 여기서 돈 세션으로 찾는다.
+    pub workspace_dir: Option<PathBuf>,
     pub homes: OwnedHomes,
     /// lane 턴의 키 받기 전 판정 재료([`lane_preflight`]). lane 턴인데 `None` 이면 배선 빠짐 — 받지 않고 `lane_setup` 으로 접는다.
     pub lane_pre: Option<LanePre>,
@@ -345,6 +349,12 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         let parts = &self.parts;
         // 임대 끝 알림은 이 시도에서 한 번 — 띄우기 정리와 lane 가드가 이 자리를 같이 쓴다.
         let lease_once = OnceLease::new(self.notice);
+        // 서버가 맡은 MCP 토큰을 먼저 묻는다 — 오퍼레이터가 이때 공용 설정에서 옛 기기 로그인을 빼므로, 공용 설정을 읽는
+        // 준비(codex·opencode·pi)보다 앞이어야 한다. 이미 멈춘 턴이면 묻지 않는다.
+        let server_mcp = live
+            .gate()
+            .is_ok()
+            .then(|| crate::turn_server_mcp::read_reply(&self.client.turn_mcp(&target.mention_id)));
         // 준비 실패(스레드를 못 읽음·지시문 파일을 못 씀 등)는 아무것도 받기 전이라 그대로 접는다.
         let prep = parts
             .borrow_mut()
@@ -396,8 +406,9 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             mcp_config_path: self.mcp_config_path,
             turn_id,
             runner_env: self.runner_env,
+            server_mcp: server_mcp.as_ref(),
         };
-        let assembled =
+        let mut assembled =
             match assemble_attempt(&mcp, Some(&prep.cause), self.pat, prep.lease_dir.clone()) {
                 Ok(a) => a,
                 Err(e) => {
@@ -412,6 +423,10 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                     });
                 }
             };
+        if let Some(t) = assembled.turn.as_mut() {
+            let dir = prep.workspace_dir.as_deref();
+            t.workspace = dir.and_then(|d| d.to_str().map(str::to_owned));
+        }
         // 읽기 전용 pi — 띄우기 전에 그 턴의 열쇠를 잠깐 맡겨 도구 이름을 묻는다(정본 `mentionTurn.ts` 1588). 열쇠가 없는 턴은
         // 묻지 않는다(내장 읽기 도구만).
         if parts.borrow().needs_readonly_tool_query() {
@@ -436,6 +451,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
         let keys = env_turn_keys(&assembled.plan);
         let mcp_path = assembled.plan.mcp_config_path.clone();
         let oc_turn_config = assembled.plan.opencode_turn_config.clone();
+        let shell_env_file = assembled.plan.lane_shell_env.clone();
         let launch = assembled.launch_plan(prep.secrets, false);
         let Assembled {
             files,
@@ -451,13 +467,18 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 bridge: String::new(),
                 shell: String::new(),
             },
+            workspace: None,
         });
         let cause = prep.cause.clone();
         let spawn_turn_id = turn_id.to_string();
-        let spawn_lane_env = lane_env.clone();
+        let spawn_lane_env = lane_env
+            .clone()
+            .map(|env| crate::lane_shell_env::with_file(env, shell_env_file.as_deref()));
         // 띄우는 자리에서 감시용 가림 목록을 지을 재료(값은 이 시도의 조립에서만 온다).
         let notice_keys = secrets.turn_key_values.clone();
         let notice_lease = secrets.lease_dir.clone();
+        let notice_link = secrets.link.clone();
+        let notice_lane = secrets.lane_values.clone();
         let pat = self.pat;
         let input = AttemptInput {
             plan: launch,
@@ -475,8 +496,10 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 let lane_env = spawn_lane_env.unwrap_or(launch_env);
                 // 마운트 뒤(띄우기 직전)에 짓는다 — 비밀 단계가 이 닫개보다 먼저 돈다.
                 let keys_ref: Vec<&str> = notice_keys.iter().map(String::as_str).collect();
-                let notice =
-                    TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref()).notice_secrets();
+                let notice = TurnSecrets::build(pat, &keys_ref, notice_lease.as_deref())
+                    .with_link(&notice_link)
+                    .with_values(&notice_lane)
+                    .notice_secrets();
                 parts.borrow_mut().spawn(
                     SpawnArgs {
                         turn_id: &spawn_turn_id,
@@ -498,6 +521,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
             scrub: RecordScrub {
                 key: &prep.key,
                 session_id: prep.session_id.as_deref(),
+                cwd: prep.workspace_dir.as_deref(),
                 homes: prep.homes.view(),
                 lease_id: prep.lease_id.as_deref(),
             },

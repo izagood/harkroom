@@ -472,3 +472,108 @@ fn turn_marker_files_reach_child_env() {
             .any(|x| x.contains("gate-signal") || x.contains("mcp-ready"))
     );
 }
+
+/// claude 턴은 모드·권한·연결과 상관없이 `--settings` 가 정확히 하나이고, 거기서 내장 계획 플러그인이 꺼져 있다.
+/// auto 턴의 hook 은 그대로 남는다. 다른 하네스에는 싣지 않는다.
+#[test]
+fn claude_every_turn_disables_builtin_plan_plugin() {
+    let lane = BTreeMap::new();
+    for (mode, p, lane_on, hooks) in [
+        (
+            TurnMode::Mention,
+            Auto,
+            false,
+            &[
+                "PreToolUse",
+                "PostToolUse",
+                "PermissionRequest",
+                "Notification",
+            ][..],
+        ),
+        (
+            TurnMode::Mention,
+            Auto,
+            true,
+            &["PreToolUse", "PostToolUse"][..],
+        ),
+        (TurnMode::Mention, Readonly, false, &[][..]),
+        (TurnMode::Interactive, Auto, false, &[][..]),
+    ] {
+        let mut o = TurnCommandOptions::new(ClaudeCode, mode, p, "/op");
+        o.session_id = Some("sid");
+        o.command_hook = true;
+        o.post_tool_since_seq = Some(7);
+        o.provider_env = lane_on.then_some(&lane);
+        let a = build(&o).unwrap().args;
+        assert_eq!(a.iter().filter(|x| *x == "--settings").count(), 1, "{a:?}");
+        let v: serde_json::Value = serde_json::from_str(&a[pos(&a, "--settings") + 1]).unwrap();
+        assert_eq!(v["enabledPlugins"]["cc-plugin-plan@builtin"], false);
+        let got: Vec<&str> = v["hooks"]
+            .as_object()
+            .map(|h| h.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(got, hooks, "{mode:?} {p:?} lane={lane_on}");
+    }
+
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/codex"));
+    let a = build(&o).unwrap().args;
+    assert!(!a.iter().any(|x| x.contains("cc-plugin-plan")), "{a:?}");
+}
+
+/// 기기 안 자동 메모리를 끄는 스위치 — claude 를 띄우는 모든 모드·권한·첫 턴/이어받기·로그인/lane 에 있고, 다른 하네스에는 없다.
+#[test]
+fn claude_every_turn_disables_auto_memory() {
+    const NAME: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+    let lane = BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".to_string(), "t".to_string())]);
+    // 러너 env 에 켜는 값이 남아 있어도 끈다.
+    let mut parent = env0();
+    parent.insert(NAME.into(), "0".into());
+    for mode in [TurnMode::Mention, TurnMode::Interactive] {
+        for permission in [Auto, Readonly] {
+            for first in [true, false] {
+                for provider_env in [None, Some(&lane)] {
+                    let mut o = TurnCommandOptions::new(ClaudeCode, mode, permission, "/op");
+                    o.session_id = Some("sid");
+                    o.is_first_turn = first;
+                    o.provider_env = provider_env;
+                    let p = build_turn_command(&o, &parent, Path::new("/h")).unwrap();
+                    assert_eq!(
+                        p.env.get(NAME).map(String::as_str),
+                        Some("1"),
+                        "{mode:?} {permission:?} first={first} lane={}",
+                        provider_env.is_some()
+                    );
+                }
+            }
+        }
+    }
+    let mut o = TurnCommandOptions::new(Codex, TurnMode::Mention, Auto, "/op");
+    o.codex_home = Some(Path::new("/codex"));
+    assert!(!build(&o).unwrap().env.contains_key(NAME));
+}
+
+/// API 키 턴의 추가 env 파일은 `SessionStart` hook 으로만 간다 — 있던 hook 은 남고, 경로 이름표는 하네스 env 로 새지 않는다.
+#[test]
+fn lane_shell_env_file_becomes_a_session_start_hook() {
+    use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
+    let mut lane = BTreeMap::from([("MY_TOKEN".to_string(), "secret-v".to_string())]);
+    lane.insert(LANE_SHELL_ENV_FILE.into(), "/s/t1.sh".into());
+    let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, Auto, "/op");
+    o.session_id = Some("sid");
+    o.post_tool_since_seq = Some(7);
+    o.provider_env = Some(&lane);
+    let p = build(&o).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&p.args[pos(&p.args, "--settings") + 1]).unwrap();
+    let hooks = v["hooks"].as_object().unwrap();
+    assert!(hooks.contains_key("PreToolUse") && hooks.contains_key("PostToolUse"));
+    let cmd = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(cmd.contains("/s/t1.sh") && cmd.contains("CLAUDE_ENV_FILE"));
+    assert_eq!(v["enabledPlugins"]["cc-plugin-plan@builtin"], false);
+    assert!(!p.args.iter().any(|a| a.contains("secret-v")));
+    assert!(!p.env.contains_key(LANE_SHELL_ENV_FILE));
+    assert_eq!(p.env["MY_TOKEN"], "secret-v");
+}

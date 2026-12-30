@@ -75,7 +75,7 @@ macro_rules! list_sql {
             "select coalesce(json_agg(json_build_object(",
             "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
             "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
-            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
+            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'credentialId', t.credential_id, ",
             "'currentHarness', coalesce(c.harness, 'claude-code'), ",
             $stale,
             ") order by t.set_at), '[]')::text ",

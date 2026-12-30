@@ -128,6 +128,8 @@ pub struct LinkHandler {
     cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
     /// MCP 서버가 토큰을 거절했다는 러너 보고(`mcp.authRejected`)를 OAuth 쪽에 넘기는 자리. serve 가 건다.
     mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 서버가 맡은 MCP 로그인의 턴 토큰. serve 가 건다.
+    turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// API 키 연결(op-lane) 판정 재료 — serve 가 배정 조정기·로컬 설정에 건다. 비어 있으면 새 턴 자리를 막는다.
     lane: Arc<OnceLock<Arc<dyn LanePorts>>>,
     /// 잡기 장부(I2d) — 턴 칸 답에 쥔 줄의 작업 id 를 싣고, 칸을 놓으면 턴이 끝났다고 적는다. serve 가 건다(없으면 아무 일도 없다).
@@ -310,6 +312,34 @@ fn end_until_accepted(
 }
 
 impl LeaseIo {
+    /// 에이전트 자격으로 JSON POST 한 번 — 상태만 돌려준다. 다시 보내지 않는다.
+    fn post(&self, agent_id: &str, path: &str, body: String) -> Result<u16, String> {
+        let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
+        let headers = vec![
+            (
+                "authorization".to_string(),
+                format!("Bearer {}", self.token.get()),
+            ),
+            (
+                crate::forward::AGENT_HEADER.to_string(),
+                agent_id.to_string(),
+            ),
+            ("content-type".to_string(), "application/json".to_string()),
+        ];
+        self.transport
+            .send("POST", &url, &headers, Some(body.into_bytes()))
+            .map(|r| r.status)
+    }
+
+    /// 서버가 준 MCP 토큰이 거절됐다고 알린다. 다시 보내지 않는다 — 다음 턴이 다시 알린다.
+    fn report_mcp_rejected(&self, agent_id: &str, body: String) {
+        match self.post(agent_id, crate::turn_mcp_tokens::REJECTED_PATH, body) {
+            Ok(s) if s < 300 => {}
+            Ok(s) => eprintln!("turn-mcp: 거절 보고 응답 {s}"),
+            Err(_) => eprintln!("turn-mcp: 거절 보고를 보내지 못했다"),
+        }
+    }
+
     /// 장부가 돌려준 끝내기·늘리기를 이 커뮤니티 서버로 보낸다(오퍼레이터 자체 전달 — 러너 REST 허용 목록을 거치지 않는다).
     /// 늘리기면 새 만료 시각을 장부에 반영한다. 실패해도 임대는 서버에서 스스로 만료된다.
     fn run_lease_call(&self, runner_id: &str, cause: &str, c: &LeaseCall, renew: bool) {
@@ -410,6 +440,31 @@ impl LinkHandler {
 }
 
 impl LinkHandler {
+    /// 뒤 스레드가 들고 가는, 에이전트 자격으로 이 커뮤니티 서버에 닿는 길(`command.look` 의 표 받기·적기).
+    fn look_sender(&self, agent_id: &str) -> crate::turn_command_look::Send1 {
+        let transport = Arc::clone(&self.transport);
+        let base = self.base_url.trim_end_matches('/').to_string();
+        let (token, agent) = (self.token.clone(), agent_id.to_string());
+        Arc::new(move |method: &str, path: &str, body: Option<String>| {
+            let headers = vec![
+                (
+                    "authorization".to_string(),
+                    format!("Bearer {}", token.get()),
+                ),
+                (crate::forward::AGENT_HEADER.to_string(), agent.clone()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            transport
+                .send(
+                    method,
+                    &format!("{base}{path}"),
+                    &headers,
+                    body.map(String::into_bytes),
+                )
+                .map(|r| (r.status, r.body))
+        })
+    }
+
     /// 그 스레드의 실행 조합 종류를 서버에 묻는다(J2c 「가」) — 에이전트 자격 GET. 스레드 id 는 uuid 꼴로 걸러진 것만 온다.
     /// 주소·머리말은 로그에 찍지 않는다. 안 닿으면 `unavailable`.
     pub(crate) fn combo_kind(
@@ -499,6 +554,27 @@ impl LinkHandler {
         Ok((r.status, r.body))
     }
 
+    /// 서버가 자격 답에 모델 목록을 청했으면 따로 받아 알린다. 턴은 기다리지 않고, 실패도 턴에 알리지 않는다.
+    fn fetch_key_models(
+        &self,
+        agent_id: &str,
+        lease: &crate::turn_leases::TurnLease,
+        answer: &(u16, String),
+    ) {
+        let Some(ask) = crate::key_models::Ask::read(answer.0, &answer.1) else {
+            return;
+        };
+        let (io, agent, lease) = (self.clone_for_io(), agent_id.to_string(), lease.clone());
+        let _ = std::thread::Builder::new()
+            .name("key-models".into())
+            .spawn(move || {
+                let body = crate::turn_secrets::with_lease(&lease, ask.run());
+                if io.post(&agent, crate::key_models::REPORT_PATH, body) != Ok(200) {
+                    eprintln!("key-models: 서버에 알리지 못했다");
+                }
+            });
+    }
+
     /// 서버로 넘긴다. agent_id 는 `expect` 가 적어 둔 값이다(러너의 주장이 아님). `req` 는 이미 링크 전용 칸을 지운 것이다.
     fn forward_to_server(
         &self,
@@ -533,10 +609,7 @@ impl RunnerLinkHandler for LinkHandler {
         // 하네스가 오퍼레이터가 구운 `Authorization` 을 MCP 서버에 거절당했다. 보고는 신호일 뿐이다 — 판단은
         // `McpOAuth::report_rejected` 가 한다(모르는 이름·옛 토큰·쿨다운은 거기서 버린다). 꼴은 링크가 이미 걸렀다.
         if notice.get("type").and_then(Value::as_str) == Some("mcp.authRejected") {
-            if let (Some(f), Some(at)) = (
-                self.mcp_rejected.get(),
-                notice.get("turnStartedAtMs").and_then(Value::as_f64),
-            ) {
+            if let Some(at) = notice.get("turnStartedAtMs").and_then(Value::as_f64) {
                 let mut servers: Vec<String> = Vec::new();
                 for s in notice
                     .get("servers")
@@ -551,7 +624,25 @@ impl RunnerLinkHandler for LinkHandler {
                         servers.push(s.to_string());
                     }
                 }
-                if !servers.is_empty() {
+                // 서버가 맡은 로그인의 거절은 토큰 번호로 서버에 알린다. 링크를 읽는 스레드라 여기서 기다리지 않는다.
+                let to_server = self
+                    .turn_mcp
+                    .get()
+                    .map(|t| t.split_rejected(agent_id, &mut servers, at))
+                    .unwrap_or_default();
+                if !to_server.is_empty() {
+                    let (io, agent) = (self.clone_for_io(), agent_id.to_string());
+                    let _ = std::thread::Builder::new()
+                        .name("mcp-token-reject".into())
+                        .spawn(move || {
+                            for body in to_server {
+                                io.report_mcp_rejected(&agent, body);
+                            }
+                        });
+                }
+                if let Some(f) = self.mcp_rejected.get()
+                    && !servers.is_empty()
+                {
                     f(McpRejected {
                         agent_id: agent_id.to_string(),
                         servers,
@@ -638,6 +729,12 @@ impl RunnerLinkHandler for LinkHandler {
         if let Some(r) = lock(&self.turn_keys).maybe_handle(runner_id, &req, kind) {
             return Some(r);
         }
+        // 재시도 전 임대 만료 물음 — 이 장부의 답이라 서버로 나가지 않는다.
+        if let Some(r) =
+            crate::turn_leases::state_reply(&self.leases, runner_id, agent_id, &req, kind)
+        {
+            return Some(r);
+        }
         // `thread.peek` 은 hook 소켓 가드보다 먼저(TS run.ts 순서: turnKeys → turnPeek → turnCommand).
         let cause = match &req {
             RunnerLinkRequest::McpRequest { cause, .. } => cause.clone(),
@@ -670,6 +767,39 @@ impl RunnerLinkHandler for LinkHandler {
             lease.as_ref(),
             &get,
             &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
+        // 되돌리기 어려운 명령의 기록 — 적기만 한다. 아래 「정확한 명령」의 답과 서로 모른다.
+        let since = lock(&self.leases)
+            .since_for(runner_id, agent_id, cause.as_deref())
+            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        let workspace = match &req {
+            RunnerLinkRequest::McpRequest {
+                turn_id: Some(t), ..
+            } => lock(&self.turn_keys)
+                .workspace(runner_id, t)
+                .map(str::to_owned),
+            _ => None,
+        };
+        if let Some(r) = crate::turn_command_look::maybe_handle(
+            crate::turn_command_look::Looks::process(),
+            &req,
+            kind,
+            &crate::turn_command_look::Turn {
+                agent_id,
+                lease: lease.as_ref(),
+                workspace: workspace.as_deref(),
+                since,
+                server: &self.base_url,
+            },
+            &|repo| {
+                self.merge.as_ref().is_some_and(|m| {
+                    (m.pr_status.tokens.gh_user_for)(repo)
+                        .is_some_and(|(_, scope)| crate::local_merge::is_merge_scope(&scope))
+                })
+            },
+            &|| self.look_sender(agent_id),
         ) {
             return Some(r);
         }
@@ -766,7 +896,12 @@ impl RunnerLinkHandler for LinkHandler {
                     &alive,
                 ))
             };
-            crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)
+            let path =
+                crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)?;
+            match lane_of() {
+                Some(l) => reach_or_unmount(lane, &l.base_url, &[], path),
+                None => Ok(path),
+            }
         };
         // 그 턴의 실행 조합(J2c 「나」) — 임대만 서버에 보낸다. 주소·비밀은 서버가 임대의 스레드에서 고른다.
         let combo_mount = |cause: &str| -> Result<crate::turn_secrets::ComboMount, String> {
@@ -790,6 +925,7 @@ impl RunnerLinkHandler for LinkHandler {
                         .revoke_leases(std::slice::from_ref(&lease.lease_id));
                     return Ok((409, crate::model_relay::LEASE_GONE_BODY.to_string()));
                 }
+                self.fetch_key_models(agent_id, &lease, &r);
                 *chosen.borrow_mut() = Some((lease.lease_id.clone(), mode.clone()));
                 *through.borrow_mut() = mode.relay().cloned();
                 let grant = asked
@@ -813,7 +949,24 @@ impl RunnerLinkHandler for LinkHandler {
                 }
                 Ok(answer)
             };
-            crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
+            use crate::turn_secrets::ComboMount;
+            match crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))? {
+                ComboMount::Key {
+                    base_url,
+                    path,
+                    model,
+                    env,
+                } => {
+                    let path = reach_or_unmount(lane, &base_url, &env, path)?;
+                    Ok(ComboMount::Key {
+                        base_url,
+                        path,
+                        model,
+                        env,
+                    })
+                }
+                none => Ok(none),
+            }
         };
         // 값이 임시 열쇠로 바뀐 턴만 주소도 중계 주소로 바꾼다. 꺼져 있으면 `mount` 와 같은 답이다.
         let rebase = |u: &str| match through.borrow().as_ref().filter(|_| swapped.get()) {
@@ -848,6 +1001,57 @@ impl RunnerLinkHandler for LinkHandler {
             })
         {
             return Some(r);
+        }
+        let unreachable = |cause: &str| -> Result<bool, String> {
+            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+            else {
+                return Err("no_lease".into());
+            };
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            crate::turn_secrets::report_unreachable(&lease, &post)
+        };
+        if let Some(r) = crate::provider_lane_mount::unreachable_report(
+            agent_id,
+            &req,
+            kind,
+            &unreachable,
+            &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
+        let login_missing = |cause: &str| -> Result<bool, String> {
+            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+            else {
+                return Err("no_lease".into());
+            };
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            crate::turn_secrets::report_login_missing(&lease, &post)
+        };
+        if let Some(r) = crate::provider_lane_mount::login_missing_report(
+            agent_id,
+            &req,
+            kind,
+            &login_missing,
+            &|l| eprintln!("{l}"),
+        ) {
+            return Some(r);
+        }
+        // 서버가 맡은 MCP 로그인의 턴 토큰 — 값은 임대 폴더로만 나간다.
+        if let Some(t) = self.turn_mcp.get() {
+            let lease_of =
+                |cause: &str| lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause));
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            if let Some(r) = t.maybe_handle(
+                agent_id,
+                &req,
+                kind,
+                &self.base_url,
+                &lease_of,
+                self.secrets.as_ref(),
+                &post,
+            ) {
+                return Some(r);
+            }
         }
         // 비밀 도구(TS turnSecrets — run.ts 순서: turnSlots → providerLaneMount → turnSecrets). 값은 임대 폴더로만 나간다.
         // 중계가 켜졌으면 줄에 쓰는 비밀은 이 길로 꺼내지 않는다.
@@ -1008,6 +1212,8 @@ pub struct Bridge {
     pub cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>>,
     /// `mcp.authRejected` 를 받을 자리 — serve 가 `mcp_token_push` 를 건다.
     pub mcp_rejected: Arc<OnceLock<McpRejectedHook>>,
+    /// 턴 토큰을 걸 자리 — serve 가 배정이 선 뒤 건다.
+    pub turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>>,
     /// 로컬 터미널 허브 — 소켓 서버(앱 구독)와 서버 프레임(`local.view`·`local.writer`)이 같은 것을 쓴다.
     pub hub: Arc<LocalTerminalHub>,
     /// API 키 연결 판정 재료를 걸 자리(op-lane) — serve 가 배정 조정기를 세운 뒤 건다. 걸기 전에는 새 턴 자리를 막는다.
@@ -1091,6 +1297,25 @@ pub fn sweep_expired_secrets(
     gone.len()
 }
 
+/// 키를 마운트했어도 이 기기에서 모델 서버에 닿지 못하면 키 파일을 지우고 막는다 — 띄우지 않을 턴에 키를 남기지 않는다.
+fn reach_or_unmount(
+    lane: Option<&dyn LanePorts>,
+    base_url: &str,
+    env: &[(String, String)],
+    path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    if lane.is_none_or(|p| p.model_reachable(base_url, env)) {
+        return Ok(path);
+    }
+    if let Err(e) = std::fs::remove_file(&path) {
+        eprintln!(
+            "provider-lane: 닿지 못해 키 파일을 지우다 실패 — {:?}",
+            e.kind()
+        );
+    }
+    Err(crate::model_reach::CODE.into())
+}
+
 fn spawn_lease_sweeper(
     leases: Weak<Mutex<TurnLeases>>,
     root: crate::turn_secrets::SecretsRoot,
@@ -1159,6 +1384,8 @@ pub fn build_bridge(
     let poll_stopped: Arc<OnceLock<PollStoppedHook>> = Arc::new(OnceLock::new());
     let cleanup_owners: Arc<OnceLock<Arc<CleanupOwners>>> = Arc::new(OnceLock::new());
     let mcp_rejected: Arc<OnceLock<McpRejectedHook>> = Arc::new(OnceLock::new());
+    let turn_mcp: Arc<OnceLock<Arc<crate::turn_mcp_tokens::TurnMcpTokens>>> =
+        Arc::new(OnceLock::new());
     let lane: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
     let work_claims: Arc<OnceLock<WorkClaimsHandle>> = Arc::new(OnceLock::new());
     let leases = Arc::new(Mutex::new(TurnLeases::system()));
@@ -1187,6 +1414,7 @@ pub fn build_bridge(
         poll_stopped: Arc::clone(&poll_stopped),
         cleanup_owners: Arc::clone(&cleanup_owners),
         mcp_rejected: Arc::clone(&mcp_rejected),
+        turn_mcp: Arc::clone(&turn_mcp),
         lane: Arc::clone(&lane),
         work_claims: Arc::clone(&work_claims),
         lane_gate_log: GateLog::default(),
@@ -1212,6 +1440,7 @@ pub fn build_bridge(
         poll_stopped,
         cleanup_owners,
         mcp_rejected,
+        turn_mcp,
         hub,
         lane,
         work_claims,
@@ -1375,6 +1604,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1413,6 +1643,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1476,6 +1707,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1528,6 +1760,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1622,6 +1855,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1767,6 +2001,7 @@ mod tests {
             poll_stopped: hook,
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1805,6 +2040,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -1931,6 +2167,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: lane_in_sync(),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2030,8 +2267,13 @@ mod tests {
     struct TestLane {
         mismatch: std::sync::atomic::AtomicBool,
         noted: Mutex<Vec<(String, bool)>>,
+        unreachable: std::sync::atomic::AtomicBool,
     }
     impl LanePorts for TestLane {
+        fn model_reachable(&self, base_url: &str, _: &[(String, String)]) -> bool {
+            assert_eq!(base_url, "https://g.example.com/anthropic");
+            !self.unreachable.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn mismatch(&self, _: &str, _: &str) -> bool {
             self.mismatch.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -2058,6 +2300,7 @@ mod tests {
         let lane = Arc::new(TestLane {
             mismatch: std::sync::atomic::AtomicBool::new(true),
             noted: Mutex::new(Vec::new()),
+            unreachable: std::sync::atomic::AtomicBool::new(false),
         });
         let cell: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
         let _ = cell.set(lane.clone());
@@ -2076,6 +2319,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2145,6 +2389,47 @@ mod tests {
                 "https://h.example/agent/secrets/reveal".to_string(),
             ]
         );
+        // 이 기기에서 모델 서버에 닿지 못하면 502 이고 키 파일을 남기지 않는다. 답에 주소가 없다.
+        lane.unreachable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let again = fwd("/agent/provider-lane/mount", json!({"cause":"c1"}));
+        match h.on_request("r1", "a1", again, relay) {
+            Some(RunnerLinkResponse::HttpResponse {
+                status: 502, body, ..
+            }) => {
+                assert!(body.contains("model_unreachable"), "{body}");
+                assert!(!body.contains("example.com"), "{body}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!path.exists(), "띄우지 않을 턴의 키 파일이 남았다");
+        // 닿지 못함·로그인 없음 알림 — relay 만, 임대가 있는 부름만. 서버가 적었다고 하지 않으면 marked=false 다.
+        for path in ["/agent/model-unreachable", "/agent/login-missing"] {
+            let tell = |cause: &str| fwd(path, json!({ "cause": cause }));
+            assert_eq!(
+                status_of(h.on_request("r1", "a1", tell("c1"), RunnerLinkKind::Bridge)),
+                403
+            );
+            assert_eq!(status_of(h.on_request("r1", "a2", tell("c1"), relay)), 409);
+            let before = tr.0.lock().unwrap().len();
+            match h.on_request("r1", "a1", tell("c1"), relay) {
+                Some(RunnerLinkResponse::HttpResponse {
+                    status: 200, body, ..
+                }) => {
+                    let v: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v, json!({"ok": true, "marked": false}));
+                }
+                other => panic!("{other:?}"),
+            }
+            let urls = tr.0.lock().unwrap().clone();
+            assert_eq!(
+                urls[before..],
+                [format!(
+                    "https://h.example{}",
+                    crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH
+                )]
+            );
+        }
         // 턴 끝 — 임대 폴더째 지운다.
         h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert!(!dir.join("L1").exists(), "턴 끝에 키 파일이 남았다");
@@ -2212,6 +2497,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2369,6 +2655,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: cell,
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2446,20 +2733,72 @@ mod tests {
                 "{keys:?}"
             );
         }
-        // 물러난 옛 러너(다른 러너 id)는 그 임대로 경로를 받지 못한다 — 임대도 로컬 설정도 없어 `{lane:null}` 이다.
-        match h.on_request("r1", "a1", m, relay) {
-            Some(RunnerLinkResponse::HttpResponse {
-                status: 200, body, ..
-            }) => assert_eq!(body, r#"{"lane":null}"#),
-            other => panic!("{other:?}"),
-        }
+        // 물러난 옛 러너(다른 러너 id)는 그 임대로 경로를 받지 못한다 — 임대가 없어 `no_lease` 다.
+        assert_eq!(status_of(h.on_request("r1", "a1", m, relay)), 409);
         // 턴 끝 — 임대 폴더째 지운다.
         h.on_notice("r2", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert!(!dir.join("L1").exists(), "턴 끝에 조합 키 파일이 남았다");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 판정 재료가 걸리기 전(serve 배선 전)에는 새 턴 자리를 막고, 마운트는 `{lane:null}` 이다.
+    /// 재시도 전 만료 물음 — 장부로만 답하고(서버로 안 나감) relay 밖은 거절한다. 답에 임대 id·토큰이 없다.
+    #[test]
+    fn lease_state_is_answered_from_the_ledger_only() {
+        let (_srv, tr, b) = bridge();
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let c = Arc::clone(&clock);
+        let h = LinkHandler {
+            mux: Arc::clone(&b.mux),
+            hub: Arc::clone(&b.hub),
+            transport: Arc::new(FakeTransport::default()),
+            base_url: "https://h.example".into(),
+            token: "op".into(),
+            turn_keys: Arc::new(Mutex::new(TurnKeyLedger::new(|| 0, |_| {}))),
+            slots: Arc::new(Mutex::new(TurnSlots::new(Some(1), || 0, |_| {}))),
+            leases: Arc::new(Mutex::new(TurnLeases::new(move || {
+                c.load(std::sync::atomic::Ordering::SeqCst)
+            }))),
+            secrets: None,
+            peek: Arc::new(TurnPeek::new(|| 0)),
+            merge: None,
+            poll_stopped: Arc::new(OnceLock::new()),
+            cleanup_owners: Arc::new(OnceLock::new()),
+            mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
+            lane: Arc::new(OnceLock::new()),
+            work_claims: Arc::new(OnceLock::new()),
+            lane_gate_log: GateLog::default(),
+            relay: RelayMode::Off,
+        };
+        let ask = |body: Value, kind| match h.on_request(
+            "r1",
+            "a1",
+            fwd(crate::turn_leases::STATE_PATH, body),
+            kind,
+        ) {
+            Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => (status, body),
+            other => panic!("{other:?}"),
+        };
+        let relay = RunnerLinkKind::Relay;
+        h.on_notice(
+            "r1",
+            "a1",
+            json!({"type":"secret.lease","cause":"c1","leaseId":"L1","token":"tk","expiresAt":"1970-01-01T01:10:00.000Z"}),
+        );
+        let live = (200, r#"{"expired":false}"#.to_string());
+        assert_eq!(ask(json!({"cause":"c1"}), relay), live);
+        assert_eq!(ask(json!({"cause":"nope"}), relay), live);
+        clock.store(70 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            ask(json!({"cause":"c1"}), relay),
+            (200, r#"{"expired":true}"#.to_string())
+        );
+        assert_eq!(ask(json!({"cause":""}), relay).0, 400);
+        assert_eq!(ask(json!({"cause":"c1"}), RunnerLinkKind::Bridge).0, 403);
+        drop(tr);
+    }
+
+    /// 판정 재료가 걸리기 전(serve 배선 전)에는 새 턴 자리를 막고, 임대 없는 마운트는 `no_lease` 다.
     #[test]
     fn unwired_lane_blocks_new_slots_fail_closed() {
         let (_srv, _tr, b) = bridge();
@@ -2478,6 +2817,7 @@ mod tests {
             poll_stopped: Arc::new(OnceLock::new()),
             cleanup_owners: Arc::new(OnceLock::new()),
             mcp_rejected: Arc::new(OnceLock::new()),
+            turn_mcp: Arc::new(OnceLock::new()),
             lane: Arc::new(OnceLock::new()),
             work_claims: Arc::new(OnceLock::new()),
             lane_gate_log: GateLog::default(),
@@ -2487,14 +2827,7 @@ mod tests {
         let take = fwd("/agent/turn-slots", json!({"key":"k1"}));
         assert_eq!(status_of(h.on_request("r1", "a1", take, relay)), 409);
         let m = fwd("/agent/provider-lane/mount", json!({"cause":"c1"}));
-        match h.on_request("r1", "a1", m, relay) {
-            Some(RunnerLinkResponse::HttpResponse {
-                status: 200, body, ..
-            }) => {
-                assert_eq!(body, r#"{"lane":null}"#)
-            }
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(status_of(h.on_request("r1", "a1", m, relay)), 409);
     }
 
     #[test]

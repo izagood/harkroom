@@ -60,7 +60,7 @@ pub enum RecordedTurnEnd {
 // ───────────────────────── codex 세션 찾기(정본 codexSessions.ts) ─────────────────────────
 
 /// `dir` 아래 `rollout-*.jsonl` 을 재귀로 모은다. 링크는 따라가지 않는다(정본 `withFileTypes`). 없으면 빈 목록.
-fn walk_rollout_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn walk_rollout_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -94,7 +94,7 @@ fn read_first_line(path: &Path) -> Option<String> {
 }
 
 /// 실경로. 대상이 없으면 절대 경로로 만들고 `.`·`..` 만 정리한다(정본 `realpath` → `resolve`).
-fn normalize_cwd(path: &Path) -> PathBuf {
+pub(crate) fn normalize_cwd(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
@@ -118,7 +118,7 @@ fn normalize_cwd(path: &Path) -> PathBuf {
     out
 }
 
-fn extract_filename_uuid(path: &Path) -> Option<String> {
+pub(crate) fn extract_filename_uuid(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy();
     FILENAME_UUID_RE.captures(&name).map(|c| c[1].to_string())
 }
@@ -472,7 +472,7 @@ pub struct HarnessTurnError {
     pub kind: HarnessErrorKind,
     /// 하네스의 오류 이름 그대로(codex `codex_error_info` — `usage_limit_exceeded`·`unauthorized`·`other` …). 로그용.
     pub info: String,
-    /// 하네스가 적은 오류 문장(원문). 중계의 하루 상한 코드(`turn_policy::relay_key_cap`)와 모델 거절(`turn_policy::model_rejected`) 말고는 **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
+    /// 하네스가 적은 오류 문장(원문). 모델 거절(`turn_policy::model_rejected`) 말고는 **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
     pub message: String,
 }
 

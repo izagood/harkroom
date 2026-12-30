@@ -61,6 +61,8 @@ pub enum Refusal {
     Decided,
     Expired,
     OnceOnCard,
+    /// 일부만 허락한다는 글(읽기만·무엇을 빼고) — 카드에 그 선택지가 없다.
+    ReadOnly,
     MergeNoMandate,
     Failed,
 }
@@ -97,6 +99,7 @@ impl Refusal {
             Refusal::Decided => "decided",
             Refusal::Expired => "expired",
             Refusal::OnceOnCard => "onceOnCard",
+            Refusal::ReadOnly => "readOnly",
             Refusal::MergeNoMandate => "mergeNoMandate",
             Refusal::Failed => "failed",
         }
@@ -163,7 +166,7 @@ macro_rules! candidate_sql {
        p.denial_id::text, c.owner_account_id::text, m.seq, floor(extract(epoch from m.created_at) * 1000)::bigint, \
        m.meta->'permissionRequest'->'once', m.meta->'ask'->'options' \
   from permission_request p \
-  join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ('secret', 'api') \
+  join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ('secret', 'api', 'setting') \
   join account a on a.id = p.agent_id \
   left join agent_config c on c.account_id = p.agent_id \
   left join channel ch on ch.id = p.channel_id ", $tail)
@@ -255,7 +258,7 @@ pub async fn owns_pending_request(conn: &mut PgConnection, actor: &str) -> sqlx:
     let r: Option<i32> = sqlx::query_scalar(
         "select 1 from permission_request p join agent_config c on c.account_id = p.agent_id \
           where c.owner_account_id = $1::uuid and p.status = 'pending' and p.expires_at > now() \
-            and p.kind not in ('secret', 'api') limit 1",
+            and p.kind not in ('secret', 'api', 'setting') limit 1",
     )
     .bind(actor)
     .fetch_optional(conn)

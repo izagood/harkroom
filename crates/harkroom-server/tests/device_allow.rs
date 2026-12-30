@@ -147,7 +147,7 @@ async fn pool_line(admin: &PgPool, agent: &str, op: &str, name: &str) {
     .await
     .unwrap();
     sqlx::query(
-        "insert into agent_exec_credential (agent_id, credential_id) values ($1::uuid, $2::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, devices_open) values ($1::uuid, $2::uuid, true)",
     )
     .bind(agent)
     .bind(&line)

@@ -398,18 +398,32 @@ pub async fn handle(
                     r,
                 )
                 .await;
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    &side,
+                    r,
+                )
+                .await;
+                // 턴 도중에 생긴 소식 — 아직 안 알린 것을 답에 싣는다.
                 return Some(
-                    super::disposal::after(
-                        &pool,
-                        writes.decision.as_ref(),
-                        &me,
-                        disposal_root.as_deref(),
-                        &disposal,
-                        &side,
-                        r,
-                    )
-                    .await,
+                    crate::core::untold_news::after(&pool, &me, disposal_root.as_deref(), &side, r)
+                        .await,
                 );
+            }
+            if matches!(tool, super::settings::GET | super::settings::CHANGE) {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                let guard = writes.leak.clone();
+                return super::settings::handle(st, guard, &me, tool, &args, op, c).await;
+            }
+            if tool == "news.told" {
+                let st = writes.post.as_ref()?;
+                return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()
@@ -444,8 +458,17 @@ pub async fn handle(
                 return r;
             }
             let c = write_cause(tool, has_operator, cause.as_deref());
-            if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
+            if let Some(r) = super::writes::answer(
+                &pool,
+                &writes,
+                &me,
+                tool,
+                &args,
+                runner,
+                operator_id.as_deref(),
+                c,
+            )
+            .await
             {
                 // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
                 if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (
@@ -591,7 +614,9 @@ fn lifecycle_reply(
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
-    let tools_list = super::lifecycle::tools_list(Some(true));
+    let tools_list =
+        crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
+    let tools_list = super::settings::tools_list(tools_list);
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {
@@ -629,7 +654,7 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial", "delegation.close"];
 
 /// [`super::writes::answer`] 에 넘기는 원인 글.
 fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
@@ -1149,7 +1174,7 @@ mod tests {
     #[test]
     fn write_cause_is_operator_only_for_carrying_tools() {
         let c = Some("00000000-0000-4000-8000-000000000001");
-        for tool in ["pr.watch", "switch.trial"] {
+        for tool in ["pr.watch", "switch.trial", "delegation.close"] {
             assert_eq!(write_cause(tool, false, c), None, "{tool}");
             assert_eq!(write_cause(tool, true, c), c, "{tool}");
             assert_eq!(write_cause(tool, true, None), None, "{tool}");

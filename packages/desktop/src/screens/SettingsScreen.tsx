@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AgentsSettings } from '../components/settings/AgentsSettings';
 import { ProviderAccountsSettings } from '../components/settings/ProviderAccountsSettings';
 import { SharedInstructionsSettings } from '../components/settings/SharedInstructionsSettings';
@@ -13,7 +14,9 @@ import { IntegrationsSettings } from '../components/settings/IntegrationsSetting
 import { NotificationSettings } from '../components/settings/NotificationSettings';
 import { ProfileSettings } from '../components/settings/ProfileSettings';
 import { SkillsSettings } from '../components/settings/SkillsSettings';
+import { useSkillsToConfirm } from '../components/settings/SkillConfirm';
 import { AutomationsSettings } from '../components/settings/AutomationsSettings';
+import { SettingChangesSettings, useSettingChangesShown } from '../components/settings/SettingChangesSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
@@ -21,8 +24,23 @@ import { getController } from '../state/controller';
 import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, navSectionOf, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
 import { communityLabel, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { WindowDragStrip } from '../components/WindowDragStrip';
+import { MenuGlyph } from '../components/ui/glyphs';
 import { guardedLeave } from '../components/settings/pendingEdits';
 import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n';
+
+/** 목차의 「! n」. 여럿이면 더한 수를 보이고, 읽는 이름은 하나씩 적는다. 0 이면 없다. */
+function MenuWarn({ counts, end = false, testId }: { counts: [number, MessageKey][]; end?: boolean; testId: string }) {
+  const t = useT();
+  const some = counts.filter(([n]) => n > 0);
+  if (some.length === 0) return null;
+  return (
+    <span data-testid={testId} className={`text-meta font-medium text-accent-text ${end ? 'ml-auto' : ''}`}>
+      <span aria-hidden="true">! {some.reduce((sum, [n]) => sum + n, 0)}</span>
+      <span className="sr-only">{some.map(([n, key]) => t(key, { n })).join(', ')}</span>
+    </span>
+  );
+}
 
 export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onBack, onSignOut, onCommunitiesEmpty }: {
   initialSection?: SectionId;
@@ -38,6 +56,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
 }) {
   const t = useT();
   const cleanupWarn = useCleanupWarnCount();
+  const settingChangesShown = useSettingChangesShown();
+  const [skillsToConfirm, setSkillsToConfirm] = useSkillsToConfirm();
   /**
    * **빈 화면은 답이 아니다.** 목차에 없는 값이 들어오면 아래 분기가 전부 거짓이 되어
    * 본문이 통째로 빈다 — 사용자는 "설정이 안 열린다" 로 겪는다(실측 2026-09-07: 투영
@@ -53,6 +73,37 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
   // 설정이 열린 채 다른 화면에서 다른 에이전트를 가리켜도 `agentTarget ?? targetId` 가 옛 값을 고른다.
   useEffect(() => { if (section !== 'agents') setAgentTarget(undefined); }, [section]);
   useEffect(() => { setAgentTarget(undefined); }, [targetId]);
+  /**
+   * 좁은 창(768px 미만, `max-md:`)에서 목차 패널을 열었는가. 넓은 창에서는 목차가 늘 서 있어 언제나 `false` 다.
+   * 접히는 것은 CSS 만 가른다 — 폭마다 따로 그리면 창을 줄이는 순간 본문이 새로 떠 고치던 초안이 사라진다.
+   */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuPanel = useRef<HTMLElement>(null);
+  const menuToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const panel = menuPanel.current;
+    // 초점을 주면 브라우저가 그 줄이 보이게 스크롤도 한다 — 낮은 창에서 지금 메뉴가 아래에 잘려 있지 않게.
+    panel?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    // 창을 넓히면 닫는다 — 열린 채 남으면 넓은 창에서 본문이 `inert` 로 굳는다. 48rem = Tailwind `md`.
+    const wide = window.matchMedia('(min-width: 48rem)');
+    const onWide = () => { if (wide.matches) setMenuOpen(false); };
+    document.addEventListener('keydown', onKey);
+    wide.addEventListener('change', onWide);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      wide.removeEventListener('change', onWide);
+      // 감춰진 패널에 남은 초점만 ☰ 로 돌린다. 이미 다른 곳이 초점을 가져갔으면 뺏지 않는다.
+      const at = document.activeElement;
+      if (!at || at === document.body || panel?.contains(at)) menuToggle.current?.focus();
+    };
+  }, [menuOpen]);
+  /**
+   * 목차에서 떠나는 길. 패널을 **먼저 다** 닫는다(`flushSync`) — 떠나도 되는지 묻는 창은 본문 안에 서는데 열린 동안
+   * 본문은 `inert` 고, 그 창은 뜰 때 초점이 있던 자리로 돌아가므로 초점이 이미 ☰ 에 가 있어야 한다.
+   */
+  const leaveFromMenu = (go: () => void) => { flushSync(() => setMenuOpen(false)); guardedLeave(go); };
   const me = useActiveStore((s) => s.me);
   /**
    * 설정이 열린 채 커뮤니티가 바뀌면(알림 클릭은 이제 설정을 닫지만, 다른 길로 전환될 때를 위해 남긴다) 본문을 **새로 띄운다.**
@@ -78,12 +129,33 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
        아래 섹션들이 본문 자리에 크기를 다시 적지 않아도 되는 근거다. */
     <div className="flex h-full flex-col bg-surface-sunken text-body">
       <WindowDragStrip />
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface-sunken">
+      {/* 패널과 덮개는 이 칸 안에서만 겹친다 — 위의 창 손잡이(와 macOS 창 단추)는 열려 있어도 쓸 수 있다. */}
+      <div className="relative flex min-h-0 flex-1 max-md:flex-col">
+        <div inert={menuOpen} className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-2.5 md:hidden">
+          <button
+            ref={menuToggle}
+            data-testid="settings-menu-toggle"
+            className="flex items-center gap-2 rounded-card px-2 py-1.5 font-medium text-fg hover:bg-surface-hover"
+            aria-label={t('settings.menu.open')}
+            aria-expanded={menuOpen}
+            aria-controls="settings-menu"
+            onClick={() => setMenuOpen(true)}
+          >
+            <MenuGlyph size={18} /> {t('settings.menu.title')}
+          </button>
+          <MenuWarn testId="settings-menu-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm'], [cleanupWarn, 'devices.tab.stuck']]} />
+        </div>
+        {menuOpen && <div data-testid="settings-menu-scrim" className="absolute inset-0 z-20 bg-black/30 md:hidden" onClick={() => setMenuOpen(false)} />}
+        <aside
+          ref={menuPanel}
+          id="settings-menu"
+          className={`flex w-64 shrink-0 flex-col border-r border-border bg-surface-sunken max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:max-w-[85%] max-md:shadow-float
+            ${menuOpen ? '' : 'max-md:hidden'}`}
+        >
           <button
             data-testid="settings-back"
             className="flex items-center gap-2 px-4 py-4 text-left font-medium text-fg-muted hover:text-fg"
-            onClick={() => guardedLeave(onBack)}
+            onClick={() => leaveFromMenu(onBack)}
           >
             <span aria-hidden>←</span> {t('settings.back')}
           </button>
@@ -105,20 +177,19 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     <span data-testid="settings-group-readonly" className="ml-1 tracking-normal">· {t('settings.group.readOnly')}</span>
                   )}
                 </div>
-                {g.items.map((item) => (
+                {g.items.filter((item) => item.id !== 'setting-changes' || settingChangesShown || section === 'setting-changes').map((item) => (
                   <button
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
                     className={`flex w-full items-center rounded-card px-2 py-1.5 text-left
                       ${navSectionOf(section) === item.id ? 'bg-surface-raised font-semibold text-fg' : 'text-fg-muted hover:bg-surface-hover'}`}
                     aria-current={navSectionOf(section) === item.id ? 'page' : undefined}
-                    onClick={() => guardedLeave(() => setSection(item.id))}
+                    onClick={() => leaveFromMenu(() => setSection(item.id))}
                   >
                     {t(navKey(item.id))}
                     {/* ⚠ 가 있을 때만 붙인다 — 늘 숫자를 달면 소음이 된다(시안 v3). */}
-                    {item.id === 'operators' && cleanupWarn > 0 && (
-                      <span className="ml-auto text-meta font-medium text-accent" data-testid="settings-nav-cleanup-warn" aria-label={t('devices.tab.stuck', { n: cleanupWarn })}>! {cleanupWarn}</span>
-                    )}
+                    {item.id === 'operators' && <MenuWarn end testId="settings-nav-cleanup-warn" counts={[[cleanupWarn, 'devices.tab.stuck']]} />}
+                    {item.id === 'skills' && <MenuWarn end testId="settings-nav-skills-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm']]} />}
                   </button>
                 ))}
               </div>
@@ -130,7 +201,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           </div>
         </aside>
 
-        <main key={communityId} className="min-w-0 flex-1 overflow-y-auto bg-surface">
+        <main key={communityId} inert={menuOpen} className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface">
           {section === 'profile' && <ProfileSettings onSignOut={onSignOut} />}
           {section === 'notifications' && <NotificationSettings />}
           {section === 'appearance' && <AppearanceSettings />}
@@ -151,8 +222,16 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'integrations' && <IntegrationsSettings onOpenSection={setSection} />}
           {section === 'invite' && <InviteSettings initialTab={start.section === 'invite' ? start.tab : undefined} />}
           {section === 'updates' && <UpdatesSettings />}
-          {section === 'skills' && <SkillsSettings targetId={targetId} />}
+          {section === 'skills' && <SkillsSettings targetId={targetId} onToConfirm={setSkillsToConfirm} />}
           {section === 'automations' && <AutomationsSettings onOpenMessage={(messageId) => { onBack(); void getController().openMessage(messageId); }} />}
+          {section === 'setting-changes' && (
+            <SettingChangesSettings
+              batchId={targetId}
+              onOpenSection={setSection}
+              onOpenAgent={openAgent}
+              onOpenThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }}
+            />
+          )}
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>

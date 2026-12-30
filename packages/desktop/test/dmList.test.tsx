@@ -61,6 +61,19 @@ describe('마지막 글', () => {
     expect(screen.getByText('9월 5일')).toBeTruthy();
   });
 
+  it('글이 한 번도 없던 DM 은 그렇다고 적는다', () => {
+    setup([dm('d', ['nari'], null, null)]);
+    expect(preview('d')).toBe('아직 글이 없다');
+  });
+
+  it('지운 계정은 난수 이름 대신 지웠다고 적는다', () => {
+    const gone = { ...acc('gone', 'deleted-6e73a89f', 'agent'), deleted: true };
+    setup([dm('d', ['gone'], AT, last('마지막 말', 'gone'))], { accounts: { ...accounts, gone } });
+    expect(screen.getByText('지운 에이전트', { selector: '.truncate' })).toBeTruthy();
+    expect(screen.queryByText(/^deleted-/, { selector: '.truncate' })).toBeNull();
+    expect(preview('d')).toBe('마지막 말');
+  });
+
   it('새로 온 글이 서버 값을 이기고, 같은 날의 더 이른 글은 못 이긴다', () => {
     setup([dm('d', ['nari'], AT, last('서버 글'))]);
     act(() => { store.getState().upsertMessages('d', [msg('m0', 'd', 1, '이른 글', 'nari', { createdAt: '2026-09-05T01:00:00.000Z' })]); });

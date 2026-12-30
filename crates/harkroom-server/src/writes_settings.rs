@@ -218,7 +218,9 @@ macro_rules! skill_row {
             crate::iso!("s.disabled_at"),
             " as \"disabledAt\", ",
             crate::iso!("s.flagged_at"),
-            " as \"flaggedAt\", s.flag_reason as \"flagReason\""
+            " as \"flaggedAt\", s.flag_reason as \"flagReason\", ",
+            crate::iso!("s.unconfirmed_at"),
+            " as \"unconfirmedAt\", s.confirmed_body as \"confirmedBody\""
         )
     };
 }
@@ -226,8 +228,17 @@ macro_rules! skill_row {
 /// 아직 승인 안 됐고, 지금 본문이 사람이 본 본문(`$3`)과 같은 것만. 비교와 승인이 한 UPDATE 라 그 사이에 새 제안이 끼지
 /// 못한다 — 겹친 제안이 먼저 커밋되면 Postgres 가 새 행으로 `where` 를 다시 본다.
 const APPROVE_SQL: &str = concat!(
-    "with u as (update workspace_skill set approved_by = $2::uuid, approved_at = now() \
+    "with u as (update workspace_skill set approved_by = $2::uuid, approved_at = now(), \
+         unconfirmed_at = null, confirmed_body = null \
        where slug = $1 and approved_at is null and body = $3 returning *) \
+     select row_to_json(x)::text from (select ",
+    skill_row!(),
+    " from u s) x"
+);
+/// 에이전트가 바로 쓴 본문을 사람이 확인한다. 켜고 끄지 않는다. 비교가 한 UPDATE 인 까닭은 위와 같다.
+const CONFIRM_SQL: &str = concat!(
+    "with u as (update workspace_skill set approved_by = $2::uuid, unconfirmed_at = null, confirmed_body = null \
+       where slug = $1 and approved_at is not null and unconfirmed_at is not null and body = $3 returning *) \
      select row_to_json(x)::text from (select ",
     skill_row!(),
     " from u s) x"
@@ -245,6 +256,7 @@ const DISABLE_SQL: &str = concat!(
 #[derive(Clone, Copy)]
 pub enum SkillOp<'a> {
     Approve { seen_body: &'a str },
+    Confirm { seen_body: &'a str },
     Disable,
 }
 
@@ -273,7 +285,7 @@ pub async fn approve_skill(
     Path(slug): Path<String>,
     req: Request,
 ) -> Response {
-    skill_op(st, slug, req, true).await
+    skill_op(st, slug, req, Asked::Approve).await
 }
 
 /// `DELETE /skills/{slug}` — `agent.privileged`. 이미 비활성이면 409.
@@ -282,10 +294,27 @@ pub async fn disable_skill(
     Path(slug): Path<String>,
     req: Request,
 ) -> Response {
-    skill_op(st, slug, req, false).await
+    skill_op(st, slug, req, Asked::Disable).await
 }
 
-async fn skill_op(st: AppState, slug: String, req: Request, approve: bool) -> Response {
+/// `POST /skills/{slug}/confirm` `{ body }` — 에이전트가 바로 쓴 본문을 읽고 확인한다. 그때부터 설정을 맡은 에이전트도 이 본문을 받는다.
+/// 로그인한 사람만. 확인할 것이 없으면 409 `already_confirmed`, 나머지 거절은 승인과 같다.
+pub async fn confirm_skill(
+    State(st): State<AppState>,
+    Path(slug): Path<String>,
+    req: Request,
+) -> Response {
+    skill_op(st, slug, req, Asked::Confirm).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    Approve,
+    Confirm,
+    Disable,
+}
+
+async fn skill_op(st: AppState, slug: String, req: Request, asked: Asked) -> Response {
     let (body, RequireAccount(_, auth), _) = match body_then::<RequireAccount>(req).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -294,8 +323,16 @@ async fn skill_op(st: AppState, slug: String, req: Request, approve: bool) -> Re
         Ok(a) => a,
         Err(r) => return r,
     };
-    let op = if approve {
+    if asked == Asked::Confirm && !crate::core::decide_routes::human_session(&me, &auth) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only a person signed in to the app can confirm a skill",
+        );
+    }
+    let op = if asked != Asked::Disable {
         match parse_seen_body(&body) {
+            Ok(Some(seen_body)) if asked == Asked::Confirm => SkillOp::Confirm { seen_body },
             Ok(Some(seen_body)) => SkillOp::Approve { seen_body },
             Ok(None) => {
                 return json_err(
@@ -335,6 +372,12 @@ pub async fn run_skill_op(
             "skill.approved",
             ("already_approved", "skill already approved"),
         ),
+        // 앱은 이 이벤트로 목록을 다시 읽는다 — 확인도 같은 신호면 된다.
+        SkillOp::Confirm { .. } => (
+            CONFIRM_SQL,
+            "skill.approved",
+            ("already_confirmed", "nothing to confirm"),
+        ),
         SkillOp::Disable => (
             DISABLE_SQL,
             "skill.disabled",
@@ -344,24 +387,27 @@ pub async fn run_skill_op(
     let mut tx = pool.begin().await?;
     let q = sqlx::query_scalar::<_, String>(sql).bind(slug);
     let q = match op {
-        SkillOp::Approve { seen_body } => q.bind(actor).bind(seen_body),
+        SkillOp::Approve { seen_body } | SkillOp::Confirm { seen_body } => {
+            q.bind(actor).bind(seen_body)
+        }
         SkillOp::Disable => q,
     };
     let row: Option<String> = q.fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         tx.rollback().await?;
-        let approved: Option<bool> = sqlx::query_scalar(
-            "select approved_at is not null from workspace_skill where slug = $1",
+        let state: Option<(bool, bool)> = sqlx::query_as(
+            "select approved_at is not null, unconfirmed_at is not null from workspace_skill where slug = $1",
         )
         .bind(slug)
         .fetch_optional(pool)
         .await?;
-        return Ok(Err(match (approved, op) {
+        return Ok(Err(match (state, op) {
             (None, _) => (StatusCode::NOT_FOUND, "not_found", "skill not found"),
-            (Some(false), SkillOp::Approve { .. }) => (
+            (Some((false, _)), SkillOp::Approve { .. })
+            | (Some((true, true)), SkillOp::Confirm { .. }) => (
                 StatusCode::CONFLICT,
                 SKILL_CHANGED,
-                "the skill was proposed again with different text — read it again before approving",
+                "the skill now has different text — read it again before deciding",
             ),
             (Some(_), _) => (StatusCode::CONFLICT, already.0, already.1),
         }));

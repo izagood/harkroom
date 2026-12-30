@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::mention_admit::Launch;
 use crate::mention_clients::{AgentClients, AgentLink};
-use crate::mention_deps::{LaneFn, MentionDeps};
+use crate::mention_deps::{LaneFn, MentionDeps, MentionHooks};
 use crate::mention_hooks::{LeaseBook, LinkHooks, SchedulerHooks};
 use crate::mention_ledger::Ledger;
 use crate::mention_parts::{AfterCtx, AfterFn, MentionParts, WatchLoopFn};
-use crate::mention_run::run_mention;
+use crate::mention_run::{Carried, run_mention_held, settle_canceled};
 use crate::mention_sched::OnceRelease;
 use crate::mention_target::build_mention_target;
 use crate::mention_watch::{MentionWatchInputs, mention_watch_loop};
@@ -28,7 +28,7 @@ use crate::pty_turn::PtyTurnSink;
 use crate::relay_session::SessionHandle;
 use crate::turn_after::SilentSaid;
 use crate::turn_attempt::TurnSecrets;
-use crate::turn_attempt_account::{LiveSlot, MentionSlots};
+use crate::turn_attempt_account::{LiveSlot, MentionSlot, MentionSlots};
 use crate::turn_attempt_fold::AfterInputs;
 use crate::turn_attempt_run::{AttemptBase, PtyTurnAttempt};
 use crate::turn_prepare_io::McpPrepareIo;
@@ -155,17 +155,19 @@ pub fn run_mention_call<'a, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) where
+) -> Option<Carried<Option<Arc<SessionHandle>>>>
+where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
     H: SchedulerHooks,
 {
     std::thread::scope(|reactions| {
         run_mention_call_in(
-            reactions, ledger, slots, book, clients, launch, sched, i, open_relay,
+            reactions, ledger, slots, book, clients, launch, sched, i, held, open_relay,
         )
-    });
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::result_large_err)]
@@ -178,8 +180,10 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) where
+) -> Option<Carried<Option<Arc<SessionHandle>>>>
+where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
     H: SchedulerHooks,
@@ -234,11 +238,12 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
         base,
         ..
     } = i;
-    run_mention(
+    run_mention_held(
         ledger,
         &mut deps,
         slots,
         launch,
+        held,
         open_relay,
         move |slot: LiveSlot, relay: &Option<Arc<SessionHandle>>| {
             let (ch, root) = (target.channel_id.clone(), target.thread_root_id.clone());
@@ -333,7 +338,7 @@ fn run_mention_call_in<'scope, 'a: 'scope, L, S, H>(
                 None => turn,
             }
         },
-    );
+    )
 }
 
 /// 기록 찾기에 쓰는 멘션 단위 홈(계정 폴더는 시도 문맥에서 온다).
@@ -356,17 +361,25 @@ pub fn noting_outcome<'a>(
     mut fold: crate::mention_parts::OutcomeFn<'a>,
 ) -> crate::mention_parts::OutcomeFn<'a> {
     Box::new(move |attempted, secrets, live, end, o| {
-        let (_, paths) = crate::turn_launch::transcript_record_paths(
-            h.harness,
-            o.ctx.session_id.as_deref(),
-            crate::turn_launch::TranscriptHomes {
-                claude_config_dir: o.ctx.claude_config_dir.as_deref(),
-                home: Some(&h.home),
-                omp_home: h.omp_home.as_deref(),
-                codex_home: h.codex_home.as_deref(),
-                pi_home: h.pi_home.as_deref(),
-            },
-        );
+        let homes = crate::turn_launch::TranscriptHomes {
+            claude_config_dir: o.ctx.claude_config_dir.as_deref(),
+            home: Some(&h.home),
+            omp_home: h.omp_home.as_deref(),
+            codex_home: h.codex_home.as_deref(),
+            pi_home: h.pi_home.as_deref(),
+            opencode_home: o.ctx.opencode_home.as_deref(),
+        };
+        let sid = o.ctx.session_id.as_deref();
+        let window = crate::late_records::TurnWindow {
+            session_id: sid,
+            cwd: o.ctx.workspace_dir.as_deref(),
+            since_ms: o.ctx.turn_started_at_ms,
+        };
+        for r in crate::late_records::find(&cause, h.harness, homes, window) {
+            book.note_late_record(&cause, r);
+        }
+        book.note_needles(&cause, secrets.needles());
+        let (_, paths) = crate::turn_launch::transcript_record_paths(h.harness, sid, homes);
         for p in paths {
             crate::cleanup_report::on_transcript(&cause, &p);
             book.note_transcript(&cause, p);
@@ -375,10 +388,20 @@ pub fn noting_outcome<'a>(
     })
 }
 
+/// [`run_mention_guarded`] 의 끝.
+pub enum Guarded {
+    /// 돌렸고 다 놓았다.
+    Ended,
+    /// 임대 값으로 부품을 다시 지어 이어야 한다 — 놓은 것이 없다.
+    Rebuild(Box<Carried<Option<Arc<SessionHandle>>>>),
+    /// 패닉했고 정리했다.
+    Panicked,
+}
+
 /// [`run_mention_call`] 을 패닉에서 지킨다(C5 스케줄러가 부른다). 패닉이면 `run_one` 이 못 간 정리를 한다: 장부(멘션 장부)에서
 /// 그 멘션을 놓고, 임대 장부에 남았으면(이미 `LinkHooks` 패닉 Drop 이 놓았으면 없다) 박동을 멈추고 기록을 가린 뒤 끝을 알린다
-/// — 끝난 멘션의 박동이 계속 늘리지 않게. 패닉이었는지 돌려준다. 이 함수 자체는 패닉하지 않는다(독 든 잠금은 `into_inner`).
-#[allow(clippy::too_many_arguments)]
+/// — 끝난 멘션의 박동이 계속 늘리지 않게. 이 함수 자체는 패닉하지 않는다(독 든 잠금은 `into_inner`).
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 pub fn run_mention_guarded<'a, L, S, H>(
     ledger: &Mutex<Ledger>,
     slots: &MentionSlots,
@@ -387,8 +410,9 @@ pub fn run_mention_guarded<'a, L, S, H>(
     launch: Launch,
     sched: H,
     i: CallInputs<'a, L, S>,
+    held: Option<MentionSlot>,
     open_relay: impl FnOnce(&LiveSlot) -> Option<Arc<SessionHandle>>,
-) -> bool
+) -> Guarded
 where
     L: AgentLink + 'a,
     S: PtyTurnSink + 'a,
@@ -404,10 +428,14 @@ where
     )
     .mention_id;
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_mention_call(ledger, slots, book, clients, launch, sched, i, open_relay)
+        run_mention_call(
+            ledger, slots, book, clients, launch, sched, i, held, open_relay,
+        )
     }));
-    if r.is_ok() {
-        return false;
+    match r {
+        Ok(None) => return Guarded::Ended,
+        Ok(Some(c)) => return Guarded::Rebuild(Box::new(c)),
+        Err(_) => {}
     }
     if book.release(&cause) {
         crate::mention_hooks::LeaseHandoff::lease_ended(clients.operator(), &cause);
@@ -417,7 +445,79 @@ where
         .unwrap_or_else(|p| p.into_inner())
         .release(lead, &thread_key);
     eprintln!("[mentionScheduler] {thread_key}: 멘션 실행이 패닉했다 — 장부를 정리했다");
-    true
+    Guarded::Panicked
+}
+
+/// 다시 짓던 준비가 실패했는데 그 사이 사람이 [중단] 했다 — 띄우지 않고 중단으로 닫는다(「중단했다」 글·읽음·턴 임대 놓기, 그 뒤
+/// 장부·스레드 임대·자리·턴 끝을 한 번씩). 재료(`CallInputs`)가 없을 때의 길이라 계정 축도 임대 청하기도 없다. 패닉하지 않는다.
+pub fn close_canceled<L, H>(
+    ledger: &Mutex<Ledger>,
+    book: &LeaseBook,
+    clients: &AgentClients<L>,
+    mut launch: Launch,
+    sched: H,
+) where
+    L: AgentLink,
+    H: SchedulerHooks,
+{
+    let (lead, tried) = (launch.lead_id(), launch.tried);
+    let thread_key = launch.thread_key.clone();
+    let target = build_mention_target(
+        &launch.lead_entry,
+        &launch.lead_mention,
+        &launch.anchor,
+        &launch.bundled,
+    );
+    let mut sched = OnceRelease::new(sched, &thread_key, launch.slot_held, &target.mention_id);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let log = |line: &str| eprintln!("[mentionScheduler] {thread_key}: {line}");
+        let mut hooks = LinkHooks::new(
+            clients.operator(),
+            book,
+            NoSched,
+            thread_key.clone(),
+            crate::call_maker::now_u64,
+        );
+        // 앞 시도가 받은 임대를 이 결말이 놓게 잇는다.
+        let _ = hooks.prior_lease(&target.mention_id);
+        let mut deps = MentionDeps::new(
+            clients.link_io(None, Some(&thread_key), None, &log),
+            hooks,
+            target.channel_id.clone(),
+            Some(target.thread_root_id.clone()),
+            target.mention_id.clone(),
+            Box::new(|_: &str, _: &str| Vec::new()),
+        );
+        let mut l = ledger.lock().unwrap_or_else(|p| p.into_inner());
+        settle_canceled(&mut l, &mut deps, lead, tried);
+    }));
+    if r.is_err() {
+        eprintln!("[mentionScheduler] {thread_key}: 중단으로 닫다가 패닉했다 — 장부를 정리한다");
+    }
+    ledger
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .release(lead, &thread_key);
+    // 자리 놓기 → 턴 끝(정본 차례). 두 클로저가 같은 고리를 빌리지 않게 턴 끝은 따로 부른다.
+    let mut ended = None;
+    launch.release_holds(&mut |k| sched.release_slot(k), &mut |k, m| {
+        ended = Some((k.to_string(), m.to_string()));
+    });
+    if let Some((k, m)) = ended {
+        sched.turn_ended(&k, &m);
+    }
+}
+
+/// 결말만 내는 자리의 빈 스케줄러 고리 — 자리·턴 끝은 [`close_canceled`] 가 직접 놓는다.
+struct NoSched;
+
+impl SchedulerHooks for NoSched {
+    fn notice_fenced(&mut self, _thread_key: &str) {}
+    fn turn_outcome(&mut self, _ok: bool) {}
+    fn stop_requested(&mut self, _at: &str) {}
+    fn executable_missing(&mut self) {}
+    fn release_slot(&mut self, _thread_key: &str) {}
+    fn turn_ended(&mut self, _thread_key: &str, _mention_id: &str) {}
 }
 
 #[cfg(test)]

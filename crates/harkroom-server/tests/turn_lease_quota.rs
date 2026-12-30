@@ -1,11 +1,11 @@
 //! H12-B″ — 한도 표지 뒤 같은 부름에 새 임대를 주는 발급 규칙(`turn_lease::issue` 의 [`QUOTA_REWAKE_SQL`] 길)을 실제 Postgres 로 본다.
 //!
-//! - 끝난 앞 임대가 **살아 있는 동안** 그 임대 줄·그 임대 기기에 한도 표지가 적혔으면 새 깨움 행 없이도 새 임대를 준다.
+//! - 끝난 앞 임대가 **살아 있는 동안** 그 임대의 한도 알림이 왔으면(`limit_noted_at`) 새 깨움 행 없이도 새 임대를 준다.
 //!   새 임대의 자격은 발급 때 고르기가 표지를 보고 다른 줄로 고른다.
 //! - 표지가 없으면 지금처럼 409(`LeaseUsed`)다.
 //! - 표지 하나로 받는 새 임대는 하나다 — 새 임대가 표지 없이 끝나면 다시 409(두 번째 한도는 새 임대에 새로 적혀야 한다.
 //!   러너 장부는 그것도 1회로 막아 두 번째 한도를 실패 글로 닫는다 — `harkroom-runner` `mention_settle_tests`).
-//! - 앞 임대의 창 밖(시작 전·끝난 뒤)에 적힌 표지는 근거가 아니다.
+//! - 자격 줄의 표지는 근거가 아니다 — 이웃 턴의 한도가 덮거나 세운 것일 수 있다. 끝난 임대에 늦게 온 알림도 근거가 아니다.
 //!
 //! 단계 고르기·한도 표지·발급 때 고르기 스위치는 프로세스 전역이라 파일을 나눈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
@@ -133,6 +133,7 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
     ct::enable(ct::Mode::On);
     cl::enable_marks();
     cl::enable_limit_report();
+    cl::enable_lease_limit();
     let p = &pool;
     let owner = one(
         p,
@@ -189,22 +190,16 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
         "표지 없는 끝난 임대 뒤는 409"
     );
 
-    // ── 2. 창 밖 표지 → 409. 앞 임대가 시작하기 전에 적힌 표지는 그 임대의 한도가 아니다.
+    // ── 2. 임대가 끝난 뒤에 온 알림 → 409. 살아 있는 동안 온 알림만 그 임대의 한도다.
     let r2 = called(p, &ch, &owner, &bot).await;
     let i2 = issued(p, &bot, &op, &r2).await;
     assert_eq!(lease_cred(p, &i2.lease_id).await, Some(alpha.clone()));
-    assert!(report(p, &i2, "qralpha").await);
-    run(
-        p,
-        "update exec_credential_limit set noted_at = now() - interval '1 hour' where credential_id = $1::uuid",
-        &[&alpha],
-    )
-    .await;
     end(p, &i2.lease_id).await;
+    assert!(report(p, &i2, "qralpha").await);
     assert_eq!(
         issue(p, &bot, &op, &r2, None).await.unwrap(),
         Issue::LeaseUsed,
-        "앞 임대 창 밖의 표지는 근거가 아니다"
+        "끝난 임대에 늦게 온 알림은 근거가 아니다"
     );
     run(
         p,
@@ -275,4 +270,180 @@ async fn quota_mark_on_the_ended_lease_opens_exactly_one_new_lease() {
         Issue::LeaseUsed,
         "다른 기기 표지는 근거가 아니다"
     );
+}
+
+struct World {
+    owner: String,
+    bot: String,
+    ch: String,
+    op: String,
+    alpha: String,
+    beta: String,
+}
+
+/// 에이전트 하나·채널 하나·기기 하나와 풀 둘. 에이전트는 `alpha` 만 쓸 수 있다 — `beta` 는 시험이 나중에 더한다.
+async fn world(p: &PgPool) -> World {
+    let owner = one(
+        p,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ('qn-owner', 'qn-owner', 'human', 'qn-owner', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    let bot = one(
+        p,
+        "insert into account(handle, display_name, kind, role, is_admin) \
+         values ('qn-bot', 'qn-bot', 'agent', 'member', false) returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        p,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let ch = one(
+        p,
+        "insert into channel(name, kind) values ('qn', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        p,
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&ch, &bot],
+    )
+    .await;
+    let op = one(
+        p,
+        "insert into operator(owner_account_id, name, token_hash, last_seen_at) \
+         values ($1::uuid, 'qn', 'qn-hash', now()) returning id::text",
+        &[&owner],
+    )
+    .await;
+    let alpha = pool_line(p, &op, &owner, "qnalpha").await;
+    let beta = pool_line(p, &op, &owner, "qnbeta").await;
+    run(
+        p,
+        "update credential_presence set capacity = 9 where operator_id = $1::uuid",
+        &[&op],
+    )
+    .await;
+    allow(p, &bot, &alpha, "0", &owner).await;
+    World {
+        owner,
+        bot,
+        ch,
+        op,
+        alpha,
+        beta,
+    }
+}
+
+/// 두 턴이 같은 풀에서 잇따라 한도에 걸림 — 표지는 (풀, 기기)마다 한 줄이라 뒤의 한도가 앞 표지의 시각을 덮는다. 그래도 한도에
+/// 걸린 부름은 **저마다** 새 임대를 하나씩 받고, 같은 때 같은 풀에서 돌았어도 한도에 안 걸린 부름은 이웃의 표지로 받지 못한다.
+#[tokio::test]
+async fn each_lease_keeps_its_own_limit_when_a_neighbour_hits_the_same_pool() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    cl::enable_marks();
+    cl::enable_limit_report();
+    cl::enable_lease_limit();
+    let p = &pool;
+    let World {
+        owner,
+        bot,
+        ch,
+        op,
+        alpha,
+        beta,
+    } = world(p).await;
+
+    let (ra, rb, rc) = (
+        called(p, &ch, &owner, &bot).await,
+        called(p, &ch, &owner, &bot).await,
+        called(p, &ch, &owner, &bot).await,
+    );
+    let ia = issued(p, &bot, &op, &ra).await;
+    let ib = issued(p, &bot, &op, &rb).await;
+    let ic = issued(p, &bot, &op, &rc).await;
+    for i in [&ia, &ib, &ic] {
+        assert_eq!(lease_cred(p, &i.lease_id).await, Some(alpha.clone()));
+    }
+
+    // 갈 곳은 셋이 다 시작한 뒤에 더한다 — 처음부터 있으면 고르기가 덜 쓰인 줄로 나눠 준다.
+    allow(p, &bot, &beta, "1", &owner).await;
+
+    // 앞 턴: 한도 → 임대를 놓음. 이어서 뒤 턴이 같은 풀에서 한도 — 표지의 시각이 앞 임대가 끝난 뒤로 밀린다.
+    assert!(report(p, &ia, "qnalpha").await);
+    end(p, &ia.lease_id).await;
+    assert!(report(p, &ib, "qnalpha").await);
+    let pushed = one(
+        p,
+        "select (lm.noted_at > l.ended_at)::text from exec_credential_limit lm, secret_turn_lease l \
+          where lm.credential_id = $1::uuid and l.id = $2::uuid",
+        &[&alpha, &ia.lease_id],
+    )
+    .await;
+    assert_eq!(pushed, "true", "뒤 한도가 앞 임대의 창 밖으로 표지를 민다");
+    end(p, &ib.lease_id).await;
+    end(p, &ic.lease_id).await;
+
+    for (who, first, call) in [("앞", &ia, &ra), ("뒤", &ib, &rb)] {
+        match issue(p, &bot, &op, call, None).await.unwrap() {
+            Issue::Ok(i) => {
+                assert_ne!(i.lease_id, first.lease_id);
+                assert_eq!(lease_cred(p, &i.lease_id).await, Some(beta.clone()));
+                end(p, &i.lease_id).await;
+            }
+            other => panic!("{who} 턴은 한도에 걸렸으니 새 임대를 받는다: {other:?}"),
+        }
+        assert_eq!(
+            issue(p, &bot, &op, call, None).await.unwrap(),
+            Issue::LeaseUsed,
+            "{who} 턴의 한도 하나로 받는 새 임대는 하나다"
+        );
+    }
+    // 같은 풀에서 같은 때 돌았지만 자기 한도 알림이 없는 턴 — 이웃의 표지는 근거가 아니다.
+    assert_eq!(
+        issue(p, &bot, &op, &rc, None).await.unwrap(),
+        Issue::LeaseUsed,
+        "한도에 안 걸린 부름은 남의 표지로 받지 못한다"
+    );
+}
+
+/// 임대 줄에 적을 권한(323)이 아직 없는 서버 — 앞 판의 규칙(표지의 시각)으로 그대로 돈다. 임대 줄에는 아무것도 적지 않는다.
+#[tokio::test]
+async fn without_the_lease_column_grant_the_mark_time_still_decides() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    cl::enable_marks();
+    cl::enable_limit_report();
+    let p = &pool;
+    let w = world(p).await;
+    let r = called(p, &w.ch, &w.owner, &w.bot).await;
+    let i = issued(p, &w.bot, &w.op, &r).await;
+    allow(p, &w.bot, &w.beta, "1", &w.owner).await;
+    assert!(report(p, &i, "qnalpha").await);
+    end(p, &i.lease_id).await;
+    let noted = one(
+        p,
+        "select (limit_noted_at is not null)::text from secret_turn_lease where id = $1::uuid",
+        &[&i.lease_id],
+    )
+    .await;
+    assert_eq!(noted, "false");
+    let again = issued(p, &w.bot, &w.op, &r).await;
+    assert_eq!(lease_cred(p, &again.lease_id).await, Some(w.beta.clone()));
 }

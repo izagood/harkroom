@@ -315,6 +315,34 @@ fn records_are_scrubbed_before_the_end_notice() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 시도가 쓴 바늘은 임대 폴더에 없는 값이어도 결말에서 한 번 더 가려진다(늦게 쓰인 줄).
+#[test]
+fn needles_noted_by_the_attempt_are_masked_at_the_end() {
+    let root = std::env::temp_dir().join(format!("hk-lease-noted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("secrets").join("l1")).unwrap();
+    let transcript = root.join("t.jsonl");
+    std::fs::write(&transcript, "late opaque-value us-east-1").unwrap();
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("secrets")));
+    let op = CheckingOperator {
+        transcript: transcript.clone(),
+        secret: "opaque-value".into(),
+        masked_at_end: RefCell::new(None),
+    };
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", transcript.clone());
+    book.note_needles("m1", &["opaque-value".to_owned()]);
+    h.release_lease();
+    assert_eq!(*op.masked_at_end.borrow(), Some(true));
+    assert_eq!(
+        std::fs::read_to_string(&transcript).unwrap(),
+        "late *** us-east-1"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// security: 결말 가리기는 폴더도 내려간다 — claude 곁 폴더(`<sessionId>/tool-results/…`)의 비밀이 결말에 가려진다.
 #[test]
 fn conclusion_scrub_walks_the_session_side_folder() {
@@ -339,6 +367,35 @@ fn conclusion_scrub_walks_the_session_side_folder() {
     assert!(
         !std::fs::read_to_string(&out).unwrap().contains(secret),
         "곁 폴더 안 파일도 가려졌다"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 결말 가리기는 러너 링크 비밀도 본다 — 장부의 값(값만 뽑은 출력)과 이름표가 붙은 값. 마운트한 비밀이 없어도 돈다.
+#[test]
+fn conclusion_scrub_masks_runner_link_secrets() {
+    let root = std::env::temp_dir().join(format!("hk-lease-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (listed, unlisted) = ("q".repeat(32), "r".repeat(32));
+    std::fs::create_dir_all(root.join("operator")).unwrap();
+    std::fs::write(
+        root.join("operator").join("runners-v1.json"),
+        serde_json::json!({"version": 1, "runners": [{"linkSecret": listed}]}).to_string(),
+    )
+    .unwrap();
+    let rec = root.join("s.jsonl");
+    std::fs::write(&rec, format!("{listed} \"linkSecret\":\"{unlisted}\"")).unwrap();
+
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("turn-secrets")));
+    let op = Operator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", rec.clone());
+    h.release_lease();
+    assert_eq!(
+        std::fs::read_to_string(&rec).unwrap(),
+        "*** \"linkSecret\":\"***\""
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -510,4 +567,31 @@ fn no_lease_reason_comes_from_the_book() {
     ] {
         assert_eq!(h.no_lease_why(cause), want, "{cause}");
     }
+}
+
+/// 턴이 끝난 뒤에 찾은 기록(codex rollout)은 결말에서 한 번 더, 길이를 바꾸지 않고 가려진다 — 보통 기록 목록에도 있어도.
+#[test]
+fn conclusion_scrub_keeps_the_length_of_late_records() {
+    let root = std::env::temp_dir().join(format!("hk-lease-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let secret = "late-secret-value-0123456789";
+    let lease_dir = root.join("secrets").join("l1");
+    std::fs::create_dir_all(&lease_dir).unwrap();
+    std::fs::write(lease_dir.join("token"), secret).unwrap();
+    let rec = root.join("rollout.jsonl");
+    std::fs::write(&rec, format!("printed {secret}\n")).unwrap();
+
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let book = beating_book(n, Some(root.join("secrets")));
+    let op = Operator::default();
+    let mut h = LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    h.lease_issued("m1", lease_of("l1"));
+    book.note_transcript("m1", rec.clone());
+    book.note_late_record("m1", LateRecord::File(rec.clone()));
+    h.release_lease();
+    assert_eq!(
+        std::fs::read_to_string(&rec).unwrap(),
+        format!("printed {}\n", "*".repeat(secret.len()))
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -132,9 +132,8 @@ pub async fn rig(seed: u8) -> Rig {
     .bind()
     .await
     .unwrap();
-    let to = EndpointAddr::new(server.id())
-        .with_relay_url(url)
-        .with_ip_addr(at);
+    // 제품의 `dial` 처럼 릴레이 주소만 준다 — 릴레이로 먼저 붙고, 직접 길은 서버가 알려 온 다리 주소로 그 뒤에 선다.
+    let to = EndpointAddr::new(server.id()).with_relay_url(url);
     let conn = device.connect(to, &alpn[0]).await.unwrap();
     for _ in 0..100 {
         if is_direct(&conn) {

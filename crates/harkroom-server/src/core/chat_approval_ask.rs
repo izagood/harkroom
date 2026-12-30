@@ -76,7 +76,7 @@ const OWNS_PERMISSION_IN_THREAD_SQL: &str = "select exists(select 1 from permiss
        join agent_config c on c.account_id = p.agent_id \
       where m.channel_id = $1::uuid and (m.id = $2::uuid or m.thread_root_id = $2::uuid) and m.seq < $3 \
         and c.owner_account_id = $4::uuid and p.status = 'pending' and p.expires_at > now() \
-        and p.kind not in ('secret', 'api'))";
+        and p.kind not in ('secret', 'api', 'setting'))";
 
 fn js_truthy(v: Option<&Value>) -> bool {
     match v {

@@ -142,7 +142,11 @@ pub async fn push_route(
         .map(|o| o.id.as_str())
         .unwrap_or_default();
     let refused = |s, code: &str| json_err(s, code, &format!("push not recorded: {code}"));
-    let (status, linked) = match note(&write, &me.id, operator, &b).await {
+    let noted = note(&write, &me.id, operator, &b).await;
+    if matches!(noted, Ok(Noted::Already | Noted::New { .. })) {
+        super::pr_link::pushed(&write, &b).await;
+    }
+    let (status, linked) = match noted {
         Err(e) => return internal(e),
         Ok(Noted::LeaseInvalid) => return refused(StatusCode::FORBIDDEN, "lease_invalid"),
         Ok(Noted::BadRepo) => return refused(StatusCode::BAD_REQUEST, "bad_repo"),

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { AgentView } from '@harkroom/shared';
-import { AgentList, LIST_PREVIEW } from '../src/components/settings/AgentList';
+import { AgentList } from '../src/components/settings/AgentList';
 import type { AgentStateView } from '../src/lib/agentStates';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { acc } from './helpers/fakeApi';
@@ -86,16 +86,16 @@ describe('AgentList', () => {
     expect(screen.getByRole('status').textContent).toContain('zzz');
   });
 
-  it('긴 묶음은 접고, 고칠 것은 접지 않는다', () => {
-    const many = Array.from({ length: LIST_PREVIEW + 4 }, (_, i) => agent(`a${String(i).padStart(2, '0')}`));
-    show(many, many.map((a) => st(a.id, 'ready')));
-    const group = screen.getByTestId('agent-group-ready');
-    expect(within(group).getAllByTestId(/^agent-card-/)).toHaveLength(LIST_PREVIEW);
-    fireEvent.click(screen.getByText('4개 더 보기'));
-    expect(within(group).getAllByTestId(/^agent-card-/)).toHaveLength(LIST_PREVIEW + 4);
-    cleanup();
-    show(many, many.map((a) => st(a.id, 'offline')));
-    expect(within(screen.getByTestId('agent-group-fix')).getAllByTestId(/^agent-card-/)).toHaveLength(LIST_PREVIEW + 4);
+  it('묶음이 길어도 접지 않고 다 보인다', () => {
+    const many = (prefix: string) => Array.from({ length: 24 }, (_, i) => agent(`${prefix}${String(i).padStart(2, '0')}`));
+    const [ready, busy, off] = [many('r'), many('b'), many('o')];
+    show([...ready, ...busy, ...off], [
+      ...ready.map((a) => st(a.id, 'ready')), ...busy.map((a) => st(a.id, 'working', { liveTurns: 1 })), ...off.map((a) => st(a.id, 'offline')),
+    ]);
+    for (const bucket of ['ready', 'working', 'fix']) {
+      expect(within(screen.getByTestId(`agent-group-${bucket}`)).getAllByTestId(/^agent-card-/)).toHaveLength(24);
+    }
+    expect(screen.queryByText(/더 보기/)).toBeNull();
   });
 
   it('읽는 중·못 읽음·없음은 서로 다른 말이다', () => {

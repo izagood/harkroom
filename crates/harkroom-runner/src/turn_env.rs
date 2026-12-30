@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, TurnKeyDelivery, turn_key_delivery_of};
+use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
 use crate::opencode_home::{opencode_dirs, opencode_lane_home};
 
@@ -182,7 +183,7 @@ fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 늘 얹는 동작 스위치.
+/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 기본으로 얹는 동작 스위치. 키의 추가 설정에 같은 이름이 있으면 그 값이 이긴다.
 pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
     use AgentHarness::*;
     match h {
@@ -199,6 +200,18 @@ pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'st
             ("KILO_DISABLE_EXTERNAL_SKILLS", "1"),
             ("KILO_DISABLE_AUTOUPDATE", "1"),
         ],
+        _ => &[],
+    }
+}
+
+/// 러너가 띄우는 하네스에 **늘** 얹는 스위치 — 계정 로그인이든 lane 이든, 어느 모드든 같다.
+///
+/// claude 의 자동 메모리(`<CLAUDE_CONFIG_DIR>/projects/<cwd>/memory/`)를 끈다. 거기 적힌 기억은 그 기기·계정·작업 폴더에서만
+/// 보이므로, 기억을 쓰는 자리를 서버(`memory.set`) 하나로 둔다(소유자 결정 2026-12-29). 설정(`autoMemoryEnabled`)이 아니라
+/// env 인 까닭: 모든 claude 턴이 [`child_env`] 를 지나고, `--settings` 는 모드·권한마다 따로 지어져 빠지는 길이 생기기 쉽다.
+pub fn harness_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
+    match h {
+        AgentHarness::ClaudeCode => &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")],
         _ => &[],
     }
 }
@@ -445,8 +458,11 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
-            // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
+        for (k, v) in lane
+            .iter()
+            .filter(|(k, _)| *k != LANE_LOCAL_ENV && *k != LANE_SHELL_ENV_FILE)
+        {
+            // 커스텀 키 줄의 모델·추가 env 는 이름이 자유다(공용 규칙 `harkroom_proto::exec_key_env`) — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)
                 && harkroom_proto::exec_key_env::env_value_ok(v);
@@ -462,10 +478,19 @@ pub fn child_env(
             env.remove(*k);
         }
         for (k, v) in provider_lane_fixed_env(h) {
-            env.insert((*k).to_owned(), (*v).to_owned());
+            // 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다(부모 env 의 값은 따르지 않는다).
+            if !lane.contains_key(*k) {
+                env.insert((*k).to_owned(), (*v).to_owned());
+            }
         }
         if lane.contains_key(LANE_LOCAL_ENV) {
             add_local_no_proxy(&mut env);
+        }
+    }
+    // 커스텀 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다 — 사용자가 적은 값을 조용히 덮지 않는다.
+    for (k, v) in harness_fixed_env(h) {
+        if !input.provider_env.is_some_and(|lane| lane.contains_key(*k)) {
+            env.insert((*k).to_owned(), (*v).to_owned());
         }
     }
     if let Some(p) = input.codex_home {

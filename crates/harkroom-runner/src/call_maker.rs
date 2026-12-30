@@ -128,7 +128,7 @@ pub struct RunnerSink;
 impl crate::pty_turn::PromptHooks for RunnerSink {}
 impl PtyTurnSink for RunnerSink {}
 
-fn now_u64() -> u64 {
+pub(crate) fn now_u64() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

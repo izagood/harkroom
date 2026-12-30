@@ -310,6 +310,11 @@ fn blocked_attempt_ends_account_axis() {
         })
         .collect();
     let quota = "You've hit your usage limit · resets 5pm";
+    // 막힌 시도에는 글도 계정 거절 코드도 남지 않아야 한다.
+    let quota_err = crate::harness_errors::HarnessApiError {
+        text: quota.into(),
+        credential_code: Some("authentication_failed"),
+    };
     let end = EndState::default();
     let mut called = Vec::new();
     let out = with_account_failover(
@@ -319,7 +324,7 @@ fn blocked_attempt_ends_account_axis() {
             called.push(name.clone());
             let live = LiveTurn::default();
             let mut f = facts(&end, &live, None);
-            f.recorded_after = Some(quota);
+            f.recorded_after = Some(&quota_err);
             if name == "a1" {
                 // a1: 하네스가 돌다 한도에 걸렸다 — 계정 전환 방아쇠.
                 let e = EndState {

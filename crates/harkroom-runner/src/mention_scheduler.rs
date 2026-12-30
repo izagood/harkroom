@@ -41,6 +41,10 @@ pub const GATE_REQUEUE_MAX: u32 = 5;
 /// 「모델이 없거나 쓸 수 없다」가 같은 부름에서 이만큼 이어지면 다시 시도하지 않는다 — 설정을 고치기 전에는 낫지 않는다.
 pub const MODEL_REJECT_MAX: u32 = 3;
 
+/// 429 가 이어진 부름을 접고 서버의 예약에 넘기는 때 — 이 부름의 첫 턴이 뜬 때부터 잰다. 예약으로 깬 턴이 또 429 여도 이만큼만 쥔다.
+/// 오래 일하다 429 로 끝난 턴은 첫 429 에서 바로 넘긴다(허가가 끝나기 전에 예약을 세워야 한다).
+pub const RATE_LIMIT_FOLD_MS: u64 = 5 * 60_000;
+
 /// 앞 턴 대기 통지를 올리는 사유 — 사람이 부른 것만(정본 `BLOCKED_NOTICE_REASONS`).
 pub fn is_blocked_notice_reason(reason: &str) -> bool {
     matches!(reason, "mention" | "thread_reply" | "dm" | "team_mention")

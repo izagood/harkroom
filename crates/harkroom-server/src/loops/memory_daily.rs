@@ -108,7 +108,7 @@ const CANDIDATES_SQL: &str = "select a.id::text, \
 const INSERT_SQL: &str = "insert into bg_job (account_id, kind, day, input, not_before) \
      values ($1::text::uuid, 'cleanup', $2::text::date, $3::jsonb, \
        to_timestamp($4) + make_interval(secs => ((hashtextextended($1::text || $2::text, 0) & 2147483647) % $5)::float8)) \
-     on conflict (account_id, kind, day) do nothing";
+     on conflict do nothing";
 
 /// 러너 `similar_pairs` 와 같은 이름 판정.
 fn similar_pairs(slugs: &[String]) -> usize {

@@ -36,6 +36,8 @@ impl std::fmt::Debug for TurnLease {
 struct Entry {
     lease: TurnLease,
     expires_at_ms: u64,
+    /// 이 임대를 처음 받은 때(이 프로세스의 시계). 늘리거나 다시 통지받아도 그대로다.
+    since_ms: u64,
     /// 서버가 정리 회차 임대로 판정했다(R2b, `secret.lease` 통지의 `bgRound`).
     bg_round: bool,
 }
@@ -147,6 +149,56 @@ pub fn parse_iso_ms(s: &str) -> Option<u64> {
     u64::try_from(total).ok()
 }
 
+/// 러너가 재시도 전에 그 부름의 임대가 만료됐는지 묻는 길(relay 만). 러너 `rest.rs` 의 `LEASE_STATE_PATH` 와 같은 글자다.
+pub const STATE_PATH: &str = "/agent/turn-lease-state";
+
+/// [`STATE_PATH`] 의 답 — `{"expired": bool}` 뿐이다(임대 id·토큰·시각을 싣지 않는다). 이 길이 아니면 `None`.
+pub fn state_reply(
+    leases: &std::sync::Mutex<TurnLeases>,
+    runner_id: &str,
+    agent_id: &str,
+    req: &harkroom_proto::p1::RunnerLinkRequest,
+    kind: harkroom_proto::p1::RunnerLinkKind,
+) -> Option<harkroom_proto::p1::RunnerLinkResponse> {
+    use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
+    let RunnerLinkRequest::HttpForward {
+        id,
+        method,
+        path,
+        body,
+        ..
+    } = req
+    else {
+        return None;
+    };
+    if method != "POST" || path != STATE_PATH {
+        return None;
+    }
+    let cause = body
+        .as_deref()
+        .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+        .and_then(|v| v.get("cause").and_then(|c| c.as_str()).map(str::to_string))
+        .filter(|c| !c.is_empty());
+    let (status, out) = match cause {
+        _ if kind != RunnerLinkKind::Relay => {
+            (403, serde_json::json!({"error": {"code": "forbidden"}}))
+        }
+        None => (400, serde_json::json!({"error": {"code": "bad_request"}})),
+        Some(c) => {
+            let l = leases.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                200,
+                serde_json::json!({"expired": l.is_expired(runner_id, agent_id, &c)}),
+            )
+        }
+    };
+    Some(RunnerLinkResponse::HttpResponse {
+        id: id.clone(),
+        status,
+        body: out.to_string(),
+    })
+}
+
 /// 만료로 빠진 임대를 「밀려남」 물음에 쓰려고 들고 있는 시간. 러너가 끝 통지 없이 죽으면 이 뒤에 잊는다.
 const EXPIRED_KEEP_MS: u64 = 24 * 3600 * 1000;
 
@@ -222,8 +274,14 @@ impl TurnLeases {
             keep
         });
         self.expired.retain(|(_, c), e| !replaced(c, e));
+        let key = (runner_id.to_string(), cause.to_string());
+        let since_ms = self
+            .leases
+            .get(&key)
+            .filter(|e| e.lease.lease_id == lease_id)
+            .map_or_else(|| (self.now)(), |e| e.since_ms);
         self.leases.insert(
-            (runner_id.to_string(), cause.to_string()),
+            key,
             Entry {
                 lease: TurnLease {
                     lease_id: lease_id.to_string(),
@@ -231,6 +289,7 @@ impl TurnLeases {
                     agent_id: agent_id.to_string(),
                 },
                 expires_at_ms,
+                since_ms,
                 bg_round,
             },
         );
@@ -250,6 +309,15 @@ impl TurnLeases {
             })
     }
 
+    /// 그 부름의 살아 있는 임대를 처음 받은 때(유닉스 ms).
+    pub fn since_for(&self, runner_id: &str, agent_id: &str, cause: Option<&str>) -> Option<u64> {
+        let key = (runner_id.to_string(), cause?.to_string());
+        self.leases
+            .get(&key)
+            .filter(|e| e.lease.agent_id == agent_id && e.expires_at_ms > (self.now)())
+            .map(|e| e.since_ms)
+    }
+
     /// TS `lookup` — 그 러너·그 부름의 살아 있는 임대. 만료됐으면 없다.
     pub fn lookup(&self, runner_id: &str, cause: &str) -> Option<TurnLease> {
         let e = self
@@ -267,6 +335,16 @@ impl TurnLeases {
     ) -> Option<TurnLease> {
         let l = self.lookup(runner_id, cause.filter(|c| !c.is_empty())?)?;
         (l.agent_id == agent_id).then_some(l)
+    }
+
+    /// 그 러너·그 에이전트·그 부름의 임대가 **만료됐나** — 만료 시각은 늘리기 답을 받는 이 장부만 안다. 러너가 재시도 전에 묻는다.
+    /// 끝 통지로 빠졌거나 받은 적이 없으면 거짓이다(만료라고 단정하지 않는다).
+    pub fn is_expired(&self, runner_id: &str, agent_id: &str, cause: &str) -> bool {
+        let k = (runner_id.to_string(), cause.to_string());
+        self.leases
+            .get(&k)
+            .or_else(|| self.expired.get(&k))
+            .is_some_and(|e| e.lease.agent_id == agent_id && e.expires_at_ms <= (self.now)())
     }
 
     /// `secret.leaseEnded`(TS `leaseEnded`) — 장부에서 빼고 서버에 끝내기를 보내라고 돌려준다.
@@ -363,6 +441,26 @@ mod tests {
     fn at(clock: &Arc<AtomicU64>) -> TurnLeases {
         let c = Arc::clone(clock);
         TurnLeases::new(move || c.load(Ordering::SeqCst))
+    }
+
+    /// 만료를 묻는 답 — 훑기 전·후 모두 만료이고, 살아 있음·모름·남의 것·끝난 것은 만료가 아니다. 새 임대를 받으면 풀린다.
+    #[test]
+    fn is_expired_only_for_that_runners_expired_lease() {
+        let clock = Arc::new(AtomicU64::new(T0_MS - 1));
+        let mut l = at(&clock);
+        l.note("r1", "a1", "c1", "L1", "T1", T0);
+        assert!(!l.is_expired("r1", "a1", "c1"), "아직 살아 있다");
+        clock.store(T0_MS, Ordering::SeqCst);
+        assert!(l.is_expired("r1", "a1", "c1"), "훑기 전");
+        l.sweep_expired();
+        assert!(l.is_expired("r1", "a1", "c1"), "훑은 뒤");
+        assert!(!l.is_expired("r2", "a1", "c1"));
+        assert!(!l.is_expired("r1", "a2", "c1"));
+        assert!(!l.is_expired("r1", "a1", "c2"));
+        l.note("r1", "a1", "c1", "L2", "T2", "2026-11-11T03:00:00.000Z");
+        assert!(!l.is_expired("r1", "a1", "c1"), "새 임대");
+        l.ended("r1", "c1");
+        assert!(!l.is_expired("r1", "a1", "c1"), "끝난 것은 만료가 아니다");
     }
 
     #[test]

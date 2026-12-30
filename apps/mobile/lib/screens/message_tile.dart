@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
@@ -28,6 +29,7 @@ import 'saved_screen.dart';
 import '../i18n/system_text.dart';
 import 'system_line.dart';
 import 'thread_plan_sheet.dart';
+import 'channel_elsewhere.dart';
 
 /// 말풍선 한 줄. **채널 화면과 스레드 화면이 같은 것을 쓴다.**
 ///
@@ -82,7 +84,7 @@ class MessageTile extends StatelessWidget {
     final k = context.tokens;
     final author = app.accounts[message.authorId];
     // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 카드를 못 그릴 때만 보인다.
-    final body = card != null && OwnerAsk.read(message.meta) != null ? '' : permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
+    final body = card != null && (OwnerAsk.read(message.meta) != null || SettingAsk.read(message.meta) != null) ? '' : permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
     final denied = _deniedHandles(message.meta);
     // 본문 없는 글은 첨부가 곧 말이라 강조 안에 넣는다. 카드가 있으면 넣지 않는다 — 넣으면
     // 카드 → 첨부 순서가 뒤집힌다(security n2).
@@ -172,7 +174,7 @@ class MessageTile extends StatelessWidget {
                       // 작은 마크다운(코드·목록·인용·굵게·링크). 모르는 것은 글자 그대로 둔다.
                       // 번역된 시스템 줄은 **글로만** 그린다 — 인자에 바깥 글자(경로·저장소 이름)가 들어가므로
                       // 마크다운·링크를 지나지 않는다(security C4, i18n P5 ③).
-                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null))
+                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null || stuckCardText(message, t) != null))
                         Text(body, key: Key('system-i18n-${message.id}'))
                       else if (body.isNotEmpty && automationName(message.meta) != null)
                         // 자동화 글(시안 v2) — 「⚡ 이름 ›」 알약 한 줄로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
@@ -333,12 +335,17 @@ class _Reactions extends StatelessWidget {
     final app = context.app;
     final mine = app.me?.id;
     final theme = Theme.of(context);
+    // 다른 스레드에 일이 남았으면 서버가 단 ✅ 대신 그 상태의 칸을 그린다 — 이모지와 문장이 서로 다른 말을 하지 않게.
+    final own = message.threadRootId == null ? message.status : null;
+    final over = own?.withElsewhere(ChannelElsewhere.of(context, message.id));
+    final status = over ?? message.status;
+    final reactions = over == null ? message.reactions : over.replacing(own!, message.reactions);
 
     return Wrap(
       spacing: 6,
       runSpacing: 4,
       children: [
-        for (final r in message.reactions)
+        for (final r in reactions)
           ActionChip(
             key: Key('reaction-${message.id}-${r.emoji}'),
             visualDensity: VisualDensity.compact,
@@ -347,8 +354,8 @@ class _Reactions extends StatelessWidget {
             label: Text('${r.emoji} ${r.accountIds.length}'),
             // 서버가 단 스레드 상태 칸(👀💬⏳🙋🚨✅)이면 길게 눌러 "상태 · 누구 · 이유"를 본다(데스크톱과 같은 문장).
             // 누르기는 보통 칸과 같다 — 내 리액션은 따로 저장되고 상태 행은 서버가 지킨다(status_kept, designer B1).
-            tooltip: message.status?.marks(r) == true
-                ? threadStatusSentence(message.status!, context.t, (id) {
+            tooltip: status?.marks(r) == true
+                ? threadStatusSentence(status!, context.t, (id) {
                     final a = app.accounts[id];
                     return a == null ? null : (a.displayName.isNotEmpty ? a.displayName : a.handle);
                   })
@@ -1133,6 +1140,16 @@ String threadStatusSentence(ThreadStatusMark s, Strings t, String? Function(Stri
     'done' => t.threadStatusDone,
     _ => s.emoji,
   };
+  if (s.elsewhere case final e?) {
+    return [
+      label,
+      switch (e) {
+        ElsewhereState.stuck => t.elsewhereStuck,
+        ElsewhereState.working => t.elsewhereWorking,
+        ElsewhereState.waiting => t.elsewhereWaiting,
+      },
+    ].join(' · ');
+  }
   final who = (s.accountId == null ? null : nameOf(s.accountId!)) ?? t.threadStatusSomeone;
   final parts = [label, who];
   final reason = s.reason;

@@ -503,3 +503,81 @@ fn quoted_words_keep_links() {
     let said = "PR https://example.com/pull/1 을 열었다";
     assert_eq!(quoted_line(Some(said), "", &[]), said);
 }
+
+/// 로그인 정보가 든 URL 은 호스트·경로까지 한 덩어리로 가리고, 이어지는 토큰도 그대로 가린다.
+#[test]
+fn login_urls_are_masked_whole() {
+    for (raw, want) in [
+        (
+            "503 http://user:pw12@gateway/v1/chat end",
+            "503 (주소 가림) end",
+        ),
+        (
+            "503 http://user:p\"w<1@gateway/v1/chat end",
+            "503 (주소 가림) end",
+        ),
+        (
+            r"503 http:\/\/user:pw12@gateway\/v1 end",
+            "503 (주소 가림) end",
+        ),
+        ("503 ://user:pw12@gateway/v1 end", "503 (주소 가림) end"),
+        (
+            "http://user:pw12@gateway/Bearer qq11 end",
+            "(주소 가림) (가림) end",
+        ),
+        (
+            "Bearer http://user:pw12@gateway/v1 end",
+            "Bearer (가림) end",
+        ),
+    ] {
+        assert_eq!(error_line(raw, "", &[]), want);
+        assert_eq!(retry_reason(raw).unwrap(), want);
+    }
+}
+
+/// 토큰만 가리는 길에서 가려지는 값은 오류 문장에서도 어느 자리에 붙어 있든 가려진다.
+#[test]
+fn error_text_hides_every_token_shape_near_urls() {
+    let q = "Q".repeat(40);
+    let tokens = [
+        cat(&["ey", "J", &q, ".", &q, ".", &q]),
+        cat(&["AI", "za", &q[..35]]),
+        cat(&["ya", "29.", &q]),
+        cat(&["gl", "pat-", &q]),
+        cat(&["np", "m_", &q[..36]]),
+        cat(&["AK", "IA", &q]),
+        cat(&["sk", "-", &q]),
+        cat(&["gh", "p_", &q]),
+        cat(&["xo", "xb-", &q]),
+        cat(&["hr", "kp_", &q]),
+        cat(&["Bearer ", &q]),
+        cat(&["Basic ", &q]),
+        cat(&[
+            "-----BEGIN ",
+            "PRIVATE KEY-----\n",
+            &q,
+            "\n",
+            &q,
+            "\n-----END ",
+            "PRIVATE KEY-----",
+        ]),
+    ];
+    for token in &tokens {
+        for (before, after) in [
+            ("", " end"),
+            ("http://gateway/", " end"),
+            ("http://user:pw@gateway/", " end"),
+            ("http://user:pw@gateway/?a=", "&b=1 end"),
+            ("http://user:", "@gateway/v1 end"),
+            ("x-api-key: ", " end"),
+            ("{\"api_key\":\"", "\"} end"),
+            ("토큰", "입니다 end"),
+        ] {
+            let got = error_line(&format!("{before}{token}{after}"), "", &[]);
+            assert!(
+                !got.contains("QQ") && got.ends_with("end"),
+                "{before}: {got}"
+            );
+        }
+    }
+}

@@ -45,6 +45,7 @@ fn mcp<'a>(
         mcp_config_path: src,
         turn_id: "turn-1",
         runner_env: env,
+        server_mcp: None,
     }
 }
 
@@ -86,6 +87,27 @@ fn assemble_claude_with_keys() {
     drop(a);
     assert!(!cfg.exists(), "TurnFiles 가 지웠다");
     assert!(src.exists(), "기본 설정은 그대로");
+}
+
+/// 러너 env 의 턴 비밀 뿌리에서 장부 자리를 짓는다 — 이 러너와 다른 러너의 링크 비밀이 가림 재료에 든다.
+#[test]
+fn assemble_reads_link_secrets_from_the_runner_env() {
+    let t = tmp("link");
+    let src = source(&t.0);
+    let (own, other) = ("o".repeat(32), "p".repeat(32));
+    std::fs::create_dir_all(t.0.join("operator")).unwrap();
+    std::fs::write(
+        t.0.join("operator").join("runners-v1.json"),
+        serde_json::json!({"version": 1, "runners": [{"linkSecret": other}]}).to_string(),
+    )
+    .unwrap();
+    let env = BTreeMap::from([(
+        TURN_SECRETS_DIR_ENV.to_string(),
+        t.0.join("turn-secrets").to_string_lossy().into_owned(),
+    )]);
+    let a = assemble_attempt(&mcp(&t.0, &src, &env, true), Some("m1"), &own, None).unwrap();
+    let n = a.secrets.link.needles();
+    assert!(n.contains(&own) && n.contains(&other));
 }
 
 /// 열쇠를 맡길 길이 없으면 열쇠·열쇠 가림 재료가 없고 기본 설정을 쓴다.
@@ -332,4 +354,21 @@ fn lane_turn_child_env_is_lane_allow_list_plus_lane_dir() {
     );
     assert!(!off.contains_key("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"));
     assert!(!off.contains_key("ANTHROPIC_AUTH_TOKEN"));
+}
+
+/// 키의 추가 설정에서 비밀로 본 값이 가림 재료에 실린다.
+#[test]
+fn assemble_carries_secret_values_of_the_lane_env() {
+    let t = tmp("lane-values");
+    let src = source(&t.0);
+    let env = BTreeMap::new();
+    let lane: BTreeMap<String, String> = [("MY_TOKEN", "opaque-value"), ("DEBUG", "true")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    let input = TurnMcpInput {
+        provider_env: Some(&lane),
+        ..mcp(&t.0, &src, &env, true)
+    };
+    let a = assemble_attempt(&input, Some("m1"), "pat-1", None).unwrap();
+    assert_eq!(a.secrets.lane_values, ["opaque-value"]);
 }

@@ -85,7 +85,7 @@ describe('AskBundleCard', () => {
     decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'list', ownerAccountId: ME, card: { upTo: 'none', options: [], why: 'not_asker', stage: 3 } });
     roots = { r1: permRoot('r1', { requestId: 'q2' }) };
     render(<MessageItem message={bundleMessage([item('r1', { options: [] })])} />);
-    expect((await screen.findByTestId('mandate-owner-only')).textContent).toBe('소유자 @alice가 정한다 (네가 시킨 일이 아니다)');
+    expect((await screen.findByTestId('mandate-owner-only')).textContent).toBe('책임자 @alice가 정한다 (네가 시킨 일이 아니다)');
     expect(screen.queryByTestId('ask-option-deny')).toBeNull();
     fireEvent.click(screen.getByText(/원 스레드/));
     expect(openMessage).toHaveBeenCalled();

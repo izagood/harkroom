@@ -73,7 +73,7 @@ pub(crate) fn is_lock_timeout(e: &sqlx::Error) -> bool {
     e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
 }
 
-/// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 그 밖은 500.
+/// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 무거운 읽기의 차례를 못 얻었으면 503, 그 밖은 500.
 pub(crate) fn internal(e: sqlx::Error) -> Response {
     eprintln!(
         "front: directory query failed: {}",
@@ -84,6 +84,19 @@ pub(crate) fn internal(e: sqlx::Error) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             "busy",
             "another change is in progress; try again shortly",
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("2"),
+        );
+        return r;
+    }
+    // 무거운 읽기의 차례가 시한 안에 오지 않았다. 코드는 500 과 같은 `internal` — 앱이 아는 말(잠시 뒤 다시)로 보인다.
+    if crate::core::read_gate::is_busy(&e) {
+        let mut r = json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "internal",
+            "too many heavy reads running; try again shortly",
         );
         r.headers_mut().insert(
             header::RETRY_AFTER,

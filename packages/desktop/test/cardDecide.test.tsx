@@ -33,7 +33,7 @@ const reply = (card?: unknown, viewerCanDecide = true) => ({ viewerCanDecide, as
 const week = { upTo: 'week', options: ['approve_once', 'approve_turn', WEEK, 'approve_mandate', 'approve_new_mandate', 'approve_work', 'deny'], why: null, stage: 3 };
 const once = { upTo: 'once', options: ['approve_once', 'approve_turn', 'deny'], why: 'stage', stage: 2 };
 const none = (why: string, stage: number | null) => ({ upTo: 'none', options: [], why, stage });
-const LEVEL2 = '7일 허락 없음 — 소유자 @alice만 줄 수 있다 (너는 2단계)';
+const LEVEL2 = '7일 허락 없음 — 책임자 @alice만 줄 수 있다 (너는 2단계)';
 
 let decideCheck: ReturnType<typeof vi.fn>;
 let answerAsk: ReturnType<typeof vi.fn>;
@@ -88,13 +88,13 @@ describe('세 단계', () => {
   it('2단계, 7일만 있는 카드 — [거절]만 남고 정할 수 있다고 하지 않는다', async () => {
     render(<AskCard message={command([WEEK, 'deny'], { line: { cap: 'command', scope: 'x', limits: {} } })} />);
     await waitFor(() => expect(buttons()).toEqual(['deny']));
-    expect(text('card-no-week')).toBe('·여기서 허락할 수 없다 — 7일 허락만 있는 카드이고, 소유자 @alice만 줄 수 있다 (너는 2단계)');
+    expect(text('card-no-week')).toBe('·여기서 허락할 수 없다 — 7일 허락만 있는 카드이고, 책임자 @alice만 줄 수 있다 (너는 2단계)');
     expect(screen.getByTestId('ask-card').textContent).not.toContain('네가 정할 수 있다');
   });
   it.each([
-    ['1단계', none('stage', 1), '소유자 @alice가 정한다 (너는 1단계)'],
-    ['남이 시킨 일', none('not_asker', 3), '소유자 @alice가 정한다 (네가 시킨 일이 아니다)'],
-    ['누가 시킨 일인지 모름', none('asker_unknown', 2), '소유자 @alice가 정한다 (누가 시킨 일인지 모른다)'],
+    ['1단계', none('stage', 1), '책임자 @alice가 정한다 (너는 1단계)'],
+    ['남이 시킨 일', none('not_asker', 3), '책임자 @alice가 정한다 (네가 시킨 일이 아니다)'],
+    ['누가 시킨 일인지 모름', none('asker_unknown', 2), '책임자 @alice가 정한다 (누가 시킨 일인지 모른다)'],
   ])('%s — 단추 없이 누가 정하고 왜 나는 아닌지', async (_n, card, line) => {
     decideCheck.mockResolvedValue(reply(card, false));
     render(<AskCard message={command()} />);
@@ -104,7 +104,7 @@ describe('세 단계', () => {
   it('7일 머지가 아직 안 되는 3단계 — 「너는 N단계」를 붙이지 않는다', async () => {
     decideCheck.mockResolvedValue(reply({ ...once, why: null, stage: 3 }));
     render(<AskCard message={command()} />);
-    await waitFor(() => expect(text('card-no-week')).toBe('·7일 허락 없음 — 소유자 @alice만 줄 수 있다'));
+    await waitFor(() => expect(text('card-no-week')).toBe('·7일 허락 없음 — 책임자 @alice만 줄 수 있다'));
   });
   it('소유자는 답을 기다리지도, 그 값에 막히지도 않는다', async () => {
     useActiveStore.getState().set({ me: acc(OWNER, 'alice') });
@@ -152,7 +152,7 @@ describe('값을 못 받았을 때', () => {
   it('404 — 이 길이 없는 서버라 소유자를 기다리는 지금 줄', async () => {
     decideCheck.mockRejectedValue(new ApiError(404, 'not_found', 'x'));
     render(<AskCard message={command()} />);
-    await waitFor(() => expect(text('mandate-owner-only')).toBe('소유자 alice의 결정을 기다린다'));
+    await waitFor(() => expect(text('mandate-owner-only')).toBe('책임자 alice의 결정을 기다린다'));
     expect(screen.queryByTestId('card-decide-failed')).toBeNull();
   });
   it('기다리는 동안 짐작한 단추를 보이지 않고, 실패하면 다시 시도할 수 있다', async () => {
@@ -219,12 +219,12 @@ describe('눌렀는데 거절됨', () => {
   });
   it('2단계로 바뀜, 7일만 있는 카드', async () => {
     expect(await press(once, [WEEK, 'deny'], { line: { cap: 'command', scope: 'x', limits: {} } }))
-      .toBe('!정하지 못했다 — 카드를 보는 사이 2단계로 바뀌어 7일은 줄 수 없다. 소유자 @alice가 정한다');
+      .toBe('!정하지 못했다 — 카드를 보는 사이 2단계로 바뀌어 7일은 줄 수 없다. 책임자 @alice가 정한다');
   });
   it.each([
     ['1단계로', none('stage', 1), '1단계로 바뀌었다'], ['허용이 끝남', none('stage', null), '허용이 끝났다'],
   ])('%s — 단추가 모두 사라지고 누가 정하는지는 한 번만 적는다', async (_n, card, why) => {
-    expect(await press(card)).toBe(`!정하지 못했다 — 카드를 보는 사이 ${why}. 소유자 @alice가 정한다`);
+    expect(await press(card)).toBe(`!정하지 못했다 — 카드를 보는 사이 ${why}. 책임자 @alice가 정한다`);
     expect(buttons()).toEqual([]);
     expect(screen.queryByTestId('mandate-owner-only')).toBeNull();
   });
@@ -292,7 +292,7 @@ describe('거울 카드', () => {
     render(<AskCard message={mirror()} />);
     await waitFor(() => expect(rootRead).toHaveBeenCalled());
     expect(decideCheck).not.toHaveBeenCalled();
-    expect(text('mandate-owner-only')).toBe('소유자 alice의 결정을 기다린다');
+    expect(text('mandate-owner-only')).toBe('책임자 alice의 결정을 기다린다');
   });
 });
 
@@ -332,16 +332,16 @@ describe('머지 카드', () => {
   it('1단계 — 단추도, 글로 허락하라는 안내도 없다', async () => {
     decideCheck.mockResolvedValue(reply(none('stage', 1), false));
     show();
-    await waitFor(() => expect(text('mandate-owner-only')).toBe('소유자 @alice가 정한다 (너는 1단계)'));
+    await waitFor(() => expect(text('mandate-owner-only')).toBe('책임자 @alice가 정한다 (너는 1단계)'));
     expect(grants()).toEqual([]);
     expect(screen.queryByTestId('card-grant-hint')).toBeNull();
-    expect(text('card-caption')).toContain('소유자');
+    expect(text('card-caption')).toContain('책임자');
   });
   it('옛 서버 — 지금 화면 그대로', async () => {
     decideCheck.mockResolvedValue(reply());
     show();
     await waitFor(() => expect(grants()).toEqual(['approve*', 'approve_once', 'decline']));
-    expect(text('card-caption')).toContain('소유자');
+    expect(text('card-caption')).toContain('책임자');
     expect(screen.getByTestId('card-grant-hint')).toBeTruthy();
   });
   it('거절됨 — 다시 읽어 단추와 까닭을 같이 바꾼다', async () => {

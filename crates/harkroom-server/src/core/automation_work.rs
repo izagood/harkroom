@@ -32,15 +32,15 @@ pub fn enable() {
 }
 
 /// 회차 `$1` 이 세운 글 `$2` 의 깨움마다 한 줄. `$3`·`$4` 는 회차를 잡을 때 읽어 실제로 보낸 본문·채널이다(다시 읽지 않는다).
-/// 글의 표지가 그 회차의 것이고 글쓴이가 자동화의 주인일 때만 적는다.
+/// 글의 표지가 그 회차의 것이고 글쓴이가 자동화의 주인(또는 그 이름으로 내기로 한 에이전트 `$5`)일 때만 적는다. 시킨 사람은 언제나 주인이다.
 const NOTE_SQL: &str = "insert into automation_work (automation_id, run_id, requester_account_id, assignee_account_id, assignee_owner_id, \
                               source_message_id, channel_id, thread_root_id, trigger_kind, initiated_by, approved_at, approved_print, sent_print) \
-     select distinct on (w.account_id) a.id, r.id, m.author_id, w.account_id, g.owner_account_id, \
+     select distinct on (w.account_id) a.id, r.id, a.owner_id, w.account_id, g.owner_account_id, \
             m.id, m.channel_id, coalesce(m.thread_root_id, m.id), r.trigger_kind, r.initiated_by, \
             a.mandate_session_at, a.approved_print, automation_print($3, $4::uuid, a.trigger) \
        from automation_run r \
        join automation a on a.id = r.automation_id \
-       join message m on m.id = $2::uuid and m.author_id = a.owner_id and m.meta->'automation'->>'runId' = r.id::text \
+       join message m on m.id = $2::uuid and m.author_id = coalesce($5::uuid, a.owner_id) and m.meta->'automation'->>'runId' = r.id::text \
        join wake w on w.message_id = m.id and w.origin = 'automation' and w.state <> 'canceled' \
        left join agent_config g on g.account_id = w.account_id \
       where r.id = $1::uuid \
@@ -48,7 +48,14 @@ const NOTE_SQL: &str = "insert into automation_work (automation_id, run_id, requ
      on conflict on constraint automation_work_once do nothing";
 
 /// 회차 글을 세운 뒤, 같은 트랜잭션에서 부른다.
-pub async fn note(conn: &mut PgConnection, run: &str, message: &str, body: &str, channel: &str) {
+pub async fn note(
+    conn: &mut PgConnection,
+    run: &str,
+    message: &str,
+    body: &str,
+    channel: &str,
+    speaker: Option<&str>,
+) {
     if !READY.load(Ordering::Relaxed) {
         return;
     }
@@ -61,6 +68,7 @@ pub async fn note(conn: &mut PgConnection, run: &str, message: &str, body: &str,
         .bind(message)
         .bind(body)
         .bind(channel)
+        .bind(speaker)
         .execute(&mut *sp)
         .await;
     match wrote {
