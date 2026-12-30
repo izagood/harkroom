@@ -41,9 +41,15 @@ fn mode() -> &'static str {
     super::switches::read(&super::switches::KEY_DEVICES)
 }
 
-/// 고르지 않은 기기를 막는가(스위치 `HARKROOM_KEY_DEVICES=on`).
+/// 고르지 않은 기기를 막는가(스위치 `HARKROOM_KEY_DEVICES=on`). 도는 기기를 줄에서 정하면 스위치와 상관없이 막는다.
 pub fn enforced() -> bool {
-    mode() == "on"
+    mode() == "on" || super::run_device::on()
+}
+
+/// 이 줄을 이 기기에서 못 쓰나(순수). `ids` 는 `exec_key_devices` 의 답, `lines` 는 도는 기기를 줄에서 정하는가 —
+/// 그때는 아직 안 고른 옛 줄(`None`)도 쓸 기기가 없는 것이다.
+pub(crate) fn off_here(ids: Option<&[String]>, device: &str, lines: bool) -> bool {
+    ids.map_or(lines, |ids| !ids.iter().any(|d| d == device))
 }
 
 /// `shadow` 면 막았을 것을 적는다. 비밀 이름·값은 싣지 않는다.
@@ -69,10 +75,14 @@ pub(crate) async fn secret_blocked(
     secret: &str,
     device: &str,
 ) -> sqlx::Result<bool> {
-    if mode() == "off" {
+    let sql = if super::run_device::on() {
+        SECRET_BLOCKED_LINES_SQL
+    } else if mode() == "off" {
         return Ok(false);
-    }
-    sqlx::query_scalar(SECRET_BLOCKED_SQL)
+    } else {
+        SECRET_BLOCKED_SQL
+    };
+    sqlx::query_scalar(sql)
         .bind(agent)
         .bind(secret)
         .bind(device)
@@ -141,6 +151,12 @@ pub const CHOSEN_SQL: &str = "update agent_exec_credential set devices_open = fa
 
 /// 그 비밀을 이은 키 줄이 이 기기를 고르지 않았나. `$1` 에이전트 · `$2` 비밀 · `$3` 기기.
 pub const SECRET_BLOCKED_SQL: &str = "select exec_key_secret_blocked($1::uuid, $2::uuid, $3::uuid)";
+/// [`SECRET_BLOCKED_SQL`] 의 줄 판 — 아직 안 고른 옛 줄도 막는다. 바인드 같음.
+pub const SECRET_BLOCKED_LINES_SQL: &str = "select coalesce(bool_and(not coalesce($3::uuid = any (exec_key_devices(x.agent_id, x.credential_id)), false)), false) \
+     from agent_exec_credential x \
+     join exec_credential c on c.id = x.credential_id and c.kind = 'key' \
+     join exec_key_link k on k.id = c.key_link_id \
+    where x.agent_id = $1::uuid and k.secret_id = $2::uuid";
 
 /// 다시 등록한 기기 — 옛 기기가 적힌 줄에 새 기기를 적는다. 옛 줄은 폐기된 기기라 읽히지 않는다. `$1` 옛 기기 · `$2` 새 기기.
 pub const DEVICE_REPLACE_SQL: &str = "insert into agent_exec_credential_device (agent_id, credential_id, operator_id, added_by) \
@@ -408,6 +424,18 @@ pub fn device_of(v: Option<&serde_json::Value>) -> Result<Option<String>, ComboE
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_unchosen_line_is_off_only_when_devices_come_from_the_lines() {
+        let a = ["a".to_owned()];
+        for lines in [false, true] {
+            assert!(!off_here(Some(&a), "a", lines));
+            assert!(off_here(Some(&a), "b", lines));
+            assert!(off_here(Some(&[]), "a", lines));
+        }
+        assert!(!off_here(None, "a", false));
+        assert!(off_here(None, "a", true));
+    }
 
     #[test]
     fn a_device_list_has_no_repeats_and_may_be_empty() {

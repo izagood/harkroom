@@ -469,6 +469,7 @@ mod tests {
 
     fn dev(id: &str) -> DeviceRow {
         DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some(OWNER.into()),
             usable: true,
