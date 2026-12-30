@@ -549,6 +549,8 @@ enum Job {
     Recheck,
     /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
     ReleaseAuto(String),
+    /// 배정 묶음을 받았다 — 묶음에 없는 에이전트를 조정기의 배정 표와 다시 띄우기 예약에서 뺀다.
+    DropUnsynced,
     Restart(String),
     /// 깨움(I1b) — 반납된 풀 에이전트면 러너를 빌려 띄운다.
     Wake(String),
@@ -861,6 +863,13 @@ impl AssignmentFrames {
                                 worker.rec.auto_release(&agent_id);
                             }
                         }
+                        Job::DropUnsynced => {
+                            // 그 사이 온 배정은 남길 것에 들어 있다. 연결이 바뀌었으면 다음 묶음에서 다시 본다.
+                            let keep = lock(&worker.synced).keep.clone();
+                            if let Some(keep) = keep {
+                                worker.rec.retain_assigned(&keep);
+                            }
+                        }
                         Job::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -1003,6 +1012,8 @@ impl AssignmentFrames {
                         gone.len()
                     );
                 }
+                // 배정 집합에서만 빼면 앞서 걸린 다시 띄우기 예약이 옛 정의로 러너를 띄운다.
+                self.push(Job::DropUnsynced);
                 // 묶음을 받는 사이 바뀐 설정·풀은 건너뛰었다 — 지금 값으로 한 번 잰다.
                 self.recheck();
                 true

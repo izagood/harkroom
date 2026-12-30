@@ -79,6 +79,13 @@ async fn setup() -> Option<Env> {
     ld::enable_set();
     ct::enable_key_run();
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     let owner = one(p, "insert into account(handle, display_name, kind, login_id) values ('kd-owner', 'o', 'human', 'kd-owner') returning id::text", &[]).await;
     let bot = one(p, "insert into account(handle, display_name, kind) values ('kd-bot', 'b', 'agent') returning id::text", &[]).await;

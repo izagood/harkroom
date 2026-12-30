@@ -30,6 +30,7 @@ pub struct Now {
     /// 첫 단계의 첫 줄에 살아 있는 한도 표지(⤵ 까닭).
     pub lead_limit: Option<Limit>,
     /// 비켜 간 줄이 쓸 수 없는 모델 — 선호한 줄의 것([`Miss::Model`]), 아니면 첫 단계의 첫 안 맞는 줄의 것.
+    /// 빈 글자면 모델을 아직 고르지 않은 줄이다([`super::model_pair::From::Missing`]).
     pub model: Option<String>,
 }
 
@@ -255,13 +256,14 @@ pub fn route_line(
                 _ => "고른 모델",
             };
             let model = model.as_deref().map(plain_label);
-            let why = match &model {
+            let why = match model.as_deref() {
+                Some("") => "선호한 연결의 모델을 아직 고르지 않음".to_owned(),
                 Some(m) => format!("선호한 연결은 {m} 모델을 쓸 수 없음"),
                 None => miss_why(*miss).to_owned(),
             };
             let mut detail = json!({ "miss": miss.tag(), "pref": { "name": pref_name, "harness": pref.harness },
                         "to": { "name": to_name, "kind": to_kind, "harness": harness } });
-            if let Some(m) = model {
+            if let Some(m) = model.filter(|m| !m.is_empty()) {
                 detail["model"] = json!(m);
             }
             (
@@ -287,7 +289,10 @@ pub fn route_line(
         } => {
             let (to_name, to_kind) = label(to)?;
             let model = model.as_deref().map(plain_label);
-            let why = match (&model, reason) {
+            let why = match (model.as_deref(), reason) {
+                (Some(""), _) => format!(
+                    "{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)"
+                ),
                 // 그 단계에 다른 까닭으로 못 쓰는 줄이 섞여 있어도 맞는 말이어야 한다 — 「모두」라고 하지 않는다.
                 (Some(m), _) => {
                     format!("{from_tier}단계에 지금 {m} 모델로 돌 수 있는 연결이 없음")
@@ -302,7 +307,7 @@ pub fn route_line(
             let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());
             let mut detail = json!({ "fromTier": from_tier, "toTier": to_tier, "reason": tag,
                         "to": { "name": to_name, "kind": to_kind } });
-            if let Some(m) = model {
+            if let Some(m) = model.filter(|m| !m.is_empty()) {
                 detail["model"] = json!(m);
             }
             (
@@ -604,6 +609,35 @@ mod tests {
         );
         assert_eq!(meta["credRoute"]["reason"], "model");
         assert_eq!(meta["credRoute"]["model"], "glm-4.6");
+        // 모델을 고르지 않은 연결을 비켜 갔으면 빈 모델 이름을 적지 않는다.
+        let m = Route::Down {
+            from_tier: 1,
+            to_tier: 2,
+            to: "b".into(),
+            reason: Limit::Quota,
+            model: Some(String::new()),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
+        assert_eq!(
+            body,
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)"
+        );
+        assert_eq!(meta["credRoute"]["reason"], "model");
+        assert!(meta["credRoute"].get("model").is_none());
+        let m = Route::PrefMiss {
+            miss: Miss::Model,
+            pref: pref_a(),
+            to: "b".into(),
+            harness: "claude-code".into(),
+            model: Some(String::new()),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
+        assert_eq!(
+            body,
+            "↪ bot: 선호(내 ＠풀) 대신 「api key」(으)로 돎 — 까닭: 선호한 연결의 모델을 아직 고르지 않음"
+        );
+        assert_eq!(meta["credRoute"]["miss"], "model");
+        assert!(meta["credRoute"].get("model").is_none());
         let gone = Route::Up {
             to_tier: 1,
             to: "zzz".into(),

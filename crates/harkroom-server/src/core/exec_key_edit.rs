@@ -347,6 +347,15 @@ pub async fn edit(
                 .bind(env_text)
                 .execute(&mut *tx)
                 .await?;
+            if *new_model != model {
+                sqlx::query(super::line_model::FOLLOW_KEY_SQL)
+                    .bind(credential_id)
+                    .bind(model.as_deref())
+                    .bind(new_model.as_deref())
+                    .bind(actor)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         // 목록이 꺼져 있으면 그 표의 권한을 확인하지 않은 것이다 — 건드리지 않는다.
         if url_changed && super::exec_key_models::enabled() {

@@ -1,12 +1,15 @@
 //! 모델과 연결의 짝(`core/model_pair.rs`)을 실제 스키마에서 본다 — 안 맞는 연결은 비켜 가고, 모르는 짝은 그대로 돌고, 남은 연결이
 //! 없으면 이름과 고칠 곳을 적은 실패 글로 끝난다. 스위치가 꺼진 서버에서는 아무것도 바뀌지 않는다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
-use harkroom_server::auth::Account;
+use harkroom_server::auth::{Account, Auth};
 use harkroom_server::core::agent_combo_credential::{self as cc, Startup};
 use harkroom_server::core::agent_secret_reveal as reveal;
 use harkroom_server::core::mcp::msg_post::answer_fail;
 use harkroom_server::core::msg_post::PostState;
-use harkroom_server::core::{cred_tier as ct, lease_pick as lp};
+use harkroom_server::core::{
+    cred_tier as ct, lease_model as lm, lease_pick as lp, line_model as line,
+    thread_credential as tc,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -147,6 +150,13 @@ impl Fx {
             )
             .await;
         }
+        // 전부터 있던 줄로 둔다 — 키에 모델이 없던 줄은 335 뒤에도 전처럼 에이전트 모델로 돈다.
+        run(
+            p,
+            "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+            &[&bot],
+        )
+        .await;
         let root = self.message().await;
         (bot, root)
     }
@@ -345,6 +355,12 @@ async fn a_line_that_cannot_use_the_model_is_skipped_or_refused_with_names() {
         &[&bot, &near, &fx.owner],
     )
     .await;
+    run(
+        &fx.pool,
+        "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
     assert_eq!(fx.asks(&bot, &root).await, same(&near));
     run(
         &fx.pool,
@@ -389,4 +405,283 @@ async fn a_server_without_the_switch_starts_the_turn_as_before() {
     let (body, failure) = fx.fail(&bot, &root).await;
     assert_eq!(body, "러너 글");
     assert!(failure.get("modelMismatch").is_none());
+}
+
+fn person(id: &str) -> (Account, Auth) {
+    let account = Account {
+        id: id.into(),
+        handle: "p".into(),
+        display_name: "p".into(),
+        kind: "human".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let auth = Auth {
+        account: Some(account.clone()),
+        ..Auth::default()
+    };
+    (account, auth)
+}
+
+impl Fx {
+    async fn member(&self, handle: &str) -> String {
+        one(
+            &self.pool,
+            "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+             values ($1, $1, 'human', $1, 'member', false) returning id::text",
+            &[handle],
+        )
+        .await
+    }
+
+    /// 임대에 실리는 모델(발급한 줄로).
+    async fn runs_with(&self, bot: &str, root: &str) -> (String, Option<String>, Option<String>) {
+        let (_, picked) = self.asks(bot, root).await;
+        let lease = one(
+            &self.pool,
+            "select id::text from secret_turn_lease where agent_id = $1::uuid and thread_root_id = $2::uuid \
+              order by created_at desc limit 1",
+            &[bot, root],
+        )
+        .await;
+        run(
+            &self.pool,
+            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
+            &[&lease, &picked],
+        )
+        .await;
+        let m = lm::for_lease(&self.pool, &lease).await;
+        let (model, effort) = m.map_or((None, None), |m| (m.model, m.effort));
+        (picked, model, effort)
+    }
+
+    async fn pick(&self, bot: &str, root: &str, who: &str, credential: &str, model: &str) {
+        let post = PostState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+            implicit_ok: true,
+        };
+        let pick = tc::ModelPick {
+            harness: "claude-code".into(),
+            model: Some(model.into()),
+            effort: Some("high".into()),
+        };
+        tc::write_model(&post, &self.ch, root, who, bot, credential, &pick)
+            .await
+            .unwrap();
+    }
+}
+
+/// 335 — 옮긴 줄은 도는 모델이 그대로다. 키 모델에 가려졌던 스레드 모델이 살아나지 않고, 모델이 없던 키는 스레드·에이전트 모델로 돈다.
+#[tokio::test]
+async fn moved_lines_keep_the_model_they_ran_with() {
+    let Some(pool) = connect().await else { return };
+    ct::enable(ct::Mode::On);
+    let fx = Fx::new(pool).await;
+    let (bot, root) = fx.agent("lm-moved", "opus", &[&fx.key]).await;
+    let model = |m: &str| (fx.key.clone(), Some(m.to_owned()), None::<String>);
+    assert_eq!(fx.runs_with(&bot, &root).await, model("opus"));
+    run(
+        &fx.pool,
+        "insert into thread_agent_model(thread_root_id, agent_id, harness, model, set_by, set_by_kind) \
+         values ($1::uuid, $2::uuid, 'claude-code', 'thread-m', $3::uuid, 'human')",
+        &[&root, &bot, &fx.owner],
+    )
+    .await;
+    assert_eq!(fx.runs_with(&bot, &root).await, model("thread-m"));
+    // 335 앞의 모습(키에만 모델)을 만들고 그 파일을 그대로 다시 돌린다.
+    run(
+        &fx.pool,
+        "update exec_key_link set model = 'key-m' where base_url = 'https://llm.example.com' and $1 = ''",
+        &[""],
+    )
+    .await;
+    sqlx::raw_sql(include_str!("../migrations/335_line_models.sql"))
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    assert_eq!(fx.runs_with(&bot, &root).await, model("key-m"));
+    // 뒤에 키의 옛 칸이 바뀌어도 줄이 정한다.
+    run(
+        &fx.pool,
+        "update exec_key_link set model = 'late' where model = $1",
+        &["key-m"],
+    )
+    .await;
+    assert_eq!(fx.runs_with(&bot, &root).await, model("key-m"));
+    // 옛 앱이 키 설정에서 바꾼 모델은 그 모델을 쓰던 줄에만 옮는다.
+    let follow = |old: &'static str, new: &'static str| {
+        let fx = &fx;
+        async move {
+            run(
+                &fx.pool,
+                line::FOLLOW_KEY_SQL,
+                &[&fx.key, old, new, &fx.owner],
+            )
+            .await;
+        }
+    };
+    follow("other", "no").await;
+    assert_eq!(fx.runs_with(&bot, &root).await, model("key-m"));
+    follow("key-m", "new-m").await;
+    assert_eq!(fx.runs_with(&bot, &root).await, model("new-m"));
+}
+
+/// 직접 정한 주소의 키를 새로 주면 모델을 고를 때까지 건너뛴다. 고르는 것은 에이전트 주인이고 고른 사람이 남는다.
+#[tokio::test]
+async fn a_new_custom_key_waits_for_its_model() {
+    let Some(pool) = connect().await else { return };
+    ct::enable(ct::Mode::On);
+    let fx = Fx::new(pool).await;
+    let (bot, root) = fx.agent("lm-new", "opus", &[&fx.key, &fx.sub]).await;
+    let relist = async |c: &str, tier: &str| {
+        run(
+            &fx.pool,
+            "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+            &[&bot, c],
+        )
+        .await;
+        run(
+            &fx.pool,
+            "insert into agent_exec_credential(agent_id, credential_id, position, tier, added_by) \
+             values ($1::uuid, $2::uuid, 0, $3::smallint, $4::uuid)",
+            &[&bot, c, tier, &fx.owner],
+        )
+        .await;
+    };
+    relist(&fx.key, "1").await;
+    assert_eq!(fx.asks(&bot, &root).await.1, fx.sub, "다음 연결로 넘어간다");
+
+    // 대신 쓸 연결이 없으면 모델을 고르라고 알린다. 옛 앱이 모르는 칸은 싣지 않는다.
+    run(
+        &fx.pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &fx.sub],
+    )
+    .await;
+    assert_eq!(fx.asks(&bot, &root).await.0, Err("model_mismatch"));
+    let (body, failure) = fx.fail(&bot, &root).await;
+    assert!(
+        body.contains("「team key」")
+            && body.contains("「모델과 연결」에서 이 연결의 모델을 정한 뒤"),
+        "{body}"
+    );
+    assert!(failure.get("modelMismatch").is_none());
+
+    let member = fx.member("lm-member").await;
+    let set = async |who: &str, model: Option<&str>| {
+        let (a, auth) = person(who);
+        line::set(&fx.pool, &a, &auth, &bot, &fx.key, (model, Some("low"))).await
+    };
+    assert!(set(&member, Some("m1")).await.is_err(), "주인만");
+    assert_eq!(
+        set(&fx.owner, None).await.unwrap().unwrap_err().0,
+        "model_required"
+    );
+    // 러너가 버리는 꼴(`thread_model::safe_axis`)은 받지 않는다 — 받으면 정한 것과 다른 모델로 돈다.
+    for m in ["a b", "vendor/m@1", "-m"] {
+        assert_eq!(
+            set(&fx.owner, Some(m)).await.unwrap().unwrap_err().0,
+            "bad_model_value",
+            "{m}"
+        );
+    }
+    set(&fx.owner, Some("vendor/m:1")).await.unwrap().unwrap();
+    assert_eq!(
+        fx.runs_with(&bot, &root).await,
+        (
+            fx.key.clone(),
+            Some("vendor/m:1".into()),
+            Some("low".into())
+        )
+    );
+    let by = "select model_set_by::text from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
+    assert_eq!(one(&fx.pool, by, &[&bot, &fx.key]).await, fx.owner);
+
+    // 키에 적힌 모델이 있으면 새 줄이 그것으로 선다.
+    run(
+        &fx.pool,
+        "update exec_key_link set model = $1 where base_url = 'https://llm.example.com'",
+        &["key-m"],
+    )
+    .await;
+    relist(&fx.key, "1").await;
+    assert_eq!(fx.runs_with(&bot, &root).await.1.as_deref(), Some("key-m"));
+}
+
+/// 스레드에서 연결의 모델을 고르면 그 연결을 먼저 쓰고, 막히면 다음 연결로 간다. 다른 연결에는 그 모델이 실리지 않는다.
+#[tokio::test]
+async fn a_thread_pick_belongs_to_its_connection() {
+    let Some(pool) = connect().await else { return };
+    ct::enable(ct::Mode::On);
+    let fx = Fx::new(pool).await;
+    let (bot, root) = fx.agent("lm-pick", "opus", &[&fx.sub, &fx.key]).await;
+    let member = fx.member("lm-guest").await;
+
+    // 1단계 밖 연결의 모델은 주인만 고른다. 목록에 없는 연결은 아무도 못 고른다.
+    let refused = async |c: &str, who: &str| {
+        tc::pick_refused(&fx.pool, &bot, c, who)
+            .await
+            .unwrap()
+            .map(|r| r.0)
+    };
+    assert_eq!(
+        refused(&fx.key, &member).await,
+        Some("credential_tier_owner_only")
+    );
+    assert_eq!(refused(&fx.key, &fx.owner).await, None);
+    assert_eq!(refused(&fx.sub, &member).await, None);
+    assert_eq!(
+        refused(&root, &fx.owner).await,
+        Some("credential_not_allowed")
+    );
+
+    fx.pick(&bot, &root, &fx.owner, &fx.key, "vendor/m").await;
+    assert_eq!(
+        fx.runs_with(&bot, &root).await,
+        (fx.key.clone(), Some("vendor/m".into()), Some("high".into()))
+    );
+    let who = "select (select set_by from thread_agent_model where thread_root_id = $1::uuid)::text || ' ' || \
+               (select credential_id from thread_agent_credential where thread_root_id = $1::uuid)::text";
+    assert_eq!(
+        one(&fx.pool, who, &[&root]).await,
+        format!("{} {}", fx.owner, fx.key)
+    );
+    // 연결이 바뀐 줄이 하나 선다. 같은 연결에서 모델만 바꾸면 더 서지 않는다.
+    let lines = "select count(*)::text from message where thread_root_id = $1::uuid and meta ? 'threadAgentCredential'";
+    assert_eq!(one(&fx.pool, lines, &[&root]).await, "1");
+    fx.pick(&bot, &root, &fx.owner, &fx.key, "vendor/m2").await;
+    assert_eq!(one(&fx.pool, lines, &[&root]).await, "1");
+    assert_eq!(
+        fx.runs_with(&bot, &root).await.1.as_deref(),
+        Some("vendor/m2")
+    );
+
+    // 막히면 다음 연결로 — 고정이 아니다. 그 연결은 제 모델로 돈다.
+    run(
+        &fx.pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+         values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
+        &[&fx.key, &fx.op],
+    )
+    .await;
+    assert_eq!(
+        fx.runs_with(&bot, &root).await,
+        (fx.sub.clone(), Some("opus".into()), None)
+    );
+
+    // 남이 1단계 연결용으로 고른, 그 연결이 못 쓰는 모델로는 뒤 단계에 가지 못한다. 고른 사람이 늘 덮인다.
+    run(
+        &fx.pool,
+        "delete from exec_credential_limit where credential_id = $1::uuid",
+        &[&fx.key],
+    )
+    .await;
+    fx.pick(&bot, &root, &member, &fx.sub, "glm-4.6").await;
+    assert_eq!(fx.asks(&bot, &root).await.0, Err("model_mismatch"));
+    fx.pick(&bot, &root, &fx.owner, &fx.sub, "glm-4.6").await;
+    assert_eq!(fx.asks(&bot, &root).await.1, fx.key);
 }

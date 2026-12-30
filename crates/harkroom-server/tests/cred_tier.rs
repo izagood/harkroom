@@ -100,6 +100,13 @@ async fn allow(
         &[agent, credential, position, tier, added_by],
     )
     .await;
+    // 전부터 있던 줄 — 335 뒤에 새로 준 줄과 달리 모델이 없어도 돈다.
+    run(
+        pool,
+        "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+        &[agent],
+    )
+    .await;
 }
 
 /// 한도 표지 — 기기 `op` 에 적는다(비우려면 빈 글).
