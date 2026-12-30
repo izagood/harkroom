@@ -456,6 +456,103 @@ fn assigns_refused_for_unknown_owner_run_once_it_is_known() {
     assert_eq!(reasons(), ["personal_on_foreign_operator"]);
 }
 
+/// 주인을 모르는 채 온 배정을 거절시킨 뒤의 상태 — 묶음 끝(`assign.synced`)은 오지 않았다.
+fn refused_without_synced(ids: &[&str]) -> (Arc<Fake>, Arc<AssignmentFrames>, Sent) {
+    let (f, frames, sent) = setup();
+    *lock(&f.entry) = Some(LocalAgent::default());
+    for id in ids {
+        frames.on_frame(
+            &assign(def(id, CredentialScope::Personal, Some("me"))),
+            &|_| Some(LocalAgent::default()),
+        );
+    }
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.spawns).is_empty());
+    assert_eq!(lock(&sent).len(), ids.len(), "거절을 알린다");
+    (f, frames, sent)
+}
+
+fn owner_becomes_known(f: &Fake, frames: &AssignmentFrames) {
+    *lock(&f.owner) = Some("me".into());
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+}
+
+/// 서버가 묶음 끝을 못 보내도, 이번 연결에서 정의를 받은 배정은 주인이 확인되면 뜬다. 끝이 늦게 와도 두 번 뜨지 않는다.
+#[test]
+fn an_unknown_owner_refusal_runs_without_the_bundle_end_and_only_once() {
+    let (f, frames, _sent) = refused_without_synced(&["a1"]);
+    owner_becomes_known(&f, &frames);
+    assert_eq!(spawns_of(&f, "a1"), 1);
+    assert!(frames.is_assigned("a1"));
+
+    frames.on_frame(&synced(&["a1"]), &|_| Some(LocalAgent::default()));
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "a1"), 1, "늦게 온 묶음 끝");
+}
+
+/// 묶음 끝이 없어도 쉬게 했거나 배정에서 뺀 에이전트(둘 다 `unassign` 으로 온다)는 주인이 확인돼도 뜨지 않는다.
+#[test]
+fn an_agent_put_to_rest_before_the_bundle_end_does_not_run() {
+    for drain in [true, false] {
+        let (f, frames, _sent) = refused_without_synced(&["rests", "stays"]);
+        frames.on_frame(
+            &ServerToOperatorFrame::Unassign {
+                agent_id: "rests".into(),
+                drain,
+            },
+            &|_| Some(LocalAgent::default()),
+        );
+        owner_becomes_known(&f, &frames);
+        assert_eq!(spawns_of(&f, "rests"), 0, "drain={drain}");
+        assert_eq!(spawns_of(&f, "stays"), 1, "drain={drain}");
+        assert!(!frames.is_assigned("rests"));
+    }
+}
+
+/// 앞 연결에서 받은 정의는 묶음 끝 없이 쓰지 않는다 — 끊긴 사이 쉬게 했으면 서버는 정의를 안 보낼 뿐이다.
+#[test]
+fn a_refusal_from_the_last_link_waits_for_the_new_bundle() {
+    let some = |_: &str| Some(LocalAgent::default());
+    let (f, frames, _sent) = refused_without_synced(&["rests", "stays"]);
+    frames.reset_synced();
+    *lock(&f.owner) = Some("me".into());
+    frames.on_frame(
+        &assign(def("stays", CredentialScope::Personal, Some("me"))),
+        &some,
+    );
+    // 정의의 id 가 다른 배정은 거절된다 — 그것이 옛 정의를 되살리지 않는다.
+    frames.on_frame(
+        &ServerToOperatorFrame::Assign {
+            agent_id: "rests".into(),
+            definition: def("other", CredentialScope::Personal, Some("me")),
+        },
+        &some,
+    );
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "rests"), 0);
+    assert_eq!(spawns_of(&f, "stays"), 1);
+}
+
+/// 자동으로 받는 배정도 같다 — 주인을 몰라 못 받은 것은 묶음 끝 없이 다시 잰다.
+#[test]
+fn an_auto_assign_is_weighed_again_without_the_bundle_end() {
+    let (f, frames, _sent) = setup();
+    let none = |_: &str| None;
+    frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &none);
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.spawns).is_empty());
+    *lock(&f.auto) = auto_agent();
+    frames.recheck();
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "a1"), 1);
+    frames.on_frame(&synced(&["a1"]), &none);
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "a1"), 1, "늦게 온 묶음 끝");
+}
+
 type Seen = Vec<(String, String, Vec<(String, String)>)>;
 
 struct FakeHttp {
