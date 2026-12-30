@@ -79,6 +79,10 @@ pub fn assemble_attempt<'a>(
                     .filter(|d| !d.is_empty())
                     .map(Path::new),
             ),
+            lane_values: mcp
+                .provider_env
+                .map(crate::secret_mask::lane_secret_values)
+                .unwrap_or_default(),
         },
         turn,
     })
