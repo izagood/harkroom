@@ -35,7 +35,7 @@ const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.mem
 /** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
 const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
 const whyOf = (k: string, t: Translate) => (known(WHY, k) ? t(`settingAsk.why.${k}`) : k);
-const fieldOf = (k: string, t: Translate) => (known(FIELDS, k) ? t(`settingAsk.field.${k}`) : k);
+export const fieldOf = (k: string, t: Translate) => (known(FIELDS, k) ? t(`settingAsk.field.${k}`) : k);
 const actionOf = (k: string, t: Translate) => (known(ACTIONS, k) ? t(`settingAsk.action.${k}`) : k);
 
 type Names = Record<string, { displayName?: string | null; handle?: string } | undefined>;
@@ -135,7 +135,7 @@ export function changedLines(before: string, after: string): { lines: Line[]; to
   return { lines, total: a.length, added: count('+'), removed: count('−') };
 }
 
-function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
+export function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const channels = useActiveStore((s) => s.channels);
@@ -168,7 +168,7 @@ function lineText(l: PoolLine, tiered: boolean, t: Translate): string {
   return `${tiered ? `${t('execCred.tier.n', { n: l.order })} ·` : `${l.order}.`} ${name} · ${t(`settingAsk.side.${side}`)}`;
 }
 /** 한 묶음에 줄이 둘 이상인가 — 그러면 번호가 되풀이되므로 단계로 적는다. */
-const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
+export const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
 
 function FieldRow({ name, change, skill }: { name: string; change: SettingApprovalChange['fields'][string]; skill: boolean }) {
   const t = useT();

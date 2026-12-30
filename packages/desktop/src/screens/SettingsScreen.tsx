@@ -15,6 +15,7 @@ import { NotificationSettings } from '../components/settings/NotificationSetting
 import { ProfileSettings } from '../components/settings/ProfileSettings';
 import { SkillsSettings } from '../components/settings/SkillsSettings';
 import { AutomationsSettings } from '../components/settings/AutomationsSettings';
+import { SettingChangesSettings, useSettingChangesShown } from '../components/settings/SettingChangesSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
@@ -40,6 +41,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
 }) {
   const t = useT();
   const cleanupWarn = useCleanupWarnCount();
+  const settingChangesShown = useSettingChangesShown();
   /**
    * **빈 화면은 답이 아니다.** 목차에 없는 값이 들어오면 아래 분기가 전부 거짓이 되어
    * 본문이 통째로 빈다 — 사용자는 "설정이 안 열린다" 로 겪는다(실측 2026-09-07: 투영
@@ -161,7 +163,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     <span data-testid="settings-group-readonly" className="ml-1 tracking-normal">· {t('settings.group.readOnly')}</span>
                   )}
                 </div>
-                {g.items.map((item) => (
+                {g.items.filter((item) => item.id !== 'setting-changes' || settingChangesShown || section === 'setting-changes').map((item) => (
                   <button
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
@@ -209,6 +211,14 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'updates' && <UpdatesSettings />}
           {section === 'skills' && <SkillsSettings targetId={targetId} />}
           {section === 'automations' && <AutomationsSettings onOpenMessage={(messageId) => { onBack(); void getController().openMessage(messageId); }} />}
+          {section === 'setting-changes' && (
+            <SettingChangesSettings
+              batchId={targetId}
+              onOpenSection={setSection}
+              onOpenAgent={openAgent}
+              onOpenThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }}
+            />
+          )}
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>

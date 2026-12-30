@@ -118,6 +118,41 @@ export interface SettingApprovalView {
   } | null;
 }
 
+/** 설정 변경을 맡은 에이전트 한 줄. `live` 가 거짓이면 판정이 쓰지 않는 줄이다(소유자가 바뀜 등). */
+export interface SettingDelegate { agentId: string; grantedBy: string; grantedAt: string; live: boolean }
+export interface SettingDelegates { enabled: boolean; delegates: SettingDelegate[] }
+/** 바뀐 칸. 값을 가린 칸은 `withheld` 만 오고, 사람이 가렸으면 `by` 가 그 사람이다. */
+export interface SettingChangeField { before?: unknown; after?: unknown; withheld?: boolean; by?: string }
+export type SettingChangeKind = 'agent' | 'automation' | 'skill';
+export interface SettingChangeRow {
+  id: string; batchId: string; createdAt: string; how: string; agentId: string | null; decidedBy: string | null;
+  action: string; kind: SettingChangeKind; targetId: string; targetName: string | null; fields: Record<string, SettingChangeField>;
+  channelId: string | null; threadRootId: string | null; reverts: string | null; revertedBy: string | null;
+}
+export interface SettingChangeStat { total: number; last7Days: number; lastAt: string }
+export interface SettingChangePage {
+  changes: SettingChangeRow[]; next: string | null; counts: Partial<Record<SettingChangeKind, number>>;
+  agents: Record<string, SettingChangeStat>; canWithhold: boolean;
+}
+export interface SettingChangeQuery { before?: string; kind?: SettingChangeKind; agentId?: string; batchId?: string }
+/** 되돌리기 전에 지금과 견준 것. `nowBy` 가 없으면 누가 바꿨는지 모른다. */
+export interface SettingRevertField {
+  state: 'same' | 'changed' | 'reverted' | 'withheld'; before?: unknown; after?: unknown; now?: unknown; nowWithheld?: boolean;
+  nowBy?: { how: string; agentId: string | null; decidedBy: string | null; createdAt: string };
+}
+export interface SettingRevertPreview {
+  id: string; digest: string; fields: Record<string, SettingRevertField>;
+  /** 이 에이전트의 멈춰 있는 비밀 허락 수. 되돌려도 풀리지 않는다. */
+  pausedGrants?: number;
+  /** 본문을 되돌리면 그 글이 되돌린 사람의 이름으로 나간다. */
+  speaksAsOwner?: boolean;
+  /** 되돌린 스킬 본문이 사람이 확인한 것으로 남나. */
+  confirmsSkill?: boolean;
+}
+export interface SettingWithholdFound {
+  applied: boolean; changes: number; cards: number; waitingCards: number; skillVersions: number; confirmedSkills: number;
+}
+
 /** `GET /agents/:id/decide-check` 응답(P1 #1662). 스위치가 꺼졌으면 범위와 관계없이 `switchOff`. */
 export type DecideScope = 'owner' | 'list' | 'channel' | 'community' | 'switchOff';
 export type DecideCheck = {
@@ -1331,6 +1366,27 @@ export class ApiClient {
   /** 보인 변경을 승인한다 — 그 사이 설정이 바뀌었으면 409 이고 아무것도 적용되지 않는다. */
   approveSettingApproval(messageId: string, digest: string): Promise<MessageRow> {
     return this.req('POST', `/setting-approvals/${messageId}/approve`, { digest });
+  }
+  /** 설정 변경을 맡은 에이전트들과, 이 서버가 그 기능을 켰는지. 사람 세션에만 온다. */
+  settingDelegates(): Promise<SettingDelegates> { return this.req('GET', '/setting-delegates'); }
+  giveSettingDelegate(agentId: string): Promise<unknown> { return this.req('PUT', `/accounts/${agentId}/setting-delegate`); }
+  revokeSettingDelegate(agentId: string): Promise<unknown> { return this.req('DELETE', `/accounts/${agentId}/setting-delegate`); }
+  /** 내가 맡긴 변경의 기록, 새것부터 한 쪽. */
+  settingChanges(q: SettingChangeQuery = {}): Promise<SettingChangePage> {
+    const s = new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => typeof e[1] === 'string')).toString();
+    const qs = s ? `?${s}` : '';
+    return this.req('GET', `/setting-changes${qs}`);
+  }
+  previewSettingRevert(id: string): Promise<SettingRevertPreview> {
+    return this.req('POST', `/setting-changes/${id}/revert`, { apply: false });
+  }
+  /** 고른 칸을 바꾸기 전 값으로. 그 사이 값이 바뀌었으면 409 `settings_changed` 이고 아무것도 쓰지 않는다. */
+  applySettingRevert(id: string, fields: string[], digest: string): Promise<{ changeId: string; batchId: string; pausedNow: number }> {
+    return this.req('POST', `/setting-changes/${id}/revert`, { apply: true, fields, digest });
+  }
+  /** 기록에 남은 값을 찾고(`apply` 거짓), 가린다(참). 값은 이 요청에만 싣는다. */
+  withholdSettingValue(value: string, apply: boolean): Promise<SettingWithholdFound> {
+    return this.req('POST', '/setting-changes/withhold', { value, apply });
   }
   getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
     const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
