@@ -379,7 +379,11 @@ struct ShellPiece {
     raw: String,
     /// 따옴표와 이스케이프를 푼 낱말. 따옴표 안의 와일드카드는 셸이 펼치지 않으므로 다른 글자로 바꿔 둔다.
     words: Vec<String>,
+    /// `words` 에서 리다이렉션의 대상과 파일 번호를 뺀 것 — 프로그램이 실제로 받는 인자다.
+    args: Vec<String>,
     word: Option<String>,
+    /// 다음에 끝나는 낱말이 리다이렉션의 대상인가.
+    target: bool,
 }
 
 impl ShellPiece {
@@ -396,14 +400,43 @@ impl ShellPiece {
     }
 
     fn end_word(&mut self) {
-        self.words.extend(self.word.take());
+        let Some(word) = self.word.take() else {
+            return;
+        };
+        if !std::mem::take(&mut self.target) {
+            self.args.push(word.clone());
+        }
+        self.words.push(word);
+    }
+
+    /// `<`·`>` 앞에 붙은 숫자는 파일 번호이고, 뒤 낱말은 대상이다.
+    fn redirect(&mut self) {
+        if let Some(word) = self.word.take() {
+            if !self.target && !word.bytes().all(|b| b.is_ascii_digit()) {
+                self.args.push(word.clone());
+            }
+            self.words.push(word);
+        }
+        self.target = true;
     }
 }
 
 /// 명령을 `;`·`|`·`&`·줄바꿈·괄호에서 조각으로 나눈다. 리다이렉션은 조각을 끊지 않는다(`get >x pods` 의 `pods` 도 인자다).
 /// 셸 문법 전부를 풀지는 않는다 — 치환·변수·중괄호가 든 명령은 Claude Code 가 규칙으로 열지 않는다(2.1.358 실측).
+///
+/// 주석과 heredoc 본문의 따옴표는 셸에게 따옴표가 아닌데 여기서는 가리지 못한다. 그래서 줄마다 그 줄부터 따옴표 밖으로 보고도 나눈다.
+/// 여러 줄 따옴표 안의 글도 명령으로 보게 되어 더 넓게 걸린다.
 fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
     let mut out = Vec::new();
+    pieces_until_line_end(cmd, &mut out);
+    for (at, _) in cmd.match_indices('\n') {
+        pieces_until_line_end(&cmd[at + 1..], &mut out);
+    }
+    out
+}
+
+/// 따옴표 밖의 줄바꿈까지만 나눈다. 그 뒤는 다음 줄에서 시작하는 차례가 본다.
+fn pieces_until_line_end(cmd: &str, out: &mut Vec<ShellPiece>) {
     let mut piece = ShellPiece::default();
     let mut quote = None;
     let mut prev = ' ';
@@ -412,7 +445,9 @@ fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
         let next = chars.peek().copied();
         let ends = quote.is_none()
             && match c {
-                ';' | '|' | '\n' | '(' | ')' | '`' => true,
+                ';' | '\n' | '(' | ')' | '`' => true,
+                // `>|` 는 덮어쓰기 리다이렉션이다.
+                '|' => prev != '>',
                 // `2>&1`·`&>x` 의 `&` 는 끊지 않는다.
                 '&' => !matches!(prev, '<' | '>') && next != Some('>'),
                 _ => false,
@@ -420,6 +455,9 @@ fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
         if ends {
             piece.end_word();
             out.push(std::mem::take(&mut piece));
+            if c == '\n' {
+                return;
+            }
             prev = c;
             continue;
         }
@@ -439,7 +477,8 @@ fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
                 quote = Some(c);
                 piece.word.get_or_insert_default();
             }
-            (None, '<' | '>' | '&') => piece.end_word(),
+            (None, '<' | '>') => piece.redirect(),
+            (None, '&' | '|') => piece.end_word(),
             (None, _) if is_js_ws(c) => piece.end_word(),
             (None, _) => piece.push(c),
         }
@@ -447,7 +486,6 @@ fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
     }
     piece.end_word();
     out.push(piece);
-    out
 }
 
 fn cluster_at(words: &[&str]) -> Option<usize> {
@@ -455,8 +493,16 @@ fn cluster_at(words: &[&str]) -> Option<usize> {
 }
 
 /// 이 조각이 앞부분 규칙(`:*`)에 닿으면서 비밀을 읽을 수 있고, 그 비밀을 승인한 규칙은 없는가.
+///
+/// 리다이렉션의 대상은 넣고도 빼고도 본다. 빼야 `kubectl >x get …` 이 규칙에 닿고, 넣어 두면 잘못 뺀 낱말이 있어도 놓치지 않는다.
 fn piece_reads_unapproved_secret(rules: &[String], piece: &ShellPiece) -> bool {
-    let words: Vec<&str> = piece.words.iter().map(String::as_str).collect();
+    words_read_unapproved_secret(rules, &piece.raw, &piece.words)
+        || (piece.args.len() != piece.words.len()
+            && words_read_unapproved_secret(rules, &piece.raw, &piece.args))
+}
+
+fn words_read_unapproved_secret(rules: &[String], raw: &str, words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
     let Some(at) = cluster_at(&lower) else {
@@ -472,7 +518,7 @@ fn piece_reads_unapproved_secret(rules: &[String], piece: &ShellPiece) -> bool {
     let mut touched = false;
     for inner in rules.iter().filter_map(|r| bash_inner(r)).map(js_trim) {
         let Some(prefix) = inner.strip_suffix(":*") else {
-            if js_trim(&piece.raw) == inner {
+            if js_trim(raw) == inner {
                 return false;
             }
             continue;
@@ -1043,6 +1089,17 @@ mod tests {
             "kubectl get -o jsonpath='{\"a;b\"}' secrets",
             "kubectl get pods\\; secrets",
             "kubectl get --raw '/api/v1/secrets'",
+            "echo hi # don't\nkubectl get secrets",
+            "kubectl get pods # it's\nkubectl get secrets -o yaml",
+            "cat <<'EOF'\nit's\nEOF\nkubectl get secrets -o yaml",
+            "echo hi # say \"\nkubectl get \\\n secrets",
+            "echo hi # it's\necho \"a\nb\"; kubectl get secrets",
+            "kubectl >out get secrets",
+            "kubectl 2>/dev/null get secrets",
+            "kubectl 2>&1 get secrets",
+            "kubectl get >| out secrets",
+            "kubectl >| out get secrets",
+            "kubectl <<< x get secrets",
         ] {
             let d = denied(get, cmd).unwrap_or_else(|| panic!("{cmd}"));
             assert_eq!(reason(&d), SECRET_HOOK_REASON);
@@ -1054,6 +1111,8 @@ mod tests {
             "kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{end}'",
             "kubectl get pods -o jsonpath=\"{.items[?(@.a==1)].b}\" 2>&1 | head -5",
             "kubectl get pods 2>/dev/null || true",
+            "kubectl get pods # don't\nkubectl get nodes -o wide",
+            "cat <<'EOF'\nit's\nEOF\nkubectl get pods >| out.txt",
             "echo kubectl",
             "ls secrets *",
             "",
