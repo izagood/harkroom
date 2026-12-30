@@ -3539,7 +3539,20 @@ async fn main() {
         Some(w) => {
             use harkroom_server::core::mcp::writes as mw;
             match write::missing_in(w, mw::DELEGATION_CLOSE_PRIVILEGES, &[]).await {
-                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) if m.is_empty() => {
+                    // 닫은 턴 적기(322) — 없으면 그 칸만 빈다.
+                    match write::missing_in(w, mw::CLOSED_LEASE_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => {}
+                        Ok(m) => eprintln!(
+                            "front: mcp delegation.close (closing turn) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: mcp delegation.close (closing turn) unknown — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                    Some(w.clone())
+                }
                 Ok(m) => {
                     eprintln!("front: mcp delegation.close off — missing privileges {m:?}");
                     refuse_missing_grants(&m);

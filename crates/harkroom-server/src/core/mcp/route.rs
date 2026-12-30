@@ -654,7 +654,7 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial", "delegation.close"];
 
 /// [`super::writes::answer`] 에 넘기는 원인 글.
 fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
@@ -1174,7 +1174,7 @@ mod tests {
     #[test]
     fn write_cause_is_operator_only_for_carrying_tools() {
         let c = Some("00000000-0000-4000-8000-000000000001");
-        for tool in ["pr.watch", "switch.trial"] {
+        for tool in ["pr.watch", "switch.trial", "delegation.close"] {
             assert_eq!(write_cause(tool, false, c), None, "{tool}");
             assert_eq!(write_cause(tool, true, c), c, "{tool}");
             assert_eq!(write_cause(tool, true, None), None, "{tool}");
