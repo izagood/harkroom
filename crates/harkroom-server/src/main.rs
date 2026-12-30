@@ -6018,6 +6018,11 @@ async fn main() {
             let ac = harkroom_server::core::agent_config_read::routes(
                 harkroom_server::core::agent_config_read::AgentConfigState {
                     read: state.pool.clone(),
+                    shared: harkroom_server::core::agent_config_read::shared_pool(
+                        &state.pool,
+                        &write,
+                    )
+                    .await,
                     write,
                 },
                 auth.clone(),
