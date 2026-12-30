@@ -469,6 +469,53 @@ async fn an_approved_body_speaks_as_the_owner_without_opening_a_mandate() {
 }
 
 #[tokio::test]
+async fn a_post_the_agent_wrote_opens_no_mandate_after_the_owner_saves() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let got = change(&x, &m, create(&x, "@sd-second look")).await;
+    let id = got["applied"][0]["automationId"].as_str().unwrap();
+    let early = sent(&x, id).await;
+    // 그 글로 턴이 뜨기 전에 주인이 앱에서 본문을 저장한다.
+    let base = patches(&x).await;
+    let path = format!("/automations/{id}");
+    let whole = json!({ "body": "@sd-second mine" });
+    assert_eq!(send(&base, Method::PATCH, &path, &x.a.1, whole).await, 200);
+    assert!(text(&x, VOUCHED, id).await.is_some());
+    x.turn(&x.second, &early).await;
+    assert_eq!(text(&x, MANDATE, id).await, None);
+}
+
+#[tokio::test]
+async fn approving_a_folded_edit_keeps_the_agents_name_on_the_agents_text() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let written = change(&x, &m, create(&x, "@sd-second one\ntwo\nthree")).await;
+    let agents = written["applied"][0]["automationId"].as_str().unwrap();
+    let owners = own(&x, &x.a.0, "@sd-second one\ntwo\nthree").await;
+    let later = x.woken_later(&x.bot, &m, &m).await;
+    x.turn(&x.bot, &later).await;
+    for (id, says_mine, speaker) in [
+        (agents, Value::Null, Some(&x.bot.id)),
+        (owners.as_str(), json!(true), None),
+    ] {
+        let ask = json!({ "op": "automation.update", "automationId": id, "body": "@sd-second one\n2\nthree" });
+        let got = change(&x, &later, ask).await;
+        assert_eq!(code(&got), "needs_approval", "{got}");
+        let card = got["error"]["cardMessageId"].as_str().unwrap();
+        let path = format!("/setting-approvals/{card}");
+        let (_, view) = x.http(Method::GET, &path, &x.a.1, json!({})).await;
+        assert_eq!(view["changes"][0]["speaksAsOwner"], says_mine, "{view}");
+        let digest = json!({ "digest": view["digest"] });
+        let (s, got) = x
+            .http(Method::POST, &format!("{path}/approve"), &x.a.1, digest)
+            .await;
+        assert_eq!(s, 200, "{got}");
+        assert_eq!(text(&x, SPEAKER, id).await.as_ref(), speaker);
+        assert_eq!(text(&x, VOUCHED, id).await, None);
+    }
+}
+
+#[tokio::test]
 async fn a_speaker_that_is_gone_stops_the_automation() {
     let Some(x) = world().await else { return };
     let m = x.ready().await;

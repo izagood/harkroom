@@ -1,8 +1,8 @@
 //! 설정을 맡은 에이전트의 자동화 만들기·고치기·켜고 끄기·지우기 — [`super::setting_apply`] 의 [`Job`] 안에서 돈다.
 //!
 //! - 주인은 언제나 지정한 사람이다. 채널에는 그 사람과 이 에이전트가 모두 쓸 수 있어야 한다.
-//! - 바로 적용한 내용의 글은 이 에이전트 이름으로 나가고([`super::automation_speaker`]) 사람의 승인으로 남지 않는다. 승인 카드에서 주인이
-//!   본문을 보고 승인했으면 주인 이름으로 나간다.
+//! - 바로 적용한 내용의 글은 이 에이전트 이름으로 나가고([`super::automation_speaker`]) 사람의 승인으로 남지 않는다. 주인이 승인 카드에서
+//!   승인하면 새로 만든 것과 주인의 글이던 것은 주인 이름으로 나가고, 에이전트의 글이던 것은 에이전트 이름으로 남는다.
 //! - 쓰기는 사람이 고칠 때와 같은 길([`super::automation_patch::write_in`])이다.
 //! - 수신 키는 읽지도 기록하지도 않는다. 시작 조건을 바꿔 지워졌으면 그 사실만 감사에 남는다.
 use super::automation_delete::DELETE_SQL;
@@ -110,20 +110,29 @@ impl Job<'_> {
         let target = (Kind::Automation, id.as_str(), a.name.as_str());
         self.write(conn, &basis, "automation.created", target, fields)
             .await?;
+        self.speaks_as_owner();
         Ok(())
     }
 
-    /// 판정한 뒤 잠그고 읽는다.
+    /// 방금 적은 변경의 카드 줄에, 승인하면 이 글이 승인한 사람 이름으로 나간다고 표시한다.
+    fn speaks_as_owner(&mut self) {
+        if let Some(last) = self.shown.last_mut() {
+            last["speaksAsOwner"] = json!(true);
+        }
+    }
+
+    /// 판정한 뒤 잠그고 읽는다. 끝 칸은 지금 글쓴이인 에이전트다.
     async fn mine(
         &mut self,
         conn: &mut PgConnection,
         id: &str,
         action: Action<'_>,
-    ) -> Result<(Basis, Cur), Stop> {
+    ) -> Result<(Basis, Cur, Option<String>), Stop> {
         available()?;
         let basis = self.may(conn, action).await?;
         let cur = load(conn, id, &basis.granted_by).await?;
         let cur = cur.ok_or_else(|| no("not_found"))?;
+        let speaker = automation_speaker::get(conn, id).await?;
         // 카드는 바뀔 칸만 보이지만 승인하는 것은 지금 값과 합친 자동화다 — 그 사이 다른 칸이 바뀌어도 승인되지 않게 전부 해시에 넣는다.
         self.seen.push(json!([
             id,
@@ -132,9 +141,10 @@ impl Job<'_> {
             cur.channel,
             cur.trigger,
             cur.enabled,
-            cur.debounce
+            cur.debounce,
+            speaker
         ]));
-        Ok((basis, cur))
+        Ok((basis, cur, speaker))
     }
 
     pub(super) async fn automation_update(
@@ -146,7 +156,7 @@ impl Job<'_> {
         let asked = parse_patch(&Value::Object(body.clone())).ok_or_else(|| no("bad_request"))?;
         let channel = asked.channel.as_deref();
         let act = Action::AutomationEdit { id, channel };
-        let (basis, cur) = self.mine(conn, id, act).await?;
+        let (basis, cur, speaker) = self.mine(conn, id, act).await?;
         // 승인을 기다리는 제안은 주인이 정한다 — 켜거나 고쳐서 승인을 건너뛰지 못한다.
         if !cur.approved {
             return Err(no("not_approved"));
@@ -188,7 +198,7 @@ impl Job<'_> {
         .fetch_one(&mut *conn)
         .await?;
         let by = match self.mode {
-            Mode::Approved(_) => Writer::Approved,
+            Mode::Approved(_) => Writer::Approved(&basis.agent),
             _ => Writer::Agent(&basis.agent),
         };
         let wrote = write_in(conn, id, &basis.granted_by, &cur, &p, by).await?;
@@ -219,6 +229,9 @@ impl Job<'_> {
         let target = (Kind::Automation, id, name.as_str());
         self.write(conn, &basis, "automation.updated", target, fields)
             .await?;
+        if p.body.is_some() && speaker.is_none() {
+            self.speaks_as_owner();
+        }
         self.done.ended.extend(wrote.ended);
         Ok(())
     }
@@ -228,7 +241,7 @@ impl Job<'_> {
         conn: &mut PgConnection,
         id: &str,
     ) -> Result<(), Stop> {
-        let (basis, cur) = self.mine(conn, id, Action::AutomationDelete { id }).await?;
+        let (basis, cur, _) = self.mine(conn, id, Action::AutomationDelete { id }).await?;
         let gone: Option<String> = sqlx::query_scalar(DELETE_SQL)
             .bind(id)
             .bind(&basis.granted_by)

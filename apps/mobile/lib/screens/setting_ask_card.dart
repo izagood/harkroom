@@ -9,6 +9,7 @@ import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/tokens.dart';
+import 'automation_trigger_text.dart';
 
 String _name(AppState app, Strings t, String? id) {
   final a = app.accounts[id];
@@ -203,13 +204,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
 
     if (f.name == 'channelId') return channel(v);
     if (f.name == 'enabled') return v == true ? t.settingAskOn : t.settingAskOff;
-    // 시작 조건은 저장된 낱말 그대로 잇는다. 채널만 이름으로 바꾼다.
-    if (f.name == 'trigger' && v is Map) {
-      return [
-        for (final e in v.entries)
-          e.key == 'channelIds' && e.value is List ? (e.value as List).map(channel).join(', ') : e.value is List ? (e.value as List).join(', ') : '${e.value}',
-      ].join(' · ');
-    }
+    if (f.name == 'trigger' && v is Map) return describeTrigger(t, v, channel);
     if (f.name == 'pool' && v is List) return v.whereType<Map<String, dynamic>>().map((l) => _line(t, l, tiered: _sharesTier(f.before) || _sharesTier(f.after))).join('\n');
     return '$v';
   }

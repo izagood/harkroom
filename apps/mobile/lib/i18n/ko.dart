@@ -3014,6 +3014,36 @@ class StringsKo implements Strings {
   @override
   String get settingAskAutomationDeleteNote => '더 이상 글을 보내지 않는다. 지금까지 보낸 글은 남는다. 잠시 멈추려면 거절하고 설정에서 끈다.';
   @override
+  String automationTriggerDaily(String at) => '매일 $at';
+  @override
+  String automationTriggerWeekly(String days, String at) => '매주 $days $at';
+  @override
+  String automationTriggerMonthly(int day, String at) => '매월 $day일 $at';
+  @override
+  String get automationTriggerWebhook => '다른 서비스가 부를 때';
+  @override
+  String automationTriggerFailure(int count) => '채널 $count개에서 같은 실패가 되풀이될 때';
+  @override
+  String get automationEventPush => 'push';
+  @override
+  String get automationEventPrMerged => 'PR 머지';
+  @override
+  String get automationEventRelease => '릴리스 게시';
+  @override
+  String get automationEventWorkflow => '워크플로 실행 끝';
+  @override
+  String get automationChangeAdded => '추가된 파일만';
+  @override
+  String get automationChangeModified => '수정된 파일만';
+  @override
+  String get automationChangeRemoved => '삭제된 파일만';
+  @override
+  String timeZoneOf(String city) => '$city 시간';
+  @override
+  List<String> get automationWeekdays => const ['일', '월', '화', '수', '목', '금', '토'];
+  @override
+  Map<String, String> get timeZoneCities => const {'Asia/Seoul': '서울', 'Asia/Tokyo': '도쿄', 'Asia/Shanghai': '상하이', 'Asia/Singapore': '싱가포르', 'Australia/Sydney': '시드니', 'Europe/London': '런던', 'Europe/Paris': '파리', 'Europe/Berlin': '베를린', 'America/New_York': '뉴욕', 'America/Chicago': '시카고', 'America/Los_Angeles': '로스앤젤레스'};
+  @override
   String get settingAskNow => '지금';
   @override
   String get settingAskNext => '바꾼 뒤';

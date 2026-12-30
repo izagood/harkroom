@@ -3012,6 +3012,36 @@ class StringsEn implements Strings {
   @override
   String get settingAskAutomationDeleteNote => 'It stops posting. What it already posted stays. To pause it instead, deny this and turn it off in Settings.';
   @override
+  String automationTriggerDaily(String at) => 'Every day at $at';
+  @override
+  String automationTriggerWeekly(String days, String at) => 'Every $days at $at';
+  @override
+  String automationTriggerMonthly(int day, String at) => 'Day $day of every month at $at';
+  @override
+  String get automationTriggerWebhook => 'When another service calls';
+  @override
+  String automationTriggerFailure(int count) => 'When the same failure repeats · channels: $count';
+  @override
+  String get automationEventPush => 'Push';
+  @override
+  String get automationEventPrMerged => 'Pull request merged';
+  @override
+  String get automationEventRelease => 'Release published';
+  @override
+  String get automationEventWorkflow => 'Workflow run finished';
+  @override
+  String get automationChangeAdded => 'Added files only';
+  @override
+  String get automationChangeModified => 'Modified files only';
+  @override
+  String get automationChangeRemoved => 'Removed files only';
+  @override
+  String timeZoneOf(String city) => '$city time';
+  @override
+  List<String> get automationWeekdays => const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  @override
+  Map<String, String> get timeZoneCities => const {'Asia/Seoul': 'Seoul', 'Asia/Tokyo': 'Tokyo', 'Asia/Shanghai': 'Shanghai', 'Asia/Singapore': 'Singapore', 'Australia/Sydney': 'Sydney', 'Europe/London': 'London', 'Europe/Paris': 'Paris', 'Europe/Berlin': 'Berlin', 'America/New_York': 'New York', 'America/Chicago': 'Chicago', 'America/Los_Angeles': 'Los Angeles'};
+  @override
   String get settingAskNow => 'Now';
   @override
   String get settingAskNext => 'After';

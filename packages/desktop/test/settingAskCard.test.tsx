@@ -135,7 +135,7 @@ describe('SettingAskCard', () => {
   it('자동화를 만드는 카드는 조건·채널을 말로 적고, 승인하면 내 이름으로 나간다고 알린다', async () => {
     useActiveStore.getState().set({ channels: [{ id: 'c1', name: 'task' }] as never });
     setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['not_asked'], changes: [{
-      action: 'automation.created', agentId: null, automationId: null, name: 'morning',
+      action: 'automation.created', agentId: null, automationId: null, name: 'morning', speaksAsOwner: true,
       fields: {
         body: { before: null, after: '@builder look' }, channelId: { before: null, after: 'c1' }, enabled: { before: null, after: true },
         trigger: { before: null, after: { kind: 'failure', channelIds: ['c1', 'c9'] } },
@@ -148,6 +148,15 @@ describe('SettingAskCard', () => {
     expect(screen.getByTestId('setting-ask-field-enabled').textContent).toContain('켬');
     expect(screen.getByTestId('setting-ask-field-body').textContent).toContain('+ @builder look');
     expect(screen.getByTestId('setting-ask-speaks').textContent).toContain('내 이름으로');
+  });
+
+  it('에이전트가 쓴 본문을 고치는 카드는 내 이름으로 나간다고 하지 않는다', async () => {
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, changes: [{
+      action: 'automation.updated', agentId: null, automationId: 'a1', name: 'morning', fields: { body: { before: 'one', after: 'two' } },
+    }] })) });
+    show(card());
+    await screen.findByTestId('setting-ask-field-body');
+    expect(screen.queryByTestId('setting-ask-speaks')).toBeNull();
   });
 
   it('자동화를 지우는 카드는 자동화라고 말한다', async () => {

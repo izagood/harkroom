@@ -51,7 +51,7 @@ class SettingField {
 }
 
 class SettingChange {
-  const SettingChange({required this.action, required this.name, required this.fields});
+  const SettingChange({required this.action, required this.name, required this.fields, this.speaksAsMe = false});
 
   final String action;
   final String name;
@@ -60,12 +60,13 @@ class SettingChange {
   bool get deletes => action == 'agent.deleted' || deletesAutomation;
   bool get deletesAutomation => action == 'automation.deleted';
 
-  /// 본문을 보고 승인하면 그 자동화의 글은 승인한 사람 이름으로 나간다.
-  bool get speaksAsMe => action.startsWith('automation.') && !deletes && fields.any((f) => f.name == 'body');
+  /// 승인하면 이 자동화의 글이 승인한 사람 이름으로 나간다. 에이전트가 쓴 본문을 고치는 것이면 서버가 싣지 않는다.
+  final bool speaksAsMe;
 
   factory SettingChange.fromJson(Map<String, Object?> j) => SettingChange(
         action: j['action'] as String,
         name: j['name'] as String,
+        speaksAsMe: j['speaksAsOwner'] == true,
         fields: [
           for (final e in ((j['fields'] as Map?) ?? const {}).entries)
             SettingField(

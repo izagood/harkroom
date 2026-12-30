@@ -46,8 +46,6 @@ function nameOf(accounts: Names, id: string | null, t: Translate): string {
 
 interface Deleted { name: string; automation: boolean }
 const isDelete = (c: SettingApprovalChange) => c.action === 'agent.deleted' || c.action === 'automation.deleted';
-/** 본문을 보고 승인하면 그 자동화의 글은 승인한 사람 이름으로 나간다. */
-const speaksAsMe = (c: SettingApprovalChange) => c.action.startsWith('automation.') && !isDelete(c) && 'body' in c.fields;
 
 const UNLOCK_MS = 500;
 /** 끝난 것으로 읽는 거절 — 카드의 상태가 곧 바뀌어 온다. */
@@ -312,7 +310,7 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
             <div key={i} data-testid="setting-ask-change" className="mt-2 border-t border-border pt-1.5">
               <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {actionOf(c.action, t)}</p>
               {!isDelete(c) && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
-              {pending && speaksAsMe(c) && <p data-testid="setting-ask-speaks" className="mt-1 text-meta text-fg">▲ {t('settingAsk.speaksAsMe')}</p>}
+              {pending && c.speaksAsOwner && <p data-testid="setting-ask-speaks" className="mt-1 text-meta text-fg">▲ {t('settingAsk.speaksAsMe')}</p>}
               {pending && c.action === 'automation.deleted' && <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.automationDeleteNote')}</p>}
             </div>
           ))}

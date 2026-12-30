@@ -118,8 +118,9 @@ pub(crate) enum Writer<'a> {
     Person { session: bool },
     /// 설정을 맡은 에이전트가 바로 — 사람의 승인으로 남기지 않는다.
     Agent(&'a str),
-    /// 그 에이전트가 낸 변경을 주인이 승인 카드에서 승인했다. 카드에서 본문을 봤으면 주인의 글이 되지만, 자동화의 위임장까지 연 것은 아니다.
-    Approved,
+    /// 그 에이전트가 낸 변경을 주인이 승인 카드에서 승인했다. 카드는 바뀐 줄만 보이므로, 에이전트가 쓴 본문이었으면 주인의 글이 되지 않는다.
+    /// 어느 쪽이든 자동화의 위임장까지 연 것은 아니다.
+    Approved(&'a str),
 }
 
 pub(crate) struct Wrote {
@@ -213,7 +214,7 @@ pub(crate) async fn write_in(
             }
             changed.then_some(session && (!spoken || takes))
         }
-        Writer::Agent(_) | Writer::Approved => {
+        Writer::Agent(_) | Writer::Approved(_) => {
             let content = p.name.is_some()
                 || p.body.is_some()
                 || p.channel.is_some()
@@ -223,8 +224,10 @@ pub(crate) async fn write_in(
                 Writer::Agent(agent) if content => {
                     automation_speaker::set(conn, id, Some(agent)).await?;
                 }
-                Writer::Approved if p.body.is_some() => {
-                    automation_speaker::set(conn, id, None).await?;
+                Writer::Approved(agent)
+                    if content && automation_speaker::get(conn, id).await?.is_some() =>
+                {
+                    automation_speaker::set(conn, id, Some(agent)).await?;
                 }
                 _ => {}
             }
