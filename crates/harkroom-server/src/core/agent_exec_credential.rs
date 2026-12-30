@@ -205,6 +205,9 @@ pub enum Denial {
     Unsupported,
     /// 줄의 내용이 쓸 수 없다(비밀이 지워짐·주소 꼴·이름 꼴·모르는 종류).
     Unusable,
+    /// 남은 줄이 모두 그 턴의 모델을 쓸 수 없다([`super::cred_tier::settle_exhausted`]). 옛 러너는 모르는 코드를 「꽉 참」으로 읽고
+    /// 계속 다시 물으므로 아는 코드로 낸다 — 모델과 연결 이름은 실패 글을 세울 때 서버가 적는다.
+    ModelMismatch,
 }
 
 impl Denial {
@@ -227,7 +230,8 @@ impl Denial {
             | Denial::WrongOperator
             | Denial::KeyDevice
             | Denial::Unsupported
-            | Denial::Unusable => "combo_unusable",
+            | Denial::Unusable
+            | Denial::ModelMismatch => "combo_unusable",
         }
     }
 
@@ -244,6 +248,7 @@ impl Denial {
             Denial::KeyDevice => "key_device",
             Denial::Unsupported => "unsupported",
             Denial::Unusable => "unusable",
+            Denial::ModelMismatch => "model_mismatch",
         }
     }
 }
@@ -937,6 +942,7 @@ mod tests {
             Denial::WrongOperator,
             Denial::Unsupported,
             Denial::Unusable,
+            Denial::ModelMismatch,
         ] {
             assert!(
                 [

@@ -58,7 +58,7 @@ export type OperatorToServerFrame =
   /** `missingMcp` — 이 기기에 정의가 없어 빼고 띄운 MCP 서버 이름들. 없으면 싣지 않는다. */
   | { type: 'runner.started'; agentId: string; runnerId: string; missingMcp?: string[] }
   /**
-   * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator,
+   * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator, operator_owner_unknown,
    * mcp_config_write_failed. 옛 오퍼레이터는 mcp_server_missing:<이름> 도). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를
    * 에이전트에 붙여 화면에 보이게(`OperatorHub.refusalOf`).
    */

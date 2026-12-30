@@ -2466,7 +2466,7 @@ class StringsKo implements Strings {
         'system.credFailover.keyCap': '{agentId}: 「{from}」 키 예산 상한 도달 → 이 턴은 「{to}」(으)로 실행',
         'system.credRoute.prefMiss': '{agentId}: 선호({pref}) 대신 「{to}」(으)로 돎 — 까닭: {why}',
         'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
-        'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {fromTier}단계 모두 {why}',
+        'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {why}',
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
@@ -2520,9 +2520,11 @@ class StringsKo implements Strings {
         'miss.limited': '선호한 연결이 한도 소진·로그인 끊김',
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 연결이 바쁨',
-        'reason.quota': '사용 한도 소진·로그인 끊김',
-        'reason.key_cap': '키 예산 상한 도달',
-        'reason.unreachable': '모델 서버에 닿지 못함',
+        'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
+        'reason.quota': '{fromTier}단계 모두 사용 한도 소진·로그인 끊김',
+        'reason.key_cap': '{fromTier}단계 모두 키 예산 상한 도달',
+        'reason.unreachable': '{fromTier}단계 모두 모델 서버에 닿지 못함',
+        'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
       };
 
   @override
