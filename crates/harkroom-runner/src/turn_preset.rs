@@ -170,10 +170,12 @@ pub mod claude {
 
         let pre = if a.provider_lane {
             Some(turn_rules::lane_hook_settings(bin, &allow)?)
-        } else if a.command_hook {
-            Some(turn_rules::command_hook_settings(bin)?)
         } else {
-            None
+            let approved = turn_rules::safe_tool_allows(a.tool_allows);
+            match turn_rules::secret_hook_settings(bin, &approved, a.command_hook)? {
+                None if a.command_hook => Some(turn_rules::command_hook_settings(bin)?),
+                hook => hook,
+            }
         };
         // API 키 턴은 승인된 도구만 쓰므로 살피지 않는다.
         let pre = if a.provider_lane {
@@ -1042,6 +1044,33 @@ mod tests {
         assert!(r.iter().any(|x| x == PERMISSION_REQUEST_TOOL));
         // 구독형 auto 는 하네스 물음 hook 이 붙는다.
         assert!(r.iter().any(|x| x == "--settings"));
+    }
+
+    #[test]
+    fn claude_rules_auto_guards_prefix_shell_rules() {
+        let settings = |allows: &[&str], command_hook: bool| {
+            let allows: Vec<String> = allows.iter().map(|s| s.to_string()).collect();
+            let a = RuleArgs {
+                operator_bin: "/op",
+                tool_allows: &allows,
+                command_hook,
+                ..Default::default()
+            };
+            let r =
+                claude::permission_rules(TurnMode::Mention, MentionPermission::Auto, &a).unwrap();
+            let at = r.iter().position(|x| x == "--settings").unwrap();
+            r[at + 1].clone()
+        };
+        for on in [false, true] {
+            let s = settings(&["Bash(git log:*)"], on);
+            assert_eq!(s.matches("hook pretool").count(), 1);
+            assert!(s.contains("hook pretool --secrets "));
+            assert_eq!(s.contains("--exact"), on);
+            assert!(s.contains("hook look"));
+            let s = settings(&["Bash(git status)"], on);
+            assert!(!s.contains("--secrets"));
+            assert_eq!(s.contains("hook pretool"), on);
+        }
     }
 
     #[test]
