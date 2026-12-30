@@ -1,5 +1,8 @@
 use super::*;
-use crate::mention_scheduler::{GATE_REQUEUE_MAX, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS};
+use crate::mention_scheduler::{
+    GATE_REQUEUE_MAX, LEASE_LONG_RETRY_MS, LEASE_LONG_WAIT_MAX_MS, LEASE_RETRY_MS,
+    LEASE_WAIT_MAX_MS,
+};
 
 #[derive(Default)]
 struct Fake {
@@ -734,7 +737,7 @@ fn gate_passed_does_not_wait_on_marker() {
 }
 
 #[test]
-fn lease_gate_defers_quietly_then_fails_on_409() {
+fn lease_gate_keeps_the_call_open_past_the_cap_and_fails_once_at_the_long_cap() {
     let (mut l, tried) = started(&[2]);
     let mut d = Fake {
         now: 100,
@@ -747,15 +750,58 @@ fn lease_gate_defers_quietly_then_fails_on_409() {
     let a = l.attempt(2).unwrap();
     assert_eq!((a.tried, a.not_before), (0, 100 + LEASE_RETRY_MS));
     assert!(d.fails.is_empty() && d.read.is_empty());
-    d.now = 100 + LEASE_WAIT_MAX_MS;
+    // 짧은 상한을 지나도 닫지 않는다 — 기다린다는 글은 한 번이고, 그 뒤로는 드문드문 묻는다.
+    wait_until(&mut l, &mut d, 100 + LEASE_WAIT_MAX_MS);
+    assert!(d.fails.is_empty() && d.read.is_empty());
+    assert_eq!(d.waits, vec![FailBody::LeaseWaiting]);
     assert_eq!(
-        lease_gate(&mut l, &mut d, 2, 1, LeaseState::LeaseUsed),
+        l.attempt(2).unwrap().not_before,
+        d.now + LEASE_LONG_RETRY_MS
+    );
+    // 사이에 다른 기기가 돌다 멈춰 기다림이 새로 시작돼도 글은 늘지 않는다.
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, 1, LeaseState::HeldElsewhere),
+        LeaseGate::Deferred
+    );
+    d.now += 60_000;
+    let start = d.now;
+    wait_until(&mut l, &mut d, start + 2 * LEASE_WAIT_MAX_MS);
+    assert_eq!(d.waits.len(), 1);
+    // 긴 상한에서 실패 글 하나로 닫는다.
+    assert_eq!(
+        wait_until(&mut l, &mut d, start + 2 * LEASE_LONG_WAIT_MAX_MS),
         LeaseGate::GaveUp
     );
+    assert!(d.now >= start + LEASE_LONG_WAIT_MAX_MS);
+    assert_eq!((d.waits.len(), d.fails.len()), (1, 1));
     assert_eq!(d.fails[0].body, FailBody::LeaseLost);
     assert!(d.fails[0].retryable);
     assert_eq!(d.read, vec![vec![2]]);
     assert_eq!(d.lease_released, 1);
+}
+
+/// 항목 2 를 `until` 까지 정해진 때마다 다시 묻는다(409). 닫히면 거기서 멈춘다.
+fn wait_until(l: &mut Ledger, d: &mut Fake, until: u64) -> LeaseGate {
+    loop {
+        let g = lease_gate(l, d, 2, 1, LeaseState::LeaseUsed);
+        if g != LeaseGate::Deferred || d.now >= until {
+            return g;
+        }
+        d.now = l.attempt(2).unwrap().not_before;
+    }
+}
+
+/// 오래 기다린 부름도 임대가 풀리면 돈다.
+#[test]
+fn a_call_waiting_past_the_cap_still_runs_when_the_lease_comes() {
+    let (mut l, _) = started(&[2]);
+    let mut d = Fake::default();
+    wait_until(&mut l, &mut d, 3 * LEASE_WAIT_MAX_MS);
+    assert_eq!(
+        lease_gate(&mut l, &mut d, 2, 1, LeaseState::Ready),
+        LeaseGate::Run
+    );
+    assert!(d.fails.is_empty() && d.read.is_empty());
 }
 
 /// V10c — 다른 기기가 돌리는 동안은 8분을 넘겨도 실패 글이 없고, 그 기기가 멈춘 뒤에야 상한 시계가 돈다.
@@ -787,12 +833,7 @@ fn held_elsewhere_waits_quietly_and_does_not_run_the_clock() {
     );
     assert!(d.fails.is_empty() && d.read.is_empty());
     assert_eq!(
-        gate(
-            &mut l,
-            &mut d,
-            far + 1 + LEASE_WAIT_MAX_MS,
-            LeaseState::LeaseUsed
-        ),
+        wait_until(&mut l, &mut d, far + 2 * LEASE_LONG_WAIT_MAX_MS),
         LeaseGate::GaveUp
     );
 }
@@ -865,6 +906,13 @@ fn lease_gate_unreachable_runs_after_cap() {
         lease_gate(&mut l, &mut d, 2, tried, LeaseState::Unreachable),
         LeaseGate::Deferred
     );
+    while d.now < LEASE_WAIT_MAX_MS - LEASE_RETRY_MS {
+        d.now += LEASE_RETRY_MS;
+        assert_eq!(
+            lease_gate(&mut l, &mut d, 2, 1, LeaseState::Unreachable),
+            LeaseGate::Deferred
+        );
+    }
     d.now = LEASE_WAIT_MAX_MS;
     assert_eq!(
         lease_gate(&mut l, &mut d, 2, 1, LeaseState::Unreachable),
@@ -1153,9 +1201,8 @@ fn lease_gate_names_the_expiry_when_no_new_lease_came() {
     };
     lease_gate(&mut l, &mut d, 2, tried, LeaseState::LeaseUsed);
     assert!(d.fails.is_empty(), "상한 전에는 조용히 다시 묻는다");
-    d.now = 100 + LEASE_WAIT_MAX_MS;
     assert_eq!(
-        lease_gate(&mut l, &mut d, 2, 1, LeaseState::LeaseUsed),
+        wait_until(&mut l, &mut d, 2 * LEASE_LONG_WAIT_MAX_MS),
         LeaseGate::GaveUp
     );
     assert_eq!(d.fails[0].body, FailBody::LeaseExpired);

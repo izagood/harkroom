@@ -386,10 +386,17 @@ impl LinkClient {
     }
 
     /// `workdir_changed`(N2) — 그 턴 동안 작업 폴더가 달라졌는가. 모르면 `None`(칸을 싣지 않는다).
-    pub fn notify_secret_lease_ended(&self, cause: &str, workdir_changed: Option<bool>) {
+    /// `handed_back` — 물러나며 재시도를 기다리던 부름을 다음 러너에게 되돌린다.
+    pub fn notify_secret_lease_ended(
+        &self,
+        cause: &str,
+        workdir_changed: Option<bool>,
+        handed_back: bool,
+    ) {
         self.send_notice(&RunnerLinkNotice::SecretLeaseEnded {
             cause: cause.into(),
             workdir_changed,
+            handed_back,
         });
     }
 

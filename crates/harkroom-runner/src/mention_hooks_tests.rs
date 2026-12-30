@@ -595,3 +595,56 @@ fn conclusion_scrub_keeps_the_length_of_late_records() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[derive(Default)]
+struct HandBackOperator {
+    ended: RefCell<Vec<String>>,
+    back: RefCell<Vec<String>>,
+}
+impl LeaseHandoff for HandBackOperator {
+    fn heartbeat(&self, _cause: &str) {}
+    fn lease(&self, _c: &str, _l: &str, _t: &str, _e: &str, _bg: bool) {}
+    fn lease_ended(&self, cause: &str) {
+        self.ended.borrow_mut().push(cause.into());
+    }
+    fn lease_handed_back(&self, cause: &str) {
+        self.back.borrow_mut().push(cause.into());
+    }
+}
+
+/// 물러날 때 되돌리는 것은 재시도를 기다리던 부름뿐이다 — 도는 턴·도중에 끊긴 턴·끝난 턴(사람이 멈춘 것 포함)은 보통 끝이다.
+#[test]
+fn only_calls_waiting_for_a_retry_are_handed_back_on_exit() {
+    let op = HandBackOperator::default();
+    let book = LeaseBook::default();
+    let hooks = || LinkHooks::new(&op, &book, Sched::default(), "k".into(), || 1);
+    // 재시도를 기다린다.
+    let mut h = hooks();
+    h.lease_issued("waiting", lease());
+    drop(h);
+    // 다음 시도가 다시 잡아 지금 돈다.
+    let mut h = hooks();
+    h.lease_issued("again", lease());
+    drop(h);
+    let mut again = hooks();
+    assert_eq!(again.prior_lease("again"), Some(LeaseState::Ready));
+    // 결말이 난 턴(답·중단·실패)은 임대를 놓는다.
+    let mut h = hooks();
+    h.lease_issued("settled", lease());
+    h.release_lease();
+    drop(h);
+    // 지금 도는 턴.
+    let mut killed = hooks();
+    killed.lease_issued("killed", lease());
+
+    let waiting = book.waiting();
+    assert_eq!(waiting.iter().collect::<Vec<_>>(), ["waiting"]);
+    // 물러나며 죽인 턴은 임대를 쥔 채 떨어진다 — 앞서 뜬 목록에 없으니 되돌리지 않는다.
+    drop(killed);
+    book.release_all(&op, &waiting);
+    assert_eq!(*op.back.borrow(), ["waiting"]);
+    let mut ended = op.ended.borrow().clone();
+    ended.sort();
+    assert_eq!(ended, ["again", "killed", "settled"]);
+    assert!(book.is_empty() && book.waiting().is_empty());
+}

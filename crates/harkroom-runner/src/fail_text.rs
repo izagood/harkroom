@@ -11,6 +11,9 @@ use crate::mention_settle::{FailBody, NoLeaseWhy};
 /// 정본 `LEASE_LOST_NOTICE`.
 pub const LEASE_LOST_NOTICE: &str = "(이 부름의 실행 허가를 다시 받지 못했습니다 — 비밀·API·머지를 쓸 수 없어 시작하지 않았습니다. 다시 불러 주세요)";
 
+/// 실행 허가를 오래 기다릴 때 한 번 올리는 진행 글.
+pub const LEASE_WAITING_NOTICE: &str = "(이 부름의 실행 허가를 아직 받지 못해 기다리고 있습니다 — 앞서 돌던 기기의 허가가 풀리면 이어서 시작합니다. 다시 부르지 않아도 됩니다)";
+
 /// 재시도하는 사이 임대가 만료됐고 새로 받지 못했을 때의 본문.
 pub const LEASE_EXPIRED_NOTICE: &str = "(실행 허가 만료 — 이 부름을 재시도하는 사이 허가 시간이 지났고, 새 허가를 받지 못해 시작하지 않았습니다. API 주소와 키 설정은 고칠 것이 없습니다. 다시 불러 주세요)";
 
@@ -255,6 +258,7 @@ pub fn fail_body_text(body: &FailBody) -> String {
     match body {
         FailBody::LeaseLost => LEASE_LOST_NOTICE.into(),
         FailBody::LeaseExpired => LEASE_EXPIRED_NOTICE.into(),
+        FailBody::LeaseWaiting => LEASE_WAITING_NOTICE.into(),
         FailBody::TierWaitCap => TIER_WAIT_CAP_NOTICE.into(),
         FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),

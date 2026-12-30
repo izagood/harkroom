@@ -44,6 +44,10 @@ pub trait LeaseHandoff {
         let _ = workdir_changed;
         self.lease_ended(cause);
     }
+    /// 물러나는 러너가 재시도를 기다리던 부름의 임대를 되돌린다 — 다음 러너가 이어받는다. 기본은 보통 끝 알림.
+    fn lease_handed_back(&self, cause: &str) {
+        self.lease_ended(cause);
+    }
     /// 임대 늘리기 박동(정본 `notifyHeartbeat` → `relay.notifySecretLeaseHeartbeat`).
     fn heartbeat(&self, cause: &str);
 }
@@ -53,10 +57,13 @@ impl LeaseHandoff for LinkClient {
         self.notify_secret_lease(cause, lease_id, token, expires_at, bg_round);
     }
     fn lease_ended(&self, cause: &str) {
-        self.notify_secret_lease_ended(cause, None);
+        self.notify_secret_lease_ended(cause, None, false);
     }
     fn lease_ended_marked(&self, cause: &str, workdir_changed: Option<bool>) {
-        self.notify_secret_lease_ended(cause, workdir_changed);
+        self.notify_secret_lease_ended(cause, workdir_changed, false);
+    }
+    fn lease_handed_back(&self, cause: &str) {
+        self.notify_secret_lease_ended(cause, None, true);
     }
     fn heartbeat(&self, cause: &str) {
         self.notify_secret_lease_heartbeat(cause);
@@ -130,6 +137,8 @@ pub struct LeaseBook {
     map: Mutex<HashMap<String, Entry>>,
     /// 받아 둔 임대가 만료돼 새로 청하는 중인 멘션 — 못 받으면 실패 글이 「만료」라고 적는다. 새로 받거나 놓으면 지운다.
     expired: Mutex<BTreeSet<String>>,
+    /// 도는 턴 없이 다음 시도를 기다리는 멘션 — 정상 길에서 임대를 쥔 채 끝난 호출이 적고, 다음 시도가 임대를 다시 잡거나 놓으면 지운다.
+    waiting: Mutex<BTreeSet<String>>,
     life: Option<LeaseLife>,
 }
 
@@ -138,6 +147,7 @@ impl LeaseBook {
         Self {
             map: Mutex::default(),
             expired: Mutex::default(),
+            waiting: Mutex::default(),
             life: Some(life),
         }
     }
@@ -147,6 +157,31 @@ impl LeaseBook {
     }
     fn expired(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.expired.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn waiting_set(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// 지금 재시도를 기다리는 멘션(받은 임대를 쥔 것만).
+    pub fn waiting(&self) -> BTreeSet<String> {
+        let all = self.waiting_set().clone();
+        let map = self.map();
+        all.into_iter()
+            .filter(|c| map.get(c).is_some_and(|e| e.booked == Booked::Held))
+            .collect()
+    }
+    /// 물러날 때 남은 임대를 모두 놓는다(박동 멈춤 → 기록 가리기 → 알림). `waiting` 은 **도는 턴을 죽이기 전에** 뜬
+    /// [`LeaseBook::waiting`] 이다 — 그 부름만 되돌리고, 도중에 끊긴 턴은 보통 끝내기로 알린다(하던 일을 다시 돌리지 않는다).
+    pub fn release_all(&self, operator: &dyn LeaseHandoff, waiting: &BTreeSet<String>) {
+        for cause in self.causes() {
+            let back = waiting.contains(&cause) && self.waiting_set().contains(&cause);
+            if self.release(&cause) {
+                if back {
+                    operator.lease_handed_back(&cause);
+                } else {
+                    operator.lease_ended(&cause);
+                }
+            }
+        }
     }
     /// 만료된 임대를 장부에서 뺀다 — 박동을 멈추고 기록을 가린다. **끝 알림은 보내지 않는다**: 서버는 끝난 임대의 부름에 다시
     /// 주지 않으므로, 끝을 알리면 새로 받을 길이 막힌다.
@@ -271,6 +306,7 @@ impl LeaseBook {
     /// 뜬다(그 턴이 만든 worktree 를 기록에서 읽는다). 경로·지문은 돌려주지 않는다 — 한 칸만.
     pub fn release_marked(&self, cause: &str) -> (bool, Option<bool>) {
         self.expired().remove(cause);
+        self.waiting_set().remove(cause);
         let Some(mut e) = self.map().remove(cause) else {
             return (false, None);
         };
@@ -436,6 +472,7 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     }
     fn prior_lease(&mut self, cause: &str) -> Option<LeaseState> {
         let b = self.book.get(cause)?;
+        self.book.waiting_set().remove(cause);
         self.cause = Some(cause.to_string());
         Some(match b {
             Booked::Held => LeaseState::Ready,
@@ -524,6 +561,8 @@ impl<O: LeaseHandoff, S: SchedulerHooks> Drop for LinkHooks<'_, O, S> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.end();
+        } else if let Some(cause) = self.cause.take() {
+            self.book.waiting_set().insert(cause);
         }
     }
 }

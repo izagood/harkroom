@@ -29,7 +29,7 @@ use harkroom_runner::link::{LinkClient, LinkOptions};
 use harkroom_runner::mention_admit_deps::{MentionLauncher, ThreadLauncher};
 use harkroom_runner::mention_body::{BodyShared, body_fn};
 use harkroom_runner::mention_clients::AgentClients;
-use harkroom_runner::mention_hooks::{LeaseBook, LeaseHandoff};
+use harkroom_runner::mention_hooks::LeaseBook;
 use harkroom_runner::mention_ledger::Ledger;
 use harkroom_runner::mention_sched::ChannelScheduler;
 use harkroom_runner::poll_admit::link_admit_fn;
@@ -709,6 +709,8 @@ fn main() {
     if reclaimed > 0 {
         eprintln!("[shutdown] 터미널 턴 {reclaimed}개 회수 — 남은 것 {left}개");
     }
+    // 재시도를 기다리던 부름은 다음 러너가 잇는다 — 아래에서 죽일 턴과 섞이지 않게 지금 떠 둔다.
+    let waiting = book.waiting();
     if shutdown_slots.stop_all() > 0 {
         let left = running.wait_idle_for(SHUTDOWN_GRACE);
         if left > 0 {
@@ -720,11 +722,7 @@ fn main() {
         }
     }
     // drain 시한이 지나도 남은 임대를 놓는다(박동 멈춤 → 기록 가리기 → 끝 알림). 그 뒤 링크를 닫는다.
-    for cause in book.causes() {
-        if book.release(&cause) {
-            LeaseHandoff::lease_ended(&*link, &cause);
-        }
-    }
+    book.release_all(&*link, &waiting);
     // 「작업 하나」 러너는 뜰 때 건 폴더 훑기가 끝난 뒤에 끝난다(링크가 살아 있는 동안 — 보고가 나간다).
     if one_job && !harkroom_runner::cleanup_report::flush(SHUTDOWN_GRACE) {
         eprintln!("[shutdown] 폴더 정리가 유예 안에 끝나지 않았다");

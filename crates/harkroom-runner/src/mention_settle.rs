@@ -21,7 +21,7 @@
 //! ([`Ledger::mark_read_result`]) — 턴을 다시 띄우지 않고 다음 폴에 읽음 처리만 다시 한다.
 //! 통지 본문은 [`FailNotice`] 값으로 넘기고 문구 조립은 받는 쪽(B4-2 멘션 턴 본체) 몫이다 — 화면 원문은 여기 없다.
 
-use crate::mention_ledger::{GateRequeueOutcome, Ledger, RebuildWait};
+use crate::mention_ledger::{GateRequeueOutcome, Ledger, LongWait, RebuildWait};
 use crate::mention_scheduler::{MODEL_REJECT_MAX, RATE_LIMIT_FOLD_MS};
 use crate::turn_notice::retry_reason;
 
@@ -137,6 +137,8 @@ pub enum NoLeaseWhy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailBody {
     LeaseLost,
+    /// 실행 허가를 아직 못 받아 계속 기다린다 — 실패가 아니라 진행 글이다.
+    LeaseWaiting,
     /// 재시도하는 사이 실행 허가가 만료됐고 새로 받지 못했다.
     LeaseExpired,
     /// 이 기기에서 쓸 자격 단계를 긴 상한까지 받지 못했다.
@@ -317,6 +319,21 @@ pub fn lease_gate(
         if ledger.lease_wait(lead, tried, now) {
             return LeaseGate::Deferred;
         }
+        // 상한이 지나도 부름을 닫지 않는다 — 앞 임대가 풀리면 그때 돈다. 기다린다는 글은 부름마다 한 번이고, 긴 상한에서만 닫는다.
+        if state == LeaseState::LeaseUsed {
+            match ledger.lease_wait_long(lead, tried, now) {
+                LongWait::Quiet => return LeaseGate::Deferred,
+                LongWait::Tell => {
+                    if let Err(e) = deps.waiting(&FailBody::LeaseWaiting) {
+                        deps.log(&format!(
+                            "실행 허가를 기다린다는 글을 못 올렸다(계속 기다린다): {e}"
+                        ));
+                    }
+                    return LeaseGate::Deferred;
+                }
+                LongWait::GiveUp => {}
+            }
+        }
     }
     if state == LeaseState::Rebuild {
         let now = deps.now();
@@ -346,7 +363,7 @@ pub fn lease_gate(
     if state == LeaseState::LeaseUsed {
         deps.log(&format!(
             "턴 임대를 {}분 동안 다시 받지 못했다(409 lease_used) — 돌리지 않고 실패로 알린다",
-            crate::mention_scheduler::LEASE_WAIT_MAX_MS / 60_000
+            crate::mention_scheduler::LEASE_LONG_WAIT_MAX_MS / 60_000
         ));
         let expired = deps.no_lease_why() == NoLeaseWhy::Expired;
         let notice = FailNotice {

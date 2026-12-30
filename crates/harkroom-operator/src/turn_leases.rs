@@ -349,7 +349,7 @@ impl TurnLeases {
 
     /// `secret.leaseEnded`(TS `leaseEnded`) — 장부에서 빼고 서버에 끝내기를 보내라고 돌려준다.
     pub fn ended(&mut self, runner_id: &str, cause: &str) -> Option<LeaseCall> {
-        self.ended_marked(runner_id, cause, None)
+        self.ended_marked(runner_id, cause, None, false)
     }
 
     /// [`TurnLeases::ended`] 에 러너가 실은 「작업 폴더가 달라졌는가」(N2)를 끝내기 본문에 옮긴 것. `None` 이면 칸을 싣지 않는다
@@ -359,6 +359,7 @@ impl TurnLeases {
         runner_id: &str,
         cause: &str,
         workdir_changed: Option<bool>,
+        handed_back: bool,
     ) -> Option<LeaseCall> {
         self.expired
             .remove(&(runner_id.to_string(), cause.to_string()));
@@ -366,9 +367,15 @@ impl TurnLeases {
             .leases
             .remove(&(runner_id.to_string(), cause.to_string()))?;
         let mut c = call(&e.lease, "end");
-        if let Some(changed) = workdir_changed {
-            c.body = serde_json::json!({ "token": e.lease.token, "workdirChanged": changed })
-                .to_string();
+        if workdir_changed.is_some() || handed_back {
+            let mut body = serde_json::json!({ "token": e.lease.token });
+            if let Some(changed) = workdir_changed {
+                body["workdirChanged"] = changed.into();
+            }
+            if handed_back {
+                body["handedBack"] = true.into();
+            }
+            c.body = body.to_string();
         }
         Some(c)
     }
@@ -512,23 +519,30 @@ mod tests {
     fn end_body_carries_the_work_folder_mark_only_when_the_runner_sent_one() {
         let clock = Arc::new(AtomicU64::new(0));
         let mut l = at(&clock);
-        for (cause, mark, body) in [
-            ("c1", Some(true), r#"{"token":"tok","workdirChanged":true}"#),
+        for (cause, mark, back, body) in [
+            (
+                "c1",
+                Some(true),
+                false,
+                r#"{"token":"tok","workdirChanged":true}"#,
+            ),
             (
                 "c2",
                 Some(false),
+                false,
                 r#"{"token":"tok","workdirChanged":false}"#,
             ),
-            ("c3", None, r#"{"token":"tok"}"#),
+            ("c3", None, false, r#"{"token":"tok"}"#),
+            ("c4", None, true, r#"{"token":"tok","handedBack":true}"#),
         ] {
             l.note("r1", "a1", cause, "L1", "tok", T0);
-            let end = l.ended_marked("r1", cause, mark).expect("끝내기");
+            let end = l.ended_marked("r1", cause, mark, back).expect("끝내기");
             assert_eq!(end.body, body);
             assert_eq!(end.path, "/agent/turn-leases/L1/end");
             assert!(!format!("{end:?}").contains("tok\""), "본문은 찍지 않는다");
         }
         assert!(
-            l.ended_marked("r1", "c1", Some(true)).is_none(),
+            l.ended_marked("r1", "c1", Some(true), false).is_none(),
             "두 번 끝내지 않는다"
         );
     }
