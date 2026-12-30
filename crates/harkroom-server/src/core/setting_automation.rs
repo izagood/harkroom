@@ -95,7 +95,7 @@ impl Job<'_> {
             .as_str()
             .ok_or_else(|| no("internal"))?
             .to_owned();
-        if !matches!(self.mode, Mode::Approved(_)) {
+        if matches!(self.mode, Mode::Direct) {
             automation_speaker::set(conn, &id, Some(&basis.agent)).await?;
         }
         self.made.push(id.clone());
@@ -198,8 +198,9 @@ impl Job<'_> {
         .fetch_one(&mut *conn)
         .await?;
         let by = match self.mode {
-            Mode::Approved(_) => Writer::Approved(&basis.agent),
-            _ => Writer::Agent(&basis.agent),
+            Mode::Direct => Writer::Agent(&basis.agent),
+            // 돌려 볼 때도 승인한 것처럼 쓴다 — 한 부름에서 두 번 고치면 둘째가 읽는 값이 해시에 든다.
+            Mode::Preview | Mode::Approved(_) => Writer::Approved(&basis.agent),
         };
         let wrote = write_in(conn, id, &basis.granted_by, &cur, &p, by).await?;
         let wrote = wrote.map_err(|_| no("bad_request"))?;

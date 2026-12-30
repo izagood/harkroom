@@ -810,7 +810,7 @@ async fn approve_route(
 const CLOSE_SQL: &str = "update permission_request set status = 'obsolete', decided_at = now() \
       where id = $1::uuid and status = 'pending' returning card_message_id::text";
 
-async fn close_in(
+pub(super) async fn close_in(
     conn: &mut PgConnection,
     request: &str,
     reason: &str,

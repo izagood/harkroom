@@ -320,6 +320,7 @@ mod tests {
                 "POST /owner-approvals/{messageId}/approve",
                 "DELETE /permission-requests/{request}/line",
                 "POST /setting-approvals/{messageId}/approve",
+                "POST /setting-changes/withhold",
             ],
         ),
         (
