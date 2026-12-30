@@ -497,13 +497,16 @@ pub async fn model_rejects(
     }
 }
 
-/// `/end`·`/renew` 공통 — 거르기와 (lease id, token, 작업 폴더가 달라졌는가). 셋째 칸(N2)은 끝내기만 읽는다 — 없거나 참·거짓이
+/// 끝내기 본문의 선택 칸 — 러너가 물러나며 재시도를 기다리던 부름을 되돌린다. 정확히 `true` 일 때만이고, 옛 오퍼레이터는 싣지 않는다.
+pub const HANDED_BACK_FIELD: &str = "handedBack";
+
+/// `/end`·`/renew` 공통 — 거르기와 (lease id, token, 작업 폴더가 달라졌는가, 되돌리기인가). 셋째 칸(N2)은 끝내기만 읽는다 — 없거나 참·거짓이
 /// 아니면 `None`(모름)이고 거절하지 않는다(옛 오퍼레이터는 싣지 않는다).
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy).
 async fn lease_and_token(
     id: &str,
     req: Request,
-) -> Result<(String, String, Option<bool>), Response> {
+) -> Result<(String, String, Option<bool>, bool), Response> {
     let (parts, body) = req.into_parts();
     let (_, v) = read_body(&parts.headers, body).await?;
     match (is_uuid(id), v.as_ref().and_then(parse_token)) {
@@ -511,6 +514,7 @@ async fn lease_and_token(
             id.to_string(),
             t,
             v.as_ref().and_then(super::workdir_note::parse),
+            v.as_ref().and_then(|v| v.get(HANDED_BACK_FIELD)) == Some(&Value::Bool(true)),
         )),
         _ => Err(bad_request("leaseId and token are required")),
     }
@@ -527,11 +531,16 @@ pub async fn end(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token, workdir) = match lease_and_token(&id, req).await {
+    let (id, token, workdir, handed_back) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };
-    match lease::end(&st.write, &id, &token, &agent_id).await {
+    let ended = if handed_back {
+        lease::hand_back(&st.write, &id, &token, &agent_id).await
+    } else {
+        lease::end(&st.write, &id, &token, &agent_id).await
+    };
+    match ended {
         Ok(true) => {
             // N2 — 작업 폴더가 달라졌는가를 적어 둔다(토큰이 맞아 끝난 임대만). 아래 판정과 목적 루프가 읽고 지운다.
             if let Some(changed) = workdir {
@@ -559,7 +568,7 @@ pub async fn renew(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (id, token, _) = match lease_and_token(&id, req).await {
+    let (id, token, _, _) = match lease_and_token(&id, req).await {
         Ok(x) => x,
         Err(r) => return r,
     };

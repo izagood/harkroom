@@ -198,6 +198,38 @@ pub const QUOTA_REWAKE_BY_MARK_SQL: &str = "select 1 from secret_turn_lease l \
         and lm.noted_at >= l.created_at and lm.noted_at <= l.ended_at \
       limit 1";
 
+/// 되돌린 임대를 적고 읽는 권한(마이그레이션 334). 없으면 되돌리기도 보통 끝내기로 다룬다.
+pub const LEASE_HANDBACK_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.handed_back_at", "SELECT"),
+    ("secret_turn_lease.handed_back_at", "UPDATE"),
+];
+
+/// 한 부름이 되돌리기로 새 임대를 받는 최대 횟수 — 러너가 뜨자마자 물러나기를 되풀이해도 여기서 멎는다.
+pub const HANDBACK_MAX: i64 = 5;
+
+/// 끝난 앞 임대(`$1`)가 러너가 물러나며 되돌린 것인가 — 그 부름(`$2` 에이전트, `$3` 글)에서 되돌린 수가 `$4` 를 넘지 않을 때만.
+/// 새 임대는 이 칸이 비어 있으므로 되돌리기 하나로 받는 새 임대는 하나다. 부름이 아직 열려 있는지는 원인 줄이 먼저 본다 —
+/// 사람이 멈췄거나 처리된 부름은 여기 닿지 않는다.
+pub const HANDBACK_REWAKE_SQL: &str = "select 1 from secret_turn_lease l \
+      where l.id = $1::uuid and l.ended_at is not null and l.handed_back_at is not null \
+        and (select count(*) from secret_turn_lease n \
+              where n.agent_id = $2::uuid and n.cause_message_id = $3::uuid and n.handed_back_at is not null) <= $4::int8";
+
+/// 되돌리기 — 토큰이 맞는 살아 있는 자기 임대만([`end`] 와 같은 조건) 끝내며 되돌린 때를 적는다.
+pub const HAND_BACK_SQL: &str = "update secret_turn_lease set ended_at = now(), handed_back_at = now() \
+      where id = $1::uuid and token_hash = $2 and agent_id = $3::uuid and ended_at is null";
+
+static HANDBACK_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 되돌리기를 켠다 — [`LEASE_HANDBACK_PRIVILEGES`] 를 확인한 `main.rs` 만 부른다.
+pub fn enable_handback() {
+    HANDBACK_OK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn handback_on() -> bool {
+    HANDBACK_OK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// V10b 기기 넘김 — 발급 길이 더 읽는 표(쓰기 역할). 하나라도 없으면 기동 때 켜지 않는다([`enable_handover`]) — 지금 동작 그대로다.
 pub const LEASE_HANDOVER_PRIVILEGES: &[(&str, &str)] = &[
     ("work_claim", "SELECT"),
@@ -283,10 +315,19 @@ pub fn note_handover(
     ));
 }
 
+/// 앞 임대의 기기(`operator_id`)에서 이 에이전트의 러너가 끝난 것을 **확인했나**. 그 기기가 지금 이 서버에 붙어 있고, 이번 연결에서
+/// 떠 있는 러너를 알렸고, 그 가운데 이 에이전트의 것이 없을 때만 참이다. 꺼져 있거나 다른 서버 프로세스에 붙었으면 모르는 것이라 거짓이다.
+fn runner_gone(operator_id: &str, agent_id: &str) -> bool {
+    super::operator_hub::process_hub().is_some_and(|h| {
+        let on = h.agent_on(operator_id, agent_id);
+        on.online && on.reported && on.runners == 0
+    })
+}
+
 /// V10b 판정(순수) — 다른 오퍼레이터에게 다시 줘도 되나. 셋이 **모두** 참이어야 한다: ㉠ 앞 임대 박동 끊김 ㉡ 묻는 오퍼레이터의
-/// 살아 있는 잡은 줄 ㉢ 묻는 holder 만 스레드 임대를 쥠. 스레드 임대가 넘어온 것(`claim_moved`)만으로는 넘기지 않는다.
-pub fn handover_ok(on: bool, stale: bool, holds_claim: bool, holds_thread_alone: bool) -> bool {
-    on && stale && holds_claim && holds_thread_alone
+/// 살아 있는 잡은 줄, 또는 옛 기기의 러너가 끝난 것을 확인함([`runner_gone`]) ㉢ 묻는 holder 만 스레드 임대를 쥠. 스레드 임대가 넘어온 것(`claim_moved`)만으로는 넘기지 않는다.
+pub fn handover_ok(on: bool, stale: bool, claim_or_gone: bool, holds_thread_alone: bool) -> bool {
+    on && stale && claim_or_gone && holds_thread_alone
 }
 
 /// 한도 표지 길을 물을 수 있나 — 표지가 적히는 때(단계 고르기 `on` + 표지 적기·한도 알림 켜짐)와 같다. 꺼져 있으면 표지가 없으니 묻지 않는다
@@ -442,6 +483,21 @@ async fn woken_again(
         .fetch_optional(&mut *conn)
         .await?
         .is_some();
+    // 러너가 물러나며 되돌린 부름 — 턴은 이미 끝났고 재시도만 남았다. 다음 러너가 새 임대로 이어받는다(`reissue_of` 는 비운다 —
+    // 앞 임대의 1회 승인은 잇지 않는다).
+    if !rewoken
+        && handback_on()
+        && sqlx::query(HANDBACK_REWAKE_SQL)
+            .bind(prior_id)
+            .bind(agent_id)
+            .bind(cause_message_id)
+            .bind(HANDBACK_MAX)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+    {
+        return Ok(true);
+    }
     // H12-B″ — 새 깨움 행이 없어도, 끝난 앞 임대로 돈 턴이 한도에 닿았으면 같은 부름을 한 번 더 돌린다
     // (러너가 한도로 끝난 턴을 실패 글 대신 다시 줄 세운 것). 새 임대의 자격은 아래 고르기가 표지를 보고 다시 고른다.
     Ok(rewoken
@@ -662,7 +718,9 @@ pub async fn issue_gated(
                         .fetch_optional(&mut *tx)
                         .await
                         .is_ok_and(|r| r.is_some());
-                    let holds_thread_alone = holds_claim
+                    // 잡은 줄이 없어도, 옛 기기의 러너가 끝난 것을 확인했으면 두 번 돌 일이 없다.
+                    let claim_or_gone = holds_claim || runner_gone(&prior_op, agent_id);
+                    let holds_thread_alone = claim_or_gone
                         && sqlx::query_scalar::<_, bool>(HANDOVER_THREAD_SQL)
                             .bind(agent_id)
                             .bind(&channel_id)
@@ -672,7 +730,7 @@ pub async fn issue_gated(
                             .fetch_one(&mut *tx)
                             .await
                             .unwrap_or(false);
-                    handover_ok(handover, stale, holds_claim, holds_thread_alone)
+                    handover_ok(handover, stale, claim_or_gone, holds_thread_alone)
                 }
                 _ => false,
             };
@@ -988,6 +1046,25 @@ pub async fn end(
     agent_id: &str,
 ) -> Result<bool, sqlx::Error> {
     let r = sqlx::query(sql().end.as_str())
+        .bind(lease_id)
+        .bind(sha256_hex(token))
+        .bind(agent_id)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// 러너가 물러나며, 재시도를 기다리던 부름의 임대를 되돌린다 — 끝내되 다음 러너가 이어받을 수 있게 적는다. 권한이 없으면 [`end`] 다.
+pub async fn hand_back(
+    pool: &PgPool,
+    lease_id: &str,
+    token: &str,
+    agent_id: &str,
+) -> Result<bool, sqlx::Error> {
+    if !handback_on() {
+        return end(pool, lease_id, token, agent_id).await;
+    }
+    let r = sqlx::query(HAND_BACK_SQL)
         .bind(lease_id)
         .bind(sha256_hex(token))
         .bind(agent_id)

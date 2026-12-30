@@ -5135,6 +5135,18 @@ async fn main() {
             ),
         }
     }
+    // 물러나는 러너가 되돌린 임대(마이그레이션 334) — 없으면 되돌리기도 보통 끝내기다(앞 판 그대로).
+    if let Some(w) = &lease_write {
+        use harkroom_server::core::turn_lease as l;
+        match write::missing_in(w, l::LEASE_HANDBACK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => l::enable_handback(),
+            Ok(m) => eprintln!("front: lease hand-back off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: lease hand-back off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // C6a-2 — 스레드 처리 상태(`PUT /inbox/threads/{rootId}`). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS 에 남는다.
     let inbox_thread_write = match &state.write {
         Some(w) => {

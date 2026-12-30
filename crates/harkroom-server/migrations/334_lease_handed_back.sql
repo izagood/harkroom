@@ -1,0 +1,14 @@
+-- 러너가 물러나며 되돌린 턴 임대의 때(`core/turn_lease.rs` 가 끝내기 요청의 `handedBack` 을 받을 때 적는다).
+--
+-- 재시도를 기다리던 부름은 러너가 물러날 때 임대가 끝나는데 부름은 열린 채 남는다. 끝난 임대의 부름에는 새 임대를 주지 않으므로
+-- 다음 러너가 이어받지 못했다. 「턴이 끝나서」와 「이어 달라고」를 이 칸으로 가른다.
+--
+-- - 끝낼 때 함께 한 번만 적는다. 옛 줄은 채우지 않는다(null = 되돌린 것이 아님).
+-- - 다시 주기 판정만 읽는다. 열린 부름이 없으면 이 칸이 있어도 임대를 주지 않는다.
+--
+-- 롤링 배포: null 칸 하나라 옛 서버는 모른 채 그대로 돈다. 잠금: ACCESS EXCLUSIVE 를 잠깐(기본값 없는 칸 더하기).
+-- GRANT(쓰기 역할) — 이 마이그레이션 뒤, 새 서버가 뜨기 전에 넣는다(기동 때 한 번 본다):
+--   grant select (handed_back_at), update (handed_back_at) on secret_turn_lease to <쓰기 역할>;
+--   없으면 기동은 되고, 되돌린 임대도 지금처럼 그냥 끝난 임대로 다룬다. 늦게 넣었으면 서버를 다시 띄워야 켜진다.
+-- 되돌리기: 서버를 앞 판으로 돌린 뒤 alter table secret_turn_lease drop column handed_back_at;
+alter table secret_turn_lease add column handed_back_at timestamptz null;
