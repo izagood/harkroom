@@ -54,6 +54,8 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link.secret_id", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.harness", "SELECT"),
+    // 이 연결용으로 고른 스레드 모델.
+    ("thread_agent_model", "SELECT"),
     ("message.id", "SELECT"),
     ("message.channel_id", "SELECT"),
     // 기동 답의 고정 조건(뿌리 글 · 그 채널 멤버).

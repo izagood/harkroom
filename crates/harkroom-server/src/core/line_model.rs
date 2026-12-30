@@ -3,8 +3,8 @@
 //! 도는 차례는 [`super::lease_model`] 이 정한다. 여기는 모델을 **적기 전의 판정**과 연결 줄에 적는 길이다. 이 스레드에서 이 연결용으로
 //! 고르는 길([`super::thread_model_set`] 의 `credentialId`)도 같은 판정([`model_error`])을 쓴다.
 //!
-//! - 직접 정한 주소의 키: 그 주소가 무엇을 받는지 모르므로 이름의 꼴만 본다. 모델을 비울 수 없다 — 비우면 다른 연결용 모델 이름이
-//!   그 주소로 나간다.
+//! - 직접 정한 주소의 키: 그 주소가 무엇을 받는지 모르므로 이름의 꼴만 본다. 러너가 받는 꼴이어야 한다 — 아니면 러너가 버리고
+//!   다른 모델로 돈다. 모델을 비울 수 없다 — 비우면 다른 연결용 모델 이름이 그 주소로 나간다.
 //! - 그 밖의 연결: 그 줄이 도는 AI 도구가 이 기기들에서 밝힌 목록 안이어야 한다([`super::thread_model_set::check_offered_in`]).
 use super::exec_combo::{ComboError, human, uuid};
 use super::thread_model_set::{EFFORT_MAX, axis_valid, check_offered_in, clean_axis};
@@ -59,7 +59,7 @@ pub async fn model_error(
             "모델·effort 이름의 꼴이 틀렸다".to_owned(),
         ))
     };
-    if !axis_valid(effort) {
+    if !axis_valid(model) || !axis_valid(effort) {
         return Ok(bad());
     }
     if line.custom {
@@ -71,9 +71,6 @@ pub async fn model_error(
             Some(m) if !model_ok(m) => bad(),
             Some(_) => None,
         });
-    }
-    if !axis_valid(model) {
-        return Ok(bad());
     }
     Ok(
         check_offered_in(pool, agent, Some(&line.harness), model, effort)

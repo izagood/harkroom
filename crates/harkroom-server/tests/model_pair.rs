@@ -565,7 +565,8 @@ async fn a_new_custom_key_waits_for_its_model() {
     assert_eq!(fx.asks(&bot, &root).await.0, Err("model_mismatch"));
     let (body, failure) = fx.fail(&bot, &root).await;
     assert!(
-        body.contains("「team key」") && body.contains("모델을 고른 뒤"),
+        body.contains("「team key」")
+            && body.contains("「모델과 연결」에서 이 연결의 모델을 정한 뒤"),
         "{body}"
     );
     assert!(failure.get("modelMismatch").is_none());
@@ -580,16 +581,20 @@ async fn a_new_custom_key_waits_for_its_model() {
         set(&fx.owner, None).await.unwrap().unwrap_err().0,
         "model_required"
     );
-    assert_eq!(
-        set(&fx.owner, Some("a b")).await.unwrap().unwrap_err().0,
-        "bad_model_value"
-    );
-    set(&fx.owner, Some("vendor/m@1")).await.unwrap().unwrap();
+    // 러너가 버리는 꼴(`thread_model::safe_axis`)은 받지 않는다 — 받으면 정한 것과 다른 모델로 돈다.
+    for m in ["a b", "vendor/m@1", "-m"] {
+        assert_eq!(
+            set(&fx.owner, Some(m)).await.unwrap().unwrap_err().0,
+            "bad_model_value",
+            "{m}"
+        );
+    }
+    set(&fx.owner, Some("vendor/m:1")).await.unwrap().unwrap();
     assert_eq!(
         fx.runs_with(&bot, &root).await,
         (
             fx.key.clone(),
-            Some("vendor/m@1".into()),
+            Some("vendor/m:1".into()),
             Some("low".into())
         )
     );
