@@ -1311,6 +1311,8 @@ export const en = {
   'skills.row.waiting': 'Waiting for an admin',
   'skills.group.confirm': "Needs confirmation",
   'skills.toConfirm.about': "Created or edited by an agent that manages settings. Once you confirm, agents that manage settings use this text too.",
+  'skills.toConfirm.aboutNone': "An agent that used to manage settings made or edited these. Read them, then confirm.",
+  'skills.toConfirm.everyone': { one: "All agents ({count})", other: "All agents ({count})" },
   'skills.toConfirm.edited': "Edited",
   'skills.toConfirm.new': "New skill",
   'skills.toConfirm.editedBy': "Edited by {who}",

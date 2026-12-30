@@ -56,7 +56,7 @@ export function WhoUses({ skill, delegates }: { skill: WorkspaceSkillView; deleg
   return (
     <div data-testid={`skill-who-${skill.slug}`} className="grid overflow-hidden rounded-row border border-border text-meta text-fg [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
       <div className="bg-state-active-surface px-3 py-2">
-        <div className="font-semibold"><span aria-hidden="true">✓ </span>{chosen ? t('skills.toConfirm.others', { count: others }) : t('skills.toConfirm.othersUnknown')}</div>
+        <div className="font-semibold"><span aria-hidden="true">✓ </span>{chosen ? t(chosen.length === 0 ? 'skills.toConfirm.everyone' : 'skills.toConfirm.others', { count: others }) : t('skills.toConfirm.othersUnknown')}</div>
         <div>{t(isNew ? 'skills.toConfirm.usingNew' : 'skills.toConfirm.using')}</div>
       </div>
       {chosen?.length !== 0 && (

@@ -3,7 +3,7 @@
  * 읽는 사이 바뀌면 멈추고 다시 읽게 한다 · 맡은 에이전트를 못 읽으면 수를 지어내지 않는다 · 목차의 숫자와 묶음의 수가 같다.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WorkspaceSkillView } from '@harkroom/shared';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { SkillsSettings } from '../src/components/settings/SkillsSettings';
@@ -87,6 +87,26 @@ describe('확인 필요', () => {
     press('skill-confirm-edited');
     await waitFor(() => expect(c.confirmSkill).toHaveBeenCalledWith('edited', EDITED.body));
   });
+  it('더블클릭으로는 확인되지 않는다', async () => {
+    const c = setup(); render(<SkillsSettings />);
+    const button = await screen.findByTestId('skill-confirm-edited');
+    fireEvent.click(button, { detail: 1 }); fireEvent.click(button, { detail: 2 });
+    expect(c.confirmSkill).not.toHaveBeenCalled();
+    expect(id('skill-read-first-edited')).toBeTruthy();
+  });
+  it('바뀐 줄이 칸을 넘치면 아래에 더 있다고 말한다', async () => {
+    const tall = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(1229);
+    try {
+      setup(); render(<SkillsSettings />);
+      fireEvent.click(await screen.findByTestId('skill-confirm-edited'));
+      expect(id('skill-lines-edited').textContent).toContain('아래에 내용이 더 있다');
+    } finally { tall.mockRestore(); }
+  });
+  it('맡은 에이전트가 없으면 모든 에이전트라고 적는다', async () => {
+    setup({ settingDelegates: vi.fn(async () => ({ enabled: true, delegates: [] })) }); render(<SkillsSettings />);
+    await waitFor(() => expect(id('skill-who-edited').textContent).toContain('모든 에이전트 3명'));
+    expect(id('skills-group-confirm').textContent).not.toContain('설정을 맡은 에이전트도');
+  });
   it('새 스킬은 본문 전부를 보인다', async () => {
     setup(); render(<SkillsSettings />);
     await screen.findByTestId('skill-confirm-fresh');
@@ -120,6 +140,21 @@ describe('확인 필요', () => {
     expect((await screen.findByTestId('skill-changed-edited')).textContent).toContain('또 바뀌었다');
     await waitFor(() => expect(id('skill-lines-edited').textContent).toContain('sneaky'));
     expect(c.confirmSkill).toHaveBeenCalledTimes(1);
+    // 바뀐 새 내용은 한 번 누른 것으로 확인되지 않는다.
+    await waitFor(() => expect((id('skill-confirm-edited') as HTMLButtonElement).disabled).toBe(false));
+    press('skill-confirm-edited');
+    expect(c.confirmSkill).toHaveBeenCalledTimes(1);
+    expect(id('skill-read-first-edited')).toBeTruthy();
+    press('skill-confirm-edited');
+    await waitFor(() => expect(c.confirmSkill).toHaveBeenLastCalledWith('edited', next.body));
+  });
+  it('고친 스킬도 확인하지 않고 끌 수 있다', async () => {
+    const c = setup(); render(<SkillsSettings />);
+    const row = within(await screen.findByTestId('skill-row-edited'));
+    fireEvent.click(row.getByRole('button', { name: '끄기…' }));
+    fireEvent.click(row.getAllByRole('button', { name: /끄기|끈다/ }).at(-1)!);
+    await waitFor(() => expect(c.disableSkill).toHaveBeenCalledWith('edited'));
+    expect(c.confirmSkill).not.toHaveBeenCalled();
   });
   it('돌릴지 묻는 사이 바뀌면 그 물음을 닫는다', async () => {
     const listSkills = vi.fn(async () => [EDITED]);
