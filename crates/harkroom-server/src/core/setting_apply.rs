@@ -562,7 +562,7 @@ impl<'a> Job<'a> {
     ) -> Result<Basis, Stop> {
         let (basis, whys) = match &self.mode {
             Mode::Approved(basis) => match approved(conn, basis, &action).await? {
-                Ok(why) => (basis.clone(), Vec::from_iter(why)),
+                Ok(whys) => (basis.clone(), whys),
                 Err(d) => return Err(no(d.code())),
             },
             mode => match judge(conn, &self.who.turn(), &action).await? {
@@ -577,7 +577,11 @@ impl<'a> Job<'a> {
                 Verdict::Deny(d) => return Err(no(d.code())),
             },
         };
-        let own = whys.iter().find(|w| !w.is_about_turn()).map(|w| w.code());
+        let own: Vec<&str> = whys
+            .iter()
+            .filter(|w| !w.is_about_turn())
+            .map(|w| w.code())
+            .collect();
         self.seen.push(json!(["why", own]));
         for w in whys {
             if !self.whys.contains(&w) {

@@ -146,6 +146,7 @@ describe('SettingAskCard', () => {
     show(card());
     expect((await screen.findByTestId('setting-ask-change')).textContent).toContain('스킬을 지운다');
     expect(screen.getByRole('heading').textContent).toBe('builder 가 「pr-recipe」 스킬을 지우려 한다');
+    expect(screen.getByTestId('setting-ask-change').textContent).toContain('지우지 말고 꺼 달라고 한다');
     expect(screen.queryByTestId('setting-ask-confirms')).toBeNull();
     expect(approve().textContent).toBe('승인하고 지우기');
   });

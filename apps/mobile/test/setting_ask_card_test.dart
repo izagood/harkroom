@@ -177,6 +177,7 @@ void main() {
     detail = () => _json({..._delete, 'losses': null, 'changes': [skill('skill.deleted', {})]});
     await show(tester, {});
     expect(find.textContaining('「pr-recipe」 스킬을 지우려 한다'), findsOneWidget);
+    expect(find.textContaining('지우지 말고 꺼 달라고 한다'), findsOneWidget);
     expect(find.byKey(const Key('setting-ask-confirms-m1')), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });

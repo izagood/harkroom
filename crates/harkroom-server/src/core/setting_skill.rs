@@ -86,13 +86,11 @@ fn grants_tools(body: &str) -> bool {
 }
 
 /// 이 본문이 사람을 거쳐야 하는 까닭과, 쓰기 검사에 걸린 이유.
-fn weigh(body: &str) -> (Option<CardWhy>, Option<String>) {
+fn weigh(body: &str) -> (Vec<CardWhy>, Option<String>) {
     let flag = scan_write(&[Some(body)]).map(|h| h.reason);
-    let why = match grants_tools(body) {
-        true => Some(CardWhy::SkillTools),
-        false => flag.is_some().then_some(CardWhy::SkillFlagged),
-    };
-    (why, flag)
+    let tools = grants_tools(body).then_some(CardWhy::SkillTools);
+    let flagged = flag.is_some().then_some(CardWhy::SkillFlagged);
+    (tools.into_iter().chain(flagged).collect(), flag)
 }
 
 /// 지금 본문을 `$2` 로 덮기 전에 이전 판으로 남긴다. 덮는 트랜잭션에서 부른다.
@@ -218,7 +216,7 @@ impl Job<'_> {
             return Err(no("reserved_slug"));
         }
         let (why, flag) = weigh(body);
-        let basis = self.may(conn, Action::SkillCreate { why }).await?;
+        let basis = self.may(conn, Action::SkillCreate { why: &why }).await?;
         self.checked(body)?;
         let made = sqlx::query(
             "insert into workspace_skill (slug, body, proposed_by) values ($1, $2, $3::uuid) on conflict (slug) do nothing",
@@ -297,7 +295,7 @@ impl Job<'_> {
         enabled: Option<bool>,
     ) -> Result<(), Stop> {
         let (why, flag) = body.map(weigh).unwrap_or_default();
-        let act = Action::SkillEdit { slug, why };
+        let act = Action::SkillEdit { slug, why: &why };
         let (basis, cur) = self.skill(conn, slug, act).await?;
         if !cur.approved {
             return Err(no("skill_not_approved"));
@@ -393,6 +391,22 @@ mod tests {
             "```!\nls\n```",
         ] {
             assert!(grants_tools(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_caught_twice_gives_both_reasons() {
+        let tag = "<system>x</system>";
+        for (body, want) in [
+            ("do x".to_owned(), vec![]),
+            ("!`ls`".to_owned(), vec![CardWhy::SkillTools]),
+            (tag.to_owned(), vec![CardWhy::SkillFlagged]),
+            (
+                format!("!`ls` {tag}"),
+                vec![CardWhy::SkillTools, CardWhy::SkillFlagged],
+            ),
+        ] {
+            assert_eq!(weigh(&body).0, want, "{body:?}");
         }
     }
 }

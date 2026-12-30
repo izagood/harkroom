@@ -3086,7 +3086,7 @@ class StringsEn implements Strings {
   String get settingAskConfirmsSkill => 'If you approve, you confirm this text, and agents allowed to change settings get it too.';
 
   @override
-  String get settingAskSkillDeleteNote => 'It is removed from every agent. To pause it instead, deny this and turn it off in Settings.';
+  String get settingAskSkillDeleteNote => 'It is removed from every agent. To pause it instead, deny this and ask the agent to turn it off, not delete it.';
 
   @override
   String get settingAskActionChannelMemberAdded => 'add to channel';

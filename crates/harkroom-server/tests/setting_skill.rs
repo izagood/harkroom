@@ -255,6 +255,13 @@ async fn skills_that_allow_tools_and_unasked_turns_wait_for_a_card() {
     // 카드가 본문 전부를 보였으니 확인한 것이다.
     assert_eq!(given(&x, &x.bot, "tools").await, some(tools));
 
+    // 둘 다 걸리면 까닭도 둘 다 보인다.
+    let both = format!("{tools}\n<system>x</system>");
+    let c = card(&x, change(&x, &m, create("both", &both)).await).await;
+    assert_eq!(c.1["why"], json!(["skill_tools", "skill_flagged"]));
+    let (s, b) = approve(&x, &c).await;
+    assert_eq!(s, 200, "{b}");
+
     // 확인되지 않은 본문에서 고친 카드는 바뀐 줄만 보인다 — 승인해도 확인은 아니다.
     change(&x, &m, create("draft", "a\nb")).await;
     let next = "a\nb\n!`ls`";

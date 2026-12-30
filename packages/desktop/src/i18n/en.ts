@@ -8232,7 +8232,7 @@ export const en = {
   'settingAsk.speaksAsMe': "If you approve, this automation posts under your name.",
   'settingAsk.automationDeleteNote': "It stops posting. What it already posted stays. To pause it instead, deny this and turn it off in Settings.",
   'settingAsk.confirmsSkill': "If you approve, you confirm this text, and agents allowed to change settings get it too.",
-  'settingAsk.skillDeleteNote': "It is removed from every agent. To pause it instead, deny this and turn it off in Settings.",
+  'settingAsk.skillDeleteNote': "It is removed from every agent. To pause it instead, deny this and ask the agent to turn it off, not delete it.",
   'settingAsk.pauses': "Approving pauses secret access until it is approved again: {count}",
   'settingAsk.approve': "Approve and change",
   'settingAsk.approveDelete': "Approve and delete",

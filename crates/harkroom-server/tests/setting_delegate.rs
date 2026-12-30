@@ -194,8 +194,7 @@ async fn never_goes_past_what_the_grantor_can_do_now() {
     };
     assert_eq!(x.judged(&x.bot, &m, leave).await, cannot);
     assert_eq!(
-        x.judged(&x.bot, &m, Action::SkillCreate { why: None })
-            .await,
+        x.judged(&x.bot, &m, Action::SkillCreate { why: &[] }).await,
         cannot
     );
 
@@ -204,10 +203,7 @@ async fn never_goes_past_what_the_grantor_can_do_now() {
     x.run(role, &[&x.a.0.id, "admin"]).await;
     applied(x.judged(&x.bot, &m, on_foreign).await);
     applied(x.judged(&x.bot, &m, leave).await);
-    applied(
-        x.judged(&x.bot, &m, Action::SkillCreate { why: None })
-            .await,
-    );
+    applied(x.judged(&x.bot, &m, Action::SkillCreate { why: &[] }).await);
     let pool = Action::AgentPool {
         agent: &x.foreign.id,
         crosses: Some(false),

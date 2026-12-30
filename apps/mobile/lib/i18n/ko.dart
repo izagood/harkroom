@@ -3088,7 +3088,7 @@ class StringsKo implements Strings {
   String get settingAskConfirmsSkill => '승인하면 이 내용을 확인한 것이 되어, 설정 변경을 맡은 에이전트에게도 깔린다.';
 
   @override
-  String get settingAskSkillDeleteNote => '모든 에이전트에서 사라진다. 잠시 멈추려면 거절하고 설정에서 끈다.';
+  String get settingAskSkillDeleteNote => '모든 에이전트에서 사라진다. 잠시 멈추려면 거절하고, 에이전트에게 지우지 말고 꺼 달라고 한다.';
 
   @override
   String get settingAskActionChannelMemberAdded => '채널에 넣는다';

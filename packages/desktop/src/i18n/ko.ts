@@ -6419,7 +6419,7 @@ export const ko = {
   'settingAsk.speaksAsMe': "승인하면 이 자동화의 글은 내 이름으로 나간다.",
   'settingAsk.automationDeleteNote': "더 이상 글을 보내지 않는다. 지금까지 보낸 글은 남는다. 잠시 멈추려면 거절하고 설정에서 끈다.",
   'settingAsk.confirmsSkill': "승인하면 이 내용을 확인한 것이 되어, 설정 변경을 맡은 에이전트에게도 깔린다.",
-  'settingAsk.skillDeleteNote': "모든 에이전트에서 사라진다. 잠시 멈추려면 거절하고 설정에서 끈다.",
+  'settingAsk.skillDeleteNote': "모든 에이전트에서 사라진다. 잠시 멈추려면 거절하고, 에이전트에게 지우지 말고 꺼 달라고 한다.",
   'settingAsk.pauses': "승인하면 비밀 허락 {count}건이 멈추고, 다시 승인해야 이어진다",
   'settingAsk.approve': "승인하고 바꾸기",
   'settingAsk.approveDelete': "승인하고 지우기",
