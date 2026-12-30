@@ -3130,6 +3130,18 @@ async fn main() {
         }
         _ => None,
     };
+    // 이미 적힌 값을 사람이 가리는 길 — 권한이 없으면 기록은 읽히고 가리기만 `withhold_unavailable` 이다.
+    if let Some(w) = &setting_delegate_write {
+        use harkroom_server::core::setting_log;
+        match write::missing_in(w, setting_log::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => setting_log::enable(),
+            Ok(m) => eprintln!("front: setting record withhold off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: setting record withhold off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 설정 변경의 승인 카드(328) — 표·권한이 다 있을 때만. 없으면 승인이 필요한 변경은 카드 없이 거절된다.
     let setting_card_storage = match (&setting_delegate_write, &agent_delete_write) {
         (Some(w), Some((_, storage))) => {
@@ -6664,8 +6676,20 @@ async fn main() {
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
         }
-        // 설정을 바꿔도 되는 에이전트의 지정 3줄(324).
+        // 설정을 바꿔도 되는 에이전트의 지정 3줄과 변경 기록 2줄(324).
         if let Some(write) = setting_delegate_write {
+            use harkroom_server::core::setting_log;
+            let log = setting_log::routes(
+                setting_log::LogState {
+                    write: write.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(log.router);
+            core_routes.http.extend(log.http);
+            core_routes.sockets.extend(log.sockets);
             let sd = harkroom_server::core::setting_delegate::routes(
                 harkroom_server::core::setting_delegate::DelegateState {
                     write,

@@ -3,7 +3,7 @@
 //! - [`record`] 는 설정을 바꾸는 **그 트랜잭션**에서 부른다. 실패하면 변경도 함께 되돌아가야 하므로 오류를 삼키지 않는다.
 //! - 적는 칸은 대상마다 정해져 있다([`allowed`]). 목록에 없는 칸(비밀·토큰·env 값 등)은 [`RecordError::Field`] 로 거절한다.
 //! - 목록에 있는 칸이라도 값에 비밀로 보이는 글자나 보관소에 저장된 비밀 값([`Veil`])이 있으면 값 대신 [`WITHHELD`] 만 남긴다. 그런 칸은
-//!   되돌릴 수 없다. 남에게 보이는 글도 적힌 값([`Recorded::fields`])으로 만든다.
+//!   되돌릴 수 없다. 적힌 뒤에 알게 된 비밀은 사람이 [`super::setting_log`] 에서 같은 표지로 바꾼다. 남에게 보이는 글도 적힌 값([`Recorded::fields`])으로 만든다.
 use super::content_scan::scan_write;
 use super::leak_guard::LeakGuard;
 use super::setting_judge::Basis;

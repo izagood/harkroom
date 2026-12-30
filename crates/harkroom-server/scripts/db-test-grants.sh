@@ -456,6 +456,7 @@ TESTS=(
   setting_automation
   setting_card
   setting_delegate
+  setting_log
   setting_pool
   setting_skill
   setting_tool

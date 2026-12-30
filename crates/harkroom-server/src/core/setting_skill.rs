@@ -252,11 +252,11 @@ impl Job<'_> {
         self.announce(conn, "skill.approved", slug).await
     }
 
-    /// 카드를 승인한 사람.
+    /// 카드를 승인한 사람. 돌려 볼 때도 승인할 사람으로 쓴다 — 한 부름에서 두 번 고치면 둘째가 읽는 값이 해시에 든다.
     fn approver(&self) -> Option<String> {
         match &self.mode {
-            Mode::Approved(b) => Some(b.granted_by.clone()),
-            _ => None,
+            Mode::Direct => None,
+            Mode::Preview | Mode::Approved(_) => self.basis.as_ref().map(|b| b.granted_by.clone()),
         }
     }
 
