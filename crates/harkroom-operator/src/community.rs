@@ -567,6 +567,7 @@ impl Worker {
             code: None,
             reason: Some(reason),
             agent_id: Some(agent_id),
+            unconfirmed: None,
         });
     }
 

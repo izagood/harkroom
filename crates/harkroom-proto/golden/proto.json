@@ -352,6 +352,24 @@
     "version": "0.4.500"
    },
    {
+    "type": "hello",
+    "protocol": 1,
+    "capabilities": {
+     "harnesses": [
+      "codex"
+     ]
+    },
+    "runners": [],
+    "sessions": [],
+    "unconfirmedRunners": [
+     {
+      "agentId": "00000000-aaaa-4bbb-8ccc-000000000001",
+      "runnerId": "r-00000000-0000-4000-8000-000000000002",
+      "pid": 4242
+     }
+    ]
+   },
+   {
     "type": "runner.started",
     "agentId": "00000000-aaaa-4bbb-8ccc-000000000001",
     "runnerId": "r-00000000-0000-4000-8000-000000000002"
@@ -367,6 +385,13 @@
     "code": 78,
     "reason": "credential",
     "agentId": "00000000-aaaa-4bbb-8ccc-000000000001"
+   },
+   {
+    "type": "runner.exited",
+    "runnerId": "r-00000000-0000-4000-8000-000000000002",
+    "code": null,
+    "agentId": "00000000-aaaa-4bbb-8ccc-000000000001",
+    "unconfirmed": true
    },
    {
     "type": "runner.parked",

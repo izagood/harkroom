@@ -44,6 +44,24 @@ pub struct RetiringEntry {
     pub ledger: Option<RetiringLedgerFacts>,
 }
 
+impl RetiringEntry {
+    /// 장부 줄 — 쓴 오퍼레이터(`spawned_by_nonce`)는 적는 쪽이 채운다. id·장부 사실을 모르면 None.
+    fn ledger_row(&self, agent_id: &str) -> Option<RunnerLedgerEntry> {
+        let (id, l) = (self.incarnation_id.as_ref()?, self.ledger.as_ref()?);
+        Some(RunnerLedgerEntry {
+            agent_id: agent_id.to_string(),
+            pid: self.pid,
+            incarnation_id: id.clone(),
+            link_secret: l.link_secret.clone().filter(|s| !s.is_empty()),
+            started_at_ms: l.started_at_ms,
+            boot_time_sec: l.boot_time_sec,
+            spawned_by_nonce: String::new(),
+            spawned_by_app_version: l.spawned_by_app_version.clone(),
+            retiring: Some(self.poll_stopped.clone().unwrap_or_default()),
+        })
+    }
+}
+
 /// 물러난 러너를 지운 결과 — 부르는 쪽이 exit 통지·보류 풀기를 낸다(TS `reapRetiring` 의 뒷부분).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reaped {
@@ -51,6 +69,8 @@ pub struct Reaped {
     pub pid: i32,
     /// 있으면 이 id 로 exit 통지(code·signal 모름)를 낸다.
     pub incarnation_id: Option<String>,
+    /// 장부에 적던 그 줄 — 끝난 것을 확인하지 못했으면 부르는 쪽이 이것으로 계속 지켜본다. id·장부 사실을 모르면 None.
+    pub row: Option<RunnerLedgerEntry>,
     /// 그 에이전트의 회수 중 러너가 다 물러났고 보류를 심었던 적이 있다 — 지금 러너에 보류 풀기를 알린다.
     pub release_handover: bool,
 }
@@ -142,9 +162,11 @@ impl RetiringSet {
         if empty {
             self.by_agent.remove(agent_id);
         }
+        let row = entry.ledger_row(agent_id);
         Some(Reaped {
             agent_id: agent_id.to_string(),
             pid,
+            row,
             incarnation_id: entry.incarnation_id,
             // 회수 중인 러너가 아직 남았으면 풀지 않는다 — 보류는 그 러너들의 턴도 담고 있다.
             release_handover: empty && any_stopped,
@@ -234,27 +256,18 @@ impl RetiringSet {
         let mut rows: Vec<RunnerLedgerEntry> = Vec::new();
         for (agent_id, list) in &self.by_agent {
             for e in list {
-                let (Some(id), Some(l)) = (&e.incarnation_id, &e.ledger) else {
-                    continue;
-                };
                 if table_pids.contains(&e.pid) {
                     continue;
                 }
-                rows.push(RunnerLedgerEntry {
-                    agent_id: agent_id.clone(),
-                    pid: e.pid,
-                    incarnation_id: id.clone(),
-                    link_secret: l.link_secret.clone().filter(|s| !s.is_empty()),
-                    started_at_ms: l.started_at_ms,
-                    boot_time_sec: l.boot_time_sec,
-                    spawned_by_nonce: nonce.to_string(),
-                    // 그 러너를 띄운 세대를 그대로 잇는다(출처 표시). 모르면 이 오퍼레이터 세대(TS run.ts ledgerSink).
-                    spawned_by_app_version: l
-                        .spawned_by_app_version
-                        .clone()
-                        .or_else(|| app_version.map(str::to_string)),
-                    retiring: Some(e.poll_stopped.clone().unwrap_or_default()),
-                });
+                let Some(mut row) = e.ledger_row(agent_id) else {
+                    continue;
+                };
+                row.spawned_by_nonce = nonce.to_string();
+                // 그 러너를 띄운 세대를 그대로 잇는다(출처 표시). 모르면 이 오퍼레이터 세대(TS run.ts ledgerSink).
+                if row.spawned_by_app_version.is_none() {
+                    row.spawned_by_app_version = app_version.map(str::to_string);
+                }
+                rows.push(row);
             }
         }
         rows.sort_by_key(|r| r.started_at_ms);

@@ -229,6 +229,7 @@ fn refused_assign_tells_server_with_reason() {
             code,
             reason,
             agent_id,
+            ..
         } => {
             assert_eq!(runner_id, "notice-id");
             assert_eq!(*code, None);

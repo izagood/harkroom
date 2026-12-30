@@ -249,6 +249,12 @@ impl AdoptPorts for Ports {
             .unwrap()
             .push(format!("retire {} {}", e.agent_id, e.pid));
     }
+    fn note_unconfirmed(&self, e: &RunnerLedgerEntry) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("unconfirmed {} {}", e.agent_id, e.pid));
+    }
     fn link_expect(&self, runner_id: &str, agent_id: &str, secret: &str) {
         self.log
             .lock()
@@ -301,6 +307,7 @@ fn adopt_orphans_adopts_local_retires_stale_and_pairs_secret_with_incarnation() 
             "expect inc-10 a1 s3cret-value",
             "retire a3 30",
             "adopt a4 40",
+            "unconfirmed a5 50",
         ]
     );
     // 거절 사유는 사람이 읽는다 — secret 은 싣지 않는다.
@@ -340,4 +347,64 @@ fn adopt_orphans_prefers_fresh_ledger_over_legacy_for_same_pid() {
     let log = ports.log.into_inner().unwrap();
     assert!(log.contains(&"expect inc-10 a1 s3cret-value".to_string()));
     assert!(!log.iter().any(|l| l.contains("legacy-inc")));
+}
+
+#[test]
+fn identify_says_gone_only_when_it_is_certain() {
+    let at = |expected, alive, boot| identify(expected, alive, || boot);
+    assert_eq!(at(Some(1000), false, None), Identity::Gone);
+    assert_eq!(at(None, false, None), Identity::Gone);
+    assert_eq!(at(Some(1000), true, Some(1000)), Identity::Same);
+    // 한참 뒤에 뜬 프로세스가 그 pid 를 쓴다.
+    assert_eq!(
+        at(Some(1000), true, Some(1001 + BOOT_SKEW_SEC)),
+        Identity::Gone
+    );
+    // 못 읽음 · 장부에 없음 · 시계 맞추기로 조금 움직인 값 · 더 이른 값(물려받은 pid 일 수 없다).
+    for (expected, boot) in [
+        (Some(1000), None),
+        (None, Some(1000)),
+        (Some(1000), Some(1000 + BOOT_SKEW_SEC)),
+        (Some(1000), Some(1)),
+    ] {
+        assert_eq!(at(expected, true, boot), Identity::Unknown);
+    }
+}
+
+/// 손대지 않는 러너도 살아 있을 수 있으면 적는다 — 시각 없음·못 읽음·같은 에이전트의 옛 줄. 끝난 것과 재사용된 pid 는 적지 않는다.
+#[test]
+fn adopt_orphans_remembers_runners_it_cannot_confirm_gone() {
+    let probe = fake(&[
+        (10, true, Some(100)),
+        (20, true, None),
+        (30, true, Some(300)),
+        (31, true, Some(310)),
+        (40, false, None),
+        (50, true, Some(9000)),
+    ]);
+    let ports = Ports {
+        locals: vec!["a1", "a2", "a3", "a4", "a5"],
+        ..Default::default()
+    };
+    let (adopted, _) = adopt_orphans(
+        vec![
+            entry("a1", 10, 1, None),
+            entry("a2", 20, 1, Some(200)),
+            entry("a3", 30, 1, Some(300)),
+            entry("a3", 31, 2, Some(310)),
+            entry("a4", 40, 1, Some(400)),
+            entry("a5", 50, 1, Some(500)),
+        ],
+        vec![],
+        &probe,
+        Some("0.4.498"),
+        &ports,
+    );
+    assert_eq!(adopted, ["채택: agent=a3 pid=31"]);
+    let log = ports.log.into_inner().unwrap();
+    let noted: Vec<&str> = log
+        .iter()
+        .filter_map(|l| l.strip_prefix("unconfirmed "))
+        .collect();
+    assert_eq!(noted, ["a1 10", "a2 20", "a3 30"]);
 }

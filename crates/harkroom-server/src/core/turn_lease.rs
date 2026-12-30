@@ -316,11 +316,12 @@ pub fn note_handover(
 }
 
 /// 앞 임대의 기기(`operator_id`)에서 이 에이전트의 러너가 끝난 것을 **확인했나**. 그 기기가 지금 이 서버에 붙어 있고, 이번 연결에서
-/// 떠 있는 러너를 알렸고, 그 가운데 이 에이전트의 것이 없을 때만 참이다. 꺼져 있거나 다른 서버 프로세스에 붙었으면 모르는 것이라 거짓이다.
+/// 떠 있는 러너를 알렸고, 그 가운데 이 에이전트의 것이 없을 때만 참이다. 꺼져 있거나 다른 서버 프로세스에 붙었거나, 끝났는지 기기도
+/// 확인하지 못한 러너가 남아 있으면 모르는 것이라 거짓이다.
 fn runner_gone(operator_id: &str, agent_id: &str) -> bool {
     super::operator_hub::process_hub().is_some_and(|h| {
         let on = h.agent_on(operator_id, agent_id);
-        on.online && on.reported && on.runners == 0
+        on.online && on.reported && on.runners == 0 && on.unconfirmed == 0
     })
 }
 

@@ -46,6 +46,41 @@ pub use harkroom_os::proctree::{
     parse_lstart, parse_proc_btime, parse_proc_stat_start_ticks, proc_start_sec,
 };
 
+/// 장부의 시작 시각과 지금 읽은 시작 시각이 이만큼까지 어긋나면 pid 재사용이라고 단정하지 않는다. 리눅스의 시작 시각은
+/// `btime`(벽시계에서 거꾸로 셈한 부팅 시각)에 기대어, 시계를 맞추면 같은 프로세스의 값도 조금 움직인다.
+pub const BOOT_SKEW_SEC: i64 = 60;
+
+/// 장부가 아는 러너가 지금 어떻게 됐나. **신호·채택은 `Same` 일 때만** 하고, 「끝났다」고 알리는 것은 `Gone` 일 때만 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// 살아 있고 시작 시각이 같다.
+    Same,
+    /// 끝난 것을 확인했다 — 그 pid 가 없거나, 그 뒤에 뜬 다른 프로세스가 쓰고 있다.
+    Gone,
+    /// 모른다 — pid 는 살아 있는데 장부에 시각이 없거나, 지금 못 읽거나, 재사용이라 하기엔 값이 이상하다.
+    Unknown,
+}
+
+/// [`Identity`] 판정. `boot` 는 살아 있고 장부에 시각이 있을 때만 부른다.
+pub fn identify(
+    expected: Option<i64>,
+    alive: bool,
+    boot: impl FnOnce() -> Option<i64>,
+) -> Identity {
+    if !alive {
+        return Identity::Gone;
+    }
+    let Some(expected) = expected else {
+        return Identity::Unknown;
+    };
+    match boot() {
+        Some(actual) if actual == expected => Identity::Same,
+        // pid 를 물려받은 프로세스는 반드시 앞 프로세스보다 늦게 떴다.
+        Some(actual) if actual > expected.saturating_add(BOOT_SKEW_SEC) => Identity::Gone,
+        _ => Identity::Unknown,
+    }
+}
+
 /// 후보 하나에 대한 판정(TS `AdoptionVerdict`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -159,9 +194,17 @@ pub fn describe_verdict(entry: &RunnerLedgerEntry, verdict: &Verdict) -> String 
         Verdict::Adopt => format!("채택: agent={} pid={}", entry.agent_id, entry.pid),
         Verdict::Dead => format!("{head} — 그 pid 가 없다(정상적으로 끝난 러너다)"),
         Verdict::Unverifiable(reason) => format!("{head} — {reason}"),
-        Verdict::PidReused { expected, actual } => format!(
-            "{head} — **pid 가 재사용됐다.** 장부의 시작 시각 {expected}, 지금 그 pid 의 시작 시각 {} — 무관한 프로세스다",
-            actual.map_or_else(|| "(못 읽음)".to_string(), |a| a.to_string())
+        Verdict::PidReused {
+            expected,
+            actual: Some(actual),
+        } => format!(
+            "{head} — 시작 시각이 장부와 다르다(pid 재사용으로 본다). 장부 {expected}, 지금 {actual}"
+        ),
+        Verdict::PidReused {
+            expected,
+            actual: None,
+        } => format!(
+            "{head} — 시작 시각을 확인하지 못했다. 장부 {expected}, 지금 (못 읽음) — 아직 살아 있을 수 있다"
         ),
         Verdict::StaleGeneration { theirs, mine } => format!(
             "{head} — 세대가 다르다(그 러너를 띄운 앱 {}, 지금 앱 {mine}) — 회수하고 배정이 다시 띄운다",
@@ -181,6 +224,8 @@ pub trait AdoptPorts {
     fn adopt(&self, entry: &RunnerLedgerEntry) -> bool;
     /// 회수 — SIGTERM 하나(승격 없음). 장부·회수 중 표 기록은 c2c(retiring)가 잇는다.
     fn retire(&self, entry: &RunnerLedgerEntry);
+    /// 채택도 회수도 하지 않았는데 끝난 것을 확인하지 못한 러너 — 서버에 「모름」으로 알리게 적는다.
+    fn note_unconfirmed(&self, entry: &RunnerLedgerEntry);
     /// 러너 링크에 그 세대의 secret 을 적는다(`RunnerLink::expect`).
     fn link_expect(&self, runner_id: &str, agent_id: &str, secret: &str);
 }
@@ -211,6 +256,12 @@ pub fn adopt_orphans(
         if matches!(verdict, Verdict::StaleGeneration { .. } | Verdict::Retiring) {
             ports.retire(entry);
             expect(entry);
+        } else if identify(entry.boot_time_sec, probe.alive(entry.pid), || {
+            probe.boot_time_sec(entry.pid)
+        }) != Identity::Gone
+        {
+            // 손대지 않는 러너라도 살아 있을 수 있으면 잊지 않는다 — 잊으면 서버가 hello 에 없는 것을 「끝남」으로 읽는다.
+            ports.note_unconfirmed(entry);
         }
     }
     let mut adopted = Vec::new();
@@ -227,6 +278,7 @@ pub fn adopt_orphans(
             continue;
         }
         if !ports.adopt(&entry) {
+            ports.note_unconfirmed(&entry);
             plan.rejected.push((
                 entry,
                 Verdict::Unverifiable("이미 이 오퍼레이터가 아는 러너가 그 자리에 있다".into()),

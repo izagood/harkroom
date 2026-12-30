@@ -354,6 +354,8 @@ pub mod p2 {
         pub lease_expires_at: String,
     }
 
+    // hello 는 연결마다 한 번 나간다 — 칸이 많아 커진 것은 괜찮다.
+    #[allow(clippy::large_enum_variant)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "type")]
     pub enum OperatorToServerFrame {
@@ -446,6 +448,14 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             pool_harnesses: Option<Vec<String>>,
+            /// 끝났는지 **확인하지 못한** 러너들 — 오퍼레이터가 더는 돌보지 않지만 아직 살아 있을 수 있다. 서버는 이 러너를
+            /// 「끝났다」로 읽지 않는다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
+            #[serde(
+                default,
+                rename = "unconfirmedRunners",
+                skip_serializing_if = "Option::is_none"
+            )]
+            unconfirmed_runners: Option<Vec<RunnerAnnounce>>,
         },
         #[serde(rename = "runner.started", rename_all = "camelCase")]
         RunnerStarted {
@@ -463,6 +473,10 @@ pub mod p2 {
             reason: Option<String>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             agent_id: Option<String>,
+            /// `true` 면 끝난 것을 **확인하지 못했다** — 표에서 뺐을 뿐 아직 살아 있을 수 있다(`agentId` 를 함께 싣는다). 끝난 것을
+            /// 확인하면 같은 `runnerId` 로 이 칸 없이 한 번 더 낸다. 옛 서버는 모르는 칸을 버린다(앞 판처럼 「끝남」으로 읽는다).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            unconfirmed: Option<bool>,
         },
         /// 풀 에이전트의 러너가 할 일을 마치고 반납됐다 — 깨움이 오면 다시 띄운다. 옛 서버는 모르는 프레임을 버린다.
         #[serde(rename = "runner.parked", rename_all = "camelCase")]

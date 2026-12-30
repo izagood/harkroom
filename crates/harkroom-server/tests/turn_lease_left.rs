@@ -162,6 +162,14 @@ async fn a_lease_left_on_another_device_moves_only_once_its_runner_is_known_gone
         ),
     );
     refused("옛 러너가 아직 돈다").await;
+    hub.on_operator_message(
+        &reg,
+        &format!(
+            r#"{{"type":"runner.exited","runnerId":"r1","code":null,"agentId":"{}","unconfirmed":true}}"#,
+            w.agent
+        ),
+    );
+    refused("옛 러너가 끝났는지 기기도 모른다").await;
     hub.on_operator_message(&reg, r#"{"type":"runner.exited","runnerId":"r1","code":0}"#);
 
     // 끝난 것을 알아도 나머지 조건은 그대로다.

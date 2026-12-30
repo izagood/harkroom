@@ -626,6 +626,8 @@ struct LiveOperator {
     pool_agents: HashSet<String>,
     /// runnerId → agentId.
     runners: HashMap<String, String>,
+    /// runnerId → agentId. 기기가 끝났는지 **확인하지 못했다**고 알린 러너 — 돌고 있을 수도, 끝났을 수도 있다.
+    unconfirmed: HashMap<String, String>,
     /// 마지막 박동(허용한 칸만 + `receivedAt`).
     status: Option<Value>,
     /// 이 연결이 선 때 — 첫 hello·첫 박동까지 걸린 시간을 로그에 적는 데만 쓴다.
@@ -648,6 +650,20 @@ struct State {
     /// 다시 시작을 보냈고 앞 러너가 아직 물러나지 않은 것 — (오퍼레이터, 에이전트) → 그때 돌던 러너들.
     /// 보이기만 한다(권한·배달 판정에 쓰지 않는다). 서버가 다시 뜨면 잊는다.
     restarts: HashMap<(String, String), PendingRestart>,
+}
+
+/// hello 의 러너 목록(`runners`·`unconfirmedRunners`) → runnerId → agentId(순수). 틀린 줄은 그 줄만 버린다.
+fn announced(v: Option<&Value>) -> HashMap<String, String> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                r.get("runnerId")?.as_str()?.to_owned(),
+                r.get("agentId")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// `runner.started` 의 `missingMcp`(순수) — 이름만, 상한 안의 것만. 없거나 틀린 꼴이면 빈 목록(옛 오퍼레이터).
@@ -715,6 +731,8 @@ pub struct AgentOnDevice {
     pub reported: bool,
     /// 떠 있는 러너 수.
     pub runners: usize,
+    /// 끝났는지 기기가 확인하지 못한 러너 수 — 0 이 아니면 `runners` 가 0 이어도 다 끝난 것이 아니다.
+    pub unconfirmed: usize,
     /// 다시 시작을 기다리기 시작한 시각(ISO).
     pub restart_requested_at: Option<String>,
 }
@@ -871,6 +889,7 @@ impl OperatorHub {
                     work_nudge: false,
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
+                    unconfirmed: HashMap::new(),
                     status: None,
                     since: Instant::now(),
                     hello_at: None,
@@ -1011,22 +1030,10 @@ impl OperatorHub {
                         .take(MAX_STATUS_AGENTS)
                         .map(str::to_owned)
                         .collect();
-                    entry.runners.clear();
+                    entry.runners = announced(frame.get("runners"));
+                    entry.unconfirmed = announced(frame.get("unconfirmedRunners"));
                     // 새 연결은 배정을 다시 받고 거절도 다시 알린다 — 앞 연결의 거절은 잊는다.
                     refusals.retain(|(op, _), _| op != id);
-                    for r in frame
-                        .get("runners")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let (Some(rid), Some(aid)) = (
-                            r.get("runnerId").and_then(Value::as_str),
-                            r.get("agentId").and_then(Value::as_str),
-                        ) {
-                            entry.runners.insert(rid.to_owned(), aid.to_owned());
-                        }
-                    }
                     // 이어진 러너는 `runner.started` 를 다시 내지 않는다 — 그 러너의 빠진 MCP 는 남기고 나머지만 잊는다.
                     missing_mcp
                         .retain(|(op, a), _| op != id || entry.runners.values().any(|x| x == a));
@@ -1068,6 +1075,7 @@ impl OperatorHub {
                         frame.get("agentId").and_then(Value::as_str),
                     ) {
                         entry.runners.insert(rid.to_owned(), aid.to_owned());
+                        entry.unconfirmed.remove(rid);
                         let key = (id.clone(), aid.to_owned());
                         refusals.remove(&key);
                         let names = missing_names(frame.get("missingMcp"));
@@ -1088,7 +1096,18 @@ impl OperatorHub {
                 }
                 "runner.exited" => {
                     if let Some(rid) = frame.get("runnerId").and_then(Value::as_str) {
-                        entry.runners.remove(rid);
+                        let known = entry.runners.remove(rid);
+                        // 확인하지 못한 종료는 따로 든다. 뒤에 같은 러너로 이 칸 없이 오면 끝난 것을 확인한 것이다.
+                        if frame.get("unconfirmed") == Some(&Value::Bool(true)) {
+                            let aid = known.or_else(|| {
+                                short_text(frame.get("agentId"), 64).map(str::to_owned)
+                            });
+                            if let Some(aid) = aid {
+                                entry.unconfirmed.insert(rid.to_owned(), aid);
+                            }
+                        } else {
+                            entry.unconfirmed.remove(rid);
+                        }
                         restarts.retain(|(op, _), p| {
                             if op == id {
                                 p.runners.remove(rid);
@@ -1247,6 +1266,7 @@ impl OperatorHub {
             online: true,
             reported: e.hello_at.is_some(),
             runners: e.runners.values().filter(|a| *a == agent_id).count(),
+            unconfirmed: e.unconfirmed.values().filter(|a| *a == agent_id).count(),
             restart_requested_at: s
                 .restarts
                 .get(&(operator_id.to_owned(), agent_id.to_owned()))
@@ -2104,5 +2124,40 @@ mod tests {
         assert_eq!(hub.agent_on("op", "ag").restart_requested_at, None);
         assert_eq!(hub.agent_on("op", "ag").runners, 1);
         assert!(!hub.agent_on("nope", "ag").online);
+    }
+
+    #[test]
+    fn an_unconfirmed_exit_is_neither_running_nor_gone() {
+        let hub = OperatorHub::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let reg = hub.add_operator("op", tx);
+        let send = |v: serde_json::Value| hub.on_operator_message(&reg, &v.to_string());
+        let seen = |agent: &str| {
+            let on = hub.agent_on("op", agent);
+            (on.runners, on.unconfirmed)
+        };
+        let row = |r: &str, a: &str| serde_json::json!({ "runnerId": r, "agentId": a, "pid": 1 });
+        send(
+            serde_json::json!({ "type": "hello", "runners": [row("r1", "a1")], "unconfirmedRunners": [row("r2", "a2")] }),
+        );
+        assert_eq!((seen("a1"), seen("a2")), ((1, 0), (0, 1)));
+        send(
+            serde_json::json!({ "type": "runner.exited", "runnerId": "r1", "code": null, "agentId": "a1", "unconfirmed": true }),
+        );
+        assert_eq!(seen("a1"), (0, 1));
+        // 모르던 러너여도 에이전트를 함께 알리면 든다.
+        send(
+            serde_json::json!({ "type": "runner.exited", "runnerId": "r3", "code": null, "agentId": "a3", "unconfirmed": true }),
+        );
+        assert_eq!(seen("a3"), (0, 1));
+        // 새 러너가 떴다 끝나도 앞 러너는 그대로 모르는 것이다.
+        send(serde_json::json!({ "type": "runner.started", "runnerId": "r4", "agentId": "a1" }));
+        send(serde_json::json!({ "type": "runner.exited", "runnerId": "r4", "code": 0 }));
+        assert_eq!(seen("a1"), (0, 1));
+        send(serde_json::json!({ "type": "runner.exited", "runnerId": "r1", "code": null }));
+        assert_eq!(seen("a1"), (0, 0));
+        // hello 는 두 목록을 통째로 바꾼다.
+        send(serde_json::json!({ "type": "hello", "runners": [] }));
+        assert_eq!((seen("a2"), seen("a3")), ((0, 0), (0, 0)));
     }
 }
