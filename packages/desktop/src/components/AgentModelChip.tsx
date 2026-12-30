@@ -133,6 +133,7 @@ export function AgentModelChip({
           inPanel={inPanel}
           thread={mode === 'thread' ? thread : undefined}
           connectionId={value?.credentialId ?? connectionId}
+          blockedLine={trigger !== undefined}
           onClose={() => setOpen(false)}
           onApply={onApply}
           onReset={onReset}
@@ -144,9 +145,9 @@ export function AgentModelChip({
 
 type PickerOptions = Omit<AgentModelOptions, 'harness'> & { harness: AgentModelOptions['harness'] | null };
 
-function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, thread, connectionId, onClose, onApply, onReset }: {
+function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, thread, connectionId, blockedLine = false, onClose, onApply, onReset }: {
   agentId: string; handle: string; value: ModelValue | null; stale: boolean; mode: 'thread' | 'composer';
-  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; thread?: { channelId: string; rootId: string }; connectionId: string | null; onClose: () => void;
+  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; thread?: { channelId: string; rootId: string }; connectionId: string | null; /** 실패 카드가 연 고르개 — `connectionId` 는 지금 연결이 아니라 막힌 연결이다. */ blockedLine?: boolean; onClose: () => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
 }) {
@@ -277,7 +278,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
   // 연결을 고르면 그 연결에 모델이 있어야 한다(서버도 같은 것을 거절한다).
   const blocked = lineId !== null && (model.trim() === '' || !modelOk(model) || !effortOk(effort));
   const apply = () => (blocked ? undefined : run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null, harness, ...(lineId !== null && { credentialId: lineId }) })));
-  const nowId = (lines?.find((o) => o.id === connectionId) ?? lines?.find((o) => o.isDefault))?.id;
+  const nowId = blockedLine ? undefined : (lines?.find((o) => o.id === connectionId) ?? lines?.find((o) => o.isDefault))?.id;
   const lineChoices = lines ? [...lines].filter((o) => o.pickable).sort((a, b) => Number(b.id === nowId) - Number(a.id === nowId) || (a.tier ?? 0) - (b.tier ?? 0)) : [];
 
   return (
@@ -320,7 +321,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
               );
             })}
           </div>
-          {lineId !== null && <p data-testid="model-connection-first" className="mt-1 text-meta text-fg-muted">↪ {t('lineModel.thread.first')}</p>}
+          {lineId !== null && <p data-testid="model-connection-first" className="mt-1 text-meta text-fg-muted">{t('lineModel.thread.first')}</p>}
           {lines!.some((o) => !o.pickable) && <p data-testid="model-connection-owner-only" className="mt-1 text-meta text-fg-muted">{t('lineModel.thread.ownerOnly')}</p>}
         </fieldset>
       )}
@@ -355,7 +356,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
       <label className="mb-1 block text-meta text-fg-muted" htmlFor={`effort-${agentId}`}>{t('threadModel.picker.effort')}</label>
       {efforts ? (
         <select id={`effort-${agentId}`} data-testid="effort-select" className={`${FIELD} mb-2`} value={effort} onChange={(e) => setEffort(e.target.value)}>
-          <option value="">{t('threadModel.picker.effortDefault')}</option>
+          <option value="">{t(lineId !== null ? 'lineModel.effortDefault' : 'threadModel.picker.effortDefault')}</option>
           {efforts.map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
       ) : (
@@ -363,7 +364,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
           id={`effort-${agentId}`}
           data-testid="effort-input"
           className={`${FIELD} mb-2`}
-          placeholder={t('threadModel.picker.effortDefault')}
+          placeholder={t(lineId !== null ? 'lineModel.effortDefault' : 'threadModel.picker.effortDefault')}
           value={effort}
           onChange={(e) => setEffort(e.target.value)}
         />
@@ -376,7 +377,8 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
       </ul>
       {mode === 'thread' && !inPanel && <p className="mb-2 text-meta text-fg-muted">{t('threadModel.picker.nextTurn')}</p>}
       {error && <p role="alert" className="mb-2 text-meta text-danger">{error}</p>}
-      <div className="flex items-center justify-end gap-2">
+      {/* 연결 칸으로 길어져도 단추가 스크롤 아래로 숨지 않는다. */}
+      <div className="sticky -bottom-3 -mx-3 -mb-3 flex items-center justify-end gap-2 border-t border-border bg-surface-raised px-3 py-2">
         <button type="button" data-testid="model-reset" disabled={busy}
           className="rounded-row px-2 py-1 text-meta text-fg-muted hover:bg-surface-sunken"
           onClick={() => void run(onReset)}>

@@ -3260,7 +3260,6 @@ export const en = {
   'lineModel.save.effortNotOffered': 'this model can\'t use that effort',
   'lineModel.save.forbidden': 'only the agent\'s owner can change it',
   'lineModel.save.unsure': 'couldn\'t confirm whether it was saved. Reopen to check',
-  'lineModel.forAgent': 'Model for {name}',
   'lineModel.agentsNote': 'Choose the model each agent uses with this connection.',
   'lineModel.addedNoModel': 'The key was added, but the model wasn\'t saved. Choose it on the connection line below.',
   'lineModel.addPartial': 'The key was saved, but the model for {names} wasn\'t. Choose it under Model and connections in the agent settings.',

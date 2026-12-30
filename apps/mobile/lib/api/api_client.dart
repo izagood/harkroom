@@ -506,7 +506,7 @@ class ApiClient {
     String? credentialId,
   }) async {
     final res = _obj(await _send('PUT', '/channels/$channelId/threads/$rootId/agent-models/$agentId',
-        body: {'model': model, 'effort': effort, if (credentialId != null) 'credentialId': credentialId}));
+        body: {'model': model, 'effort': effort, 'credentialId': ?credentialId}));
     final raw = res['row'];
     final row = raw is Map ? ThreadAgentModel.fromJson(Map<String, Object?>.from(raw)) : null;
     if (credentialId != null && row?.credentialId != credentialId) throw const LineNotSaved();

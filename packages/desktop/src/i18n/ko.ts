@@ -2330,7 +2330,6 @@ export const ko = {
   'lineModel.save.effortNotOffered': '이 모델에서 못 쓰는 effort다',
   'lineModel.save.forbidden': '에이전트 책임자만 바꿀 수 있다',
   'lineModel.save.unsure': '저장됐는지 확인하지 못했다. 다시 열어 확인한다',
-  'lineModel.forAgent': '{name}의 모델',
   'lineModel.agentsNote': '에이전트마다 이 연결로 쓸 모델을 고른다.',
   'lineModel.addedNoModel': '키는 넣었지만 모델은 저장하지 못했다. 아래 연결 줄에서 모델을 고른다.',
   'lineModel.addPartial': '키는 저장했지만 {names}의 모델은 저장하지 못했다. 에이전트 설정의 「모델과 연결」에서 고른다.',

@@ -715,7 +715,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                   ),
               ],
             ),
-            if (line != null) Text('↪ ${t.modelLineFirst}', key: const Key('model-line-first'), style: small),
+            if (line != null) Text(t.modelLineFirst, key: const Key('model-line-first'), style: small),
             if (_lines.any((l) => !l.pickable)) Text(t.modelLineOwnerOnly, key: const Key('model-line-owner-only'), style: small),
             const SizedBox(height: 8),
           ],

@@ -267,7 +267,8 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
           if (list) await api.saveExecKeyModels(made.id, list.baseUrl, list.models).catch(() => false);
           missed = await api.setLineModel(agentId, made.id, model.trim(), effort.trim() || null).then(() => false, () => true);
         }
-        onDone(true, typeof made?.id === 'string' ? made.id : undefined, missed);
+        const madeId = typeof made?.id === 'string' ? made.id : undefined;
+        if (missed) onDone(true, madeId, true); else onDone(true, madeId);
       } catch (err) {
         // 커스텀 줄의 403 은 관리자 제한이다.
         setFailed(custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t));
