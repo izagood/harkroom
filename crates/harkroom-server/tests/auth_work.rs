@@ -13990,6 +13990,23 @@ impl World {
         .await
     }
 
+    /// 사람이 미리 써 둔 글이 새 스레드로 나가 `to` 를 깨운다.
+    async fn say_ahead(&self, who: &(Account, String), body: &str, to: &Account) {
+        self.run(
+            "insert into scheduled_message(channel_id, author_id, body, send_at) \
+             values ($1::uuid, $2::uuid, $3, now() - interval '1 minute')",
+            &[&self.ch, &who.0.id, body],
+        )
+        .await;
+        assert_eq!(
+            harkroom_server::loops::scheduled::sweep(&self.pool, &self.st)
+                .await
+                .unwrap(),
+            1
+        );
+        self.woken_by(to, "scheduled_post").await;
+    }
+
     async fn closed_lease(&self, delegation: &str) -> Option<String> {
         sqlx::query_scalar(
             "select closed_lease_id::text from team_delegation_item where delegation_id = $1::uuid",
@@ -14227,6 +14244,8 @@ async fn a_piece_closed_and_given_again_is_a_stop_when_unsure() {
         "card closed",
         "lead called elsewhere",
         "delegate called elsewhere",
+        "lead called by a post written ahead",
+        "delegate called by a post written ahead",
         "call canceled",
         "terminal opened",
         "stopped between",
@@ -14324,6 +14343,12 @@ async fn a_piece_closed_and_given_again_is_a_stop_when_unsure() {
             }
             "delegate called elsewhere" => {
                 x.say(&x.b, None, "@aw-second stop that").await;
+            }
+            "lead called by a post written ahead" => {
+                x.say_ahead(&x.a, "@aw-bot stop that", &x.bot).await;
+            }
+            "delegate called by a post written ahead" => {
+                x.say_ahead(&x.b, "@aw-second stop that", &second).await;
             }
             "call canceled" => {
                 let p = x.say(&x.a, None, "@aw-bot stop that").await;
