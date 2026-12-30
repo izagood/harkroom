@@ -719,9 +719,11 @@ fn put_model_mismatch(
             "connection": plain_label(connection),
             "model": plain_label(&m.model),
             "from": match m.from {
-                From::Key => "key",
+                // 앱이 아는 말은 `key` 다.
+                From::Line => "key",
                 From::Thread => "thread",
                 From::Agent => "agent",
+                From::Missing => return,
             },
         });
         if m.holds_tier {

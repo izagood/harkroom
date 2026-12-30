@@ -1354,8 +1354,7 @@ async fn a_turn_never_pairs_a_new_key_with_the_old_address() {
     let owner = human(&pool, "er-owner").await;
     let bot = agent(&pool, "er-bot", &owner, "claude-code").await;
     let (me, s) = (person(&owner, "admin"), session());
-    let custom =
-        json!({"baseUrl": "https://a.example.com", "value": "k", "agentIds": [bot.clone()]});
+    let custom = json!({"baseUrl": "https://a.example.com", "value": "k", "model": "m", "agentIds": [bot.clone()]});
     let (e, secret) = enter(&pool, &me, custom).await.unwrap();
     let id = e.credential_id.as_str();
     let turns = std::sync::Arc::new(Turns::new(&pool, &owner, &bot, "er-turn").await);

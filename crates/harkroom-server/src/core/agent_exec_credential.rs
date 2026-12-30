@@ -54,6 +54,8 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link.secret_id", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.harness", "SELECT"),
+    // 이 연결용으로 고른 스레드 모델.
+    ("thread_agent_model", "SELECT"),
     ("message.id", "SELECT"),
     ("message.channel_id", "SELECT"),
     // 기동 답의 고정 조건(뿌리 글 · 그 채널 멤버).
@@ -105,7 +107,11 @@ pub const RESOLVE_SQL: &str = "with a as ( \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
-              l.model as key_model, l.env::text as key_env, \
+              coalesce((select t.model from thread_agent_model t where t.agent_id = $1::uuid and t.thread_root_id = $2::uuid \
+                          and t.credential_id = c.id and t.harness = a.harness), \
+                       (select x.model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id)) as line_model, \
+              coalesce((select x.needs_model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id), false) as needs_model, \
+              l.env::text as key_env, \
               (c.kind is distinct from 'key' or coalesce($3::text = any (exec_key_devices($1::uuid, c.id)::text[]), true)) as key_device \
          from a \
          left join pick k on true \
@@ -146,14 +152,24 @@ pub struct Row {
     pub pool_name: Option<String>,
     pub base_url: Option<String>,
     pub secret_id: Option<String>,
-    /// 키 연결의 모델(커스텀 줄만).
-    pub key_model: Option<String>,
+    /// 이 연결의 모델 — 이 스레드에서 이 연결용으로 고른 것, 없으면 연결 줄에 적힌 것(migration 335). 없으면 [`super::model_pair`] 가
+    /// 나머지 차례를 본다.
+    pub line_model: Option<String>,
+    /// 직접 정한 주소의 키를 새로 준 줄이라 모델을 골라야 쓴다([`Row::lacks_model`]).
+    pub needs_model: bool,
     /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
     pub key_env: Option<String>,
     /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 327). 그 밖의 줄은 참.
     pub key_device: bool,
     /// 그 스레드 뿌리 글의 채널.
     pub channel: Option<String>,
+}
+
+impl Row {
+    /// 모델을 고르기 전이라 아직 못 쓰는 줄인가.
+    pub fn lacks_model(&self) -> bool {
+        self.needs_model && self.line_model.as_deref().is_none_or(str::is_empty)
+    }
 }
 
 /// 고른 자격.
@@ -315,13 +331,17 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
             if !row.key_device {
                 return Err(Denial::KeyDevice);
             }
+            // 모델을 고르기 전에는 쓰지 않는다. 고르기 전 줄은 단계 고르기가 이미 비켜 가고, 여기는 그 밖의 길이다.
+            if row.lacks_model() {
+                return Err(Denial::ModelMismatch);
+            }
             // 주소는 저장할 때 본 규칙을 내줄 때 한 번 더 본다(DB 를 직접 고친 값이 나가지 않게).
             let url = row
                 .base_url
                 .as_deref()
                 .and_then(super::exec_combo::base_url_ok);
             // 모델·추가 env 도 저장할 때 본 규칙을 다시 본다 — 어긋나면 그 줄을 쓰지 않는다(일부만 붙이지 않는다).
-            let model = match row.key_model.as_deref() {
+            let model = match row.line_model.as_deref() {
                 None => Ok(None),
                 Some(m) if harkroom_proto::exec_key_env::model_ok(m) => Ok(Some(m.to_owned())),
                 Some(_) => Err(()),
@@ -583,7 +603,8 @@ fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
         pool_name: r.try_get(10)?,
         base_url: r.try_get(11)?,
         secret_id: r.try_get(12)?,
-        key_model: r.try_get("key_model")?,
+        line_model: r.try_get("line_model")?,
+        needs_model: r.try_get("needs_model")?,
         key_env: r.try_get("key_env")?,
         key_device: r.try_get("key_device")?,
         channel: r.try_get(13)?,
@@ -654,7 +675,8 @@ mod tests {
             pool_name: None,
             base_url: Some("https://llm.example.com/v1".into()),
             secret_id: Some("s".into()),
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_device: true,
             key_env: None,
             channel: Some("ch".into()),
@@ -670,7 +692,8 @@ mod tests {
             pool_name: Some("main".into()),
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_device: true,
             key_env: None,
             ..key()
@@ -687,7 +710,8 @@ mod tests {
             allowed: false,
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_device: true,
             key_env: None,
             ..key()
@@ -703,7 +727,8 @@ mod tests {
             operator_live: true,
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_device: true,
             key_env: None,
             ..key()
@@ -846,7 +871,8 @@ mod tests {
     fn key_needs_a_live_secret_and_a_clean_https_address() {
         let no_secret = Row {
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_device: true,
             key_env: None,
             ..key()

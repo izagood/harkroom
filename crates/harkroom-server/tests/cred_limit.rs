@@ -155,6 +155,13 @@ async fn a_quota_report_marks_only_the_row_its_lease_was_given() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     switches_on();
     let st = reveal::load_state(pool.clone())
         .await
@@ -347,6 +354,13 @@ async fn a_local_quota_report_marks_the_shared_local_line_on_the_lease_device_on
             return;
         };
         let pool = PgPool::connect(&url).await.unwrap();
+        // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+        sqlx::query(
+            "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         switches_on();
         let owner = one(
             &pool,
@@ -476,6 +490,13 @@ async fn a_pool_turn_gets_its_row_at_lease_time() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     switches_on();
     let st = reveal::load_state(pool.clone())
         .await
@@ -618,6 +639,13 @@ impl Shared {
             return None;
         };
         let pool = PgPool::connect(&url).await.unwrap();
+        // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+        sqlx::query(
+            "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         switches_on();
         ct::enable_harness_pick();
         gs::enable(pool.clone(), true);
