@@ -144,12 +144,21 @@ it.each([[undefined, true], [false, true], [true, false]] as const)('고르는 �
   expect(screen.getByTestId('exec-key-device-op-1').textContent).not.toContain('이 에이전트를 돌리는 기기가 아님');
 });
 
-it('줄에서 도는 기기를 정하는 서버면 골랐는데 못 도는 기기에 「기기를 더하라」고 하지 않는다', async () => {
-  show({ keyDevices: ['op-3'], keyDevicesEnforced: true, keyDevicesRun: false });
+it.each([[undefined, true], [true, false], [false, false]] as const)('안 고른 줄은 줄에서 도는 기기를 정할 때 기기 칩을 늘어놓지 않는다(keyDevicesRun %s)', async (run, chips) => {
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(screen.queryAllByTestId('device-chip').length > 0).toBe(chips);
+});
+
+// 책임자가 넣은 키인데 못 도는 것은 사용 중지처럼 키 탓이 아닌 때다.
+it.each([
+  [false, 'mac-c: 골랐지만 이 키로는 그 기기에서 돌지 않는다. 에이전트 책임자가 넣은 키가 아니다'],
+  [true, 'mac-c: 골랐지만 지금은 그 기기에서 돌지 않는다'],
+])('줄에서 도는 기기를 정하는 서버면 골랐는데 못 도는 기기에 「기기를 더하라」고 하지 않는다(keyDevicesRun %s)', async (run, want) => {
+  show({ keyDevices: ['op-3'], keyDevicesEnforced: true, keyDevicesRun: run });
   await screen.findByTestId('exec-key-devices-note-k1');
   const said = note().querySelector('[data-kind="not-running"]')!.textContent!;
-  expect(said).toContain('mac-c: 골랐지만 이 키로는 그 기기에서 돌지 않는다');
-  expect(said).not.toContain('기기에 더해야');
+  expect(said).toBe(`✕ ${want}`);
 });
 
 it.each([[true, '✕'], [false, '!']])('쓸 기기가 없는 줄의 표시는 막는 중일 때만 ✕ 다(막는 중 %s)', async (enforced, mark) => {

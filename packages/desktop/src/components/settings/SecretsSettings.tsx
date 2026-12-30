@@ -847,9 +847,9 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   }, [secret.id]);
   useEffect(() => { void load(); }, [load]);
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, why?: (e: unknown) => string | null) => {
     setBusy(true); setError(null);
-    try { await fn(); await load(); await onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+    try { await fn(); await load(); await onChanged(); } catch (e) { setError(why?.(e) ?? explain(e)); } finally { setBusy(false); }
   };
   const handle = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
   const nameOf = useNames();
@@ -984,7 +984,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
               onGive={() => void run(async () => {
                 await getController().putSecretGrant(secret.id, { agentId, channelId: null, operator });
                 setAgentId('');
-              })}
+              }, (e) => (accounts[agentId]?.disabled && e instanceof ApiError && e.code === 'operator_not_allowed' ? t('secrets.errDeviceAgentOff') : null))}
             />
           )}
         </div>

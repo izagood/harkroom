@@ -72,7 +72,7 @@ export function KeyDevicesNote({ rowId, status, nameOf }: { rowId: string; statu
       {chosen?.length === 0 && <div data-kind="none" className={warn}><span aria-hidden>{on ? '✕' : '!'} </span>{t(on ? 'execKey.devices.none' : 'execKey.devices.noneNotYet')}</div>}
       {chosen && chosen.length > 0 && !on && <div data-kind="not-yet" className="text-meta text-fg-muted [overflow-wrap:anywhere]">{t('execKey.devices.notYet', { names: names(chosen) })}</div>}
       {bound.length > 0 && <div data-kind="bound" className={warn}><span aria-hidden>✕ </span>{t('execKey.devices.bound', { names: names(bound) })}</div>}
-      {idle.length > 0 && <div data-kind="not-running" className={warn}><span aria-hidden>✕ </span>{t(byLines ? 'execKey.devices.chosenCannotRun' : 'execKey.devices.chosenNotRunning', { names: names(idle) })}</div>}
+      {idle.length > 0 && <div data-kind="not-running" className={warn}><span aria-hidden>✕ </span>{t(!byLines ? 'execKey.devices.chosenNotRunning' : status?.keyDevicesRun ? 'execKey.devices.chosenIdle' : 'execKey.devices.chosenCannotRun', { names: names(idle) })}</div>}
     </div>
   );
 }

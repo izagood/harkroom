@@ -533,8 +533,19 @@ describe('정지된 부여 다시 허락', () => {
     await screen.findByTestId('secret-grant-alpha');
     pickAgent('gamma');
     fireEvent.click(screen.getByRole('button', { name: '주기' }));
-    expect(await screen.findByText(/지금 실행 기기에서 돌지 않아 주지 못했다.*「쓰는 차례」/)).toBeTruthy();
+    expect(await screen.findByText(/지금 실행 기기에서 돌지 않는다.*「쓰는 차례」/)).toBeTruthy();
     expect(document.body.textContent).not.toContain('that operator');
+  });
+
+  it('사용 중지한 에이전트라 거절되면 「쓰는 차례」가 아니라 [다시 쓰기]를 말한다', async () => {
+    setup({ putSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
+    useActiveStore.getState().set({ accounts: { ...useActiveStore.getState().accounts, 'agent-3': acc('agent-3', 'gamma', 'agent', false, { ownerAccountId: ME, disabled: true }) } });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    await screen.findByTestId('secret-grant-alpha');
+    pickAgent('gamma');
+    fireEvent.click(screen.getByRole('button', { name: '주기' }));
+    expect((await screen.findByTestId('secret-grants-error')).textContent).toBe('사용 중지한 에이전트라 주지 못했다. 에이전트 설정에서 [다시 쓰기]를 누른 뒤 준다.');
   });
 
   it('비밀을 준 기기에서 돌지 않으면(operator_not_allowed) 거두고 다시 주라고 말한다', async () => {
