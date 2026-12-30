@@ -23,6 +23,7 @@
 //!   채택한 러너도 경로가 agentId 하나로 정해지므로 같은 꼬리를 싣는다.
 //!
 //! **아직 옮기지 않은 것**: 회수 중 세대(retiring·이관 보류 `HARKROOM_HANDOVER_HOLD/DONE`) — s21c-2c-2b.
+use crate::adopt::Identity;
 use crate::runner_ledger::{RunnerLedgerEntry, RunnerLedgerWriter};
 #[cfg(unix)]
 use harkroom_os::proctree::leftover::{Descendants, LEFTOVER_TERM_GRACE, ProcTable};
@@ -128,6 +129,8 @@ pub struct RunnerExit {
     pub signal: Option<String>,
     /// 러너 로그의 마지막 줄들(TS `tailLines`). 실을 것이 없으면 빈 배열 — 지어내지 않는다.
     pub tail_lines: Vec<String>,
+    /// 표에서 뺐지만 끝난 것을 확인하지 못했다. 서버 링크에만 싣는다(앱으로 가는 `to_json` 은 그대로다).
+    pub unconfirmed: bool,
 }
 
 impl RunnerExit {
@@ -176,6 +179,10 @@ pub type ReleaseHandover = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// spawn 거절 사유의 머리 — 앞 세대가 아직 인박스를 쥐고 있다(TS `code: 'retiring'`). 조정기가 이것으로 갈라 다시 시도한다.
 pub const SPAWN_RETIRING: &str = "retiring:";
 
+/// 끝남을 확인하지 못했던 러너가 끝난 것을 뒤늦게 확인했다 — (agent id, runner id). [`RunnerExit`] 와 따로 둔다: 그 에이전트에는
+/// 이미 새 러너가 떠 있을 수 있어, 종료 통지를 한 번 더 내면 새 러너의 일을 놓거나 다시 띄우게 된다.
+pub type ConfirmedGone = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 type ExitSink = Arc<dyn Fn(RunnerExit) + Send + Sync>;
 
 type BootProbe = fn(i32) -> Option<i64>;
@@ -185,6 +192,10 @@ pub struct RunnerTable {
     by_agent: Mutex<HashMap<String, RunnerRecord>>,
     /// 회수 중 세대(s21c-2c-2b, TS `retiring`). **잠금 순서는 언제나 `by_agent` → `retiring`** 이다.
     retiring: Mutex<crate::retiring::RetiringSet>,
+    /// 표에서 뺐지만 끝난 것을 확인하지 못한 러너들. 신호를 보내지 않고 자리도 막지 않는다 — hello 와 장부에 싣고, 끝난 것이
+    /// 확인되면 뺀다. **잠금 순서의 맨 끝**(`by_agent` → `retiring` → 여기).
+    unconfirmed: Mutex<Vec<RunnerLedgerEntry>>,
+    confirmed_gone: OnceLock<ConfirmedGone>,
     /// 이관 보류를 풀라고 지금 세대 러너에게 알리는 자리(TS `releaseHandover` → `handover.released`). 없으면 러너의 시한이 백스톱.
     release_handover: OnceLock<ReleaseHandover>,
     /// 러너에게 물러나라고 청하는 자리 — Windows 에서만 쓴다(SIGTERM 자리, W3a-2). 유닉스는 SIGTERM 을 보낸다.
@@ -377,6 +388,8 @@ impl RunnerTable {
             launch,
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
+            unconfirmed: Mutex::new(Vec::new()),
+            confirmed_gone: OnceLock::new(),
             release_handover: OnceLock::new(),
             request_shutdown: OnceLock::new(),
             on_exit,
@@ -512,12 +525,80 @@ impl RunnerTable {
                 self.retiring_set()
                     .ledger_rows(&pids, &l.nonce, l.app_version.as_deref()),
             );
+            // 끝남을 확인하지 못한 러너도 적는다 — 다음 오퍼레이터가 다시 묻는다. 빼면 재시작 한 번에 「없음」이 된다.
+            for e in self.unconfirmed().iter() {
+                if !rows.iter().any(|r| r.pid == e.pid) {
+                    rows.push(RunnerLedgerEntry {
+                        spawned_by_nonce: l.nonce.clone(),
+                        spawned_by_app_version: e
+                            .spawned_by_app_version
+                            .clone()
+                            .or_else(|| l.app_version.clone()),
+                        ..e.clone()
+                    });
+                }
+            }
             l.writer.save(rows);
         }
     }
 
     fn retiring_set(&self) -> std::sync::MutexGuard<'_, crate::retiring::RetiringSet> {
         self.retiring.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn unconfirmed(&self) -> std::sync::MutexGuard<'_, Vec<RunnerLedgerEntry>> {
+        self.unconfirmed.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn push_unconfirmed(&self, entry: RunnerLedgerEntry) {
+        let mut list = self.unconfirmed();
+        list.retain(|e| e.incarnation_id != entry.incarnation_id);
+        list.push(entry);
+    }
+
+    /// 기동 때 채택도 회수도 하지 않은 러너 가운데 끝난 것을 확인하지 못한 것(`adopt_orphans`).
+    pub fn note_unconfirmed(&self, entry: &RunnerLedgerEntry) {
+        let table = self.table();
+        self.push_unconfirmed(entry.clone());
+        self.save_locked(&table);
+    }
+
+    /// 끝난 것을 확인하지 못한 러너들 — hello 에 실린다. (agent id, pid, runner id).
+    /// 표·회수 중 표를 읽은 **뒤에** 부른다: 그 사이 옮겨 온 러너가 어느 쪽에도 안 실리는 일이 없다.
+    pub fn unconfirmed_runners(&self) -> Vec<(String, i32, String)> {
+        self.unconfirmed()
+            .iter()
+            .map(|e| (e.agent_id.clone(), e.pid, e.incarnation_id.clone()))
+            .collect()
+    }
+
+    /// 뒤늦게 끝난 것을 확인했을 때 알리는 자리를 건다(한 번만).
+    pub fn set_confirmed_gone(&self, f: ConfirmedGone) {
+        if self.confirmed_gone.set(f).is_err() {
+            eprintln!("끝남 확인 알림이 이미 배선돼 있다 — 두 번째 배선을 버린다");
+        }
+    }
+
+    /// 확인하지 못한 러너를 다시 묻고, 끝난 것이 확인된 것만 빼고 알린다. 남은 것이 있으면 true.
+    fn poll_unconfirmed(&self) -> bool {
+        let rows = self.unconfirmed().clone();
+        // 재는 것은 잠금 밖에서 한다(`probe_retiring` 과 같은 까닭).
+        let gone: Vec<RunnerLedgerEntry> = rows
+            .into_iter()
+            .filter(|e| self.identity(e.pid, e.boot_time_sec) == Identity::Gone)
+            .collect();
+        if !gone.is_empty() {
+            let table = self.table();
+            self.unconfirmed()
+                .retain(|e| !gone.iter().any(|g| g.incarnation_id == e.incarnation_id));
+            self.save_locked(&table);
+        }
+        for e in &gone {
+            if let Some(f) = self.confirmed_gone.get() {
+                f(&e.agent_id, &e.incarnation_id);
+            }
+        }
+        !self.unconfirmed().is_empty()
     }
 
     /// 이관 보류 풀기 알림을 건다(한 번만).
@@ -557,6 +638,11 @@ impl RunnerTable {
         }
     }
 
+    /// 장부가 아는 러너가 지금 어떻게 됐나 — [`Self::same_boot`] 가 거짓일 때 「끝났다」와 「모른다」를 가른다.
+    fn identity(&self, pid: i32, expected: Option<i64>) -> Identity {
+        crate::adopt::identify(expected, pid_alive(pid), || (self.boot_probe)(pid))
+    }
+
     /// 회수 중 세대의 생사를 **잠금 밖에서** 잰다 — `kill(pid,0)` **과** 커널 시작 시각 대조(`ps`). 회수 중 세대는 모두 내 자식이
     /// 아니라(앞 오퍼레이터의 고아) pid 가 재사용되면 `kill(pid,0)` 만으로는 「아직 인박스를 쥔 앞 세대」로 남아 새 세대를 막는다
     /// (security #1906 ①). `ps` 는 느리고 실패할 수 있어 표 잠금·회수 중 표 잠금을 쥔 채 부르지 않는다(security #1907 낮음):
@@ -565,19 +651,21 @@ impl RunnerTable {
         let boots = self.retiring_set().boot_times();
         let measured = boots
             .into_iter()
-            .map(|(pid, boot)| {
-                let alive = pid_alive(pid) && self.same_boot(pid, boot);
-                (pid, (boot, alive))
-            })
+            .map(|(pid, boot)| (pid, (boot, self.identity(pid, boot))))
             .collect();
         RetiringProbe { measured }
     }
 
     /// 앞 오퍼레이터의 고아를 **표에 올리지 않고** 회수한다(TS `retire`) — 낡은 세대·회수 중 러너·로컬에 없는 에이전트.
     /// 회수 중 표에 적고(장부 사실·앞서 받은 「인박스를 놓았다」를 잇는다), 커널 시작 시각이 장부와 같을 때만 SIGTERM.
-    /// 다르거나 못 읽으면 우리 러너가 아니다 — 적지도 보내지도 않는다(`kill_runner_if` 와 같은 쪽, security #1906 ②).
+    /// 다르거나 못 읽으면 회수 중 표에 적지도 신호를 보내지도 않는다(`kill_runner_if` 와 같은 쪽, security #1906 ②) —
+    /// 끝난 것을 확인하지 못했으면 그렇다고만 적는다.
     pub fn retire(&self, entry: &RunnerLedgerEntry) -> bool {
-        if !self.same_boot(entry.pid, entry.boot_time_sec) {
+        let identity = self.identity(entry.pid, entry.boot_time_sec);
+        if identity != Identity::Same {
+            if identity == Identity::Unknown {
+                self.note_unconfirmed(entry);
+            }
             eprintln!(
                 "회수 안 함: agent={} pid={} — 커널 시작 시각이 장부와 다르거나 읽히지 않는다",
                 entry.agent_id, entry.pid
@@ -633,12 +721,25 @@ impl RunnerTable {
     pub fn retiring_runners(&self) -> Vec<(String, i32, String)> {
         let probe = self.probe_retiring();
         let set = self.retiring_set();
-        let alive = probe.alive(set.boot_times());
-        set.announce(alive)
+        // 확인하지 못한 줄도 싣는다 — 빼면 다음 주기에 거두기 전까지 서버가 「끝남」으로 읽는다.
+        let maybe_alive = probe.maybe_alive(set.boot_times());
+        set.announce(maybe_alive)
+    }
+
+    /// 거둔 회수 줄 가운데 끝난 것을 확인하지 못한 것을 옮겨 적는다. **회수 중 표 잠금을 쥔 채** 부른다 — 어느 목록에도 없는
+    /// 틈에 hello 가 나가지 않게.
+    fn keep_unconfirmed(&self, probe: &RetiringProbe, reaped: &[crate::retiring::Reaped]) {
+        for r in reaped {
+            if let Some(row) = &r.row
+                && probe.unknown(r.pid)
+            {
+                self.push_unconfirmed(row.clone());
+            }
+        }
     }
 
     /// 물러난 회수 중 러너를 알린다(TS `reapRetiring` 뒷부분) — 표 잠금 **밖**에서 부른다.
-    fn finish_reaped(&self, reaped: Vec<crate::retiring::Reaped>) {
+    fn finish_reaped(&self, probe: &RetiringProbe, reaped: Vec<crate::retiring::Reaped>) {
         if reaped.is_empty() {
             return;
         }
@@ -670,6 +771,7 @@ impl RunnerTable {
                     code: None,
                     signal: None,
                     tail_lines: Vec::new(),
+                    unconfirmed: probe.unknown(r.pid),
                 });
             }
         }
@@ -707,8 +809,10 @@ impl RunnerTable {
         pick: crate::runner_pick::RunnerPick,
     ) -> Result<SpawnOutcome, String> {
         let mut reaped = Vec::new();
-        let out = self.spawn_inner(agent_id, env, runner_id, pick, &mut reaped);
-        self.finish_reaped(reaped);
+        // 회수 중 세대의 생사는 표 잠금을 쥐기 **전에** 잰다(security #1907 낮음).
+        let probe = self.probe_retiring();
+        let out = self.spawn_inner(agent_id, env, runner_id, pick, &probe, &mut reaped);
+        self.finish_reaped(&probe, reaped);
         out
     }
 
@@ -718,10 +822,9 @@ impl RunnerTable {
         env: &[(String, String)],
         runner_id: Option<&str>,
         pick: crate::runner_pick::RunnerPick,
+        probe: &RetiringProbe,
         reaped: &mut Vec<crate::retiring::Reaped>,
     ) -> Result<SpawnOutcome, String> {
-        // 회수 중 세대의 생사는 표 잠금을 쥐기 **전에** 잰다(security #1907 낮음).
-        let probe = self.probe_retiring();
         let mut table = self.table();
         if let Some(existing) = table.get(agent_id)
             && pid_alive(existing.pid)
@@ -733,7 +836,9 @@ impl RunnerTable {
         let handover = {
             let mut set = self.retiring_set();
             let alive = probe.alive(set.boot_times());
-            if let Some(pid) = set.holds_inbox(agent_id, alive, reaped) {
+            let holder = set.holds_inbox(agent_id, alive, reaped);
+            self.keep_unconfirmed(probe, reaped);
+            if let Some(pid) = holder {
                 return Err(format!(
                     "{SPAWN_RETIRING} 앞 세대 러너(pid {pid})가 아직 인박스를 쥐고 있다"
                 ));
@@ -843,6 +948,7 @@ impl RunnerTable {
                 code,
                 signal,
                 tail_lines: tail_of(log_path.as_deref()),
+                unconfirmed: false,
             });
         });
         Ok(SpawnOutcome::Started(record))
@@ -955,10 +1061,18 @@ impl RunnerTable {
         self.same_boot(record.pid, record.boot_time_sec)
     }
 
-    /// 재사용된(또는 확인 못 한) 채택 러너를 표·장부에서만 뺀다 — 신호는 보내지 않는다. 그 러너는 이미 없으므로
-    /// `poll_adopted` 가 죽음을 본 것과 같게 종료를 알린다(코드·시그널은 모른다).
+    /// 재사용된(또는 확인 못 한) 채택 러너를 표에서만 뺀다 — 신호는 보내지 않는다. `poll_adopted` 가 죽음을 본 것과 같게 종료를
+    /// 알리되(코드·시그널은 모른다), 끝난 것을 확인하지 못했으면 그렇다고 싣고 끝날 때까지 다시 묻는다.
     /// 그 사이 같은 자리에 다른 세대가 섰으면 건드리지 않는다.
     fn forget_reused(&self, agent_id: &str, incarnation_id: &str) {
+        // 잠금 밖에서 한 번 더 잰다 — 이미 신호를 보내지 않기로 했으니 같은 프로세스로 읽혀도 「끝남」은 아니다.
+        let facts = self
+            .table()
+            .get(agent_id)
+            .filter(|r| r.incarnation_id == incarnation_id)
+            .map(|r| (r.pid, r.boot_time_sec));
+        let Some((pid, boot)) = facts else { return };
+        let unconfirmed = self.identity(pid, boot) != Identity::Gone;
         let gone = {
             let mut table = self.table();
             let gone = table
@@ -966,15 +1080,28 @@ impl RunnerTable {
                 .is_some_and(|r| r.incarnation_id == incarnation_id)
                 .then(|| table.remove(agent_id))
                 .flatten();
-            if gone.is_some() {
+            if let Some(r) = &gone {
+                if unconfirmed {
+                    self.push_unconfirmed(RunnerLedgerEntry {
+                        agent_id: r.agent_id.clone(),
+                        pid: r.pid,
+                        incarnation_id: r.incarnation_id.clone(),
+                        link_secret: r.link_secret.clone(),
+                        started_at_ms: r.started_at_ms,
+                        boot_time_sec: r.boot_time_sec,
+                        spawned_by_nonce: String::new(),
+                        spawned_by_app_version: None,
+                        retiring: None,
+                    });
+                }
                 self.save_locked(&table);
             }
             gone
         };
         if let Some(r) = gone {
             eprintln!(
-                "채택 러너의 커널 시작 시각이 장부와 다르거나 읽히지 않는다 — 신호를 보내지 않고 표에서 뺀다: agent={} pid={}",
-                r.agent_id, r.pid
+                "채택 러너의 커널 시작 시각이 장부와 다르거나 읽히지 않는다 — 신호를 보내지 않고 표에서 뺀다: agent={} pid={} 끝남 확인={}",
+                r.agent_id, r.pid, !unconfirmed
             );
             #[cfg(unix)]
             self.sweep_below(r.pid);
@@ -985,6 +1112,7 @@ impl RunnerTable {
                 code: None,
                 signal: None,
                 tail_lines: tail_of(r.log_path.as_deref()),
+                unconfirmed,
             });
         }
     }
@@ -1085,8 +1213,8 @@ impl RunnerTable {
     /// 채택한 러너의 생사를 묻고 끝난 것을 표·장부에서 뺀 뒤 종료를 알린다(TS `pollAdopted`).
     /// 코드·시그널은 **모른다**(None) — 지어내지 않는다. 주기는 부르는 쪽이 정한다(여기엔 타이머가 없다).
     ///
-    /// 돌려주는 값은 「아직 지켜볼 것이 남았나」다 — 채택한 러너나 회수 중 세대가 하나라도 남았으면 true.
-    /// 둘 다 기동 때의 고아 채택(`adopt_orphans`)에서만 생기므로, false 가 한 번 나오면 그 뒤로는 물을 것이 없다.
+    /// 돌려주는 값은 「아직 지켜볼 것이 남았나」다 — 채택한 러너·회수 중 세대·끝남을 확인하지 못한 러너가 하나라도
+    /// 남았으면 true. 모두 기동 때의 고아 채택(`adopt_orphans`)에서만 생기므로, false 가 한 번 나오면 그 뒤로는 물을 것이 없다.
     pub fn poll_adopted(&self) -> bool {
         let mut gone = Vec::new();
         let adopted_left = {
@@ -1116,24 +1244,27 @@ impl RunnerTable {
                 incarnation_id: r.incarnation_id,
                 code: None,
                 signal: None,
+                unconfirmed: false,
             });
         }
         // 회수 중 세대도 같은 주기로 거둔다(TS `pollAdopted` 앞부분) — 생사는 시작 시각 대조까지 본다.
+        let probe = self.probe_retiring();
         let (reaped, retiring_left) = {
-            let probe = self.probe_retiring();
             let mut set = self.retiring_set();
             let alive = probe.alive(set.boot_times());
             let reaped = set.reap_dead(alive);
+            self.keep_unconfirmed(&probe, &reaped);
             (reaped, !set.is_empty())
         };
-        self.finish_reaped(reaped);
-        adopted_left || retiring_left
+        self.finish_reaped(&probe, reaped);
+        let unconfirmed_left = self.poll_unconfirmed();
+        adopted_left || retiring_left || unconfirmed_left
     }
 }
 
-/// 잠금 밖에서 잰 회수 중 세대의 생사(security #1907 낮음). pid → (잴 때 장부의 시작 시각, 살아 있음).
+/// 잠금 밖에서 잰 회수 중 세대의 생사(security #1907 낮음). pid → (잴 때 장부의 시작 시각, 판정).
 struct RetiringProbe {
-    measured: HashMap<i32, (Option<i64>, bool)>,
+    measured: HashMap<i32, (Option<i64>, Identity)>,
 }
 
 impl RetiringProbe {
@@ -1142,9 +1273,22 @@ impl RetiringProbe {
     /// 모두 다음 주기에 다시 재면 풀리는 쪽이다. 죽었다고 보는 쪽으로 틀리면 살아 있는 앞 세대와 새 세대가 같은 인박스를 폴한다.
     fn alive(&self, now: HashMap<i32, Option<i64>>) -> impl Fn(i32) -> bool + '_ {
         move |pid| match (self.measured.get(&pid), now.get(&pid)) {
-            (Some((boot, alive)), Some(cur)) if boot == cur => *alive,
+            (Some((boot, id)), Some(cur)) if boot == cur => *id == Identity::Same,
             _ => true,
         }
+    }
+
+    /// [`Self::alive`] 와 같되 확인하지 못한 줄도 살아 있을 수 있다고 본다 — 서버에 알릴 때 쓴다.
+    fn maybe_alive(&self, now: HashMap<i32, Option<i64>>) -> impl Fn(i32) -> bool + '_ {
+        let alive = self.alive(now);
+        move |pid| alive(pid) || self.unknown(pid)
+    }
+
+    /// 잴 때 끝난 것도 산 것도 확인하지 못했다.
+    fn unknown(&self, pid: i32) -> bool {
+        self.measured
+            .get(&pid)
+            .is_some_and(|(_, id)| *id == Identity::Unknown)
     }
 }
 
@@ -1528,6 +1672,8 @@ mod tests {
             }),
             by_agent: Mutex::new(HashMap::new()),
             retiring: Mutex::new(crate::retiring::RetiringSet::new()),
+            unconfirmed: Mutex::new(Vec::new()),
+            confirmed_gone: OnceLock::new(),
             release_handover: OnceLock::new(),
             request_shutdown: OnceLock::new(),
             on_exit: Arc::new(move |e| {
@@ -1795,8 +1941,8 @@ mod tests {
     #[test]
     fn probe_result_is_trusted_only_for_the_same_row() {
         let mut measured = HashMap::new();
-        measured.insert(10, (Some(7), false));
-        measured.insert(11, (Some(7), true));
+        measured.insert(10, (Some(7), Identity::Gone));
+        measured.insert(11, (Some(7), Identity::Same));
         let p = RetiringProbe { measured };
         let mut now = HashMap::new();
         now.insert(10, Some(7)); // 같은 줄 — 잰 값(죽음)을 쓴다
@@ -1920,8 +2066,13 @@ mod tests {
 
     #[test]
     fn adopted_signal_skipped_and_forgotten_when_boot_time_differs_or_unreadable() {
-        let probes: [BootProbe; 2] = [|_| Some(8), |_| None];
-        for probe in probes {
+        // (지금 읽히는 시각, 끝난 것을 확인했나) — 한참 뒤에 뜬 프로세스면 재사용이고, 조금 어긋나거나 못 읽으면 모르는 것이다.
+        let probes: [(BootProbe, bool); 3] = [
+            (|_| Some(7 + 3600), true),
+            (|_| Some(8), false),
+            (|_| None, false),
+        ];
+        for (probe, confirmed) in probes {
             let (t, rx, snaps) = ledgered("sleep 30", probe);
             let mut child = outside("30");
             let pid = child.id() as i32;
@@ -1935,7 +2086,11 @@ mod tests {
             let e = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!((e.agent_id.as_str(), e.code, e.signal), ("a1", None, None));
             assert_eq!(t.current_incarnation("a1"), None);
-            assert!(last(&t, &snaps).is_empty());
+            assert_eq!(e.unconfirmed, !confirmed);
+            // 모르면 hello·장부에 남아 다음 오퍼레이터도 다시 묻는다.
+            let left = usize::from(!confirmed);
+            assert_eq!(t.unconfirmed_runners().len(), left);
+            assert_eq!(last(&t, &snaps).len(), left);
             // 프로세스는 그대로 산다 — 신호가 가지 않았다.
             assert!(signal_sent(pid, 0));
             assert_eq!(child.try_wait().unwrap(), None);
@@ -1950,6 +2105,84 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
+    }
+
+    /// 끝난 것을 확인하지 못한 채택 러너 — 새 러너가 떠도 잊지 않고, 정말 끝나면 서버에만 한 번 알린다.
+    #[test]
+    fn unconfirmed_runner_is_kept_until_it_is_really_gone() {
+        let (t, rx, snaps) = ledgered("sleep 30", |_| None);
+        let gone: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let sink = Arc::clone(&gone);
+        t.set_confirmed_gone(Box::new(move |a, r| {
+            sink.lock().unwrap().push((a.into(), r.into()))
+        }));
+        let mut child = outside("30");
+        let pid = child.id() as i32;
+        t.adopt_runner(&orphan("a1", pid)).unwrap();
+        assert_eq!(t.kill_runner("a1", None), None);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unconfirmed);
+        let now = spawn(&t, &[]).record().clone();
+        assert!(t.poll_adopted(), "아직 모르면 더 지켜본다");
+        assert_eq!(
+            t.unconfirmed_runners(),
+            [("a1".to_string(), pid, "inc-orphan".to_string())]
+        );
+        let row = last(&t, &snaps).into_iter().find(|r| r.pid == pid).unwrap();
+        assert_eq!(row.link_secret.as_deref(), Some("orph-s"));
+        assert!(gone.lock().unwrap().is_empty());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!t.poll_adopted());
+        assert_eq!(
+            *gone.lock().unwrap(),
+            [("a1".to_string(), "inc-orphan".to_string())]
+        );
+        assert!(t.unconfirmed_runners().is_empty());
+        assert!(
+            rx.try_recv().is_err(),
+            "종료 통지를 한 번 더 내지 않는다 — 지금 러너의 일을 건드린다"
+        );
+        assert_eq!(last(&t, &snaps).len(), 1);
+        signal_sent(now.pid, libc::SIGKILL);
+    }
+
+    /// 회수 중 세대의 시작 시각이 읽히지 않게 됐다 — 자리는 비우되 「끝남」이라고 알리지 않는다. hello 에서도 빠지지 않는다.
+    #[test]
+    fn retiring_runner_that_turns_unreadable_is_unconfirmed_not_gone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static READABLE: AtomicBool = AtomicBool::new(true);
+        fn probe(_: i32) -> Option<i64> {
+            READABLE.load(Ordering::SeqCst).then_some(7)
+        }
+        let (t, rx, snaps) = ledgered("sleep 30", probe);
+        let mut old = stubborn();
+        let pid = old.id() as i32;
+        assert!(t.retire(&orphan("a1", pid)));
+        READABLE.store(false, Ordering::SeqCst);
+        assert_eq!(
+            t.retiring_runners().len(),
+            1,
+            "거두기 전에는 도는 것으로 싣는다"
+        );
+        let now = spawn(&t, &[]).record().clone();
+        assert!(exit_of(&rx, "inc-orphan").unconfirmed);
+        assert!(t.retiring_runners().is_empty());
+        assert_eq!(t.unconfirmed_runners().len(), 1);
+        let row = last(&t, &snaps).into_iter().find(|r| r.pid == pid).unwrap();
+        assert!(row.retiring.is_some(), "다음 오퍼레이터가 다시 회수한다");
+        // 회수하려는데 처음부터 안 읽히는 것도 같다.
+        let mut other = outside("30");
+        let mut e = orphan("b1", other.id() as i32);
+        e.incarnation_id = "inc-b".into();
+        assert!(!t.retire(&e));
+        assert_eq!(t.unconfirmed_runners().len(), 2);
+        for c in [&mut old, &mut other] {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+        assert!(!t.poll_adopted());
+        assert!(t.unconfirmed_runners().is_empty());
+        signal_sent(now.pid, libc::SIGKILL);
     }
 
     /// ①b(s21c-2c-1b-2) — 배정에 없는 채택 러너만, 받음 표지가 있을 때만, 같은 프로세스일 때만 SIGTERM.
@@ -2047,12 +2280,14 @@ mod tests {
             code: None,
             signal: Some("SIGKILL".into()),
             tail_lines: vec!["tail-text".into()],
+            unconfirmed: true,
         };
         assert_eq!(
             e.log_line(),
             "러너 종료: agent=a1 pid=4242 code=None signal=Some(\"SIGKILL\")"
         );
         assert!(e.to_json().get("pid").is_none());
+        assert!(e.to_json().get("unconfirmed").is_none());
         assert!(force_kill_line("a1", 4242).starts_with("강제 종료: agent=a1 pid=4242 "));
     }
 

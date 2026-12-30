@@ -131,7 +131,8 @@ pub const WORK_COST: Switch = Switch {
 };
 
 /// V10b — `on` 이면 박동이 끊긴 턴 임대를 **다른 오퍼레이터**에게 다시 줄 수 있다. 조건 셋이 모두 참일 때만이다
-/// (`turn_lease::handover_ok` — 앞 임대 박동 끊김 · 묻는 오퍼레이터의 살아 있는 잡은 줄 · 묻는 러너만 스레드 임대를 쥠).
+/// (`turn_lease::handover_ok`): ㉠ 앞 임대 박동 끊김 ㉡ 묻는 오퍼레이터의 살아 있는 잡은 줄, **또는** 앞 기기에서 이 에이전트의
+/// 러너가 모두 끝난 것을 확인함(`turn_lease::runner_gone` — 꺼졌거나 끝났는지 모르면 아니다) ㉢ 묻는 러너만 스레드 임대를 쥠.
 /// 턴 임대는 비밀·머지 권한의 근거라 등급은 카드다. 쓰기 역할에 `turn_lease::LEASE_HANDOVER_PRIVILEGES` 가 없으면 켜도 넘기지 않는다.
 pub const LEASE_HANDOVER: Switch = Switch {
     key: "HARKROOM_LEASE_HANDOVER",

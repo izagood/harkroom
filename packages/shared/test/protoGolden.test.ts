@@ -78,9 +78,11 @@ const session = SESSION as unknown as Extract<OperatorToServerFrame, { type: 'se
 const p2OperatorToServer = [
   { type: 'hello', protocol: 1, capabilities: caps, runners: [{ agentId: ID, runnerId: RUNNER, pid: 4242 }], sessions: [session] },
   { type: 'hello', protocol: 1, capabilities: caps, runners: [], sessions: [], version: '0.4.500' },
+  { type: 'hello', protocol: 1, capabilities: caps, runners: [], sessions: [], unconfirmedRunners: [{ agentId: ID, runnerId: RUNNER, pid: 4242 }] },
   { type: 'runner.started', agentId: ID, runnerId: RUNNER },
   { type: 'runner.exited', runnerId: RUNNER, code: null },
   { type: 'runner.exited', runnerId: RUNNER, code: 78, reason: 'credential', agentId: ID },
+  { type: 'runner.exited', runnerId: RUNNER, code: null, agentId: ID, unconfirmed: true },
   { type: 'runner.parked', agentId: ID },
   { type: 'capabilities', capabilities: caps },
   { type: 'status', status: { turns: { running: 1, max: 4 } } },

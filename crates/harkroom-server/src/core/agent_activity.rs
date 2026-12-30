@@ -389,6 +389,7 @@ mod tests {
             online: true,
             reported: true,
             runners,
+            unconfirmed: 0,
             restart_requested_at: None,
         }
     }

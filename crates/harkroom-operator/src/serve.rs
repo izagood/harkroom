@@ -1121,7 +1121,8 @@ pub fn spawn_server_link(
                 runner_id: exit.incarnation_id.clone(),
                 code: exit.code.map(i64::from),
                 reason: None,
-                agent_id: None,
+                agent_id: exit.unconfirmed.then(|| exit.agent_id.clone()),
+                unconfirmed: exit.unconfirmed.then_some(true),
             });
             // 풀 에이전트의 러너가 스스로 끝났다(코드 0) — 서버에 「깨움이 오면 다시 띄우는 에이전트」라고 알린다. 서버는 이것으로
             // 러너가 내려간 풀 에이전트를 부를 수 있는 대상으로 본다(알리지 않으면 「접속 안 함」으로 막힌다).
@@ -1134,6 +1135,21 @@ pub fn spawn_server_link(
             let reason = crate::runner_log::runner_exit_reason(&exit.tail_lines);
             frames.on_runner_exit(&exit.agent_id, exit.code, reason);
         }));
+    }
+    // 끝남을 확인하지 못했던 러너가 끝났다 — 서버에만 알린다. 그 에이전트의 지금 러너와는 상관없다.
+    {
+        let gone_link = link.clone();
+        state
+            .runners
+            .set_confirmed_gone(Box::new(move |_agent_id, runner_id| {
+                let _ = gone_link.send(&OperatorToServerFrame::RunnerExited {
+                    runner_id: runner_id.to_string(),
+                    code: None,
+                    reason: None,
+                    agent_id: None,
+                    unconfirmed: None,
+                });
+            }));
     }
     // 고아 채택(s21c-2b-3, TS run.ts adoptOrphans) — 종료 통지를 건 뒤, 서버 hello 전에 한다(hello 가 채택한 러너를 알린다).
     // 채택한 러너는 내 자식이 아니라 종료를 `kill(pid, 0)` 2초 폴링으로 묻는다(TS ADOPTED_POLL_MS).
@@ -1156,6 +1172,9 @@ pub fn spawn_server_link(
             fn retire(&self, e: &crate::runner_ledger::RunnerLedgerEntry) {
                 // 회수 중 표에 적고(장부·announce·이관 보류) 시작 시각이 같을 때만 SIGTERM(s21c-2c-2b retiring 2/2).
                 self.runners.retire(e);
+            }
+            fn note_unconfirmed(&self, e: &crate::runner_ledger::RunnerLedgerEntry) {
+                self.runners.note_unconfirmed(e);
             }
             fn link_expect(&self, runner_id: &str, agent_id: &str, secret: &str) {
                 self.link.expect(runner_id, agent_id, secret);
@@ -1345,9 +1364,11 @@ pub fn spawn_server_link(
             account_pools_complete,
             account_pools_removed,
             pool_harnesses,
+            unconfirmed_runners,
             ..
         } = &mut hello
         {
+            *unconfirmed_runners = crate::hello::unconfirmed_of(&runners_state.runners);
             *pool_harnesses = Some(
                 crate::hello::pool_turn_harnesses(extra_on)
                     .map(str::to_string)

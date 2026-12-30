@@ -428,6 +428,7 @@ mod tests {
             account_pool_sizes: None,
             account_pools_complete: None,
             account_pools_removed: None,
+            unconfirmed_runners: None,
             pool_harnesses: None,
         }
     }

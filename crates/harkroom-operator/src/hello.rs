@@ -3,8 +3,9 @@
 //! hello 는 연결·재연결마다 새로 만든다 — 그 사이 러너가 바뀌었거나 사람이 하네스를 설치·로그인했을 수 있고,
 //! 그 사실이 다음 hello 에 실려야 서버의 배정이 통한다.
 //!
-//! **아직 옮기지 않은 것**: 회수 중 세대(retiring) 러너의 announce(러너 표에 그 개념이 아직 없다 — s21c adoptRunner 와 함께),
-//! `sessions`(러너 링크 다중화기 — s21b 전까지 빈 배열). harness 별 `models` 는 G5 에서 옮겼다 — `harness_models.rs` 가 재고 serve.rs 가 싣는다.
+//! `runners` 에는 표의 러너와 **회수 중(물러나는) 러너**가 함께 실린다([`announce_of`]). 끝났는지 확인하지 못한 러너는
+//! `unconfirmedRunners` 에 따로 실린다([`unconfirmed_of`]) — 서버는 두 목록 모두에 없는 러너만 끝난 것으로 읽는다.
+//! `sessions` 는 러너 링크 다중화기가 아는 세션이고, harness 별 `models` 는 `harness_models.rs` 가 재고 serve.rs 가 싣는다.
 
 #[cfg(not(windows))]
 use std::io::Read;
@@ -43,6 +44,20 @@ pub fn announce_of(table: &RunnerTable) -> Vec<RunnerAnnounce> {
             }),
     );
     out
+}
+
+/// 끝났는지 확인하지 못한 러너들 — [`announce_of`] **뒤에** 부른다(표에서 이쪽으로 옮겨 온 러너를 놓치지 않는다). 없으면 None.
+pub fn unconfirmed_of(table: &RunnerTable) -> Option<Vec<RunnerAnnounce>> {
+    let out: Vec<RunnerAnnounce> = table
+        .unconfirmed_runners()
+        .into_iter()
+        .map(|(agent_id, pid, runner_id)| RunnerAnnounce {
+            agent_id,
+            runner_id,
+            pid: i64::from(pid),
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// `capabilities` — `{ agentIds, harnesses }`. agentIds 는 **이 커뮤니티의** 로컬 에이전트 키다(다른 커뮤니티 것을 싣지 않는다).
@@ -161,6 +176,8 @@ pub fn build_hello_labeled(
         account_pool_sizes: None,
         account_pools_complete: None,
         account_pools_removed: None,
+        // 러너 표를 아는 쪽(serve)이 채운다.
+        unconfirmed_runners: None,
         // C1b — 이 판의 러너는 claude·codex 풀 계정을 턴마다 바꿔 돌린다. 플래그를 켠 기기는 serve 가 나머지까지 채운다.
         pool_harnesses: Some(pool_turn_harnesses(false).map(str::to_string).collect()),
     }

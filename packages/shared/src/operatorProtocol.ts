@@ -54,15 +54,20 @@ export type OperatorToServerFrame =
        * 옛 오퍼레이터는 싣지 않고, 버전을 모르는 오퍼레이터도 싣지 않는다 — 서버는 없음을
        * "모른다"로 적는다(빈 문자열 같은 거짓 값을 보내지 않는다).
        */
-      version?: string }
+      version?: string;
+      /** 끝났는지 확인하지 못한 러너들 — 아직 살아 있을 수 있다. 비었으면 싣지 않는다. */
+      unconfirmedRunners?: RunnerAnnounce[] }
   /** `missingMcp` — 이 기기에 정의가 없어 빼고 띄운 MCP 서버 이름들. 없으면 싣지 않는다. */
   | { type: 'runner.started'; agentId: string; runnerId: string; missingMcp?: string[] }
   /**
    * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator, operator_owner_unknown,
    * mcp_config_write_failed. 옛 오퍼레이터는 mcp_server_missing:<이름> 도). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를
    * 에이전트에 붙여 화면에 보이게(`OperatorHub.refusalOf`).
+   *
+   * `unconfirmed: true` 면 끝난 것을 확인하지 못했다 — 표에서 뺐을 뿐 아직 살아 있을 수 있다(`agentId` 를 함께 준다).
+   * 확인되면 같은 `runnerId` 로 이 칸 없이 한 번 더 낸다.
    */
-  | { type: 'runner.exited'; runnerId: string; code: number | null; reason?: string; agentId?: string }
+  | { type: 'runner.exited'; runnerId: string; code: number | null; reason?: string; agentId?: string; unconfirmed?: boolean }
   /**
    * 풀 에이전트(`runnerPool: true`)의 러너가 할 일을 마치고 반납됐다 — 깨움(`wake`)이 오면 오퍼레이터가 다시 띄운다.
    * 서버는 이 에이전트를 러너가 내려가 있어도 부를 수 있는 대상으로 본다(그 연결이 살아 있는 동안).
