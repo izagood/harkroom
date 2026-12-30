@@ -414,6 +414,13 @@ pub async fn handle(
                         .await,
                 );
             }
+            if matches!(tool, super::settings::GET | super::settings::CHANGE) {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                let guard = writes.leak.clone();
+                return super::settings::handle(st, guard, &me, tool, &args, op, c).await;
+            }
             if tool == "news.told" {
                 let st = writes.post.as_ref()?;
                 return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
@@ -609,6 +616,7 @@ fn lifecycle_reply(
     // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
     let tools_list =
         crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
+    let tools_list = super::settings::tools_list(tools_list);
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {

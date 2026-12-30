@@ -394,7 +394,16 @@ pub const REGISTRY: &[Switch] = &[
     QUIET_LINE,
     THREAD_PROGRESS,
     FAILURE_REPEAT,
+    SETTING_CHANGE,
 ];
+
+/// `on` 이면 사람이 지정한 에이전트가 하크룸 설정을 바꾸는 판정이 열린다(`setting_judge`). 권한을 넓히는 스위치라 등급은 카드다.
+pub const SETTING_CHANGE: Switch = Switch {
+    key: "HARKROOM_SETTING_CHANGE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
 /// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다([`super::failure_call`]). 에이전트를 저절로 부르게 되므로 등급은 카드다.
@@ -849,7 +858,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 49);
+        assert_eq!(REGISTRY.len(), 50);
+        assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
+        assert_eq!(SETTING_CHANGE.default, "off");
+        assert_eq!(SETTING_CHANGE.grade, Grade::Card);
         assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
         assert_eq!(FAILURE_REPEAT.default, "off");
         assert_eq!(FAILURE_REPEAT.grade, Grade::Card);

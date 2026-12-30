@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { ProviderAccountsSettings } from '../src/components/settings/ProviderAccountsSettings';
-import { ApiError, type ExecCredentialRow, type ExecKeyImpact, type ExecKeyRow } from '../src/lib/api';
+import { ApiError, type ExecCredentialRow, type ExecKeyEdit, type ExecKeyImpact, type ExecKeyRow, type ExecKeySettings } from '../src/lib/api';
 import type { Controller } from '../src/state/controller';
 import { setController } from '../src/state/controller';
 import { useActiveStore } from '../src/state/communities';
@@ -29,6 +29,8 @@ function setup(over: Record<string, unknown> = {}, { isAdmin = false, agents = [
     giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
     disallowAgentExecCredential: vi.fn(async () => undefined),
     replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    execKeySettings: vi.fn(async (_id: string): Promise<ExecKeySettings | null> => null),
+    editExecKey: vi.fn(async (_id: string, _edit: ExecKeyEdit) => ({ id: 'k1' })),
     deleteExecKey: vi.fn(async () => undefined),
     deleteExecCredential: vi.fn(async () => undefined),
     ...over,
@@ -117,6 +119,63 @@ describe('키 넣기', () => {
     expect(document.body.textContent).not.toContain('boom');
   });
 
+  const openCustom = async (over: Record<string, unknown> = {}) => {
+    const api = setup(over, { isAdmin: true });
+    await openAdd();
+    fireEvent.click(screen.getByRole('radio', { name: /직접 정한 주소/ }));
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'https://gw.example.com' } });
+    typeKey();
+    return api;
+  };
+  const typeEnv = (value: string) => fireEvent.change(screen.getByLabelText('추가 설정 (선택)'), { target: { value } });
+
+  it('이름이 무엇이든 추가 설정과 함께 저장한다 — 셸에서 옮긴 export 줄도', async () => {
+    const api = await openCustom();
+    typeEnv('export API_TIMEOUT_MS=600000\nhttps_proxy="http://proxy.example.com"\nMY_CUSTOM_KEY=v');
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    await waitFor(() => expect(api.enterExecKey).toHaveBeenCalledWith(
+      expect.objectContaining({ env: { API_TIMEOUT_MS: '600000', https_proxy: 'http://proxy.example.com', MY_CUSTOM_KEY: 'v' } }), VALUE, [], undefined));
+  });
+
+  it('성립하지 않는 줄은 보내기 전에 줄마다 까닭과 고칠 곳을 말하고, 키 칸을 비우지 않는다', async () => {
+    const api = await openCustom();
+    typeEnv('MAX_THINKING_TOKENS=1\nHARKROOM_TURN_ID=hidden-value\nhidden-word');
+    const note = screen.getByTestId('ai-key-env-note').textContent;
+    expect(note).toMatch(/2번째 줄: HARKROOM_TURN_ID.*하크룸이/);
+    expect(note).toMatch(/3번째 줄이 이름=값 꼴이 아니다/);
+    expect(note).not.toContain('hidden-');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId('ai-key-add'));
+    expect(api.enterExecKey).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('키') as HTMLInputElement).value).toBe(VALUE);
+    typeEnv('MAX_THINKING_TOKENS=1');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ['env: invalid', '추가 설정'], ['baseUrl: invalid', '「주소」 칸'], ['model: invalid', '「모델」 칸'], ['value: invalid', '키는 빈칸 없는'],
+    ['agentIds: invalid', '고른 에이전트'], ['operatorId: invalid', '버전이 다를 수 있다'],
+  ])('서버가 %s 로 거절하면 그 칸을 짚는다 — 서버 문장은 그리지 않는다', async (message, says) => {
+    await openCustom({ enterExecKey: vi.fn(async () => { throw new ApiError(400, 'invalid_request', message); }) });
+    fireEvent.click(screen.getByTestId('ai-key-submit'));
+    const text = (await screen.findByTestId('ai-key-add-failed')).textContent;
+    expect(text).toContain(says);
+    expect(text).not.toContain('invalid');
+  });
+
+  it('모델이나 키에 빈칸이 있으면 보내기 전에 그 칸에서 말한다', async () => {
+    await openCustom();
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    expect(screen.getByText(/모델은 빈칸 없는/).textContent).toContain('✗');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
+    expect(screen.getByText(/키 안에 빈칸/).textContent).toContain('✗');
+    fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gw.example.com' } });
+    expect(screen.getByText(/https:\/\/ 주소를 넣는다/).textContent).toContain('✗');
+    expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('직접 정한 주소는 관리자에게만 보인다', async () => {
     setup();
     await openAdd();
@@ -196,11 +255,11 @@ describe('저장된 키', () => {
     expect(api.execKeys).toHaveBeenCalledTimes(2);
   });
 
-  it('바꾸기는 값만 보내고 칸을 비운다 · 지우기는 확인을 거친다', async () => {
+  it('설정 길이 없는 서버에서는 고치기가 키만 바꾼다 · 지우기는 확인을 거친다', async () => {
     const api = setup({ execKeys: vi.fn(async () => [key({ agentIds: ['a1'] })]) });
-    fireEvent.click(await screen.findByRole('button', { name: 'Anthropic API 키 키 바꾸기' }));
-    fireEvent.change(screen.getByLabelText(/새 키/), { target: { value: VALUE } });
-    fireEvent.click(screen.getByRole('button', { name: '바꾸기' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Anthropic API 키 설정 고치기' }));
+    fireEvent.change(await screen.findByLabelText('새 키'), { target: { value: VALUE } });
+    fireEvent.click(screen.getByTestId('key-edit-save'));
     await waitFor(() => expect(api.replaceExecKey).toHaveBeenCalledWith('k1', VALUE));
     await screen.findByTestId('ai-key-note-k1');
     expect(document.body.innerHTML).not.toContain(VALUE);
@@ -210,6 +269,121 @@ describe('저장된 키', () => {
     expect(api.deleteExecKey).not.toHaveBeenCalled();
     fireEvent.click(within(band).getByRole('button', { name: '지우기' }));
     await waitFor(() => expect(api.deleteExecKey).toHaveBeenCalledWith('k1'));
+  });
+});
+
+describe('넣은 키 고치기', () => {
+  const NOW: ExecKeySettings = { provider: 'custom', custom: true, baseUrl: 'https://gw.example.com', model: 'm-1', envNames: ['MAX_THINKING_TOKENS', 'MY_SETTING'] };
+  const custom = key({ provider: 'custom', baseUrl: NOW.baseUrl, agentIds: ['a1'] });
+  const open = async (over: Record<string, unknown> = {}, opts: { isAdmin?: boolean } = { isAdmin: true }) => {
+    const api = setup({ execKeys: vi.fn(async () => [custom]), execKeySettings: vi.fn(async () => NOW), ...over }, opts);
+    fireEvent.click(await screen.findByRole('button', { name: /설정 고치기$/ }));
+    await screen.findByLabelText('새 키 (선택)');
+    return api;
+  };
+  const val = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const save = () => screen.getByTestId('key-edit-save') as HTMLButtonElement;
+  const [URL_, MODEL, ENV, KEY] = ['주소', '모델 (선택)', '추가 설정 (선택)', '새 키 (선택)'];
+  /** 키를 꼭 넣어야 할 때의 라벨. */
+  const KEY_NEEDED = '새 키';
+
+  it('지금 값이 채워진 채 열리고, 바뀐 칸만 보낸다 — 키를 비우면 키는 보내지 않는다', async () => {
+    const api = await open();
+    expect([val(URL_), val(MODEL), val(ENV), val(KEY)]).toEqual([NOW.baseUrl, 'm-1', 'MAX_THINKING_TOKENS=••••••\nMY_SETTING=••••••', '']);
+    expect(save().disabled).toBe(true);
+    type(MODEL, 'm-2');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { model: 'm-2' }));
+    expect((await screen.findByTestId('ai-key-note-k1')).textContent).toContain('다음 턴부터');
+  });
+
+  it('가려진 값은 유지로 보내고, 지운 줄은 빠지고, 가림 글자를 값으로 보내지 않는다', async () => {
+    const api = await open();
+    type(ENV, 'MY_SETTING=••••••\nDISABLE_TELEMETRY=1');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { env: { MY_SETTING: null, DISABLE_TELEMETRY: '1' } }));
+    cleanup();
+    await open();
+    type(ENV, 'RENAMED=••••••');
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('✗ RENAMED');
+    expect(save().disabled).toBe(true);
+  });
+
+  it('주소를 바꾸면 키와 가려진 자유 이름의 값을 다시 받는다', async () => {
+    const api = await open();
+    type(URL_, 'https://new.example.com');
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('✗ MY_SETTING');
+    type(ENV, 'MAX_THINKING_TOKENS=••••••');
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('주소를 바꾸려면 그 주소에서 쓸 키를');
+    expect(save().disabled).toBe(true);
+    type(KEY_NEEDED, VALUE);
+    expect(val(KEY_NEEDED)).toBe(VALUE);
+    expect(screen.getByTestId('key-edit-k1').textContent).not.toContain('비워 두면 지금 키');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { baseUrl: 'https://new.example.com', env: { MAX_THINKING_TOKENS: null }, value: VALUE }));
+  });
+
+  it('자유 이름의 추가 설정을 적으면 키를 다시 받는다', async () => {
+    await open();
+    type(ENV, 'MAX_THINKING_TOKENS=••••••\nMY_SETTING=new');
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('MY_SETTING 값을 적으려면 키도');
+    expect(save().disabled).toBe(true);
+    type(KEY_NEEDED, VALUE);
+    expect(val(KEY_NEEDED)).toBe(VALUE);
+    expect(save().disabled).toBe(false);
+  });
+
+  it.each([['뒤에 이어 적기', '••••••16000'], ['점 하나 지우기', '•••••'], ['점 하나 더하기', '•••••••'], ['앞에 적기', '16000••••••']])('가려진 값을 일부만 고치면 저장을 막는다: %s', async (_, bad) => {
+    const api = await open();
+    type(ENV, `MAX_THINKING_TOKENS=${bad}\nMY_SETTING=••••••`);
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('✗ MAX_THINKING_TOKENS — 가려진 점을 모두 지우고');
+    expect(screen.getByLabelText(ENV).getAttribute('aria-invalid')).toBe('true');
+    expect(save().disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId('key-edit-k1'));
+    expect(api.editExecKey).not.toHaveBeenCalled();
+    type(ENV, 'MAX_THINKING_TOKENS=16000\nMY_SETTING=••••••');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { env: { MAX_THINKING_TOKENS: '16000', MY_SETTING: null } }));
+  });
+
+  it('주소를 바꿔 값을 이어 쓸 수 없으면 「그대로 두면 지금 값을 쓴다」고 말하지 않는다', async () => {
+    await open();
+    const text = () => screen.getByTestId('key-edit-k1').textContent;
+    expect(text()).toContain('그대로 두면 지금 값을 쓴다');
+    type(URL_, 'https://new.example.com');
+    expect(text()).toContain('이 값은 이어 쓰지 않는다');
+    expect(text()).not.toContain('그대로 두면 지금 값을 쓴다');
+    type(ENV, 'MAX_THINKING_TOKENS=••••••\nMY_SETTING=new');
+    expect(text()).toContain('그대로 두면 지금 값을 쓴다');
+  });
+
+  it.each(['has space', 'two\tparts'])('키에 빈칸이 있으면 보내기 전에 말한다: %j', async (bad) => {
+    await open();
+    type(KEY, bad);
+    expect(screen.getByLabelText(KEY).getAttribute('aria-invalid')).toBe('true');
+    expect(save().disabled).toBe(true);
+  });
+
+  it('실패하면 까닭을 말하고 적은 것을 지우지 않는다', async () => {
+    await open({ editExecKey: vi.fn(async () => { throw new ApiError(400, 'invalid', 'model: invalid'); }) });
+    type(MODEL, 'm-9');
+    type(KEY, VALUE);
+    fireEvent.click(save());
+    expect((await screen.findByTestId('key-edit-failed')).textContent).toContain('바뀐 것은 없다');
+    expect([val(MODEL), val(KEY)]).toEqual(['m-9', VALUE]);
+  });
+
+  it('관리자가 아니면 키만 바꾼다 · 회사 키도 키만이다', async () => {
+    await open({}, { isAdmin: false });
+    expect(screen.queryByLabelText(URL_)).toBeNull();
+    expect(screen.getByTestId('key-edit-k1').textContent).toContain('관리자만');
+    cleanup();
+    const api = await open({ execKeySettings: vi.fn(async () => ({ provider: 'anthropic', custom: false, baseUrl: 'https://api.anthropic.com', model: null, envNames: [] })) });
+    expect(screen.queryByLabelText(URL_)).toBeNull();
+    type(KEY, VALUE);
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { value: VALUE }));
   });
 });
 
@@ -366,17 +540,17 @@ describe('답을 못 받았을 때와 생길 일을 모를 때', () => {
     await waitFor(() => expect(document.activeElement).toBe(edit));
   });
 
-  it('키 바꾸기는 키 칸에 포커스가 가고 Esc 로 닫히며, 답을 못 받으면 옛 키가 그대로라고 하지 않는다', async () => {
+  it('설정 고치기는 첫 칸에 포커스가 가고 Esc 로 닫히며, 답을 못 받으면 옛 키가 그대로라고 하지 않는다', async () => {
     setup({ execKeys: vi.fn(async () => [key()]), replaceExecKey: vi.fn(async () => { throw new Error('down'); }) });
-    const open = within(await screen.findByTestId('ai-key-k1')).getByRole('button', { name: /키 바꾸기/ });
+    const open = within(await screen.findByTestId('ai-key-k1')).getByRole('button', { name: /설정 고치기$/ });
     fireEvent.click(open);
-    const input = within(screen.getByTestId('ai-key-replace-k1')).getByLabelText(/새 키/);
-    expect(document.activeElement).toBe(input);
+    const input = await screen.findByLabelText('새 키');
+    await waitFor(() => expect(document.activeElement).toBe(input));
     fireEvent.change(input, { target: { value: VALUE } });
-    fireEvent.submit(screen.getByTestId('ai-key-replace-k1'));
-    await waitFor(() => expect(screen.getByTestId('ai-key-replace-k1').textContent).toContain('바뀌었는지 모른다'));
+    fireEvent.submit(screen.getByTestId('key-edit-k1'));
+    await waitFor(() => expect(screen.getByTestId('key-edit-k1').textContent).toContain('고쳐졌는지 모른다'));
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(screen.queryByTestId('ai-key-replace-k1')).toBeNull();
+    expect(screen.queryByTestId('key-edit-k1')).toBeNull();
     expect(document.activeElement).toBe(open);
   });
 });

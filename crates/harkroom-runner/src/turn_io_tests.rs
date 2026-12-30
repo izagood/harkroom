@@ -461,3 +461,21 @@ fn without_new_code_strips_the_canceled_code() {
     let old = without_new_code(&new).expect("코드를 빼고 다시 보낸다");
     assert_eq!((old.code, old.mention_id), (None, Some("m1".into())));
 }
+
+/// 앱이 서버보다 먼저 새 판이 되면 서버는 모르는 `laneCode` 의 알림을 통째로 거절한다 — 접은 코드로 다시 보낸다.
+#[test]
+fn without_new_code_folds_only_the_new_lane_code() {
+    let new = FailOpts {
+        code: Some("provider_lane".into()),
+        lane_code: Some("model_unreachable".into()),
+        ..FailOpts::default()
+    };
+    let old = without_new_code(&new).expect("접은 코드로 다시 보낸다");
+    assert_eq!(old.code.as_deref(), Some("provider_lane"));
+    assert_eq!(old.lane_code.as_deref(), Some("unknown"));
+    let known = FailOpts {
+        lane_code: Some("relay_unavailable".into()),
+        ..new
+    };
+    assert_eq!(without_new_code(&known), None);
+}

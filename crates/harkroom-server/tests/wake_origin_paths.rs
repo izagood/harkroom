@@ -275,7 +275,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/turn_lease.rs", 2, 0, 2),
         // 예약 넣기 — 목적 다시 알림(끝난 턴의 일)·한도 대기(멈춘 턴의 일).
         ("src/core/objective_loop.rs", 1, 0, 1),
-        ("src/core/quota_wait.rs", 1, 0, 1),
+        ("src/core/quota_wait.rs", 2, 0, 1),
         // 시험 행에 연 턴의 일을 적고, 읽어서 결과 알림의 예약에 옮긴다.
         ("src/core/switch_trial.rs", 3, 0, 2),
         // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
@@ -288,6 +288,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_resume.rs", 8, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
         ("src/core/decide_stage.rs", 1, 0, 0),
+        // 임대의 일을 읽기만 한다 — 설정 변경이 지정한 사람의 요청에서 이어졌는지 판정할 때.
+        ("src/core/setting_judge.rs", 1, 0, 0),
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
         ("src/core/others_spoke.rs", 2, 0, 0),
         // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.

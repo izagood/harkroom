@@ -347,7 +347,7 @@ pub enum ComboMount {
         base_url: String,
         path: PathBuf,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
     },
 }
 
@@ -408,7 +408,7 @@ pub fn mount_combo(
                 Some(_) => return Err("combo_bad_answer".into()),
             };
             let env = match parsed.get("env") {
-                None | Some(Value::Null) => Vec::new(),
+                None | Some(Value::Null) => Default::default(),
                 Some(v) => harkroom_proto::exec_key_env::parse_env(v)
                     .ok_or_else(|| "combo_bad_answer".to_string())?,
             };
@@ -462,6 +462,18 @@ pub fn report_combo_limit(
         // H12-A — 서버 풀 없이 기기 로그인으로 돈 턴. 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 적는다.
         None => body.insert("local".into(), Value::Bool(true)),
     };
+    post_limit(lease, post, body)
+}
+
+/// 이 기기에서 그 임대의 키 줄이 가리키는 모델 서버에 닿지 못한다고 알린다 — 줄은 서버가 임대에서 읽고, 비켜 둘 시간도 서버가
+/// 정한다. 이 까닭을 모르는 옛 서버는 400 이라 `Err` 다.
+pub fn report_unreachable(lease: &TurnLease, post: Post<'_>) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("unreachable".into()));
+    post_limit(lease, post, body)
+}
+
+fn post_limit(lease: &TurnLease, post: Post<'_>, body: Map<String, Value>) -> Result<bool, String> {
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
@@ -1210,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn combo_mount_carries_a_custom_model_and_allowed_env_only() {
+    fn combo_mount_carries_a_custom_model_and_any_env_name() {
         let b = base("combo-extra");
         let root = SecretsRoot {
             root: b.join("turn-secrets"),
@@ -1219,20 +1231,23 @@ mod tests {
             Ok((
                 200,
                 combo_answer(
-                    json!({"model": "vendor/m-1", "env": {"MAX_THINKING_TOKENS": "16000"}}),
+                    json!({"model": "vendor/m-1", "env": {"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"}}),
                 ),
             ))
         };
         match mount_combo(&lease(), &root, &post, &|_| {}).unwrap() {
             ComboMount::Key { model, env, .. } => {
                 assert_eq!(model.as_deref(), Some("vendor/m-1"));
-                assert_eq!(env, vec![("MAX_THINKING_TOKENS".into(), "16000".into())]);
+                assert_eq!(
+                    env.to_json(),
+                    json!({"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"})
+                );
             }
             other => panic!("{other:?}"),
         }
         for bad in [
-            json!({"env": {"LD_PRELOAD": "/x.so"}}),
-            json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+            json!({"env": {"HARKROOM_TURN_ID": "x"}}),
+            json!({"env": {"A=B": "x"}}),
             json!({"model": "a b"}),
         ] {
             let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
@@ -1264,7 +1279,7 @@ mod tests {
                 base_url: "https://combo.example.com/v1".into(),
                 path: path.clone(),
                 model: None,
-                env: Vec::new(),
+                env: Default::default(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());

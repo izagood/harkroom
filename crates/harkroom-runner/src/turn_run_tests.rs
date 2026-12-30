@@ -132,6 +132,7 @@ fn files(w: &World) -> TurnFiles {
         mcp_config_path: w.turn_cfg.clone(),
         opencode_turn_config: None,
         owned_turn_config: None,
+        lane_shell_env: None,
     };
     TurnFiles::of(&plan, &w.root, "t1")
 }

@@ -1851,6 +1851,19 @@ export class ApiClient {
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
     return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/value`, { value });
   }
+  /** 넣은 키의 지금 설정 — 키 주인만. 값은 오지 않고 추가 설정도 이름만 온다. 길이 없는 서버(404)는 null 이다. */
+  async execKeySettings(credentialId: string): Promise<ExecKeySettings | null> {
+    try {
+      return await this.req<ExecKeySettings>('GET', `/exec/keys/${encodeURIComponent(credentialId)}/settings`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+  /** 넣은 키 고치기 — 보낸 칸만 바뀐다. 줄·순서·쓰는 에이전트는 그대로다. */
+  editExecKey(credentialId: string, edit: ExecKeyEdit): Promise<{ id: string }> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/settings`, edit);
+  }
   /**
    * 등록하며 받은 모델 이름 목록을 그 키에 적는다(`fetchKeyModels`). `baseUrl` 은 목록을 받은 주소다 — 저장된 주소와 다르면 서버가 버린다.
    * 이 길이 없는 서버(404)면 `false` 이고, 목록은 다음 턴을 기다린다.
@@ -2341,5 +2354,9 @@ export interface ExecKeyGiven {
   /** 보낸 기기가 그 줄에 적혀 있나(서버 0.5.710~). 200·201 만으로는 모른다 — 없거나 거짓이면 적혔다고 말하지 않는다. */
   deviceRecorded?: boolean;
 }
+/** `GET /exec/keys/{id}/settings`. `custom` 이 거짓이면(회사 키) 고칠 것은 키 값뿐이다. */
+export interface ExecKeySettings { provider: string; custom: boolean; baseUrl: string; model: string | null; envNames: string[] }
+/** 빠진 칸은 그대로 둔다. `model: null` = 비운다 · `env` 는 통째로 바꾸되 값이 null 인 이름은 저장된 값 그대로 · 주소를 바꾸면 `value` 가 있어야 한다. */
+export interface ExecKeyEdit { baseUrl?: string; model?: string | null; env?: Record<string, string | null>; value?: string }
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 

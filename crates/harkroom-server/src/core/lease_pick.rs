@@ -91,6 +91,8 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
         super::cred_tier::harness_pick_enabled(),
     );
     let mut route_now: Option<super::cred_route::Now> = None;
+    // 어느 단계도 못 쓰고 정한 줄이 다른 기기의 것일 때 대신 적을 이 기기의 한도 줄(기동 답과 같다).
+    let mut limited = None;
     let tiered = match super::cred_tier::mode() {
         None => None,
         Some(mode) => {
@@ -129,6 +131,13 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         &rows,
                         &tier,
                     ));
+                    if tier == super::cred_tier::Tier::Exhausted {
+                        limited = super::cred_tier::limited_line(
+                            &rows,
+                            t.operator_id,
+                            Some(t.channel_id),
+                        );
+                    }
                     (mode == super::cred_tier::Mode::On).then_some(tier)
                 }
                 Ok(None) => None,
@@ -158,8 +167,8 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             Ok(Ok(chosen))
         }
         // 어느 단계도 못 쓰면 정한 줄 하나를 그대로 적는다 — 그 줄이 한도면 턴이 한도에 닿아 한도 대기 길이 받는다.
-        // 다음 줄로 걷지 않는다: 단계 고르기가 이미 목록 전부를 못 쓴다고 봤다.
-        Some(super::cred_tier::Tier::Exhausted) | None => {
+        // 다음 줄로 걷지 않는다: 단계 고르기가 이미 목록 전부를 못 쓴다고 봤다. 정한 줄이 다른 기기의 것이면 이 기기의 한도 줄이다.
+        exhausted @ (Some(super::cred_tier::Tier::Exhausted) | None) => {
             super::agent_exec_credential::resolve_and_judge_on(
                 &mut sp,
                 t.agent_id,
@@ -168,7 +177,13 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                 Some(t.channel_id),
             )
             .await
-            .map(|j| j.verdict)
+            .map(|j| match (j.verdict, limited) {
+                (Err(d), Some((c, h))) if exhausted.is_some() && d.off_device() => {
+                    picked_harness = multi.then_some(h);
+                    Ok(c)
+                }
+                (v, _) => v,
+            })
         }
     };
     let verdict = match picked_res {

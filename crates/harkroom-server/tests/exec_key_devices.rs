@@ -2,6 +2,7 @@
 //!
 //! - 고르지 않은 기기는 그 키로 턴을 시작하지 않고, 임대가 있어도 키를 못 받는다. 같은 에이전트의 구독 풀 줄은 그대로다.
 //! - 고른 기기가 모두 꺼지면 고르지 않은 기기로 넓히지 않고 다음 단계로 넘긴다.
+//! - 구독이 한도에 닿아 키로 넘어갈 때도 고른 기기에서만 넘어간다. 키의 주소·모델·값을 고쳐도 고른 기기는 그대로다.
 //! - 327 앞부터 있던 안 고른 줄은 고를 때까지 전처럼 돌고, 한 번 고르면 되돌아가지 않는다. 새 줄은 고를 때까지 닫혀 있다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
@@ -623,4 +624,94 @@ async fn nothing_is_blocked_until_the_switch_is_on() {
             "{value}"
         );
     }
+}
+
+/// 구독이 앞 단계다. 두 기기 모두 한도에 닿으면 고른 기기만 키로 넘어가고, 고르지 않은 기기는 기다리거나 한도 줄에 남는다.
+#[tokio::test]
+async fn an_exhausted_subscription_moves_to_the_key_only_on_a_chosen_device() {
+    let Some(e) = setup().await else { return };
+    // 기본 줄은 키 그대로 둔다 — 쓸 줄이 하나도 없을 때 정한 줄(키)로 돌아가도 고르지 않은 기기에는 키가 없어야 한다.
+    for (line, tier) in [(&e.sub, "1"), (&e.key, "2")] {
+        run(
+            &e.pool,
+            "update agent_exec_credential set tier = $2::int, position = $2::int where credential_id = $1::uuid",
+            &[line, tier],
+        )
+        .await;
+    }
+    e.choose(&[&e.a]).await.unwrap();
+    assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("sub", "sub"));
+    for d in [&e.a, &e.b] {
+        run(
+            &e.pool,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until) \
+             values ($1::uuid, $2::uuid, 'quota', now() + interval '1 hour')",
+            &[&e.sub, d],
+        )
+        .await;
+    }
+    assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("key", "wait"));
+    ct::enable(ct::Mode::On);
+    assert_eq!(e.key_on("kd-a", &e.a).await.1["kind"], json!("key"));
+    let (_, body) = e.key_on("kd-b", &e.b).await;
+    assert_ne!(body["kind"], json!("key"), "{body}");
+    // 고른 기기가 꺼져도 B 로 넓히지 않는다 — 한도에 닿은 구독으로 답해 한도 대기 길이 받는다.
+    e.seen(&e.a, "10 minutes").await;
+    assert_eq!(e.pick(&e.b).await, "none");
+    let (s, body) = e.key_on("kd-b", &e.b).await;
+    assert_eq!((s, &body["kind"]), (200, &json!("pool")), "{body}");
+    // B 도 고르면 그때 키다.
+    e.choose(&[&e.a, &e.b]).await.unwrap();
+    assert_eq!(e.key_on("kd-b", &e.b).await.1["kind"], json!("key"));
+}
+
+/// 넣은 키의 주소·모델·값을 고쳐도(`PUT /exec/keys/{id}/settings`) 고른 기기는 그대로다.
+#[tokio::test]
+async fn editing_the_key_keeps_the_chosen_devices() {
+    use harkroom_server::core::{exec_key_central, exec_key_edit as ed, exec_key_enter as ke};
+    let Some(e) = setup().await else { return };
+    exec_key_central::enable();
+    run(&e.pool, "update secret set exec_entered = true", &[]).await;
+    e.choose(&[&e.a]).await.unwrap();
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let st = ke::load_state(e.pool.clone(), trust)
+        .await
+        .unwrap()
+        .unwrap();
+    let me = Account {
+        id: e.owner.clone(),
+        handle: "kd-owner".into(),
+        display_name: "kd-owner".into(),
+        kind: "human".into(),
+        is_admin: true,
+        role: "admin".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let auth = Auth {
+        account: Some(me.clone()),
+        via: Some(Via::Session),
+        ..Auth::default()
+    };
+    let to = json!({"baseUrl": "https://new.example.com/v1", "model": "m-2"});
+    let done = ed::edit(
+        &st,
+        &me,
+        &auth,
+        &e.key,
+        &ed::parse(&to).unwrap(),
+        Some(b"key-two"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.fields, ["baseUrl", "model", "value"]);
+    assert_eq!(e.status(&e.a).await.0, json!([e.a]));
+    assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("key", "wait"));
+    let (s, body) = e.key_on("kd-a", &e.a).await;
+    assert_eq!(
+        (s, &body["baseUrl"]),
+        (200, &json!("https://new.example.com/v1"))
+    );
+    assert_eq!(e.key_on("kd-b", &e.b).await.0, 403);
 }

@@ -502,6 +502,28 @@ fn prepare_trusts_in_attempt_account_folder() {
     );
 }
 
+/// API 키 턴: 전용 폴더가 비어 있어도 띄우기 전 준비가 첫 실행 표시와 신뢰를 함께 적는다 — 없으면 첫 턴이 테마 선택 화면에 선다.
+#[test]
+fn prepare_marks_first_run_done_in_api_key_folder() {
+    let w = world("lane-onboard");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    let ws = w.root.join("ws3");
+    p.new_workspace_dir = ws.to_string_lossy().into_owned();
+    let lane = crate::account_lane::provider_lane_account(&p.state_dir);
+    crate::account_lane::ensure_lane_dir(&lane.config_dir).unwrap();
+
+    p.prepare(&target(), Some(&lane), true, "t-1").unwrap();
+
+    let doc = read_json(&lane.config_dir.join(".claude.json"));
+    assert_eq!(doc["hasCompletedOnboarding"], json!(true));
+    assert_eq!(
+        doc["projects"][ws.to_str().unwrap()]["hasTrustDialogAccepted"],
+        json!(true)
+    );
+}
+
 // ── T3: PTY 옵션은 이 시도의 값으로 ─────────────────────────────────────────────
 
 fn ws_dir(tag: &str) -> PathBuf {

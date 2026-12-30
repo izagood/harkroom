@@ -157,6 +157,7 @@ async fn choose_line(
     wait_off_device: bool,
 ) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
     use super::cred_tier::StartupGuide;
+    let mut limited = None;
     match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
         .await?
     {
@@ -164,6 +165,7 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
+        Some(StartupGuide::Limited(c, h)) => limited = Some((c, h)),
         _ => {}
     }
     let judged =
@@ -172,8 +174,17 @@ async fn choose_line(
     // 없어도 이 기기에서 쓸 구독이 목록에 있으면 그 줄이다. 없으면 기본 줄의 판정(거절 포함) 그대로다. 기본이 키 줄이면 바꾸지 않는다.
     if root.is_none()
         && !matches!(judged.verdict, Ok(xc::Chosen::Key { .. }))
-        && let Some((c, h)) =
+        && let Some((line, is_limited)) =
             super::cred_tier::threadless_guide(&st.write, agent_id, operator_id).await?
+    {
+        if !is_limited {
+            return Ok((Ok(line.0), line.1, false));
+        }
+        limited = Some(line);
+    }
+    // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
+    if let (Err(d), Some((c, h))) = (&judged.verdict, limited)
+        && d.off_device()
     {
         return Ok((Ok(c), h, false));
     }
@@ -220,7 +231,7 @@ pub enum Answer {
         secret_id: String,
         base_url: String,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
         /// 내준 키의 판.
         version: i32,
         reveal: zeroize::Zeroizing<String>,
@@ -295,6 +306,65 @@ async fn lease_credential(w: &PgPool, lease_id: &str) -> sqlx::Result<Option<Str
     )
 }
 
+/// 키 줄의 지금 주소·모델·env 와 살아 있는 키 판 — 한 문장이라 한 순간의 짝이다. `$1` 자격 줄 · `$2` 비밀.
+const LINE_NOW_SQL: &str = "select k.base_url, k.model, k.env::text, \
+            (select max(v.version) from secret_version v \
+              where v.secret_id = k.secret_id and v.revoked_at is null and v.sealed is not null) \
+       from exec_credential c join exec_key_link k on k.id = c.key_link_id \
+      where c.id = $1::uuid and k.secret_id = $2::uuid";
+
+/// [`LINE_NOW_SQL`] 의 (주소, 모델, env, 키 판).
+type LineNow = (String, Option<String>, Option<String>, Option<i32>);
+
+/// 고른 키 줄의 값을 꺼낸다. 줄을 읽은 뒤 그 설정이나 키가 바뀌었으면 꺼낸 값을 버리고 `None` — 주소와 키는 늘 같은 때의 짝으로
+/// 나간다. `line` 은 읽어 둔 (주소, 비밀, 모델, env).
+#[allow(clippy::too_many_arguments)]
+async fn reveal_line(
+    st: &AgentSecretRevealState,
+    agent_id: &str,
+    operator_id: &str,
+    lease: &super::agent_secret_reveal::Lease,
+    credential_id: &str,
+    line: (
+        &str,
+        &str,
+        &Option<String>,
+        &super::exec_key_enter::StoredEnv,
+    ),
+    now_ms: i64,
+    now: &str,
+) -> sqlx::Result<Option<Revealed>> {
+    let (base_url, secret_id, model, env) = line;
+    let revealed = reveal_with(
+        st,
+        st.keyring.as_ref(),
+        agent_id,
+        operator_id,
+        Some(lease.clone()),
+        Sel::Id(secret_id),
+        true,
+        now_ms,
+        now,
+    )
+    .await?;
+    let Revealed::Ok { version, .. } = &revealed else {
+        return Ok(Some(revealed));
+    };
+    let cur: Option<LineNow> = sqlx::query_as(LINE_NOW_SQL)
+        .bind(credential_id)
+        .bind(secret_id)
+        .fetch_optional(&st.write)
+        .await?;
+    let same = cur.is_some_and(|(url, m, e, v)| {
+        // 읽어 둔 주소는 판정이 정규화한 것이다 — 같은 꼴로 견준다.
+        super::exec_combo::base_url_ok(&url).as_deref() == Some(base_url)
+            && m == *model
+            && v == Some(*version)
+            && super::exec_key_enter::StoredEnv::read(e.as_deref()).as_ref() == Some(env)
+    });
+    Ok(same.then_some(revealed))
+}
+
 /// 임대 값의 줄로 답한다(X3a) — 고르지 않고, 그 줄을 지금 조건(허용 목록·기기 주인·폐기·하네스·채널)으로 다시 판정만 한다.
 ///
 /// - 임대 줄이 정본이다(P1 s45). 사람·에이전트가 고른 스레드 자격은 발급 때 이미 봤고, 발급 뒤 바꾼 것은 다음 턴부터 따른다.
@@ -315,67 +385,83 @@ async fn turn_leased(
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
-    let row = {
-        let mut c = st.write.acquire().await?;
-        xc::resolve_id_on(&mut c, agent_id, &root, operator_id, credential_id).await?
-    };
-    let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
-        Err(d) => return Ok(Answer::Refused(d)),
-        Ok(xc::Chosen::Key {
-            base_url,
-            secret_id,
-            model,
-            env,
-            ..
-        }) => (base_url, secret_id, model, env),
-        Ok(c) => return Ok(Answer::Chosen(c)),
-    };
-    if asker == Asker::OthersNoKey {
-        return Ok(Answer::KeyOwnerOnly);
-    }
-    let others = asker == Asker::Others;
     let credential_id = credential_id.to_owned();
-    let revealed = reveal_with(
-        st,
-        st.keyring.as_ref(),
-        agent_id,
-        operator_id,
-        Some(lease.clone()),
-        Sel::Id(&secret_id),
-        true,
-        now_ms,
-        now,
-    )
-    .await?;
-    Ok(match revealed {
-        Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-        Revealed::Denied(d) => Answer::Secret(d),
-        Revealed::Ok {
-            secret,
-            version,
-            value,
-        } => {
-            if others {
-                super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
-            }
-            Answer::CredentialKey {
-                credential_id,
-                secret_id,
+    let mut edited = false;
+    loop {
+        let row = {
+            let mut c = st.write.acquire().await?;
+            xc::resolve_id_on(&mut c, agent_id, &root, operator_id, &credential_id).await?
+        };
+        let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
+            Err(d) => return Ok(Answer::Refused(d)),
+            Ok(xc::Chosen::Key {
                 base_url,
+                secret_id,
                 model,
                 env,
-                version,
-                reveal: zeroize::Zeroizing::new(reveal_body(
-                    &secret.id,
-                    &secret.name,
-                    &secret.kind,
-                    secret.filename.as_deref(),
-                    version,
-                    value.as_bytes(),
-                )),
-            }
+                ..
+            }) => (base_url, secret_id, model, env),
+            Ok(c) => return Ok(Answer::Chosen(c)),
+        };
+        if asker == Asker::OthersNoKey {
+            return Ok(Answer::KeyOwnerOnly);
         }
-    })
+        let others = asker == Asker::Others;
+        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let revealed = reveal_line(
+            st,
+            agent_id,
+            operator_id,
+            &lease,
+            &credential_id,
+            line,
+            now_ms,
+            now,
+        )
+        .await?;
+        let Some(revealed) = revealed else {
+            // 꺼내는 사이에 줄이 고쳐졌다 — 꺼낸 키를 버리고 한 번만 처음부터 다시 한다.
+            if edited {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            }
+            edited = true;
+            continue;
+        };
+        return Ok(match revealed {
+            Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
+            Revealed::Denied(d) => Answer::Secret(d),
+            Revealed::Ok {
+                secret,
+                version,
+                value,
+            } => {
+                // 추가 env 를 못 열면 그 줄을 쓰지 않는다 — 빠진 채로 돌리지 않는다.
+                let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                };
+                if others {
+                    super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
+                        .await?;
+                }
+                Answer::CredentialKey {
+                    credential_id,
+                    secret_id,
+                    base_url,
+                    model,
+                    env,
+                    version,
+                    reveal: zeroize::Zeroizing::new(reveal_body(
+                        &secret.id,
+                        &secret.name,
+                        &secret.kind,
+                        secret.filename.as_deref(),
+                        version,
+                        value.as_bytes(),
+                    )),
+                }
+            }
+        });
+    }
 }
 
 /// 이 턴이 실제 쓴 자격 줄 id 를 그 임대에 적는다(s307 ②, 마이그레이션 217). 표시용 칸이라 실패해도 턴을 막지 않는다 —
@@ -429,78 +515,93 @@ async fn turn_chosen(
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
     let others = asker == Asker::Others;
-    let (verdict, _, _) = choose_line(
-        st,
-        agent_id,
-        operator_id,
-        Some(&root),
-        Some(&channel),
-        false,
-    )
-    .await?;
-    let (credential_id, base_url, secret_id, model, env) = match verdict {
-        Err(d) => return Ok(Answer::Refused(d)),
-        Ok(xc::Chosen::Key {
-            id,
-            base_url,
-            secret_id,
-            model,
-            env,
-        }) => (id, base_url, secret_id, model, env),
-        Ok(c) => {
-            if let Some(id) = c.id() {
-                record_lease_credential(&st.write, agent_id, &lease_id, id).await;
-            }
-            return Ok(Answer::Chosen(c));
-        }
-    };
-    if asker == Asker::OthersNoKey {
-        return Ok(Answer::KeyOwnerOnly);
-    }
-    let revealed = reveal_with(
-        st,
-        st.keyring.as_ref(),
-        agent_id,
-        operator_id,
-        Some(lease.clone()),
-        Sel::Id(&secret_id),
-        true,
-        now_ms,
-        now,
-    )
-    .await?;
-    Ok(match revealed {
-        // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
-        Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
-        // 부여·채널 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
-        Revealed::Denied(d) => Answer::Secret(d),
-        Revealed::Ok {
-            secret,
-            version,
-            value,
-        } => {
-            if others {
-                super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id).await?;
-            }
-            record_lease_credential(&st.write, agent_id, &lease_id, &credential_id).await;
-            Answer::CredentialKey {
-                credential_id,
-                secret_id,
+    let mut edited = false;
+    loop {
+        let (verdict, _, _) = choose_line(
+            st,
+            agent_id,
+            operator_id,
+            Some(&root),
+            Some(&channel),
+            false,
+        )
+        .await?;
+        let (credential_id, base_url, secret_id, model, env) = match verdict {
+            Err(d) => return Ok(Answer::Refused(d)),
+            Ok(xc::Chosen::Key {
+                id,
                 base_url,
+                secret_id,
                 model,
                 env,
-                version,
-                reveal: zeroize::Zeroizing::new(reveal_body(
-                    &secret.id,
-                    &secret.name,
-                    &secret.kind,
-                    secret.filename.as_deref(),
-                    version,
-                    value.as_bytes(),
-                )),
+            }) => (id, base_url, secret_id, model, env),
+            Ok(c) => {
+                if let Some(id) = c.id() {
+                    record_lease_credential(&st.write, agent_id, &lease_id, id).await;
+                }
+                return Ok(Answer::Chosen(c));
             }
+        };
+        if asker == Asker::OthersNoKey {
+            return Ok(Answer::KeyOwnerOnly);
         }
-    })
+        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let revealed = reveal_line(
+            st,
+            agent_id,
+            operator_id,
+            &lease,
+            &credential_id,
+            line,
+            now_ms,
+            now,
+        )
+        .await?;
+        let Some(revealed) = revealed else {
+            // 꺼내는 사이에 줄이 고쳐졌다 — 꺼낸 키를 버리고 한 번만 처음부터 다시 한다.
+            if edited {
+                return Ok(Answer::Refused(xc::Denial::Unusable));
+            }
+            edited = true;
+            continue;
+        };
+        return Ok(match revealed {
+            // 판정과 읽기 사이에 비밀이 지워졌다 — 이름으로 다시 찾지 않는다.
+            Revealed::Denied(RevealDenial::NotFound) => Answer::Refused(xc::Denial::Unusable),
+            // 부여·채널 등으로 막혔다 — 그 턴은 막힌다. 다른 줄·로컬로 넘어가지 않는다.
+            Revealed::Denied(d) => Answer::Secret(d),
+            Revealed::Ok {
+                secret,
+                version,
+                value,
+            } => {
+                let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                };
+                if others {
+                    super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
+                        .await?;
+                }
+                record_lease_credential(&st.write, agent_id, &lease_id, &credential_id).await;
+                Answer::CredentialKey {
+                    credential_id,
+                    secret_id,
+                    base_url,
+                    model,
+                    env,
+                    version,
+                    reveal: zeroize::Zeroizing::new(reveal_body(
+                        &secret.id,
+                        &secret.name,
+                        &secret.kind,
+                        secret.filename.as_deref(),
+                        version,
+                        value.as_bytes(),
+                    )),
+                }
+            }
+        });
+    }
 }
 
 /// 두 POST 길의 앞머리 — 몸을 읽고 오퍼레이터를 거친 에이전트인지 본다. 돌려주는 것은 (에이전트, 오퍼레이터, 몸).

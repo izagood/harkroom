@@ -896,7 +896,12 @@ impl RunnerLinkHandler for LinkHandler {
                     &alive,
                 ))
             };
-            crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)
+            let path =
+                crate::turn_secrets::mount_for(&lease, root, &post, &|l| eprintln!("{l}"), name)?;
+            match lane_of() {
+                Some(l) => reach_or_unmount(lane, &l.base_url, &[], path),
+                None => Ok(path),
+            }
         };
         // 그 턴의 실행 조합(J2c 「나」) — 임대만 서버에 보낸다. 주소·비밀은 서버가 임대의 스레드에서 고른다.
         let combo_mount = |cause: &str| -> Result<crate::turn_secrets::ComboMount, String> {
@@ -944,7 +949,24 @@ impl RunnerLinkHandler for LinkHandler {
                 }
                 Ok(answer)
             };
-            crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))
+            use crate::turn_secrets::ComboMount;
+            match crate::turn_secrets::mount_combo(&lease, root, &post, &|l| eprintln!("{l}"))? {
+                ComboMount::Key {
+                    base_url,
+                    path,
+                    model,
+                    env,
+                } => {
+                    let path = reach_or_unmount(lane, &base_url, &env, path)?;
+                    Ok(ComboMount::Key {
+                        base_url,
+                        path,
+                        model,
+                        env,
+                    })
+                }
+                none => Ok(none),
+            }
         };
         // 값이 임시 열쇠로 바뀐 턴만 주소도 중계 주소로 바꾼다. 꺼져 있으면 `mount` 와 같은 답이다.
         let rebase = |u: &str| match through.borrow().as_ref().filter(|_| swapped.get()) {
@@ -978,6 +1000,23 @@ impl RunnerLinkHandler for LinkHandler {
                 eprintln!("{l}")
             })
         {
+            return Some(r);
+        }
+        let unreachable = |cause: &str| -> Result<bool, String> {
+            let Some(lease) = lock(&self.leases).lookup_for(runner_id, agent_id, Some(cause))
+            else {
+                return Err("no_lease".into());
+            };
+            let post = |p: &str, body: String| self.server_post(agent_id, p, body);
+            crate::turn_secrets::report_unreachable(&lease, &post)
+        };
+        if let Some(r) = crate::provider_lane_mount::unreachable_report(
+            agent_id,
+            &req,
+            kind,
+            &unreachable,
+            &|l| eprintln!("{l}"),
+        ) {
             return Some(r);
         }
         // 서버가 맡은 MCP 로그인의 턴 토큰 — 값은 임대 폴더로만 나간다.
@@ -1239,6 +1278,25 @@ pub fn sweep_expired_secrets(
         root.drop_lease(id);
     }
     gone.len()
+}
+
+/// 키를 마운트했어도 이 기기에서 모델 서버에 닿지 못하면 키 파일을 지우고 막는다 — 띄우지 않을 턴에 키를 남기지 않는다.
+fn reach_or_unmount(
+    lane: Option<&dyn LanePorts>,
+    base_url: &str,
+    env: &[(String, String)],
+    path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    if lane.is_none_or(|p| p.model_reachable(base_url, env)) {
+        return Ok(path);
+    }
+    if let Err(e) = std::fs::remove_file(&path) {
+        eprintln!(
+            "provider-lane: 닿지 못해 키 파일을 지우다 실패 — {:?}",
+            e.kind()
+        );
+    }
+    Err(crate::model_reach::CODE.into())
 }
 
 fn spawn_lease_sweeper(
@@ -2192,8 +2250,13 @@ mod tests {
     struct TestLane {
         mismatch: std::sync::atomic::AtomicBool,
         noted: Mutex<Vec<(String, bool)>>,
+        unreachable: std::sync::atomic::AtomicBool,
     }
     impl LanePorts for TestLane {
+        fn model_reachable(&self, base_url: &str, _: &[(String, String)]) -> bool {
+            assert_eq!(base_url, "https://g.example.com/anthropic");
+            !self.unreachable.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn mismatch(&self, _: &str, _: &str) -> bool {
             self.mismatch.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -2220,6 +2283,7 @@ mod tests {
         let lane = Arc::new(TestLane {
             mismatch: std::sync::atomic::AtomicBool::new(true),
             noted: Mutex::new(Vec::new()),
+            unreachable: std::sync::atomic::AtomicBool::new(false),
         });
         let cell: Arc<OnceLock<Arc<dyn LanePorts>>> = Arc::new(OnceLock::new());
         let _ = cell.set(lane.clone());
@@ -2307,6 +2371,45 @@ mod tests {
                 ),
                 "https://h.example/agent/secrets/reveal".to_string(),
             ]
+        );
+        // 이 기기에서 모델 서버에 닿지 못하면 502 이고 키 파일을 남기지 않는다. 답에 주소가 없다.
+        lane.unreachable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let again = fwd("/agent/provider-lane/mount", json!({"cause":"c1"}));
+        match h.on_request("r1", "a1", again, relay) {
+            Some(RunnerLinkResponse::HttpResponse {
+                status: 502, body, ..
+            }) => {
+                assert!(body.contains("model_unreachable"), "{body}");
+                assert!(!body.contains("example.com"), "{body}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!path.exists(), "띄우지 않을 턴의 키 파일이 남았다");
+        // 닿지 못함 알림 — relay 만, 임대가 있는 부름만. 서버가 적었다고 하지 않으면 marked=false 다.
+        let tell = |cause: &str| fwd("/agent/model-unreachable", json!({ "cause": cause }));
+        assert_eq!(
+            status_of(h.on_request("r1", "a1", tell("c1"), RunnerLinkKind::Bridge)),
+            403
+        );
+        assert_eq!(status_of(h.on_request("r1", "a2", tell("c1"), relay)), 409);
+        let before = tr.0.lock().unwrap().len();
+        match h.on_request("r1", "a1", tell("c1"), relay) {
+            Some(RunnerLinkResponse::HttpResponse {
+                status: 200, body, ..
+            }) => {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(v, json!({"ok": true, "marked": false}));
+            }
+            other => panic!("{other:?}"),
+        }
+        let urls = tr.0.lock().unwrap().clone();
+        assert_eq!(
+            urls[before..],
+            [format!(
+                "https://h.example{}",
+                crate::turn_secrets::COMBO_CREDENTIAL_LIMIT_PATH
+            )]
         );
         // 턴 끝 — 임대 폴더째 지운다.
         h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));

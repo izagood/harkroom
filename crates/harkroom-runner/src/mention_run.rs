@@ -210,6 +210,8 @@ fn run_body<T, D>(
         LeaseGate::Run => {}
         LeaseGate::Deferred | LeaseGate::GaveUp => return,
     }
+    let now = deps.now();
+    lock(ledger).began(lead, now);
 
     let cell = RefCell::new(&mut *deps);
     let result = with_account_failover(
