@@ -392,9 +392,15 @@ async fn an_unchosen_device_gets_neither_the_key_nor_the_ask() {
     .await;
     switches::reload(&e.pool).await.unwrap();
     let choose = async |device: &String| {
-        ld::set(&e.pool, &e.owner, &e.bot, &e.line, &[device.clone()])
-            .await
-            .unwrap();
+        ld::set(
+            &e.pool,
+            &e.owner,
+            &e.bot,
+            &e.line,
+            std::slice::from_ref(device),
+        )
+        .await
+        .unwrap();
     };
 
     choose(&elsewhere).await;
