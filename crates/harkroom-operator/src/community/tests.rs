@@ -1172,3 +1172,86 @@ fn recheck_skips_an_assignment_ended_while_queued() {
     assert!(lock(&f.consents).is_empty(), "받을지 묻지도 않는다");
     assert_ended_then_reassign(&f, &frames, &local, "recheck");
 }
+
+/// 다시 띄우기 예약이 걸린 채 끊겼고 그 사이 배정이 끝났다 — 묶음에 없으면 예약이 돌아도 뜨지 않고, 남은 것은 뜬다.
+#[test]
+fn a_scheduled_respawn_of_an_assignment_missing_from_the_bundle_does_not_run() {
+    for owner_unknown in [false, true] {
+        let (f, frames, _sent) = setup();
+        *lock(&f.owner) = Some("me".into());
+        let some = |_: &str| Some(LocalAgent::default());
+        let personal = |id: &str| def(id, CredentialScope::Personal, Some("me"));
+        frames.on_frame(&assign(personal("kept")), &some);
+        frames.on_frame(&assign(personal("gone")), &some);
+        assert!(frames.flush(WAIT));
+        *lock(&f.alive) = false;
+        lock(&f.tasks).clear();
+        frames.on_runner_exit("kept", Some(1), None);
+        frames.on_runner_exit("gone", Some(1), None);
+        let run = || {
+            let tasks = std::mem::take(&mut *lock(&f.tasks));
+            for t in tasks {
+                t();
+            }
+        };
+
+        frames.reset_synced();
+        if owner_unknown {
+            // 소유자를 모르는 동안 예약이 돌면 다시 예약된다.
+            *lock(&f.owner) = None;
+            run();
+            assert_eq!(lock(&f.tasks).len(), 2);
+        }
+        // 모양이 틀린 묶음으로는 빼지 않는다. 그다음 제대로 된 묶음이 왔다.
+        frames.on_frame(&synced(&[""]), &some);
+        frames.on_frame(&synced(&["kept"]), &some);
+        assert!(frames.flush(WAIT));
+        *lock(&f.owner) = Some("me".into());
+        run();
+        assert_eq!(spawns_of(&f, "gone"), 1, "owner_unknown={owner_unknown}");
+        assert_eq!(spawns_of(&f, "kept"), 2, "owner_unknown={owner_unknown}");
+        assert_eq!(*lock(&f.restarts_seen), 0, "신호는 보내지 않는다");
+
+        // 서버가 다시 배정하면 뜬다.
+        frames.on_frame(&assign(personal("gone")), &some);
+        assert!(frames.flush(WAIT));
+        assert_eq!(spawns_of(&f, "gone"), 2, "owner_unknown={owner_unknown}");
+    }
+}
+
+/// 묶음을 처리하기 전에 연결이 또 바뀌었거나 새 배정이 왔으면 빼지 않는다.
+#[test]
+fn a_stale_bundle_does_not_drop_a_scheduled_respawn() {
+    for newer_assign in [false, true] {
+        let (f, frames, _sent) = setup();
+        let some = |_: &str| Some(LocalAgent::default());
+        frames.on_frame(&assign(gone_def()), &some);
+        assert!(frames.flush(WAIT));
+        *lock(&f.alive) = false;
+        lock(&f.tasks).clear();
+        frames.on_runner_exit("gone", Some(1), None);
+        let respawn = std::mem::take(&mut *lock(&f.tasks));
+
+        frames.reset_synced();
+        let (g, at, go) = gate();
+        *lock(&f.mcp_gate) = Some(g);
+        frames.on_frame(
+            &assign(def("first", CredentialScope::Community, None)),
+            &some,
+        );
+        at.recv_timeout(WAIT).expect("앞 일을 처리하는 중");
+        frames.on_frame(&synced(&["first"]), &some);
+        if newer_assign {
+            frames.on_frame(&assign(gone_def()), &some);
+        } else {
+            frames.reset_synced();
+        }
+        go.send(()).unwrap();
+        assert!(frames.flush(WAIT));
+        let before = spawns_of(&f, "gone");
+        for t in respawn {
+            t();
+        }
+        assert_eq!(spawns_of(&f, "gone"), before + 1, "newer={newer_assign}");
+    }
+}
