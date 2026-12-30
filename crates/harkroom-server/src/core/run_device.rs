@@ -255,7 +255,7 @@ pub async fn reach_now(agent: &str) -> Result<Option<Vec<String>>, sqlx::Error> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::cred_tier::{Mode as Tier, TIER_SQL_MULTI};
+    use super::super::cred_tier::{Mode as Tier, TIER_SQL_KEY_RUN, TIER_SQL_MULTI};
     use super::super::secret_device::Mode;
     use super::super::wake_deliver;
     use super::super::work_claim as wc;
@@ -294,6 +294,7 @@ mod tests {
             pull,
             pull_claim,
             TIER_SQL_MULTI,
+            TIER_SQL_KEY_RUN,
         ] {
             assert_eq!(base.matches(ALLOW).count(), 1, "{base}");
             assert_eq!(base.matches(ASSIGNED).count(), 1, "{base}");
