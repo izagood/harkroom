@@ -68,6 +68,7 @@ pub async fn thread_heads(
     if ids.is_empty() {
         return Ok(vec![]);
     }
+    let _seat = super::read_gate::enter().await?;
     let rows: Vec<(String, String, i64, Option<String>, bool)> =
         sqlx::query_as(sql().heads.as_str())
             .bind(&ids)

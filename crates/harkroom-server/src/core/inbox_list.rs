@@ -174,6 +174,8 @@ pub async fn list_inbox(
     q: InboxQuery,
     v2: bool,
 ) -> sqlx::Result<Vec<InboxRow>> {
+    // 덧붙임까지 끝날 때 놓는다 — 안의 문장들은 연결을 한 번에 하나씩만 빌린다([`super::read_gate`]).
+    let _seat = super::read_gate::enter().await?;
     let s = sql();
     let rows: Vec<BaseRow> = match q {
         InboxQuery::Unread { since: None } => {

@@ -264,6 +264,7 @@ pub mod principal_read;
 pub mod principal_shadow;
 pub mod quota_wait;
 pub mod raster_probe;
+pub mod read_gate;
 pub mod readiness;
 pub mod ref_previews;
 pub mod relay;

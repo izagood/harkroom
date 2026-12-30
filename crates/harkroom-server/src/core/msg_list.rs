@@ -1161,6 +1161,11 @@ async fn fetch_rows_with(
             &s.thread_latest,
         ),
     };
+    // 스레드 쪽은 머리 글의 집계가 스레드 전체를 읽는다 — 읽기 풀을 다 쥐지 못하게 자리를 잡고 읽는다([`super::read_gate`]).
+    let seat = match q.thread {
+        Some(_) => Some(super::read_gate::enter().await?),
+        None => None,
+    };
     let fetched = if let Some(t) = q.thread.as_deref() {
         if let Some(a) = q.around {
             base(t_around)
@@ -1199,6 +1204,7 @@ async fn fetch_rows_with(
     } else {
         base(&s.latest).bind(limit).fetch_all(pool).await
     };
+    drop(seat);
     let mut rows: Vec<Row> = match fetched {
         Ok(r) => r
             .into_iter()
@@ -1320,6 +1326,7 @@ async fn turn_rows(
     };
     let rows = match thread {
         Some(t) => {
+            let _seat = super::read_gate::enter().await?;
             q(&s.thread_since_turn)
                 .bind(t)
                 .bind(since)
@@ -1361,6 +1368,7 @@ async fn filtered_rows(
     };
     let rows = match thread {
         Some(t) => {
+            let _seat = super::read_gate::enter().await?;
             q(&s.thread_since_filtered)
                 .bind(t)
                 .bind(since)

@@ -187,8 +187,13 @@ pub async fn fetch_rows_for(
     b: &Binds<'_>,
     askers: &[String],
 ) -> Result<Vec<String>, SearchFail> {
-    let _permit = match tokio::time::timeout(SEARCH_GATE_WAIT, SEARCH_GATE.acquire()).await {
-        Ok(Ok(p)) => p,
+    // 검색 자리에 더해 무거운 읽기 전체의 자리도 잡는다 — 검색과 스레드·받은함 조회가 함께 몰려도 풀이 다 차지 않는다.
+    let seats = async {
+        let own = SEARCH_GATE.acquire().await.ok()?;
+        Some((crate::core::read_gate::enter_total().await?, own))
+    };
+    let _seats = match tokio::time::timeout(SEARCH_GATE_WAIT, seats).await {
+        Ok(Some(s)) => s,
         _ => return Err(SearchFail::Busy),
     };
     let mut tx = pool.begin().await.map_err(SearchFail::Db)?;
