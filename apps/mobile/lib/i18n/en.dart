@@ -2467,6 +2467,7 @@ class StringsEn implements Strings {
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
+        'system.setting.skillDeleted': '{agentId} deleted a skill: {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -3059,6 +3060,33 @@ class StringsEn implements Strings {
   String settingAskDeviceLogin(String name) => 'Device login ($name)';
   @override
   String settingAskTier(int n) => 'Tier $n';
+
+  @override
+  String settingAskTitleDeleteSkill(String agent, String name) => '$agent wants to delete the skill “$name”';
+
+  @override
+  String get settingAskWhySkillTools => 'The skill can allow tools or run commands';
+
+  @override
+  String get settingAskWhySkillFlagged => 'The write check flagged this skill';
+
+  @override
+  String get settingAskActionSkillCreated => 'create skill';
+
+  @override
+  String get settingAskActionSkillUpdated => 'change skill';
+
+  @override
+  String get settingAskActionSkillDeleted => 'delete skill';
+
+  @override
+  String get settingAskFieldSkillBody => 'Skill text';
+
+  @override
+  String get settingAskConfirmsSkill => 'If you approve, you confirm this text, and agents allowed to change settings get it too.';
+
+  @override
+  String get settingAskSkillDeleteNote => 'It is removed from every agent. To pause it instead, deny this and turn it off in Settings.';
 
   @override
   String get settingAskActionChannelMemberAdded => 'add to channel';

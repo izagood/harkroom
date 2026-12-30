@@ -23,7 +23,7 @@ use super::setting_judge::{
 use super::shared_instructions::audit_in;
 use super::{
     agent_delete, exec_credential, exec_credential_push, exec_key_remove, grant_keep, grant_pause,
-    setting_card, setting_pool,
+    setting_card, setting_pool, setting_skill,
 };
 use crate::auth::Account;
 use crate::lists::is_zod_uuid;
@@ -89,6 +89,19 @@ pub enum Ask {
     AutomationDelete {
         id: String,
     },
+    SkillCreate {
+        slug: String,
+        body: String,
+    },
+    SkillUpdate {
+        slug: String,
+        body: Option<String>,
+        enabled: Option<bool>,
+    },
+    /// 언제나 카드로 간다. 한 부름에 이것 하나만.
+    SkillDelete {
+        slug: String,
+    },
 }
 
 impl Ask {
@@ -136,6 +149,24 @@ impl Ask {
             Ask::AutomationDelete { id } => {
                 json!({ "op": "automation.delete", "automationId": id })
             }
+            Ask::SkillCreate { slug, body } => {
+                json!({ "op": "skill.create", "slug": slug, "body": body })
+            }
+            Ask::SkillUpdate {
+                slug,
+                body,
+                enabled,
+            } => {
+                let mut v = json!({ "op": "skill.update", "slug": slug });
+                if let Some(b) = body {
+                    v["body"] = json!(b);
+                }
+                if let Some(e) = enabled {
+                    v["enabled"] = json!(e);
+                }
+                v
+            }
+            Ask::SkillDelete { slug } => json!({ "op": "skill.delete", "slug": slug }),
         }
     }
 }
@@ -161,8 +192,11 @@ fn one(v: &Value) -> Result<Ask, String> {
             "enabled",
         ],
         "automation.delete" => &["automationId"],
+        "skill.create" => &["slug", "body"],
+        "skill.update" => &["slug", "body", "enabled"],
+        "skill.delete" => &["slug"],
         _ => {
-            return Err("op must be create, update, join, leave, pool, delete, automation.create, automation.update or automation.delete".into());
+            return Err("op must be create, update, join, leave, pool, delete, automation.create, automation.update, automation.delete, skill.create, skill.update or skill.delete".into());
         }
     };
     if let Some(k) = o.keys().find(|k| *k != "op" && !open.contains(&k.as_str())) {
@@ -173,6 +207,18 @@ fn one(v: &Value) -> Result<Ask, String> {
     let id = |k: &str| match o.get(k).and_then(Value::as_str) {
         Some(s) if is_zod_uuid(s) => Ok(s.to_lowercase()),
         _ => Err(format!("{k} must be an id")),
+    };
+    let slug = || match o.get("slug").and_then(Value::as_str) {
+        Some(s) if setting_skill::slug_ok(s) => Ok(s.to_owned()),
+        _ => Err("slug must be 2 to 40 lowercase letters, digits or hyphens".to_owned()),
+    };
+    let text = || match o.get("body") {
+        None => Ok(None),
+        Some(Value::String(s)) if setting_skill::body_ok(s) => Ok(Some(s.clone())),
+        Some(_) => Err(format!(
+            "body must be 1 to {} characters",
+            super::msg_edit::MAX_MESSAGE_BODY_CHARS
+        )),
     };
     let body: Map<String, Value> = o
         .iter()
@@ -240,6 +286,27 @@ fn one(v: &Value) -> Result<Ask, String> {
         "automation.delete" => Ask::AutomationDelete {
             id: id("automationId")?,
         },
+        "skill.create" => Ask::SkillCreate {
+            slug: slug()?,
+            body: text()?.ok_or("skill.create needs a body")?,
+        },
+        "skill.update" => {
+            let enabled = match o.get("enabled") {
+                None => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err("enabled must be true or false".into()),
+            };
+            let (slug, body) = (slug()?, text()?);
+            if body.is_none() && enabled.is_none() {
+                return Err("skill.update needs body or enabled".into());
+            }
+            Ask::SkillUpdate {
+                slug,
+                body,
+                enabled,
+            }
+        }
+        "skill.delete" => Ask::SkillDelete { slug: slug()? },
         _ => Ask::Delete {
             agent: id("agentId")?,
         },
@@ -258,7 +325,12 @@ pub fn parse(args: &Value) -> Result<Vec<Ask>, String> {
         }
         _ => return Err(format!("changes must hold 1 to {MAX_CHANGES} items")),
     };
-    let deletes = |a: &Ask| matches!(a, Ask::Delete { .. } | Ask::AutomationDelete { .. });
+    let deletes = |a: &Ask| {
+        matches!(
+            a,
+            Ask::Delete { .. } | Ask::AutomationDelete { .. } | Ask::SkillDelete { .. }
+        )
+    };
     if asks.len() > 1 && asks.iter().any(deletes) {
         return Err("delete must be the only change in the call".into());
     }
@@ -308,7 +380,7 @@ pub struct Applied {
     pub id: String,
     pub action: &'static str,
     pub kind: Kind,
-    /// 에이전트나 자동화의 id.
+    /// 에이전트나 자동화의 id, 스킬의 이름.
     pub target: String,
     pub fields: Value,
 }
@@ -372,7 +444,7 @@ pub(super) enum Mode {
 
 pub(super) struct Job<'a> {
     who: &'a Caller,
-    veil: Veil,
+    pub(super) veil: Veil,
     batch: String,
     pub(super) done: Done,
     /// 줄에 적을 이름(가린 것).
@@ -675,6 +747,16 @@ impl<'a> Job<'a> {
             Ask::AutomationCreate { body } => self.automation_create(conn, body).await,
             Ask::AutomationUpdate { id, body } => self.automation_update(conn, id, body).await,
             Ask::AutomationDelete { id } => self.automation_delete(conn, id).await,
+            Ask::SkillCreate { slug, body } => self.skill_create(conn, slug, body).await,
+            Ask::SkillUpdate {
+                slug,
+                body,
+                enabled,
+            } => {
+                self.skill_update(conn, slug, body.as_deref(), *enabled)
+                    .await
+            }
+            Ask::SkillDelete { slug } => self.skill_delete(conn, slug).await,
             Ask::Join { agent, channel } => self.moved(conn, agent, channel, true).await,
             Ask::Leave { agent, channel } => self.moved(conn, agent, channel, false).await,
             Ask::Delete { agent } => {
@@ -827,7 +909,8 @@ impl<'a> Job<'a> {
 pub(crate) const fn id_key(kind: Kind) -> &'static str {
     match kind {
         Kind::Automation => "automationId",
-        _ => "agentId",
+        Kind::Skill => "skillSlug",
+        Kind::Agent => "agentId",
     }
 }
 
@@ -855,7 +938,11 @@ fn line(
             format!("자동화를 지웠습니다: {list}"),
             json!({ "key": "system.setting.automationDeleted", "args": { "agentId": me, "names": list } }),
         ),
-        Some(_) => (
+        Some(Kind::Skill) => (
+            format!("스킬을 지웠습니다: {list}"),
+            json!({ "key": "system.setting.skillDeleted", "args": { "agentId": me, "names": list } }),
+        ),
+        Some(Kind::Agent) => (
             format!("에이전트를 지웠습니다: {list}"),
             json!({ "key": "system.setting.deleted", "args": { "agentId": me, "names": list } }),
         ),
@@ -918,6 +1005,21 @@ pub(super) async fn lock_all(conn: &mut PgConnection, asks: &[Ask]) -> sqlx::Res
     for id in automations {
         sqlx::query("select 1 from automation where id = $1::uuid for update")
             .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let mut skills: Vec<&str> = asks
+        .iter()
+        .filter_map(|a| match a {
+            Ask::SkillUpdate { slug, .. } | Ask::SkillDelete { slug } => Some(slug.as_str()),
+            _ => None,
+        })
+        .collect();
+    skills.sort_unstable();
+    skills.dedup();
+    for slug in skills {
+        sqlx::query("select 1 from workspace_skill where slug = $1 for update")
+            .bind(slug)
             .execute(&mut *conn)
             .await?;
     }
@@ -1156,6 +1258,9 @@ mod tests {
             { "op": "pool", "agentId": ID, "groups": [[ID, OTHER], [THIRD]] },
             { "op": "automation.create", "name": "n", "body": "b", "channelId": ID, "trigger": { "kind": "webhook" }, "debounceSec": 5 },
             { "op": "automation.update", "automationId": ID, "enabled": false, "debounceSec": null },
+            { "op": "skill.create", "slug": "pr-recipe", "body": "b" },
+            { "op": "skill.update", "slug": "pr-recipe", "body": "b", "enabled": true },
+            { "op": "skill.update", "slug": "pr-recipe", "enabled": false },
         ]);
         let asks = parse(&json!({ "changes": all })).unwrap();
         let again: Vec<Value> = asks.iter().map(Ask::to_json).collect();
@@ -1168,7 +1273,17 @@ mod tests {
         let one = parse(&json!({ "changes": [del] })).unwrap();
         assert_eq!(one[0].to_json(), del);
         assert!(parse(&json!({ "changes": [del, all[1]] })).is_err());
+        let del = json!({ "op": "skill.delete", "slug": "pr-recipe" });
+        let one = parse(&json!({ "changes": [del] })).unwrap();
+        assert_eq!(one[0].to_json(), del);
+        assert!(parse(&json!({ "changes": [del, all[1]] })).is_err());
         for bad in [
+            json!({ "op": "skill.create", "slug": "pr-recipe" }),
+            json!({ "op": "skill.create", "slug": "Pr", "body": "b" }),
+            json!({ "op": "skill.create", "slug": "pr-recipe", "body": "" }),
+            json!({ "op": "skill.create", "slug": "pr-recipe", "body": "b", "approved": true }),
+            json!({ "op": "skill.update", "slug": "pr-recipe" }),
+            json!({ "op": "skill.update", "slug": "pr-recipe", "enabled": 1 }),
             json!({ "op": "automation.update", "automationId": ID }),
             json!({ "op": "automation.update", "automationId": ID, "ownerId": ID }),
             json!({ "op": "automation.update", "automationId": ID, "trigger": { "kind": "x" } }),

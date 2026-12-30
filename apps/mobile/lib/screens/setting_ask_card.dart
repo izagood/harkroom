@@ -25,6 +25,8 @@ String _why(Strings t, String code) => switch (code) {
       'pool_crosses' => t.settingAskWhyPoolCrosses,
       'model_crosses' => t.settingAskWhyModelCrosses,
       'admin_agent' => t.settingAskWhyAdminAgent,
+      'skill_tools' => t.settingAskWhySkillTools,
+      'skill_flagged' => t.settingAskWhySkillFlagged,
       'not_asked' => t.settingAskWhyNotAsked,
       'others_spoke' => t.settingAskWhyOthersSpoke,
       _ => code,
@@ -37,6 +39,9 @@ String _action(Strings t, String action) => switch (action) {
       'automation.created' => t.settingAskActionAutomationCreated,
       'automation.updated' => t.settingAskActionAutomationUpdated,
       'automation.deleted' => t.settingAskActionAutomationDeleted,
+      'skill.created' => t.settingAskActionSkillCreated,
+      'skill.updated' => t.settingAskActionSkillUpdated,
+      'skill.deleted' => t.settingAskActionSkillDeleted,
       'channel.member.added' => t.settingAskActionChannelMemberAdded,
       'channel.member.removed' => t.settingAskActionChannelMemberRemoved,
       _ => action,
@@ -232,7 +237,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
     return '${tiered && order is int ? '${t.settingAskTier(order)} ·' : '$order.'} $name · $side';
   }
 
-  Widget _fieldRow(BuildContext context, AppState app, Strings t, SettingField f) {
+  Widget _fieldRow(BuildContext context, AppState app, Strings t, SettingField f, {required bool skill}) {
     final tok = context.tokens;
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
@@ -244,7 +249,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(_field(t, f.name), style: muted),
+          Text(skill && f.name == 'body' ? t.settingAskFieldSkillBody : _field(t, f.name), style: muted),
           if (long) ...[
             if (f.beforeWithheld) Text('− ${t.settingAskWithheld}', style: muted),
             Text(diff.total > 0 ? t.settingAskDiffCount(diff.total, diff.added, diff.removed) : t.settingAskDiffNew(diff.added), style: muted),
@@ -380,7 +385,9 @@ class _SettingAskCardState extends State<SettingAskCard> {
                         ? t.settingAskTitle(agent)
                         : gone!.deletesAutomation
                             ? t.settingAskTitleDeleteAutomation(agent, deletes)
-                            : t.settingAskTitleDelete(agent, deletes),
+                            : gone.deletesSkill
+                                ? t.settingAskTitleDeleteSkill(agent, deletes)
+                                : t.settingAskTitleDelete(agent, deletes),
                     style: theme.textTheme.titleSmall),
                 if (decides) ...[
                   if (v == null && _failed == null) Text(t.settingAskLoading, style: muted),
@@ -400,8 +407,10 @@ class _SettingAskCardState extends State<SettingAskCard> {
                       const SizedBox(height: 8),
                       Text('${c.name} · ${_action(t, c.action)}', style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
                       if (!c.deletes)
-                        for (final f in c.fields) _fieldRow(context, app, t, f),
+                        for (final f in c.fields) _fieldRow(context, app, t, f, skill: c.isSkill),
                       if (ask.pending && c.speaksAsMe) Text('▲ ${t.settingAskSpeaksAsMe}', key: Key('setting-ask-speaks-$id'), style: small),
+                      if (ask.pending && c.confirmsSkill) Text('▲ ${t.settingAskConfirmsSkill}', key: Key('setting-ask-confirms-$id'), style: small),
+                      if (ask.pending && c.deletesSkill) Text(t.settingAskSkillDeleteNote, style: muted),
                       if (ask.pending && c.deletesAutomation) Text(t.settingAskAutomationDeleteNote, style: muted),
                     ],
                     if (v.losses case final l?) _losses(context, t, l),

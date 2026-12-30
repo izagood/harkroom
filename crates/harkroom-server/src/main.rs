@@ -2973,6 +2973,18 @@ async fn main() {
             ),
         }
     }
+    // 에이전트가 스킬을 바로 만들고 고치는 길과 이전 판(332) — 권한이 없으면 그 변경만 거절되고 제안은 이전 판 없이 된다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::setting_skill;
+        match write::missing_in(w, setting_skill::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => setting_skill::enable(),
+            Ok(m) => eprintln!("front: skill changes off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: skill changes off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
     let setting_delegate_write = match &state.write {
         Some(w) => {
