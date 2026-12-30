@@ -316,7 +316,7 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕ 다시 로그인 필요');
     expect(screen.getByTestId('agent-mcp-link-slack')).toBeTruthy();
     show({});
-    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕ 로그인 필요');
+    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('! 로그인 필요');
     // 남의 에이전트는 그 책임자의 연결을 모른다 — 내 연결로 말하지 않는다.
     show({ logins: [login('ok')] }, 'you');
     await screen.findByTestId('agent-mcp-row-slack');
