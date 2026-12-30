@@ -5,6 +5,7 @@
 //! - 켜려면 문지기 켬(`HARKROOM_MULTI_DEVICE=on`)·비밀 기기 판정 켬(`HARKROOM_SECRET_DEVICE=on`)·단계 고르기 켬(`HARKROOM_CRED_TIER=on`)이
 //!   먼저다([`refusal`]). 단계 고르기가 없으면 뒤 차례 풀만 있는 기기가 앞 차례 풀이 있는 기기보다 먼저 일을 잡는다.
 //! - 켜면 인증·중계는 [`gate`], 깨움은 [`PENDING_SQL`]·[`ACK_SQL`], 일 잡기·갱신·양보·반납 알림은 [`lines_text`] 로 바꾼 문장을 쓴다.
+//! - 에이전트가 다른 에이전트를 부를 때 「내려가 있어도 깨울 수 있나」도 이 셈의 기기에서 본다(`mcp::delegate_gate::wake_devices`).
 //! - 정의를 보낼 기기와 거둘 기기도 이 셈을 따른다([`devices_now`]·[`agents_now`]·[`reach_now`], 쓰는 곳은 `gate_shadow`·`agent_disable`).
 //! - 비밀·키를 여는 기기도 이 셈을 따른다(`secret_device`·`exec_line_device`). 기기를 고르지 않은 키 줄은 어디서도 쓰지 않는다.
 //! - 기기를 정할 수 없는 줄은 근거가 아니다(모름 = 돌 수 없음). 로그인이 모두 풀린 기기도 돌 기기가 아니다.

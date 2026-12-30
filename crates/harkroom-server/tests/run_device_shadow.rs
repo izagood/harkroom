@@ -1,14 +1,18 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::mcp::msg_post::answer_call;
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
 use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
 use harkroom_server::core::work_claim::{self, Held};
 use harkroom_server::core::{cred_tier, exec_line_status, secret_device, wake_deliver};
 use harkroom_server::{
-    auth::{Resolved, hash_token, resolve},
+    auth::{Account, Resolved, hash_token, resolve},
     core::relay_link::db_assign_check,
 };
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -694,4 +698,114 @@ async fn turned_on_reads_in_a_turn_have_a_deadline() {
     assert!(from.elapsed() >= std::time::Duration::from_secs(4));
     hold.rollback().await.unwrap();
     assert_eq!(run_device::agents_now(&a).await.unwrap(), Some(vec![]));
+}
+
+/// 켜면 배정 기기가 꺼져 있어도 풀이 있는 기기로 부를 수 있다: 부름이 의무를 세우고 깨움이 그 기기에만 간다.
+#[tokio::test]
+async fn turned_on_a_call_reaches_the_device_with_the_pool() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdw-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdw-a").await,
+        device(&pool, &me, "rdw-b").await,
+    );
+    let (lead, ag) = (
+        agent(&pool, "rdw-lead", &me).await,
+        agent(&pool, "rdw-agent", &me).await,
+    );
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정은 a, 풀은 b 에만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let p = pool_line(&pool, &b, "claude-code", "rdw-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind, visibility, created_by) values ('rdw', 'standard', 'public', $1::uuid) returning id::text",
+        &[&me],
+    )
+    .await;
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&channel, &me],
+    )
+    .await;
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    let who = Account {
+        id: lead.clone(),
+        handle: "rdw-lead".into(),
+        display_name: "rdw-lead".into(),
+        kind: "agent".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let call = async || {
+        let args = json!({ "channelId": channel, "threadRootId": root, "body": "해 줘",
+            "to": ["rdw-agent"], "expect": "report" });
+        answer_call(&st, &who, &args, None, None, false, true)
+            .await
+            .expect("answered")
+    };
+    let open = async || {
+        one(
+            &pool,
+            "select count(*)::text from team_delegation_item where delegate_account_id = $1::uuid",
+            &[&ag],
+        )
+        .await
+    };
+
+    // a 는 꺼져 있고, b 는 붙어서 러너를 반납한 풀 에이전트로 알렸다. 에이전트의 접속 줄은 없다.
+    let hub = OperatorHub::new();
+    set_process_hub(hub.clone());
+    let hello = |agents: Value| {
+        json!({ "type": "hello", "protocol": 1, "capabilities": {}, "runners": [], "sessions": [],
+            "wakeFrames": true, "poolAgents": agents })
+        .to_string()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let on_b = hub.add_operator(&b, tx);
+    hub.on_operator_message(&on_b, &hello(json!([ag])));
+
+    // 꺼져 있으면 전과 같다 — 배정 기기만 보고, 글도 의무도 없다.
+    let got = call().await;
+    assert!(got.contains("not connected"), "{got}");
+    assert_eq!(open().await, "0");
+
+    run_device::enable(pool.clone());
+    let got = call().await;
+    assert!(!got.contains("not connected"), "{got}");
+    assert_eq!(open().await, "1");
+    while rx.try_recv().is_ok() {}
+    let mut sent = wake_deliver::Sent::default();
+    let now = std::time::Instant::now();
+    let n = wake_deliver::deliver(&pool, &hub, &mut sent, now).await;
+    assert_eq!(n.unwrap(), 1);
+    assert!(rx.try_recv().is_ok(), "b 가 깨움을 받는다");
+
+    // b 가 이 에이전트를 알리지 않으면 깨울 수 없다.
+    hub.on_operator_message(&on_b, &hello(json!([])));
+    assert!(call().await.contains("not connected"));
+    // 풀이 없는 배정 기기는 붙어서 알려도 부를 근거가 아니다.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let on_a = hub.add_operator(&a, tx);
+    hub.on_operator_message(&on_a, &hello(json!([ag])));
+    assert!(call().await.contains("not connected"));
+    // 줄을 빼면 풀이 있던 기기로도 부를 수 없다.
+    hub.on_operator_message(&on_b, &hello(json!([ag])));
+    assert!(!call().await.contains("not connected"));
+    drop_line(&pool, &ag, &p).await;
+    assert!(call().await.contains("not connected"));
 }
