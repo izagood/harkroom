@@ -15,9 +15,17 @@ const AGENTS_SQL: &str = "select distinct a.agent_id::text from agent_exec_crede
        join exec_credential c on c.id = a.credential_id and c.kind = 'pool' \
       where a.credential_id = any($1::uuid[]) order by 1";
 
+/// [`AGENTS_SQL`] 의 모든 줄 판 — 도는 기기를 줄에서 정할 때.
+const AGENTS_ANY_SQL: &str = "select distinct agent_id::text from agent_exec_credential \
+      where credential_id = any($1::uuid[]) order by 1";
+
 /// 이 기기(`$1`)에 있는 것으로 적힌 줄.
 const PRESENT_SQL: &str =
     "select credential_id::text from credential_presence where operator_id = $1::uuid";
+
+/// [`PRESENT_SQL`] 가운데 로그인이 살아 있는 것 — 도는 기기를 줄에서 정할 때는 로그인이 풀리거나 돌아온 것도 바뀐 것이다.
+const AWAKE_SQL: &str = "select credential_id::text from credential_presence \
+      where operator_id = $1::uuid and coalesce(usable, 1) > 0";
 
 fn log(what: &str, e: &sqlx::Error) {
     eprintln!(
@@ -26,8 +34,23 @@ fn log(what: &str, e: &sqlx::Error) {
     );
 }
 
-/// 한 에이전트의 목록에 줄을 넣거나 뺀 뒤. 풀 줄이 아니면 아무것도 보내지 않는다.
+/// 정의가 바뀔 수 있나 — 풀 목록을 달 수 있거나, 도는 기기를 줄에서 정하거나.
+fn matters() -> bool {
+    line_pools_ready() || super::run_device::on()
+}
+
+/// 풀이 아닌 줄(키·로그인)이나 기기 칸이 바뀐 뒤 — 도는 기기를 줄에서 정할 때만 뜻이 있다. 꺼져 있으면 아무것도 안 한다.
+pub(super) fn agents_changed(pool: &PgPool, agents: Vec<String>) {
+    if super::run_device::on() && !agents.is_empty() {
+        spawn_push_lines(pool, agents, None);
+    }
+}
+
+/// 한 에이전트의 목록에 줄을 넣거나 뺀 뒤. 풀 줄이 아니면 아무것도 보내지 않는다(도는 기기를 줄에서 정하면 어느 줄이든 보낸다).
 pub(super) fn line_changed(pool: &PgPool, agent: &str, credential: &str) {
+    if super::run_device::on() {
+        return agents_changed(pool, vec![agent.to_owned()]);
+    }
     if !line_pools_ready() {
         return;
     }
@@ -51,38 +74,54 @@ pub(super) fn line_changed(pool: &PgPool, agent: &str, credential: &str) {
 
 /// 이 풀 줄들을 목록에 둔 에이전트 — 줄을 지우기 **전에** 읽는다(지우면 목록에서도 빠진다). 못 읽으면 빈 목록.
 pub(super) async fn agents_of(pool: &PgPool, credentials: &[String]) -> Vec<String> {
-    if !line_pools_ready() || credentials.is_empty() {
+    if !matters() || credentials.is_empty() {
         return vec![];
     }
-    sqlx::query_scalar(AGENTS_SQL)
-        .bind(credentials)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_else(|e| {
-            log("agent read", &e);
-            vec![]
-        })
+    sqlx::query_scalar(if super::run_device::on() {
+        AGENTS_ANY_SQL
+    } else {
+        AGENTS_SQL
+    })
+    .bind(credentials)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        log("agent read", &e);
+        vec![]
+    })
 }
 
 /// 이 기기에 있는 것으로 적힌 줄. 못 읽으면 `None`.
 pub(super) async fn present(pool: &PgPool, operator: &str) -> Option<Vec<String>> {
-    if !line_pools_ready() || !super::msg_read::is_uuid(operator) {
+    if !matters() || !super::msg_read::is_uuid(operator) {
         return None;
     }
-    sqlx::query_scalar(PRESENT_SQL)
-        .bind(operator)
-        .fetch_all(pool)
-        .await
-        .inspect_err(|e| log("presence read", e))
-        .ok()
+    sqlx::query_scalar(if super::run_device::on() {
+        AWAKE_SQL
+    } else {
+        PRESENT_SQL
+    })
+    .bind(operator)
+    .fetch_all(pool)
+    .await
+    .inspect_err(|e| log("presence read", e))
+    .ok()
 }
 
 /// 기기의 풀 보고를 적은 뒤 — `before`(적기 전 [`present`])에 없던 풀이 생겼으면 그 풀을 쓰는 에이전트의 정의를 그 기기에 다시 보낸다.
+/// 도는 기기를 줄에서 정하면 없어진 것(로그인이 모두 풀린 풀)도 본다 — 그 기기에서 거둬야 한다.
 pub(super) async fn appeared(pool: &PgPool, operator: &str, before: Option<Vec<String>>) {
     let (Some(before), Some(now)) = (before, present(pool, operator).await) else {
         return;
     };
-    let new: Vec<String> = now.into_iter().filter(|c| !before.contains(c)).collect();
+    let mut new: Vec<String> = now
+        .iter()
+        .filter(|c| !before.contains(c))
+        .cloned()
+        .collect();
+    if super::run_device::on() {
+        new.extend(before.into_iter().filter(|c| !now.contains(c)));
+    }
     let agents = agents_of(pool, &new).await;
     if !agents.is_empty() {
         spawn_push_lines(pool, agents, Some(operator.to_owned()));

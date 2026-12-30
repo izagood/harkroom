@@ -68,12 +68,14 @@ pub async fn thread_heads(
     if ids.is_empty() {
         return Ok(vec![]);
     }
+    let mut conn = super::read_gate::conn(pool).await?;
     let rows: Vec<(String, String, i64, Option<String>, bool)> =
         sqlx::query_as(sql().heads.as_str())
             .bind(&ids)
             .bind(me)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
+    drop(conn);
     Ok(rows
         .into_iter()
         .map(|(body, id, ..)| (minify(&body), id))

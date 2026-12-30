@@ -227,7 +227,13 @@ async fn collect(
         .await?;
     let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
     let mut extra: HashMap<String, Vec<String>> = HashMap::new();
-    for (agent, op) in super::gate_shadow::extra_devices_many(&ids).await? {
+    let lines = super::run_device::devices_now(&ids).await?;
+    let by_lines = lines.is_some();
+    let more = match lines {
+        Some(rows) => rows,
+        None => super::gate_shadow::extra_devices_many(&ids).await?,
+    };
+    for (agent, op) in more {
         extra.entry(agent).or_default().push(op);
     }
     let settling = core.hub.uptime() < SETTLE;
@@ -235,7 +241,9 @@ async fn collect(
     for (id, disabled, stop_requested_at, stop_acked, assigned, live_turns, present, tokens) in rows
     {
         let refusal = core.hub.refusal_of(assigned.as_deref(), &id);
+        // 줄에서 셈한 목록은 배정 기기까지 다 든 답이다.
         let devices = assigned
+            .filter(|_| !by_lines)
             .into_iter()
             .chain(extra.remove(&id).unwrap_or_default())
             .map(|op| core.hub.agent_on(&op, &id))

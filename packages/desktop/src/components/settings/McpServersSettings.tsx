@@ -24,6 +24,7 @@ import { Button } from './primitives';
 import { Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
 import { presetForName } from '../../lib/mcpPresets';
+import { localNeedsLogin, remoteNeedsLogin } from '../../lib/mcpSignIn';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { hasCapability } from '../../lib/capabilities';
@@ -62,7 +63,7 @@ export function formatMcpCommand(command: string, args: readonly string[]): stri
 function needsSignIn(entry: OperatorMcpEntry): boolean {
   const st = entry.auth;
   if (!st || entry.transport === 'stdio') return false;
-  return st.state === 'expired' || st.state === 'rejected' || st.state === 'error' || (st.state === 'none' && entry.oauth);
+  return st.state === 'expired' || st.state === 'rejected' || st.state === 'error' || (st.state === 'none' && localNeedsLogin(entry));
 }
 
 /** 이 화면에서 정의를 고칠 수 있나. `~/.claude.json` 출처와 헤더가 있는 정의(값을 모른다)는 못 고친다. */
@@ -184,7 +185,7 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
     }
     if (st.state === 'expired') return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
     if (st.state === 'error') return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.auth.error', { reason: st.reason }) };
-    return entry.oauth ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
+    return localNeedsLogin(entry) ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
   })();
 
   const signInNeeded = needsSignIn(entry) && !waiting;
@@ -310,7 +311,7 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
       case 'expired': return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
       case 'error': return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.authWord.error') };
       case 'pending': return { tone: 'text-fg-subtle', dot: 'wait' as const, text: t('agents.mcp.auth.pending') };
-      default: return entry.oauth ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
+      default: return remoteNeedsLogin(entry) ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
     }
   })();
   return (
@@ -349,7 +350,7 @@ function remoteTrouble(state: RemoteMcpState, agentsOn: string[] | null, t: Tran
     case 'rejected': return t('agents.mcp.authWord.rejected');
     case 'expired': return t('mcpServers.cell.expired');
     case 'error': return t('agents.mcp.authWord.error');
-    case 'none': return state.entry.oauth ? t('mcpServers.cell.needed') : null;
+    case 'none': return remoteNeedsLogin(state.entry) ? t('mcpServers.cell.needed') : null;
     default: return null;
   }
 }
