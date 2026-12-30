@@ -190,3 +190,66 @@ it.each([[true, true], [false, false]])('키 줄을 뺄 때 기기 제한이 풀
   fireEvent.click(await screen.findByTestId('exec-credential-remove-k1'));
   expect(document.body.textContent!.includes('기기 제한도 없어진다')).toBe(says);
 });
+
+const KEY2: ExecCredentialRow = { ...KEY, id: 'k2', name: 'other-key', keyLinkId: 'l2', position: 1 };
+/** 두 줄 모두 고칠 수 있는 키(「키 넣기」로 넣은 것)다. */
+const twoKeys = () => {
+  const row = (id: string, position: number) => ({ id, kind: 'key', position, isDefault: position === 0, humanPins: 0, devices: [on('op-1')], keyDevices: ['op-1'], keyDevicesEnforced: true });
+  show({}, { api: {
+    execCredentials: vi.fn(async () => [KEY, KEY2]),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [KEY, KEY2] })),
+    agentExecLines: vi.fn(async () => ({ configured: true, harness: 'claude-code', deviceGate: false, limits: true, devices: [], lines: [row('k1', 0), row('k2', 1)] })),
+    execKeyLinks: vi.fn(async () => [{ id: 'l1', entered: true }, { id: 'l2', entered: true }]),
+    execKeySettings: vi.fn(async () => ({ provider: 'anthropic', custom: false, baseUrl: '', model: null, envNames: [] })),
+  } });
+};
+const press = (what: 'replace' | 'devices', id: string) => fireEvent.click(screen.getByTestId(`exec-key-${what}-open-${id}`));
+const forms = () => [...document.querySelectorAll('form')].map((f) => f.getAttribute('data-testid'));
+
+it('키 줄의 폼은 하나만 열린다 — 다른 것을 열면 앞의 것이 닫힌다', async () => {
+  twoKeys();
+  await screen.findByTestId('exec-key-replace-open-k1');
+  press('replace', 'k1');
+  await screen.findByLabelText(/키/, { selector: 'input[type="password"]' });
+  expect(forms()).toEqual(['key-edit-k1']);
+  press('devices', 'k1');
+  expect(forms()).toEqual(['exec-key-devices-form-k1']);
+  press('devices', 'k2');
+  expect(forms()).toEqual(['exec-key-devices-form-k2']);
+  press('devices', 'k2');
+  expect(forms()).toEqual([]);
+});
+
+it.each(['replace', 'devices'] as const)('저장하지 않은 내용이 있으면(%s) 닫지 않고 까닭을 누른 줄에 적는다', async (first) => {
+  twoKeys();
+  await screen.findByTestId('exec-key-replace-open-k1');
+  press(first, 'k1');
+  if (first === 'devices') fireEvent.click(box('op-2'));
+  else fireEvent.change(await screen.findByLabelText(/키/, { selector: 'input[type="password"]' }), { target: { value: 'test-key-value-000' } });
+  const was = forms();
+  press('devices', 'k2');
+  expect(forms()).toEqual(was);
+  expect(within(screen.getByTestId('exec-credential-k2')).getByTestId('exec-key-form-held').textContent).toContain('저장하지 않은 내용이 있다');
+  // 취소하면 안내도 사라지고 다른 폼을 열 수 있다.
+  fireEvent.click(screen.getByRole('button', { name: '취소' }));
+  expect(screen.queryByTestId('exec-key-form-held')).toBeNull();
+  press('devices', 'k2');
+  expect(forms()).toEqual(['exec-key-devices-form-k2']);
+});
+
+it.each([[[], true], [['op-1'], false], [undefined, false]])('새로 넣은 키 줄의 쓸 기기가 %j 이면 고르라는 안내가 %s', async (keyDevices, told) => {
+  const NEW = { ...KEY, id: 'k9', keyLinkId: 'l9', position: 1 };
+  let rows = [KEY];
+  show({}, { api: {
+    execCredentials: vi.fn(async () => rows),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: rows })),
+    enterAgentExecKey: vi.fn(async () => { rows = [KEY, NEW]; return { id: 'k9' }; }),
+    agentExecLines: vi.fn(async () => ({ configured: true, harness: 'claude-code', deviceGate: false, limits: true, devices: [],
+      lines: rows.map((r, position) => ({ id: r.id, kind: 'key', position, isDefault: position === 0, humanPins: 0, devices: [on('op-1')], keyDevices: r.id === 'k9' ? keyDevices : [], keyDevicesEnforced: true })) })),
+  } });
+  fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+  fireEvent.change(screen.getByLabelText('키'), { target: { value: 'test-key-value-000' } });
+  fireEvent.click(screen.getByText('넣기'));
+  await screen.findByTestId('exec-credential-k9');
+  expect(screen.queryByTestId('exec-key-no-device')?.textContent.includes('쓸 기기가 아직 없으니') ?? false).toBe(told);
+});

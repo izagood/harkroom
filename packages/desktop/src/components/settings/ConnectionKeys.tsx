@@ -14,12 +14,12 @@ import type { Translate } from '../../i18n';
 import { useT } from '../../i18n/useT';
 import { ApiError, type ExecKeyCustom, type ExecKeyImpact, type ExecKeyRow } from '../../lib/api';
 import { keyValueOk, modelOk, parseEnvLines } from '../../lib/execKeyEnv';
-import { useKeyDevice } from '../../lib/useKeyDevice';
+import { lacksKeyDevice, useKeyDevice, useKeyDeviceChoice } from '../../lib/useKeyDevice';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 import { useNames } from './accountNames';
 import { EditExecKeyForm } from './EditExecKeyForm';
-import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
+import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyAddFailed, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
 import { Button } from './primitives';
 import { ChoiceSeg, ConfirmBand, Mark, RowActions, RowNote, SettingRow, Tag } from './rows';
 
@@ -169,7 +169,7 @@ function FormRow({ label, htmlFor, children }: { label: string; htmlFor?: string
 type Service = 'anthropic' | 'openai' | 'custom';
 
 /** 넣은 결과 — 부모가 목록 위에 한 줄로 세운다. */
-export interface KeyAdded { title: string; agents: number; suspended: number; agentId?: string }
+export interface KeyAdded { title: string; agents: number; suspended: number; agentId?: string; /** 줬지만 쓸 기기가 안 적힌 에이전트 */ noDevice?: string[] }
 
 export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: boolean; onClose(): void; /** 저장됐는지 모른다 — 목록을 다시 읽어 보게 한다. */ onUnsure(): void; onAdded(done: KeyAdded): void }) {
   const t = useT();
@@ -177,6 +177,7 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const meId = useActiveStore((s) => s.me?.id);
   const device = useKeyDevice();
+  const canChoose = useKeyDeviceChoice();
   const [service, setService] = useState<Service>('anthropic');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
@@ -234,14 +235,15 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
       const api = getController().api;
       if (central) {
         const made = await api.enterExecKey(to, sent, chosen, device);
-        onAdded({ title, agents: made.agents.length, suspended: made.agents.reduce((n, g) => n + g.grantsSuspended, 0) });
+        onAdded({ title, agents: made.agents.length, suspended: made.agents.reduce((n, g) => n + g.grantsSuspended, 0),
+          noDevice: canChoose ? made.agents.filter(lacksKeyDevice).map((g) => g.agentId) : [] });
       } else {
-        await api.enterAgentExecKey(target, to, sent, undefined, device);
-        onAdded({ title, agents: 1, suspended: 0, agentId: target });
+        const made = await api.enterAgentExecKey(target, to, sent, undefined, device);
+        onAdded({ title, agents: 1, suspended: 0, agentId: target, noDevice: canChoose && lacksKeyDevice(made) ? [target] : [] });
       }
     } catch (err) {
       if (unsure(err)) { setFailed(t(central ? 'aiKeys.add.unsure' : 'aiKeys.add.unsureOld')); onUnsure(); }
-      else setFailed(t('execKey.add.failed', { reason: central ? centralFail(err, t) : keyFailReason(err, t) }));
+      else setFailed(keyAddFailed(err, central ? centralFail(err, t) : keyFailReason(err, t), t));
       setBusy(false);
     }
   };
@@ -314,12 +316,19 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
   );
 }
 
+/** 줬지만 쓸 기기가 안 적혔다 — 기기 id 가 없는 곳(브라우저·폰)에서 주면 이렇게 된다. */
+export function NoDeviceNote({ agentIds }: { agentIds: readonly string[] }) {
+  const t = useT();
+  const nameOf = useNames();
+  return <p role="status" data-testid="ai-key-no-device" className="break-keep [overflow-wrap:anywhere]"><Mark kind="attention">{t('aiKeys.noDevice', { names: agentIds.map(nameOf).join(', ') })}</Mark></p>;
+}
+
 /** 저장된 키 한 줄. */
 function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const nameOf = useNames();
   const [open, setOpen] = useState<'agents' | 'edit' | 'delete' | null>(null);
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string; noDevice?: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const show = (next: typeof open) => { setNote(null); setOpen((cur) => (cur === next ? null : next)); };
   const actions = useRef<HTMLSpanElement>(null);
@@ -341,7 +350,7 @@ function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyR
   };
   const below = open || note ? (
     <div className="space-y-2">
-      {open === 'agents' && <EditAgents k={k} title={title} onClose={close} onDone={(text, ok) => { setNote({ ok, text }); if (ok) close(); return onChanged(); }} />}
+      {open === 'agents' && <EditAgents k={k} title={title} onClose={close} onDone={(text, ok, noDevice) => { setNote({ ok, text, noDevice }); if (ok) close(); return onChanged(); }} />}
       {open === 'edit' && <EditExecKeyForm credentialId={k.id} marked={marked} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
         onUnsure={() => void onChanged()} onSaved={() => { close(); setNote({ ok: true, text: t('execKey.edit.done') }); void onChanged(); }} />}
       {open === 'delete' && (
@@ -354,6 +363,7 @@ function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyR
         </ConfirmBand>
       )}
       {note && <RowNote ok={note.ok} testId={`ai-key-note-${k.id}`}>{note.text}</RowNote>}
+      {note?.noDevice && note.noDevice.length > 0 && <NoDeviceNote agentIds={note.noDevice} />}
     </div>
   ) : undefined;
   return (
@@ -381,10 +391,11 @@ function useFocusIn<T extends HTMLElement = HTMLDivElement>(): RefObject<T | nul
   return el;
 }
 
-function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(text: string, ok: boolean): Promise<void> }) {
+function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: string; onClose(): void; onDone(text: string, ok: boolean, noDevice: string[]): Promise<void> }) {
   const t = useT();
   const nameOf = useNames();
   const device = useKeyDevice();
+  const canChoose = useKeyDeviceChoice();
   const { impact, retry } = useImpact(k.id, () => getController().api.execKeyImpactOfKey(k.id));
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(k.agentIds));
   const [busy, setBusy] = useState(false);
@@ -401,16 +412,22 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
     const api = getController().api;
     let suspended = 0;
     let at = '';
+    const noDevice: string[] = [];
     try {
       // 주기를 먼저 한다 — 빼기를 먼저 하면 옮기는 사이 쓰는 에이전트가 없어져 키가 지워질 수 있다.
-      for (const id of add) { at = id; suspended += (await api.giveExecKey(k.id, id, device)).grantsSuspended; }
+      for (const id of add) {
+        at = id;
+        const given = await api.giveExecKey(k.id, id, device);
+        suspended += given.grantsSuspended;
+        if (canChoose && lacksKeyDevice(given)) noDevice.push(id);
+      }
       for (const id of drop) { at = id; await api.disallowAgentExecCredential(id, k.id); }
     } catch (e) {
-      await onDone(t('aiKeys.agents.saveFailed', { name: nameOf(at), reason: centralFail(e, t) }), false);
+      await onDone(t('aiKeys.agents.saveFailed', { name: nameOf(at), reason: centralFail(e, t) }), false, noDevice);
       setBusy(false);
       return;
     }
-    await onDone(suspended > 0 ? t('aiKeys.agents.savedStopped', { count: suspended }) : t('aiKeys.agents.saved'), true);
+    await onDone(suspended > 0 ? t('aiKeys.agents.savedStopped', { count: suspended }) : t('aiKeys.agents.saved'), true, noDevice);
   };
   return (
     <div ref={root} tabIndex={-1} role="group" aria-label={t('aiKeys.agents.editTitle', { name: title })} data-testid={`ai-key-agents-${k.id}`}

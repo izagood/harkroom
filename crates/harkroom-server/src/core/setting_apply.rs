@@ -803,7 +803,8 @@ impl<'a> Job<'a> {
                 let basis = self.may(conn, Action::AgentPool { agent, crosses }).await?;
                 let person = &basis.granted_by;
                 let before = setting_pool::chain(conn, agent, person).await?;
-                let wrote = setting_pool::write(conn, person, agent, &before, ids, tiers);
+                let wrote =
+                    setting_pool::write(conn, &self.who.me, person, agent, &before, ids, tiers);
                 let Some(wrote) = wrote.await?.map_err(no)? else {
                     return Ok(());
                 };

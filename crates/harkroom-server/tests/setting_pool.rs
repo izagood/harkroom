@@ -5,7 +5,7 @@ use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::settings::{CHANGE, GET, enable, handle};
 use harkroom_server::core::{cred_tier, setting_card};
 use serde_json::{Value, json};
-use setting_world::{World, build};
+use setting_world::{World, build, give_again, grant, pause_records, paused_grant, paused_grants};
 use std::time::Duration;
 
 mod common;
@@ -40,12 +40,17 @@ fn pool(agent: &Account, groups: Value) -> Value {
 
 /// `a` 의 기기에 있는 풀 줄. `side` 가 비면 표시 없음.
 async fn line(x: &World, name: &str, side: &str) -> String {
+    line_for(x, name, side, "claude-code").await
+}
+
+async fn line_for(x: &World, name: &str, side: &str, harness: &str) -> String {
     let id: String = sqlx::query_scalar(
         "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
-         values ($2, 'pool', '{claude-code}', $1::uuid, 'claude-code', $2 || '-real') returning id::text",
+         values ($2, 'pool', array[$3::text], $1::uuid, $3, $2 || '-real') returning id::text",
     )
     .bind(&x.operator)
     .bind(name)
+    .bind(harness)
     .fetch_one(&x.pool)
     .await
     .unwrap();
@@ -388,4 +393,80 @@ async fn a_model_given_at_creation_is_judged_like_an_edit() {
     mark(&x, &c2, "personal").await;
     let got = change(&x, &m, edit("m4")).await;
     assert_eq!(refused(&got), ("needs_approval", Some("model_crosses")));
+}
+
+#[tokio::test]
+async fn a_new_harness_in_the_chain_is_recorded_for_paused_grants() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let id = &x.second.id;
+    let c1 = line(&x, "one", "company").await;
+    let c2 = line(&x, "two", "company").await;
+    let codex = line_for(&x, "three", "company", "codex").await;
+    let codex2 = line_for(&x, "four", "company", "codex").await;
+    let other = line_for(&x, "five", "company", "opencode").await;
+    uses(&x, &x.second, &[&c1]).await;
+    grant(&x, id).await;
+    let base = paused_grants(&x).await;
+    let put = async |groups: Value| {
+        let got = change(&x, &m, pool(&x.second, groups)).await;
+        assert_eq!(got["ok"], true, "{got}");
+        got["pausedSecretGrants"].clone()
+    };
+
+    // 같은 하네스의 줄과 차례만으로는 멈추지도 적지도 않는다.
+    assert_eq!(put(json!([[c1], [c2]])).await, json!(0));
+    assert_eq!(put(json!([[c2], [c1]])).await, json!(0));
+    assert_eq!(pause_records(&x, id).await, []);
+
+    // 산 허락이 멈추면 적는다.
+    let record = |n: u64| {
+        let v = json!({ "reason": "definition_changed", "fields": ["harnesses"], "suspended": n });
+        (x.bot.id.clone(), v)
+    };
+    assert_eq!(put(json!([[c2], [c1], [codex]])).await, json!(1));
+    assert_eq!(pause_records(&x, id).await, [record(1)]);
+    let first = paused_grant(&x, &base, id).await;
+    assert_eq!(first["changes"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["changes"][0]["fields"], json!(["harnesses"]));
+
+    // 이미 멈춰 있어도 새 하네스가 들 때마다 적고, 앞서 본 것으로는 다시 허락되지 않는다.
+    let all = json!([[c2], [c1], [codex], [other]]);
+    assert_eq!(put(all).await, json!(0));
+    assert_eq!(pause_records(&x, id).await, [record(1), record(0)]);
+    let (s, b) = give_again(&x, &base, id, &first["changes"][0]["at"]).await;
+    assert_eq!((s, &b["error"]["code"]), (409, &json!("changed_since")));
+
+    // 멈춘 동안에도 이미 쓰던 하네스는 적지 않는다.
+    put(json!([[other], [codex2], [c1]])).await;
+    assert_eq!(pause_records(&x, id).await.len(), 2);
+    let now = paused_grant(&x, &base, id).await;
+    let (s, b) = give_again(&x, &base, id, &now["changes"][0]["at"]).await;
+    assert_eq!(s, 200, "{b}");
+}
+
+#[tokio::test]
+async fn a_card_records_a_new_harness_only_when_it_is_applied() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let c = line(&x, "one", "company").await;
+    let p = line_for(&x, "two", "personal", "codex").await;
+    uses(&x, &x.second, &[&c]).await;
+    uses(&x, &x.third, &[&c]).await;
+    grant(&x, &x.second.id).await;
+    for (agent, want) in [(&x.second, 1), (&x.third, 0)] {
+        let got = change(&x, &m, pool(agent, json!([[c], [p]]))).await;
+        assert_eq!(
+            refused(&got),
+            ("needs_approval", Some("pool_crosses")),
+            "{got}"
+        );
+        let card = got["error"]["cardMessageId"].as_str().unwrap();
+        // 카드에 보일 값을 얻으려 돌려 본 것은 남지 않는다.
+        assert_eq!(pause_records(&x, &agent.id).await, []);
+        let (s, v) = approve(&x, card, async || {}).await;
+        assert_eq!(s, 200, "{v}");
+        // 받은 허락이 없는 에이전트에는 적을 것이 없다.
+        assert_eq!(pause_records(&x, &agent.id).await.len(), want);
+    }
 }

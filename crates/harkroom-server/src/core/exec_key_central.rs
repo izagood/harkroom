@@ -1004,6 +1004,8 @@ pub async fn enter_route(
     };
     match enter(&st.write, &me, &auth, &input, &agents, s).await {
         Ok(done) => {
+            let given = done.given.iter().map(|g| g.agent_id.clone()).collect();
+            super::exec_credential_push::agents_changed(&st.write, given);
             let id = &done.credential_id;
             let detail = json!({ "credentialId": id, "provider": done.provider.unwrap_or("custom"),
                 "kept": true, "agents": done.given.len() });
@@ -1061,6 +1063,7 @@ pub async fn give_route(
     .await;
     match given {
         Ok(g) => {
+            super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
             super::grant_pause::notify_line(&me, true, g.stopped.clone());
             audit_given(&st, &parts, &me, &credential_id, &g, device.as_deref()).await;
             super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
@@ -1102,6 +1105,7 @@ pub async fn devices_route(
     match out {
         Ok(c) => {
             if !c.added.is_empty() || !c.removed.is_empty() {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
                 let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
                 let action = "exec.credential.devices_changed";
                 audit(&st, &parts, &me, action, &agent_id, detail).await;
@@ -1163,6 +1167,7 @@ pub async fn delete_route(
 ) -> Response {
     match delete(&st.write, &me, &auth, &credential_id).await {
         Ok(agents) => {
+            super::exec_credential_push::agents_changed(&st.write, agents.clone());
             let detail = json!({ "credentialId": credential_id, "agents": agents });
             audit(&st, &parts, &me, "exec.key.deleted", &credential_id, detail).await;
             StatusCode::NO_CONTENT.into_response()

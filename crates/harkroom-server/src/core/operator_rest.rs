@@ -288,17 +288,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
-                db!(
-                    sqlx::query(
-                        "update secret_grant set suspended_at = now(), suspend_reason = $2 \
-                          where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $3::uuid"
-                    )
-                    .bind(agent)
-                    .bind("assignment_changed")
-                    .bind(&new_id)
-                    .execute(&mut *tx)
-                    .await
-                );
+                db!(super::secret_device::suspend_on_move(&mut tx, agent, &new_id).await);
                 let reason = "assignment_changed";
                 let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
                 let who = super::grant_pause::DeviceActor {

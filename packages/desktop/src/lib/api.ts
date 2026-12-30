@@ -209,6 +209,15 @@ export interface ThreadContinuationView {
   to: string[];
 }
 
+/** `retry-after` 값(초 또는 날짜) → 기다릴 ms. 못 읽는 값이면 `null`. */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  const v = value?.trim();
+  if (!v) return null;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
 export class ApiError extends Error {
   /**
    * 서버가 오류와 **함께 보낸 것**. 응답 본문을 그대로 들고 온다.
@@ -220,6 +229,8 @@ export class ApiError extends Error {
   constructor(
     public status: number, public code: string, message: string,
     public payload: unknown = null,
+    /** 서버가 `retry-after` 로 말한 기다릴 시간(ms). 안 말했으면 `null`. */
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -416,7 +427,7 @@ export class ApiClient {
       });
       if (!res.ok) {
         const err = (json as { error?: Partial<ApiErrorDetail> } | null)?.error;
-        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json);
+        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json, parseRetryAfter(res.headers?.get('retry-after') ?? null));
       }
       return { body: json as T, headers: res.headers, status: res.status };
     } catch (e) {
