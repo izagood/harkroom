@@ -181,8 +181,8 @@ async fn choose_line(
         if !is_limited {
             return Ok((Ok(line.0), line.1, false));
         }
-        // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다. 턴이 한도에 닿아 기다린다.
-        if matches!(judged.verdict, Err(xc::Denial::WrongOperator)) {
+        // 정한 줄이 이 기기의 것이 아닌데(고르지 않은 키 포함) 이 기기에 한도에 닿은 구독이 있으면 그 줄이다. 턴이 한도에 닿아 기다린다.
+        if judged.verdict.as_ref().is_err_and(|d| d.off_device()) {
             return Ok((Ok(line.0), line.1, false));
         }
     }

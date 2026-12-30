@@ -11,6 +11,7 @@ mod common;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
 use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
+use harkroom_server::core::agent_combo_credential::{Startup, startup_credential};
 use harkroom_server::core::cred_tier::{self as ct, Tier};
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_line_device as ld;
@@ -663,6 +664,40 @@ async fn an_exhausted_subscription_moves_to_the_key_only_on_a_chosen_device() {
     // B 도 고르면 그때 키다.
     e.choose(&[&e.a, &e.b]).await.unwrap();
     assert_eq!(e.key_on("kd-b", &e.b).await.1["kind"], json!("key"));
+}
+
+/// 스레드 없는 물음(정리 회차·러너 기동) — 기본 줄이 이 기기를 고르지 않은 키이고 이 기기의 구독이 한도면, 거절하지 않고
+/// 그 구독으로 답해 한도 대기 길이 받는다.
+#[tokio::test]
+async fn a_threadless_ask_waits_on_the_exhausted_subscription_when_the_default_key_is_elsewhere() {
+    let Some(e) = setup().await else { return };
+    ct::enable(ct::Mode::On);
+    e.choose(&[&e.a]).await.unwrap();
+    // 구독은 물은 기기 B 의 것이다.
+    run(
+        &e.pool,
+        "update exec_credential set operator_id = $2::uuid where id = $1::uuid",
+        &[&e.sub, &e.b],
+    )
+    .await;
+    run(
+        &e.pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until) \
+         values ($1::uuid, $2::uuid, 'quota', now() + interval '1 hour')",
+        &[&e.sub, &e.b],
+    )
+    .await;
+    // 고른 기기가 꺼져 있어 앞 단계를 기다릴 까닭도 없다.
+    e.seen(&e.a, "10 minutes").await;
+    let st = agent_secret_reveal::load_state(e.pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let Startup::Chosen(got) = startup_credential(&st, &e.bot, &e.b, None).await.unwrap();
+    match got {
+        Ok(c) => assert_eq!(c.id(), Some(e.sub.as_str())),
+        Err(d) => panic!("{}/{}", d.code(), d.reason()),
+    }
 }
 
 /// 넣은 키의 주소·모델·값을 고쳐도(`PUT /exec/keys/{id}/settings`) 고른 기기는 그대로다.
