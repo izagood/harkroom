@@ -59,7 +59,7 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
   return (
     <>
       <select
-        className={className}
+        className={`${className} dark:[color-scheme:dark]`}
         aria-label={ariaLabel ?? t('agents.run.model')}
         data-testid="model-select"
         disabled={disabled || models === null}

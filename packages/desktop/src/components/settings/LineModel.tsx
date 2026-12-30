@@ -97,7 +97,7 @@ export function LineModelFields({ name, model, effort, onModel, onEffort, models
             ariaLabel={`${name} · ${t('agents.run.model')}`} emptyLabel={required ? t('lineModel.pick') : emptyLabel} hideUnknown />
         </div>
         {efforts ? (
-          <select className={`${FIELD} max-w-40 flex-[1_1_7rem]`} aria-label={effortName} value={effort} disabled={disabled} onChange={(e) => onEffort(e.target.value)}>
+          <select className={`${FIELD} max-w-40 flex-[1_1_7rem] dark:[color-scheme:dark]`} aria-label={effortName} value={effort} disabled={disabled} onChange={(e) => onEffort(e.target.value)}>
             <option value="">{t('lineModel.effortDefault')}</option>
             {[...new Set([...efforts, ...(effort ? [effort] : [])])].map((v) => <option key={v} value={v}>{v}</option>)}
           </select>

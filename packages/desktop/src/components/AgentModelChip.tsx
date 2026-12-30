@@ -355,7 +355,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
       </div>
       <label className="mb-1 block text-meta text-fg-muted" htmlFor={`effort-${agentId}`}>{t('threadModel.picker.effort')}</label>
       {efforts ? (
-        <select id={`effort-${agentId}`} data-testid="effort-select" className={`${FIELD} mb-2`} value={effort} onChange={(e) => setEffort(e.target.value)}>
+        <select id={`effort-${agentId}`} data-testid="effort-select" className={`${FIELD} mb-2 dark:[color-scheme:dark]`} value={effort} onChange={(e) => setEffort(e.target.value)}>
           <option value="">{t(lineId !== null ? 'lineModel.effortDefault' : 'threadModel.picker.effortDefault')}</option>
           {efforts.map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
