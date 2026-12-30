@@ -121,6 +121,7 @@ mod tests {
         "POST /exec/keys",
         "DELETE /exec/keys/{credentialId}",
         "PUT /exec/keys/{credentialId}/agents/{agentId}",
+        "PUT /exec/keys/{credentialId}/agents/{agentId}/devices",
         "PUT /exec/keys/{credentialId}/models",
         "PUT /exec/keys/{credentialId}/settings",
         "PUT /exec/keys/{credentialId}/value",
