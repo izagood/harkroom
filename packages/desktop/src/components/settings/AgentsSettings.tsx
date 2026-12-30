@@ -37,6 +37,7 @@ import type { Translate } from '../../i18n';
 import { runnerStatusLabel } from '../RunnerStatus';
 import { AgentList } from './AgentList';
 import { LocalOperatorRow } from './LocalOperatorRow';
+import { formatModelValue } from '../../lib/threadModels';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials, execHeadKind, execLaneUse, isLegacyLocal, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
@@ -450,6 +451,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const defaultsRef = useRef<AgentDefaults | 'error' | null>(null);
   // null 이면 'harness 기본값 사용'. 되돌릴 때 model·effort 를 명시적 null 로 비워야 한다.
   const [customized, setCustomized] = useState(false);
+  /** 고른 에이전트의 연결마다 모델을 고르는 서버인가 — 그러면 기본 모델 칸은 연결 목록 아래에 접혀 선다. */
+  const [lineModels, setLineModels] = useState(false);
   /**
    * #251: PAT 목록도 **세 상태**다 — null(아직 안 읽음) / 'error'(못 읽음) / 목록.
    * 러너는 v0.2.9 부터 PAT 를 쓰지 않고 발급도 닫혔다(서버 410) — 이 칸은 **살아 있는 옛 토큰을
@@ -2458,34 +2461,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               {draft !== null && (() => {
                 // Run 을 두 절로 나눈다(재설계 AG7, 시안 v3 ②). 모델 절은 하네스 → 모델 → effort 순서다 — 하네스가 모델 목록과
                 // 쓸 수 있는 자격을 정하므로 맨 위다. 칸은 옮기기만 했고 동작·저장 길은 그대로다.
-                const modelGroup = (
-                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
-                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
-                {!selected && (
-                <label className={label}>
-                  {t('agents.run.harness')}
-                  <select
-                    className={`${field} app-select`}
-                    aria-label={t('agents.run.harness')}
-                    value={draft.harness}
-                    onChange={(e) => {
-                      const harness = e.target.value as AgentConfig['harness'];
-                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
-                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
-                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
-                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
-                    }}
-                  >
-                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
-                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
-                      <option key={value} value={value} disabled={off}>
-                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                )}
-
+                const modelFields = (
+                <>
                 <div>
                   {/* 두 단추는 아래 모델·Effort 칸과 같은 12px 이다 — 글자 크기를 안 적으면 단추는 브라우저 기본 16px 로 서서
                       한 단계 커 보였다(designer #1263 nit 3). */}
@@ -2537,6 +2514,37 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </label>
                   </div>
                 )}
+                </>
+                );
+                const modelGroup = (
+                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
+                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
+                {!selected && (
+                <label className={label}>
+                  {t('agents.run.harness')}
+                  <select
+                    className={`${field} app-select`}
+                    aria-label={t('agents.run.harness')}
+                    value={draft.harness}
+                    onChange={(e) => {
+                      const harness = e.target.value as AgentConfig['harness'];
+                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
+                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
+                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
+                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
+                    }}
+                  >
+                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
+                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
+                      <option key={value} value={value} disabled={off}>
+                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                )}
+
+                {modelFields}
 
                 </FieldGroup>
                 );
@@ -2682,6 +2690,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
                     localExtra={poolBlock || undefined}
+                    defaultModel={modelFields}
+                    agentDefault={formatModelValue({ model: selected.model, effort: selected.effort })}
+                    onLineModels={setLineModels}
                     devices={(isAdmin || isOwner) ? {
                       assignedOperatorId: selected.assignment?.operatorId ?? null,
                       operators,
@@ -2771,7 +2782,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </FieldGroup>
                 );
                 // 만들기와 상세 모두 모델 → AI 연결 차례다(에이전트 설정 시안 8판). 기기는 그 아래에 이어진다.
-                return <>{modelGroup}{linesGroup}</>;
+                return <>{(!selected || !lineModels) && modelGroup}{linesGroup}</>;
               })()}
 
               {selected && (isAdmin || isOwner) && (<>

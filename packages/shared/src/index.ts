@@ -2097,6 +2097,8 @@ export interface ThreadAgentModelView {
   stale: boolean;
   /** 에이전트의 **지금** 하네스. `stale` 일 때 "하네스가 X 로 바뀌어…" 를 말하는 재료다. */
   currentHarness: AgentHarness;
+  /** 이 모델을 쓸 연결. null 이면 연결을 정하지 않은 모델이고, 칸이 없으면 옛 서버다. */
+  credentialId?: string | null;
 }
 
 /**

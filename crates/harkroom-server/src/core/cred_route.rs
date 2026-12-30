@@ -303,9 +303,7 @@ pub fn route_line(
                     )
                 }
                 (None, Limit::Unreachable) => {
-                    format!(
-                        "{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)"
-                    )
+                    format!("{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)")
                 }
             };
             let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());

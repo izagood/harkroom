@@ -303,7 +303,7 @@ pub const IMPACT_SQL: &str = "with mine as ( \
                 and coalesce((select max(x.position) from agent_harness x where x.agent_id = m.id), 1) < 16) as fresh \
            from mine m) \
      select coalesce(json_agg(json_build_object('agentId', j.id, 'has', j.has, \
-              'newHarness', case when j.fresh then j.h end, \
+              'lineModels', true, 'newHarness', case when j.fresh then j.h end, \
               'grantsToSuspend', case when j.fresh then (select count(*) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end, \
               'secretsToSuspend', case when j.fresh then (select count(distinct g.secret_id) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end) \
               order by j.id), '[]'::json)::text from judged j";

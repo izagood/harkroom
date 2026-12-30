@@ -12,8 +12,11 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useHostDocument } from '../lib/hostDocument';
-import type { AgentModelOptions } from '@harkroom/shared';
+import type { AgentModelOptions, HarnessModel } from '@harkroom/shared';
 import { getController } from '../state/controller';
+import { ApiError, type ThreadCredentialOption } from '../lib/api';
+import { modelOk } from '../lib/execKeyEnv';
+import { effortOk, lineModelFail } from './settings/LineModel';
 import { ModelPicker } from './settings/ModelPicker';
 import { formatModelValue, pickedHarness, type ModelValue } from '../lib/threadModels';
 import { useT } from '../i18n/useT';
@@ -23,7 +26,7 @@ const FIELD = 'w-full rounded-row border border-border bg-surface px-2 py-1 text
 
 export function AgentModelChip({
   agentId, handle, value, stale = false, inherited = false, setByAgent = null, highlight = false, mode, placement = 'below',
-  open: openProp, onOpenChange, onApply, onReset, trigger, inPanel = false,
+  open: openProp, onOpenChange, onApply, onReset, trigger, inPanel = false, thread, connectionId = null,
 }: {
   agentId: string;
   handle: string;
@@ -59,6 +62,10 @@ export function AgentModelChip({
    * 고르개는 칩 아래에 띄우지 않고 **행 아래 흐름 안에** 편다 — 패널 목록이 스크롤 상자라 띄우면 잘린다.
    */
   inPanel?: boolean;
+  /** 스레드 칩이면 그 자리 — 연결마다 모델을 고르는 서버에서 연결 고르기를 연다. */
+  thread?: { channelId: string; rootId: string };
+  /** 고르개를 열 때 미리 골라 둘 연결(실패 카드의 그 연결 · 이 스레드가 먼저 쓰는 연결). */
+  connectionId?: string | null;
 }) {
   const t = useT();
   const [openSelf, setOpenSelf] = useState(false);
@@ -124,6 +131,8 @@ export function AgentModelChip({
           placement={placement}
           clearsThread={inherited && set}
           inPanel={inPanel}
+          thread={mode === 'thread' ? thread : undefined}
+          connectionId={value?.credentialId ?? connectionId}
           onClose={() => setOpen(false)}
           onApply={onApply}
           onReset={onReset}
@@ -135,9 +144,9 @@ export function AgentModelChip({
 
 type PickerOptions = Omit<AgentModelOptions, 'harness'> & { harness: AgentModelOptions['harness'] | null };
 
-function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, onClose, onApply, onReset }: {
+function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clearsThread, inPanel = false, thread, connectionId, onClose, onApply, onReset }: {
   agentId: string; handle: string; value: ModelValue | null; stale: boolean; mode: 'thread' | 'composer';
-  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; onClose: () => void;
+  placement: 'below' | 'above'; clearsThread: boolean; inPanel?: boolean; thread?: { channelId: string; rootId: string }; connectionId: string | null; onClose: () => void;
   onApply: (next: ModelValue) => void | Promise<unknown>;
   onReset: () => void | Promise<unknown>;
 }) {
@@ -167,6 +176,40 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
   const [harness, setHarness] = useState<string | null>(mode === 'thread' && !stale ? pickedHarness(value) : null);
   const harnessRef = useRef(harness);
   harnessRef.current = harness;
+  /** 연결마다 모델을 고를 수 있는 연결들. null = 모름·옛 서버(연결 칸을 그리지 않는다). */
+  const [lines, setLines] = useState<ThreadCredentialOption[] | null>(null);
+  const [lineId, setLineId] = useState<string | null>(null);
+  const [keyModels, setKeyModels] = useState<string[] | null>(null);
+  const channelId = thread?.channelId;
+  const rootId = thread?.rootId;
+  useEffect(() => {
+    if (!channelId || !rootId) return;
+    let live = true;
+    Promise.resolve().then(() => getController().api.threadAgentCredentialOptions(channelId, rootId, agentId)).then((got) => {
+      if (!live || !got.some((o) => o.pickable !== undefined)) return;
+      setLines(got);
+      const now = got.find((o) => o.id === connectionId && o.pickable);
+      if (!now) return;
+      setLineId(now.id); setHarness(null);
+      setModel((m) => m || now.model || ''); setEffort((e) => e || now.effort || '');
+    }, () => undefined);
+    return () => { live = false; };
+  }, [agentId, channelId, rootId, connectionId]);
+  const line = lines?.find((o) => o.id === lineId) ?? null;
+  // 직접 정한 주소의 목록은 키 주인만 읽는다. 저장된 것을 읽을 뿐 제공사를 부르지 않는다.
+  const customLine = line?.custom ? line.id : null;
+  useEffect(() => {
+    setKeyModels(null);
+    if (!customLine) return;
+    let live = true;
+    Promise.resolve().then(() => getController().api.execKeyModels(customLine)).then(
+      (m) => { if (live && m && m.models.length > 0) setKeyModels(m.models); }, () => undefined);
+    return () => { live = false; };
+  }, [customLine]);
+  const pickLine = (next: ThreadCredentialOption | null) => {
+    if ((next?.id ?? null) === lineId) return;
+    setLineId(next?.id ?? null); setHarness(null); setModel(next?.model ?? ''); setEffort(next?.effort ?? '');
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -201,7 +244,11 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
   const others = mode === 'thread' ? (options?.harnesses ?? []).filter((h) => harnessOpen(h.harness, extraOn) || h.harness === harness) : [];
   const group = harness ? others.find((h) => h.harness === harness) ?? null : null;
   const base = group ?? (options && { model: options.model, effort: options.effort, models: options.models });
-  const models = options === null ? null : base?.models;
+  const lineModels: HarnessModel[] | undefined = line?.custom ? keyModels?.map((id) => ({ id }))
+    : line && options && line.harness && line.harness !== options.harness ? options.harnesses?.find((h) => h.harness === line.harness)?.models
+      : undefined;
+  const models = line?.custom || (line?.harness && options && line.harness !== options.harness) ? lineModels
+    : options === null ? null : base?.models;
   // effort 목록은 **이 턴이 쓸 모델**의 것이다 — 모델을 안 골랐으면 그 하네스의 기본 모델.
   const target = model || base?.model || null;
   const efforts = target ? models?.find((m) => m.id === target)?.efforts : undefined;
@@ -220,12 +267,18 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
       await fn();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error && err.message ? err.message : t('threadModel.picker.failed'));
+      setError(err instanceof ApiError && err.code === 'line_not_saved' ? t('lineModel.thread.notSaved')
+        : lineId !== null && err instanceof ApiError ? lineModelFail(err, t)
+        : err instanceof Error && err.message ? err.message : t('threadModel.picker.failed'));
     } finally {
       setBusy(false);
     }
   };
-  const apply = () => run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null, harness }));
+  // 연결을 고르면 그 연결에 모델이 있어야 한다(서버도 같은 것을 거절한다).
+  const blocked = lineId !== null && (model.trim() === '' || !modelOk(model) || !effortOk(effort));
+  const apply = () => (blocked ? undefined : run(() => onApply({ model: model.trim() || null, effort: effort.trim() || null, harness, ...(lineId !== null && { credentialId: lineId }) })));
+  const nowId = (lines?.find((o) => o.id === connectionId) ?? lines?.find((o) => o.isDefault))?.id;
+  const lineChoices = lines ? [...lines].filter((o) => o.pickable).sort((a, b) => Number(b.id === nowId) - Number(a.id === nowId) || (a.tier ?? 0) - (b.tier ?? 0)) : [];
 
   return (
     <div
@@ -248,7 +301,30 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
       <p className="mb-2 font-medium">
         {t(mode === 'thread' ? 'threadModel.picker.title' : 'threadModel.picker.composerTitle', { handle })}
       </p>
-      {others.length > 0 && options && (
+      {lineChoices.length > 0 && (
+        <fieldset className="mb-2" data-testid="model-connection-group">
+          <legend className="mb-1 text-meta text-fg-muted">{t('lineModel.thread.connection')}</legend>
+          <div role="radiogroup" className="flex flex-col gap-1">
+            {[null, ...lineChoices].map((o) => {
+              const on = (o?.id ?? null) === lineId;
+              return (
+                <button key={o?.id ?? ''} type="button" role="radio" aria-checked={on} data-testid={`model-connection-${o?.id ?? 'any'}`}
+                  onClick={() => pickLine(o)}
+                  className={`flex flex-wrap items-baseline gap-x-2 rounded-row border px-2 py-1 text-left text-meta ${
+                    on ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border text-fg hover:bg-surface-sunken'
+                  }`}>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{on && <span aria-hidden>✓ </span>}{o === null ? t('lineModel.thread.any') : o.kind === 'local' ? t('execCred.localName') : o.name}</span>
+                  {o && <span className="font-normal text-fg-muted">{o.id === nowId ? `${t('lineModel.thread.now')} · ` : ''}{t('lineModel.thread.tier', { n: o.tier ?? 1 })}</span>}
+                  {o?.needsModel && <span className="font-normal text-warning">! {t('lineModel.pick')}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {lineId !== null && <p data-testid="model-connection-first" className="mt-1 text-meta text-fg-muted">↪ {t('lineModel.thread.first')}</p>}
+          {lines!.some((o) => !o.pickable) && <p data-testid="model-connection-owner-only" className="mt-1 text-meta text-fg-muted">{t('lineModel.thread.ownerOnly')}</p>}
+        </fieldset>
+      )}
+      {lineId === null && others.length > 0 && options && (
         <fieldset className="mb-2" data-testid="model-harness-group">
           <legend className="mb-1 text-meta text-fg-muted">{t('threadModel.picker.harness')}</legend>
           <div role="radiogroup" className="flex flex-wrap gap-1">
@@ -268,12 +344,13 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
           </div>
         </fieldset>
       )}
-      <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
+      {lineId === null && <p className="-mt-1 mb-2 text-meta text-fg-subtle" data-testid="model-agent-default">
         {t('threadModel.picker.agentDefault', { value: agentDefault })}
-      </p>
+      </p>}
       <label className="mb-1 block text-meta text-fg-muted">{t('threadModel.picker.model')}</label>
       <div className="mb-2 flex flex-col gap-1">
-        <ModelPicker value={model} models={models} onChange={setModel} className={FIELD} />
+        <ModelPicker key={lineId ?? ''} value={model} models={models} onChange={setModel} className={FIELD}
+          emptyLabel={lineId !== null ? t('lineModel.pick') : undefined} hideUnknown={lineId !== null} />
       </div>
       <label className="mb-1 block text-meta text-fg-muted" htmlFor={`effort-${agentId}`}>{t('threadModel.picker.effort')}</label>
       {efforts ? (
@@ -292,6 +369,7 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
         />
       )}
       <ul className="mb-2 list-disc pl-4 text-meta text-fg-subtle">
+        {lineId !== null && line?.kind === 'key' && <li>{t('lineModel.thread.cost')}</li>}
         <li>{t('threadModel.picker.costWeekly')}</li>
         <li>{t('threadModel.picker.costCache')}</li>
         <li>{t('threadModel.picker.costContext')}</li>
@@ -304,8 +382,8 @@ function AgentModelPicker({ agentId, handle, value, stale, mode, placement, clea
           onClick={() => void run(onReset)}>
           {t(clearsThread ? 'threadModel.picker.clearThread' : 'threadModel.picker.reset')}
         </button>
-        <button type="button" data-testid="model-apply" disabled={busy}
-          className="rounded-row bg-accent px-2 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover"
+        <button type="button" data-testid="model-apply" disabled={busy || blocked}
+          className="rounded-row bg-accent px-2 py-1 text-meta font-medium text-fg-on-strong hover:bg-accent-hover disabled:opacity-50"
           onClick={() => void apply()}>
           {t('threadModel.picker.apply')}
         </button>

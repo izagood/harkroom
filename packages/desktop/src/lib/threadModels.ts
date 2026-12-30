@@ -16,6 +16,8 @@ export interface ModelValue {
   harness?: string | null;
   /** 그 에이전트의 기본 하네스(스레드 지정 행의 `currentHarness`). 칩이 하네스를 적을지 가르는 데 쓴다. */
   currentHarness?: string | null;
+  /** 이 모델을 쓸 연결 — 고르면 그 연결을 먼저 쓴다. 스레드 칩만 싣는다. */
+  credentialId?: string | null;
 }
 
 /** 기본 하네스가 아닌 하네스를 골랐나 — 그때만 칩·고르개가 하네스를 적는다. */
