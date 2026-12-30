@@ -1968,6 +1968,17 @@ abstract class Strings {
   /// 모델 지정(서버 079): 스레드 지정은 다음 턴부터다.
   String get modelNextTurn;
 
+  /// 스레드에서 연결의 모델 고르기 — 데스크톱 `lineModel.thread.*` 와 같은 말이다.
+  String get modelLineLabel;
+  String get modelLineAny;
+  String get modelLineTier;
+  String get modelLinePick;
+  String get modelLineFirst;
+  String get modelLineOwnerOnly;
+  String get modelLineCost;
+  String get modelLineFailed;
+  String get modelLineLocal;
+
   /// 모델 지정(서버 079): 지정을 푼다.
   String get modelReset;
 
@@ -2835,6 +2846,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelHarnessDefault': s.modelHarnessDefault,
       'modelCostNote': s.modelCostNote,
       'modelNextTurn': s.modelNextTurn,
+      'modelLineLabel': s.modelLineLabel,
+      'modelLineAny': s.modelLineAny,
+      'modelLineTier': s.modelLineTier,
+      'modelLinePick': s.modelLinePick,
+      'modelLineFirst': s.modelLineFirst,
+      'modelLineOwnerOnly': s.modelLineOwnerOnly,
+      'modelLineCost': s.modelLineCost,
+      'modelLineFailed': s.modelLineFailed,
+      'modelLineLocal': s.modelLineLocal,
       'modelReset': s.modelReset,
       'modelApply': s.modelApply,
       'modelCustom': s.modelCustom,

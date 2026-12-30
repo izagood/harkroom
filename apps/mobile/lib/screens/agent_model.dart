@@ -529,7 +529,9 @@ class _QuickRowState extends State<_QuickRow> {
 }
 
 /// 바텀시트의 결과. [reset] 이면 기본으로 되돌린다.
-typedef ModelSheetResult = ({ModelPick value, bool reset});
+///
+/// [credentialId] 는 스레드 시트에서 연결까지 골랐을 때만 — 그 연결을 먼저 쓴다.
+typedef ModelSheetResult = ({ModelPick value, bool reset, String? credentialId});
 
 Future<ModelSheetResult?> showAgentModelSheet(
   BuildContext context, {
@@ -538,6 +540,8 @@ Future<ModelSheetResult?> showAgentModelSheet(
   ModelPick? current,
   bool forThread = false,
   bool clearsThread = false,
+  ({String channelId, String rootId})? thread,
+  String? connectionId,
 }) => showModalBottomSheet<ModelSheetResult>(
   context: context,
   useRootNavigator: true,
@@ -549,6 +553,8 @@ Future<ModelSheetResult?> showAgentModelSheet(
     current: current,
     forThread: forThread,
     clearsThread: clearsThread,
+    thread: thread,
+    connectionId: connectionId,
   ),
 );
 
@@ -559,7 +565,13 @@ class _ModelSheet extends StatefulWidget {
     this.current,
     required this.forThread,
     required this.clearsThread,
+    this.thread,
+    this.connectionId,
   });
+
+  /// 스레드 자리 — 있으면 연결을 고르는 칸을 연다(연결마다 모델을 고르는 서버에서만 그려진다).
+  final ({String channelId, String rootId})? thread;
+  final String? connectionId;
   final String agentId;
   final String handle;
   final ModelPick? current;
@@ -580,11 +592,38 @@ class _ModelSheetState extends State<_ModelSheet> {
   /// 직접 입력칸은 [직접 입력] 칩을 눌러야 펼친다 — 목록이 있을 때 늘 서 있으면 시트가 길어진다.
   late bool _custom = false;
 
+  List<ThreadLineOption> _lines = const [];
+  ThreadLineOption? _line;
+
+  void _pickLine(ThreadLineOption? next) => setState(() {
+    if (next?.id == _line?.id) return;
+    _line = next;
+    _custom = false;
+    _model.text = next?.model ?? '';
+    _effort = next?.effort ?? '';
+  });
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_asked) return;
     _asked = true;
+    final at = widget.thread;
+    if (at != null) {
+      context.app.threadLineOptions(at.channelId, at.rootId, widget.agentId).then((lines) {
+        if (!mounted || lines.isEmpty) return;
+        setState(() {
+          _lines = lines;
+          for (final l in lines) {
+            if (l.pickable && l.id == widget.connectionId) _line = l;
+          }
+          if (_line != null && _model.text.isEmpty) {
+            _model.text = _line!.model ?? '';
+            _effort = _line!.effort ?? '';
+          }
+        });
+      });
+    }
     context.app
         .agentModelOptions(widget.agentId)
         .then(
@@ -606,7 +645,17 @@ class _ModelSheetState extends State<_ModelSheet> {
   @override
   Widget build(BuildContext context) {
     final t = context.t;
-    final models = _options?.models;
+    final line = _line;
+    final models = line == null || (!line.custom && line.harness == _options?.harness)
+        ? _options?.models
+        : line.custom
+        ? null
+        : _options?.others[line.harness];
+    // 고른 연결에는 모델이 있어야 한다(서버도 같은 것을 거절한다).
+    final blocked = line != null && _model.text.trim().isEmpty;
+    final choices = [..._lines.where((l) => l.pickable)]
+      ..sort((a, b) => a.tier != b.tier ? a.tier - b.tier : (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0));
+    final small = Theme.of(context).textTheme.bodySmall;
     final target = _model.text.isNotEmpty ? _model.text : _options?.model;
     List<String>? efforts;
     for (final m in models ?? const <HarnessModelOption>[]) {
@@ -641,13 +690,42 @@ class _ModelSheetState extends State<_ModelSheet> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
+          if (choices.isNotEmpty) ...[
+            Text(t.modelLineLabel, style: Theme.of(context).textTheme.labelMedium),
+            Wrap(
+              key: const Key('model-lines'),
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  key: const Key('model-line-any'),
+                  label: Text(t.modelLineAny),
+                  selected: line == null,
+                  onSelected: (_) => _pickLine(null),
+                ),
+                for (final l in choices)
+                  ChoiceChip(
+                    key: Key('model-line-${l.id}'),
+                    label: Text(
+                      '${l.kind == 'local' ? t.modelLineLocal : l.name} · ${t.modelLineTier.replaceAll('{n}', '${l.tier}')}'
+                      '${l.needsModel ? ' · ! ${t.modelLinePick}' : ''}',
+                    ),
+                    selected: line?.id == l.id,
+                    onSelected: (_) => _pickLine(l),
+                  ),
+              ],
+            ),
+            if (line != null) Text('↪ ${t.modelLineFirst}', key: const Key('model-line-first'), style: small),
+            if (_lines.any((l) => !l.pickable)) Text(t.modelLineOwnerOnly, key: const Key('model-line-owner-only'), style: small),
+            const SizedBox(height: 8),
+          ],
           if (models != null)
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
                 // 맨 앞은 기본(설정 모델) — 없으면 지정이 없을 때 아무것도 선택되지 않은 채로 열린다.
-                ChoiceChip(
+                if (line == null) ChoiceChip(
                   key: const Key('model-option-default'),
                   label: Text(
                     '${t.modelDefault}${_options?.model != null ? ' (${_options!.model})' : ''}',
@@ -703,11 +781,12 @@ class _ModelSheetState extends State<_ModelSheet> {
             ],
           ),
           const SizedBox(height: 8),
-          Text(
+          if (line == null) Text(
             '${t.modelAgentDefault} $agentDefault',
             key: const Key('model-agent-default'),
           ),
           const SizedBox(height: 4),
+          if (line?.kind == 'key') Text(t.modelLineCost, key: const Key('model-line-cost'), style: small),
           Text(t.modelCostNote, style: Theme.of(context).textTheme.bodySmall),
           if (widget.forThread)
             Text(t.modelNextTurn, style: Theme.of(context).textTheme.bodySmall),
@@ -719,7 +798,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                 key: const Key('model-reset'),
                 onPressed: () =>
                     Navigator.of(context)
-                        .pop((value: (model: null, effort: null), reset: true)),
+                        .pop((value: (model: null, effort: null), reset: true, credentialId: null)),
                 child: Text(
                   widget.clearsThread ? t.modelClearThread : t.modelReset,
                 ),
@@ -727,7 +806,7 @@ class _ModelSheetState extends State<_ModelSheet> {
               const SizedBox(width: 8),
               FilledButton(
                 key: const Key('model-apply'),
-                onPressed: () => Navigator.of(context).pop((
+                onPressed: blocked ? null : () => Navigator.of(context).pop((
                   value: (
                     model: _model.text.trim().isEmpty
                         ? null
@@ -735,6 +814,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                     effort: _effort.isEmpty ? null : _effort,
                   ),
                   reset: false,
+                  credentialId: line?.id,
                 )),
                 child: Text(t.modelApply),
               ),
@@ -826,15 +906,28 @@ Future<void> _pickThreadModel(
     handle: handle,
     current: row == null ? null : (model: row.model, effort: row.effort),
     forThread: true,
+    thread: (channelId: channelId, rootId: rootId),
+    connectionId: row?.credentialId,
   );
   if (result == null || !context.mounted) return;
-  await context.app.setThreadAgentModel(
+  final line = result.reset ? null : result.credentialId;
+  final set = context.app.setThreadAgentModel(
     channelId,
     rootId,
     agentId,
     result.reset ? null : result.value.model,
     result.reset ? null : result.value.effort,
+    credentialId: line,
   );
+  if (line == null) return set;
+  // 연결까지 고른 저장은 서버가 거절할 수 있다(권한·옛 서버) — 저장된 것처럼 보이지 않게 알린다.
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final failed = context.t.modelLineFailed;
+  try {
+    await set;
+  } on Object {
+    messenger?.showSnackBar(SnackBar(content: Text(failed)));
+  }
 }
 
 class _ThreadModelBarState extends State<ThreadModelBar> {

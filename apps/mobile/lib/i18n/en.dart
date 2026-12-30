@@ -187,6 +187,33 @@ class StringsEn implements Strings {
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
+  String get modelLineLabel => 'Connection';
+
+  @override
+  String get modelLineAny => 'No specific connection';
+
+  @override
+  String get modelLineTier => 'Tier {n}';
+
+  @override
+  String get modelLinePick => 'Choose a model';
+
+  @override
+  String get modelLineFirst => 'This connection is used first. If it\'s blocked, the next one takes over and a ↪ line is left in the thread.';
+
+  @override
+  String get modelLineOwnerOnly => 'Only the agent\'s owner can choose models for connections in other tiers.';
+
+  @override
+  String get modelLineCost => 'The owner of that connection\'s key pays for it.';
+
+  @override
+  String get modelLineFailed => 'Couldn\'t change the model. The connection is unchanged.';
+
+  @override
+  String get modelLineLocal => 'Device login';
+
+  @override
   String get modelNextTurn => 'Preferred from the next turn. If that AI tool can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override

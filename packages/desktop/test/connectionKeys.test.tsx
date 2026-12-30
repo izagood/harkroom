@@ -165,8 +165,8 @@ describe('키 넣기', () => {
 
   it('모델이나 키에 빈칸이 있으면 보내기 전에 그 칸에서 말한다', async () => {
     await openCustom();
-    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
-    expect(screen.getByText(/모델은 빈칸 없는/).textContent).toContain('✗');
+    fireEvent.change(await screen.findByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    expect(screen.getByText(/모델은 영문·숫자로/).textContent).toContain('✗');
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });

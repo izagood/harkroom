@@ -3106,15 +3106,25 @@ class AppState extends ChangeNotifier {
 
   /// 스레드 칩에서 정한다(다음 턴부터). 응답으로 바로 고친다 — 같은 사실이 이벤트로 다시 와도 같은 값이다.
   Future<void> setThreadAgentModel(
-    String channelId, String rootId, String agentId, String? model, String? effort,
-  ) async {
-    final row = await _api!.setThreadAgentModel(channelId, rootId, agentId, model, effort);
+    String channelId, String rootId, String agentId, String? model, String? effort, {
+    String? credentialId,
+  }) async {
+    final row = await _api!.setThreadAgentModel(channelId, rootId, agentId, model, effort, credentialId: credentialId);
     final rest = (threadAgentModels[rootId] ?? const <ThreadAgentModel>[])
         .where((r) => r.agentId != agentId)
         .toList();
     if (row != null) rest.add(row);
     threadAgentModels[rootId] = rest;
     notifyListeners();
+  }
+
+  /// 이 스레드에서 모델을 고를 수 있는 연결들. 못 읽으면 빈 목록 — 고르개가 연결 칸을 그리지 않는다.
+  Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
+    try {
+      return await _api!.threadLineOptions(channelId, rootId, agentId);
+    } on Object {
+      return const [];
+    }
   }
 
   /// 칩 고르개의 재료.

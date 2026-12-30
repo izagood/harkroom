@@ -998,9 +998,13 @@ class ThreadAgentModel {
     this.currentHarness = '',
     this.setBy,
     this.setByKind = 'human',
+    this.credentialId,
   });
 
   final String agentId;
+
+  /// 이 모델을 쓸 연결. 연결을 정하지 않은 모델이거나 옛 서버면 null.
+  final String? credentialId;
 
   /// 정한 계정(087). 지워졌으면 null.
   final String? setBy;
@@ -1021,7 +1025,62 @@ class ThreadAgentModel {
         currentHarness: _str(j['currentHarness']),
         setBy: j['setBy'] is String ? j['setBy'] as String : null,
         setByKind: j['setByKind'] == 'agent' ? 'agent' : 'human',
+        credentialId: j['credentialId'] is String ? j['credentialId'] as String : null,
       );
+}
+
+/// 스레드에서 모델을 고를 수 있는 연결 하나(`GET …/agent-credentials/:agentId/options`). 데스크톱 `ThreadCredentialOption` 과 같다.
+class ThreadLineOption {
+  const ThreadLineOption({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.tier,
+    required this.pickable,
+    this.isDefault = false,
+    this.harness = '',
+    this.model,
+    this.effort,
+    this.needsModel = false,
+    this.custom = false,
+  });
+  final String id;
+  final String name;
+  final String kind;
+  final int tier;
+
+  /// 이 사람이 고를 수 있나 — 1단계 밖 연결은 에이전트 책임자만.
+  final bool pickable;
+  final bool isDefault;
+  final String harness;
+  final String? model;
+  final String? effort;
+  final bool needsModel;
+
+  /// 직접 정한 주소의 키 — 모델 목록을 모르므로 이름을 직접 적는다.
+  final bool custom;
+
+  /// `pickable` 이 없으면 연결의 모델을 고를 수 없는 옛 서버다 — null.
+  static ThreadLineOption? fromJson(Map<String, Object?> j) => j['pickable'] is! bool
+      ? null
+      : ThreadLineOption(
+          id: _str(j['id']),
+          name: _str(j['name']),
+          kind: _str(j['kind']),
+          tier: j['tier'] is int ? j['tier'] as int : 1,
+          pickable: j['pickable'] == true,
+          isDefault: j['isDefault'] == true,
+          harness: _str(j['harness']),
+          model: j['model'] is String ? j['model'] as String : null,
+          effort: j['effort'] is String ? j['effort'] as String : null,
+          needsModel: j['needsModel'] == true,
+          custom: j['custom'] == true,
+        );
+}
+
+/// 옛 서버가 연결을 버리고 모델만 적었다 — 저장된 것처럼 보이지 않게 던진다.
+class LineNotSaved implements Exception {
+  const LineNotSaved();
 }
 
 /// 하네스가 밝힌 모델 하나와 그 모델이 받는 effort(없으면 모른다).
@@ -1035,14 +1094,26 @@ class HarnessModelOption {
 /// 칩 고르개의 재료(`GET /agents/:id/model-options`). [models] 가 null 이면 "모른다" —
 /// 고르개는 직접 입력으로 물러선다.
 class AgentModelOptions {
-  const AgentModelOptions({this.model, this.effort, this.models});
+  const AgentModelOptions({this.model, this.effort, this.models, this.harness = '', this.others = const {}});
+
+  /// 기본 AI 도구와, 그 밖의 AI 도구마다의 모델 목록.
+  final String harness;
+  final Map<String, List<HarnessModelOption>> others;
   final String? model;
   final String? effort;
   final List<HarnessModelOption>? models;
 
   factory AgentModelOptions.fromJson(Map<String, Object?> j) {
     final raw = j['models'];
+    final hs = j['harnesses'];
     return AgentModelOptions(
+      harness: _str(j['harness']),
+      others: {
+        if (hs is List)
+          for (final h in hs.whereType<Map>())
+            if (h['harness'] is String && h['models'] is List)
+              h['harness'] as String: AgentModelOptions.fromJson({'models': h['models']}).models!,
+      },
       model: j['model'] is String ? j['model'] as String : null,
       effort: j['effort'] is String ? j['effort'] as String : null,
       models: raw is List

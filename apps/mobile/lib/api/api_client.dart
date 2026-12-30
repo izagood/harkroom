@@ -502,12 +502,24 @@ class ApiClient {
 
   /// 스레드 칩에서 정한다. 두 축이 다 비면 서버가 푼다. 사람만 된다.
   Future<ThreadAgentModel?> setThreadAgentModel(
-    String channelId, String rootId, String agentId, String? model, String? effort,
-  ) async {
+    String channelId, String rootId, String agentId, String? model, String? effort, {
+    String? credentialId,
+  }) async {
     final res = _obj(await _send('PUT', '/channels/$channelId/threads/$rootId/agent-models/$agentId',
-        body: {'model': model, 'effort': effort}));
-    final row = res['row'];
-    return row is Map ? ThreadAgentModel.fromJson(Map<String, Object?>.from(row)) : null;
+        body: {'model': model, 'effort': effort, if (credentialId != null) 'credentialId': credentialId}));
+    final raw = res['row'];
+    final row = raw is Map ? ThreadAgentModel.fromJson(Map<String, Object?>.from(raw)) : null;
+    if (credentialId != null && row?.credentialId != credentialId) throw const LineNotSaved();
+    return row;
+  }
+
+  /// 이 스레드에서 모델을 고를 수 있는 연결들. 옛 서버면 빈 목록이다.
+  Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
+    final res = _obj(await _send('GET', '/channels/$channelId/threads/$rootId/agent-credentials/$agentId/options'));
+    final list = res['credentials'];
+    return list is List
+        ? list.whereType<Map>().map((m) => ThreadLineOption.fromJson(Map<String, Object?>.from(m))).whereType<ThreadLineOption>().toList()
+        : const [];
   }
 
   /// 칩 고르개의 재료 — 하네스가 밝힌 모델 목록과 에이전트 기본값.
