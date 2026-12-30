@@ -96,6 +96,8 @@ mod tests {
         "DELETE /automations/{id}",
         "PATCH /automations/{id}",
         "POST /automations/{id}/approve",
+        "DELETE /automations/{id}/edits/{editId}",
+        "POST /automations/{id}/edits/{editId}/approve",
         "DELETE /automations/{id}/ingress",
         "POST /automations/{id}/ingress",
         "DELETE /channels/{id}/auto-mentions/{agentId}",

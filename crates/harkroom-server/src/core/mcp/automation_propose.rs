@@ -2,6 +2,7 @@
 //! 인자(zod, `triggerSchema` 포함) → 승인할 사람(`forHandle` 의 사람, 없으면 이 에이전트의 소유자) → 채널이 있고 그 사람이 쓸 수
 //! 있는가(`channelPostGate`) → 지켜볼 채널을 그 사람이 볼 수 있는가(`failure` 조건만) → 제안 행 INSERT(`approved_at = null`·`enabled = false`). 글·이벤트는 없다(TS 도 없다).
 //!
+//! - `automationId` 를 주면 새 행이 아니라 있는 자동화의 **수정 제안**이다([`crate::core::automation_edit`]).
 //! - INSERT 문장은 TS 정본을 골든(`automation_propose_insert`)으로 받는다. Rust 는 **제안 행만** 넣는다 — 승인·켜기·돌리기 길은 없다
 //!   (INSERT 칸에 `approved_at`·`enabled` 는 상수 `null`·`false` 로 박혀 있다).
 //! - **zod 가 받지 않을 인자**는 TS 로 넘기지 않는다: 공통 관문([`super::zod_gate`])이 SDK 와 같은 글자로 먼저 거절하고,
@@ -14,7 +15,8 @@
 //! - 답 글자는 TS `jsonResult` 와 **키 순서까지** 같게 직접 쓴다(값은 `Value` 로 이스케이프한다). `trigger` 는 DB jsonb 글자 그대로.
 use super::tools::err;
 use crate::auth::Account;
-use crate::core::automation_failure::{self, Refusal};
+use crate::core::automation_edit;
+use crate::core::automation_failure;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post;
 use crate::core::msg_read::is_uuid;
@@ -120,7 +122,7 @@ pub fn insert_sql() -> &'static str {
 
 /// TS 와 같은 문장(`mcpPlugin.ts` automation.propose).
 const OWNER_BY_HANDLE_SQL: &str = "select id::text from account where handle = $1 and kind = 'human' and deleted_at is null and disabled_at is null";
-const OWNER_OF_AGENT_SQL: &str = "select o.id::text from agent_config c join account o on o.id = c.owner_account_id
+pub(crate) const OWNER_OF_AGENT_SQL: &str = "select o.id::text from agent_config c join account o on o.id = c.owner_account_id
          where c.account_id = $1::uuid and o.kind = 'human' and o.deleted_at is null and o.disabled_at is null";
 
 #[derive(Debug, PartialEq)]
@@ -130,7 +132,9 @@ pub(crate) struct Args {
     pub(crate) body: String,
     pub(crate) trigger: Value,
     pub(crate) debounce: Option<i32>,
-    for_handle: Option<String>,
+    pub(crate) for_handle: Option<String>,
+    /// 있으면 새로 만드는 것이 아니라 이 자동화의 수정 제안이다([`automation_edit`]).
+    pub(crate) automation: Option<String>,
 }
 
 /// REST `POST /automations` 의 zod — `forHandle` 이 없고 `debounceSec` 이 `.nullable()` 인 같은 꼴(모르는 키는 버린다).
@@ -138,6 +142,7 @@ pub(crate) struct Args {
 pub(crate) fn parse_rest(body: &Value) -> Option<Args> {
     let mut o = body.as_object()?.clone();
     o.remove("forHandle");
+    o.remove("automationId");
     if o.get("debounceSec").is_some_and(Value::is_null) {
         // TS `input.debounceSec ?? null` — null 과 없음이 같다.
         o.remove("debounceSec");
@@ -420,6 +425,10 @@ fn parse(args: &Value) -> Option<Args> {
         }
         None => None,
     };
+    let automation = match optional(o, "automationId")? {
+        Some(v) => Some(v.as_str().filter(|s| is_uuid(s))?.to_owned()),
+        None => None,
+    };
     Some(Args {
         name: name.to_owned(),
         channel: channel.to_owned(),
@@ -427,6 +436,7 @@ fn parse(args: &Value) -> Option<Args> {
         trigger,
         debounce,
         for_handle,
+        automation,
     })
 }
 
@@ -436,10 +446,34 @@ fn opt_iso(ms: Option<i64>) -> Value {
 
 const TOOL: &str = "automation.propose";
 
+/// 그 사람이 지금 그 채널에 쓸 수 있나 — TS `channelPostGate`: 행 없음 = 'ok', 안 보임·보관 = 거절. 없는 채널도 거절이다.
+pub(crate) async fn can_post(
+    read: &PgPool,
+    owner: &str,
+    channel: &str,
+) -> Result<bool, sqlx::Error> {
+    let exists: Option<i32> = sqlx::query_scalar("select 1 from channel where id = $1::uuid")
+        .bind(channel)
+        .fetch_optional(read)
+        .await?;
+    if exists.is_none() {
+        return Ok(false);
+    }
+    let gate: Option<(bool, bool)> = sqlx::query_as(msg_post::gate_sql())
+        .bind(channel)
+        .bind(owner)
+        .fetch_optional(read)
+        .await?;
+    Ok(gate.is_none_or(|(visible, archived)| visible && !archived))
+}
+
 pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -> Option<String> {
     let Some(a) = parse(args) else {
         return refused(args);
     };
+    if let Some(id) = &a.automation {
+        return Some(automation_edit::propose(read, write, me, id, &a).await);
+    }
     let owner: Result<Option<String>, sqlx::Error> = match &a.for_handle {
         Some(h) => {
             sqlx::query_scalar(OWNER_BY_HANDLE_SQL)
@@ -470,41 +504,15 @@ pub async fn answer(read: &PgPool, write: &PgPool, me: &Account, args: &Value) -
         };
         return Some(err("no_owner", &msg));
     };
-    let Ok(exists) = sqlx::query_scalar::<_, i32>("select 1 from channel where id = $1::uuid")
-        .bind(&a.channel)
-        .fetch_optional(read)
-        .await
-    else {
-        return Some(super::db_retry::read_failed(TOOL));
-    };
-    let gate: Option<(bool, bool)> = if exists.is_some() {
-        let Ok(g) = sqlx::query_as(msg_post::gate_sql())
-            .bind(&a.channel)
-            .bind(&owner)
-            .fetch_optional(read)
-            .await
-        else {
-            return Some(super::db_retry::read_failed(TOOL));
-        };
-        g
-    } else {
-        None
-    };
-    // TS `channelPostGate`: 행 없음 = 'ok', 안 보임 = forbidden, 보관 = archived(→ 여기서는 forbidden).
-    let ok = exists.is_some() && gate.is_none_or(|(visible, archived)| visible && !archived);
-    if !ok {
-        return Some(err("forbidden", "the approver cannot post in this channel"));
+    match can_post(read, &owner, &a.channel).await {
+        Ok(true) => {}
+        Ok(false) => return Some(err("forbidden", "the approver cannot post in this channel")),
+        Err(_) => return Some(super::db_retry::read_failed(TOOL)),
     }
     // 지켜볼 채널은 승인할 사람의 눈으로 본다 — 부른 에이전트의 권한이 아니다. 승인할 때 다시 본다.
     match automation_failure::check(read, &owner, &a.trigger).await {
         Ok(None) => {}
-        Ok(Some(r)) => {
-            let msg = match r {
-                Refusal::Off => "this server does not watch for repeated failures",
-                Refusal::Hidden => "the approver cannot see one of the watched channels",
-            };
-            return Some(err(r.code(), msg));
-        }
+        Ok(Some(r)) => return Some(automation_edit::refused(r)),
         Err(_) => return Some(super::db_retry::read_failed(TOOL)),
     }
     let Ok(row) = sqlx::query(insert_sql())

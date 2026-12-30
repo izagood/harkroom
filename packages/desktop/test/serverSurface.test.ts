@@ -41,6 +41,7 @@
 // 서버 판이 나가면 그 번호로 고친다.
 // `/mcp-logins…` 다섯(서버가 맡는 MCP 로그인)도 같다 — 읽기가 404 면 기기마다 로그인하는 지금 화면으로 서고, 나머지는 읽은 뒤에만 부른다
 // (`mcpServerLogin.test.tsx`). `0.5.999` 의 뜻도 같다.
+// `/automations/:p/edits/:p…` 둘(수정 제안 승인·거절)도 같다 — 새 서버만 싣는 `edits` 의 줄에서만 부른다(`automation.test.tsx`).
 // `/setting-approvals/:p` 둘(설정 변경의 승인 카드)은 새 서버만 세우는 카드(`permissionRequest.kind: 'setting'`)에서만 부른다. `0.5.999` 의 뜻도 같다.
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —

@@ -61,6 +61,7 @@ pub mod auth_work_shadow;
 pub mod automation_approve;
 pub mod automation_create;
 pub mod automation_delete;
+pub mod automation_edit;
 pub mod automation_failure;
 pub mod automation_hooks;
 pub mod automation_ingress_issue;
