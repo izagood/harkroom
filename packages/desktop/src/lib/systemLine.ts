@@ -53,6 +53,7 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pic
   const key = parseSystemI18n((message.meta as Record<string, unknown> | undefined)?.i18n)?.key ?? '';
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
+  if (key === 'system.setting.reverted') return '↩';
   if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.') || key.startsWith('system.setting.')) return '⚙';
   if (key.startsWith('system.credRoute.')) {
     const route = credRouteOf(message as Pick<MessageRow, 'kind' | 'meta'>);

@@ -65,13 +65,17 @@ describe('목차', () => {
     expect(await screen.findByTestId('settings-nav-setting-changes')).toBeTruthy();
   });
   it.each([
-    ['꺼졌고 맡은 에이전트가 없으면', async () => ({ enabled: false, delegates: [] })],
+    ['꺼졌고 맡은 에이전트도 내 기록도 없으면', async () => ({ enabled: false, delegates: [] })],
     ['옛 서버라 길이 없으면', async () => { throw new ApiError(404, 'not_found', 'x'); }],
   ])('%s 보이지 않는다', async (_, settingDelegates) => {
-    const c = setup({ settingDelegates: vi.fn(settingDelegates) }); screenOf();
+    const c = setup({ settingDelegates: vi.fn(settingDelegates), settingChanges: vi.fn(async () => page([])) }); screenOf();
     await waitFor(() => expect(c.settingDelegates).toHaveBeenCalled());
     await Promise.resolve();
     expect(screen.queryByTestId('settings-nav-setting-changes')).toBeNull();
+  });
+  it('꺼졌고 모두 거뒀어도 내 기록이 남아 있으면 보인다', async () => {
+    setup({ settingDelegates: vi.fn(async () => ({ enabled: false, delegates: [] })) }); screenOf();
+    expect(await screen.findByTestId('settings-nav-setting-changes')).toBeTruthy();
   });
 });
 
@@ -135,6 +139,11 @@ describe('변경 기록', () => {
     expect(c.settingChanges).toHaveBeenLastCalledWith({ batchId: 'b1' });
     fireEvent.click(screen.getByRole('button', { name: '모두 보기' }));
     await waitFor(() => expect(c.settingChanges).toHaveBeenLastCalledWith({}));
+    // 탭을 오가도 풀린 채다.
+    fireEvent.click(screen.getByRole('radio', { name: /맡은 에이전트/ }));
+    openLog();
+    await screen.findByTestId('setting-change-c1');
+    expect(screen.queryByTestId('setting-log-batch')).toBeNull();
   });
 
   it('이어 읽기가 실패해도 읽은 것은 남는다', async () => {
@@ -165,10 +174,26 @@ describe('되돌리기', () => {
     expect((screen.getByTestId('setting-undo-model-now') as HTMLInputElement).checked).toBe(false);
     expect(screen.getByTestId('setting-undo-field-model').textContent).toContain('누가 바꿨는지 모른다');
     fireEvent.click(screen.getByTestId('setting-undo-model-now'));
-    expect(button('setting-undo-confirm').disabled).toBe(true);
+    expect(button('setting-undo-confirm').textContent).toBe('그대로 두기');
     fireEvent.click(screen.getByTestId('setting-undo-model-before'));
     fireEvent.click(button('setting-undo-confirm'));
     await waitFor(() => expect(c.applySettingRevert).toHaveBeenCalledWith('c1', ['model'], 'd2'));
+  });
+
+  it('지금 값으로 두기로 하면 아무것도 보내지 않고 닫는다', async () => {
+    const c = setup({ previewSettingRevert: vi.fn(async () => ({ id: 'c1', digest: 'd2', fields: { model: { state: 'changed', before: 'm1', after: 'm2', now: 'm3' } } })) });
+    await open();
+    fireEvent.click(screen.getByTestId('setting-undo-model-now'));
+    fireEvent.click(button('setting-undo-confirm'));
+    expect(screen.queryByTestId('setting-undo-dialog')).toBeNull();
+    expect(c.applySettingRevert).not.toHaveBeenCalled();
+  });
+
+  it('승인 안 된 자동화라 못 켰으면 그 까닭을 적는다', async () => {
+    setup({ applySettingRevert: vi.fn(async () => { throw new ApiError(409, 'not_approved', 'not_approved'); }) });
+    await open();
+    fireEvent.click(button('setting-undo-confirm'));
+    expect((await screen.findByTestId('setting-undo-error')).textContent).toContain('승인되지 않은 자동화');
   });
 
   it('보낸 사이 값이 바뀌었으면 다시 읽고 다시 고르게 한다', async () => {
@@ -198,9 +223,63 @@ describe('되돌리기', () => {
     fireEvent.click(within(screen.getByTestId('setting-undo-field-body')).getByRole('checkbox'));
     expect(screen.queryByTestId('setting-undo-speaks')).toBeNull();
   });
+
+  const openWith = async (kind: 'automation' | 'skill', view: Record<string, unknown>) => {
+    setup({
+      settingChanges: vi.fn(async () => page([row({ kind, action: `${kind}.updated`, targetId: 'a', targetName: '아침', fields: { enabled: { before: true, after: false } } })])),
+      previewSettingRevert: vi.fn(async () => ({ id: 'c1', digest: 'd', ...view })),
+    });
+    show(); openLog();
+    fireEvent.click(await screen.findByTestId('setting-undo-c1'));
+    await screen.findByTestId('setting-undo-confirm');
+  };
+
+  it('지금 본문이 가려졌으면 서버의 표시와 관계없이 되돌릴 본문 전부를 보인다', async () => {
+    const body = { state: 'changed', before: '첫 줄\n둘째 줄', after: '첫 줄\n그때 줄', nowWithheld: true };
+    await openWith('automation', { speaksAsOwner: false, fields: { body } });
+    fireEvent.click(await screen.findByTestId('setting-undo-body-before'));
+    expect(screen.getByTestId('setting-undo-speaks').querySelector('pre')!.textContent).toBe('첫 줄\n둘째 줄');
+    cleanup();
+    await openWith('skill', { confirmsSkill: true, fields: { body } });
+    const field = await screen.findByTestId('setting-undo-field-body');
+    expect(field.textContent).toContain('첫 줄');
+    expect(field.textContent).toContain('둘째 줄');
+    expect(screen.queryByTestId('setting-undo-speaks')).toBeNull();
+  });
+
+  it('또 바뀐 본문은 그때가 아니라 지금과 견준 줄을 보인다', async () => {
+    await openWith('automation', { speaksAsOwner: false, fields: { body: { state: 'changed', before: '가\n옛 줄', after: '가\n그때 줄', now: '가\n지금 줄' } } });
+    const label = (await screen.findByTestId('setting-undo-body-before')).closest('label')!;
+    expect(label.textContent).toContain('지금 줄');
+    expect(label.textContent).not.toContain('그때 줄');
+  });
+
+  it('켜짐만 되돌려 다시 켜면 지금 본문으로 돈다고 알린다', async () => {
+    const enabled = { state: 'same', before: true, after: false };
+    await openWith('automation', { speaksAsOwner: false, fields: { enabled } });
+    expect((await screen.findByTestId('setting-undo-on')).textContent).toContain('지금 저장된 그대로');
+    cleanup();
+    await openWith('automation', { speaksAsOwner: false, fields: { enabled, body: { state: 'same', before: '옛', after: '새' } } });
+    await screen.findByTestId('setting-undo-field-body');
+    expect(screen.queryByTestId('setting-undo-on')).toBeNull();
+    fireEvent.click(within(screen.getByTestId('setting-undo-field-body')).getByRole('checkbox'));
+    expect(screen.getByTestId('setting-undo-on')).toBeTruthy();
+    cleanup();
+    await openWith('automation', { speaksAsOwner: false, fields: { enabled: { state: 'same', before: false, after: true } } });
+    await screen.findByTestId('setting-undo-field-enabled');
+    expect(screen.queryByTestId('setting-undo-on')).toBeNull();
+  });
 });
 
 describe('값 가리기', () => {
+  it('여러 줄 값을 줄바꿈까지 그대로 보낸다', async () => {
+    const c = setup(); show(); openLog();
+    fireEvent.click(await screen.findByTestId('setting-withhold-open'));
+    fireEvent.change(screen.getByTestId('setting-withhold-value'), { target: { value: 'line-one\nline-two' } });
+    fireEvent.click(button('setting-withhold-find'));
+    await waitFor(() => expect(c.withholdSettingValue).toHaveBeenCalledWith('line-one\nline-two', false));
+  });
+
   const start = async () => { show(); openLog(); fireEvent.click(await screen.findByTestId('setting-withhold-open')); };
   const type = (v: string) => fireEvent.change(screen.getByTestId('setting-withhold-value'), { target: { value: v } });
 
@@ -208,7 +287,7 @@ describe('값 가리기', () => {
     const c = setup(); await start();
     expect(screen.getByTestId('setting-withhold-no-skills')).toBeTruthy();
     expect(screen.getByTestId('setting-withhold-live').textContent).toContain('먼저 지운다');
-    expect(screen.getByTestId('setting-withhold-value').getAttribute('type')).toBe('password');
+    expect(screen.getByTestId('setting-withhold-value').getAttribute('data-masked')).toBe('true');
     type('short'); expect(button('setting-withhold-find').disabled).toBe(true);
     type('long-enough'); fireEvent.click(button('setting-withhold-find'));
     const apply = await screen.findByTestId('setting-withhold-apply');

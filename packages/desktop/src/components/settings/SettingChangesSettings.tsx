@@ -21,7 +21,7 @@ import type { SectionId } from './sections';
  * 맡기는 것은 에이전트의 소유자만, 거두는 것은 소유자와 관리자가 한다(판정은 서버). 기록은 맡긴 사람에게만 온다.
  */
 
-/** 목차에 이 줄을 보이나 — 기능이 켜진 서버이거나, 꺼졌어도 아직 맡은 에이전트가 있을 때. 모르면 보이지 않는다. */
+/** 목차에 이 줄을 보이나 — 기능이 켜진 서버이거나, 꺼졌어도 맡은 에이전트나 되돌릴 수 있는 내 기록이 남아 있을 때. 모르면 보이지 않는다. */
 export function useSettingChangesShown(): boolean {
   const community = useCommunityRegistry((r) => r.activeId);
   const [shownIn, setShownIn] = useState<string | null | false>(false);
@@ -29,7 +29,8 @@ export function useSettingChangesShown(): boolean {
     let alive = true;
     void Promise.resolve()
       .then(() => getController().settingDelegates())
-      .then((d) => { if (alive) setShownIn(d.enabled || d.delegates.length > 0 ? community : false); })
+      .then(async (d) => d.enabled || d.delegates.length > 0 || (await getController().settingChanges()).changes.length > 0)
+      .then((shown) => { if (alive) setShownIn(shown ? community : false); })
       .catch(() => { if (alive) setShownIn(false); });
     return () => { alive = false; };
   }, [community]);
@@ -47,6 +48,7 @@ export function SettingChangesSettings({ batchId, onOpenSection, onOpenAgent, on
 }) {
   const t = useT();
   const [tab, setTab] = useState<Tab>(batchId ? 'log' : 'who');
+  const [batch, setBatch] = useState(batchId);
   const [logAgent, setLogAgent] = useState<string | null>(null);
   const [data, setData] = useState<SettingDelegates | 'error' | null>(null);
   const [picking, setPicking] = useState(false);
@@ -90,7 +92,7 @@ export function SettingChangesSettings({ batchId, onOpenSection, onOpenAgent, on
         </>
       )}
       {tab === 'log' && (
-        <SettingChangeLog key={`${logAgent}:${logRound}`} batchId={logAgent ? undefined : batchId} agentId={logAgent ?? undefined}
+        <SettingChangeLog key={`${logAgent}:${logRound}`} batchId={logAgent ? undefined : batch} agentId={logAgent ?? undefined} onShowAll={() => setBatch(undefined)}
           onCanWithhold={setCanWithhold} onOpenSection={onOpenSection} onOpenAgent={onOpenAgent} onOpenThread={onOpenThread} />
       )}
       {picking && ready && <PickDialog taken={ready.delegates} onClose={() => setPicking(false)} onChanged={reload} />}

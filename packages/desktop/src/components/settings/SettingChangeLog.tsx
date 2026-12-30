@@ -19,8 +19,10 @@ const KINDS: SettingChangeKind[] = ['agent', 'automation', 'skill'];
 const isMade = (c: SettingChangeRow) => c.action.endsWith('.created');
 const isGone = (c: SettingChangeRow) => c.action.endsWith('.deleted');
 
-export function SettingChangeLog({ batchId, agentId, onCanWithhold, onOpenSection, onOpenAgent, onOpenThread }: {
+export function SettingChangeLog({ batchId, agentId, onShowAll, onCanWithhold, onOpenSection, onOpenAgent, onOpenThread }: {
   batchId?: string; agentId?: string;
+  /** 묶음만 보던 것을 푼다 — 탭을 오가도 풀린 채여야 해서 위에서 쥔다. */
+  onShowAll(): void;
   onCanWithhold(can: boolean): void;
   onOpenSection(section: SectionId): void; onOpenAgent(id: string): void;
   onOpenThread(channelId: string, rootId: string): void;
@@ -30,7 +32,6 @@ export function SettingChangeLog({ batchId, agentId, onCanWithhold, onOpenSectio
   const nameOf = useAccountName();
   const [kind, setKind] = useState<SettingChangeKind | null>(null);
   const [by, setBy] = useState(agentId ?? '');
-  const [batch, setBatch] = useState(batchId);
   const [page, setPage] = useState<SettingChangePage | 'error' | null>(null);
   const [more, setMore] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [undoing, setUndoing] = useState<SettingChangeRow | null>(null);
@@ -40,8 +41,8 @@ export function SettingChangeLog({ batchId, agentId, onCanWithhold, onOpenSectio
   report.current = onCanWithhold;
 
   const query = useCallback((before?: string) => getController().settingChanges({
-    ...(before ? { before } : {}), ...(batch ? { batchId: batch } : { ...(kind ? { kind } : {}), ...(by ? { agentId: by } : {}) }),
-  }), [batch, kind, by]);
+    ...(before ? { before } : {}), ...(batchId ? { batchId } : { ...(kind ? { kind } : {}), ...(by ? { agentId: by } : {}) }),
+  }), [batchId, kind, by]);
   const reload = useCallback(async () => {
     const mine = (seq.current += 1);
     setMore('idle');
@@ -89,10 +90,10 @@ export function SettingChangeLog({ batchId, agentId, onCanWithhold, onOpenSectio
   );
   return (
     <>
-      {batch
+      {batchId
         ? (
           <div data-testid="setting-log-batch" className="mb-4 flex flex-wrap items-center gap-2 text-fg">
-            <span>{t('settingChanges.log.batch')}</span><Button onClick={() => setBatch(undefined)}>{t('settingChanges.log.showAll')}</Button>
+            <span>{t('settingChanges.log.batch')}</span><Button onClick={onShowAll}>{t('settingChanges.log.showAll')}</Button>
           </div>
         )
         : (
@@ -109,8 +110,8 @@ export function SettingChangeLog({ batchId, agentId, onCanWithhold, onOpenSectio
       {done && <RowNote ok className="mb-4" testId="setting-log-done">✓ {done}</RowNote>}
       {page.changes.length === 0 && (
         <EmptyBox testId="setting-log-empty"
-          title={t(batch ? 'settingChanges.log.batchEmpty' : total > 0 ? 'settingChanges.log.noMatch' : 'settingChanges.log.empty')}
-          note={t(batch ? 'settingChanges.log.batchEmptyNote' : total > 0 ? 'settingChanges.log.noMatchNote' : 'settingChanges.log.emptyNote')} />
+          title={t(batchId ? 'settingChanges.log.batchEmpty' : total > 0 ? 'settingChanges.log.noMatch' : 'settingChanges.log.empty')}
+          note={t(batchId ? 'settingChanges.log.batchEmptyNote' : total > 0 ? 'settingChanges.log.noMatchNote' : 'settingChanges.log.emptyNote')} />
       )}
       {days.map((d) => (
         <section key={d.key} className="mb-6">
@@ -226,6 +227,7 @@ const REFUSED: Partial<Record<string, MessageKey>> = {
   not_found: 'settingChanges.undo.gone', forbidden: 'settingChanges.undo.forbidden', not_revertible: 'settingChanges.undo.notRevertible',
   no_change: 'settingChanges.undo.noChange', handle_taken: 'settingChanges.undo.handleTaken', channel_not_open: 'settingChanges.undo.channel',
   secret_in_value: 'settingChanges.undo.secret', key_needs_person: 'settingChanges.undo.pool', line_not_allowed: 'settingChanges.undo.pool',
+  not_approved: 'settingChanges.undo.notApproved', skill_change_unavailable: 'settingChanges.undo.skillOff',
 };
 const refusedText = (e: unknown, t: Translate): string => {
   const key = e instanceof ApiError ? REFUSED[e.code] : undefined;
@@ -262,7 +264,10 @@ function UndoDialog({ c, name, onClose, onDone }: { c: SettingChangeRow; name: s
   const open = fields.filter(([, f]) => f.state === 'same' || f.state === 'changed');
   const moved = open.some(([, f]) => f.state === 'changed');
   const chosen = open.filter(([k]) => pick[k] === 'before').map(([k]) => k);
-  const ready = view !== null && chosen.length > 0 && open.every(([k]) => pick[k] !== undefined);
+  const settled = view !== null && open.length > 0 && open.every(([k]) => pick[k] !== undefined);
+  const ready = settled && chosen.length > 0;
+  // 모두 지금 값으로 두기로 했으면 보낼 것이 없다 — 닫기만 한다.
+  const keep = settled && chosen.length === 0;
   const labels = open.map(([k]) => fieldLabel(k, c.kind, t)).join(', ');
   const who = c.how === 'reverted' ? nameOf(c.decidedBy) : nameOf(c.agentId);
   const go = async () => {
@@ -284,6 +289,10 @@ function UndoDialog({ c, name, onClose, onDone }: { c: SettingChangeRow; name: s
   };
   const body = view?.fields.body;
   const takes = chosen.includes('body') && body?.state !== 'withheld';
+  // 지금 값이 가려졌으면 바뀐 줄을 견줄 수 없어 서버의 표시와 관계없이 전부를 보인다.
+  const speaks = takes && c.kind === 'automation' && (view?.speaksAsOwner === true || body?.nowWithheld === true);
+  // 켜짐만 되돌리면 본문은 지금 것이다.
+  const onAsIs = c.kind !== 'agent' && chosen.includes('enabled') && view?.fields.enabled?.before === true && !chosen.includes('body');
   const trigger = view?.fields.trigger;
   const kindOf = (v: unknown) => (v as { kind?: unknown } | null | undefined)?.kind;
   const lostKey = chosen.includes('trigger') && kindOf(trigger?.before) === 'webhook';
@@ -293,8 +302,8 @@ function UndoDialog({ c, name, onClose, onDone }: { c: SettingChangeRow; name: s
       actions={<>
         <Button disabled={busy} onClick={() => onClose(stale)}>{t(view && open.length === 0 ? 'settingChanges.close' : 'skills.confirm.cancel')}</Button>
         {!(view && open.length === 0) && (
-          <Button testId="setting-undo-confirm" variant="solid" disabled={busy || !ready} ariaBusy={busy} onClick={() => void go()}>
-            {moved ? t('settingChanges.undo.confirmChoose') : <>↩ {t('settingChanges.undo.button')}</>}
+          <Button testId="setting-undo-confirm" variant="solid" disabled={busy || !settled} ariaBusy={busy} onClick={() => (keep ? onClose(stale) : void go())}>
+            {keep ? t('settingChanges.undo.confirmKeep') : moved ? t('settingChanges.undo.confirmChoose') : <>↩ {t('settingChanges.undo.button')}</>}
           </Button>
         )}
       </>}>
@@ -311,13 +320,14 @@ function UndoDialog({ c, name, onClose, onDone }: { c: SettingChangeRow; name: s
                 onPick={(v) => setPick((prev) => ({ ...prev, [k]: v }))} />
             ))}
           </div>
-          {takes && view.speaksAsOwner && (
+          {speaks && (
             <div data-testid="setting-undo-speaks" className="mt-3">
               <Notice>{t('settingChanges.undo.speaks')}</Notice>
               <pre tabIndex={0} aria-label={t('settingAsk.field.body')} className="mt-1.5 max-h-60 overflow-y-auto whitespace-pre-wrap rounded-row border border-border bg-surface-sunken px-2 py-1.5 font-mono text-meta text-fg [overflow-wrap:anywhere]">{typeof body?.before === 'string' ? body.before : ''}</pre>
             </div>
           )}
           {takes && view.confirmsSkill !== undefined && <Notice testId="setting-undo-skill">{t(view.confirmsSkill ? 'settingChanges.undo.skillConfirmed' : 'settingChanges.undo.skillUnconfirmed')}</Notice>}
+          {onAsIs && <Notice testId="setting-undo-on">{t(c.kind === 'skill' ? 'settingChanges.undo.onSkill' : 'settingChanges.undo.onAutomation')}</Notice>}
           {(chosen.includes('instructions') || (view.pausedGrants ?? 0) > 0 || lostKey) && (
             <div className="mt-3 text-meta" data-testid="setting-undo-stays">
               <p className="text-body font-semibold text-fg">{t('settingChanges.undo.stays')}</p>

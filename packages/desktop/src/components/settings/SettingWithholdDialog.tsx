@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import type { SettingWithholdFound } from '../../lib/api';
 import { errorText } from '../../lib/errorText';
 import { getController } from '../../state/controller';
@@ -89,11 +89,13 @@ export function SettingWithholdDialog({ onClose }: { onClose(changed: boolean): 
       {skillsSkipped}
       <Notice testId="setting-withhold-live">{t('settingChanges.withhold.live')}</Notice>
       <label className="mt-3 block font-medium text-fg" htmlFor="setting-withhold-value">{t('settingChanges.withhold.value')}</label>
-      <div className="mt-1 flex gap-2">
-        <input id="setting-withhold-value" data-testid="setting-withhold-value" type={show ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={value} disabled={busy}
-          className="min-w-0 flex-1 rounded-row border border-border-strong bg-field px-3 py-2 text-body text-fg"
+      <div className="mt-1 flex items-start gap-2">
+        {/* 개인 키처럼 여러 줄인 값도 그대로 받는다 — 한 줄 칸은 붙여 넣을 때 줄바꿈을 지워 값을 못 찾는다. */}
+        <textarea id="setting-withhold-value" data-testid="setting-withhold-value" data-masked={!show} rows={3} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={value} disabled={busy}
+          style={show ? undefined : ({ WebkitTextSecurity: 'disc' } as CSSProperties)}
+          className="min-w-0 flex-1 resize-none rounded-row border border-border-strong bg-field px-3 py-2 text-body text-fg"
           onChange={(e) => { setValue(e.target.value); setError(null); }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !short && !busy) void send(false); }} />
+          onKeyDown={(e) => { if (e.key !== 'Enter' || e.shiftKey) return; e.preventDefault(); if (!e.nativeEvent.isComposing && !short && !busy) void send(false); }} />
         <Button ariaLabel={t(show ? 'settingChanges.withhold.hideValue' : 'settingChanges.withhold.showValue')} onClick={() => setShow(!show)}>{t(show ? 'settingChanges.withhold.hide' : 'settingChanges.withhold.show')}</Button>
       </div>
       {value !== '' && short && <p className="mt-1.5 text-meta text-fg">! {t('settingChanges.withhold.short')}</p>}
