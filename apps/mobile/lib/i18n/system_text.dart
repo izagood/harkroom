@@ -123,6 +123,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.setting.changed': ['agentId', 'n', 'names'],
   'system.setting.deleted': ['agentId', 'names'],
   'system.setting.automationDeleted': ['agentId', 'names'],
+  'system.setting.skillDeleted': ['agentId', 'names'],
 };
 
 const int _maxArgLength = 200;

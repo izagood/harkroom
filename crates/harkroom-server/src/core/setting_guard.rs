@@ -146,6 +146,7 @@ mod tests {
         "PUT /settings/workspace-limits",
         "DELETE /skills/{slug}",
         "POST /skills/{slug}/approve",
+        "POST /skills/{slug}/confirm",
         "POST /teams",
         "DELETE /teams/{id}",
         "PATCH /teams/{id}",

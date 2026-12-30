@@ -2,7 +2,8 @@
 //!
 //! - 거절: 꺼져 있다, 살아 있는 턴이 아니다, 지정되지 않았거나 거뒀다, 대상이 없다, **지정한 사람이 지금 그 일을 할 수 없다**.
 //!   지정한 사람의 권한은 부를 때마다 다시 본다 — 역할이 내려가거나 소유자가 바뀌면 그때부터 거절이다.
-//! - 카드([`CardWhy`]): 지우기, 지정된 에이전트(자기 포함)의 지시문·모델·풀, 회사·개인을 넘는 풀·모델, 관리자 역할을 가진 에이전트, 그리고
+//! - 카드([`CardWhy`]): 지우기, 지정된 에이전트(자기 포함)의 지시문·모델·풀, 회사·개인을 넘는 풀·모델, 관리자 역할을 가진 에이전트, 도구를 허락하거나
+//!   쓰기 검사에 걸린 스킬, 그리고
 //!   **지정한 사람의 요청에서 이어진 턴이 아닐 때**. 예약·자동화로 깬 턴은 뒤의 것이다.
 //! - 적용: 나머지.
 //! - 요청에서 이어졌나는 둘 다 맞아야 한다: ① 턴의 권한용 일을 시킨 사람이 지정한 사람이고, 사슬에 낀 에이전트도
@@ -71,10 +72,14 @@ pub enum Action<'a> {
     AutomationDelete {
         id: &'a str,
     },
-    SkillCreate,
+    /// `why`: 본문 자체가 사람을 거쳐야 하는 까닭.
+    SkillCreate {
+        why: &'a [CardWhy],
+    },
     /// 내용·켜고 끄기.
     SkillEdit {
         slug: &'a str,
+        why: &'a [CardWhy],
     },
     SkillDelete {
         slug: &'a str,
@@ -105,6 +110,10 @@ pub enum CardWhy {
     ModelCrosses,
     /// 관리자 역할을 가진 에이전트.
     AdminAgent,
+    /// 도구를 허락하거나 명령을 돌릴 수 있는 스킬.
+    SkillTools,
+    /// 쓰기 검사에 걸린 스킬.
+    SkillFlagged,
     /// 지정한 사람의 요청에서 이어진 턴이 아니다.
     NotAsked,
     /// 그 턴이 도는 사이 다른 사람이 같은 스레드에 썼다.
@@ -120,6 +129,8 @@ impl CardWhy {
             CardWhy::PoolCrosses => "pool_crosses",
             CardWhy::ModelCrosses => "model_crosses",
             CardWhy::AdminAgent => "admin_agent",
+            CardWhy::SkillTools => "skill_tools",
+            CardWhy::SkillFlagged => "skill_flagged",
             CardWhy::NotAsked => "not_asked",
             CardWhy::OthersSpoke => "others_spoke",
         }
@@ -296,18 +307,18 @@ async fn check(
     me: &str,
     grantor: &Account,
     action: &Action<'_>,
-) -> sqlx::Result<Result<Option<CardWhy>, DenyWhy>> {
+) -> sqlx::Result<Result<Vec<CardWhy>, DenyWhy>> {
     let admin = grantor.role == "owner" || grantor.role == "admin";
     let agent = match *action {
         Action::AgentCreate => {
             let ok = can_on(conn, grantor, "agent.create", None).await?;
-            return Ok(ok.then_some(None).ok_or(DenyWhy::GrantorCannot));
+            return Ok(ok.then(Vec::new).ok_or(DenyWhy::GrantorCannot));
         }
-        Action::SkillCreate => {
+        Action::SkillCreate { why } => {
             let ok = can_on(conn, grantor, "agent.privileged", None).await?;
-            return Ok(ok.then_some(None).ok_or(DenyWhy::GrantorCannot));
+            return Ok(ok.then(|| why.to_vec()).ok_or(DenyWhy::GrantorCannot));
         }
-        Action::SkillEdit { slug } | Action::SkillDelete { slug } => {
+        Action::SkillEdit { slug, .. } | Action::SkillDelete { slug } => {
             let there: bool =
                 sqlx::query_scalar("select exists (select 1 from workspace_skill where slug = $1)")
                     .bind(slug)
@@ -317,12 +328,15 @@ async fn check(
                 return Ok(Err(DenyWhy::NoTarget));
             }
             let ok = can_on(conn, grantor, "agent.privileged", None).await?;
-            let card = matches!(action, Action::SkillDelete { .. }).then_some(CardWhy::Delete);
-            return Ok(ok.then_some(card).ok_or(DenyWhy::GrantorCannot));
+            let card = match *action {
+                Action::SkillEdit { why, .. } => why,
+                _ => &[CardWhy::Delete],
+            };
+            return Ok(ok.then(|| card.to_vec()).ok_or(DenyWhy::GrantorCannot));
         }
         Action::AutomationCreate { channel } => {
             let ok = sees(conn, &grantor.id, channel).await?;
-            return Ok(ok.then_some(None).ok_or(DenyWhy::GrantorCannot));
+            return Ok(ok.then(Vec::new).ok_or(DenyWhy::GrantorCannot));
         }
         Action::AutomationEdit { id, .. } | Action::AutomationDelete { id } => {
             if !is_zod_uuid(id) {
@@ -341,10 +355,10 @@ async fn check(
                 return Ok(Err(DenyWhy::GrantorCannot));
             }
             let Action::AutomationEdit { channel, .. } = *action else {
-                return Ok(Ok(Some(CardWhy::Delete)));
+                return Ok(Ok(vec![CardWhy::Delete]));
             };
             let ok = sees(conn, &grantor.id, channel.unwrap_or(&now_in)).await?;
-            return Ok(ok.then_some(None).ok_or(DenyWhy::GrantorCannot));
+            return Ok(ok.then(Vec::new).ok_or(DenyWhy::GrantorCannot));
         }
         Action::AgentRename { agent }
         | Action::AgentBehavior { agent }
@@ -375,7 +389,7 @@ async fn check(
         action,
         Action::AgentBehavior { .. } | Action::AgentModel { .. } | Action::AgentPool { .. }
     );
-    Ok(Ok(match *action {
+    let why = match *action {
         Action::AgentDelete { .. } => Some(CardWhy::Delete),
         _ if agent.eq_ignore_ascii_case(me) => Some(CardWhy::SelfChange),
         _ if t.admin => Some(CardWhy::AdminAgent),
@@ -383,7 +397,8 @@ async fn check(
         Action::AgentPool { crosses, .. } if crosses != Some(false) => Some(CardWhy::PoolCrosses),
         Action::AgentModel { crosses, .. } if crosses != Some(false) => Some(CardWhy::ModelCrosses),
         _ => None,
-    }))
+    };
+    Ok(Ok(Vec::from_iter(why)))
 }
 
 /// 살아 있는 턴과 지정 — 판정의 앞 절반.
@@ -517,7 +532,7 @@ pub(crate) async fn approved(
     conn: &mut PgConnection,
     basis: &Basis,
     action: &Action<'_>,
-) -> sqlx::Result<Result<Option<CardWhy>, DenyWhy>> {
+) -> sqlx::Result<Result<Vec<CardWhy>, DenyWhy>> {
     if !on() {
         return Ok(Err(DenyWhy::Off));
     }

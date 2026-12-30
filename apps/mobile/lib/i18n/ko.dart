@@ -2471,6 +2471,7 @@ class StringsKo implements Strings {
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
         'system.setting.automationDeleted': '{agentId}: 자동화를 지웠다 — {names}',
+        'system.setting.skillDeleted': '{agentId}: 스킬을 지웠다 — {names}',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -3062,6 +3063,33 @@ class StringsKo implements Strings {
   String settingAskDeviceLogin(String name) => '기기 로그인 ($name)';
   @override
   String settingAskTier(int n) => '$n단계';
+
+  @override
+  String settingAskTitleDeleteSkill(String agent, String name) => '${_iga(agent)} 「$name」 스킬을 지우려 한다';
+
+  @override
+  String get settingAskWhySkillTools => '도구를 허락하거나 명령을 실행할 수 있는 스킬이다';
+
+  @override
+  String get settingAskWhySkillFlagged => '쓰기 검사에 걸린 스킬이다';
+
+  @override
+  String get settingAskActionSkillCreated => '스킬을 새로 만든다';
+
+  @override
+  String get settingAskActionSkillUpdated => '스킬을 바꾼다';
+
+  @override
+  String get settingAskActionSkillDeleted => '스킬을 지운다';
+
+  @override
+  String get settingAskFieldSkillBody => '스킬 내용';
+
+  @override
+  String get settingAskConfirmsSkill => '승인하면 이 내용을 확인한 것이 되어, 설정 변경을 맡은 에이전트에게도 깔린다.';
+
+  @override
+  String get settingAskSkillDeleteNote => '모든 에이전트에서 사라진다. 잠시 멈추려면 거절하고, 에이전트에게 지우지 말고 꺼 달라고 한다.';
 
   @override
   String get settingAskActionChannelMemberAdded => '채널에 넣는다';

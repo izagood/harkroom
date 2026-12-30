@@ -51,22 +51,28 @@ class SettingField {
 }
 
 class SettingChange {
-  const SettingChange({required this.action, required this.name, required this.fields, this.speaksAsMe = false});
+  const SettingChange({required this.action, required this.name, required this.fields, this.speaksAsMe = false, this.confirmsSkill = false});
 
   final String action;
   final String name;
   final List<SettingField> fields;
 
-  bool get deletes => action == 'agent.deleted' || deletesAutomation;
+  bool get deletes => action == 'agent.deleted' || deletesAutomation || deletesSkill;
   bool get deletesAutomation => action == 'automation.deleted';
+  bool get deletesSkill => action == 'skill.deleted';
+  bool get isSkill => action.startsWith('skill.');
 
   /// 승인하면 이 자동화의 글이 승인한 사람 이름으로 나간다. 에이전트가 쓴 본문을 고치는 것이면 서버가 싣지 않는다.
   final bool speaksAsMe;
+
+  /// 승인하면 이 스킬의 본문을 확인한 것이 된다. 확인되지 않은 본문에서 고치는 것이면 서버가 싣지 않는다.
+  final bool confirmsSkill;
 
   factory SettingChange.fromJson(Map<String, Object?> j) => SettingChange(
         action: j['action'] as String,
         name: j['name'] as String,
         speaksAsMe: j['speaksAsOwner'] == true,
+        confirmsSkill: j['confirmsSkill'] == true,
         fields: [
           for (final e in ((j['fields'] as Map?) ?? const {}).entries)
             SettingField(

@@ -3668,6 +3668,9 @@ export interface WorkspaceSkillView {
   /** 쓰기 검사(서버 080)에 걸린 제안이면 그 시각과 이유. 옛 서버는 주지 않는다. */
   flaggedAt?: string | null;
   flagReason?: string | null;
+  /** 에이전트가 바로 쓴 본문을 사람이 아직 확인하지 않았으면 그때부터의 시각과, 마지막으로 확인된 본문(없으면 null). 옛 서버는 주지 않는다. */
+  unconfirmedAt?: string | null;
+  confirmedBody?: string | null;
 }
 
 /**

@@ -102,10 +102,12 @@ export interface OwnerApprovalView {
 
 /** 설정 변경 승인 카드의 내용(`GET /setting-approvals/:id`). 서버가 비밀을 가린 값만 온다. 세지 못한 수는 null 이다. */
 export interface SettingApprovalChange {
-  /** 자동화를 바꾸는 줄이면 `agentId` 는 비고 `automationId` 가 온다. */
-  action: string; agentId: string | null; automationId?: string | null; name: string;
+  /** 자동화를 바꾸는 줄이면 `agentId` 는 비고 `automationId` 가, 스킬이면 `skillSlug` 가 온다. */
+  action: string; agentId: string | null; automationId?: string | null; skillSlug?: string | null; name: string;
   /** 승인하면 이 자동화의 글이 승인한 사람 이름으로 나간다. 에이전트가 쓴 본문을 고치는 것이면 오지 않는다. */
   speaksAsOwner?: boolean;
+  /** 승인하면 이 스킬의 본문을 사람이 확인한 것이 된다. 확인되지 않은 본문에서 고치는 것이면 오지 않는다 — 카드는 바뀐 줄만 보인다. */
+  confirmsSkill?: boolean;
   fields: Record<string, { before?: unknown; after?: unknown; beforeWithheld?: boolean }>;
 }
 export interface SettingApprovalView {

@@ -172,6 +172,15 @@ abstract class Strings {
   String get settingAskOff;
   String get settingAskSpeaksAsMe;
   String get settingAskAutomationDeleteNote;
+  String settingAskTitleDeleteSkill(String agent, String name);
+  String get settingAskWhySkillTools;
+  String get settingAskWhySkillFlagged;
+  String get settingAskActionSkillCreated;
+  String get settingAskActionSkillUpdated;
+  String get settingAskActionSkillDeleted;
+  String get settingAskFieldSkillBody;
+  String get settingAskConfirmsSkill;
+  String get settingAskSkillDeleteNote;
   /// 자동화 시작 조건 — 데스크톱 `automations.trigger.*` 와 같은 문장이다.
   String automationTriggerDaily(String at);
   String automationTriggerWeekly(String days, String at);
@@ -3258,6 +3267,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskOff': s.settingAskOff,
       'settingAskSpeaksAsMe': s.settingAskSpeaksAsMe,
       'settingAskAutomationDeleteNote': s.settingAskAutomationDeleteNote,
+      'settingAskTitleDeleteSkill': s.settingAskTitleDeleteSkill('a', 'n'),
+      'settingAskWhySkillTools': s.settingAskWhySkillTools,
+      'settingAskWhySkillFlagged': s.settingAskWhySkillFlagged,
+      'settingAskActionSkillCreated': s.settingAskActionSkillCreated,
+      'settingAskActionSkillUpdated': s.settingAskActionSkillUpdated,
+      'settingAskActionSkillDeleted': s.settingAskActionSkillDeleted,
+      'settingAskFieldSkillBody': s.settingAskFieldSkillBody,
+      'settingAskConfirmsSkill': s.settingAskConfirmsSkill,
+      'settingAskSkillDeleteNote': s.settingAskSkillDeleteNote,
       'automationTriggerDaily': s.automationTriggerDaily('a'),
       'automationTriggerWeekly': s.automationTriggerWeekly('d', 'a'),
       'automationTriggerMonthly': s.automationTriggerMonthly(1, 'a'),

@@ -457,6 +457,7 @@ TESTS=(
   setting_card
   setting_delegate
   setting_pool
+  setting_skill
   setting_tool
   extra_setting_leak
   stuck_card

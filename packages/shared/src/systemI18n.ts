@@ -154,6 +154,7 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.setting.changed': ['agentId', 'n', 'names'],
   'system.setting.deleted': ['agentId', 'names'],
   'system.setting.automationDeleted': ['agentId', 'names'],
+  'system.setting.skillDeleted': ['agentId', 'names'],
 } as const satisfies Record<string, readonly string[]>);
 
 export type SystemI18nKey = keyof typeof SYSTEM_I18N_ARGS;
