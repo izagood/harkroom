@@ -86,7 +86,9 @@ export function usePoolDevices(enabled = true): PoolDeviceIndex {
     if (api && typeof api.execCredentials === 'function') {
       const at = wrote.current;
       void api.execCredentials().then((r) => {
-        if (!live || at !== wrote.current) return;
+        if (!live) return;
+        // 버리기만 하면 그 사이 서버가 지운 다른 줄의 표시가 남는다 — 한 번 더 읽는다.
+        if (at !== wrote.current) { setAgain((n) => n + 1); return; }
         const lost = r.filter((x) => !x.accountSide && sides.current.has(x.id)).map((x) => x.id);
         sides.current = new Map(r.flatMap((x) => (x.accountSide ? [[x.id, x.accountSide] as const] : [])));
         setSideLost((prev) => new Set([...prev, ...lost].filter((id) => !sides.current.has(id))));

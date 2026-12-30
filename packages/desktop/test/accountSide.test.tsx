@@ -87,6 +87,7 @@ describe('회사·개인 표시', () => {
     expect(id('ai-side-counts').textContent).toBe('■ 회사 1 · ◆ 개인 2 · ? 표시 없음 1');
     fireEvent.click(id('ai-side-save'));
     await screen.findByTestId('ai-side-saved');
+    expect(document.activeElement).toBe(id('ai-side-saved'));
     expect(api.setAccountSide.mock.calls).toEqual([['p1', 'personal'], ['k1', 'company']]);
     expect(screen.queryByTestId('ai-side-panel')).toBeNull();
     expect(id('ai-side-band').textContent).toContain('연결 1개에');
@@ -97,7 +98,7 @@ describe('회사·개인 표시', () => {
     await openPanel();
     fireEvent.click(id('ai-side-all-company'));
     fireEvent.click(id('ai-side-save'));
-    expect((await screen.findByTestId('ai-side-save-failed')).textContent).toContain('1개를 저장하지 못했다');
+    expect((await screen.findByTestId('ai-side-save-failed')).textContent).toContain('1개를 저장하지 못했다(ai.example.com의 API 키)');
     expect(within(id('ai-side-row-k1')).getByRole('radio', { name: '회사' }).getAttribute('aria-checked')).toBe('true');
     down = false; api.setAccountSide.mockClear();
     fireEvent.click(id('ai-side-save'));
@@ -119,5 +120,60 @@ describe('회사·개인 표시', () => {
     fireEvent.click(id('key-edit-save'));
     expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('ai.example.com');
     expect(id('ai-side-k1').textContent).toContain('표시 없음');
+  });
+  const marked = () => base().map((r) => (r.id === 'p1' ? { ...r, accountSide: 'company' as const } : r));
+  it('다른 기기 로그인 안내를 닫거나 창이 다시 앞에 오면 지워진 표시를 다시 읽는다', async () => {
+    for (const how of ['close', 'focus']) {
+      const api = setup({ rows: marked() });
+      await waitFor(() => expect(id('ai-side-p1').textContent).toContain('■회사'));
+      if (how === 'close') fireEvent.click(within(id('ai-remote-p1')).getByRole('button', { name: /다른 기기/ }));
+      api.execCredentials.mockResolvedValue(base());
+      if (how === 'close') fireEvent.click(within(id('ai-other-device')).getByRole('button', { name: '닫기' }));
+      else fireEvent.focus(window);
+      expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('work');
+      expect(id('ai-side-p1').textContent).toContain('표시 없음');
+      cleanup();
+    }
+  });
+  it('한 번에 표시하기를 열면 다시 읽고, 그 사이 지워진 줄은 고른 것도 거둔다', async () => {
+    const api = setup({ rows: marked() });
+    await waitFor(() => expect(id('ai-side-p1').textContent).toContain('■회사'));
+    let answer!: (r: ExecCredentialRow[]) => void;
+    api.execCredentials.mockImplementation(() => new Promise((ok) => { answer = ok; }));
+    await openPanel();
+    fireEvent.click(id('ai-side-all-company'));
+    await waitFor(() => expect(answer).toBeTruthy());
+    answer(base());
+    await within(id('ai-side-panel')).findByTestId('ai-side-lost');
+    const on = (line: string, name: string) => within(id(`ai-side-row-${line}`)).getByRole('radio', { name }).getAttribute('aria-checked');
+    await waitFor(() => expect(on('p1', '표시 없음')).toBe('true'));
+    expect(on('p2', '회사')).toBe('true');
+    // 알고 다시 고른 것은 또 읽어도 남는다.
+    choose('p1', '회사');
+    const calls = api.execCredentials.mock.calls.length;
+    fireEvent.focus(window);
+    await waitFor(() => expect(api.execCredentials.mock.calls.length).toBe(calls + 1));
+    answer(base());
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect(on('p1', '회사')).toBe('true');
+    fireEvent.click(id('ai-side-save'));
+    await screen.findByTestId('ai-side-saved');
+    expect(api.setAccountSide).toHaveBeenCalledWith('p1', 'company');
+  });
+  it('읽는 중에 다른 줄을 표시해 답을 버렸으면 한 번 더 읽는다', async () => {
+    const api = setup({ rows: marked() });
+    await waitFor(() => expect(id('ai-side-p1').textContent).toContain('■회사'));
+    let answer!: (r: ExecCredentialRow[]) => void;
+    api.execCredentials.mockImplementationOnce(() => new Promise((ok) => { answer = ok; }));
+    fireEvent.focus(window);
+    await waitFor(() => expect(answer).toBeTruthy());
+    const after = base().map((r) => (r.id === 'p2' ? { ...r, accountSide: 'company' as const } : r));
+    api.execCredentials.mockResolvedValue(after);
+    fireEvent.click(id('ai-side-p2'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '■ 회사' }));
+    await waitFor(() => expect(id('ai-side-p2').textContent).toContain('■회사'));
+    answer(base());
+    expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('work');
+    expect(id('ai-side-p2').textContent).toContain('■회사');
   });
 });

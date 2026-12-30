@@ -103,18 +103,25 @@ export function SidePanel({ lines, devices, onClose }: { lines: readonly SideLin
   const [error, setError] = useState<string | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
+  // 고르는 사이 서버가 표시를 지운 줄은 고른 것도 거둔다 — 계정이 바뀐 줄 모르고 고른 값이다. 그 뒤에 다시 고른 것은 둔다.
+  const lostBefore = useRef(devices.sideLost);
+  useEffect(() => {
+    const fresh = [...devices.sideLost].filter((id) => !lostBefore.current.has(id));
+    lostBefore.current = devices.sideLost;
+    if (fresh.length > 0) setPicks((prev) => new Map([...prev].filter(([id]) => !fresh.includes(id))));
+  }, [devices.sideLost]);
   const of = (l: SideLine): Mark => picks.get(l.row.id) ?? markOf(l.row);
   const changed = lines.filter((l) => of(l) !== markOf(l.row));
   const fill = (m: Mark) => setPicks(new Map(lines.map((l) => [l.row.id, m])));
   const submit = async () => {
     setBusy(true); setError(null);
-    let failed = 0;
+    const failed: string[] = [];
     let why: unknown;
     for (const l of changed) {
-      try { await save(devices, l.row.id, of(l)); } catch (e) { failed += 1; why = e; }
+      try { await save(devices, l.row.id, of(l)); } catch (e) { failed.push(l.name); why = e; }
     }
-    if (failed === 0) { onClose(true); return; }
-    setError(t('aiSide.saveFailed', { count: failed, reason: errorText(why, t, t('aiSide.failed')) }));
+    if (failed.length === 0) { onClose(true); return; }
+    setError(t('aiSide.saveFailed', { count: failed.length, names: failed.join(', '), reason: errorText(why, t, t('aiSide.failed')) }));
     setBusy(false);
   };
   const both = (['company', 'personal'] as const);

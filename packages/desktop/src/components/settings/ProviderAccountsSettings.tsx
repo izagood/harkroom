@@ -81,6 +81,8 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   }, [keys]);
   useEffect(() => { if (deleted !== null) deletedRef.current?.focus(); }, [deleted]);
   const [sidesSaved, setSidesSaved] = useState(false);
+  const savedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (sidesSaved) savedRef.current?.focus(); }, [sidesSaved]);
   const open = (next: Panel) => { setAdded(null); setDeleted(null); setSidesSaved(false); setPanel(next); };
 
   // 이 기기의 목록을 읽기 전·못 읽었을 때는 「다른 기기에만 있다」고 말할 수 없다.
@@ -95,6 +97,21 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const keyRows = keys.kind === 'ready' ? keys.keys : [];
   // 회사·개인 표시는 설정 변경 기능이 켜진 서버에서만. 못 읽었으면 내지 않는다.
   const sidesOn = useSettingDelegates(true)?.enabled === true;
+  // 다른 기기에서 로그인하거나 앱 밖에서 바뀌면 서버가 표시를 지운다 — 옛 표시를 보고 고르지 않게 다시 읽는다.
+  const reread = useRef(devices.reload);
+  useEffect(() => { reread.current = devices.reload; });
+  useEffect(() => {
+    if (!sidesOn) return;
+    const back = () => reread.current();
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [sidesOn]);
+  const panelKind = panel?.kind;
+  useEffect(() => {
+    if (!sidesOn) return;
+    if (panelKind === 'sides') reread.current();
+    if (panelKind === 'device') return () => reread.current();
+  }, [sidesOn, panelKind]);
   const titles = keyTitles(keyRows, t);
   const sides = sidesOn ? sideLines(devices, keyRows.map((k, i) => ({ id: k.id, title: titles[i]! })), (h) => harnessOpen(h, extraOn), t) : null;
   const tagOf = (id: string | undefined) => {
@@ -162,7 +179,7 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
       {added && <Added done={added} onOpenAgent={onOpenAgent} />}
       <div ref={setSlot} />
       {marking && <SidePanel lines={sides} devices={devices} onClose={(saved) => { setPanel(null); setSidesSaved(saved); }} />}
-      {sidesSaved && <p role="status" data-testid="ai-side-saved" className="mb-4"><Mark kind="ok">{t('aiSide.saved')}</Mark></p>}
+      {sidesSaved && <p ref={savedRef} tabIndex={-1} role="status" data-testid="ai-side-saved" className="mb-4 outline-none"><Mark kind="ok">{t('aiSide.saved')}</Mark></p>}
       {!marking && sides && <SideBand lines={sides} devices={devices} onOpen={() => open({ kind: 'sides' })} />}
       {/* 표시하는 동안 목록은 가리기만 한다 — 떼면 로그인 진행과 읽은 값이 사라진다. */}
       <div hidden={marking}>
