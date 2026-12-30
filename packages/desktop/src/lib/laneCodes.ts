@@ -91,6 +91,23 @@ export function laneCodeText(t: Translate, raw: unknown, harness?: string | null
   return t(key);
 }
 
+/**
+ * 모델과 연결의 짝이 안 맞아 띄우지 않은 실패(`failure.modelMismatch`, 서버가 적는다)의 문장. 재료가 틀리면 `null` — 부르는 쪽이 코드
+ * 문장으로 물러난다.
+ */
+export function modelMismatchText(t: Translate, raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { connection, model, from, holdsTier } = raw as Record<string, unknown>;
+  const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200;
+  if (!ok(connection) || !ok(model)) return null;
+  switch (from) {
+    case 'agent': return t('lane.mismatch.agent', { connection, model });
+    case 'thread': return t(holdsTier === true ? 'lane.mismatch.threadHeld' : 'lane.mismatch.thread', { connection, model });
+    case 'key': return t('lane.mismatch.key', { connection, model });
+    default: return null;
+  }
+}
+
 /** 터미널 열기 오류 문장이 러너의 API 키 거절인가(`interactive_unsupported: …`). 서버가 문장을 그대로 실어 온다. */
 export function isInteractiveUnsupported(message: string): boolean {
   return message.includes(`${INTERACTIVE_UNSUPPORTED_PREFIX}:`);

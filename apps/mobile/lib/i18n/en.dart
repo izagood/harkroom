@@ -2462,7 +2462,7 @@ class StringsEn implements Strings {
         'system.credFailover.keyCap': '{agentId}: “{from}” hit its key budget cap → this turn runs on “{to}”',
         'system.credRoute.prefMiss': '{agentId}: runs on “{to}” instead of the preference ({pref}) — because {why}',
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
-        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — every Tier {fromTier} line {why}',
+        'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
@@ -2515,9 +2515,11 @@ class StringsEn implements Strings {
         'miss.limited': 'the preferred connection is out of quota or logged out',
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
-        'reason.quota': 'is out of quota or logged out',
-        'reason.key_cap': 'hit its key budget cap',
-        'reason.unreachable': 'couldn\'t reach the model server',
+        'miss.model': 'the preferred connection can\'t use the model {model}',
+        'reason.quota': 'every Tier {fromTier} line is out of quota or logged out',
+        'reason.key_cap': 'every Tier {fromTier} line hit its key budget cap',
+        'reason.unreachable': 'every Tier {fromTier} line couldn\'t reach the model server',
+        'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
       };
 
   @override

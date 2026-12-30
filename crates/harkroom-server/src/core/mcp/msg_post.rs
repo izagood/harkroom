@@ -678,6 +678,59 @@ fn put_credential(meta: &mut Map<String, Value>, credential: &str) {
     }
 }
 
+/// 이 스레드의 턴이 모델과 연결의 짝 때문에 막히나 — (연결 줄 id, 연결 이름, 모델). 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+async fn model_mismatch(
+    w: &sqlx::PgPool,
+    agent: &str,
+    root: &str,
+    channel: &str,
+) -> Option<(String, String, crate::core::model_pair::Misfit)> {
+    let read = async {
+        let Some((id, m)) = crate::core::cred_tier::mismatch_now(w, agent, root, channel).await?
+        else {
+            return Ok(None);
+        };
+        let name: Option<String> =
+            sqlx::query_scalar("select name from exec_credential where id = $1::uuid")
+                .bind(&id)
+                .fetch_optional(w)
+                .await?;
+        Ok::<_, sqlx::Error>(name.map(|n| (id, n, m)))
+    };
+    read.await.unwrap_or_else(|e| {
+        eprintln!(
+            "message.fail: model mismatch read failed ({})",
+            crate::db_trace::kind(&e)
+        );
+        None
+    })
+}
+
+/// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다. `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지
+/// 않은 것일 때만 있다.
+fn put_model_mismatch(
+    meta: &mut Map<String, Value>,
+    connection: &str,
+    m: &crate::core::model_pair::Misfit,
+) {
+    use crate::core::{cred_line::plain_label, model_pair::From};
+    if let Some(Value::Object(failure)) = meta.get_mut("failure") {
+        let mut v = serde_json::json!({
+            "connection": plain_label(connection),
+            "model": plain_label(&m.model),
+            "from": match m.from {
+                From::Key => "key",
+                From::Thread => "thread",
+                From::Agent => "agent",
+            },
+        });
+        if m.holds_tier {
+            v["holdsTier"] = Value::Bool(true);
+        }
+        failure.insert("modelMismatch".into(), v);
+    }
+}
+
 /// 문자열 칸 `z.string().min(1).max(n).optional()` — 없으면 `Some(None)`, 틀린 꼴이면 `None`(→ TS 가 검증 오류를 낸다).
 fn opt_str(o: &Map<String, Value>, key: &str, max: usize) -> Option<Option<String>> {
     match o.get(key) {
@@ -909,6 +962,18 @@ pub async fn answer_fail(
             failure_credential(&st.write, root, &me.id, f.mention_id.as_deref().or(cause)).await
     {
         put_credential(&mut meta, &c);
+    }
+    // 모델과 맞는 연결이 없어 띄우지 않은 턴 — 러너는 고정 코드만 알므로 모델·연결 이름과 고칠 곳은 여기서 적는다.
+    if keep_code
+        && operator
+        && f.code == Some("provider_lane")
+        && f.lane_code == Some("combo_unusable")
+        && let Some(root) = f.args.post.thread_root.clone()
+        && let Some((id, name, m)) = model_mismatch(&st.write, &me.id, &root, &f.args.channel).await
+    {
+        f.args.post.body = crate::core::model_pair::fail_body(&name, &m);
+        put_credential(&mut meta, &id);
+        put_model_mismatch(&mut meta, &name, &m);
     }
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리
