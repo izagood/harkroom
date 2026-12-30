@@ -188,14 +188,13 @@ enum Sent {
 async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx::Result<Sent> {
     super::agent_disable::in_order(async {
         // MO5 — 배정 기기(맨 앞)와, 문지기 켬이면 허용 표에 유효한 기기. `?operatorId=` 로 그중 하나만 고를 수 있다.
-        let devices = super::gate_shadow::devices_in_turn(&core.pool, agent_id).await?;
+        let devices = super::gate_shadow::targets_in_turn(&core.pool, agent_id).await?;
         if devices.is_empty() {
             return Ok(Sent::NotAssigned);
         }
-        let targets: Vec<(usize, String)> = devices
+        let targets: Vec<(String, bool)> = devices
             .into_iter()
-            .enumerate()
-            .filter(|(_, d)| !matches!(pick, Pick::One(op) if op != d))
+            .filter(|(d, _)| !matches!(pick, Pick::One(op) if op != d))
             .collect();
         if targets.is_empty() {
             return Ok(Sent::NotAllowed);
@@ -210,10 +209,10 @@ async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx:
         let definition =
             definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
         let mut frames = Vec::with_capacity(targets.len());
-        for (i, op) in targets {
+        for (op, extra) in targets {
             let frame = match &definition {
                 Some(def) => {
-                    let def = super::operator_assign::mark_pool(def.clone(), i > 0);
+                    let def = super::operator_assign::mark_pool(def.clone(), extra);
                     let def = super::device_allow::with_line_pools(def, agent_id, &op).await?;
                     Some(super::agent_disable::assign_frame(agent_id, &def))
                 }

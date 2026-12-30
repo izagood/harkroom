@@ -15,7 +15,8 @@
 import { effortOk, FetchModels, LineModelFields, useKeyModels } from './LineModel';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
-import { useKeyDevice } from '../../lib/useKeyDevice';
+import { keyDeviceRefused } from '../../lib/api';
+import { useKeyDevice, useKeyDeviceChoice } from '../../lib/useKeyDevice';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
@@ -118,8 +119,14 @@ function badFieldReason(message: string, t: Translate): string {
   }
 }
 
+/** 넣지 못했다는 한 줄. 기기 탓이면 키를 다시 넣어도 풀리지 않으니 그렇게 시키지 않는다. */
+export function keyAddFailed(err: unknown, reason: string, t: Translate): string {
+  return t(keyDeviceRefused(err) ? 'execKey.add.failedDevice' : 'execKey.add.failed', { reason });
+}
+
 /** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
 export function keyFailReason(err: unknown, t: Translate): string {
+  if (keyDeviceRefused(err)) return t('execKey.fail.device');
   if (err instanceof ApiError) {
     if (err.code === 'too_many_keys') return t('execKey.fail.tooMany');
     if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
@@ -213,6 +220,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
   const formRef = useOpenFocus(again);
   const device = useKeyDevice();
+  const canChoose = useKeyDeviceChoice();
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
   const extraOn = useExtraHarnesses();
   // 꺼진 하네스는 고르지 못한다 — 이 에이전트가 이미 그 하네스면 남긴다.
@@ -271,7 +279,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
         if (missed) onDone(true, madeId, true); else onDone(true, madeId);
       } catch (err) {
         // 커스텀 줄의 403 은 관리자 제한이다.
-        setFailed(custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t));
+        setFailed(keyAddFailed(err, custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t), t));
         setBusy(false);
       }
     })();
@@ -376,10 +384,11 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
           )}
           <p data-testid="exec-key-preview" className="rounded-row bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
             {unset ? t('execKey.add.previewUnset') : t('execKey.add.preview', { n: String(lineNumber) })}
+            <span data-testid="exec-key-preview-device" className="block">{t(!canChoose ? 'execKey.add.onAll' : device ? 'execKey.add.onThis' : 'execKey.add.onNone')}</span>
           </p>
         </>
       )}
-      {failed && <p role="alert" data-testid="exec-key-failed" className="text-meta text-danger">{t('execKey.add.failed', { reason: failed })}</p>}
+      {failed && <p role="alert" data-testid="exec-key-failed" className="text-meta text-danger">{failed}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
         {providers.length > 0 && <button type="submit" disabled={!ready} className={primary}>{t('execKey.add.submit')}</button>}

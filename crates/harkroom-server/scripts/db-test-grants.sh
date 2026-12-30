@@ -161,7 +161,7 @@ PERMISSION_EXPIRE_GRANTS=(
 )
 DELEGATION_DEADLINE_GRANTS=(
   'update (notified_at) on team_delegation'
-  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count) on team_delegation_item'
+  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count, closed_lease_id) on team_delegation_item'
   'update (canceled_at, canceled_by_message_id) on agent_wake'
   'update (meta) on message'
   'insert, delete on inbox'
@@ -458,6 +458,7 @@ TESTS=(
   setting_delegate
   setting_log
   setting_pool
+  setting_revert
   setting_skill
   setting_tool
   extra_setting_leak
@@ -604,4 +605,5 @@ TESTS=(
   use_relation
   skill_approve_db
   tx_begin_cancel
+  read_gate
 )

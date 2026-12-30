@@ -25,13 +25,17 @@ const MASK_DOT = '•';
 
 type Loaded = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; now: ExecKeySettings | null };
 
-export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onSaved, onUnsure }: {
+export function EditExecKeyForm({ credentialId, title, marked = false, replaceOnly, onClose, onSaved, onUnsure, onDirty }: {
   credentialId: string; title: string;
+  /** 회사·개인 표시가 있다 — 주소를 바꾸면 서버가 지운다. */
+  marked?: boolean;
   /** 설정 길이 없는 서버에서 값만 바꾸는 길. */
   replaceOnly(value: string): Promise<unknown>;
   onClose(): void; onSaved(): void;
   /** 답을 못 받았다 — 고쳐졌는지 모르니 목록을 다시 읽게 한다. */
   onUnsure?(): void;
+  /** 저장하지 않은 내용이 있나 — 있으면 부르는 화면이 이 칸을 말없이 닫지 않는다. */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
@@ -89,6 +93,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
   const keyMissing = ((urlChanged && !urlBad) || (envNeedsKey !== undefined && !envBad)) && value.trim() === '';
   const keyMissingText = urlChanged || envNeedsKey === undefined ? t('execKey.edit.keyMissing') : t('execKey.edit.keyForEnv', { name: envNeedsKey });
   const changed = urlChanged || modelChanged || (custom && envChanged) || value.trim() !== '';
+  useEffect(() => { onDirty?.(changed); return () => onDirty?.(false); }, [changed, onDirty]);
   const ready = loaded.kind === 'ready' && !busy && changed && !urlBad && !modelBad && !envBad && !keyBad && !keyMissing;
 
   const submit = async (e: FormEvent) => {
@@ -150,6 +155,7 @@ export function EditExecKeyForm({ credentialId, title, replaceOnly, onClose, onS
                 <input id={id('url')} type="url" className={`mt-1 ${field}`} value={baseUrl} disabled={busy} autoComplete="off" spellCheck={false}
                   aria-invalid={urlBad} aria-describedby={id('url-note')} onChange={(e) => setBaseUrl(e.target.value)} />
                 <p id={id('url-note')} className={note(urlBad)}>{urlBad && <BadMark />}{t(urlBad ? 'execKey.custom.baseUrlBad' : 'execKey.edit.urlNote')}</p>
+                {marked && urlChanged && <p role="status" data-testid="key-edit-side" className="mt-1 break-keep text-meta text-fg"><span aria-hidden="true">! </span>{t('aiSide.urlClears')}</p>}
               </div>
               {keyModel && <div>
                 <label htmlFor={id('model')} className={label}>{t('execKey.custom.model')}</label>

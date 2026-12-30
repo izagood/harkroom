@@ -146,14 +146,6 @@ pub(crate) async fn only_confirmed(pool: &PgPool, agent: &str) -> sqlx::Result<b
     }))
 }
 
-struct Cur {
-    body: String,
-    approved: bool,
-    on: bool,
-    /// 지금 본문이 사람이 확인한 것인가.
-    confirmed: bool,
-}
-
 type CurRow = (String, bool, bool, bool, Option<String>);
 
 const CUR_SQL: &str = "select body, approved_at is not null, disabled_at is null, unconfirmed_at is null, confirmed_body \
@@ -176,6 +168,82 @@ fn field(name: &'static str, before: Value, after: Value) -> Field<'static> {
     }
 }
 
+/// 앱의 스킬 화면이 다시 읽게 한다.
+async fn announce(conn: &mut PgConnection, kind: &str, slug: &str) -> Result<(), Stop> {
+    let row: Option<String> = sqlx::query_scalar(SKILL)
+        .bind(slug)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let row = row.and_then(|r| serde_json::from_str::<Value>(&r).ok());
+    crate::write::emit_event(conn, &json!({ "type": kind, "skill": row })).await?;
+    Ok(())
+}
+
+/// 잠그고 읽은 스킬.
+pub(super) struct Cur {
+    pub(super) body: String,
+    approved: bool,
+    pub(super) on: bool,
+    /// 지금 본문이 사람이 확인한 것인가.
+    pub(super) confirmed: bool,
+    /// 마지막으로 확인된 본문. 지금 본문이 확인된 것이면 비어 있다.
+    pub(super) last: Option<String>,
+}
+
+pub(super) async fn load(conn: &mut PgConnection, slug: &str) -> sqlx::Result<Option<Cur>> {
+    let row: Option<CurRow> = sqlx::query_as(CUR_SQL)
+        .bind(slug)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(|(body, approved, on, confirmed, last)| Cur {
+        body,
+        approved,
+        on,
+        confirmed,
+        last,
+    }))
+}
+
+/// 사람 `by` 가 옛 본문이나 켬·끔으로 되돌린다. 덮이는 본문은 이전 판으로 남는다. `read` 는 이 사람이 새 본문 전부를 봤나 — 아니면 지금 본문이나
+/// 새 본문이 이미 확인된 것일 때만 확인된 채로 남는다.
+pub(super) async fn put_back(
+    conn: &mut PgConnection,
+    slug: &str,
+    cur: &Cur,
+    by: &str,
+    (body, on): (Option<&str>, Option<bool>),
+    read: bool,
+) -> Result<(), Stop> {
+    if !cur.approved {
+        return Err(no("skill_not_approved"));
+    }
+    if let Some(b) = body {
+        keep_revision(conn, slug, b).await?;
+        sqlx::query(WRITE_SQL)
+            .bind(slug)
+            .bind(b)
+            .bind((read || cur.confirmed).then_some(by))
+            .bind(by)
+            .bind(weigh(b).1)
+            .execute(&mut *conn)
+            .await?;
+    }
+    if let Some(on) = on {
+        sqlx::query(ENABLE_SQL)
+            .bind(slug)
+            .bind(on)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let kind = match on.unwrap_or(cur.on) {
+        true => "skill.approved",
+        false => "skill.disabled",
+    };
+    announce(conn, kind, slug).await
+}
+
+const ENABLE_SQL: &str = "update workspace_skill set disabled_at = case when $2 then null else now() end where slug = $1";
+
 impl Job<'_> {
     fn checked(&self, body: &str) -> Result<(), Stop> {
         // 저장된 비밀이 든 본문은 모든 에이전트에게 깔린다 — 견줄 수 없을 때도 쓰지 않는다.
@@ -183,17 +251,6 @@ impl Job<'_> {
             true => Err(no("secret_in_value")),
             false => Ok(()),
         }
-    }
-
-    /// 앱의 스킬 화면이 다시 읽게 한다.
-    async fn announce(&self, conn: &mut PgConnection, kind: &str, slug: &str) -> Result<(), Stop> {
-        let row: Option<String> = sqlx::query_scalar(SKILL)
-            .bind(slug)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let row = row.and_then(|r| serde_json::from_str::<Value>(&r).ok());
-        crate::write::emit_event(conn, &json!({ "type": kind, "skill": row })).await?;
-        Ok(())
     }
 
     /// 방금 적은 변경의 카드 줄에, 승인하면 이 본문을 확인한 것이 된다고 표시한다.
@@ -249,7 +306,7 @@ impl Job<'_> {
         self.write(conn, &basis, "skill.created", target, fields)
             .await?;
         self.confirms();
-        self.announce(conn, "skill.approved", slug).await
+        announce(conn, "skill.approved", slug).await
     }
 
     /// 카드를 승인한 사람. 돌려 볼 때도 승인할 사람으로 쓴다 — 한 부름에서 두 번 고치면 둘째가 읽는 값이 해시에 든다.
@@ -271,19 +328,15 @@ impl Job<'_> {
             return Err(no("skill_change_unavailable"));
         }
         let basis = self.may(conn, action).await?;
-        let row: Option<CurRow> = sqlx::query_as(CUR_SQL)
-            .bind(slug)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let (body, approved, on, confirmed, last) = row.ok_or_else(|| no("not_found"))?;
-        self.seen
-            .push(json!([slug, body, approved, on, confirmed, last]));
-        let cur = Cur {
-            body,
-            approved,
-            on,
-            confirmed,
-        };
+        let cur = load(conn, slug).await?.ok_or_else(|| no("not_found"))?;
+        self.seen.push(json!([
+            slug,
+            cur.body,
+            cur.approved,
+            cur.on,
+            cur.confirmed,
+            cur.last
+        ]));
         Ok((basis, cur))
     }
 
@@ -322,7 +375,7 @@ impl Job<'_> {
             fields.push(field("body", json!(cur.body), json!(b)));
         }
         if let Some(on) = enabled {
-            sqlx::query("update workspace_skill set disabled_at = case when $2 then null else now() end where slug = $1")
+            sqlx::query(ENABLE_SQL)
                 .bind(slug)
                 .bind(on)
                 .execute(&mut *conn)
@@ -339,7 +392,7 @@ impl Job<'_> {
             true => "skill.approved",
             false => "skill.disabled",
         };
-        self.announce(conn, kind, slug).await
+        announce(conn, kind, slug).await
     }
 
     pub(super) async fn skill_delete(
@@ -349,7 +402,7 @@ impl Job<'_> {
     ) -> Result<(), Stop> {
         let (basis, cur) = self.skill(conn, slug, Action::SkillDelete { slug }).await?;
         // 지운 뒤에는 읽을 줄이 없다.
-        self.announce(conn, "skill.disabled", slug).await?;
+        announce(conn, "skill.disabled", slug).await?;
         sqlx::query("delete from workspace_skill where slug = $1")
             .bind(slug)
             .execute(&mut *conn)

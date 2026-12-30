@@ -118,6 +118,41 @@ export interface SettingApprovalView {
   } | null;
 }
 
+/** 설정 변경을 맡은 에이전트 한 줄. `live` 가 거짓이면 판정이 쓰지 않는 줄이다(소유자가 바뀜 등). */
+export interface SettingDelegate { agentId: string; grantedBy: string; grantedAt: string; live: boolean }
+export interface SettingDelegates { enabled: boolean; delegates: SettingDelegate[] }
+/** 바뀐 칸. 값을 가린 칸은 `withheld` 만 오고, 사람이 가렸으면 `by` 가 그 사람이다. */
+export interface SettingChangeField { before?: unknown; after?: unknown; withheld?: boolean; by?: string }
+export type SettingChangeKind = 'agent' | 'automation' | 'skill';
+export interface SettingChangeRow {
+  id: string; batchId: string; createdAt: string; how: string; agentId: string | null; decidedBy: string | null;
+  action: string; kind: SettingChangeKind; targetId: string; targetName: string | null; fields: Record<string, SettingChangeField>;
+  channelId: string | null; threadRootId: string | null; reverts: string | null; revertedBy: string | null;
+}
+export interface SettingChangeStat { total: number; last7Days: number; lastAt: string }
+export interface SettingChangePage {
+  changes: SettingChangeRow[]; next: string | null; counts: Partial<Record<SettingChangeKind, number>>;
+  agents: Record<string, SettingChangeStat>; canWithhold: boolean;
+}
+export interface SettingChangeQuery { before?: string; kind?: SettingChangeKind; agentId?: string; batchId?: string }
+/** 되돌리기 전에 지금과 견준 것. `nowBy` 가 없으면 누가 바꿨는지 모른다. */
+export interface SettingRevertField {
+  state: 'same' | 'changed' | 'reverted' | 'withheld'; before?: unknown; after?: unknown; now?: unknown; nowWithheld?: boolean;
+  nowBy?: { how: string; agentId: string | null; decidedBy: string | null; createdAt: string };
+}
+export interface SettingRevertPreview {
+  id: string; digest: string; fields: Record<string, SettingRevertField>;
+  /** 이 에이전트의 멈춰 있는 비밀 허락 수. 되돌려도 풀리지 않는다. */
+  pausedGrants?: number;
+  /** 본문을 되돌리면 그 글이 되돌린 사람의 이름으로 나간다. */
+  speaksAsOwner?: boolean;
+  /** 되돌린 스킬 본문이 사람이 확인한 것으로 남나. */
+  confirmsSkill?: boolean;
+}
+export interface SettingWithholdFound {
+  applied: boolean; changes: number; cards: number; waitingCards: number; skillVersions: number; confirmedSkills: number;
+}
+
 /** `GET /agents/:id/decide-check` 응답(P1 #1662). 스위치가 꺼졌으면 범위와 관계없이 `switchOff`. */
 export type DecideScope = 'owner' | 'list' | 'channel' | 'community' | 'switchOff';
 export type DecideCheck = {
@@ -174,6 +209,15 @@ export interface ThreadContinuationView {
   to: string[];
 }
 
+/** `retry-after` 값(초 또는 날짜) → 기다릴 ms. 못 읽는 값이면 `null`. */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  const v = value?.trim();
+  if (!v) return null;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
 export class ApiError extends Error {
   /**
    * 서버가 오류와 **함께 보낸 것**. 응답 본문을 그대로 들고 온다.
@@ -185,6 +229,8 @@ export class ApiError extends Error {
   constructor(
     public status: number, public code: string, message: string,
     public payload: unknown = null,
+    /** 서버가 `retry-after` 로 말한 기다릴 시간(ms). 안 말했으면 `null`. */
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -381,7 +427,7 @@ export class ApiClient {
       });
       if (!res.ok) {
         const err = (json as { error?: Partial<ApiErrorDetail> } | null)?.error;
-        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json);
+        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json, parseRetryAfter(res.headers?.get('retry-after') ?? null));
       }
       return { body: json as T, headers: res.headers, status: res.status };
     } catch (e) {
@@ -1332,6 +1378,27 @@ export class ApiClient {
   approveSettingApproval(messageId: string, digest: string): Promise<MessageRow> {
     return this.req('POST', `/setting-approvals/${messageId}/approve`, { digest });
   }
+  /** 설정 변경을 맡은 에이전트들과, 이 서버가 그 기능을 켰는지. 사람 세션에만 온다. */
+  settingDelegates(): Promise<SettingDelegates> { return this.req('GET', '/setting-delegates'); }
+  giveSettingDelegate(agentId: string): Promise<unknown> { return this.req('PUT', `/accounts/${agentId}/setting-delegate`); }
+  revokeSettingDelegate(agentId: string): Promise<unknown> { return this.req('DELETE', `/accounts/${agentId}/setting-delegate`); }
+  /** 내가 맡긴 변경의 기록, 새것부터 한 쪽. */
+  settingChanges(q: SettingChangeQuery = {}): Promise<SettingChangePage> {
+    const s = new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => typeof e[1] === 'string')).toString();
+    const qs = s ? `?${s}` : '';
+    return this.req('GET', `/setting-changes${qs}`);
+  }
+  previewSettingRevert(id: string): Promise<SettingRevertPreview> {
+    return this.req('POST', `/setting-changes/${id}/revert`, { apply: false });
+  }
+  /** 고른 칸을 바꾸기 전 값으로. 그 사이 값이 바뀌었으면 409 `settings_changed` 이고 아무것도 쓰지 않는다. */
+  applySettingRevert(id: string, fields: string[], digest: string): Promise<{ changeId: string; batchId: string; pausedNow: number }> {
+    return this.req('POST', `/setting-changes/${id}/revert`, { apply: true, fields, digest });
+  }
+  /** 기록에 남은 값을 찾고(`apply` 거짓), 가린다(참). 값은 이 요청에만 싣는다. */
+  withholdSettingValue(value: string, apply: boolean): Promise<SettingWithholdFound> {
+    return this.req('POST', '/setting-changes/withhold', { value, apply });
+  }
   getMergeAccounts(agentId: string, operatorId?: string): Promise<import('@harkroom/shared/operatorProtocol').MergeAccountsView & { operatorIds?: string[] }> {
     const q = operatorId ? `?operatorId=${encodeURIComponent(operatorId)}` : '';
     return this.req('GET', `/agents/${encodeURIComponent(agentId)}/merge-accounts${q}`);
@@ -1806,6 +1873,10 @@ export class ApiClient {
   async execCredentials(): Promise<ExecCredentialRow[]> {
     return (await this.req<{ credentials: ExecCredentialRow[] }>('GET', '/exec/credentials')).credentials;
   }
+  /** 「회사 / 개인」 표시. 그 줄의 주인이 로그인한 앱에서만 된다. null 이면 지운다. */
+  async setAccountSide(id: string, accountSide: AccountSide | null): Promise<void> {
+    await this.req('PUT', `/exec/credentials/${encodeURIComponent(id)}/account-side`, { accountSide });
+  }
   /** 키 자격 줄 만들기 — 그 키 연결이 가리키는 비밀의 주인이면서 소유자·관리자만. */
   createExecKeyCredential(name: string, keyLinkId: string, harnesses: string[]): Promise<{ id: string }> {
     return this.req('POST', '/exec/credentials', { name, kind: 'key', keyLinkId, harnesses });
@@ -1828,17 +1899,11 @@ export class ApiClient {
     return this.withKeyDevice(operatorId, (device) => this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { ...body, ...device }));
   }
   /**
-   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 기기 없이 한 번 더 보낸다 —
-   * 그 거절은 아무것도 저장하지 않으므로 키가 둘 생기지 않고, 기기 때문에 키 넣기가 막히지 않는다. 줄은 「기기 모름」으로 남는다.
+   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 거절을 그대로 올린다 —
+   * 기기 없이 다시 보내면 쓸 기기가 안 적힌 키 줄이 조용히 생긴다. 그 거절은 아무것도 저장하지 않는다.
    */
-  private async withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
-    if (!operatorId) return send();
-    try {
-      return await send({ operatorId });
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:')) return send();
-      throw e;
-    }
+  private withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
+    return operatorId ? send({ operatorId }) : send();
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
@@ -1876,6 +1941,10 @@ export class ApiClient {
   /** 저장된 내 키를 내 에이전트에게 준다. */
   giveExecKey(credentialId: string, agentId: string, operatorId?: string): Promise<ExecKeyGiven> {
     return this.withKeyDevice(operatorId, (device) => this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`, device));
+  }
+  /** 그 에이전트가 이 키를 쓸 기기를 통째로 바꾼다(비면 어느 기기에서도 쓰지 않는다). 줄 상태가 `keyDevices` 를 실을 때만 부른다. */
+  setExecKeyDevices(credentialId: string, agentId: string, operatorIds: string[]): Promise<{ agentId: string; operatorIds: string[] }> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}/devices`, { operatorIds });
   }
   /** 값만 새 판으로. */
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
@@ -2311,15 +2380,28 @@ export class ApiClient {
     return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`, { body });
   }
 
+  /** 설정을 맡은 에이전트가 바로 쓴 본문을 읽고 확인한다. `body` 는 화면에서 본 본문이고, 그 사이 바뀌었으면 409 `skill_changed` 다. */
+  confirmSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/confirm`, { body });
+  }
+
+  /** 남아 있는 이전 판으로 돌린다. `seen` 은 화면에서 본 지금 본문이고, `body` 는 전부를 보고 고른 돌아갈 본문이다. */
+  restoreSkill(slug: string, seen: string, body: string): Promise<{ slug: string }> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/restore`, { seen, body });
+  }
+
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {
     return this.req('DELETE', `/skills/${encodeURIComponent(slug)}`);
   }
 }
 
+export type AccountSide = 'company' | 'personal';
 /** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
 export interface ExecCredentialRow {
   id: string; name: string; kind: 'key' | 'pool' | 'local'; harnesses: string[];
+  /** 「회사 / 개인」 표시. 주인·관리자에게만 온다. null = 표시 없음 또는 볼 수 없음, 옛 서버는 없다. */
+  accountSide?: AccountSide | null;
   keyLinkId: string | null; operatorId: string | null; poolName: string | null; usable: boolean; isDefault?: boolean;
   /** 허용 목록 안의 자리(0 이 맨 앞 = 기본). 서버 0.5.294~ — 없으면 옛 서버다. */
   position?: number;
@@ -2352,6 +2434,10 @@ export function poolMaybeOn(row: ExecCredentialRow, operatorId: string): boolean
   if (row.presenceDevices !== undefined && row.presenceDevices !== null) return true;
   return row.operatorId === operatorId;
 }
+/** 키 넣기·주기가 「이 컴퓨터가 내 기기가 아니다」로 거절됐나(400 `operatorId: …`). */
+export function keyDeviceRefused(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:');
+}
 /** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
 export interface ExecLineStatus {
   id: string; kind: string; position: number; isDefault: boolean;
@@ -2364,6 +2450,10 @@ export interface ExecLineStatus {
   humanPins: number;
   /** 키 줄만 — 부여 요약. */
   grant?: { scope: 'none' | 'suspended' | 'channels' | 'all'; suspendReason: string | null };
+  /** 키 줄만 — 이 키를 쓰려고 고른 기기. `null` = 아직 안 골랐다(「모든 기기」가 아니다) · `[]` = 쓸 기기가 없다 · 없으면 옛 서버. */
+  keyDevices?: string[] | null;
+  /** 서버가 고르지 않은 기기를 실제로 막나. 참이 아니면 「고른 기기에서만」이라고 적지 않는다. */
+  keyDevicesEnforced?: boolean;
   /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
   limit?: { reason: string; until: string };
 }

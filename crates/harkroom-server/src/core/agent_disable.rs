@@ -136,15 +136,12 @@ pub async fn push_lines(
         if held_back(&mut *tx, agent).await? {
             return Ok(vec![]);
         }
-        let assigned = super::gate_shadow::assigned_device(&mut *tx, agent).await?;
         // 다른 풀의 연결을 얻기 전에 이 연결을 돌려준다.
         tx.commit().await?;
-        let extra = super::gate_shadow::extra_devices_in_turn(agent).await?;
-        // 허용으로만 받은 기기에는 풀 표지를 단다.
-        let targets: Vec<(String, bool)> = assigned
+        // 배정이 아닌 기기에는 풀 표지를 단다.
+        let targets: Vec<(String, bool)> = super::gate_shadow::targets_in_turn(pool, agent)
+            .await?
             .into_iter()
-            .map(|d| (d, false))
-            .chain(extra.into_iter().map(|d| (d, true)))
             .filter(|(d, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(d)))
             .collect();
         if targets.is_empty() {
@@ -171,8 +168,14 @@ pub async fn push_lines(
         Ok(out.into_iter().map(|(op, _)| op).collect::<Vec<_>>())
     })
     .await?;
-    if !sent.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
-        withdraw_from_removed(pool, hub, agent, &sent).await;
+    // 도는 기기를 줄에서 정하면 셈에서 빠진 기기도 여기서 거둔다 — 줄·풀·로그인이 바뀐 뒤가 모두 이 길로 온다.
+    let mut seen = super::run_device::reach_now(agent)
+        .await?
+        .unwrap_or_default();
+    seen.retain(|d| only.is_none_or(|o| o.eq_ignore_ascii_case(d)) && !sent.contains(d));
+    seen.extend(sent.iter().cloned());
+    if !seen.is_empty() && !withdraw_if_off(pool, hub, agent, &sent).await {
+        withdraw_from_removed(pool, hub, agent, &seen).await;
     }
     Ok(())
 }
@@ -293,10 +296,10 @@ async fn withdraw_removed_once(
     devices: &[String],
 ) -> sqlx::Result<Vec<String>> {
     in_order(async {
-        let now = super::gate_shadow::devices_in_turn(pool, agent).await?;
+        let now = super::gate_shadow::targets_in_turn(pool, agent).await?;
         let gone: Vec<String> = devices
             .iter()
-            .filter(|d| !now.contains(d))
+            .filter(|d| !now.iter().any(|(n, _)| n == *d))
             .cloned()
             .collect();
         for op in &gone {
@@ -309,10 +312,12 @@ async fn withdraw_removed_once(
 
 /// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠진 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
 /// [`withdraw_from_removed`] 와 같은 까닭으로 [`in_order`] 안에서 한다. 다시 읽지 못하면 둘 다 보내지 않는다(기기는 회수하지 않는다).
+/// `conn` 은 정의를 보낸 연결이다 — 그 사이 다시 붙었으면 새 연결에는 보내지 않는다.
 pub(super) async fn finish_resync(
     pool: &PgPool,
     hub: &OperatorHub,
     operator: &str,
+    conn: u64,
     mut sent: Vec<String>,
 ) -> sqlx::Result<()> {
     in_order(async {
@@ -320,12 +325,13 @@ pub(super) async fn finish_resync(
         sent.retain(|a| {
             let stays = now.contains(a);
             if !stays {
-                hub.send(operator, &super::device_allow::withdraw_frame(a));
+                hub.send_on(operator, conn, &super::device_allow::withdraw_frame(a));
             }
             stays
         });
-        hub.send(
+        hub.send_on(
             operator,
+            conn,
             &json!({ "type": "assign.synced", "agentIds": sent }),
         );
         Ok(())

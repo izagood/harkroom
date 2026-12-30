@@ -34,7 +34,7 @@
 //! - 스위치 시험: 시험을 연 턴의 일을 시험 행에 적어 두고 결과 알림이 잇는다. 자동화는 사람의 일에 잇지 않는다(늘 빈다).
 //! - 취소된 일의 감시·예약은 그 일을 적은 채 깨운다 — 권한 판정이 그 자리에서 막는다. 취소는 일의 원본에서 읽는다
 //!   ([`canceled`]): 사람이나 일을 넘긴 에이전트가 턴을 멈추거나([`cancel_turn`]) 사람이 멈춤 카드로 목적을 닫으면([`cancel_goal`]) 그 일에 적고(285), 위임의 취소는
-//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임으로 대체된 것은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 사람이 멘션 턴을 멈추면 그 턴을 시킨 사람의 몫의 감시·예약만 닫는다([`super::requester_wakes`]). 그 밖의 멈춤은 감시 행을 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
+//!   그 의무의 결말에 있다 — 담당의 글 없이 끝난 위임도 취소다. 새 위임이 이어받은 것(`heirs!`)은 이어받은 일을 따라간다. 담당 에이전트를 끄면 다시 켤 때까지 생긴 일이 취소로 읽힌다(287 — 일마다 적지 않고 시각으로 가른다). 사람이 멘션 턴을 멈추면 그 턴을 시킨 사람의 몫의 감시·예약만 닫는다([`super::requester_wakes`]). 그 밖의 멈춤은 감시 행을 건드리지 않는다 — 같은 감시를 건 다른 사람의 소식까지 끊긴다.
 //! - [`Stamp`] 의 칸은 이 모듈만 채운다 — 다른 파일은 여기의 함수로만 일을 얻는다. 일 칸을 쓰는 문장의 자리는
 //!   `tests/wake_origin_paths.rs` 가 센다.
 //! - 남은 위험: 도는 턴에 끼어든 다른 사람의 글은 그 턴의 일을 바꾸지 않는다. 그 글이 낳은 깨움은 따로 제 뿌리를 갖지만, 이미 도는 턴이
@@ -523,8 +523,12 @@ pub const NEWS_WORK_SQL: &str = concat!(
     ") is not true)))"
 );
 
-/// 담당 일 `k`(그 위임의 담당 항목 `i`)가 새 위임으로 대체됐을 때 이어받은 일들 — 넘긴 쪽·담당·스레드가 같고, 대체와 같은 트랜잭션에서 섰으며
-/// (`created_at` = `closed_at`), 시킨 사람과 소유자들이 같은 것. 새 위임이 `report` 인지 `reply` 인지는 가리지 않는다.
+/// 담당 일 `k`(그 위임의 담당 항목 `i`)를 이어받은 일들 — 넘긴 쪽·담당·스레드가 같고, 시킨 사람과 소유자들이 같은 것. 새 위임이 `report` 인지
+/// `reply` 인지는 가리지 않는다. 둘 가운데 하나다:
+///
+/// - 새 위임으로 대체됐다: 대체와 같은 트랜잭션에서 섰다(`created_at` = `closed_at`).
+/// - 위임자의 턴이 닫고 곧바로 같은 단계로 다시 맡겼고 그 사이 사람의 말이 없었다: 뜻은 DB 함수 `reissued_work`(322)에 있고, 모르면 비운다.
+///   그 꼴로 닫힌 일만 묻는다 — 다른 일에는 null 을 넘겨 함수가 돌지 않는다(`strict`).
 macro_rules! heirs {
     () => {
         concat!(
@@ -534,6 +538,15 @@ macro_rules! heirs {
                join auth_work nk on nk.delegation_id = nd.id and nk.assignee_account_id = k.assignee_account_id \
               where d.id = k.delegation_id and i.outcome = 'closed' and i.closed_reason = 'superseded' \
                 and i.closed_by_message_id is null and nk.requester_account_id = k.requester_account_id \
+                and ",
+            owners!("nk.id"),
+            " = ",
+            owners!("k.id"),
+            " union all \
+             select nk.id from auth_work nk \
+              where nk.id = (select reissued_work(case when i.outcome = 'closed' and i.closed_reason = 'delegator_close' \
+                                and i.closed_by_message_id is null and i.closed_lease_id is not null then k.id end)) \
+                and nk.assignee_account_id = k.assignee_account_id and nk.requester_account_id = k.requester_account_id \
                 and ",
             owners!("nk.id"),
             " = ",
@@ -548,7 +561,7 @@ macro_rules! heirs {
 /// (`closed_by_message_id`) 없이 끝난 일. 살아 있음: 열린 위임과, 담당의 글로 끝난 `reported`·`done`·`failed`·`closed`. 모름: 담당 계정이나
 /// 위임 줄이 없거나 모르는 결말이다. 줄마다 **자기 멈춤만** 본다(위쪽 일은 제 줄에서 센다).
 ///
-/// 새 위임으로 대체된 것은 이어받은 일이 살아 있으면 멈춤이 아니다: 이어받은 일과 그 위쪽(`strict`)은 언제 멈췄든 멈춤으로 세고, 또 대체됐으면
+/// 새 위임이 이어받은 것(`heirs!`)은 이어받은 일이 살아 있으면 멈춤이 아니다: 이어받은 일과 그 위쪽(`strict`)은 언제 멈췄든 멈춤으로 세고, 또 대체됐으면
 /// 끝까지 따라간다. 대체됐어도 턴이 멈췄거나 담당이 꺼졌던 일은 멈춤이다.
 ///
 /// 행이 없는 일은 `seen` 에서 빠진다 — 그것까지 「모름」으로 볼 문장은 `need` 와 줄 수를 견준다(`state!`).

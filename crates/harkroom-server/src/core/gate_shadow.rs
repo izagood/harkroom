@@ -247,6 +247,9 @@ pub async fn allowed_devices(agent: &str) -> sqlx::Result<Vec<String>> {
     if !is_uuid(agent) {
         return Ok(vec![]);
     }
+    if let Some(reach) = super::run_device::reach_now(agent).await? {
+        return Ok(reach);
+    }
     sqlx::query_scalar(ALLOWED_DEVICES_SQL)
         .bind(agent)
         .fetch_all(pool)
@@ -319,21 +322,29 @@ pub async fn extra_devices_many(agents: &[String]) -> sqlx::Result<Vec<(String, 
 /// 멈춤·재시작·모델 목록·머지 줄·stale 이 「배정 기기 하나」 대신 이것을 본다. 꺼져 있으면 배정 하나뿐이다.
 pub async fn devices_for(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
     let assigned = assigned_device(pool, agent).await?;
-    Ok(assigned_first(assigned, extra_devices(agent).await?))
+    let devices = match super::run_device::devices_now(&[agent.to_owned()]).await? {
+        Some(rows) => by_lines(assigned, rows),
+        None => assigned_first(assigned, extra_devices(agent).await?),
+    };
+    Ok(devices.into_iter().map(|(d, _)| d).collect())
 }
 
 /// [`devices_for`] 를 정의 보내기 차례 안에서 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
-pub(super) async fn devices_in_turn(pool: &PgPool, agent: &str) -> sqlx::Result<Vec<String>> {
+/// 기기마다 「배정이 아닌 기기인가」를 붙인다 — 정의에 풀 표지를 달지 가른다.
+pub(super) async fn targets_in_turn(
+    pool: &PgPool,
+    agent: &str,
+) -> sqlx::Result<Vec<(String, bool)>> {
     let mut tx = super::agent_disable::read_tx(pool).await?;
     let assigned = assigned_device(&mut *tx, agent).await?;
     tx.commit().await?;
-    Ok(assigned_first(
-        assigned,
-        extra_devices_in_turn(agent).await?,
-    ))
+    Ok(match super::run_device::devices_in_turn(agent).await? {
+        Some(rows) => by_lines(assigned, rows),
+        None => assigned_first(assigned, extra_devices_in_turn(agent).await?),
+    })
 }
 
-pub(super) async fn assigned_device(
+async fn assigned_device(
     db: impl sqlx::PgExecutor<'_>,
     agent: &str,
 ) -> sqlx::Result<Option<String>> {
@@ -343,11 +354,24 @@ pub(super) async fn assigned_device(
         .await
 }
 
-fn assigned_first(assigned: Option<String>, extra: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = assigned.into_iter().collect();
+/// 도는 기기를 줄에서 정하면([`super::run_device`]) 줄에서 셈한 기기뿐이다. 배정 기기라도 셈에 없으면 빠진다.
+fn by_lines(assigned: Option<String>, rows: Vec<(String, String)>) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = rows
+        .into_iter()
+        .map(|(_, d)| {
+            let extra = assigned.as_ref() != Some(&d);
+            (d, extra)
+        })
+        .collect();
+    out.sort_by_key(|(_, extra)| *extra);
+    out
+}
+
+fn assigned_first(assigned: Option<String>, extra: Vec<String>) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = assigned.into_iter().map(|d| (d, false)).collect();
     for op in extra {
-        if !out.contains(&op) {
-            out.push(op);
+        if !out.iter().any(|(d, _)| *d == op) {
+            out.push((op, true));
         }
     }
     out
@@ -388,6 +412,9 @@ pub async fn still_on(
 ) -> sqlx::Result<Vec<String>> {
     if agents.is_empty() {
         return Ok(vec![]);
+    }
+    if let Some(runs) = super::run_device::agents_now(operator).await? {
+        return Ok(runs.into_iter().filter(|a| agents.contains(a)).collect());
     }
     let mut out: Vec<String> = sqlx::query_scalar(ASSIGNED_AMONG_SQL)
         .bind(operator)

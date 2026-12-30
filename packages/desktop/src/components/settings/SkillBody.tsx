@@ -1,6 +1,7 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import { useT } from '../../i18n/useT';
 import { addedLines } from '../../lib/addedLines';
+import { MoreBelow, useMoreBelow } from './moreBelow';
 
 /**
  * 스킬 본문 — **원문 그대로**, 글자 노드로만 둔다. 읽은 뒤 바뀌었으면 새로 들어온 줄에 바탕과 「+」를 붙인다. 표시는 CSS 로만
@@ -8,19 +9,7 @@ import { addedLines } from '../../lib/addedLines';
  */
 export function SkillBody({ slug, body, before }: { slug: string; body: string; before?: string }) {
   const t = useT();
-  const box = useRef<HTMLPreElement>(null);
-  const [more, setMore] = useState(false);
-  const measure = useCallback(() => {
-    const el = box.current;
-    if (el) setMore(el.scrollHeight - el.clientHeight - el.scrollTop > 4);
-  }, []);
-  useLayoutEffect(() => {
-    measure();
-    if (typeof ResizeObserver === 'undefined' || !box.current) return;
-    const seen = new ResizeObserver(measure);
-    seen.observe(box.current);
-    return () => seen.disconnect();
-  }, [measure, body]);
+  const { box, more, measure } = useMoreBelow<HTMLPreElement>(body);
   const diff = useMemo(() => (before === undefined ? null : addedLines(before, body)), [before, body]);
   const lines = body.split('\n');
   return (
@@ -41,7 +30,7 @@ export function SkillBody({ slug, body, before }: { slug: string; body: string; 
             : <span key={i}>{text}</span>;
         })}
       </pre>
-      {more && <p data-testid={`skill-more-${slug}`} className="mt-1.5 text-meta text-fg-muted"><span aria-hidden="true">↓ </span>{t('skills.more')}</p>}
+      {more && <MoreBelow testId={`skill-more-${slug}`} />}
     </div>
   );
 }

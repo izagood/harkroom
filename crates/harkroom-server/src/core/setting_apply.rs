@@ -387,9 +387,9 @@ pub struct Applied {
 
 /// 비밀 허락이 멈춘 에이전트.
 #[derive(Debug, Clone)]
-struct Paused {
-    fields: Vec<&'static str>,
-    stopped: Vec<String>,
+pub(super) struct Paused {
+    pub(super) fields: Vec<&'static str>,
+    pub(super) stopped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -398,13 +398,13 @@ pub struct Done {
     pub applied: Vec<Applied>,
     /// 이번에 멈춘 비밀 허락 수.
     pub paused: u64,
-    pauses: Vec<Paused>,
+    pub(super) pauses: Vec<Paused>,
     /// 쓰는 차례에 새 하네스가 들어 멈춘 비밀 허락.
-    line_stops: Vec<String>,
+    pub(super) line_stops: Vec<String>,
     /// 쓰는 차례에 넣거나 뺀 (에이전트, 줄).
-    lines: Vec<(String, String)>,
+    pub(super) lines: Vec<(String, String)>,
     /// 채널·에이전트·넣었나.
-    moves: Vec<(String, String, bool)>,
+    pub(super) moves: Vec<(String, String, bool)>,
     /// 지우면 함께 사라지는 것(카드에 보일 것).
     pub(super) losses: Option<Value>,
     /// 끝난 자동화 위임장 — 커밋한 뒤 그 카드를 고친다.
@@ -803,7 +803,8 @@ impl<'a> Job<'a> {
                 let basis = self.may(conn, Action::AgentPool { agent, crosses }).await?;
                 let person = &basis.granted_by;
                 let before = setting_pool::chain(conn, agent, person).await?;
-                let wrote = setting_pool::write(conn, person, agent, &before, ids, tiers);
+                let wrote =
+                    setting_pool::write(conn, &self.who.me, person, agent, &before, ids, tiers);
                 let Some(wrote) = wrote.await?.map_err(no)? else {
                     return Ok(());
                 };
@@ -882,7 +883,7 @@ impl<'a> Job<'a> {
                     after,
                     fields: definition,
                     stopped,
-                } = edit_in(conn, &self.who.me, agent, body)
+                } = edit_in(conn, &self.who.me, false, agent, body)
                     .await?
                     .map_err(no)?;
                 // 표시 이름은 이름을 따라 바뀌기도 한다 — 보낸 칸이 아니라 앞뒤가 다른 칸을 적는다.
@@ -1090,20 +1091,22 @@ impl BeforeCommit for Hook {
     }
 }
 
+/// 커밋한 뒤의 일. 사람이 되돌린 것([`super::setting_revert`])이면 `me` 가 그 사람이고, 로그인한 앱에서 고친 것으로 알린다.
 pub(super) async fn after(st: &PostState, me: &Account, done: &Done) {
+    let session = me.kind == "human";
     super::perm_card::refresh_mandate_cards(&st.write, &done.ended).await;
     for p in &done.pauses {
         let cause = grant_pause::Cause::Definition;
         grant_pause::notify(grant_pause::Stop::new(
             &me.id,
-            false,
+            session,
             cause,
             &p.fields,
             p.stopped.clone(),
         ));
     }
     if !done.line_stops.is_empty() {
-        grant_pause::notify_line(me, false, done.line_stops.clone());
+        grant_pause::notify_line(me, session, done.line_stops.clone());
     }
     for (agent, line) in &done.lines {
         exec_credential_push::line_changed(&st.write, agent, line);
