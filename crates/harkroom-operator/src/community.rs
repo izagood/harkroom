@@ -702,23 +702,67 @@ impl Worker {
     }
 
     /// 쥔 정의마다 받을지 다시 재고, **답이 뒤집힌 것만** 처리한다(거절 통지를 되풀이하거나 반납된 러너를 깨우지 않게).
-    /// 이번 연결에서 서버가 준 배정 묶음에 있는 것만 본다 — 끊긴 사이 풀린 배정을 옛 정의로 띄우지 않는다. 묶음을 아직
-    /// 못 받았으면 아무것도 하지 않는다: 묶음 끝(`assign.synced`)이 다시 부른다.
+    /// 이번 연결에서 서버가 준 배정만 본다 — 끊긴 사이 풀린 배정을 옛 정의로 띄우지 않는다. 묶음 끝(`assign.synced`)을
+    /// 받았으면 그 목록에 있는 것, 아직이면 이번 연결에서 정의가 온 것이다. 묶음 끝은 서버가 못 보낼 수 있어 기다리지 않는다.
     fn recheck(&mut self) {
-        let Some(keep) = lock(&self.synced).keep.clone() else {
-            return;
+        let (keep, defs) = {
+            let st = lock(&self.synced);
+            (st.keep.clone(), st.defs.clone())
         };
-        self.pending.retain(|a, _| keep.contains(a));
-        self.owner_wait.retain(|a, _| keep.contains(a));
-        // 아직 모르면 그대로 둔다 — 같은 거절을 되풀이해 알리지 않는다.
-        if !self.owner_wait.is_empty() && self.rec.owner_known() {
-            for (def, seq) in std::mem::take(&mut self.owner_wait).into_values() {
-                let local = self.rec.local_entry(&def.agent_id);
-                self.assign(def, local, seq);
+        if let Some(keep) = &keep {
+            self.pending.retain(|a, _| keep.contains(a));
+            self.owner_wait.retain(|a, _| keep.contains(a));
+        }
+        let ready = |seq: &u64| keep.is_some() || defs.contains(seq);
+        let old: HashSet<&String> = self
+            .pending
+            .iter()
+            .chain(&self.owner_wait)
+            .filter(|(_, (_, seq))| !ready(seq))
+            .map(|(a, _)| a)
+            .collect();
+        if !old.is_empty() {
+            eprintln!(
+                "배정 {}개는 다시 보지 않는다 — 이번 연결에서 정의도 묶음 끝(assign.synced)도 받지 못했다",
+                old.len()
+            );
+        }
+        let waiting: Vec<String> = self
+            .owner_wait
+            .iter()
+            .filter(|(_, (_, seq))| ready(seq))
+            .map(|(a, _)| a.clone())
+            .collect();
+        if !waiting.is_empty() {
+            if self.rec.owner_known() {
+                eprintln!(
+                    "소유자를 몰라 거절했던 배정 {}개를 다시 처리한다(묶음 끝 {})",
+                    waiting.len(),
+                    if keep.is_some() {
+                        "받음"
+                    } else {
+                        "아직 못 받음"
+                    }
+                );
+                for id in waiting {
+                    if let Some((def, seq)) = self.owner_wait.remove(&id) {
+                        let local = self.rec.local_entry(&id);
+                        self.assign(def, local, seq);
+                    }
+                }
+            } else {
+                // 아직 모르면 그대로 둔다 — 같은 거절을 되풀이해 알리지 않는다.
+                eprintln!(
+                    "소유자를 몰라 거절한 배정 {}개는 다시 보지 않는다 — 소유자를 아직 모른다",
+                    waiting.len()
+                );
             }
         }
-        let defs: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
-        for (def, seq) in defs {
+        let held: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
+        for (def, seq) in held {
+            if !ready(&seq) {
+                continue;
+            }
             // 그 사이 풀렸거나 더 새 배정이 왔다 — 그 프레임의 처리에 맡긴다.
             if !lock(&self.live).is(&def.agent_id, seq) {
                 continue;
@@ -753,6 +797,8 @@ pub struct AssignmentFrames {
 struct SyncedState {
     keep: Option<HashSet<String>>,
     this_link: HashSet<String>,
+    /// 이번 연결에서 온 정의의 [`Live`] 번호 — 묶음 끝을 못 받아도 이것만은 다시 볼 수 있다.
+    defs: HashSet<u64>,
 }
 
 /// `assign.synced` 의 목록 모양 검사(TS `parseAssignSynced`) — 틀리면 None(= 못 받음 → 회수 안 함).
@@ -959,6 +1005,7 @@ impl AssignmentFrames {
                 }
                 let l = local(agent_id);
                 let seq = lock(&self.live).put(agent_id);
+                lock(&self.synced).defs.insert(seq);
                 // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
                 if l.as_ref().is_some_and(|l| !l.auto) {
                     lock(&self.assigned).insert(agent_id.clone());
@@ -985,6 +1032,11 @@ impl AssignmentFrames {
                 };
                 {
                     let mut st = lock(&self.synced);
+                    eprintln!(
+                        "배정 묶음 끝(assign.synced)을 받았다 — 목록 {}개, 이번 연결에서 온 배정 {}개",
+                        keep.len(),
+                        st.this_link.len()
+                    );
                     keep.extend(st.this_link.iter().cloned());
                     st.keep = Some(keep.clone());
                 }
