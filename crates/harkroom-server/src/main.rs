@@ -6676,6 +6676,7 @@ async fn main() {
             core_routes.http.extend(ai.http);
             core_routes.sockets.extend(ai.sockets);
         }
+        let setting_revert_write = setting_delegate_write.clone();
         // 설정을 바꿔도 되는 에이전트의 지정 3줄과 변경 기록 2줄(324).
         if let Some(write) = setting_delegate_write {
             use harkroom_server::core::setting_log;
@@ -7039,6 +7040,26 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ask.router);
             core_routes.http.extend(ask.http);
             core_routes.sockets.extend(ask.sockets);
+        }
+        // 설정 변경 되돌리기 1줄과 스킬 이전 판 2줄(332).
+        if let Some(write) = setting_revert_write {
+            use harkroom_server::core::setting_revert;
+            let back = setting_revert::routes(
+                setting_revert::RevertState {
+                    post: harkroom_server::core::msg_post::PostState {
+                        read: state.pool.clone(),
+                        write,
+                        implicit_ok,
+                    },
+                    guard: leak_guard_any.clone(),
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(back.router);
+            core_routes.http.extend(back.http);
+            core_routes.sockets.extend(back.sockets);
         }
         // 설정 변경의 승인 카드 2줄(328).
         if let (Some(ask), Some(storage)) = (chat_ask.clone(), setting_card_storage) {
