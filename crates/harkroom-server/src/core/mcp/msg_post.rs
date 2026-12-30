@@ -717,15 +717,18 @@ fn put_model_mismatch(
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         let mut v = serde_json::json!({
             "connection": plain_label(connection),
-            "model": plain_label(&m.model),
             "from": match m.from {
                 // 앱이 아는 말은 `key` 다.
                 From::Line => "key",
                 From::Thread => "thread",
                 From::Agent => "agent",
-                From::Missing => return,
+                From::Missing => "missing",
             },
         });
+        // 고르지 않은 연결에는 적을 모델 이름이 없다.
+        if m.from != From::Missing {
+            v["model"] = Value::String(plain_label(&m.model));
+        }
         if m.holds_tier {
             v["holdsTier"] = Value::Bool(true);
         }

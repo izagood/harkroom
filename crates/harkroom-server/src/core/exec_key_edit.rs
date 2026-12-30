@@ -170,7 +170,7 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::String(m)) if m.trim().is_empty() => Some(None),
-        Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+        Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
             Some(Some(m.trim().to_owned()))
         }
         Some(_) => return Err(ComboError::Invalid("model")),

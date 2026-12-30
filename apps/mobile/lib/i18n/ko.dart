@@ -2520,10 +2520,12 @@ class StringsKo implements Strings {
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 연결이 바쁨',
         'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
-        'reason.quota': '{fromTier}단계 모두 사용 한도 소진·로그인 끊김',
+        'miss.modelUnset': '선호한 연결의 모델을 아직 고르지 않음',
+        'reason.quota': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)',
         'reason.key_cap': '{fromTier}단계 모두 키 예산 상한 도달',
-        'reason.unreachable': '{fromTier}단계 모두 모델 서버에 닿지 못함',
+        'reason.unreachable': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)',
         'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
+        'reason.modelUnset': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)',
       };
 
   @override

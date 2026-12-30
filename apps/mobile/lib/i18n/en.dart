@@ -2516,10 +2516,12 @@ class StringsEn implements Strings {
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
         'miss.model': 'the preferred connection can\'t use the model {model}',
-        'reason.quota': 'every Tier {fromTier} line is out of quota or logged out',
+        'miss.modelUnset': 'no model has been chosen for the preferred connection yet',
+        'reason.quota': 'no Tier {fromTier} connection is available right now (out of quota or logged out)',
         'reason.key_cap': 'every Tier {fromTier} line hit its key budget cap',
-        'reason.unreachable': 'every Tier {fromTier} line couldn\'t reach the model server',
+        'reason.unreachable': 'no Tier {fromTier} connection is available right now (couldn\'t reach the model server)',
         'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
+        'reason.modelUnset': 'no Tier {fromTier} connection is available right now (a connection has no model chosen yet)',
       };
 
   @override

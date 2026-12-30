@@ -46,10 +46,10 @@ export type EnvProblem =
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 
-/** 모델 이름 — 빈칸 없는 한 낱말. 빈 칸은 「안 정함」이라 된다. */
+/** 모델 이름 — 러너가 받는 꼴(서버 `thread_model_set.rs` 의 `axis_valid`). 빈 칸은 「안 정함」이라 된다. */
 export function modelOk(raw: string): boolean {
   const m = raw.trim();
-  return [...m].length <= MODEL_MAX && !/[\p{Cc}\s]/u.test(m);
+  return m === '' || (m.length <= MODEL_MAX && /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]*$/.test(m));
 }
 
 /** 키 값 — 빈칸 없는 한 줄(서버 `key_line` 과 같다). 빈 칸은 아직 안 적은 것이라 탓하지 않는다. */
