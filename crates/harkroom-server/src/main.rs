@@ -9261,10 +9261,14 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 쓰기, 검색 표 작업을 켰을 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on`) | 위에 1 더 | 27 | 54 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
-// 검색은 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·목록 읽기가 돈다(검색 지연이 로그인 확인까지 막은 12-04 사건).
-const _: () = assert!(
-    (harkroom_server::core::mcp::search::SEARCH_CONCURRENCY as u32) < READ_POOL_CONNECTIONS
-);
+// 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·
+// 가벼운 읽기가 돈다. 갈래마다의 상한은 목록·검색의 합을 넘지 않는다.
+const _: () = {
+    use harkroom_server::core::{mcp::search::SEARCH_CONCURRENCY, read_gate};
+    assert!((read_gate::SEATED_MAX as u32) < READ_POOL_CONNECTIONS);
+    assert!(SEARCH_CONCURRENCY <= read_gate::HEAVY_CONCURRENCY);
+    assert!(read_gate::LIST_CONCURRENCY <= read_gate::HEAVY_CONCURRENCY);
+};
 
 fn request_pool_options(max: u32) -> sqlx::postgres::PgPoolOptions {
     sqlx::postgres::PgPoolOptions::new()

@@ -605,4 +605,5 @@ TESTS=(
   use_relation
   skill_approve_db
   tx_begin_cancel
+  read_gate
 )
