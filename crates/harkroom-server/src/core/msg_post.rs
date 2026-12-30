@@ -474,6 +474,9 @@ pub(crate) struct Origin<'a> {
     /// 사람이 자기 세션으로 지금 쓴 글이다 — 글 쓰기 라우트([`post`])가 인증을 본 뒤에만 켠다. 이 글만 권한용 뿌리 일을 세운다
     /// ([`super::wake_origin::open_roots`]). 서버 안쪽에서 사람 이름으로 세우는 글은 켜지 않는다.
     pub(crate) human_session: bool,
+    /// 부르는 권한의 주인 — 에이전트 이름으로 나가는 자동화 글만 채운다(자동화의 주인). 멘션을 이 사람이 쓴 것처럼 풀고 이 사람의 권한으로
+    /// 잰다. 글쓴이 자신도 불린다. 회신권과 암묵 위임은 열지 않는다. 라우트·MCP 입력에서는 켜지 않는다.
+    pub(crate) calls_as: Option<&'a str>,
 }
 
 /// TS `beforeCommit` 의 거절 — `{ status, code, message }`.
@@ -867,8 +870,8 @@ pub(crate) async fn post_tx(
         resolve_post(
             &mut tx,
             channel,
-            author,
-            author_is_agent,
+            origin.calls_as.unwrap_or(author),
+            author_is_agent && origin.calls_as.is_none(),
             body,
             // TS `replyGrantThreadId: isResult ? threadRootId : null`.
             root.filter(|_| is_result),
@@ -898,7 +901,7 @@ pub(crate) async fn post_tx(
         .and_then(|t| t.get("accountId"))
         .and_then(Value::as_str);
     let text_stripped = text_mention_wake::apply(
-        if author_is_agent {
+        if author_is_agent && origin.calls_as.is_none() {
             text_mention_wake::Author::Agent
         } else {
             text_mention_wake::Author::Human
@@ -932,6 +935,7 @@ pub(crate) async fn post_tx(
     if author_is_agent
         && is_result
         && !origin.system
+        && origin.calls_as.is_none()
         && !calls.called_ids.is_empty()
         && implicit
         && !st.implicit_ok
@@ -1257,6 +1261,7 @@ pub(crate) async fn post_tx(
         &Post {
             channel_id: channel,
             author_id: author,
+            calls_as: origin.calls_as,
             message_id: &id,
             stamp: &stamp,
             told: &told,
@@ -1272,7 +1277,7 @@ pub(crate) async fn post_tx(
     };
     // TS `openReplyGrants` — 실제로 inbox 가 간 상대에게만. 최상위 글이면 그 글이 머리다. 작성자가 게이트에 걸리는 에이전트가
     // 아니면(사람·community) 문장이 아무것도 넣지 않는다.
-    if author_is_agent {
+    if author_is_agent && origin.calls_as.is_none() {
         let grantees: Vec<&String> = calls
             .called_ids
             .iter()
@@ -1294,7 +1299,13 @@ pub(crate) async fn post_tx(
     let delegation_meta = call_open.is_some()
         || origin.meta.get("kind").and_then(Value::as_str) == Some("delegation");
     // TS `input.kind !== 'system'` — 시스템 줄은 부름이 있어도 암묵 위임으로 보지 않는다.
-    if author_is_agent && is_result && !delegation_meta && !origin.system && implicit {
+    if author_is_agent
+        && is_result
+        && !delegation_meta
+        && !origin.system
+        && implicit
+        && origin.calls_as.is_none()
+    {
         let called: Vec<&String> = calls
             .called_ids
             .iter()

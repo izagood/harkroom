@@ -63,6 +63,8 @@ fn sql() -> &'static Sql {
 pub struct Post<'a> {
     pub channel_id: &'a str,
     pub author_id: &'a str,
+    /// 부르는 권한의 주인이 글쓴이가 아니면 그 계정(`msg_post::Origin::calls_as`).
+    pub calls_as: Option<&'a str>,
     pub message_id: &'a str,
     /// 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일.
     pub stamp: &'a Stamp,
@@ -164,7 +166,7 @@ pub async fn fan_out_mention(
                 continue;
             }
             let ctx = Ctx {
-                caller_id: post.author_id,
+                caller_id: post.calls_as.unwrap_or(post.author_id),
                 channel_id: post.channel_id,
                 via,
                 reply_grant_thread_id: None,
@@ -203,7 +205,7 @@ pub async fn fan_out_calls(
         if notified.contains(id) || queued.contains(id) {
             continue;
         }
-        if id == post.author_id || r.denied_ids.contains(id) {
+        if (id == post.author_id && post.calls_as.is_none()) || r.denied_ids.contains(id) {
             continue;
         }
         let led = r

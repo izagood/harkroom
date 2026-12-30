@@ -452,9 +452,18 @@ pub(crate) async fn can_post(
     owner: &str,
     channel: &str,
 ) -> Result<bool, sqlx::Error> {
+    can_post_in(&mut *read.acquire().await?, owner, channel).await
+}
+
+/// [`can_post`] 를 부르는 쪽의 연결에서.
+pub(crate) async fn can_post_in(
+    conn: &mut sqlx::PgConnection,
+    owner: &str,
+    channel: &str,
+) -> Result<bool, sqlx::Error> {
     let exists: Option<i32> = sqlx::query_scalar("select 1 from channel where id = $1::uuid")
         .bind(channel)
-        .fetch_optional(read)
+        .fetch_optional(&mut *conn)
         .await?;
     if exists.is_none() {
         return Ok(false);
@@ -462,7 +471,7 @@ pub(crate) async fn can_post(
     let gate: Option<(bool, bool)> = sqlx::query_as(msg_post::gate_sql())
         .bind(channel)
         .bind(owner)
-        .fetch_optional(read)
+        .fetch_optional(&mut *conn)
         .await?;
     Ok(gate.is_none_or(|(visible, archived)| visible && !archived))
 }

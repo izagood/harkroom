@@ -1,0 +1,11 @@
+-- 자동화의 글을 누구 이름으로 내나(`core/automation_speaker.rs`) — 설정을 맡은 에이전트가 만들거나 고친 자동화는 그 에이전트 이름으로 나간다.
+--
+-- - null 은 지금처럼 주인 이름이다. 주인이 앱에서 본문을 저장하면 null 로 돌아간다.
+-- - 부르는 권한과 채널 판정은 이 칸과 상관없이 주인의 것이다. 이 칸은 글쓴이만 정한다.
+-- - FK 를 두지 않는다 — 보낼 때마다 그 에이전트가 살아 있고 주인의 것인지 다시 본다.
+--
+-- 롤링 배포: null 허용 칸 하나. 옛 서버는 모른 채 주인 이름으로 보낸다. 채우기는 없다. 잠금: `automation` 에 ACCESS EXCLUSIVE 를 잠깐(다시 쓰지 않는다).
+-- GRANT(쓰기 역할): grant select (speaker_id), update (speaker_id) on automation to <쓰기 역할>;
+--   없으면 에이전트가 자동화를 바로 고치는 것만 `automation_change_unavailable` 로 거절되고 나머지는 그대로다.
+-- 되돌리기: alter table automation drop column speaker_id;
+alter table automation add column speaker_id uuid;

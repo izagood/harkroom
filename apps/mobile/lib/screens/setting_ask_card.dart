@@ -9,6 +9,7 @@ import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/tokens.dart';
+import 'automation_trigger_text.dart';
 
 String _name(AppState app, Strings t, String? id) {
   final a = app.accounts[id];
@@ -33,6 +34,9 @@ String _action(Strings t, String action) => switch (action) {
       'agent.created' => t.settingAskActionAgentCreated,
       'agent.updated' => t.settingAskActionAgentUpdated,
       'agent.deleted' => t.settingAskActionAgentDeleted,
+      'automation.created' => t.settingAskActionAutomationCreated,
+      'automation.updated' => t.settingAskActionAutomationUpdated,
+      'automation.deleted' => t.settingAskActionAutomationDeleted,
       'channel.member.added' => t.settingAskActionChannelMemberAdded,
       'channel.member.removed' => t.settingAskActionChannelMemberRemoved,
       _ => action,
@@ -45,6 +49,12 @@ String _field(Strings t, String name) => switch (name) {
       'model' => t.settingAskFieldModel,
       'pool' => t.settingAskFieldPool,
       'channels' => t.settingAskFieldChannels,
+      'name' => t.settingAskFieldName,
+      'body' => t.settingAskFieldBody,
+      'trigger' => t.settingAskFieldTrigger,
+      'channelId' => t.settingAskFieldChannelId,
+      'debounceSec' => t.settingAskFieldDebounceSec,
+      'enabled' => t.settingAskFieldEnabled,
       _ => name,
     };
 
@@ -187,6 +197,14 @@ class _SettingAskCardState extends State<SettingAskCard> {
         return c == null ? t.settingAskUnknownChannel : '#${c.name}';
       }).join(', ');
     }
+    String channel(Object? id) {
+      final c = app.channels.where((c) => c.id == id).firstOrNull;
+      return c == null ? t.settingAskUnknownChannel : '#${c.name}';
+    }
+
+    if (f.name == 'channelId') return channel(v);
+    if (f.name == 'enabled') return v == true ? t.settingAskOn : t.settingAskOff;
+    if (f.name == 'trigger' && v is Map) return describeTrigger(t, v, channel);
     if (f.name == 'pool' && v is List) return v.whereType<Map<String, dynamic>>().map((l) => _line(t, l, tiered: _sharesTier(f.before) || _sharesTier(f.after))).join('\n');
     return '$v';
   }
@@ -219,7 +237,7 @@ class _SettingAskCardState extends State<SettingAskCard> {
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
     final pool = f.name == 'pool';
-    final long = f.name == 'instructions' || !pool && '${f.before ?? ''}${f.after ?? ''}'.contains('\n');
+    final long = f.name == 'instructions' || f.name == 'body' || !pool && '${f.before ?? ''}${f.after ?? ''}'.contains('\n');
     final diff = changedLines('${f.before ?? ''}', '${f.after ?? ''}', t.settingAskSameLines);
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -311,8 +329,9 @@ class _SettingAskCardState extends State<SettingAskCard> {
     final small = theme.textTheme.bodySmall;
     final muted = small?.copyWith(color: tok.fgMuted);
     final v = _view;
-    // 지우는 카드면 지울 에이전트의 이름. 정하는 사람의 화면만 안다.
-    final deletes = decides ? v?.changes.where((c) => c.deletes).firstOrNull?.name : null;
+    // 지우는 카드면 지울 것의 이름. 정하는 사람의 화면만 안다.
+    final gone = decides ? v?.changes.where((c) => c.deletes).firstOrNull : null;
+    final deletes = gone?.name;
     final agent = _name(app, t, ask.agentId);
     final canApprove = !_busy && v != null && _unlocked;
 
@@ -356,7 +375,13 @@ class _SettingAskCardState extends State<SettingAskCard> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(deletes == null ? t.settingAskTitle(agent) : t.settingAskTitleDelete(agent, deletes), style: theme.textTheme.titleSmall),
+                Text(
+                    deletes == null
+                        ? t.settingAskTitle(agent)
+                        : gone!.deletesAutomation
+                            ? t.settingAskTitleDeleteAutomation(agent, deletes)
+                            : t.settingAskTitleDelete(agent, deletes),
+                    style: theme.textTheme.titleSmall),
                 if (decides) ...[
                   if (v == null && _failed == null) Text(t.settingAskLoading, style: muted),
                   if (_failed case final e?) ...[
@@ -376,6 +401,8 @@ class _SettingAskCardState extends State<SettingAskCard> {
                       Text('${c.name} · ${_action(t, c.action)}', style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
                       if (!c.deletes)
                         for (final f in c.fields) _fieldRow(context, app, t, f),
+                      if (ask.pending && c.speaksAsMe) Text('▲ ${t.settingAskSpeaksAsMe}', key: Key('setting-ask-speaks-$id'), style: small),
+                      if (ask.pending && c.deletesAutomation) Text(t.settingAskAutomationDeleteNote, style: muted),
                     ],
                     if (v.losses case final l?) _losses(context, t, l),
                     if (ask.pending && v.paused > 0) ...[const SizedBox(height: 6), Text('▲ ${t.settingAskPauses(v.paused)}', style: small)],

@@ -158,6 +158,38 @@ abstract class Strings {
   String get settingAskClosedRevoked;
   String get settingAskFieldChannels;
   String get settingAskFieldPool;
+  String settingAskTitleDeleteAutomation(String agent, String name);
+  String get settingAskActionAutomationCreated;
+  String get settingAskActionAutomationUpdated;
+  String get settingAskActionAutomationDeleted;
+  String get settingAskFieldName;
+  String get settingAskFieldBody;
+  String get settingAskFieldTrigger;
+  String get settingAskFieldChannelId;
+  String get settingAskFieldDebounceSec;
+  String get settingAskFieldEnabled;
+  String get settingAskOn;
+  String get settingAskOff;
+  String get settingAskSpeaksAsMe;
+  String get settingAskAutomationDeleteNote;
+  /// 자동화 시작 조건 — 데스크톱 `automations.trigger.*` 와 같은 문장이다.
+  String automationTriggerDaily(String at);
+  String automationTriggerWeekly(String days, String at);
+  String automationTriggerMonthly(int day, String at);
+  String get automationTriggerWebhook;
+  String automationTriggerFailure(int count);
+  String get automationEventPush;
+  String get automationEventPrMerged;
+  String get automationEventRelease;
+  String get automationEventWorkflow;
+  String get automationChangeAdded;
+  String get automationChangeModified;
+  String get automationChangeRemoved;
+  String timeZoneOf(String city);
+  /// 일요일부터 — 서버의 요일 번호(0=일)가 자리다.
+  List<String> get automationWeekdays;
+  /// 화면 언어의 이름이 있는 도시. 데스크톱 `timeZoneName.ts` 의 목록과 같다.
+  Map<String, String> get timeZoneCities;
   String get settingAskNow;
   String get settingAskNext;
   String get settingAskSideCompany;
@@ -3212,6 +3244,35 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskClosedRevoked': s.settingAskClosedRevoked,
       'settingAskFieldChannels': s.settingAskFieldChannels,
       'settingAskFieldPool': s.settingAskFieldPool,
+      'settingAskTitleDeleteAutomation': s.settingAskTitleDeleteAutomation('a', 'n'),
+      'settingAskActionAutomationCreated': s.settingAskActionAutomationCreated,
+      'settingAskActionAutomationUpdated': s.settingAskActionAutomationUpdated,
+      'settingAskActionAutomationDeleted': s.settingAskActionAutomationDeleted,
+      'settingAskFieldName': s.settingAskFieldName,
+      'settingAskFieldBody': s.settingAskFieldBody,
+      'settingAskFieldTrigger': s.settingAskFieldTrigger,
+      'settingAskFieldChannelId': s.settingAskFieldChannelId,
+      'settingAskFieldDebounceSec': s.settingAskFieldDebounceSec,
+      'settingAskFieldEnabled': s.settingAskFieldEnabled,
+      'settingAskOn': s.settingAskOn,
+      'settingAskOff': s.settingAskOff,
+      'settingAskSpeaksAsMe': s.settingAskSpeaksAsMe,
+      'settingAskAutomationDeleteNote': s.settingAskAutomationDeleteNote,
+      'automationTriggerDaily': s.automationTriggerDaily('a'),
+      'automationTriggerWeekly': s.automationTriggerWeekly('d', 'a'),
+      'automationTriggerMonthly': s.automationTriggerMonthly(1, 'a'),
+      'automationTriggerWebhook': s.automationTriggerWebhook,
+      'automationTriggerFailure': s.automationTriggerFailure(1),
+      'automationEventPush': s.automationEventPush,
+      'automationEventPrMerged': s.automationEventPrMerged,
+      'automationEventRelease': s.automationEventRelease,
+      'automationEventWorkflow': s.automationEventWorkflow,
+      'automationChangeAdded': s.automationChangeAdded,
+      'automationChangeModified': s.automationChangeModified,
+      'automationChangeRemoved': s.automationChangeRemoved,
+      'timeZoneOf': s.timeZoneOf('c'),
+      'automationWeekdays': s.automationWeekdays.join(' '),
+      'timeZoneCities': s.timeZoneCities.values.join(' '),
       'settingAskNow': s.settingAskNow,
       'settingAskNext': s.settingAskNext,
       'settingAskSideCompany': s.settingAskSideCompany,

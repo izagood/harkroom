@@ -2949,6 +2949,30 @@ async fn main() {
         }
         _ => None,
     };
+    // 자동화 글의 글쓴이(331) — 권한이 없으면 글은 늘 주인 이름으로 나가고, 에이전트는 자동화를 바로 고치지 못한다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::{
+            automation_create, automation_delete, automation_edit, automation_patch,
+            automation_speaker, perm_card,
+        };
+        let needed = [
+            automation_speaker::PRIVILEGES,
+            automation_create::AUTOMATION_CREATE_PRIVILEGES,
+            automation_patch::AUTOMATION_PATCH_PRIVILEGES,
+            automation_delete::AUTOMATION_DELETE_PRIVILEGES,
+            automation_edit::AUTOMATION_EDIT_PRIVILEGES,
+            perm_card::PERM_CARD_PRIVILEGES,
+        ]
+        .concat();
+        match write::missing_in(w, &needed, &[]).await {
+            Ok(m) if m.is_empty() => automation_speaker::enable(),
+            Ok(m) => eprintln!("front: automation speaker off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: automation speaker off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 설정을 바꿔도 되는 에이전트의 지정(324) — 표·권한이 없으면 줄을 붙이지 않고, 스위치 `HARKROOM_SETTING_CHANGE` 를 켜도 모든 변경이 거절된다.
     let setting_delegate_write = match &state.write {
         Some(w) => {
@@ -8948,6 +8972,14 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
                 }
                 Err(e) => {
                     eprintln!("front: automation work record off — privilege check failed: {e}")
+                }
+            }
+            use harkroom_server::core::automation_speaker;
+            match write::missing_in(&pool, automation_speaker::PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => automation_speaker::enable_sweep(),
+                Ok(m) => eprintln!("front: automation speaker not read — missing privileges {m:?}"),
+                Err(e) => {
+                    eprintln!("front: automation speaker not read — privilege check failed: {e}")
                 }
             }
             eprintln!("front: loop automation on");

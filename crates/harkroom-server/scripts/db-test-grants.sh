@@ -453,6 +453,7 @@ TESTS=(
   delegation_stuck
   failure_call
   failure_repeat
+  setting_automation
   setting_card
   setting_delegate
   setting_pool

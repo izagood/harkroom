@@ -2466,6 +2466,7 @@ class StringsEn implements Strings {
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
+        'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
         'system.skill.proposed': 'Skill proposed: {slug} — waiting for approval.',
         'system.skill.proposedFlagged': 'Skill proposed: {slug} — waiting for approval.\n⚠️ It was flagged by the write check ({reason}). Check the body before approving.',
         'system.chatApproval.negated': '⚠️ Not approved: the message says no, wait or cancel, so nothing was decided.',
@@ -2968,6 +2969,78 @@ class StringsEn implements Strings {
   String get settingAskFieldChannels => 'Channel';
   @override
   String get settingAskFieldPool => 'Order of use';
+
+  @override
+  String settingAskTitleDeleteAutomation(String agent, String name) => '$agent wants to delete the automation “$name”';
+
+  @override
+  String get settingAskActionAutomationCreated => 'create automation';
+
+  @override
+  String get settingAskActionAutomationUpdated => 'change automation';
+
+  @override
+  String get settingAskActionAutomationDeleted => 'delete automation';
+
+  @override
+  String get settingAskFieldName => 'Name';
+
+  @override
+  String get settingAskFieldBody => 'Message';
+
+  @override
+  String get settingAskFieldTrigger => 'Starts when';
+
+  @override
+  String get settingAskFieldChannelId => 'Posts to';
+
+  @override
+  String get settingAskFieldDebounceSec => 'Collect events for (seconds)';
+
+  @override
+  String get settingAskFieldEnabled => 'Turned on';
+
+  @override
+  String get settingAskOn => 'On';
+
+  @override
+  String get settingAskOff => 'Off';
+
+  @override
+  String get settingAskSpeaksAsMe => 'If you approve, this automation posts under your name.';
+
+  @override
+  String get settingAskAutomationDeleteNote => 'It stops posting. What it already posted stays. To pause it instead, deny this and turn it off in Settings.';
+  @override
+  String automationTriggerDaily(String at) => 'Every day at $at';
+  @override
+  String automationTriggerWeekly(String days, String at) => 'Every $days at $at';
+  @override
+  String automationTriggerMonthly(int day, String at) => 'Day $day of every month at $at';
+  @override
+  String get automationTriggerWebhook => 'When another service calls';
+  @override
+  String automationTriggerFailure(int count) => 'When the same failure repeats · channels: $count';
+  @override
+  String get automationEventPush => 'Push';
+  @override
+  String get automationEventPrMerged => 'Pull request merged';
+  @override
+  String get automationEventRelease => 'Release published';
+  @override
+  String get automationEventWorkflow => 'Workflow run finished';
+  @override
+  String get automationChangeAdded => 'Added files only';
+  @override
+  String get automationChangeModified => 'Modified files only';
+  @override
+  String get automationChangeRemoved => 'Removed files only';
+  @override
+  String timeZoneOf(String city) => '$city time';
+  @override
+  List<String> get automationWeekdays => const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  @override
+  Map<String, String> get timeZoneCities => const {'Asia/Seoul': 'Seoul', 'Asia/Tokyo': 'Tokyo', 'Asia/Shanghai': 'Shanghai', 'Asia/Singapore': 'Singapore', 'Australia/Sydney': 'Sydney', 'Europe/London': 'London', 'Europe/Paris': 'Paris', 'Europe/Berlin': 'Berlin', 'America/New_York': 'New York', 'America/Chicago': 'Chicago', 'America/Los_Angeles': 'Los Angeles'};
   @override
   String get settingAskNow => 'Now';
   @override

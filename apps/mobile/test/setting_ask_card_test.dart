@@ -6,6 +6,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
 import 'package:harkroom/api/setting_ask.dart';
 import 'package:harkroom/i18n/i18n.dart';
+import 'package:harkroom/screens/automation_trigger_text.dart';
 import 'package:harkroom/screens/setting_ask_card.dart';
 import 'package:harkroom/session/session_store.dart';
 import 'package:harkroom/state/app_scope.dart';
@@ -120,6 +121,89 @@ void main() {
     expect(find.byKey(const Key('setting-ask-approve-m1')), findsNothing);
     expect(find.byKey(const Key('setting-ask-deny-m1')), findsNothing);
     expect(find.byKey(const Key('setting-ask-waiting-m1')), findsOneWidget);
+  });
+
+  testWidgets('자동화를 만드는 카드는 내 이름으로 나간다고 알리고, 지우는 카드는 자동화라고 말한다', (tester) async {
+    detail = () => _json({
+          ..._edit,
+          'changes': [
+            {
+              'action': 'automation.created', 'agentId': null, 'automationId': null, 'name': 'morning', 'speaksAsOwner': true,
+              'fields': {
+                'body': {'before': null, 'after': '@builder look'},
+                'enabled': {'before': null, 'after': true},
+                'trigger': {'before': null, 'after': {'kind': 'schedule', 'freq': 'daily', 'time': '09:00', 'tz': 'UTC'}},
+              },
+            },
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('morning · 자동화를 새로 만든다'), findsOneWidget);
+    expect(find.text('+ @builder look'), findsOneWidget);
+    expect(find.textContaining('매일 09:00 (UTC)', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-speaks-m1')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    detail = () => _json({
+          ..._delete, 'losses': null,
+          'changes': [
+            {'action': 'automation.deleted', 'agentId': null, 'automationId': 'a1', 'name': 'nightly', 'fields': <String, Object?>{}},
+          ],
+        });
+    await show(tester, {});
+    expect(find.textContaining('「nightly」 자동화를 지우려 한다'), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-speaks-m1')), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('에이전트가 쓴 본문을 고치는 카드는 내 이름으로 나간다고 하지 않고, 시작 조건은 앞뒤를 말로 적는다', (tester) async {
+    detail = () => _json({
+          ..._edit,
+          'changes': [
+            {
+              'action': 'automation.updated', 'agentId': null, 'automationId': 'a1', 'name': 'morning',
+              'fields': {
+                'body': {'before': 'one', 'after': 'two'},
+                'trigger': {
+                  'before': {'tz': 'Asia/Seoul', 'freq': 'weekly', 'kind': 'schedule', 'time': '09:00', 'weekdays': [1, 3]},
+                  'after': {'kind': 'github', 'repo': 'example-org/app', 'event': 'push', 'branch': 'main', 'paths': ['docs/'], 'change': 'added'},
+                },
+              },
+            },
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('매주 월, 수 09:00 (서울 시간) → example-org/app · push · main · docs/ (추가된 파일만)', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-speaks-m1')), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  test('시작 조건은 칸의 순서와 상관없이 데스크톱과 같은 문장이고, 모르는 것은 저장된 값을 보인다', () {
+    String say(String lang, Map<String, Object?> v) => describeTrigger(stringsFor(lang), v, (id) => '#$id');
+    const weekly = {'weekdays': [2, 4], 'time': '18:30', 'tz': 'America/New_York', 'freq': 'weekly', 'kind': 'schedule'};
+    for (final (v, ko, en) in <(Map<String, Object?>, String, String)>[
+      (weekly, '매주 화, 목 18:30 (뉴욕 시간)', 'Every Tue, Thu at 18:30 (New York time)'),
+      (
+        {'kind': 'schedule', 'freq': 'monthly', 'monthDay': 15, 'time': '09:00', 'tz': 'America/Port-au-Prince'},
+        '매월 15일 09:00 (Port-au-Prince 시간)',
+        'Day 15 of every month at 09:00 (Port-au-Prince time)',
+      ),
+      ({'kind': 'schedule', 'freq': 'daily', 'time': '09:00', 'tz': 'Etc/GMT-9'}, '매일 09:00 (GMT+9)', 'Every day at 09:00 (GMT+9)'),
+      (
+        {'kind': 'github', 'repo': 'o/r', 'event': 'pull_request.merged', 'branch': null},
+        'o/r · PR 머지',
+        'o/r · Pull request merged',
+      ),
+      ({'kind': 'webhook'}, '다른 서비스가 부를 때', 'When another service calls'),
+      (
+        {'kind': 'failure', 'channelIds': ['a', 'b']},
+        '채널 2개에서 같은 실패가 되풀이될 때 · #a, #b',
+        'When the same failure repeats · channels: 2 · #a, #b',
+      ),
+      ({'kind': 'moon', 'phase': 'full'}, 'kind: moon · phase: full', 'kind: moon · phase: full'),
+      ({'kind': 'schedule', 'freq': 'yearly', 'time': '09:00', 'tz': 'UTC'}, 'kind: schedule · freq: yearly · time: 09:00 · tz: UTC', 'kind: schedule · freq: yearly · time: 09:00 · tz: UTC'),
+    ]) {
+      expect((say('ko', v), say('en', v)), (ko, en));
+    }
   });
 
   testWidgets('바뀐 줄이 보이고 0.5초 뒤에 풀리고 보인 내용의 해시를 보낸다', (tester) async {
