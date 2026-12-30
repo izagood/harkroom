@@ -17,7 +17,7 @@ use super::msg_post::{
 };
 use super::setting_change::{Change, Field, How, Kind, RecordError, Recorded, Veil, record};
 use super::setting_judge::{
-    Action, Basis, CardWhy, DenyWhy, Turn, Verdict, approved, judge, place,
+    Action, Basis, CardWhy, DenyWhy, Turn, Verdict, approved, ground, judge, place,
 };
 use super::shared_instructions::audit_in;
 use super::{
@@ -411,6 +411,17 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
+    /// 지정한 사람 — 판정([`Self::may`])에 넣을 값을 먼저 구할 때 쓴다. 지정 줄이 잠겨 판정까지 같은 사람이다.
+    async fn person(&self, conn: &mut PgConnection) -> Result<String, Stop> {
+        match &self.mode {
+            Mode::Approved(b) => Ok(b.granted_by.clone()),
+            _ => match ground(conn, &self.who.turn()).await? {
+                Ok(b) => Ok(b.granted_by),
+                Err(d) => Err(no(d.code())),
+            },
+        }
+    }
+
     async fn may(&mut self, conn: &mut PgConnection, action: Action<'_>) -> Result<Basis, Stop> {
         let (basis, whys) = match &self.mode {
             Mode::Approved(basis) => match approved(conn, basis, &action).await? {
@@ -617,7 +628,8 @@ impl<'a> Job<'a> {
             }
             Ask::Pool { agent, ids, tiers } => {
                 // 판정과 쓰기가 한 트랜잭션이고, 견준 줄은 끝까지 잠긴다 — 그 사이 표시가 바뀌지 않는다.
-                let crosses = account_side::crosses(conn, agent, ids).await?;
+                let person = self.person(conn).await?;
+                let crosses = account_side::crosses(conn, agent, &person, ids).await?;
                 let basis = self.may(conn, Action::AgentPool { agent, crosses }).await?;
                 let person = &basis.granted_by;
                 let before = setting_pool::chain(conn, agent, person).await?;
@@ -666,7 +678,7 @@ impl<'a> Job<'a> {
                     .await?;
                 // 만들며 고른 모델도 고칠 때와 같은 기준으로 본다.
                 if body.contains_key("model") {
-                    let crosses = setting_pool::model_crosses(conn, &id).await?;
+                    let crosses = setting_pool::model_crosses(conn, &id, &basis.granted_by).await?;
                     let act = Action::AgentModel {
                         agent: &id,
                         crosses,
@@ -687,7 +699,8 @@ impl<'a> Job<'a> {
                     basis = Some(self.may(conn, Action::AgentBehavior { agent }).await?);
                 }
                 if body.contains_key("model") {
-                    let crosses = setting_pool::model_crosses(conn, agent).await?;
+                    let person = self.person(conn).await?;
+                    let crosses = setting_pool::model_crosses(conn, agent, &person).await?;
                     basis = Some(
                         self.may(conn, Action::AgentModel { agent, crosses })
                             .await?,

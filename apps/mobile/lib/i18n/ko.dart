@@ -2823,7 +2823,7 @@ class StringsKo implements Strings {
   String get settingAskWhyOtherDelegate => '설정 변경을 맡은 다른 에이전트를 바꾼다';
 
   @override
-  String get settingAskWhyPoolCrosses => '다른 계정이나 결제로 돌게 된다';
+  String get settingAskWhyPoolCrosses => '다른 계정이나 결제로 돌 수 있다';
 
   @override
   String get settingAskWhyModelCrosses => '모델을 바꾸면 다른 계정이나 결제로 돌 수 있다';
@@ -2980,6 +2980,14 @@ class StringsKo implements Strings {
   String get settingAskSidePersonal => '개인';
   @override
   String get settingAskSideNone => '회사/개인 표시 없음';
+  @override
+  String get settingAskSideUnknown => '회사/개인 모름';
+  @override
+  String get settingAskAnyDevice => '돌릴 기기에 로그인한 계정';
+  @override
+  String settingAskDeviceLogin(String name) => '기기 로그인 ($name)';
+  @override
+  String settingAskTier(int n) => '$n단계';
 
   @override
   String get settingAskActionChannelMemberAdded => '채널에 넣는다';

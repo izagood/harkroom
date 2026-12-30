@@ -36,14 +36,14 @@ macro_rules! mine {
 const CHAIN_SQL: &str = concat!(
     "select c.id::text, c.name, c.kind, c.pool_name, c.account_side, ",
     mine!(),
-    ", a.tier from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
+    ", a.tier, c.kind = 'local' and cardinality(c.harnesses) = 0 from agent_exec_credential a join exec_credential c on c.id = a.credential_id \
       where a.agent_id = $1::uuid \
       order by case when $3::boolean then a.tier end, a.position, a.is_default desc, a.added_at, a.credential_id"
 );
 
 /// `$2` 가 에이전트에 넣을 수 있는 줄. `$1` 은 쓰지 않는다([`CHAIN_SQL`] 과 바인드를 맞춘다).
 const OFFER_SQL: &str = concat!(
-    "select c.id::text, c.name, c.kind, c.pool_name, c.account_side, true, 0::smallint \
+    "select c.id::text, c.name, c.kind, c.pool_name, c.account_side, true, 0::smallint, c.kind = 'local' and cardinality(c.harnesses) = 0 \
        from exec_credential c where $1::uuid is not null and $3::boolean is not null \
         and ((c.kind = 'local' and c.operator_id is null) or ",
     mine!(),
@@ -60,16 +60,21 @@ type Row = (
     Option<String>,
     bool,
     i16,
+    bool,
 );
 
 fn shown(r: &Row) -> Value {
-    let (id, name, kind, pool, side, mine, _) = r;
+    let (id, name, kind, pool, side, mine, _, any_device) = r;
     let mut v = json!({ "id": id, "name": name, "kind": kind });
     if *mine {
         v["side"] = json!(side);
         if let Some(p) = pool {
             v["pool"] = json!(p);
         }
+    }
+    // 기기를 정하지 않은 로그인 줄 — 이름이 어느 기기인지 말해 주지 않으므로 화면이 바꿔 적는다.
+    if *any_device {
+        v["anyDevice"] = json!(true);
     }
     v
 }
@@ -139,6 +144,7 @@ pub(crate) async fn offers(conn: &mut PgConnection, person: &str) -> sqlx::Resul
 pub(super) async fn model_crosses(
     conn: &mut PgConnection,
     agent: &str,
+    person: &str,
 ) -> sqlx::Result<Option<bool>> {
     // 읽은 목록이 판정 사이에 바뀌지 않게 먼저 잠근다.
     sqlx::query(xc::ALLOW_LOCK_SQL)
@@ -159,7 +165,7 @@ pub(super) async fn model_crosses(
         return Ok(Some(false));
     }
     let ids: Vec<String> = lines.into_iter().map(|l| l.0).collect();
-    crosses(conn, agent, &ids).await
+    crosses(conn, agent, person, &ids).await
 }
 
 const ENTERED_SQL: &str = "select exists (select 1 from exec_credential c join exec_key_link k on k.id = c.key_link_id \

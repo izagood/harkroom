@@ -172,6 +172,32 @@ async fn a_mixed_chain_and_its_own_chain_are_asked() {
     assert_eq!(refused(&got), ("needs_approval", Some("self_change")));
 }
 
+/// 남이 주인인 키 줄이 이미 끼어 있으면, 그 주인이 같은 쪽으로 적어 두었어도 차례와 모델을 묻는다.
+#[tokio::test]
+async fn a_mark_on_a_line_the_person_does_not_own_is_not_trusted() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let c = line(&x, "one", "company").await;
+    let theirs: String = sqlx::query_scalar(
+        "with s as (insert into secret(name, kind, owner_account_id) values ('k', 'text', $1::uuid) returning id), \
+              l as (insert into exec_key_link(name, base_url, secret_id, secret_name) select 'k', 'https://api.example.com/v1', id, 'k' from s returning id) \
+         insert into exec_credential(name, kind, harnesses, key_link_id, account_side) select 'k', 'key', '{claude-code}', id, 'company' from l returning id::text",
+    )
+    .bind(&x.b.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    uses(&x, &x.second, &[&c, &theirs]).await;
+    let got = change(&x, &m, pool(&x.second, json!([[theirs], [c]]))).await;
+    assert_eq!(refused(&got), ("needs_approval", Some("pool_crosses")));
+    let model = json!({ "op": "update", "agentId": x.second.id, "model": "claude-opus-4-8" });
+    let got = change(&x, &m, model).await;
+    assert_eq!(refused(&got), ("needs_approval", Some("model_crosses")));
+    // 카드에도 표시를 싣지 않는다.
+    let got = call(&x, GET, &m, json!({ "agentId": x.second.id })).await;
+    assert_eq!(got["agents"][0]["pool"][1].get("side"), None);
+}
+
 /// 단계 고르기가 켜진 서버 — 주인과 기기를 다른 칸으로 본다.
 #[tokio::test]
 async fn the_same_holds_when_tiers_choose() {
@@ -317,6 +343,9 @@ async fn lines_the_person_could_not_add_and_entered_keys_are_refused() {
         .map(|l| &l["name"])
         .collect();
     assert_eq!(names, ["local", "one", "three"]);
+    // 기기를 정하지 않은 로그인 줄만 표지를 단다.
+    assert_eq!(got["lines"][0]["anyDevice"], json!(true));
+    assert_eq!(got["lines"][1].get("anyDevice"), None);
 }
 
 #[tokio::test]

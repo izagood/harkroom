@@ -163,6 +163,10 @@ abstract class Strings {
   String get settingAskSideCompany;
   String get settingAskSidePersonal;
   String get settingAskSideNone;
+  String get settingAskSideUnknown;
+  String get settingAskAnyDevice;
+  String settingAskDeviceLogin(String name);
+  String settingAskTier(int n);
   String get settingAskActionChannelMemberAdded;
   String get settingAskActionChannelMemberRemoved;
 
@@ -3213,6 +3217,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskSideCompany': s.settingAskSideCompany,
       'settingAskSidePersonal': s.settingAskSidePersonal,
       'settingAskSideNone': s.settingAskSideNone,
+      'settingAskSideUnknown': s.settingAskSideUnknown,
+      'settingAskAnyDevice': s.settingAskAnyDevice,
       'settingAskActionChannelMemberAdded': s.settingAskActionChannelMemberAdded,
       'settingAskActionChannelMemberRemoved': s.settingAskActionChannelMemberRemoved,
     };

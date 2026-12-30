@@ -174,11 +174,11 @@ impl X {
             .unwrap()
     }
 
-    async fn crosses(&self, agent: &str, after: &[&str]) -> Option<bool> {
+    async fn crosses(&self, agent: &str, person: &str, after: &[&str]) -> Option<bool> {
         let after: Vec<String> = after.iter().map(|s| s.to_string()).collect();
         // 쓰기 역할로 — 줄 잠금이 이 기능의 GRANT 로 서는지 함께 본다.
         let mut tx = self.write.begin().await.unwrap();
-        crosses(&mut tx, agent, &after).await.unwrap()
+        crosses(&mut tx, agent, person, &after).await.unwrap()
     }
 }
 
@@ -384,23 +384,32 @@ async fn a_change_is_direct_only_within_one_marked_side() {
     }
 
     // 한 번도 정하지 않은 에이전트는 도는 기기의 로그인으로 돈다 — 어느 쪽인지 모른다.
-    assert_eq!(x.crosses(&bot, &[&c1]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1]).await, None);
     x.uses(&bot, &[&c1]).await;
-    assert_eq!(x.crosses(&bot, &[&c2, &c1]).await, Some(false));
-    assert_eq!(x.crosses(&bot, &[&p1]).await, Some(true));
-    assert_eq!(x.crosses(&bot, &[&c1, &p1]).await, Some(true));
-    assert_eq!(x.crosses(&bot, &[&bare]).await, None);
-    assert_eq!(x.crosses(&bot, &[&c1, &bare]).await, None);
-    assert_eq!(x.crosses(&bot, &[]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c2, &c1]).await, Some(false));
+    assert_eq!(x.crosses(&bot, &owner, &[&p1]).await, Some(true));
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, &p1]).await, Some(true));
+    assert_eq!(x.crosses(&bot, &owner, &[&bare]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, &bare]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[]).await, None);
     let ghost = "00000000-0000-4000-8000-000000000000";
-    assert_eq!(x.crosses(&bot, &[&c1, ghost]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1, ghost]).await, None);
     // 지금 쓰는 쪽에 표시가 없어도 모른다.
     x.uses(&bot, &[&c1, &bare]).await;
-    assert_eq!(x.crosses(&bot, &[&c1]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c1]).await, None);
     // 표시를 지우면 그때부터 모른다.
     x.uses(&bot, &[&c1]).await;
     x.mark("ac-owner", &c1, Value::Null).await;
-    assert_eq!(x.crosses(&bot, &[&c2]).await, None);
+    assert_eq!(x.crosses(&bot, &owner, &[&c2]).await, None);
+    // 남이 주인인 키 줄의 표시는 믿지 않는다 — 넣을 때도, 이미 쓰고 있을 때도.
+    let other = x.human("ac-other", "member").await;
+    let (theirs, _) = x.key_line(&other, "ac-five").await;
+    let s = x.mark("ac-other", &theirs, json!("company")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    x.uses(&bot, &[&c2]).await;
+    assert_eq!(x.crosses(&bot, &owner, &[&c2, &theirs]).await, None);
+    x.uses(&bot, &[&c2, &theirs]).await;
+    assert_eq!(x.crosses(&bot, &owner, &[&c2]).await, None);
 }
 
 #[tokio::test]
