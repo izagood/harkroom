@@ -2770,7 +2770,11 @@ pub async fn checks_route(
         )
         .await
         {
-            Ok(Some(r)) => return r,
+            Ok(Some(r)) => {
+                // 답은 이미 정해졌다 — 오퍼레이터가 본 PR 의 사실을 요청 밖에서 적기만 한다.
+                super::merge_pr_facts::note(&me.id, op, o, r.status() == StatusCode::OK);
+                return r;
+            }
             Ok(None) => {}
             Err(e) => return crate::directory::internal(e),
         }

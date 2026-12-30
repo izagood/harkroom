@@ -210,6 +210,7 @@ pub mod merge_asked_shadow;
 pub mod merge_checks;
 pub mod merge_closed;
 pub mod merge_denial_grant;
+pub mod merge_pr_facts;
 pub mod merge_scope;
 pub mod merge_work_judge;
 pub mod message_work;

@@ -594,3 +594,135 @@ async fn a_turn_approval_keeps_the_stage_check() {
         }
     }
 }
+
+/// 머지 판정과 함께 온 PR 의 사실은 적기만 한다 — 칸이 없거나(옛 오퍼레이터) 모양이 틀려도, 다 맞아도, 기록이 꺼져 있어도 답은 같다.
+#[tokio::test]
+async fn pr_facts_are_recorded_and_never_change_the_answer() {
+    use axum::extract::ConnectInfo;
+    use harkroom_server::core::merge_checks::{ChecksState, checks_route};
+    use harkroom_server::core::merge_pr_facts;
+    let Some(e) = env().await else { return };
+    let st = Arc::new(ChecksState {
+        deny: Some(e.pool.clone()),
+        allow: Some(e.pool.clone()),
+        card: Some(e.pool.clone()),
+        approve: None,
+        mandate: true,
+        enforce: true,
+    });
+    let ask = async |t: &Turn, facts: Option<&Value>| {
+        let mut o = json!({ "leaseId": t.lease, "token": t.token, "repo": "Acme/widgets", "number": 7, "headSha": HEAD });
+        if let Some(f) = facts {
+            o["prFacts"] = f.clone();
+        }
+        let req = Request::builder()
+            .method("POST")
+            .uri("/agent/merge-checks")
+            .header("content-type", "application/json")
+            .body(Body::from(o.to_string()))
+            .unwrap();
+        let peer = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1)));
+        let r = checks_route(State(st.clone()), e.who(), peer, req).await;
+        let status = r.status().as_u16();
+        let v: Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
+        (status, v["error"]["code"].clone(), v["grantedBy"].clone())
+    };
+    let rows = async |t: &Turn| -> Vec<Value> {
+        sqlx::query_scalar(
+            "select to_jsonb(f) - 'seen_at' from merge_pr_facts f where lease_id = $1::uuid",
+        )
+        .bind(&t.lease)
+        .fetch_all(&e.pool)
+        .await
+        .unwrap()
+    };
+    // 적기는 요청 밖에서 돈다 — `allowed` 가 그 값인 줄이 설 때까지 기다린다.
+    let row = async |t: &Turn, allowed: bool| -> Value {
+        for _ in 0..200 {
+            if let Some(r) = rows(t).await.pop()
+                && r["allowed"] == allowed
+            {
+                return r;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("not recorded");
+    };
+    let good = json!({
+        "baseRef": "main", "baseSha": "b".repeat(40),
+        "files": [{"path": "src/a.rs", "change": "MODIFIED"}], "filesTotal": 120,
+        "checks": [{"kind": "run", "name": "ci", "conclusion": "FAILURE"}], "checksTotal": 1,
+    });
+    let mut bad = good.clone();
+    bad["files"] = json!("x");
+    let (off, old, broken, sent) = (
+        e.turn(&e.alice).await,
+        e.turn(&e.alice).await,
+        e.turn(&e.alice).await,
+        e.turn(&e.alice).await,
+    );
+
+    // 꺼져 있을 때의 답이 기준이다.
+    let denied = ask(&off, Some(&good)).await;
+    assert_eq!(denied.0, 403, "{denied:?}");
+    e.line(&e.alice, "merge", json!({})).await;
+    let allowed = ask(&off, Some(&good)).await;
+    assert_eq!(allowed.0, 200, "{allowed:?}");
+    exec(
+        &e.pool,
+        "delete from mandate_line where mandate_id = $1::uuid",
+        &[&e.mandate],
+    )
+    .await;
+
+    let missing = harkroom_server::write::missing_in(&e.write, merge_pr_facts::PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    merge_pr_facts::enable(e.write.clone());
+    let cases = [(&old, None), (&broken, Some(&bad)), (&sent, Some(&good))];
+    for (t, f) in cases {
+        assert_eq!(ask(t, f).await, denied);
+    }
+    let r = row(&sent, false).await;
+    assert_eq!(
+        r,
+        json!({
+            "lease_id": sent.lease, "agent_account_id": e.agent, "operator_id": e.op,
+            "scope": "repo:acme/widgets", "pr_number": 7, "head_sha": HEAD,
+            "base_ref": "main", "base_sha": "b".repeat(40),
+            "files": good["files"], "files_total": 120,
+            "checks": [{"kind": "run", "name": "ci", "workflow": null, "app": null, "event": null,
+                        "status": null, "conclusion": "FAILURE", "startedAt": null}],
+            "checks_total": 1, "allowed": false,
+        })
+    );
+    // 실패한 체크가 적혀 있어도 허락은 그대로다. 같은 임대의 줄은 하나이고 마지막 답을 적는다.
+    e.line(&e.alice, "merge", json!({})).await;
+    for (t, f) in cases {
+        assert_eq!(ask(t, f).await, allowed);
+    }
+    row(&sent, true).await;
+    assert_eq!(rows(&sent).await.len(), 1);
+    for t in [&off, &old, &broken] {
+        assert!(rows(t).await.is_empty());
+    }
+
+    // 끝난 임대·남의 오퍼레이터의 것은 적지 않는다.
+    let o = json!({ "leaseId": old.lease, "token": old.token, "repo": "acme/widgets", "number": 7, "headSha": HEAD, "prFacts": good });
+    let record = async |op: &str| {
+        merge_pr_facts::record(&e.write, &e.agent, op, &o, true)
+            .await
+            .unwrap()
+    };
+    assert!(!record(&e.alice).await);
+    exec(
+        &e.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&old.lease],
+    )
+    .await;
+    assert!(!record(&e.op).await);
+    assert!(rows(&old).await.is_empty());
+}

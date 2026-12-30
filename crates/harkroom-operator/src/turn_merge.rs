@@ -76,6 +76,78 @@ type Outcome = Result<Value, Value>;
 
 const PR_SOURCE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid headRefName isCrossRepository}}}";
 
+/// 서버의 기록용 — 대상 브랜치·바뀐 파일·체크. 첫 쪽(100개)만 읽고, 전체 수를 함께 보내 모자란 것이 드러나게 한다.
+const PR_FACTS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName baseRefOid files(first:100){totalCount nodes{path changeType}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion startedAt checkSuite{app{slug} workflowRun{event workflow{name}}}} ... on StatusContext{context state createdAt}}}}}}}}}}";
+/// 서버가 받는 경로 길이(글자) — 넘는 것은 뺀다. 전체 수보다 적어지므로 다 담지 못한 것으로 읽힌다.
+const FACT_NAME_MAX: usize = 400;
+const FACT_WORD_MAX: usize = 200;
+/// 이보다 크면 싣지 않는다 — 기록 때문에 판정 요청이 서버의 본문 상한(1 MiB)에 걸리지 않게 한다.
+const FACTS_MAX_BYTES: usize = 256 * 1024;
+
+fn fits(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.chars().count() <= max
+}
+
+fn word(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str).filter(|s| fits(s, FACT_WORD_MAX))
+}
+
+/// [`PR_FACTS_QUERY`] 의 답을 `prFacts` 칸으로. PR 과 체크가 모두 머지할 head 의 것일 때만.
+fn parse_pr_facts(stdout: &str, head_sha: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(stdout).ok()?;
+    let p = v.pointer("/data/repository/pullRequest")?;
+    let commit = p.pointer("/commits/nodes/0/commit")?;
+    if p.get("headRefOid")?.as_str()? != head_sha || commit.get("oid")?.as_str()? != head_sha {
+        return None;
+    }
+    let base_ref = p.get("baseRefName")?.as_str()?;
+    let base_sha = p.get("baseRefOid")?.as_str().filter(|s| is_sha(s))?;
+    let files = p.get("files")?;
+    let paths: Vec<Value> = files
+        .get("nodes")?
+        .as_array()?
+        .iter()
+        .filter_map(|f| {
+            let path = f.get("path")?.as_str().filter(|s| fits(s, FACT_NAME_MAX))?;
+            let change = f.get("changeType")?.as_str()?;
+            Some(json!({"path": path, "change": change}))
+        })
+        .collect();
+    // 체크가 하나도 없는 head 는 rollup 이 null 이다. 칸 자체가 없으면 못 읽은 것이다.
+    let (checks, checks_total) = match commit.get("statusCheckRollup")? {
+        Value::Null => (vec![], 0),
+        r => {
+            let c = r.get("contexts")?;
+            let list = c.get("nodes")?.as_array()?;
+            let one = |n: &Value| {
+                if n.get("__typename")?.as_str()? == "StatusContext" {
+                    return Some(json!({
+                        "kind": "status", "name": word(n.get("context"))?,
+                        "conclusion": word(n.get("state")), "startedAt": word(n.get("createdAt")),
+                    }));
+                }
+                Some(json!({
+                    "kind": "run", "name": word(n.get("name"))?,
+                    "workflow": word(n.pointer("/checkSuite/workflowRun/workflow/name")),
+                    "app": word(n.pointer("/checkSuite/app/slug")),
+                    "event": word(n.pointer("/checkSuite/workflowRun/event")),
+                    "status": word(n.get("status")), "conclusion": word(n.get("conclusion")),
+                    "startedAt": word(n.get("startedAt")),
+                }))
+            };
+            (
+                list.iter().filter_map(one).collect(),
+                c.get("totalCount")?.as_u64()?,
+            )
+        }
+    };
+    Some(json!({
+        "baseRef": base_ref, "baseSha": base_sha,
+        "files": paths, "filesTotal": files.get("totalCount")?.as_u64()?,
+        "checks": checks, "checksTotal": checks_total,
+    }))
+}
+
 fn tool_call(payload: &Value) -> Option<&Value> {
     (payload.get("method").and_then(Value::as_str) == Some("tools/call")
         && payload.get("params").is_some_and(Value::is_object))
@@ -308,13 +380,24 @@ impl Call<'_> {
 
     /// 그 PR 의 (브랜치, 포크에서 왔나). PR 의 head 가 머지할 head 일 때만.
     fn pr_source(&self) -> Option<(String, bool)> {
+        let v: Value = serde_json::from_str(&self.pr_query(PR_SOURCE_QUERY)?).ok()?;
+        let p = v.pointer("/data/repository/pullRequest")?;
+        if p.get("headRefOid")?.as_str()? != self.head_sha {
+            return None;
+        }
+        let branch = p.get("headRefName")?.as_str()?.to_string();
+        Some((branch, p.get("isCrossRepository")?.as_bool()?))
+    }
+
+    /// 이 PR 하나를 묻는 GraphQL 읽기. 실패하면 None.
+    fn pr_query(&self, query: &str) -> Option<String> {
         let (owner, name) = self.repo.split_once('/')?;
         let tok = self.tm.tokens.token_for(&self.repo).ok()?;
         let args = [
             "api".to_string(),
             "graphql".into(),
             "-f".into(),
-            format!("query={PR_SOURCE_QUERY}"),
+            format!("query={query}"),
             "-f".into(),
             format!("owner={owner}"),
             "-f".into(),
@@ -323,16 +406,7 @@ impl Call<'_> {
             format!("number={}", self.number),
         ];
         let r = (self.tm.gate.gh)(&args, &self.env(&tok.token));
-        if r.code != 0 {
-            return None;
-        }
-        let v: Value = serde_json::from_str(&r.stdout).ok()?;
-        let p = v.pointer("/data/repository/pullRequest")?;
-        if p.get("headRefOid")?.as_str()? != self.head_sha {
-            return None;
-        }
-        let branch = p.get("headRefName")?.as_str()?.to_string();
-        Some((branch, p.get("isCrossRepository")?.as_bool()?))
+        (r.code == 0).then_some(r.stdout)
     }
 
     fn run(&mut self) -> Outcome {
@@ -444,6 +518,13 @@ impl Call<'_> {
         if let Some((branch, cross)) = self.pr_source() {
             cb["headRef"] = json!(branch);
             cb["crossRepo"] = json!(cross);
+        }
+        if let Some(f) = self
+            .pr_query(PR_FACTS_QUERY)
+            .and_then(|s| parse_pr_facts(&s, &self.head_sha))
+            .filter(|f| f.to_string().len() <= FACTS_MAX_BYTES)
+        {
+            cb["prFacts"] = f;
         }
         let (status, text) = match (self.post)("/agent/merge-checks", self.body(cb)) {
             Ok((0, _)) | Err(_) => return fail("unavailable", unavailable),
@@ -1241,6 +1322,71 @@ mod tests {
             assert_eq!(v["error"]["code"], "not_granted");
             let b = s.body("/agent/merge-checks");
             assert_eq!(json!([b["headRef"], b["crossRepo"]]), want);
+        }
+    }
+
+    /// PR 의 사실도 서버 기록용이다 — 못 읽었거나 다른 head 의 것이면 싣지 않고, 어느 쪽이든 같은 답을 받는다.
+    #[test]
+    fn the_pr_facts_are_sent_only_when_read_for_that_head() {
+        let facts = |head: &str, commit: &str, rollup: Value| {
+            ok(&json!({"data": {"repository": {"pullRequest": {
+                "headRefOid": head, "baseRefName": "main", "baseRefOid": M,
+                "files": {"totalCount": 3, "nodes": [
+                    {"path": "src/a.rs", "changeType": "RENAMED"},
+                    {"path": "x".repeat(FACT_NAME_MAX + 1), "changeType": "ADDED"}]},
+                "commits": {"nodes": [{"commit": {"oid": commit, "statusCheckRollup": rollup}}]}}}}})
+            .to_string())
+        };
+        let rollup = json!({"contexts": {"totalCount": 2, "nodes": [
+            {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z",
+             "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"event": "pull_request", "workflow": {"name": "CI"}}}},
+            {"__typename": "StatusContext", "context": "ext", "state": "PENDING", "createdAt": "2026-01-01T00:00:00Z"}]}});
+        let want = json!({
+            "baseRef": "main", "baseSha": M,
+            "files": [{"path": "src/a.rs", "change": "RENAMED"}], "filesTotal": 3,
+            "checks": [
+                {"kind": "run", "name": "ci", "workflow": "CI", "app": "github-actions", "event": "pull_request",
+                 "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z"},
+                {"kind": "status", "name": "ext", "conclusion": "PENDING", "startedAt": "2026-01-01T00:00:00Z"}],
+            "checksTotal": 2});
+        let mut none = want.clone();
+        none["checks"] = json!([]);
+        none["checksTotal"] = json!(0);
+        let node = json!({"__typename": "StatusContext", "context": "\u{1}".repeat(FACT_WORD_MAX)});
+        let huge = facts(
+            H,
+            H,
+            json!({"contexts": {"totalCount": 300, "nodes": vec![node; 300]}}),
+        );
+        for (reply, want) in [
+            (facts(H, H, rollup.clone()), want),
+            (facts(H, H, Value::Null), none),
+            (facts(M, H, rollup.clone()), Value::Null),
+            (facts(H, M, rollup), Value::Null),
+            (huge, Value::Null),
+            (ok("nope"), Value::Null),
+        ] {
+            for (status, code) in [(403, "not_granted"), (200, "")] {
+                let (t, _) = tm(
+                    vec![
+                        ("auth token -u bot", ok("tok-x")),
+                        ("changeType", reply.clone()),
+                        (
+                            "mergeCommit",
+                            ok(&json!({"mergeCommit": {"oid": M}}).to_string()),
+                        ),
+                        ("statusCheckRollup", ok(&pr_json("OPEN", "CLEAN"))),
+                        ("isMergeQueueEnabled", ok(&queue(false, false))),
+                        ("pr merge", ok("")),
+                    ],
+                    Some("bot"),
+                );
+                let s = std_server((status, json!({"error": {"code": code}})));
+                let (v, e) = run(&t, &s, &good(), Some(&lease()));
+                assert_eq!(e, status != 200, "{v}");
+                assert_eq!(v["merged"] == true, status == 200, "{v}");
+                assert_eq!(s.body("/agent/merge-checks")["prFacts"], want);
+            }
         }
     }
 

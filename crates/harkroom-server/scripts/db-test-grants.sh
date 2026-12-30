@@ -187,7 +187,8 @@ WORK_CLAIM_GRANTS=(
 )
 # 기기를 넘겨받은 턴의 1회 승인 — `command_match::MATCH_PRIVILEGES`·`command_request_state::STATE_PRIVILEGES` 의 쓰기 칸.
 LEASE_HANDED_GRANTS=('update (use_count, used_at, bound_cwd) on command_grant'
-  'update (origin_lease_id) on permission_request' 'insert on audit_log')
+  'update (origin_lease_id) on permission_request' 'insert on audit_log'
+  'select, insert, update on merge_pr_facts') # `merge_pr_facts::PRIVILEGES`(333)
 TURN_CAP_GRANTS=(
   'insert, update, delete on agent_thread_claim'
 )
