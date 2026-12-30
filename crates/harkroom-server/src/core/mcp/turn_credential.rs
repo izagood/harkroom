@@ -61,7 +61,7 @@ fn schema() -> String {
     let id = |d: &str| json!({ "type": "string", "format": "uuid", "description": d });
     json!({
         "name": NAME,
-        "description": "이 스레드에서 **네 다음 턴 하나**가 쓸 연결(구독·API 키)을 지정한다. credentialId 를 빼면 읽기 — 고를 수 있는 연결(options)·지금 지정(next)·사람이 정한 선호 종류(preference)를 준다. credentialId 를 주면 지정, null 이면 거두기. 지금 도는 턴은 바뀌지 않는다: 이어서 바로 돌려면 지정한 뒤 turn.wake 를 건다. 한 번 쓰면 사라진다. required: true 는 「꼭 이 연결로」 — 못 쓰면 턴이 시작하지 않고 까닭이 스레드에 선다. 없으면 못 쓸 때 다른 연결로 넘기고 한 줄이 남는다. 일에 특정 연결이 꼭 필요할 때만 쓴다. 다른 에이전트의 턴은 지정할 수 없다 — 맡길 때 필요한 연결을 글에 적으면 받은 에이전트가 스스로 지정한다",
+        "description": "이 스레드에서 **네 다음 턴 하나**가 쓸 연결(구독·API 키)을 지정한다. credentialId 를 빼면 읽기 — 고를 수 있는 연결(options)·지금 지정(next)·사람이 정한 선호 종류(preference)를 준다. credentialId 를 주면 지정, null 이면 거두기. 지금 도는 턴은 바뀌지 않는다: 이어서 바로 돌려면 지정한 뒤 turn.wake 를 건다. 한 번 쓰면 사라지고, 7일 안에 쓰이지 않아도 사라진다(required 도 같다). required: true 는 「꼭 이 연결로」 — 못 쓰면 턴이 시작하지 않고 까닭이 스레드에 선다. 없으면 못 쓸 때 다른 연결로 넘기고 한 줄이 남는다. 일에 특정 연결이 꼭 필요할 때만 쓴다. 다른 에이전트의 턴은 지정할 수 없다 — 맡길 때 필요한 연결을 글에 적으면 받은 에이전트가 스스로 지정한다",
         "inputSchema": {
             "type": "object",
             "properties": {

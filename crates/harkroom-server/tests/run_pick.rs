@@ -450,6 +450,29 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
     assert!(!ok.contains("\"isError\":true"), "{ok}");
     assert_eq!(x.picks().await, "0");
 
+    // ── 4-3. 7일 안에 쓰이지 않은 지정은 「꼭 이 연결로」 여도 없는 것이다. 쓴 지정은 오래돼도 같은 부름을 따른다.
+    let age = "update turn_run_pick set set_at = now() - interval '8 days'";
+    x.tool(set(&last, true), &c).await;
+    run(&x.pool, age, &[]).await;
+    let next = run_pick::next_turn(&x.pool, &x.bot, &root).await.unwrap();
+    assert_eq!(next, None);
+    let late = x.call(Some(&root), &x.other).await;
+    assert_eq!(x.turn(&root, &late).await.0, first);
+    assert_eq!(x.picks().await, "0", "기한이 지난 지정은 임대가 지운다");
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, true), &c).await;
+    run(&x.pool, age, &[]).await;
+    let guest = x.call(Some(&root), &x.other).await;
+    let ok = x.tool(set(&first, false), &guest).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, false), &c).await;
+    let used = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &used).await.0, last);
+    run(&x.pool, age, &[]).await;
+    x.again(&used).await;
+    assert_eq!(x.turn(&root, &used).await.0, last);
+
     // ── 5. 연결이 지워져도 「꼭 이 연결로」 는 다른 줄로 넘어가지 않는다.
     let gone = x.pool_line("rp-gone", "1", "2").await;
     x.tool(set(&gone, true), &c6).await;

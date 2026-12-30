@@ -10,6 +10,7 @@
 //!   「구독 먼저」가 없고, 표도 읽지 않는다.
 //! - 지정은 그 스레드의 다음 부름 하나에 쓴다. 임대를 낼 때 그 부름의 글을 적고([`use_for_lease`]), 같은 부름을 다시 띄우면 같은
 //!   지정을 따른다. 그 부름의 깨움이 닫히면 끝난 지정이다. 지정을 적은 턴 자신은 따르지 않는다.
+//! - 7일 안에 쓰이지 않은 지정은 없는 것으로 본다(「꼭 이 연결로」 도 같다). 쓴 지정은 그 부름이 닫힐 때까지 간다.
 //! - 「꼭 이 연결로」(`required`)인데 못 쓰면 턴을 띄우지 않고 실패 글에 까닭을 적는다([`fail_body`]). 그 연결을 지금 쓸 수 있는 다른
 //!   기기가 있으면 그 기기를 기다린다. 표시가 없으면 아래 차례로 고르고 한 줄을 남긴다([`super::cred_route`]).
 //! - 고를 수 있는 것은 허용 목록 안의 줄뿐이다. 첫 단계 밖의 줄은 그 턴을 시킨 사람이 에이전트의 주인일 때만 지정된다 — 사람이 스레드에
@@ -114,9 +115,18 @@ macro_rules! open_wake {
     };
 }
 
+/// 아직 안 쓴 지정의 기한이 남았나.
+macro_rules! fresh {
+    () => {
+        "p.set_at > now() - interval '7 days'"
+    };
+}
+
 /// 임대 밖(문지기·기동 답)에서 읽는 살아 있는 지정 — 아직 안 썼고 적은 턴이 끝났거나, 쓴 부름이 아직 열려 있다.
 const LIVE: &str = concat!(
-    "((p.used_cause_id is null and not ",
+    "((p.used_cause_id is null and ",
+    fresh!(),
+    " and not ",
     open_wake!("p.set_cause_id"),
     ") or ",
     open_wake!("p.used_cause_id"),
@@ -124,9 +134,12 @@ const LIVE: &str = concat!(
 );
 
 /// 임대가 따를 지정 — 임대의 부름으로 정확히 가른다. `$3` 임대.
-const FOR_LEASE: &str = "exists (select 1 from secret_turn_lease l where l.id = $3::uuid \
-       and case when p.used_cause_id is null then p.set_cause_id is distinct from l.cause_message_id \
-                else p.used_cause_id = l.cause_message_id end)";
+const FOR_LEASE: &str = concat!(
+    "exists (select 1 from secret_turn_lease l where l.id = $3::uuid \
+       and case when p.used_cause_id is null then p.set_cause_id is distinct from l.cause_message_id and ",
+    fresh!(),
+    " else p.used_cause_id = l.cause_message_id end)"
+);
 
 fn pick_sql(cond: &str) -> String {
     format!(
@@ -185,7 +198,8 @@ pub async fn take_for_lease(
     Ok(turn)
 }
 
-/// 임대가 나간다 — 지정을 이 부름이 쓴 것으로 적는다. 앞 부름이 쓴 지정이면 끝난 것이라 지운다. 발급 tx 안에서 부르므로 임대가
+/// 임대가 나간다 — 지정을 이 부름이 쓴 것으로 적는다. 앞 부름이 쓴 지정이면 끝난 것이라 지운다. 기한이
+/// 지난 지정도 지운다. 발급 tx 안에서 부르므로 임대가
 /// 되돌려지면(기다림) 쓴 것도 되돌려진다.
 async fn use_for_lease(
     conn: &mut sqlx::PgConnection,
@@ -193,21 +207,24 @@ async fn use_for_lease(
     root: &str,
     lease: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query(
+    sqlx::query(concat!(
         "update turn_run_pick p set used_cause_id = l.cause_message_id from secret_turn_lease l \
           where l.id = $3::uuid and p.agent_id = $1::uuid and p.thread_root_id = $2::uuid \
-            and p.used_cause_id is null and p.set_cause_id is distinct from l.cause_message_id",
-    )
+            and p.used_cause_id is null and p.set_cause_id is distinct from l.cause_message_id and ",
+        fresh!()
+    ))
     .bind(agent)
     .bind(root)
     .bind(lease)
     .execute(&mut *conn)
     .await?;
-    sqlx::query(
+    sqlx::query(concat!(
         "delete from turn_run_pick p using secret_turn_lease l \
           where l.id = $3::uuid and p.agent_id = $1::uuid and p.thread_root_id = $2::uuid \
-            and p.used_cause_id is not null and p.used_cause_id <> l.cause_message_id",
-    )
+            and case when p.used_cause_id is null then not ",
+        fresh!(),
+        " else p.used_cause_id <> l.cause_message_id end"
+    ))
     .bind(agent)
     .bind(root)
     .bind(lease)
@@ -280,8 +297,8 @@ pub async fn in_thread(pool: &sqlx::PgPool, cause: &str, root: &str) -> sqlx::Re
     .await
 }
 
-/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 아직 안 쓴 주인 쪽 지정을 다른
-/// 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
+/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 기한 안의 안 쓴 주인 쪽 지정을
+/// 다른 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
 pub async fn set_turn(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -291,14 +308,15 @@ pub async fn set_turn(
     cause: Option<&str>,
     by_owner: bool,
 ) -> sqlx::Result<bool> {
-    let n = sqlx::query(
+    let n = sqlx::query(concat!(
         "insert into turn_run_pick as p (agent_id, thread_root_id, credential_id, required, set_cause_id, set_by_owner) \
          values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6) \
          on conflict (agent_id, thread_root_id) do update set credential_id = excluded.credential_id, \
            required = excluded.required, set_cause_id = excluded.set_cause_id, set_by_owner = excluded.set_by_owner, \
            used_cause_id = null, set_at = now() \
-         where excluded.set_by_owner or not p.set_by_owner or p.used_cause_id is not null",
-    )
+         where excluded.set_by_owner or not p.set_by_owner or p.used_cause_id is not null or not ",
+        fresh!()
+    ))
     .bind(agent)
     .bind(root)
     .bind(credential)
@@ -338,10 +356,11 @@ pub async fn next_turn(
     agent: &str,
     root: &str,
 ) -> sqlx::Result<Option<TurnPick>> {
-    let row: Option<(Option<String>, bool)> = sqlx::query_as(
-        "select credential_id::text, required from turn_run_pick \
-          where agent_id = $1::uuid and thread_root_id = $2::uuid and used_cause_id is null",
-    )
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(concat!(
+        "select p.credential_id::text, p.required from turn_run_pick p \
+          where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.used_cause_id is null and ",
+        fresh!()
+    ))
     .bind(agent)
     .bind(root)
     .fetch_optional(pool)
