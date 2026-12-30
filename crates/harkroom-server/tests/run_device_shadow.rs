@@ -4,7 +4,7 @@
 use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
 use harkroom_server::core::work_claim::{self, Held};
-use harkroom_server::core::{cred_tier, wake_deliver};
+use harkroom_server::core::{cred_tier, exec_line_status, secret_device, wake_deliver};
 use harkroom_server::{
     auth::{Resolved, hash_token, resolve},
     core::relay_link::db_assign_check,
@@ -570,4 +570,128 @@ async fn turned_on_claims_and_wakes_follow_the_lines() {
     // 줄을 빼면 갱신도 끊긴다.
     drop_line(&pool, &ag, &p).await;
     assert_eq!(renew(&b, &second).await, 0);
+}
+
+/// 켜면 비밀도 도는 기기에서만 열린다: 배정 기기라는 것만으로는 열리지 않고, 기기를 안 고른 부여는 비밀 주인의 기기에서만 열린다.
+#[tokio::test]
+async fn turned_on_secrets_follow_the_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rds-me").await;
+    let other = human(&pool, "rds-other").await;
+    let (a, b, d) = (
+        device(&pool, &me, "rds-a").await,
+        device(&pool, &me, "rds-b").await,
+        device(&pool, &me, "rds-d").await,
+    );
+    let ag = agent(&pool, "rds-agent", &me).await;
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정은 a, 풀은 b 에만 있다. d 는 허용 줄만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let allow =
+        "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid)";
+    run(&pool, allow, &[&ag, &d]).await;
+    let p = pool_line(&pool, &b, "claude-code", "rds-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let new_secret = "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text";
+    let mine = one(&pool, new_secret, &["rds-mine", &me]).await;
+    let theirs = one(&pool, new_secret, &["rds-theirs", &other]).await;
+    // (기기에 묶은 부여, 안 묶은 부여)가 열리나.
+    let opens = async |secret: &str, on: &str| {
+        let d = secret_device::read(&pool, &ag, on, secret).await.unwrap();
+        (
+            secret_device::allows(true, false, d),
+            secret_device::allows(false, true, d),
+        )
+    };
+    let give = async |secret: &str, on: &str| -> Option<String> {
+        sqlx::query_scalar(secret_device::GIVE_ON_DEVICE_LINES_SQL)
+            .bind(secret)
+            .bind(&ag)
+            .bind(None::<String>)
+            .bind(on)
+            .bind(&me)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(opens(&mine, &a).await, (true, true));
+    assert_eq!(opens(&mine, &b).await, (false, false));
+    assert_eq!(opens(&mine, &d).await, (true, true));
+
+    run_device::enable(pool.clone());
+    assert_eq!(opens(&mine, &a).await, (false, false));
+    assert_eq!(opens(&mine, &b).await, (true, true));
+    assert_eq!(opens(&mine, &d).await, (false, false));
+    assert_eq!(opens(&theirs, &b).await, (true, false));
+    let ghost = "00000000-0000-4000-8000-000000000002";
+    assert_eq!(opens(&mine, ghost).await, (false, false));
+    // 화면의 판정도 같은 기기를 말한다.
+    let m = exec_line_status::material(&pool, &ag, &me, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut runs: Vec<_> = m.devices.iter().map(|x| (x.id.clone(), x.runs)).collect();
+    runs.sort();
+    let mut want = vec![
+        (a.clone(), Some(false)),
+        (b.clone(), Some(true)),
+        (d.clone(), Some(false)),
+    ];
+    want.sort();
+    assert_eq!(runs, want);
+
+    // 기기를 골라 주기는 도는 기기에만 된다.
+    assert_eq!(give(&mine, &a).await, None);
+    assert_eq!(give(&mine, &d).await, None);
+    let on_b = give(&mine, &b).await.expect("the device with the pool");
+    let on_d = one(
+        &pool,
+        "insert into secret_grant(secret_id, agent_id, operator_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid) returning id::text",
+        &[&theirs, &ag, &d, &me],
+    )
+    .await;
+
+    // 로그인이 풀리면 바로 닫힌다. 배정이 바뀌어도 줄에 근거가 있는 기기의 부여는 서지 않고, 근거가 없는 기기의 것만 선다.
+    present(&pool, &p, &b, "0").await;
+    assert_eq!(opens(&mine, &b).await, (false, false));
+    let mut tx = pool.begin().await.unwrap();
+    secret_device::suspend_on_move(&mut tx, &ag, &a)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stopped = "select coalesce(suspend_reason, 'live') from secret_grant where id = $1::uuid";
+    assert_eq!(one(&pool, stopped, &[&on_b]).await, "live");
+    assert_eq!(one(&pool, stopped, &[&on_d]).await, "assignment_changed");
+    present(&pool, &p, &b, "1").await;
+    assert_eq!(opens(&mine, &b).await, (true, true));
+}
+
+/// 켠 상태의 정의 보내기 차례 안 읽기도 5초에 끊긴다 — 멈춘 표가 다음 보내기를 붙잡지 않고, 「없음」이 아니라 오류로 끝난다.
+#[tokio::test]
+async fn turned_on_reads_in_a_turn_have_a_deadline() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdt-me").await;
+    let a = device(&pool, &me, "rdt-a").await;
+    run_device::enable(pool.clone());
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("lock table credential_presence in access exclusive mode")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let from = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(9);
+    let got = tokio::time::timeout(limit, run_device::agents_now(&a)).await;
+    assert!(got.expect("the read gave up on its own").is_err());
+    assert!(from.elapsed() >= std::time::Duration::from_secs(4));
+    hold.rollback().await.unwrap();
+    assert_eq!(run_device::agents_now(&a).await.unwrap(), Some(vec![]));
 }
