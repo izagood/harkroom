@@ -190,6 +190,9 @@ pub fn retry_notice(tried: u32, reason: Option<&str>) -> String {
     format!("(답하지 못하고 끝나 다시 시도합니다 — {tried}회째{tail})")
 }
 
+/// 하네스에 로그인이 없어 접은 턴의 까닭 — [`login_refused_notice`] 의 「원인」 자리에 선다.
+pub const LOGIN_MISSING_REASON: &str = "이 기기에 Claude 로그인이 없고, 대신 쓸 연결로도 넘어가지 못했습니다. 이 기기에서 Claude 에 로그인하거나, 에이전트 설정 › 모델과 연결의 「쓰는 차례」에서 쓸 수 있는 API 키를 넣거나 맨 위로 옮긴 뒤 다시 불러 주세요";
+
 /// 쓸 수 있는 계정이 남지 않아 끝난 턴 — 계정마다의 까닭(「로그인이 풀림」)은 [`with_account_trail`] 이 붙인다.
 pub fn login_refused_notice(reason: Option<&str>) -> String {
     let tail = reason.map(|r| format!(". 원인: {r}")).unwrap_or_default();
@@ -291,6 +294,7 @@ fn account_failure_text(f: &AccountFailure, index: usize) -> String {
             Some(at) => format!("{who}: 사용량 한도({at} 에 풀림)"),
         },
         AccountFailureKind::Credential => format!("{who}: 로그인이 풀림"),
+        AccountFailureKind::LoginMissing => format!("{who}: 로그인이 없음"),
         AccountFailureKind::Timeout => format!("{who}: 입력창이 뜨지 않음(시간 초과)"),
     }
 }

@@ -222,6 +222,8 @@ pub enum NotDelivered {
     Waiting,
     /// 상한까지 입력창을 못 봤다.
     Timeout,
+    /// 하네스가 로그인이 없다고 답했다.
+    LoginMissing,
 }
 
 /// `run_one` 이 받는 시도 하나의 오류(정본 `runMentionTurn` 이 던지는 `failure`).
@@ -272,6 +274,7 @@ impl AccountFailureClass for AttemptError {
                 kind: match n {
                     NotDelivered::Waiting => AccountFailureKind::Gate,
                     NotDelivered::Timeout => AccountFailureKind::Timeout,
+                    NotDelivered::LoginMissing => AccountFailureKind::LoginMissing,
                 },
                 resets_at: None,
             });
@@ -287,6 +290,9 @@ impl TurnError for AttemptError {
     fn attempt_end(&self) -> AttemptEnd {
         if self.not_delivered == Some(NotDelivered::Waiting) {
             return AttemptEnd::Waiting;
+        }
+        if self.not_delivered == Some(NotDelivered::LoginMissing) {
+            return AttemptEnd::Credential;
         }
         if axis_owns(&self.marks) && harness_credential(&self.marks) {
             return AttemptEnd::Credential;

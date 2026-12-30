@@ -103,7 +103,10 @@ const LEASE_POOL_ROW: &str = "from secret_turn_lease l          join exec_creden
 const LEASE_LOCAL_ROW: &str = "from secret_turn_lease l          join exec_credential c on c.id = l.credential_id         where l.id = $1::uuid and c.kind = 'local' and l.operator_id is not null           and (c.operator_id is null or c.operator_id = l.operator_id)";
 
 /// 표지 쓰기의 공통 끝 — 더 늦게 풀리는 표지가 이미 있으면 그 때와 까닭을 둔다.
-const MARK_QUOTA_UPSERT: &str = "on conflict (credential_id, operator_id) do update            set reason = case when t.until > excluded.until then t.reason else excluded.reason end,                until = greatest(t.until, excluded.until),                noted_at = now()";
+///
+/// `auth`(로그인 없음)는 알린 에이전트에만 걸리고 한도는 그 줄을 쓰는 모두에 걸린다. 한 칸을 같이 쓰므로 서로 지우지 않게 한도가 이긴다 —
+/// 한도는 `auth` 를 늘 덮고, 살아 있는 한도는 `auth` 가 덮지 않는다([`mark_login_missing_sql`]).
+const MARK_QUOTA_UPSERT: &str = "on conflict (credential_id, operator_id) do update            set reason = case when t.reason <> 'auth' and t.until > excluded.until then t.reason else excluded.reason end,                until = case when t.reason = 'auth' then excluded.until else greatest(t.until, excluded.until) end,                noted_at = now()";
 
 /// 구독 한도 표지 — `$1` 임대 · `$2` 풀리는 때(ms) · `$3` 러너가 그 턴에 실제로 쓴 풀 이름. 이름은 **대조만** 한다 —
 /// 임대에 적힌 줄의 풀 이름과 다르면(기동 답과 임대 발급 사이에 표지가 바뀌어 줄이 어긋났다) 적지 않는다. 이름으로 줄을 고르지 않는다.
@@ -123,6 +126,47 @@ pub fn mark_local_quota_sql() -> String {
     )
 }
 
+/// 로그인이 없는 기기의 로그인 줄을 빼 두는 시간(분). 짧게 둔다 — 그동안 턴은 다음 줄(요금이 드는 키일 수 있다)로 가고, 사람이
+/// 로그인하면 곧 돌아와야 한다.
+pub const LOGIN_MISSING_MINUTES: i64 = 15;
+
+/// 로그인 없음 표지 — `$1` 임대 하나만 받는다. 줄은 [`mark_local_quota_sql`] 과 같이 임대에서 읽고(로컬 줄만), 표지는 임대의 기기에만
+/// 선다. 까닭은 `auth`(마이그레이션 238 이 받는 값)이고 풀리는 때는 서버가 정한다. 살아 있는 다른 표지가 있으면 그것을 둔다 — 그 표지로도
+/// 다음 턴은 이 줄을 건너뛴다. 이 표지는 **알린 에이전트와 하네스**에만 걸리므로([`super::cred_tier`]) 임대에 때를 적을 수 있는 살아 있는
+/// 임대에만 선다.
+pub fn mark_login_missing_sql() -> String {
+    format!(
+        "insert into exec_credential_limit as t (credential_id, operator_id, reason, until, noted_at) \
+         select c.id, l.operator_id, 'auth', now() + interval '{LOGIN_MISSING_MINUTES} minutes', now() \
+           {LEASE_LOCAL_ROW} and l.ended_at is null \
+         on conflict (credential_id, operator_id) do update \
+           set reason = case when t.reason <> 'auth' and t.until > now() then t.reason else excluded.reason end, \
+               until = case when t.reason <> 'auth' and t.until > now() then t.until else excluded.until end, \
+               noted_at = now()"
+    )
+}
+
+/// 로그인 없음 표지가 더 쓰는 권한 — 고르기가 「누가 알렸나」를 임대에서 읽는다. [`LEASE_LIMIT_PRIVILEGES`] 도 있어야 한다. 하나라도
+/// 없으면 표지를 적지도 읽지도 않는다 — 넘어가지 않고 까닭을 적은 실패로 끝난다.
+pub const LOGIN_MISSING_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease.agent_id", "SELECT"),
+    ("secret_turn_lease.operator_id", "SELECT"),
+    ("secret_turn_lease.credential_id", "SELECT"),
+    ("secret_turn_lease.harness", "SELECT"),
+];
+
+static LOGIN_MISSING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// 로그인 없음 표지를 켠다(프로세스에 한 번) — `main.rs` 가 [`LOGIN_MISSING_PRIVILEGES`] 를 본 뒤 부른다.
+pub fn enable_login_missing() {
+    let _ = LOGIN_MISSING.set(());
+}
+
+/// 로그인 없음 표지를 적고 읽나 — 임대에 알린 때를 적을 수 있을 때만.
+pub fn login_missing_on() -> bool {
+    LOGIN_MISSING.get().is_some() && lease_limit_enabled()
+}
+
 /// 알림이 가리키는 줄 갈래 — 러너가 그 턴에 무엇으로 돌았나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RanOn<'a> {
@@ -130,6 +174,8 @@ pub enum RanOn<'a> {
     Pool(&'a str),
     /// 서버 풀 없이 기기 로그인으로(H12-A) — 임대 줄이 로컬일 때만 적는다.
     Local,
+    /// 기기 로그인으로 띄웠는데 로그인이 없었다 — 임대 줄이 로컬일 때만 적는다. `until_ms` 는 보지 않는다.
+    NoLogin,
 }
 
 static LIMIT_REPORT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -162,8 +208,17 @@ pub async fn report_quota(
     if !limit_report_enabled() || !marks_on() {
         return Ok(false);
     }
+    if ran_on == RanOn::NoLogin && !login_missing_on() {
+        return Ok(false);
+    }
     let mut tx = pool.begin().await?;
     let done = match ran_on {
+        RanOn::NoLogin => {
+            sqlx::query(sqlx::AssertSqlSafe(mark_login_missing_sql()))
+                .bind(lease_id)
+                .execute(&mut *tx)
+                .await?
+        }
         RanOn::Pool(name) => {
             sqlx::query(sqlx::AssertSqlSafe(mark_quota_sql()))
                 .bind(lease_id)
@@ -240,7 +295,7 @@ mod tests {
         assert!(sql.contains("on conflict (credential_id, operator_id)"));
         assert!(sql.contains("now() + interval '24 hours'), now()"));
         assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
-        assert!(sql.contains("until = greatest(t.until, excluded.until)"));
+        assert!(sql.contains("else greatest(t.until, excluded.until) end"));
         assert!(sql.contains("noted_at = now()"));
         assert!(!sql.to_ascii_lowercase().contains("delete"));
         assert!(
@@ -249,6 +304,19 @@ mod tests {
                 .chain(LIMIT_MARK_PRIVILEGES)
                 .all(|(_, p)| ["SELECT", "INSERT", "UPDATE"].contains(p))
         );
+    }
+
+    #[test]
+    fn login_missing_mark_takes_only_the_lease_and_is_short() {
+        let sql = mark_login_missing_sql();
+        assert!(sql.contains("l.id = $1::uuid and c.kind = 'local' and l.operator_id is not null"));
+        assert!(
+            sql.contains(
+                "select c.id, l.operator_id, 'auth', now() + interval '15 minutes', now()"
+            )
+        );
+        assert!(!sql.contains("$2"));
+        assert!(sql.contains("and l.ended_at is null"));
     }
 
     #[test]
@@ -263,7 +331,7 @@ mod tests {
         assert!(sql.contains("select c.id, l.operator_id, 'quota', least("));
         assert!(sql.contains("on conflict (credential_id, operator_id)"));
         assert!(sql.contains("to_timestamp($2::bigint / 1000.0) > now()"));
-        assert!(sql.contains("until = greatest(t.until, excluded.until)"));
+        assert!(sql.contains("else greatest(t.until, excluded.until) end"));
         assert!(!sql.contains("c.kind = 'pool'"));
         assert!(!sql.to_ascii_lowercase().contains("delete"));
     }
