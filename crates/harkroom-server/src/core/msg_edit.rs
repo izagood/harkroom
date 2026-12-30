@@ -284,6 +284,7 @@ async fn edit_in_tx(
             &Post {
                 channel_id: channel,
                 author_id: actor,
+                calls_as: None,
                 message_id: message,
                 stamp: &super::wake_origin::Stamp::unknown(
                     super::wake_origin::WakeOrigin::MessageEdit,

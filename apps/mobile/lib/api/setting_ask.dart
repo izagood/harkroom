@@ -57,7 +57,11 @@ class SettingChange {
   final String name;
   final List<SettingField> fields;
 
-  bool get deletes => action == 'agent.deleted';
+  bool get deletes => action == 'agent.deleted' || deletesAutomation;
+  bool get deletesAutomation => action == 'automation.deleted';
+
+  /// 본문을 보고 승인하면 그 자동화의 글은 승인한 사람 이름으로 나간다.
+  bool get speaksAsMe => action.startsWith('automation.') && !deletes && fields.any((f) => f.name == 'body');
 
   factory SettingChange.fromJson(Map<String, Object?> j) => SettingChange(
         action: j['action'] as String,

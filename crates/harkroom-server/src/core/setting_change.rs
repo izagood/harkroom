@@ -44,7 +44,15 @@ pub const fn allowed(kind: Kind) -> &'static [&'static str] {
             "channels",
             "deleted",
         ],
-        Kind::Automation => &["name", "body", "trigger", "channelId", "enabled", "deleted"],
+        Kind::Automation => &[
+            "name",
+            "body",
+            "trigger",
+            "channelId",
+            "debounceSec",
+            "enabled",
+            "deleted",
+        ],
         Kind::Skill => &["body", "approved", "enabled", "deleted"],
     }
 }

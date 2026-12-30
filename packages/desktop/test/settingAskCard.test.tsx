@@ -132,6 +132,33 @@ describe('SettingAskCard', () => {
     expect(screen.getByTestId('setting-ask-result').textContent).toContain('✓ 승인하고 지웠다');
   });
 
+  it('자동화를 만드는 카드는 조건·채널을 말로 적고, 승인하면 내 이름으로 나간다고 알린다', async () => {
+    useActiveStore.getState().set({ channels: [{ id: 'c1', name: 'task' }] as never });
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['not_asked'], changes: [{
+      action: 'automation.created', agentId: null, automationId: null, name: 'morning',
+      fields: {
+        body: { before: null, after: '@builder look' }, channelId: { before: null, after: 'c1' }, enabled: { before: null, after: true },
+        trigger: { before: null, after: { kind: 'failure', channelIds: ['c1', 'c9'] } },
+      },
+    }] })) });
+    show(card());
+    expect((await screen.findByTestId('setting-ask-change')).textContent).toContain('morning · 자동화를 새로 만든다');
+    expect(screen.getByTestId('setting-ask-field-channelId').textContent).toContain('#task');
+    expect(screen.getByTestId('setting-ask-field-trigger').textContent).toContain('#task, ');
+    expect(screen.getByTestId('setting-ask-field-enabled').textContent).toContain('켬');
+    expect(screen.getByTestId('setting-ask-field-body').textContent).toContain('+ @builder look');
+    expect(screen.getByTestId('setting-ask-speaks').textContent).toContain('내 이름으로');
+  });
+
+  it('자동화를 지우는 카드는 자동화라고 말한다', async () => {
+    setup({ settingApproval: vi.fn(async () => ({ ...DELETE, losses: null, changes: [{ action: 'automation.deleted', agentId: null, automationId: 'a1', name: 'nightly', fields: { deleted: { before: false, after: true } } }] })) });
+    show(card());
+    await screen.findByTestId('setting-ask-change');
+    expect(screen.getByRole('heading').textContent).toBe('builder 가 「nightly」 자동화를 지우려 한다');
+    expect(approve().textContent).toBe('승인하고 지우기');
+    expect(screen.queryByTestId('setting-ask-speaks')).toBeNull();
+  });
+
   it('저장하지 못하면 까닭을 적고 다시 누를 수 있다', async () => {
     const c = setup({ approveSettingApproval: vi.fn(async () => ({ status: 503, code: 'x', message: '' })) });
     show(card());

@@ -158,6 +158,20 @@ abstract class Strings {
   String get settingAskClosedRevoked;
   String get settingAskFieldChannels;
   String get settingAskFieldPool;
+  String settingAskTitleDeleteAutomation(String agent, String name);
+  String get settingAskActionAutomationCreated;
+  String get settingAskActionAutomationUpdated;
+  String get settingAskActionAutomationDeleted;
+  String get settingAskFieldName;
+  String get settingAskFieldBody;
+  String get settingAskFieldTrigger;
+  String get settingAskFieldChannelId;
+  String get settingAskFieldDebounceSec;
+  String get settingAskFieldEnabled;
+  String get settingAskOn;
+  String get settingAskOff;
+  String get settingAskSpeaksAsMe;
+  String get settingAskAutomationDeleteNote;
   String get settingAskNow;
   String get settingAskNext;
   String get settingAskSideCompany;
@@ -3212,6 +3226,20 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskClosedRevoked': s.settingAskClosedRevoked,
       'settingAskFieldChannels': s.settingAskFieldChannels,
       'settingAskFieldPool': s.settingAskFieldPool,
+      'settingAskTitleDeleteAutomation': s.settingAskTitleDeleteAutomation('a', 'n'),
+      'settingAskActionAutomationCreated': s.settingAskActionAutomationCreated,
+      'settingAskActionAutomationUpdated': s.settingAskActionAutomationUpdated,
+      'settingAskActionAutomationDeleted': s.settingAskActionAutomationDeleted,
+      'settingAskFieldName': s.settingAskFieldName,
+      'settingAskFieldBody': s.settingAskFieldBody,
+      'settingAskFieldTrigger': s.settingAskFieldTrigger,
+      'settingAskFieldChannelId': s.settingAskFieldChannelId,
+      'settingAskFieldDebounceSec': s.settingAskFieldDebounceSec,
+      'settingAskFieldEnabled': s.settingAskFieldEnabled,
+      'settingAskOn': s.settingAskOn,
+      'settingAskOff': s.settingAskOff,
+      'settingAskSpeaksAsMe': s.settingAskSpeaksAsMe,
+      'settingAskAutomationDeleteNote': s.settingAskAutomationDeleteNote,
       'settingAskNow': s.settingAskNow,
       'settingAskNext': s.settingAskNext,
       'settingAskSideCompany': s.settingAskSideCompany,

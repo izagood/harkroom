@@ -11,6 +11,7 @@ use super::agent_create::{Created, Edited, check_body, check_patch, create_in, e
 use super::audience::audience_for;
 use super::channel_members::{set_member, tell_added, tell_dropped};
 use super::leak_guard::LeakGuard;
+use super::mcp::automation_propose::{parse_patch, parse_rest};
 use super::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, Rejection,
     channel_is_dm, post_in_tx,
@@ -76,6 +77,18 @@ pub enum Ask {
     Delete {
         agent: String,
     },
+    /// 자동화 — `body` 는 앱의 만들기·고치기와 같은 칸이다.
+    AutomationCreate {
+        body: Map<String, Value>,
+    },
+    AutomationUpdate {
+        id: String,
+        body: Map<String, Value>,
+    },
+    /// 언제나 카드로 간다. 한 부름에 이것 하나만.
+    AutomationDelete {
+        id: String,
+    },
 }
 
 impl Ask {
@@ -114,6 +127,15 @@ impl Ask {
                 json!({ "op": "pool", "agentId": agent, "groups": groups })
             }
             Ask::Delete { agent } => json!({ "op": "delete", "agentId": agent }),
+            Ask::AutomationCreate { body } => with("automation.create", body),
+            Ask::AutomationUpdate { id, body } => {
+                let mut v = with("automation.update", body);
+                v["automationId"] = json!(id);
+                v
+            }
+            Ask::AutomationDelete { id } => {
+                json!({ "op": "automation.delete", "automationId": id })
+            }
         }
     }
 }
@@ -128,7 +150,20 @@ fn one(v: &Value) -> Result<Ask, String> {
         "join" | "leave" => &["agentId", "channelId"],
         "pool" => &["agentId", "groups"],
         "delete" => &["agentId"],
-        _ => return Err("op must be create, update, join, leave, pool or delete".into()),
+        "automation.create" => &["name", "body", "channelId", "trigger", "debounceSec"],
+        "automation.update" => &[
+            "automationId",
+            "name",
+            "body",
+            "channelId",
+            "trigger",
+            "debounceSec",
+            "enabled",
+        ],
+        "automation.delete" => &["automationId"],
+        _ => {
+            return Err("op must be create, update, join, leave, pool, delete, automation.create, automation.update or automation.delete".into());
+        }
     };
     if let Some(k) = o.keys().find(|k| *k != "op" && !open.contains(&k.as_str())) {
         // 모르는 칸 이름은 부른 쪽의 글자다 — 길면 자른다.
@@ -141,7 +176,7 @@ fn one(v: &Value) -> Result<Ask, String> {
     };
     let body: Map<String, Value> = o
         .iter()
-        .filter(|(k, _)| !matches!(k.as_str(), "op" | "agentId" | "channels"))
+        .filter(|(k, _)| !matches!(k.as_str(), "op" | "agentId" | "channels" | "automationId"))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     Ok(match op {
@@ -188,6 +223,23 @@ fn one(v: &Value) -> Result<Ask, String> {
                 tiers,
             }
         }
+        "automation.create" => {
+            parse_rest(&Value::Object(body.clone()))
+                .ok_or("automation.create needs a name, a body, a channelId and a valid trigger")?;
+            Ask::AutomationCreate { body }
+        }
+        "automation.update" => {
+            let id = id("automationId")?;
+            if body.is_empty() {
+                return Err("automation.update needs at least one field to change".into());
+            }
+            parse_patch(&Value::Object(body.clone()))
+                .ok_or("a field of automation.update is not valid")?;
+            Ask::AutomationUpdate { id, body }
+        }
+        "automation.delete" => Ask::AutomationDelete {
+            id: id("automationId")?,
+        },
         _ => Ask::Delete {
             agent: id("agentId")?,
         },
@@ -206,7 +258,8 @@ pub fn parse(args: &Value) -> Result<Vec<Ask>, String> {
         }
         _ => return Err(format!("changes must hold 1 to {MAX_CHANGES} items")),
     };
-    if asks.len() > 1 && asks.iter().any(|a| matches!(a, Ask::Delete { .. })) {
+    let deletes = |a: &Ask| matches!(a, Ask::Delete { .. } | Ask::AutomationDelete { .. });
+    if asks.len() > 1 && asks.iter().any(deletes) {
         return Err("delete must be the only change in the call".into());
     }
     Ok(asks)
@@ -254,7 +307,9 @@ pub(super) fn no(code: &'static str) -> Stop {
 pub struct Applied {
     pub id: String,
     pub action: &'static str,
-    pub agent: String,
+    pub kind: Kind,
+    /// 에이전트나 자동화의 id.
+    pub target: String,
     pub fields: Value,
 }
 
@@ -280,6 +335,8 @@ pub struct Done {
     moves: Vec<(String, String, bool)>,
     /// 지우면 함께 사라지는 것(카드에 보일 것).
     pub(super) losses: Option<Value>,
+    /// 끝난 자동화 위임장 — 커밋한 뒤 그 카드를 고친다.
+    pub(super) ended: Vec<String>,
     /// 지운 에이전트 — 커밋한 뒤 거둘 것.
     pub(super) removed: Option<(String, Arc<agent_delete::Removed>)>,
 }
@@ -320,20 +377,20 @@ pub(super) struct Job<'a> {
     pub(super) done: Done,
     /// 줄에 적을 이름(가린 것).
     names: Vec<String>,
-    mode: Mode,
+    pub(super) mode: Mode,
     /// 마지막 판정의 근거.
     pub(super) basis: Option<Basis>,
     /// 카드로 간 까닭들(겹치지 않게).
     pub(super) whys: Vec<CardWhy>,
     /// 판정과 바뀐 칸의 앞뒤 원래 값 — 해시로만 쓴다. 새로 만든 에이전트의 id 는 돌 때마다 달라 `new` 로 적는다.
-    seen: Vec<Value>,
-    made: Vec<String>,
+    pub(super) seen: Vec<Value>,
+    pub(super) made: Vec<String>,
     /// 카드에 보일 변경들. 가린 값만 싣는다.
     pub(super) shown: Vec<Value>,
     /// 새 값이나 대상 이름을 가려야 한다 — 승인하는 사람이 무엇을 정하는지 볼 수 없으므로 카드를 세우지 않는다.
     pub(super) hidden: bool,
     /// 다음 감사 줄에 함께 적을 것.
-    extra: Map<String, Value>,
+    pub(super) extra: Map<String, Value>,
 }
 
 impl<'a> Job<'a> {
@@ -400,7 +457,11 @@ impl<'a> Job<'a> {
         message: &str,
     ) -> sqlx::Result<()> {
         let n = self.done.applied.len();
-        let deleted = self.done.removed.is_some();
+        let applied = &self.done.applied;
+        let deleted = applied
+            .iter()
+            .find(|a| a.action.ends_with(".deleted"))
+            .map(|a| a.kind);
         let (body, meta) = line(&self.who.me.id, &self.batch, n, &self.names, deleted);
         sqlx::query("update message set body = $2, meta = meta || $3::jsonb where id = $1::uuid")
             .bind(message)
@@ -422,7 +483,11 @@ impl<'a> Job<'a> {
         }
     }
 
-    async fn may(&mut self, conn: &mut PgConnection, action: Action<'_>) -> Result<Basis, Stop> {
+    pub(super) async fn may(
+        &mut self,
+        conn: &mut PgConnection,
+        action: Action<'_>,
+    ) -> Result<Basis, Stop> {
         let (basis, whys) = match &self.mode {
             Mode::Approved(basis) => match approved(conn, basis, &action).await? {
                 Ok(why) => (basis.clone(), Vec::from_iter(why)),
@@ -452,9 +517,9 @@ impl<'a> Job<'a> {
     }
 
     /// 해시와 카드에 쓸 앞뒤 값을 모은다.
-    fn keep(&mut self, action: &str, agent: &str, name: &str, fields: &[Field<'_>]) {
-        let new = self.made.iter().any(|m| m == agent);
-        let target = if new { "new" } else { agent };
+    fn keep(&mut self, action: &str, kind: Kind, id: &str, name: &str, fields: &[Field<'_>]) {
+        let new = self.made.iter().any(|m| m == id);
+        let target = if new { "new" } else { id };
         let mut out = Map::new();
         for f in fields.iter().filter(|f| f.before != f.after) {
             self.seen
@@ -467,9 +532,11 @@ impl<'a> Job<'a> {
             out.insert(f.name.to_owned(), v);
         }
         if !out.is_empty() {
-            let id = (!new).then_some(agent);
-            self.shown
-                .push(json!({ "action": action, "agentId": id, "name": name, "fields": out }));
+            let id = (!new).then_some(id);
+            let mut shown =
+                json!({ "action": action, "agentId": null, "name": name, "fields": out });
+            shown[id_key(kind)] = json!(id);
+            self.shown.push(shown);
         }
     }
 
@@ -505,9 +572,22 @@ impl<'a> Job<'a> {
             }
         };
         let handle = handle.unwrap_or_default();
-        self.hidden |= self.veil.hides(&json!(handle));
-        let name = self.veiled(&handle);
-        self.keep(action, agent, &name, &fields);
+        self.write(conn, basis, action, (Kind::Agent, agent, &handle), fields)
+            .await
+    }
+
+    /// 대상 `(종류, id, 이름)` 에 한 변경을 적는다. 바뀐 것이 없으면 `false`.
+    pub(super) async fn write(
+        &mut self,
+        conn: &mut PgConnection,
+        basis: &Basis,
+        action: &'static str,
+        (kind, target, name): (Kind, &str, &str),
+        fields: Vec<Field<'_>>,
+    ) -> Result<bool, Stop> {
+        self.hidden |= self.veil.hides(&json!(name));
+        let name = self.veiled(name);
+        self.keep(action, kind, target, &name, &fields);
         let how = match &self.mode {
             Mode::Approved(b) => How::Approved(b, &b.granted_by),
             _ => How::Direct(basis),
@@ -515,8 +595,8 @@ impl<'a> Job<'a> {
         let change = Change {
             batch: &self.batch,
             action,
-            kind: Kind::Agent,
-            target: agent,
+            kind,
+            target,
             fields,
         };
         let Recorded { id, fields } = match record(conn, &self.veil, how, change).await {
@@ -540,7 +620,7 @@ impl<'a> Job<'a> {
             action,
             actor_id: Some(&self.who.me.id),
             actor_handle: Some(&self.who.me.handle),
-            target: Some(agent),
+            target: Some(target),
             ip: None,
             detail: Value::Object(detail),
         };
@@ -548,7 +628,8 @@ impl<'a> Job<'a> {
         self.done.applied.push(Applied {
             id,
             action,
-            agent: agent.to_owned(),
+            kind,
+            target: target.to_owned(),
             fields,
         });
         if !self.names.contains(&name) {
@@ -591,6 +672,9 @@ impl<'a> Job<'a> {
 
     async fn one(&mut self, conn: &mut PgConnection, ask: &Ask) -> Result<(), Stop> {
         match ask {
+            Ask::AutomationCreate { body } => self.automation_create(conn, body).await,
+            Ask::AutomationUpdate { id, body } => self.automation_update(conn, id, body).await,
+            Ask::AutomationDelete { id } => self.automation_delete(conn, id).await,
             Ask::Join { agent, channel } => self.moved(conn, agent, channel, true).await,
             Ask::Leave { agent, channel } => self.moved(conn, agent, channel, false).await,
             Ask::Delete { agent } => {
@@ -739,8 +823,22 @@ impl<'a> Job<'a> {
     }
 }
 
-/// 스레드 줄의 본문과 번역 표지. 이름은 가린 것만 받는다. 되돌릴 수 없는 지우기는 다른 문장으로 적는다.
-fn line(me: &str, batch: &str, n: usize, names: &[String], deleted: bool) -> (String, Value) {
+/// 대상의 id 를 싣는 칸.
+pub(crate) const fn id_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Automation => "automationId",
+        _ => "agentId",
+    }
+}
+
+/// 스레드 줄의 본문과 번역 표지. 이름은 가린 것만 받는다. 지우기는 다른 문장으로 적는다.
+fn line(
+    me: &str,
+    batch: &str,
+    n: usize,
+    names: &[String],
+    deleted: Option<Kind>,
+) -> (String, Value) {
     let mut list = String::new();
     for name in names {
         let sep = if list.is_empty() { "" } else { ", " };
@@ -753,11 +851,15 @@ fn line(me: &str, batch: &str, n: usize, names: &[String], deleted: bool) -> (St
         list.push_str(name);
     }
     let (body, i18n) = match deleted {
-        true => (
+        Some(Kind::Automation) => (
+            format!("자동화를 지웠습니다: {list}"),
+            json!({ "key": "system.setting.automationDeleted", "args": { "agentId": me, "names": list } }),
+        ),
+        Some(_) => (
             format!("에이전트를 지웠습니다: {list}"),
             json!({ "key": "system.setting.deleted", "args": { "agentId": me, "names": list } }),
         ),
-        false => (
+        None => (
             format!("설정 {n}건을 바꿨습니다: {list}"),
             json!({ "key": "system.setting.changed", "args": { "agentId": me, "n": n, "names": list } }),
         ),
@@ -800,6 +902,21 @@ pub(super) async fn lock_all(conn: &mut PgConnection, asks: &[Ask]) -> sqlx::Res
     lines.dedup();
     for id in lines {
         sqlx::query(exec_key_remove::CREDENTIAL_LOCK_SQL)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let mut automations: Vec<&str> = asks
+        .iter()
+        .filter_map(|a| match a {
+            Ask::AutomationUpdate { id, .. } | Ask::AutomationDelete { id } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    automations.sort_unstable();
+    automations.dedup();
+    for id in automations {
+        sqlx::query("select 1 from automation where id = $1::uuid for update")
             .bind(id)
             .execute(&mut *conn)
             .await?;
@@ -868,6 +985,7 @@ impl BeforeCommit for Hook {
 }
 
 pub(super) async fn after(st: &PostState, me: &Account, done: &Done) {
+    super::perm_card::refresh_mandate_cards(&st.write, &done.ended).await;
     for p in &done.pauses {
         let cause = grant_pause::Cause::Definition;
         grant_pause::notify(grant_pause::Stop::new(
@@ -1036,6 +1154,8 @@ mod tests {
             { "op": "join", "agentId": ID, "channelId": ID },
             { "op": "leave", "agentId": ID, "channelId": ID },
             { "op": "pool", "agentId": ID, "groups": [[ID, OTHER], [THIRD]] },
+            { "op": "automation.create", "name": "n", "body": "b", "channelId": ID, "trigger": { "kind": "webhook" }, "debounceSec": 5 },
+            { "op": "automation.update", "automationId": ID, "enabled": false, "debounceSec": null },
         ]);
         let asks = parse(&json!({ "changes": all })).unwrap();
         let again: Vec<Value> = asks.iter().map(Ask::to_json).collect();
@@ -1044,12 +1164,25 @@ mod tests {
         let one = parse(&json!({ "changes": [del] })).unwrap();
         assert_eq!(one[0].to_json(), del);
         assert!(parse(&json!({ "changes": [del, all[1]] })).is_err());
+        let del = json!({ "op": "automation.delete", "automationId": ID });
+        let one = parse(&json!({ "changes": [del] })).unwrap();
+        assert_eq!(one[0].to_json(), del);
+        assert!(parse(&json!({ "changes": [del, all[1]] })).is_err());
+        for bad in [
+            json!({ "op": "automation.update", "automationId": ID }),
+            json!({ "op": "automation.update", "automationId": ID, "ownerId": ID }),
+            json!({ "op": "automation.update", "automationId": ID, "trigger": { "kind": "x" } }),
+            json!({ "op": "automation.create", "name": "n", "body": "b", "channelId": ID }),
+            json!({ "op": "automation.create", "name": "n", "body": "b", "channelId": ID, "trigger": { "kind": "webhook" }, "enabled": true }),
+        ] {
+            assert!(parse(&json!({ "changes": [bad] })).is_err(), "{bad}");
+        }
     }
 
     #[test]
     fn the_name_list_fits_the_apps_limit() {
         let names: Vec<String> = (0..30).map(|i| format!("agent-number-{i}")).collect();
-        let (body, meta) = line("me", "b", 30, &names, false);
+        let (body, meta) = line("me", "b", 30, &names, None);
         let list = meta["i18n"]["args"]["names"].as_str().unwrap();
         assert!(list.len() <= MAX_NAMES && list.ends_with('…'), "{list}");
         assert!(body.ends_with(list));

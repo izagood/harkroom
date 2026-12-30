@@ -122,6 +122,38 @@ void main() {
     expect(find.byKey(const Key('setting-ask-waiting-m1')), findsOneWidget);
   });
 
+  testWidgets('자동화를 만드는 카드는 내 이름으로 나간다고 알리고, 지우는 카드는 자동화라고 말한다', (tester) async {
+    detail = () => _json({
+          ..._edit,
+          'changes': [
+            {
+              'action': 'automation.created', 'agentId': null, 'automationId': null, 'name': 'morning',
+              'fields': {
+                'body': {'before': null, 'after': '@builder look'},
+                'enabled': {'before': null, 'after': true},
+                'trigger': {'before': null, 'after': {'kind': 'schedule', 'freq': 'daily', 'time': '09:00', 'tz': 'UTC'}},
+              },
+            },
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('morning · 자동화를 새로 만든다'), findsOneWidget);
+    expect(find.text('+ @builder look'), findsOneWidget);
+    expect(find.textContaining('schedule · daily · 09:00 · UTC', findRichText: true), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-speaks-m1')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    detail = () => _json({
+          ..._delete, 'losses': null,
+          'changes': [
+            {'action': 'automation.deleted', 'agentId': null, 'automationId': 'a1', 'name': 'nightly', 'fields': <String, Object?>{}},
+          ],
+        });
+    await show(tester, {});
+    expect(find.textContaining('「nightly」 자동화를 지우려 한다'), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-speaks-m1')), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('바뀐 줄이 보이고 0.5초 뒤에 풀리고 보인 내용의 해시를 보낸다', (tester) async {
     await show(tester, {});
     expect(find.text('… 1줄은 그대로다\n− two\n+ 2\n… 1줄은 그대로다'), findsOneWidget);

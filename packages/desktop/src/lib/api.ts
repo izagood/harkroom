@@ -102,7 +102,8 @@ export interface OwnerApprovalView {
 
 /** 설정 변경 승인 카드의 내용(`GET /setting-approvals/:id`). 서버가 비밀을 가린 값만 온다. 세지 못한 수는 null 이다. */
 export interface SettingApprovalChange {
-  action: string; agentId: string | null; name: string;
+  /** 자동화를 바꾸는 줄이면 `agentId` 는 비고 `automationId` 가 온다. */
+  action: string; agentId: string | null; automationId?: string | null; name: string;
   fields: Record<string, { before?: unknown; after?: unknown; beforeWithheld?: boolean }>;
 }
 export interface SettingApprovalView {

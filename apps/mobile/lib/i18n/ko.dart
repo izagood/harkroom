@@ -2470,6 +2470,7 @@ class StringsKo implements Strings {
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
+        'system.setting.automationDeleted': '{agentId}: 자동화를 지웠다 — {names}',
         'system.skill.proposed': '스킬이 제안됐다: {slug} — 승인을 기다린다.',
         'system.skill.proposedFlagged': '스킬이 제안됐다: {slug} — 승인을 기다린다.\n⚠️ 쓰기 검사에 걸렸다({reason}). 승인 전에 본문을 확인해라.',
         'system.chatApproval.negated': '⚠️ 승인 안 됨: 부정·보류하는 말이 있어 아무것도 정하지 않았다.',
@@ -2970,6 +2971,48 @@ class StringsKo implements Strings {
   String get settingAskFieldChannels => '채널';
   @override
   String get settingAskFieldPool => '쓰는 차례';
+
+  @override
+  String settingAskTitleDeleteAutomation(String agent, String name) => '${_iga(agent)} 「$name」 자동화를 지우려 한다';
+
+  @override
+  String get settingAskActionAutomationCreated => '자동화를 새로 만든다';
+
+  @override
+  String get settingAskActionAutomationUpdated => '자동화를 바꾼다';
+
+  @override
+  String get settingAskActionAutomationDeleted => '자동화를 지운다';
+
+  @override
+  String get settingAskFieldName => '이름';
+
+  @override
+  String get settingAskFieldBody => '보낼 글';
+
+  @override
+  String get settingAskFieldTrigger => '시작 조건';
+
+  @override
+  String get settingAskFieldChannelId => '보낼 채널';
+
+  @override
+  String get settingAskFieldDebounceSec => '모아서 보내기(초)';
+
+  @override
+  String get settingAskFieldEnabled => '켜짐';
+
+  @override
+  String get settingAskOn => '켬';
+
+  @override
+  String get settingAskOff => '끔';
+
+  @override
+  String get settingAskSpeaksAsMe => '승인하면 이 자동화의 글은 내 이름으로 나간다.';
+
+  @override
+  String get settingAskAutomationDeleteNote => '더 이상 글을 보내지 않는다. 지금까지 보낸 글은 남는다. 잠시 멈추려면 거절하고 설정에서 끈다.';
   @override
   String get settingAskNow => '지금';
   @override

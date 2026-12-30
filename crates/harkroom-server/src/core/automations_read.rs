@@ -113,7 +113,7 @@ pub(crate) const CREATE_SQL: &str = concat!(
 pub(crate) const PATCH_SQL: &str = concat!(
     "with w as (update automation set ",
     "name = coalesce($3, name), body = coalesce($4, body), channel_id = coalesce($5::uuid, channel_id), ",
-    "trigger = $6::jsonb, enabled = $7, ",
+    "trigger = coalesce($6::jsonb, trigger), enabled = coalesce($7, enabled), ",
     "next_at = case when $8 then $9::timestamptz else next_at end, ",
     "paused_reason = case when $10 then null else paused_reason end, ",
     "consecutive_failures = case when $10 then 0 else consecutive_failures end, ",
