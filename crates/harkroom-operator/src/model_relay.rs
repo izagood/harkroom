@@ -37,8 +37,6 @@ pub const ALLOWED: [&str; 6] = [
     "/responses",
     "/chat/completions",
 ];
-/// 그 키의 오늘 남은 양을 다 써서 거절하는 코드 — 러너가 하네스의 오류 글에서 이 글자를 찾는다(`turn_policy::RELAY_KEY_CAP`).
-pub const KEY_CAP_CODE: &str = "relay_key_cap";
 const HEAD_MAX: usize = 64 * 1024;
 const BODY_MAX: usize = 32 * 1024 * 1024;
 /// 열쇠를 확인한 연결의 자리. 넘으면 503.
@@ -342,8 +340,7 @@ impl ModelRelay {
         self.issue_for(lease_id, None, upstream, real)
     }
 
-    /// [`ModelRelay::issue`] 에 그 값이 어느 비밀인지를 같이 준다. 같은 임대가 **다른** 비밀로 다시 받으면(하루 상한으로 다음 키로
-    /// 넘어감) 앞 비밀에 묶인 열쇠는 죽는다 — 살아 있는 열쇠는 늘 서버가 마지막으로 고른 키다.
+    /// [`ModelRelay::issue`] 에 그 값이 어느 비밀인지를 같이 준다. 같은 임대가 **다른** 비밀로 다시 받으면(자격 줄이 바뀜) 앞 비밀에 묶인 열쇠는 죽는다 — 살아 있는 열쇠는 늘 서버가 마지막으로 고른 키다.
     pub fn issue_for(
         &self,
         lease_id: &str,
@@ -447,6 +444,20 @@ impl ModelRelay {
         self.ledger.of(lease_id)
     }
 
+    /// 그 임대의 줄마다 요청 하나를 센다(시험용).
+    #[cfg(test)]
+    pub fn count_for_test(&self, lease_id: &str) {
+        for c in self.ledger.counted() {
+            if c.lease_id == lease_id {
+                let one = Usage {
+                    requests: 1,
+                    ..Usage::default()
+                };
+                self.ledger.row(lease_id, c.secret_id.as_deref()).add(one);
+            }
+        }
+    }
+
     /// (임대, 비밀)마다의 누적 사용량 전부 — 끝난 임대의 줄도 [`ModelRelay::usage_received`] 까지 남는다.
     pub fn usage_counted(&self) -> Vec<Counted> {
         self.ledger.counted()
@@ -457,14 +468,14 @@ impl ModelRelay {
         self.ledger.pending(server)
     }
 
-    /// 서버의 답 — 받았으면 `left` 는 그 값까지 셈한 그 키의 오늘 남은 양이다. 더 늘 수 없는 줄이면 지운다.
-    pub fn usage_received(&self, got: &Counted, received: bool, left: Option<u64>) {
-        self.ledger.settled(got, received, left);
+    /// 서버의 답 — 더 늘 수 없는 줄이면 지운다.
+    pub fn usage_received(&self, got: &Counted, received: bool) {
+        self.ledger.settled(got, received);
     }
 
-    /// 서버가 청한 임대에 키를 내줬다 — 사용량을 알릴 곳과 오늘 남은 양.
+    /// 서버가 청한 임대에 키를 내줬다 — 사용량을 알릴 곳을 적는다.
     pub fn granted(&self, lease_id: &str, g: &Grant, to: To) {
-        self.ledger.granted(lease_id, &g.secret_id, to, g.left);
+        self.ledger.granted(lease_id, &g.secret_id, to);
     }
 
     fn find(&self, key: &str) -> Option<Arc<Entry>> {
@@ -582,11 +593,6 @@ impl ModelRelay {
         }
         // 토큰만 세어 주는 길은 모델을 부르지 않는다.
         let counts = !rest.ends_with("/count_tokens");
-        // 그 키의 오늘 남은 양을 다 썼다. 이미 나간 요청은 끊지 않는다. 하네스가 되풀이하지 않게 429 가 아니라 403 이다.
-        if counts && entry.usage.spent() {
-            refuse(conn, 403, KEY_CAP_CODE);
-            return;
-        }
         let mut url = format!("{}{}", entry.upstream, rest);
         if let Some(q) = query
             .filter(|q| q.bytes().all(|b| b.is_ascii_graphic()))
@@ -894,11 +900,10 @@ pub enum RelayMode {
     Asked(Arc<OnAsk>),
 }
 
-/// 서버의 자격 답에서 사용량에 드는 것 — 어느 비밀인가와 그 키의 오늘 남은 가중 토큰(상한이 없으면 `None`).
+/// 서버의 자격 답에서 사용량에 드는 것 — 어느 비밀인가.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
     pub secret_id: String,
-    pub left: Option<u64>,
 }
 
 impl Grant {
@@ -907,10 +912,6 @@ impl Grant {
         let v: Value = serde_json::from_str(text).ok()?;
         Some(Self {
             secret_id: v.pointer("/secret/id")?.as_str()?.to_string(),
-            left: v
-                .get(ASK_FIELD)
-                .and_then(|a| a.get("left"))
-                .and_then(Value::as_u64),
         })
     }
 }

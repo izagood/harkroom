@@ -77,13 +77,15 @@ function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; t
  */
 const shownTargets = new WeakSet<object>();
 
-export function TerminalPanel({ fill = false, embedded = false }: {
+export function TerminalPanel({ fill = false, embedded = false, covered = false }: {
   /**
    * 창을 채운다 — 스레드 창(420)처럼 곁에 둘 폭이 없을 때. 폭 손잡이를 그리지 않고 사람이 고른 폭을 쓰지 않는다.
    */
   fill?: boolean;
   /** 스레드의 옆 칸 안 — 닫기는 옆 칸 머리의 ✕ 하나다. */
   embedded?: boolean;
+  /** 좁은 창에서 다른 화면이 이 칸을 덮었다(`lib/channelFold`) — 크기는 그대로 두고 감춘다. */
+  covered?: boolean;
 } = {}) {
   // **이 창의** 터미널 자리(`useWindowTerminal`) — 새 창에서 연 터미널은 그 창에 선다. 메인은 스토어 그대로다.
   const terminal = useWindowTerminal();
@@ -511,9 +513,11 @@ export function TerminalPanel({ fill = false, embedded = false }: {
          — 스레드처럼 창 사정에 맞춰 양보할 대상이 아니다. 폭은 사람이 고른 값 그대로다.
          xterm 은 `terminalSink` 의 `ResizeObserver` 가 스스로 다시 맞추고 새 크기를
          PTY 에 알리므로, 여기서 refit 을 따로 부르지 않는다. */
-      className={fill
+      inert={covered}
+      aria-hidden={covered || undefined}
+      className={`${fill
         ? 'relative flex min-w-0 flex-1 flex-col bg-surface-sunken'
-        : 'relative flex shrink-0 flex-col border-l border-border bg-surface-sunken'}
+        : 'relative flex shrink-0 flex-col border-l border-border bg-surface-sunken'}${covered ? ' invisible' : ''}`}
       style={fill ? undefined : { width: terminalWidth, maxWidth: paneMaxWidth(MIN_TERMINAL_WIDTH, roomLeftReserve) }}
       aria-label={t('terminal.header.panel')}
       data-testid="terminal-panel"

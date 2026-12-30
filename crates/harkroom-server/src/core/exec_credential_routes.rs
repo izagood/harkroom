@@ -5,6 +5,7 @@
 //! | `GET /exec/credentials` | 사람 |
 //! | `POST /exec/credentials` | `key` = 소유자·관리자이면서 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자 |
 //! | `PATCH /exec/credentials/{id}` (`{ "name" }`) | `pool` 줄만 · 그 오퍼레이터의 소유자(관리자도 못 함) · `name` 칸 UPDATE GRANT 가 있을 때만 붙는다 |
+//! | `PUT /exec/credentials/{id}/account-side` | 그 줄의 주인이 로그인한 앱에서만(관리자도 못 함) · `account_side` 칸 UPDATE GRANT 가 있을 때만 붙는다 · [`super::account_side`] |
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
@@ -110,14 +111,19 @@ pub async fn delete_credential(
     } else {
         vec![]
     };
-    match xc::delete_credential(&st.write, &me, &auth, &id).await {
-        Ok(()) => {
-            super::agent_disable::spawn_push_lines(&st.write, agents, None);
-            audit(&st, &parts, &me, "exec.credential.deleted", &id, json!({})).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 지우기와 보내기는 한 일이다 — 요청이 끊겨도, 지워졌으면 그 줄을 쓰던 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::delete_credential(&st.write, &me, &auth, &id).await {
+            Ok(()) => {
+                super::agent_disable::spawn_push_lines(&st.write, agents, None);
+                audit(&st, &parts, &me, "exec.credential.deleted", &id, json!({})).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn list_allowed(
@@ -232,6 +238,33 @@ pub async fn set_default(
     let res = xc::set_default(&st.write, &me, &auth, &agent_id, &credential_id).await;
     let action = "exec.credential.default_set";
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+}
+
+/// 연결 줄의 모델 정하기 — 에이전트 주인만([`super::line_model::set`]).
+pub async fn set_model(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path((agent_id, credential_id)): Path<(String, String)>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::line_model as lm;
+    let (model, effort) = match body_json(&raw).and_then(|b| lm::parse(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let pick = (model.as_deref(), effort.as_deref());
+    match lm::set(&st.write, &me, &auth, &agent_id, &credential_id, pick).await {
+        Ok(Ok(())) => {
+            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
+            let detail = json!({ "credentialId": credential_id, "model": model, "effort": effort });
+            let action = "exec.credential.model_set";
+            audit(&st, &parts, &me, action, &agent_id, detail).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err((code, msg))) => crate::directory::json_err(StatusCode::BAD_REQUEST, code, &msg),
+        Err(e) => fail(e),
+    }
 }
 
 /// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
@@ -407,12 +440,14 @@ pub async fn line_status(
 
 /// `rename` = 쓰기 풀에 [`xc::EXEC_CREDENTIAL_RENAME_PRIVILEGES`] 가 있나. 없으면 이름 바꾸기 길만 붙이지 않는다(405).
 /// `lines` = [`super::exec_line_status::LINE_STATUS_PRIVILEGES`] 가 있나. 없으면 줄 상태 길만 붙이지 않는다(404).
+/// `side` = [`super::account_side::PRIVILEGES`] 가 있나. 없으면 회사/개인 표시를 바꾸는 길만 붙이지 않는다(404).
 pub fn routes(
     st: ExecComboState,
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
     rename: bool,
     lines: bool,
+    side: bool,
 ) -> crate::route_table::Routes<()> {
     use crate::route_table::Table;
     let mut t = Table::<Arc<ExecComboState>>::new()
@@ -421,6 +456,12 @@ pub fn routes(
         .delete("/exec/credentials/{id}", delete_credential);
     if rename {
         t = t.patch("/exec/credentials/{id}", rename_credential);
+    }
+    if side {
+        t = t.put(
+            "/exec/credentials/{id}/account-side",
+            super::account_side::set_route,
+        );
     }
     if lines {
         t = t.get("/exec/agents/{agentId}/lines", line_status);
@@ -443,6 +484,10 @@ pub fn routes(
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}/default",
             set_default,
+        )
+        .put(
+            "/exec/agents/{agentId}/credentials/{credentialId}/model",
+            set_model,
         )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(

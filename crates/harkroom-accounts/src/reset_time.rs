@@ -13,6 +13,10 @@ const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 const DAY_MS: f64 = 86_400_000.0;
+const MINUTE_MS: f64 = 60_000.0;
+/// 풀리는 때가 이만큼 안에 지났으면 다음 날이 아니라 방금 지난 그때로 읽는다. 하네스는 분까지만 적어(`1:19am` 이 실제로는
+/// 01:19:47) 그 분 안에 다시 걸린 한도는 이미 지난 시각으로 보인다. 몇 분은 줄을 늦게 읽는 때와 시계 차이의 여유다.
+const JUST_PASSED_MS: f64 = 5.0 * MINUTE_MS;
 
 /// 그 시간대의 벽시계 시각 → epoch ms. TS `zonedToEpoch` 와 같게 추정값의 오프셋으로 한 번 보정한다
 /// (DST 경계 1시간 오차는 감수). `mo` 는 0부터.
@@ -28,7 +32,8 @@ static RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// TS `parseClaudeReset` — `resets Sep 29 at 5:29am (Asia/Seoul)` · `7pm (Asia/Seoul)` → epoch ms.
-/// 연도는 출력에 없으므로 지금 이후로 가장 가까운 해로 잡는다.
+/// 연도는 출력에 없으므로 지금 이후로 가장 가까운 해로 잡는다. 날짜가 없으면 **그 시간대의** 오늘이고, 이미 지났으면 내일이다.
+/// 방금 지난 때([`JUST_PASSED_MS`])는 곧 다시 해 볼 시각(지금보다 뒤, 길어야 1분)으로 준다.
 pub fn parse_claude_reset(text: &str, now: f64) -> Option<f64> {
     let m = RESET_RE.captures(text.trim())?;
     let num = |i: usize| m.get(i).and_then(|g| g.as_str().parse::<i64>().ok());
@@ -38,18 +43,29 @@ pub fn parse_claude_reset(text: &str, now: f64) -> Option<f64> {
     }
     let minute = num(4).unwrap_or(0);
     let tz = &m[6];
-    let (mut year, now_m, now_d) = civil_from_days((now / DAY_MS).floor() as i64);
+    let now_s = (now / 1000.0).floor() as i64;
+    let today = (now_s + crate::tz::load(tz)?.offset_at(now_s)).div_euclid(86_400);
+    let (mut year, now_m, now_d) = civil_from_days(today);
     let dated = m.get(1).is_some();
     let (month, day) = if let Some(mon) = m.get(1) {
         let lower = mon.as_str().to_ascii_lowercase();
         (MONTHS.iter().position(|x| *x == lower)? as i64, num(2)?)
     } else {
-        // 날짜가 없으면 "오늘" — 이미 지났으면 내일이다.
         (now_m - 1, now_d)
     };
     let mut at = zoned_to_epoch(year, month, day, hour, minute, tz)?;
+    // 적힌 분이 끝나는 때, 그것도 지났으면 1분 뒤.
+    if at <= now && now - at < JUST_PASSED_MS {
+        let minute_end = at + MINUTE_MS;
+        return Some(if minute_end > now {
+            minute_end
+        } else {
+            now + MINUTE_MS
+        });
+    }
     if !dated && at < now {
-        at += DAY_MS;
+        let (y, mo, d) = civil_from_days(today + 1);
+        at = zoned_to_epoch(y, mo - 1, d, hour, minute, tz)?;
     }
     if dated && at < now - DAY_MS {
         year += 1;
@@ -183,6 +199,86 @@ mod tests {
             reset_wait_until("Dec 3 at 3pm (UTC)", NOW).as_deref(),
             Some("2026-12-03T15:00:00Z")
         );
+    }
+
+    /// 하네스는 분까지만 적는다 — 그 분 안이나 방금 지난 때 다시 걸린 한도를 하루 뒤로 미루지 않는다.
+    #[test]
+    fn just_passed_minute_retries_soon_not_tomorrow() {
+        let at = |s: &str| parse_rfc3339_utc(s).unwrap();
+        for (now, text, want) in [
+            // 01:19:47 에 풀리는 한도 — 01:19:10 에 다시 걸렸다.
+            (
+                "2026-12-30T01:19:10Z",
+                "1:19am (UTC)",
+                "2026-12-30T01:20:00Z",
+            ),
+            (
+                "2026-12-30T01:19:00Z",
+                "1:19am (UTC)",
+                "2026-12-30T01:20:00Z",
+            ),
+            (
+                "2026-12-30T01:21:30Z",
+                "1:19am (UTC)",
+                "2026-12-30T01:22:30Z",
+            ),
+            // 날짜가 붙어도, 자정을 넘어도 같다.
+            (
+                "2026-12-30T01:19:10Z",
+                "Dec 30 at 1:19am (UTC)",
+                "2026-12-30T01:20:00Z",
+            ),
+            (
+                "2026-12-29T16:19:10Z",
+                "1:19am (Asia/Seoul)",
+                "2026-12-29T16:20:00Z",
+            ),
+            // 여유를 넘겨 지났으면 전처럼 다음 날이다.
+            (
+                "2026-12-30T01:24:00Z",
+                "1:19am (UTC)",
+                "2026-12-31T01:19:00Z",
+            ),
+            ("2026-12-31T23:30:00Z", "1am (UTC)", "2027-01-01T01:00:00Z"),
+            // 아직 안 지난 때는 적힌 그대로다.
+            (
+                "2026-12-30T01:18:59Z",
+                "1:19am (UTC)",
+                "2026-12-30T01:19:00Z",
+            ),
+        ] {
+            assert_eq!(
+                reset_wait_until(text, at(now)).as_deref(),
+                Some(want),
+                "{now} · {text}"
+            );
+        }
+    }
+
+    /// 「오늘」은 적힌 시간대의 오늘이다 — UTC 날짜로 잡으면 하루 어긋난다.
+    #[test]
+    fn undated_time_uses_the_day_of_its_own_zone() {
+        let at = |s: &str| parse_rfc3339_utc(s).unwrap();
+        for (now, text, want) in [
+            // 서울 30일 08:00 — 7am 은 이미 지나 31일이다.
+            (
+                "2026-12-29T23:00:00Z",
+                "7am (Asia/Seoul)",
+                "2026-12-30T22:00:00Z",
+            ),
+            // 뉴욕 29일 20:00 — 9pm 은 한 시간 뒤다.
+            (
+                "2026-12-30T01:00:00Z",
+                "9pm (America/New_York)",
+                "2026-12-30T02:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                reset_wait_until(text, at(now)).as_deref(),
+                Some(want),
+                "{now} · {text}"
+            );
+        }
     }
 
     #[test]

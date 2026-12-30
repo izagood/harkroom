@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::adapter::AgentHarness;
 use crate::mention_admit::Launch;
-use crate::mention_call::{CallInputs, run_mention_guarded};
+use crate::mention_call::{CallInputs, Guarded, close_canceled, run_mention_guarded};
 use crate::mention_clients::{AgentClients, AgentLink};
 use crate::mention_hooks::{LeaseBook, SchedulerHooks};
 use crate::mention_inputs::{MentionReads, SystemContext, read_mention, system_inputs};
@@ -27,7 +27,7 @@ use crate::mention_sched::ChannelScheduler;
 use crate::mention_target::{MentionTarget, build_mention_target};
 use crate::pty_turn::PtyTurnSink;
 use crate::relay_session::SessionHandle;
-use crate::turn_attempt_account::{LiveSlot, MentionSlots};
+use crate::turn_attempt_account::{LiveSlot, MentionSlot, MentionSlots};
 
 /// 멘션 하나의 러너 쪽 재료를 짓는다(실물은 L3). 부를 때마다 **새** 값을 돌려준다 — 짓개는 멘션 사이 상태를 쥐지 않는다.
 pub trait CallMaker<L: AgentLink, S: PtyTurnSink>: Send + Sync {
@@ -99,6 +99,8 @@ pub enum BodyEnd {
     DefinitionUnreadable,
     /// 띄우기 전 준비(읽기·지시문 입력·짓개)가 패닉했다 — 정의 못 읽음과 같이 놓았다.
     PreparePanicked,
+    /// 다시 짓던 준비가 실패했는데 그 사이 사람이 [중단] 했다 — 중단으로 닫았다(다시 띄우지 않는다).
+    Canceled,
 }
 
 /// 띄우지 않고 끝낼 때의 정리(정의 못 읽음·준비 패닉): 장부에서 그 멘션을 놓고(시도 기록은 남는다, 읽음 처리 없음 — 다음
@@ -119,7 +121,63 @@ fn give_back<L: AgentLink, M>(sh: &BodyShared<L, M>, mut launch: Launch) {
 /// `catch_unwind` 안에서, 띄운 뒤는 [`run_mention_guarded`] 안에서 돈다. 준비가 패닉하면 `Launch` 는 아직 이 함수가 쥐고
 /// 있으므로 정의 못 읽음과 같은 정리([`give_back`])를 한다 — 멘션 장부 「도는 중」·턴 자리·턴 끝·임대가 남아 그 스레드가
 /// 러너 재시작까지 멈추는 길이 없다.
-pub fn run_body<L, S, M>(sh: &BodyShared<L, M>, launch: Launch) -> BodyEnd
+///
+/// **임대 값이 부품과 다르면 이 함수 안에서 다시 짓는다**([`Guarded::Rebuild`]) — 장부의 「도는 중」·임대·자리를 쥔 채다. 놓고 다음 폴에
+/// 맡기면 그 사이 물러나는 러너가 이 부름을 기다리지 않고 끝난다. 멘션 자리와 중계 세션도 연 채로 넘겨 그 사이 온 [중단] 을 잃지 않는다.
+/// 횟수는 장부([`crate::mention_ledger::REBUILD_FAST_MAX`])가 묶는다.
+pub fn run_body<L, S, M>(sh: &BodyShared<L, M>, mut launch: Launch) -> BodyEnd
+where
+    L: AgentLink + 'static,
+    S: PtyTurnSink,
+    M: CallMaker<L, S>,
+{
+    let mut carried: Option<Kept> = None;
+    loop {
+        match run_once::<L, S, M>(sh, launch, carried.take()) {
+            Step::End(end) => return end,
+            Step::Again(next) => {
+                let (l, kept) = *next;
+                launch = l;
+                carried = Some(kept);
+            }
+        }
+    }
+}
+
+/// 다시 짓는 동안 연 채로 쥔 중계 세션과 멘션 자리. 칸의 차례가 떨구는 차례다(세션 → 자리).
+struct Kept {
+    relay: Option<Arc<SessionHandle>>,
+    /// 그 세션을 연 하네스 — 다시 지은 하네스가 다르면 새 세션을 연다(자리는 그대로).
+    harness: AgentHarness,
+    slot: MentionSlot,
+}
+
+/// 준비가 실패한 끝 — 이어 쥔 자리에 사람의 [중단] 이 와 있으면 중단으로 닫고(놓기만 하면 표지가 자리와 함께 사라져 다음 폴이 다시
+/// 띄운다), 아니면 놓고 다음 폴에 맡긴다. 자리는 다 놓은 뒤에 닫힌다.
+fn end_unprepared<L: AgentLink, M>(
+    sh: &BodyShared<L, M>,
+    launch: Launch,
+    kept: Option<Kept>,
+    end: BodyEnd,
+) -> Step {
+    if kept
+        .as_ref()
+        .is_some_and(|k| k.slot.slot().human_canceled())
+    {
+        close_canceled(&sh.ledger, &sh.book, &sh.clients, launch, sh.sched.clone());
+        return Step::End(BodyEnd::Canceled);
+    }
+    give_back(sh, launch);
+    Step::End(end)
+}
+
+/// 짓고 돌리기 한 번의 끝.
+enum Step {
+    End(BodyEnd),
+    Again(Box<(Launch, Kept)>),
+}
+
+fn run_once<L, S, M>(sh: &BodyShared<L, M>, launch: Launch, kept: Option<Kept>) -> Step
 where
     L: AgentLink + 'static,
     S: PtyTurnSink,
@@ -157,7 +215,11 @@ where
             )
             .with_turn_key(&launch.thread_key);
             let harness = inputs.base.harness;
-            let panicked = run_mention_guarded(
+            let (held, mut relay) = match kept {
+                Some(k) => (Some(k.slot), k.relay.filter(|_| k.harness == harness)),
+                None => (None, None),
+            };
+            let end = run_mention_guarded(
                 &sh.ledger,
                 &sh.slots,
                 &sh.book,
@@ -165,25 +227,40 @@ where
                 launch,
                 sh.sched.clone(),
                 inputs,
-                |slot| sh.maker.open_relay(slot, &target, harness),
+                held,
+                |slot| {
+                    relay
+                        .take()
+                        .or_else(|| sh.maker.open_relay(slot, &target, harness))
+                },
             );
-            BodyEnd::Ran { panicked }
+            match end {
+                Guarded::Ended => Step::End(BodyEnd::Ran { panicked: false }),
+                Guarded::Panicked => Step::End(BodyEnd::Ran { panicked: true }),
+                Guarded::Rebuild(c) => {
+                    let c = *c;
+                    let kept = Kept {
+                        relay: c.relay,
+                        harness,
+                        slot: c.slot,
+                    };
+                    Step::Again(Box::new((c.launch, kept)))
+                }
+            }
         }
         Ok(None) => {
             eprintln!(
-                "[mentionScheduler] {}: 정의를 못 읽어 띄우지 않는다 — 장부·임대·자리를 놓고 다음 폴에 다시 받는다",
+                "[mentionScheduler] {}: 정의를 못 읽어 띄우지 않는다 — 장부·임대·자리를 놓는다",
                 launch.thread_key
             );
-            give_back(sh, launch);
-            BodyEnd::DefinitionUnreadable
+            end_unprepared(sh, launch, kept, BodyEnd::DefinitionUnreadable)
         }
         Err(_) => {
             eprintln!(
-                "[mentionScheduler] {}: 띄우기 전 준비가 패닉했다 — 장부·임대·자리를 놓고 다음 폴에 다시 받는다",
+                "[mentionScheduler] {}: 띄우기 전 준비가 패닉했다 — 장부·임대·자리를 놓는다",
                 launch.thread_key
             );
-            give_back(sh, launch);
-            BodyEnd::PreparePanicked
+            end_unprepared(sh, launch, kept, BodyEnd::PreparePanicked)
         }
     }
 }

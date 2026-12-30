@@ -74,9 +74,11 @@ pub fn setup_failure_end(step: LaunchStep, code: &str) -> TurnEnd {
         },
         LaunchStep::TurnKeys => TurnEnd::Other {
             err_text: "턴 자격을 오퍼레이터에 맡기지 못했다 — 오퍼레이터가 이 판을 모르면 앱을 업데이트하라".to_string(),
+            rate_limited: false,
         },
         LaunchStep::Secrets => TurnEnd::Other {
             err_text: "이 턴의 비밀을 받지 못했다".to_string(),
+            rate_limited: false,
         },
     }
 }
@@ -281,6 +283,18 @@ impl TurnSecrets {
     /// 러너 링크 비밀(이 러너 + 같은 기기 다른 러너)의 바늘을 더한다.
     pub fn with_link(mut self, link: &crate::link_secrets::LinkSecrets) -> Self {
         self.needles = crate::secret_scrub::merge_needles([self.needles, link.needles()]);
+        self
+    }
+
+    /// 키의 추가 설정에서 비밀로 본 값([`lane_secret_values`](crate::secret_mask::lane_secret_values))의 바늘을 더한다.
+    pub fn with_values(mut self, values: &[String]) -> Self {
+        let mut lists = vec![self.needles];
+        lists.extend(
+            values
+                .iter()
+                .map(|v| crate::secret_scrub::scrub_needles(v.as_bytes())),
+        );
+        self.needles = crate::secret_scrub::merge_needles(lists);
         self
     }
 

@@ -1,9 +1,12 @@
 //! API 키 연결 턴의 하위 프로세스 격리 도구 확인(B1).
 //!
-//! lane 턴의 claude 는 늘 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`([`lane_scrubs_subprocess_env`])로 뜬다 — 하위 프로세스가 키 env 를
+//! lane 턴의 claude 는 기본으로 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`([`lane_scrubs_subprocess_env`])로 뜬다 — 하위 프로세스가 키 env 를
 //! 못 보게 지우고 가둔다. linux 의 claude 는 그때 bubblewrap(`bwrap`)이 꼭 있어야 하고, 없으면 시작하자마자 exit 1 로
 //! 끝난다(2.1.337 실측). 러너는 그 실패를 「harness 종료 1」로만 알았다. 그래서 **키를 받기 전에** bwrap 을 찾고, 없으면
-//! claude 를 띄우지 않고 `sandbox_missing` 으로 접는다. 격리를 끄는 우회(SCRUB=0)는 두지 않는다 — 격리 유지가 소유자 결정이다.
+//! claude 를 띄우지 않고 `sandbox_missing` 으로 접는다. 러너가 스스로 격리를 끄고 이어 가는 일은 없다.
+//!
+//! 격리는 기본이 켬이고, 키를 넣는 사람이 추가 설정에 이 이름을 직접 적은 때만 그 값을 따른다(소유자 결정 2026-12-30).
+//! 여기의 확인은 그 값을 보지 않는다 — 꺼 둔 키의 턴도 bwrap 이 없으면 똑같이 접는다.
 //!
 //! macOS 는 OS 의 격리 장치를 써서 bwrap 이 필요 없다 — 확인하지 않는다.
 //!

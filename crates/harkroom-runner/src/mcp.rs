@@ -756,6 +756,10 @@ impl<L: RunnerLink> HarkroomMcpClient<L> {
             m.insert("claudeAccountRank".into(), json!(r));
         }
         let v = self.call("message.fail", Value::Object(m))?;
+        // 429 로 접은 부름 — 글 대신 대기 줄이 섰다.
+        if v.get("waiting").and_then(Value::as_bool) == Some(true) {
+            return Ok((0, None));
+        }
         let id = v
             .pointer("/message/id")
             .and_then(Value::as_str)

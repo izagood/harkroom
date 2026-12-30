@@ -212,6 +212,11 @@ pub const MOVED_WRITE: &[Moved] = &[
         route: || axum::routing::post(crate::writes_settings::approve_skill),
     },
     Moved {
+        key: "POST /skills/{slug}/confirm",
+        path: "/skills/{slug}/confirm",
+        route: || axum::routing::post(crate::writes_settings::confirm_skill),
+    },
+    Moved {
         key: "DELETE /skills/{slug}",
         path: "/skills/{slug}",
         route: || axum::routing::delete(crate::writes_settings::disable_skill),

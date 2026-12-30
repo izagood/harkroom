@@ -1912,6 +1912,8 @@ export interface FailureMeta {
      * - `slow_start`: 1분 넘게 입력 칸이 뜨지 않았지만 보이는 물음은 없다. **알림일 뿐** — 사람이 할 일이 없어
      *   🚨 가 아니라 ⏳ 다. 보통 기다리면 이어진다.
      * - `canceled`: 사람이 그 턴을 멈췄다. 고장이 아니라 사람이 정한 끝이다 — 🚨 가 아니라 「멈춤」으로 센다.
+     * - `rate_limited`: 입력에만 있는 표지 — 모델 회사의 429 로 러너가 이 부름을 접었다. 서버가 대기 줄·예약을 세우고, 글의 meta 에는
+     *   싣지 않는다.
      */
     code?: FailureCode;
     /** `provider_lane` 때만: 허용 목록의 까닭 코드(`PROVIDER_LANE_FAILURE_CODES`). 주소·비밀 이름·경로는 싣지 않는다. */
@@ -1922,6 +1924,11 @@ export interface FailureMeta {
      * 바로 가는 데 쓴다. 고정이 없거나 줄이 지워졌으면 없다. 이름·주소는 싣지 않는다.
      */
     credentialId?: string;
+    /**
+     * 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳.
+     * `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지 않은 것일 때만 있다.
+     */
+    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent'; holdsTier?: true };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -1940,7 +1947,7 @@ export interface FailureMeta {
 }
 
 /** `FailureMeta.failure.code` 의 값들. 서버 `message.fail` 입력이 이 목록으로 받는다. */
-export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled'] as const;
+export const FAILURE_CODES = ['thread_model_rejected', 'account_gate', 'provider_lane', 'inject_unconfirmed', 'folder_trust', 'slow_start', 'canceled', 'rate_limited'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 
@@ -3310,6 +3317,21 @@ export interface AutomationView {
   lastRun?: AutomationLastRun | null;
 }
 
+/**
+ * 이미 있는 자동화의 수정 제안(`GET /automations` 의 `edits`). null 인 칸은 「그대로」다. 다시 제안하면 `id` 가 바뀌고, 승인·거절은 본 `id` 에만 듣는다.
+ */
+export interface AutomationEditView {
+  id: string;
+  automationId: string;
+  proposedBy: string;
+  name: string | null;
+  body: string | null;
+  channelId: string | null;
+  trigger: AutomationTrigger | null;
+  debounceSec: number | null;
+  createdAt: string;
+}
+
 export interface AutomationLastRun {
   id: string;
   status: AutomationRunView['status'];
@@ -3578,8 +3600,8 @@ export interface ThreadPlanView {
   holds?: Record<string, ThreadPlanHold>;
 }
 
-/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도). */
-export const PLAN_QUOTA_WAITS = ['key_cap', 'quota'] as const;
+/** 한도 대기의 갈래 — `key_cap`(API 키 하루 상한) · `quota`(구독 사용 한도) · `rate_limit`(모델 회사의 429). */
+export const PLAN_QUOTA_WAITS = ['key_cap', 'quota', 'rate_limit'] as const;
 export type PlanQuotaWait = (typeof PLAN_QUOTA_WAITS)[number];
 
 export interface ThreadPlanHold {
@@ -3651,6 +3673,9 @@ export interface WorkspaceSkillView {
   /** 쓰기 검사(서버 080)에 걸린 제안이면 그 시각과 이유. 옛 서버는 주지 않는다. */
   flaggedAt?: string | null;
   flagReason?: string | null;
+  /** 에이전트가 바로 쓴 본문을 사람이 아직 확인하지 않았으면 그때부터의 시각과, 마지막으로 확인된 본문(없으면 null). 옛 서버는 주지 않는다. */
+  unconfirmedAt?: string | null;
+  confirmedBody?: string | null;
 }
 
 /**

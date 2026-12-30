@@ -240,7 +240,7 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
     // 3) 판정·정리·감사.
     let mut canceled = Vec::new();
     let mut unconfirmed = false;
-    for (sid, agent, work, _, acks) in sent {
+    for (sid, agent, work, cause, acks) in sent {
         let (confirmed, confirm) = if acks {
             match check(hub, sid) {
                 Some(how) => (true, how),
@@ -281,7 +281,9 @@ pub async fn answer(pool: &PgPool, rc: &RelayCore, me: &Account, args: &Value) -
                 target: Some(agent),
                 ip: None,
                 detail: json!({ "sessionId": sid, "channelId": a.channel, "threadRootId": a.thread, "via": "delegator",
-                                "confirmed": confirmed, "confirm": confirm }),
+                                "confirmed": confirmed, "confirm": confirm,
+                                // 확인을 기다린 뒤라 다음 턴이 이미 떴을 수 있다 — 어느 턴의 멈춤인지 적는다(`stop_record`).
+                                "causeMessageId": cause.as_deref().filter(|c| !c.is_empty()) }),
             },
         )
         .await;

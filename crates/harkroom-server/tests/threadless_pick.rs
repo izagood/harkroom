@@ -179,6 +179,16 @@ async fn cases(harness_pick: bool) {
     let a = t.agent("tp-tier").await;
     t.allow(&a, &far, "0", "1", "true").await;
     t.allow(&a, &mine, "1", "2", "false").await;
+    // 하네스 집합 판은 에이전트가 그 기기에서 돌 수 있을 때만 그 줄을 센다 — 못 돌면 기다릴 까닭이 없어 뒤 단계다.
+    if harness_pick {
+        assert_eq!(t.ask(&a, &t.here).await, format!("pool:{mine}"));
+    }
+    for sql in [
+        "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
+        "insert into agent_assignment (agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $1::uuid)",
+    ] {
+        run(&t.pool, sql, &[&a, &t.there]).await;
+    }
     assert_eq!(t.ask(&a, &t.here).await, "combo_unusable/wrong_operator");
     assert_eq!(t.ask(&a, &t.there).await, format!("pool:{far}"));
     // 그 기기가 꺼지면 뒤 단계다.

@@ -857,6 +857,25 @@ async fn fake_operator_against_real_schema() {
         "{}",
     )
     .await;
+    // 그 기기를 고른 API 키 줄 — 새 기기로 이어진다.
+    harkroom_server::core::exec_line_device::enable();
+    let key_line: String = sqlx::query_scalar(
+        "with k as (insert into exec_key_link(name, base_url, secret_name) values ('replaced-key', 'https://llm.example.com/v1', 'replaced-key') returning id), \
+              c as (insert into exec_credential(name, kind, harnesses, key_link_id) select 'replaced-key', 'key', array['claude-code'], id from k returning id), \
+              l as (insert into agent_exec_credential(agent_id, credential_id) select $1::uuid, id from c) \
+         select id::text from c",
+    )
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("insert into agent_exec_credential_device(agent_id, credential_id, operator_id) values ($1::uuid, $2::uuid, $3::uuid)")
+        .bind(&agent)
+        .bind(&key_line)
+        .bind(&op1)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (s, c2) = req(
         &base,
         Method::POST,
@@ -899,6 +918,14 @@ async fn fake_operator_against_real_schema() {
     .await
     .unwrap();
     assert_eq!(on, op2, "assignment moved");
+    let chosen: Vec<String> =
+        sqlx::query_scalar("select unnest(exec_key_devices($1::uuid, $2::uuid))::text")
+            .bind(&agent)
+            .bind(&key_line)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chosen, [op2.as_str()], "the key's chosen device moved");
     let label2: Option<String> =
         sqlx::query_scalar("select label from operator where id = $1::uuid")
             .bind(&op2)

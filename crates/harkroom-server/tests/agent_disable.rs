@@ -65,18 +65,22 @@ async fn req(
     (s, serde_json::from_str(&b).unwrap_or(Value::Null))
 }
 
+async fn connect(base: &str, token: &str) -> Ws {
+    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    r.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(r).await.unwrap().0
+}
+
 /// 붙어서 hello 를 보내고 `assign.synced` 까지 받은 프레임(그것 포함)을 돌려준다.
 async fn hello(base: &str, token: &str) -> (Ws, Vec<Value>) {
     hello_with(base, token, json!({ "type": "hello" })).await
 }
 
 async fn hello_with(base: &str, token: &str, frame: Value) -> (Ws, Vec<Value>) {
-    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
-        .into_client_request()
-        .unwrap();
-    r.headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
+    let mut ws = connect(base, token).await;
     ws.send(Message::Text(frame.to_string().into()))
         .await
         .unwrap();
@@ -1084,6 +1088,61 @@ async fn resync_withdraws_agents_removed_meanwhile() {
         let off = f.iter().find(|x| x["type"] == "unassign").unwrap();
         assert_eq!(off["drain"], json!(true), "도는 턴은 마친다");
         assert_eq!(f.last().unwrap()["agentIds"], json!(left), "{f:?}");
+    }
+}
+
+/// 정의를 보낸 뒤의 읽기가 한 번 실패해도 묶음 끝은 나간다. 다시 해 보는 사이 기기가 다시 붙었으면 옛 묶음을 새 연결에 보내지 않는다.
+#[tokio::test]
+async fn resync_retries_reads_after_the_definitions() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let (bot, (_, tok)) = (&w.agents[0], &w.ops[1]);
+
+    // 꺼진 에이전트 읽기, 빠진 에이전트 읽기 차례로 — 그 읽기만 보는 표를 잠깐 치운다.
+    for (broken, back) in [
+        (
+            "alter table agent_assignment rename to away",
+            "alter table away rename to agent_assignment",
+        ),
+        (
+            "alter table operator rename to away",
+            "alter table away rename to operator",
+        ),
+    ] {
+        for reconnect in [false, true] {
+            let hold = lock(
+                pool,
+                "lock table agent_exec_credential in access exclusive mode",
+            )
+            .await;
+            let mut ws = connect(&w.base, tok).await;
+            ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+                .await
+                .unwrap();
+            wait_true(pool, WAITING, "agent_exec_credential").await;
+            run(pool, broken, &[]).await;
+            hold.rollback().await.unwrap();
+            assert_eq!(
+                ids(&until(&mut ws, "assign").await, "assign"),
+                std::slice::from_ref(bot)
+            );
+            // 첫 읽기가 실패할 틈 — 그동안은 묶음 끝이 오지 않는다.
+            let early = tokio::time::timeout(Duration::from_millis(700), ws.next()).await;
+            assert!(early.is_err(), "{broken}: {early:?}");
+            run(pool, back, &[]).await;
+            if reconnect {
+                // hello 를 아직 안 보낸 새 연결 — 여기로 오는 것은 옛 묶음뿐이다.
+                let mut next = connect(&w.base, tok).await;
+                let stale = tokio::time::timeout(Duration::from_secs(4), next.next()).await;
+                assert!(stale.is_err(), "{broken}: {stale:?}");
+            } else {
+                let f = until(&mut ws, "assign.synced").await;
+                assert_eq!(f.last().unwrap()["agentIds"], json!([bot]), "{broken}");
+                assert!(ids(&f, "assign").is_empty(), "정의는 다시 안 보낸다: {f:?}");
+            }
+        }
     }
 }
 

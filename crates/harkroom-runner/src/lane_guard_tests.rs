@@ -79,13 +79,19 @@ fn case_only_changes_are_caught() {
 fn foreign_definitions_dirs_and_links_are_caught() {
     let a = dirs();
     mkdirp(&a.ws.join(".claude").join("skills").join("x"));
-    assert_eq!(lane_workspace_violations(&a.ws, &a.skills), [".claude"]);
+    assert_eq!(
+        lane_workspace_violations(&a.ws, &a.skills),
+        [".claude/skills/x"]
+    );
 
     // 빈 `agents` 는 샌드박스 자리라 넘긴다(아래 `sandbox_empty_dirs_in_claude_are_ours`) — 정의 파일이 들면 걸린다.
     let b = dirs();
     mkdirp(&b.ws.join(".claude").join("agents"));
     write(&b.ws.join(".claude").join("agents").join("evil.md"));
-    assert_eq!(lane_workspace_violations(&b.ws, &b.skills), [".claude"]);
+    assert_eq!(
+        lane_workspace_violations(&b.ws, &b.skills),
+        [".claude/agents"]
+    );
 
     let c = dirs();
     let elsewhere = tmp("other");
@@ -95,7 +101,10 @@ fn foreign_definitions_dirs_and_links_are_caught() {
         c.ws.join(".agents").join("skills").join("other"),
     )
     .unwrap();
-    assert_eq!(lane_workspace_violations(&c.ws, &c.skills), [".agents"]);
+    assert_eq!(
+        lane_workspace_violations(&c.ws, &c.skills),
+        [".agents/skills/other"]
+    );
 }
 
 #[test]
@@ -118,7 +127,10 @@ fn sibling_prefix_and_dotdot_targets_are_caught() {
     mkdirp(&sib);
     mkdirp(&a.ws.join(".claude").join("skills"));
     symlink(&sib, a.ws.join(".claude").join("skills").join("plain")).unwrap();
-    assert_eq!(lane_workspace_violations(&a.ws, &a.skills), [".claude"]);
+    assert_eq!(
+        lane_workspace_violations(&a.ws, &a.skills),
+        [".claude/skills/plain"]
+    );
 
     let b = dirs();
     mkdirp(&b.ws.join(".agents").join("skills"));
@@ -127,7 +139,10 @@ fn sibling_prefix_and_dotdot_targets_are_caught() {
         b.ws.join(".agents").join("skills").join("plain"),
     )
     .unwrap();
-    assert_eq!(lane_workspace_violations(&b.ws, &b.skills), [".agents"]);
+    assert_eq!(
+        lane_workspace_violations(&b.ws, &b.skills),
+        [".agents/skills/plain"]
+    );
 }
 
 #[test]
@@ -213,7 +228,7 @@ fn unreadable_runner_skills_dir_is_caught() {
     let got = lane_workspace_violations(&d.ws, &d.skills);
     fs::set_permissions(&s, fs::Permissions::from_mode(0o755)).unwrap();
     if !readable {
-        assert_eq!(got, [".claude"]);
+        assert_eq!(got, [".claude/skills/(unreadable)"]);
     }
 }
 
@@ -335,20 +350,20 @@ fn home_install_dirs_allow_only_install_files() {
 }
 
 #[cfg(unix)]
-/// claude 의 linux 키 격리(bwrap)가 남기는 빈 `.claude/agents`·`commands`·`hooks` 는 넘긴다 — 스킬 링크와 같이 있어도, 홀로 있어도.
+/// claude 의 linux 키 격리(bwrap)가 남기는 빈 `.claude/agents`·`commands`·`hooks`·`.cc-writes` 는 넘긴다 — 스킬 링크와 같이 있어도, 홀로 있어도.
 #[test]
 fn sandbox_empty_dirs_in_claude_are_ours() {
     let d = dirs();
     let c = d.ws.join(".claude");
     mkdirp(&c.join("skills"));
     symlink(d.skills.join("plain"), c.join("skills").join("plain")).unwrap();
-    for n in ["agents", "commands", "hooks"] {
+    for n in ["agents", "commands", "hooks", ".cc-writes"] {
         mkdirp(&c.join(n));
     }
     assert!(lane_workspace_violations(&d.ws, &d.skills).is_empty());
 
     let e = dirs();
-    for n in ["agents", "commands"] {
+    for n in ["agents", "commands", ".cc-writes"] {
         mkdirp(&e.ws.join(".claude").join(n));
     }
     assert!(lane_workspace_violations(&e.ws, &e.skills).is_empty());
@@ -359,13 +374,13 @@ fn sandbox_empty_dirs_in_claude_are_ours() {
 /// `.agents` 쪽은 넘기지 않는다(claude 샌드박스는 `.claude` 에만 만든다). 다른 이름(`rules` 등)도 걸린다.
 #[test]
 fn sandbox_dirs_with_content_or_links_are_caught() {
-    for n in ["agents", "commands", "hooks"] {
+    for n in ["agents", "commands", "hooks", ".cc-writes"] {
         let a = dirs();
         mkdirp(&a.ws.join(".claude").join(n));
         write(&a.ws.join(".claude").join(n).join("x.md"));
         assert_eq!(
             lane_workspace_violations(&a.ws, &a.skills),
-            [".claude"],
+            [format!(".claude/{n}")],
             "{n} file"
         );
 
@@ -373,7 +388,7 @@ fn sandbox_dirs_with_content_or_links_are_caught() {
         mkdirp(&b.ws.join(".claude").join(n).join("sub"));
         assert_eq!(
             lane_workspace_violations(&b.ws, &b.skills),
-            [".claude"],
+            [format!(".claude/{n}")],
             "{n} subdir"
         );
 
@@ -384,7 +399,7 @@ fn sandbox_dirs_with_content_or_links_are_caught() {
         symlink(&empty, c.ws.join(".claude").join(n)).unwrap();
         assert_eq!(
             lane_workspace_violations(&c.ws, &c.skills),
-            [".claude"],
+            [format!(".claude/{n}")],
             "{n} link"
         );
 
@@ -393,7 +408,7 @@ fn sandbox_dirs_with_content_or_links_are_caught() {
         write(&f.ws.join(".claude").join(n));
         assert_eq!(
             lane_workspace_violations(&f.ws, &f.skills),
-            [".claude"],
+            [format!(".claude/{n}")],
             "{n} as file"
         );
 
@@ -401,15 +416,71 @@ fn sandbox_dirs_with_content_or_links_are_caught() {
         mkdirp(&g.ws.join(".agents").join(n));
         assert_eq!(
             lane_workspace_violations(&g.ws, &g.skills),
-            [".agents"],
+            [format!(".agents/{n}")],
             "{n} in .agents"
         );
     }
     let r = dirs();
     mkdirp(&r.ws.join(".claude").join("rules"));
-    assert_eq!(lane_workspace_violations(&r.ws, &r.skills), [".claude"]);
+    assert_eq!(
+        lane_workspace_violations(&r.ws, &r.skills),
+        [".claude/rules"]
+    );
     // 대소문자만 바꾼 이름은 넘기지 않는다.
     let u = dirs();
     mkdirp(&u.ws.join(".claude").join("Agents"));
-    assert_eq!(lane_workspace_violations(&u.ws, &u.skills), [".claude"]);
+    assert_eq!(
+        lane_workspace_violations(&u.ws, &u.skills),
+        [".claude/Agents"]
+    );
+}
+
+/// 로그에서 까닭을 바로 보도록 걸린 하위 이름만 싣는다 — 넘긴 빈 폴더·우리 스킬 링크는 섞지 않는다.
+#[cfg(unix)]
+#[test]
+fn only_offending_sub_names_are_reported() {
+    let d = dirs();
+    let c = d.ws.join(".claude");
+    mkdirp(&c.join("skills"));
+    symlink(d.skills.join("plain"), c.join("skills").join("plain")).unwrap();
+    mkdirp(&c.join(".cc-writes"));
+    write(&c.join("settings.json"));
+    mkdirp(&c.join("skills").join("evil"));
+    assert_eq!(
+        lane_workspace_violations(&d.ws, &d.skills),
+        [".claude/settings.json", ".claude/skills/evil"]
+    );
+
+    // `.claude` 자신이 링크면 하위를 따라가지 않고 그 이름만 적는다.
+    let l = dirs();
+    let empty = l.ws.parent().unwrap().join("empty");
+    mkdirp(&empty);
+    symlink(&empty, l.ws.join(".claude")).unwrap();
+    assert_eq!(lane_workspace_violations(&l.ws, &l.skills), [".claude"]);
+}
+
+/// 하위 이름은 턴이 지을 수 있다 — 줄바꿈으로 로그 줄을 꾸미거나 긴 이름·많은 이름으로 로그를 채우지 못한다.
+#[cfg(unix)]
+#[test]
+fn reported_sub_names_are_escaped_and_bounded() {
+    let d = dirs();
+    let c = d.ws.join(".claude");
+    mkdirp(&c);
+    write(&c.join("a\n[mentionTurn] fake\u{1b}[31m"));
+    write(&c.join("b".repeat(200)));
+    for i in 0..5 {
+        write(&c.join(format!("c{i}")));
+    }
+    let got = lane_workspace_violations(&d.ws, &d.skills);
+    assert_eq!(got.len(), MAX_LOGGED_NAMES + 1, "{got:?}");
+    assert!(got.contains(&".claude/(+2)".to_string()), "{got:?}");
+    assert!(
+        got.contains(&".claude/a\\n[mentionTurn] fake\\u{1b}[31m".to_string()),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&format!(".claude/{}…", "b".repeat(64))),
+        "{got:?}"
+    );
+    assert!(got.iter().all(|n| !n.chars().any(char::is_control)));
 }

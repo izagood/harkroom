@@ -120,6 +120,11 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.runner.fenced': ['agentId'],
   'system.runner.controlled': ['agentId', 'handle', 'pending'],
   'system.runner.controlledByOwner': ['agentId', 'pending'],
+  'system.setting.changed': ['agentId', 'n', 'names'],
+  'system.setting.deleted': ['agentId', 'names'],
+  'system.setting.automationDeleted': ['agentId', 'names'],
+  'system.setting.skillDeleted': ['agentId', 'names'],
+  'system.setting.reverted': ['actorId', 'names'],
 };
 
 const int _maxArgLength = 200;
@@ -291,6 +296,15 @@ String? _routeText(Object? v) {
 
 String? _routeTier(Object? v) => v is int && v >= 0 && v <= 32767 ? '$v' : null;
 
+/// 까닭 한 마디([tier] 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`.
+String? _routeWhy(String kind, Object? tag, Object? rawModel, Strings t, [String tier = '']) {
+  if (tag is! String) return null;
+  final why = t.credRouteWhy['$kind.$tag']?.replaceFirst('{fromTier}', tier);
+  if (tag != 'model') return why;
+  final model = _routeText(rawModel);
+  return model == null ? null : why?.replaceFirst('{model}', model);
+}
+
 /// 자격 길 줄의 문장 재료(데스크톱 `credRouteArgs` 와 같은 검사). 하나라도 틀리면 `null` — 본문으로 물러난다.
 Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   final route = credRouteOf(m);
@@ -302,7 +316,7 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   switch (route) {
     case 'pref_miss':
       final pref = r['pref'];
-      final why = r['miss'] is String ? t.credRouteWhy['miss.${r['miss']}'] : null;
+      final why = _routeWhy('miss', r['miss'], r['model'], t);
       if (pref is! Map || why == null) return null;
       // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
       final prefHarness = _routeText(pref['harness']);
@@ -317,8 +331,9 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
     case 'tier_down':
       final fromTier = _routeTier(r['fromTier']);
       final toTier = _routeTier(r['toTier']);
-      final why = r['reason'] is String ? t.credRouteWhy['reason.${r['reason']}'] : null;
-      if (fromTier == null || toTier == null || why == null) return null;
+      if (fromTier == null || toTier == null) return null;
+      final why = _routeWhy('reason', r['reason'], r['model'], t, fromTier);
+      if (why == null) return null;
       return {'fromTier': fromTier, 'toTier': toTier, 'to': toName, 'why': why};
     case 'tier_up':
       final toTier = _routeTier(r['toTier']);

@@ -14,7 +14,7 @@ use crate::auth::{Account, Auth};
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// TS `CAPABILITIES` 와 같은 순서·같은 글자.
 pub const CAPABILITIES: &[&str] = &[
@@ -84,16 +84,25 @@ pub struct Target<'a> {
     pub id: &'a str,
 }
 
-/// TS `isOwnerOf`. 아직 없는 표·칸(42P01·42703)은 「소유 아님」이고, 그 밖의 오류는 오류다.
+/// [`is_owner_of_on`] 을 풀에서.
 pub async fn is_owner_of(
     pool: &PgPool,
+    account_id: &str,
+    t: &Target<'_>,
+) -> Result<bool, sqlx::Error> {
+    is_owner_of_on(&mut *pool.acquire().await?, account_id, t).await
+}
+
+/// TS `isOwnerOf`. 아직 없는 표·칸(42P01·42703)은 「소유 아님」이고, 그 밖의 오류는 오류다.
+pub async fn is_owner_of_on(
+    conn: &mut PgConnection,
     account_id: &str,
     t: &Target<'_>,
 ) -> Result<bool, sqlx::Error> {
     let r: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(t.kind.owner_sql())
         .bind(account_id)
         .bind(t.id)
-        .fetch_optional(pool)
+        .fetch_optional(conn)
         .await;
     match r {
         Ok(row) => Ok(row.is_some()),
@@ -104,9 +113,23 @@ pub async fn is_owner_of(
     }
 }
 
-/// TS `hasGrant`. 전역('') grant 는 대상 한정을 덮는다. `global == false` 면 전역 줄을 보지 않는다(guest).
+/// [`has_grant_on`] 을 풀에서.
 pub async fn has_grant(
     pool: &PgPool,
+    account_id: &str,
+    cap: &str,
+    scope: &str,
+    global: bool,
+) -> Result<bool, sqlx::Error> {
+    if !global && scope.is_empty() {
+        return Ok(false);
+    }
+    has_grant_on(&mut *pool.acquire().await?, account_id, cap, scope, global).await
+}
+
+/// TS `hasGrant`. 전역('') grant 는 대상 한정을 덮는다. `global == false` 면 전역 줄을 보지 않는다(guest).
+pub async fn has_grant_on(
+    conn: &mut PgConnection,
     account_id: &str,
     cap: &str,
     scope: &str,
@@ -124,7 +147,7 @@ pub async fn has_grant(
     .bind(cap)
     .bind(scope)
     .bind(global)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await?;
     Ok(r.is_some())
 }
@@ -133,9 +156,19 @@ fn is_admin_role(a: &Account) -> bool {
     a.role == "owner" || a.role == "admin"
 }
 
-/// TS `can()`.
+/// [`can_on`] 을 풀에서.
 pub async fn can(
     pool: &PgPool,
+    actor: &Account,
+    cap: &str,
+    target: Option<&Target<'_>>,
+) -> Result<bool, sqlx::Error> {
+    can_on(&mut *pool.acquire().await?, actor, cap, target).await
+}
+
+/// TS `can()`. 쓰는 트랜잭션 안에서도 부른다.
+pub async fn can_on(
+    conn: &mut PgConnection,
     actor: &Account,
     cap: &str,
     target: Option<&Target<'_>>,
@@ -147,7 +180,7 @@ pub async fn can(
         return Ok(is_admin_role(actor));
     }
     if let Some(t) = target
-        && is_owner_of(pool, &actor.id, t).await?
+        && is_owner_of_on(conn, &actor.id, t).await?
     {
         return Ok(true);
     }
@@ -156,7 +189,7 @@ pub async fn can(
         return Ok(true);
     }
     let scope = target.map_or(String::new(), |t| format!("{}:{}", t.kind.as_str(), t.id));
-    if has_grant(pool, &actor.id, cap, &scope, !guest).await? {
+    if has_grant_on(conn, &actor.id, cap, &scope, !guest).await? {
         return Ok(true);
     }
     Ok(is_admin_role(actor))

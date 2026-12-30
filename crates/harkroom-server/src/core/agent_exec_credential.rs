@@ -54,6 +54,8 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_key_link.secret_id", "SELECT"),
     ("agent_config.account_id", "SELECT"),
     ("agent_config.harness", "SELECT"),
+    // 이 연결용으로 고른 스레드 모델.
+    ("thread_agent_model", "SELECT"),
     ("message.id", "SELECT"),
     ("message.channel_id", "SELECT"),
     // 기동 답의 고정 조건(뿌리 글 · 그 채널 멤버).
@@ -105,7 +107,12 @@ pub const RESOLVE_SQL: &str = "with a as ( \
               coalesce((select o.revoked_at is null from operator o where o.id = c.operator_id), false) as operator_live, \
               c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
-              l.model as key_model, l.env::text as key_env \
+              coalesce((select t.model from thread_agent_model t where t.agent_id = $1::uuid and t.thread_root_id = $2::uuid \
+                          and t.credential_id = c.id and t.harness = a.harness), \
+                       (select x.model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id)) as line_model, \
+              coalesce((select x.needs_model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id), false) as needs_model, \
+              l.env::text as key_env, \
+              (c.kind is distinct from 'key' or coalesce($3::text = any (exec_key_devices($1::uuid, c.id)::text[]), true)) as key_device \
          from a \
          left join pick k on true \
          left join exec_credential c on c.id = k.credential_id \
@@ -145,12 +152,24 @@ pub struct Row {
     pub pool_name: Option<String>,
     pub base_url: Option<String>,
     pub secret_id: Option<String>,
-    /// 키 연결의 모델(커스텀 줄만).
-    pub key_model: Option<String>,
+    /// 이 연결의 모델 — 이 스레드에서 이 연결용으로 고른 것, 없으면 연결 줄에 적힌 것(migration 335). 없으면 [`super::model_pair`] 가
+    /// 나머지 차례를 본다.
+    pub line_model: Option<String>,
+    /// 직접 정한 주소의 키를 새로 준 줄이라 모델을 골라야 쓴다([`Row::lacks_model`]).
+    pub needs_model: bool,
     /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
     pub key_env: Option<String>,
+    /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 327). 그 밖의 줄은 참.
+    pub key_device: bool,
     /// 그 스레드 뿌리 글의 채널.
     pub channel: Option<String>,
+}
+
+impl Row {
+    /// 모델을 고르기 전이라 아직 못 쓰는 줄인가.
+    pub fn lacks_model(&self) -> bool {
+        self.needs_model && self.line_model.as_deref().is_none_or(str::is_empty)
+    }
 }
 
 /// 고른 자격.
@@ -167,8 +186,8 @@ pub enum Chosen {
         secret_id: String,
         /// 커스텀 줄의 모델(없으면 `None`).
         model: Option<String>,
-        /// 커스텀 줄의 추가 env(이름 순, 규칙 `harkroom_proto::exec_key_env`).
-        env: Vec<(String, String)>,
+        /// 커스텀 줄의 추가 env — 봉인된 채다. 값 사슬을 지난 턴 답에서만 연다.
+        env: super::exec_key_enter::StoredEnv,
     },
 }
 
@@ -196,13 +215,23 @@ pub enum Denial {
     HarnessMismatch,
     /// 풀 줄이 이 턴의 오퍼레이터 것이 아니다(또는 그 오퍼레이터가 폐기됐다).
     WrongOperator,
+    /// 키 줄을 쓸 기기로 고르지 않은 기기다.
+    KeyDevice,
     /// 오퍼레이터가 아직 읽지 못하는 종류다 — 낮춰 보내지 않고 막는다.
     Unsupported,
     /// 줄의 내용이 쓸 수 없다(비밀이 지워짐·주소 꼴·이름 꼴·모르는 종류).
     Unusable,
+    /// 남은 줄이 모두 그 턴의 모델을 쓸 수 없다([`super::cred_tier::settle_exhausted`]). 옛 러너는 모르는 코드를 「꽉 참」으로 읽고
+    /// 계속 다시 물으므로 아는 코드로 낸다 — 모델과 연결 이름은 실패 글을 세울 때 서버가 적는다.
+    ModelMismatch,
 }
 
 impl Denial {
+    /// 그 줄은 이 기기의 것이 아니다 — 다른 기기의 구독이거나, 쓸 기기로 고르지 않은 키다.
+    pub fn off_device(self) -> bool {
+        matches!(self, Denial::WrongOperator | Denial::KeyDevice)
+    }
+
     /// 오퍼레이터·러너에 나가는 코드. 러너가 사람에게 실패로 보이는 고정 목록의 코드만 쓴다
     /// (`harkroom-runner` 의 `SLOT_REFUSAL_CODES` · `harkroom-proto` 의 `PROVIDER_LANE_FAILURE_CODES`).
     /// 키 줄의 `not_granted`·`wrong_channel` 은 여기가 아니라 값 사슬(`RevealDenial`)이 그 코드 그대로 낸다.
@@ -215,8 +244,10 @@ impl Denial {
             Denial::Blocked | Denial::Gone => "credential_blocked",
             Denial::HarnessMismatch
             | Denial::WrongOperator
+            | Denial::KeyDevice
             | Denial::Unsupported
-            | Denial::Unusable => "combo_unusable",
+            | Denial::Unusable
+            | Denial::ModelMismatch => "combo_unusable",
         }
     }
 
@@ -230,8 +261,10 @@ impl Denial {
             Denial::NotAllowed => "not_allowed",
             Denial::HarnessMismatch => "harness_mismatch",
             Denial::WrongOperator => "wrong_operator",
+            Denial::KeyDevice => "key_device",
             Denial::Unsupported => "unsupported",
             Denial::Unusable => "unusable",
+            Denial::ModelMismatch => "model_mismatch",
         }
     }
 }
@@ -294,24 +327,26 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
             }
         }
         "key" => {
+            // 사람이 고른 기기에서만 — 발급 뒤에 목록에서 뺐으면 여기서 막힌다.
+            if !row.key_device {
+                return Err(Denial::KeyDevice);
+            }
+            // 모델을 고르기 전에는 쓰지 않는다. 고르기 전 줄은 단계 고르기가 이미 비켜 가고, 여기는 그 밖의 길이다.
+            if row.lacks_model() {
+                return Err(Denial::ModelMismatch);
+            }
             // 주소는 저장할 때 본 규칙을 내줄 때 한 번 더 본다(DB 를 직접 고친 값이 나가지 않게).
             let url = row
                 .base_url
                 .as_deref()
                 .and_then(super::exec_combo::base_url_ok);
             // 모델·추가 env 도 저장할 때 본 규칙을 다시 본다 — 어긋나면 그 줄을 쓰지 않는다(일부만 붙이지 않는다).
-            let model = match row.key_model.as_deref() {
+            let model = match row.line_model.as_deref() {
                 None => Ok(None),
                 Some(m) if harkroom_proto::exec_key_env::model_ok(m) => Ok(Some(m.to_owned())),
                 Some(_) => Err(()),
             };
-            let env = match row.key_env.as_deref() {
-                None => Ok(Vec::new()),
-                Some(t) => serde_json::from_str::<serde_json::Value>(t)
-                    .ok()
-                    .and_then(|v| harkroom_proto::exec_key_env::parse_env(&v))
-                    .ok_or(()),
-            };
+            let env = super::exec_key_enter::StoredEnv::read(row.key_env.as_deref()).ok_or(());
             match (url, row.secret_id.clone(), model, env) {
                 (Some(base_url), Some(secret_id), Ok(model), Ok(env)) => Ok(Chosen::Key {
                     id,
@@ -363,7 +398,7 @@ pub fn key_body(
     id: &str,
     base_url: &str,
     model: Option<&str>,
-    env: &[(String, String)],
+    env: &harkroom_proto::exec_key_env::ExtraEnv,
     reveal: &str,
 ) -> zeroize::Zeroizing<String> {
     let mut extra = String::new();
@@ -371,11 +406,7 @@ pub fn key_body(
         extra.push_str(&format!("\"model\":{},", s(m)));
     }
     if !env.is_empty() {
-        let o: serde_json::Map<String, serde_json::Value> = env
-            .iter()
-            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
-            .collect();
-        extra.push_str(&format!("\"env\":{},", serde_json::Value::Object(o)));
+        extra.push_str(&format!("\"env\":{},", env.to_json()));
     }
     // `reveal` 은 `{` 로 시작하는 객체다 — 앞 칸을 붙여 한 객체로 만든다.
     zeroize::Zeroizing::new(format!(
@@ -395,6 +426,15 @@ fn source_of(s: Option<&str>) -> Option<Source> {
         "lease" => Some(Source::Lease),
         _ => None,
     }
+}
+
+/// 스위치(`HARKROOM_KEY_DEVICES`)가 막는 값이 아니면 고르지 않은 기기도 그대로 두고, `shadow` 면 막았을 것을 적는다.
+fn on_device(mut row: Row, agent_id: &str, operator_id: &str) -> Row {
+    if !row.key_device && !super::exec_line_device::enforced() {
+        super::exec_line_device::note_would_deny(agent_id, operator_id, row.id.as_deref(), "turn");
+        row.key_device = true;
+    }
+    row
 }
 
 /// [`RESOLVE_SQL`] 을 읽는다.
@@ -421,7 +461,7 @@ pub async fn resolve_on(
         .bind(operator_id)
         .fetch_one(&mut *conn)
         .await?;
-    row_of(&r)
+    Ok(on_device(row_of(&r)?, agent_id, operator_id))
 }
 
 /// X3a — 임대에 적힌 자격 줄(`$4`) 하나를 [`RESOLVE_SQL`] 과 같은 판정 재료로 읽는다(고르지 않는다 — 읽기만).
@@ -450,7 +490,7 @@ pub async fn resolve_id_on(
         .bind(credential_id)
         .fetch_one(&mut *conn)
         .await?;
-    row_of(&r)
+    Ok(on_device(row_of(&r)?, agent_id, operator_id))
 }
 
 /// 기본 하네스 식 — [`RESOLVE_SQL`]·[`PICK_ALLOWED_SQL`] 의 `a.harness`.
@@ -563,8 +603,10 @@ fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
         pool_name: r.try_get(10)?,
         base_url: r.try_get(11)?,
         secret_id: r.try_get(12)?,
-        key_model: r.try_get("key_model")?,
+        line_model: r.try_get("line_model")?,
+        needs_model: r.try_get("needs_model")?,
         key_env: r.try_get("key_env")?,
+        key_device: r.try_get("key_device")?,
         channel: r.try_get(13)?,
     })
 }
@@ -633,7 +675,9 @@ mod tests {
             pool_name: None,
             base_url: Some("https://llm.example.com/v1".into()),
             secret_id: Some("s".into()),
-            key_model: None,
+            line_model: None,
+            needs_model: false,
+            key_device: true,
             key_env: None,
             channel: Some("ch".into()),
         }
@@ -648,7 +692,9 @@ mod tests {
             pool_name: Some("main".into()),
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
+            key_device: true,
             key_env: None,
             ..key()
         }
@@ -664,7 +710,9 @@ mod tests {
             allowed: false,
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
+            key_device: true,
             key_env: None,
             ..key()
         }
@@ -679,7 +727,9 @@ mod tests {
             operator_live: true,
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
+            key_device: true,
             key_env: None,
             ..key()
         };
@@ -821,7 +871,9 @@ mod tests {
     fn key_needs_a_live_secret_and_a_clean_https_address() {
         let no_secret = Row {
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
+            key_device: true,
             key_env: None,
             ..key()
         };
@@ -916,6 +968,7 @@ mod tests {
             Denial::WrongOperator,
             Denial::Unsupported,
             Denial::Unusable,
+            Denial::ModelMismatch,
         ] {
             assert!(
                 [
@@ -950,7 +1003,7 @@ mod tests {
             base_url: "https://llm.example.com".into(),
             secret_id: "sid".into(),
             model: None,
-            env: Vec::new(),
+            env: super::super::exec_key_enter::StoredEnv::Plain(Default::default()),
         };
         let b = kind_body(&key);
         assert_eq!(
@@ -977,7 +1030,14 @@ mod tests {
         let reveal =
             super::super::agent_secret_reveal::reveal_body("i", "k", "text", None, 3, b"hi");
         assert_eq!(
-            key_body("c", "https://llm.example.com", None, &[], &reveal).as_str(),
+            key_body(
+                "c",
+                "https://llm.example.com",
+                None,
+                &Default::default(),
+                &reveal
+            )
+            .as_str(),
             r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
         );
         assert_eq!(
@@ -985,7 +1045,10 @@ mod tests {
                 "c",
                 "https://llm.example.com",
                 Some("vendor/m"),
-                &[("MAX_THINKING_TOKENS".into(), "16000".into())],
+                &harkroom_proto::exec_key_env::parse_env(
+                    &serde_json::json!({"MAX_THINKING_TOKENS": "16000"})
+                )
+                .unwrap(),
                 &reveal
             )
             .as_str(),

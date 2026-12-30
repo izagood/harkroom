@@ -9,7 +9,7 @@ import { getController } from '../state/controller';
 import { threadRowFor } from '../lib/threadModels';
 import { AgentModelChip } from './AgentModelChip';
 import { GateTerminalButton } from './GateTerminalButton';
-import { laneCodeName, laneCodeText } from '../lib/laneCodes';
+import { laneCodeName, laneCodeText, modelMismatchText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
 import { GrantFailure, useAgentPause } from './GrantFailure';
 import { useLocalLane } from '../lib/localLanes';
@@ -172,7 +172,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         </p>
       ) : lane ? (
         <p data-testid="lane-failure-line" data-lane-code={failure.laneCode ?? 'unknown'} className="px-3 pt-1 text-body text-fg-muted">
-          {laneCodeText(t, failure.laneCode)} · {t('agents.lane.failNoFallback')}
+          {modelMismatchText(t, failure.modelMismatch) ?? `${laneCodeText(t, failure.laneCode)} · ${t('agents.lane.failNoFallback')}`}
         </p>
       ) : !stopped && (
         /* 이유는 **사람이 읽는 말**이다 — 스택트레이스가 아니다. 자세한 것은 터미널이 답한다. */

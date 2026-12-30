@@ -235,8 +235,8 @@ export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> =
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],
   'system.credRoute.tierUp': ['toTier', 'to'],
 });
-const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy'] as const;
-const CRED_ROUTE_REASON = ['quota', 'key_cap'] as const;
+const CRED_ROUTE_MISS = ['not_listed', 'no_harness', 'limited', 'not_here', 'busy', 'model'] as const;
+const CRED_ROUTE_REASON = ['quota', 'key_cap', 'unreachable', 'model'] as const;
 /** 서버 `plain_label` 은 UTF-16 80 단위로 자른다 — 여기서도 상한을 둔다(넘으면 버림). */
 const CRED_ROUTE_TEXT_MAX = 200;
 
@@ -264,6 +264,15 @@ function routeTier(v: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 32767 ? v : null;
 }
 
+/** 까닭 한 마디(`tier` 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`. */
+function credRouteWhy(kind: 'miss' | 'reason', tag: string, rawModel: unknown, t: Translate, tier?: number): string | null {
+  const key = `credRoute.${kind}.${tag}` as MessageKey;
+  const args: Record<string, string | number> = tier === undefined ? {} : { fromTier: tier };
+  if (tag !== 'model') return t(key, args);
+  const model = routeText(rawModel);
+  return model && t(key, { ...args, model });
+}
+
 /**
  * 자격 길 줄의 문장 재료를 `meta.credRoute` 에서 꺼낸다(security C3·C4 와 같은 규칙: 모양·길이 검사, 제어·방향 문자 지움,
  * 까닭은 사전에 있는 갈래만). 하나라도 틀리면 `null` — 반쯤 그리지 않고 본문으로 물러난다.
@@ -279,13 +288,15 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
     case 'pref_miss': {
       const pref = r.pref && typeof r.pref === 'object' ? r.pref as Record<string, unknown> : null;
       if (!pref || typeof r.miss !== 'string' || !(CRED_ROUTE_MISS as readonly string[]).includes(r.miss)) return null;
+      const why = credRouteWhy('miss', r.miss, r.model, t);
+      if (!why) return null;
       // 하네스 이름(`claude-code`)은 화면에 적지 않는다. 연결 없이 하네스만 있으면 모델을 고를 때 함께 저장된 것이다.
       const named = pref.name !== null && pref.name !== undefined;
       const prefHarness = routeText(pref.harness);
       const prefName = named ? routeText(pref.name) : prefHarness && t('credRoute.prefUnnamed');
       if (!prefName) return null;
       // 연결은 그대로고 하네스만 바뀌었으면 「A 대신 A」가 된다 — 이때도 고른 모델로 부른다.
-      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why: t(`credRoute.miss.${r.miss}` as MessageKey) };
+      return { pref: prefHarness && prefName === toName ? t('credRoute.prefUnnamed') : prefName, to: toName, why };
     }
     case 'pref_back':
       return { to: toName };
@@ -294,7 +305,8 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
       const toTier = routeTier(r.toTier);
       if (fromTier === null || toTier === null || typeof r.reason !== 'string'
         || !(CRED_ROUTE_REASON as readonly string[]).includes(r.reason)) return null;
-      return { fromTier, toTier, to: toName, why: t(`credRoute.reason.${r.reason}` as MessageKey) };
+      const why = credRouteWhy('reason', r.reason, r.model, t, fromTier);
+      return why ? { fromTier, toTier, to: toName, why } : null;
     }
     case 'tier_up': {
       const toTier = routeTier(r.toTier);

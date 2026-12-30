@@ -498,18 +498,14 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let env: serde_json::Map<String, Value> = input
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
+    let env = ke::env_column(&input.env, s.env)?;
     let link_id: String = sqlx::query_scalar(KEPT_LINK_INSERT_SQL)
         .bind(actor)
         .bind(&link_name)
         .bind(&input.base_url)
         .bind(s.secret_id)
         .bind(input.model.as_deref())
-        .bind(Value::Object(env).to_string())
+        .bind(env)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
@@ -999,10 +995,12 @@ pub async fn enter_route(
             kind: crate::secrets::keyring::SecretKind::Text,
         },
     );
+    let env = ke::seal_env(&st.keyring, &secret_id, &input.env);
     let s = Sealed {
         secret_id: &secret_id,
         sealed: &sealed,
         size_bytes: value.len() as i32,
+        env: env.as_deref(),
     };
     match enter(&st.write, &me, &auth, &input, &agents, s).await {
         Ok(done) => {
@@ -1071,6 +1069,52 @@ pub async fn give_route(
     }
 }
 
+/// `PUT /exec/keys/{credentialId}/agents/{agentId}/devices` — `{ operatorIds }` → 200 `{ agentId, operatorIds }`. 그 에이전트가 이 키를
+/// 쓸 기기를 통째로 바꾼다. 키 값·부여는 건드리지 않는다. 권한이 없는 서버는 404.
+pub async fn devices_route(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path((credential_id, agent_id)): Path<(String, String)>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::exec_line_device as ld;
+    if !ld::set_on() {
+        return crate::directory::json_err(StatusCode::NOT_FOUND, "not_found", "not found");
+    }
+    if !may_enter(&me, &auth) {
+        return fail(ComboError::Forbidden.into());
+    }
+    let out = async {
+        uuid(&credential_id, "credentialId")?;
+        uuid(&agent_id, "agentId")?;
+        let devices = ld::devices_of(&super::exec_combo_routes::body_json(&raw)?)?;
+        ld::set(
+            &st.write,
+            actor(&me, &auth)?,
+            &agent_id,
+            &credential_id,
+            &devices,
+        )
+        .await
+    }
+    .await;
+    match out {
+        Ok(c) => {
+            if !c.added.is_empty() || !c.removed.is_empty() {
+                let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
+                let action = "exec.credential.devices_changed";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+            }
+            super::exec_combo_routes::json_ok(
+                StatusCode::OK,
+                json!({ "agentId": agent_id, "operatorIds": c.devices }),
+            )
+        }
+        Err(e) => fail(e.into()),
+    }
+}
+
 /// `PUT /exec/keys/{credentialId}/value` — `{ value }` → 200 `{ id }`.
 pub async fn replace_route(
     State(st): St,
@@ -1132,12 +1176,23 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::exec_key_models as km;
     use crate::route_table::Table;
-    let t = Table::<Arc<KeyEnterState>>::new()
+    let mut t = Table::<Arc<KeyEnterState>>::new();
+    if km::enabled() {
+        t = t
+            .get("/exec/keys/{credentialId}/models", km::read_route)
+            .put("/exec/keys/{credentialId}/models", km::save_route);
+    }
+    let t = t
         .get("/exec/keys", list_route)
         .post("/exec/keys", enter_route)
         .get("/exec/keys/impact", impact_route)
         .put("/exec/keys/{credentialId}/agents/{agentId}", give_route)
+        .put(
+            "/exec/keys/{credentialId}/agents/{agentId}/devices",
+            devices_route,
+        )
         .put("/exec/keys/{credentialId}/value", replace_route)
         .delete("/exec/keys/{credentialId}", delete_route)
         .map(|r| {

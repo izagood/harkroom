@@ -104,24 +104,35 @@ pub const LINE_POOLS_SQL: &str = "select distinct e.pool_harness, e.pool_name \
       order by 1, 2";
 
 pub async fn line_pools_with(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     agent: &str,
     operator: &str,
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as(LINE_POOLS_SQL)
         .bind(agent)
         .bind(operator)
-        .fetch_all(pool)
+        .fetch_all(db)
         .await
 }
 
 /// 그 기기로 보낼 정의에 `linePools` 를 단다. 줄 상태 읽기 권한([`enable_lines`])이 없거나 못 읽으면 달지 않는다 —
-/// 그러면 오퍼레이터는 지금처럼 로컬 설정에 있는 것만 받는다.
-pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Value {
+/// 그러면 오퍼레이터는 지금처럼 로컬 설정에 있는 것만 받는다. 시한에 걸린 읽기만 오류다: 풀이 빠진 정의를 보내지 않고 부른 쪽이
+/// 다시 해 본다. 차례([`super::agent_disable::in_order`]) 안에서 부른다.
+pub(super) async fn with_line_pools(
+    mut def: Value,
+    agent: &str,
+    operator: &str,
+) -> sqlx::Result<Value> {
     let (Some(pool), true) = (POOL.get(), LINES.get().is_some()) else {
-        return def;
+        return Ok(def);
     };
-    match line_pools_with(pool, agent, operator).await {
+    let read = async {
+        let mut tx = super::agent_disable::read_tx(pool).await?;
+        let rows = line_pools_with(&mut *tx, agent, operator).await?;
+        tx.commit().await?;
+        Ok(rows)
+    };
+    match read.await {
         Ok(rows) if rows.is_empty() => {}
         Ok(rows) => {
             if let Some(o) = def.as_object_mut() {
@@ -132,12 +143,13 @@ pub async fn with_line_pools(mut def: Value, agent: &str, operator: &str) -> Val
                 o.insert("linePools".into(), Value::Array(v));
             }
         }
+        Err(e) if super::mcp::search::is_statement_timeout(&e) => return Err(e),
         Err(e) => eprintln!(
             "core: line pools read failed ({})",
             crate::db_trace::kind(&e)
         ),
     }
-    def
+    Ok(def)
 }
 
 /// `linePools` 를 달 수 있나([`with_line_pools`]) — 아니면 풀이 바뀌어도 정의가 그대로라 다시 보낼 까닭이 없다.
@@ -489,7 +501,8 @@ pub async fn add_judged(
 
 /// H2(security r1) — [`add_judged`] 와 같고, 같이 넣은 실행 줄의 하네스가 에이전트 하네스 집합에 **새로** 들었으면 그 이름을
 /// 돌려준다. 그때 migration 247 트리거가 같은 tx 에서 집합에 넣고 비밀 부여를 정지했다 — 라우트가 감사를 남긴다.
-/// 같이 넣는 줄이 「키 넣기」 줄이면 부여도 세운다 — `grant` 는 그 요청이 부여를 세울 수 있는지다.
+/// 같이 넣는 줄이 「키 넣기」 줄이면 부여도 세운다 — `grant` 는 그 요청이 부여를 세울 수 있는지다. `Denied`(로그인 세션 아님)면 이미
+/// 있는 키 줄의 쓸 기기도 늘리지 않는다.
 pub async fn add_judged_harness(
     pool: &PgPool,
     agent: &str,
@@ -544,6 +557,11 @@ pub async fn add_judged_harness(
                 Err(AddRefused::GrantSuspended) => return Ok(Err(Refusal::GrantSuspended)),
                 Err(_) => return Ok(Err(Refusal::LineRefused)),
                 Ok(a) => added = a,
+            }
+            // 이 기기에서 쓰려고 함께 넣는 줄이다 — 키 줄이면 쓸 기기에도 더한다. 쓸 기기는 사람의 로그인 세션만 고른다.
+            if grant != KeyGrant::Denied {
+                added.key_device_added =
+                    super::exec_line_device::add_in(&mut tx, by, agent, cred, operator).await?;
             }
         }
         // 배정된 기기 자신은 줄을 묻지 않는다(이미 도는 기기다).
@@ -788,6 +806,9 @@ pub async fn add_route(
         if added.key_granted {
             audit_key_granted(pool, &me, &agent, cred).await;
         }
+        if added.key_device_added {
+            audit_key_device(pool, &me, &agent, cred, &operator).await;
+        }
         let session = super::decide_routes::human_session(&me, &auth);
         super::grant_pause::notify_line(&me, session, added.stopped.clone());
     }
@@ -862,6 +883,28 @@ pub fn withdraw_from(operator: &str, agent: &str) {
 
 pub fn withdraw_frame(agent: &str) -> serde_json::Value {
     serde_json::json!({ "type": "unassign", "agentId": agent, "drain": true })
+}
+
+/// 기기 더하기가 키 줄의 쓸 기기도 늘렸을 때의 감사 — 기기 고르기 라우트와 같은 줄이다.
+async fn audit_key_device(
+    pool: &PgPool,
+    me: &crate::auth::Account,
+    agent: &str,
+    credential_id: &str,
+    operator: &str,
+) {
+    crate::write::record_audit(
+        pool,
+        crate::write::AuditEntry {
+            action: "exec.credential.devices_changed",
+            actor_id: Some(&me.id),
+            actor_handle: Some(&me.handle),
+            target: Some(agent),
+            ip: None,
+            detail: serde_json::json!({ "credentialId": credential_id, "added": [operator], "removed": [], "via": "device_allow" }),
+        },
+    )
+    .await;
 }
 
 /// 기기 더하기로 넣은 줄이 키 부여까지 세웠을 때의 감사 — 허용 줄 넣기 라우트와 같은 줄이다.
@@ -1026,6 +1069,7 @@ mod tests {
             installed: None,
         };
         let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
+            key_devices: None,
             id: format!("l-{kind}"),
             kind: kind.into(),
             position: 0,

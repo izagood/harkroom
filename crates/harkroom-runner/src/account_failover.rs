@@ -22,6 +22,8 @@ pub enum AccountFailureKind {
     Credential,
     /// 상한까지 입력창을 못 봤다.
     Timeout,
+    /// 하네스가 로그인이 없다고 답했다(처음부터 없거나 지워졌다).
+    LoginMissing,
 }
 
 impl AccountFailureKind {
@@ -32,6 +34,7 @@ impl AccountFailureKind {
             Self::Quota => "quota",
             Self::Credential => "credential",
             Self::Timeout => "timeout",
+            Self::LoginMissing => "login_missing",
         }
     }
 }

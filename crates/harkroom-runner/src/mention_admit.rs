@@ -190,8 +190,7 @@ pub(crate) fn slot_keep_free(entry: &Value, mention: &Value, ctx: &BatchContext)
     (!is_human_caused(entry, mention, ctx)).then_some(1)
 }
 
-/// 이 entry 의 턴을 사람이 직접 불렀는가. 서버 `key_budget::HUMAN_CAUSE_SQL`(사람 계정 · 사용자 글 · 자동화 글 아님)과
-/// 같은 꼴이고, 사람이 답한 카드(`ask_answered` · `meta.ask.answeredBy` 가 사람)를 더한다. 정리 회차는 언제나 아니다.
+/// 이 entry 의 턴을 사람이 직접 불렀는가. 사람 계정의 사용자 글이고 자동화 글이 아닐 때이며, 사람이 답한 카드(`ask_answered` · `meta.ask.answeredBy` 가 사람)를 더한다. 정리 회차는 언제나 아니다.
 /// 계정 명단을 못 받았으면(둘 다 비었으면) 모르는 것으로 보고 사람 턴으로 친다 — 명단 장애로 칸을 덜 쓰는 쪽이
 /// 사람 턴을 막는 쪽보다 낫다.
 pub(crate) fn is_human_caused(entry: &Value, mention: &Value, ctx: &BatchContext) -> bool {

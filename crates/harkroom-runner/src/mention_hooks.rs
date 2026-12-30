@@ -31,6 +31,8 @@ pub trait SchedulerHooks {
     fn executable_missing(&mut self);
     fn release_slot(&mut self, thread_key: &str);
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str);
+    /// 이 호출은 여기서 끝나지만 턴은 이어진다(부품을 다시 짓는다) — 자리 놓기·턴 끝은 다음 호출의 몫이다.
+    fn carry_on(&mut self) {}
 }
 
 /// 오퍼레이터에 턴 임대를 알리는 길(실물 `LinkClient`).
@@ -94,6 +96,8 @@ struct Entry {
     transcripts: BTreeSet<PathBuf>,
     /// 턴이 끝난 뒤에 찾은 기록(codex·opencode·kilo) — 같은 길이로 가린다.
     late: BTreeSet<LateRecord>,
+    /// 시도가 쓴 가림 바늘 — 임대 폴더에 없는 값(키의 추가 설정)도 놓을 때 가리게.
+    needles: Vec<String>,
     /// X5c·H6 — 서버가 이 임대에 고른 하네스·모델·effort(`lease.harness`·`lease.model`·`lease.effort`). 옛 서버·off 면 없다.
     pick: LeasePick,
     /// N2 — 턴 시작에 뜬 작업 폴더 지문. 놓을 때 다시 떠 견준다.
@@ -124,6 +128,8 @@ impl LeasePick {
 #[derive(Default)]
 pub struct LeaseBook {
     map: Mutex<HashMap<String, Entry>>,
+    /// 받아 둔 임대가 만료돼 새로 청하는 중인 멘션 — 못 받으면 실패 글이 「만료」라고 적는다. 새로 받거나 놓으면 지운다.
+    expired: Mutex<BTreeSet<String>>,
     life: Option<LeaseLife>,
 }
 
@@ -131,6 +137,7 @@ impl LeaseBook {
     pub fn with_life(life: LeaseLife) -> Self {
         Self {
             map: Mutex::default(),
+            expired: Mutex::default(),
             life: Some(life),
         }
     }
@@ -138,10 +145,26 @@ impl LeaseBook {
         // 맵 조작 도중 패닉하지 않는다 — 독이 들어도 값은 쓸 만하다(놓기를 멈추면 임대가 남는다).
         self.map.lock().unwrap_or_else(|p| p.into_inner())
     }
+    fn expired(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.expired.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// 만료된 임대를 장부에서 뺀다 — 박동을 멈추고 기록을 가린다. **끝 알림은 보내지 않는다**: 서버는 끝난 임대의 부름에 다시
+    /// 주지 않으므로, 끝을 알리면 새로 받을 길이 막힌다.
+    pub fn expire(&self, cause: &str) {
+        self.release_marked(cause);
+        self.expired().insert(cause.to_string());
+    }
+    /// 이 멘션이 만료 뒤 새 임대를 받지 못한 채인가.
+    pub fn is_expired(&self, cause: &str) -> bool {
+        self.expired().contains(cause)
+    }
     pub fn get(&self, cause: &str) -> Option<Booked> {
         self.map().get(cause).map(|e| e.booked)
     }
     fn put(&self, cause: &str, b: Booked, lease_id: Option<&str>) {
+        if b == Booked::Held {
+            self.expired().remove(cause);
+        }
         let beat = match (b, &self.life) {
             (Booked::Held, Some(l)) => {
                 let (f, c) = (Arc::clone(&l.beat), cause.to_string());
@@ -160,6 +183,7 @@ impl LeaseBook {
                 lease_id: lease_id.map(str::to_string),
                 transcripts: BTreeSet::new(),
                 late: BTreeSet::new(),
+                needles: Vec::new(),
                 pick: LeasePick::default(),
                 workdir: None,
             },
@@ -201,6 +225,13 @@ impl LeaseBook {
             e.late.insert(r);
         }
     }
+    /// 이 멘션의 시도가 쓴 가림 바늘을 더한다 — 놓을 때 늦게 쓰인 줄까지 같은 값으로 가린다.
+    pub fn note_needles(&self, cause: &str, needles: &[String]) {
+        if let Some(e) = self.map().get_mut(cause) {
+            let had = std::mem::take(&mut e.needles);
+            e.needles = merge_needles([had, needles.to_vec()]);
+        }
+    }
     /// 그 멘션이 받은 임대 id — 받은 임대(`Held`)일 때만. 턴 토큰 줄의 꼬리표(F1c-5)이지 토큰이 아니다.
     pub fn lease_id(&self, cause: &str) -> Option<String> {
         let m = self.map();
@@ -239,6 +270,7 @@ impl LeaseBook {
     /// [`LeaseBook::release`] 에 작업 폴더가 달라졌는지(N2, `None` = 모름·안 떴음)를 더한 것. 지문은 기록을 가리기 **전에** 다시
     /// 뜬다(그 턴이 만든 worktree 를 기록에서 읽는다). 경로·지문은 돌려주지 않는다 — 한 칸만.
     pub fn release_marked(&self, cause: &str) -> (bool, Option<bool>) {
+        self.expired().remove(cause);
         let Some(mut e) = self.map().remove(cause) else {
             return (false, None);
         };
@@ -274,6 +306,7 @@ impl LeaseBook {
             lease_needles(&root.join(id)),
             LinkSecrets::read("", Some(root)).needles(),
             labeled_needles(&paths),
+            e.needles.clone(),
         ]);
         let late: Vec<LateRecord> = e.late.iter().cloned().collect();
         late_records::scrub("임대 끝", &late, &needles);
@@ -427,6 +460,10 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         self.cause = Some(cause.to_string());
         self.log("턴 임대를 받아 오퍼레이터에 맡겼다");
     }
+    fn lease_expired(&mut self, cause: &str) {
+        self.book.expire(cause);
+        self.cause = Some(cause.to_string());
+    }
     fn prior_harness(&self, cause: &str) -> Option<crate::adapter::AgentHarness> {
         self.book.harness(cause)
     }
@@ -446,6 +483,7 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
         match self.book.get(cause) {
             Some(Booked::TooOld) => NoLeaseWhy::CallTooOld,
             Some(Booked::Held) => NoLeaseWhy::Lost,
+            Some(Booked::Declined) | None if self.book.is_expired(cause) => NoLeaseWhy::Expired,
             Some(Booked::Declined) | None => NoLeaseWhy::Unknown,
         }
     }
@@ -471,6 +509,9 @@ impl<O: LeaseHandoff, S: SchedulerHooks> MentionHooks for LinkHooks<'_, O, S> {
     }
     fn turn_ended(&mut self, thread_key: &str, mention_id: &str) {
         self.scheduler.turn_ended(thread_key, mention_id);
+    }
+    fn carry_on(&mut self) {
+        self.scheduler.carry_on();
     }
     fn log(&mut self, line: &str) {
         eprintln!("[mentionScheduler] {}: {line}", self.key);
