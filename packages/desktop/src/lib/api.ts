@@ -2350,6 +2350,16 @@ export class ApiClient {
     return this.req('POST', `/skills/${encodeURIComponent(slug)}/approve`, { body });
   }
 
+  /** 설정을 맡은 에이전트가 바로 쓴 본문을 읽고 확인한다. `body` 는 화면에서 본 본문이고, 그 사이 바뀌었으면 409 `skill_changed` 다. */
+  confirmSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/confirm`, { body });
+  }
+
+  /** 남아 있는 이전 판으로 돌린다. `seen` 은 화면에서 본 지금 본문이고, `body` 는 전부를 보고 고른 돌아갈 본문이다. */
+  restoreSkill(slug: string, seen: string, body: string): Promise<{ slug: string }> {
+    return this.req('POST', `/skills/${encodeURIComponent(slug)}/restore`, { seen, body });
+  }
+
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {
     return this.req('DELETE', `/skills/${encodeURIComponent(slug)}`);

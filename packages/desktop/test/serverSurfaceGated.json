@@ -84,6 +84,8 @@
   "POST /setting-changes/withhold": "0.5.999",
   "POST /shared-instructions/preview": "0.5.597",
   "POST /shared-instructions/revert": "0.5.590",
+  "POST /skills/:p/confirm": "0.5.999",
+  "POST /skills/:p/restore": "0.5.999",
   "POST /threads/:p/continuation": "0.5.517",
   "PUT /accounts/:p/setting-delegate": "0.5.999",
   "PUT /accounts/agents/:p/allowed-operators/:p": "0.5.230",

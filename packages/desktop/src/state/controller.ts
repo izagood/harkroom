@@ -4366,6 +4366,9 @@ export class Controller {
     return this.api.approveSkill(slug, body);
   }
 
+  confirmSkill(slug: string, body: string) { return this.api.confirmSkill(slug, body); }
+  restoreSkill(slug: string, seen: string, body: string) { return this.api.restoreSkill(slug, seen, body); }
+
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {
     return this.api.disableSkill(slug);
