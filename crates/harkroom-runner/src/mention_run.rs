@@ -241,6 +241,17 @@ enum BodyStep {
     Rebuild,
 }
 
+/// 띄우지 않은 채 사람의 [중단] 으로 닫는다 — 「중단했다」 글 한 번·읽음·임대 놓기.
+pub(crate) fn settle_canceled(
+    ledger: &mut Ledger,
+    deps: &mut dyn SettleDeps,
+    lead: i64,
+    tried: u32,
+) {
+    ledger.lease_settled(lead);
+    settle(ledger, deps, lead, tried, TurnEnd::Canceled, false, false);
+}
+
 /// 멘션 자리가 쥔 접힘 신호 셋([`run_one_with`]).
 struct Signals<'a> {
     stopped: &'a dyn Fn() -> bool,
@@ -271,6 +282,16 @@ where
     let mention_id = target.mention_id.clone();
     let lane = deps.lane(&launch.thread_key, &launch.anchor);
     let state = deps.acquire_lease(&mention_id);
+    // 임대 판정이 이 턴을 미루거나 다시 짓게 할 참이면 그 전에 [중단] 을 본다 — 미루면 자리가 닫히며 표지도 사라져, 다시 뜬 턴은
+    // 중단된 줄 모른다. 띄우는 답은 띄우기 관문이 본다. 다른 기기가 돌리는 중이면 그 기기의 것이라 여기서 닫지 않는다.
+    if !matches!(
+        state,
+        LeaseState::Ready | LeaseState::Declined | LeaseState::HeldElsewhere
+    ) && (signals.human_canceled)()
+    {
+        settle_canceled(&mut lock(ledger), deps, lead, tried);
+        return BodyStep::Ended;
+    }
     match lease_gate(&mut lock(ledger), deps, lead, tried, state) {
         LeaseGate::Run => {}
         LeaseGate::Rebuild => return BodyStep::Rebuild,

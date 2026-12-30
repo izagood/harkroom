@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::adapter::AgentHarness;
 use crate::mention_admit::Launch;
-use crate::mention_call::{CallInputs, Guarded, run_mention_guarded};
+use crate::mention_call::{CallInputs, Guarded, close_canceled, run_mention_guarded};
 use crate::mention_clients::{AgentClients, AgentLink};
 use crate::mention_hooks::{LeaseBook, SchedulerHooks};
 use crate::mention_inputs::{MentionReads, SystemContext, read_mention, system_inputs};
@@ -99,6 +99,8 @@ pub enum BodyEnd {
     DefinitionUnreadable,
     /// 띄우기 전 준비(읽기·지시문 입력·짓개)가 패닉했다 — 정의 못 읽음과 같이 놓았다.
     PreparePanicked,
+    /// 다시 짓던 준비가 실패했는데 그 사이 사람이 [중단] 했다 — 중단으로 닫았다(다시 띄우지 않는다).
+    Canceled,
 }
 
 /// 띄우지 않고 끝낼 때의 정리(정의 못 읽음·준비 패닉): 장부에서 그 멘션을 놓고(시도 기록은 남는다, 읽음 처리 없음 — 다음
@@ -148,6 +150,25 @@ struct Kept {
     /// 그 세션을 연 하네스 — 다시 지은 하네스가 다르면 새 세션을 연다(자리는 그대로).
     harness: AgentHarness,
     slot: MentionSlot,
+}
+
+/// 준비가 실패한 끝 — 이어 쥔 자리에 사람의 [중단] 이 와 있으면 중단으로 닫고(놓기만 하면 표지가 자리와 함께 사라져 다음 폴이 다시
+/// 띄운다), 아니면 놓고 다음 폴에 맡긴다. 자리는 다 놓은 뒤에 닫힌다.
+fn end_unprepared<L: AgentLink, M>(
+    sh: &BodyShared<L, M>,
+    launch: Launch,
+    kept: Option<Kept>,
+    end: BodyEnd,
+) -> Step {
+    if kept
+        .as_ref()
+        .is_some_and(|k| k.slot.slot().human_canceled())
+    {
+        close_canceled(&sh.ledger, &sh.book, &sh.clients, launch, sh.sched.clone());
+        return Step::End(BodyEnd::Canceled);
+    }
+    give_back(sh, launch);
+    Step::End(end)
 }
 
 /// 짓고 돌리기 한 번의 끝.
@@ -229,19 +250,17 @@ where
         }
         Ok(None) => {
             eprintln!(
-                "[mentionScheduler] {}: 정의를 못 읽어 띄우지 않는다 — 장부·임대·자리를 놓고 다음 폴에 다시 받는다",
+                "[mentionScheduler] {}: 정의를 못 읽어 띄우지 않는다 — 장부·임대·자리를 놓는다",
                 launch.thread_key
             );
-            give_back(sh, launch);
-            Step::End(BodyEnd::DefinitionUnreadable)
+            end_unprepared(sh, launch, kept, BodyEnd::DefinitionUnreadable)
         }
         Err(_) => {
             eprintln!(
-                "[mentionScheduler] {}: 띄우기 전 준비가 패닉했다 — 장부·임대·자리를 놓고 다음 폴에 다시 받는다",
+                "[mentionScheduler] {}: 띄우기 전 준비가 패닉했다 — 장부·임대·자리를 놓는다",
                 launch.thread_key
             );
-            give_back(sh, launch);
-            Step::End(BodyEnd::PreparePanicked)
+            end_unprepared(sh, launch, kept, BodyEnd::PreparePanicked)
         }
     }
 }

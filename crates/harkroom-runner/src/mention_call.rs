@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::mention_admit::Launch;
 use crate::mention_clients::{AgentClients, AgentLink};
-use crate::mention_deps::{LaneFn, MentionDeps};
+use crate::mention_deps::{LaneFn, MentionDeps, MentionHooks};
 use crate::mention_hooks::{LeaseBook, LinkHooks, SchedulerHooks};
 use crate::mention_ledger::Ledger;
 use crate::mention_parts::{AfterCtx, AfterFn, MentionParts, WatchLoopFn};
-use crate::mention_run::{Carried, run_mention_held};
+use crate::mention_run::{Carried, run_mention_held, settle_canceled};
 use crate::mention_sched::OnceRelease;
 use crate::mention_target::build_mention_target;
 use crate::mention_watch::{MentionWatchInputs, mention_watch_loop};
@@ -446,6 +446,78 @@ where
         .release(lead, &thread_key);
     eprintln!("[mentionScheduler] {thread_key}: 멘션 실행이 패닉했다 — 장부를 정리했다");
     Guarded::Panicked
+}
+
+/// 다시 짓던 준비가 실패했는데 그 사이 사람이 [중단] 했다 — 띄우지 않고 중단으로 닫는다(「중단했다」 글·읽음·턴 임대 놓기, 그 뒤
+/// 장부·스레드 임대·자리·턴 끝을 한 번씩). 재료(`CallInputs`)가 없을 때의 길이라 계정 축도 임대 청하기도 없다. 패닉하지 않는다.
+pub fn close_canceled<L, H>(
+    ledger: &Mutex<Ledger>,
+    book: &LeaseBook,
+    clients: &AgentClients<L>,
+    mut launch: Launch,
+    sched: H,
+) where
+    L: AgentLink,
+    H: SchedulerHooks,
+{
+    let (lead, tried) = (launch.lead_id(), launch.tried);
+    let thread_key = launch.thread_key.clone();
+    let target = build_mention_target(
+        &launch.lead_entry,
+        &launch.lead_mention,
+        &launch.anchor,
+        &launch.bundled,
+    );
+    let mut sched = OnceRelease::new(sched, &thread_key, launch.slot_held, &target.mention_id);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let log = |line: &str| eprintln!("[mentionScheduler] {thread_key}: {line}");
+        let mut hooks = LinkHooks::new(
+            clients.operator(),
+            book,
+            NoSched,
+            thread_key.clone(),
+            crate::call_maker::now_u64,
+        );
+        // 앞 시도가 받은 임대를 이 결말이 놓게 잇는다.
+        let _ = hooks.prior_lease(&target.mention_id);
+        let mut deps = MentionDeps::new(
+            clients.link_io(None, Some(&thread_key), None, &log),
+            hooks,
+            target.channel_id.clone(),
+            Some(target.thread_root_id.clone()),
+            target.mention_id.clone(),
+            Box::new(|_: &str, _: &str| Vec::new()),
+        );
+        let mut l = ledger.lock().unwrap_or_else(|p| p.into_inner());
+        settle_canceled(&mut l, &mut deps, lead, tried);
+    }));
+    if r.is_err() {
+        eprintln!("[mentionScheduler] {thread_key}: 중단으로 닫다가 패닉했다 — 장부를 정리한다");
+    }
+    ledger
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .release(lead, &thread_key);
+    // 자리 놓기 → 턴 끝(정본 차례). 두 클로저가 같은 고리를 빌리지 않게 턴 끝은 따로 부른다.
+    let mut ended = None;
+    launch.release_holds(&mut |k| sched.release_slot(k), &mut |k, m| {
+        ended = Some((k.to_string(), m.to_string()));
+    });
+    if let Some((k, m)) = ended {
+        sched.turn_ended(&k, &m);
+    }
+}
+
+/// 결말만 내는 자리의 빈 스케줄러 고리 — 자리·턴 끝은 [`close_canceled`] 가 직접 놓는다.
+struct NoSched;
+
+impl SchedulerHooks for NoSched {
+    fn notice_fenced(&mut self, _thread_key: &str) {}
+    fn turn_outcome(&mut self, _ok: bool) {}
+    fn stop_requested(&mut self, _at: &str) {}
+    fn executable_missing(&mut self) {}
+    fn release_slot(&mut self, _thread_key: &str) {}
+    fn turn_ended(&mut self, _thread_key: &str, _mention_id: &str) {}
 }
 
 #[cfg(test)]

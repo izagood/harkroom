@@ -40,6 +40,10 @@ struct Link {
     leases: AtomicU32,
     /// 오퍼레이터에 간 임대 끝 알림 수.
     lease_ends: AtomicU32,
+    /// 정의를 읽을 때마다 부른다(시험이 그 순간에 끼어든다).
+    on_config: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// 부른 MCP 도구 이름.
+    tools: Mutex<Vec<String>>,
 }
 
 fn link(def_ok: bool) -> &'static Link {
@@ -52,6 +56,8 @@ fn link_with(def_ok: bool, lease_model: Option<&'static str>) -> &'static Link {
         lease_model,
         leases: AtomicU32::new(0),
         lease_ends: AtomicU32::new(0),
+        on_config: std::sync::OnceLock::new(),
+        tools: Mutex::default(),
     }))
 }
 
@@ -59,6 +65,9 @@ impl RunnerLink for &'static Link {
     fn request(&self, req: LinkRequest) -> RunnerLinkResponse {
         match req {
             LinkRequest::Http { path, .. } => {
+                if let ("/agent/config", Some(f)) = (path.as_str(), self.on_config.get()) {
+                    f();
+                }
                 let (status, body) = match path.as_str() {
                     "/agent/config" if !self.def_ok.load(Ordering::SeqCst) => (500, json!({})),
                     "/agent/config" => (200, json!({"instructions": "지시"})),
@@ -95,6 +104,7 @@ impl RunnerLink for &'static Link {
                         "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "serverInfo": {"name":"s","version":"1"}}})],
                     ("tools/call", Some(id)) => {
                         let name = payload["params"]["name"].as_str().unwrap_or("");
+                        self.tools.lock().unwrap().push(name.to_string());
                         if name == "message.read" {
                             vec![json!({"jsonrpc":"2.0","id":id,"result":{
                                 "content":[{"type":"text","text":"SERVER_ERROR"}], "isError": true}})]
@@ -643,4 +653,74 @@ fn endless_mismatch_stops_rebuilding_in_place() {
     let ledger = sh.ledger.lock().unwrap();
     assert!(ledger.holding_entries().is_empty());
     assert!(ledger.attempt(7).unwrap().not_before > 0, "미뤘다");
+}
+
+/// 다시 짓는 사이 [중단] 이 왔는데 그 준비가 실패하거나(정의 못 읽음·패닉) 바로 짓기를 다 써서 미룰 참이어도, 중단으로 닫힌다 —
+/// 「중단했다」 글·읽음 각 한 번, 임대·자리·턴 끝도 한 번씩, 다시 띄울 기록 없음.
+#[test]
+fn human_cancel_survives_a_failed_or_deferred_rebuild() {
+    for case in ["unreadable", "panic", "deferred"] {
+        let l = link_with(true, Some("m-key"));
+        let mut m = maker(&format!("cancel-{case}"));
+        m.built = Some(case != "deferred");
+        let (sh, rx) = shared(l, m);
+        let sh = {
+            let mut sh = Arc::into_inner(sh).unwrap();
+            let slots = sh.slots.clone();
+            if case == "unreadable" {
+                let set = l.on_config.set(Box::new(move || {
+                    // 자리가 열려 있으면(= 다시 짓는 중) 중단하고, 이번 읽기부터 실패시킨다.
+                    if slots.cancel("m7", "human-1") {
+                        l.def_ok.store(false, Ordering::SeqCst);
+                    }
+                }));
+                assert!(set.is_ok());
+            } else {
+                let builds = AtomicU32::new(0);
+                sh.maker.on_build = Some(Box::new(move |_| {
+                    let n = builds.fetch_add(1, Ordering::SeqCst);
+                    if case == "panic" && n == 1 {
+                        assert!(slots.cancel("m7", "human-1"));
+                        panic!("짓개 패닉(시험)");
+                    }
+                    if case == "deferred" && n == crate::mention_ledger::REBUILD_FAST_MAX {
+                        assert!(slots.cancel("m7", "human-1"));
+                    }
+                }));
+            }
+            Arc::new(sh)
+        };
+        let released = Arc::new(AtomicU32::new(0));
+        let claim = Box::new(Claim(Arc::clone(&released)));
+        let launch = launch_in(&sh, 7, "m7", "t", Some(claim));
+        let want = if case == "deferred" {
+            BodyEnd::Ran { panicked: false }
+        } else {
+            BodyEnd::Canceled
+        };
+        assert_eq!(run_body::<_, Sink, _>(&sh, launch), want, "{case}");
+
+        let tools = l.tools.lock().unwrap().clone();
+        let count = |n: &str| tools.iter().filter(|t| *t == n).count();
+        assert_eq!(count("message.fail"), 1, "{case}: 중단 글 {tools:?}");
+        assert_eq!(count("inbox.read"), 1, "{case}: 읽음 {tools:?}");
+        assert_eq!(l.leases.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(l.lease_ends.load(Ordering::SeqCst), 1, "{case}: 턴 임대");
+        assert!(sh.book.is_empty(), "{case}");
+        assert_eq!(released.load(Ordering::SeqCst), 1, "{case}: 스레드 임대");
+        let ev: Vec<SchedEvent> = rx
+            .try_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    SchedEvent::SlotReleased(_) | SchedEvent::TurnEnded { .. }
+                )
+            })
+            .collect();
+        assert_eq!(ev.len(), 2, "{case}: 자리 1·턴 끝 1 {ev:?}");
+        let ledger = sh.ledger.lock().unwrap();
+        assert!(!ledger.thread_in_flight("c:t"), "{case}");
+        assert!(ledger.attempt(7).is_none(), "{case}: 다시 띄울 기록 없음");
+        assert!(!sh.slots.is_open("m7"), "{case}");
+    }
 }
