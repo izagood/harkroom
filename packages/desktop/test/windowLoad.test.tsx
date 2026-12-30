@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, act } from '@testing-library/react';
-import { useActiveStore as useAppStore, useCommunityRegistry } from '../src/state/communities';
+import { resetCommunityRegistry, useActiveStore as useAppStore, useCommunityRegistry } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { AppWindowsHost } from '../src/components/AppWindowsHost';
@@ -47,6 +47,7 @@ function controller(loadThreadForWindow: (c: string, r: string) => Promise<boole
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetCommunityRegistry();
   vi.spyOn(Math, 'random').mockReturnValue(0);
   usePrefsStore.getState().setLocale('ko');
   resetAppWindowsForTest();
@@ -171,6 +172,63 @@ describe.each(kinds)('$kind 창이 글을 못 받을 때', ({ kind, body }) => {
     act(() => { wins[0]!.close(); });
     await tick(600_000);
     expect(c.loadThreadForWindow).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** 창 닫기가 늦게 끝나는 사이(실물은 네이티브 창 닫기를 거친다) 옛 창의 읽기가 옮겨 간 서버로 가면 안 된다. */
+describe.each(kinds)('$kind 창 — 다른 커뮤니티로 옮길 때', ({ kind }) => {
+  const setup = (load: () => Promise<boolean>) => {
+    setWindowOpener({ open: () => {
+      const w = fakeWin();
+      const close = w.close;
+      w.close = () => { setTimeout(close, 50); };
+      wins.push(w);
+      return w as unknown as Window;
+    } });
+    const homeId = useCommunityRegistry.getState().activeId;
+    const home = controller(load);
+    const other = { ...home, loadThreadForWindow: vi.fn(async () => true), loadThreadPlan: vi.fn(async () => null) };
+    const otherEntry = useCommunityRegistry.getState().register({ baseUrl: 'https://other.example.com', controller: other as unknown as Controller });
+    otherEntry.store.getState().set({ me: acc('u9', 'admin'), connected: true });
+    render(<AppWindowsHost />);
+    const open = (rootId: string, communityId: string | null = homeId) => act(() => { openAppWindow({ kind, channelId: 'c1', rootId }, { communityId, restored: true }); });
+    const move = () => act(() => { useCommunityRegistry.getState().setActive(otherEntry.id); });
+    const untouched = () => { expect(other.loadThreadForWindow).not.toHaveBeenCalled(); expect(other.loadThreadPlan).not.toHaveBeenCalled(); };
+    return { home, open, move, untouched };
+  };
+  const fail = async () => { throw new ApiError(500, 'internal', 'x'); };
+
+  it.each([['커뮤니티를 아는 창', undefined], ['커뮤니티를 모르는 창(뜰 때의 활성 것)', null]])('재시도 시각이 와도 읽지 않는다 — %s', async (_n, communityId) => {
+    const { home, open, move, untouched } = setup(fail);
+    open('m1', communityId);
+    await tick(WINDOW_RETRY_DELAYS_MS[0]! - 10);
+    move();
+    await tick(600_000);
+    untouched();
+    expect(home.loadThreadForWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('끊긴 커뮤니티에서 이어진 커뮤니티로 옮긴 것을 「다시 이어짐」으로 읽지 않는다', async () => {
+    const { home, open, move, untouched } = setup(fail);
+    open('m1');
+    await tick();
+    act(() => { useAppStore.getState().set({ connected: false }); });
+    move();
+    await tick(600_000);
+    untouched();
+    expect(home.loadThreadForWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('줄에 서 있던 읽기는 걷고, 이미 나간 읽기의 뒷일도 제 커뮤니티로 간다', async () => {
+    const { home, open, move, untouched } = setup(() => new Promise((r) => { setTimeout(() => r(true), 20); }));
+    for (const id of ['m1', 'r1', 'r2', 'r3']) open(id);
+    await tick(10);
+    expect(home.loadThreadForWindow).toHaveBeenCalledTimes(2);
+    move();
+    await tick(600_000);
+    untouched();
+    expect(home.loadThreadForWindow).toHaveBeenCalledTimes(2);
+    if (kind === 'plan') expect(home.loadThreadPlan).toHaveBeenCalledWith('m1');
   });
 });
 

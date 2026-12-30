@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useActiveStore, useCommunityRegistry } from '../state/communities';
-import { getController } from '../state/controller';
+import { getCommunityController, useActiveStore, useCommunityRegistry, type AppStore } from '../state/communities';
+import { getController, type Controller } from '../state/controller';
 import { WindowViewProvider, useLocalPreview, useLocalTerminal, type WindowView } from '../state/windowView';
 import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import {
@@ -103,31 +103,36 @@ function AppWindowPortal({ entry }: { entry: AppWindowEntry }) {
   );
 }
 
+/** 창이 속한 커뮤니티의 컨트롤러와 스토어 — 활성 커뮤니티가 바뀌어도 그대로다. */
+interface WindowHome { controller: Controller; store: AppStore }
+
 /**
  * 창의 글을 받는다(`lib/windowLoad.ts`). 창의 정체(채널·뿌리)가 그대로면 다시 받지 않는다 — `read` 는 처음 것을 쓴다.
  * 복원 목록에서 빼는 것은 서버가 **없다고 답했을 때만**이다. 일시적인 실패나 권한 없음으로 빼면 다음에 켤 때 창이 사라진다.
+ *
+ * 읽기는 **창이 속한 커뮤니티로만** 간다. 재시도와 차례는 나중에 돌고, 커뮤니티를 옮기면 옛 창은 조금 늦게 닫힌다 — 그 사이
+ * 활성 커뮤니티의 컨트롤러로 읽으면 이 창의 채널·스레드 id 가 다른 서버로 간다. 커뮤니티를 모르는 창은 뜰 때의 활성 것으로 정한다.
  */
-function useWindowLoad(entry: AppWindowEntry, channelId: string, rootId: string, read: () => Promise<boolean>): { load: WindowLoadState; retry: () => void } {
+function useWindowLoad(entry: AppWindowEntry, channelId: string, rootId: string, read: (home: WindowHome) => Promise<boolean>): { load: WindowLoadState; retry: () => void } {
   const [load, setLoad] = useState<WindowLoadState>({ kind: 'loading' });
+  const [homeId] = useState(() => entry.communityId ?? useCommunityRegistry.getState().activeId);
+  const away = useCommunityRegistry((s) => s.activeId !== homeId);
   const current = useRef<WindowLoad | null>(null);
   useEffect(() => {
+    const store = useCommunityRegistry.getState().entries.find((e) => e.id === homeId)?.store;
+    // 옮겨 갔거나 지운 커뮤니티의 창은 곧 닫힌다 — 더 받지 않는다.
+    if (away || !store) return;
     setLoad({ kind: 'loading' });
     const job = startWindowLoad({
-      load: read,
+      load: async () => read({ controller: getCommunityController(homeId), store }),
       inLine: entry.restored === true,
       onState: (s) => { setLoad(s); if (s.kind === 'gone') markAppWindowGone(entry.key); },
     });
     current.current = job;
-    return () => { job.stop(); current.current = null; };
+    const unsubscribe = store.subscribe((s, prev) => { if (s.connected && !prev.connected) job.reconnected(); });
+    return () => { unsubscribe(); job.stop(); current.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 위 주석
-  }, [channelId, rootId]);
-
-  const connected = useActiveStore((s) => s.connected);
-  const was = useRef(connected);
-  useEffect(() => {
-    if (connected && !was.current) current.current?.reconnected();
-    was.current = connected;
-  }, [connected]);
+  }, [channelId, rootId, homeId, away]);
 
   return { load, retry: () => current.current?.retry() };
 }
@@ -167,7 +172,7 @@ function ArtifactWindow({ entry }: { entry: AppWindowEntry }) {
 /** 스레드 창(420×680): 패널과 같은 화면·입력창이 창을 채운다(판 3). */
 function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; channelId: string; rootId: string }) {
   const t = useT();
-  const { load, retry } = useWindowLoad(entry, channelId, rootId, () => getController().loadThreadForWindow(channelId, rootId));
+  const { load, retry } = useWindowLoad(entry, channelId, rootId, ({ controller }) => controller.loadThreadForWindow(channelId, rootId));
 
   useWindowTitle(entry, channelId, rootId);
   useReadWhenFocused(entry, channelId, rootId);
@@ -211,12 +216,12 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
  */
 function PlanWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; channelId: string; rootId: string }) {
   const t = useT();
-  const { load, retry } = useWindowLoad(entry, channelId, rootId, async () => {
-    if (!(await getController().loadThreadForWindow(channelId, rootId))) return false;
+  const { load, retry } = useWindowLoad(entry, channelId, rootId, async ({ controller, store }) => {
+    if (!(await controller.loadThreadForWindow(channelId, rootId))) return false;
     // 처음 받는 판도 여기서 받는다 — `usePlanSync` 는 실패를 삼켜서, 판만 실패하면 창이 「불러오는 중」에 멈춘다.
-    const s = useActiveStore.getState();
+    const s = store.getState();
     const row = (s.messages[channelId] ?? []).find((m) => m.id === rootId);
-    if (planTone(row?.planProgress) !== 'empty' && !s.threadPlans[rootId]) await getController().loadThreadPlan(rootId);
+    if (planTone(row?.planProgress) !== 'empty' && !s.threadPlans[rootId]) await controller.loadThreadPlan(rootId);
     return true;
   });
   const ok = load.kind === 'ok';
