@@ -996,3 +996,47 @@ async fn a_device_without_a_login_moves_on_to_the_key_for_a_short_while() {
     .await;
     assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
 }
+
+/// 기기 로그인 줄 하나뿐인 에이전트 — 알림 뒤 같은 부름을 다시 띄워도 기다리거나 「설정이 잘못됨」으로 막히지 않고 로그인 줄을 그대로
+/// 받는다. 그 턴이 또 로그인이 없다고 알려 러너가 까닭을 적은 실패 글로 끝낸다.
+#[tokio::test]
+async fn a_login_only_agent_gets_its_login_line_again_so_the_turn_can_say_why() {
+    let Some(x) = Shared::new().await else { return };
+    let bot = x.bot("sp-bot-loginonly", &[&x.l1]).await;
+    let local = one(
+        &x.pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    run(
+        &x.pool,
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.key],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update agent_exec_credential set credential_id = $3::uuid where agent_id = $1::uuid and credential_id = $2::uuid",
+        &[&bot, &x.line, &local],
+    )
+    .await;
+    let cause = x.call(&bot).await;
+    let (lease, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    assert!(
+        cl::report_quota(&x.pool, &lease, cl::RanOn::NoLogin, 0)
+            .await
+            .unwrap()
+    );
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+        &[&lease],
+    )
+    .await;
+    let (_, got) = x.turn(&bot, &x.l1, &cause).await.unwrap();
+    assert_eq!(got, local);
+    // 표지가 서 있는 동안의 새 부름도 같다.
+    assert_eq!(x.next(&bot, &x.l1).await, Ok(local));
+}
