@@ -706,6 +706,40 @@ async fn model_mismatch(
     })
 }
 
+/// 이 스레드의 턴에 지정된 연결을 끝내고, 「꼭 이 연결로」 때문에 못 돈 턴이면 (실패 글, 연결 줄 id). `refused` 는 러너가 자격 거절로
+/// 알린 실패인가 — 이미 시작한 턴은 그때만 이 까닭이다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+async fn turn_pick_failed(
+    w: &sqlx::PgPool,
+    agent: &str,
+    root: &str,
+    channel: &str,
+    refused: bool,
+) -> Option<(String, Option<String>)> {
+    use crate::core::{cred_tier, run_pick};
+    let read = async {
+        if !run_pick::on(agent) {
+            return Ok(None);
+        }
+        // 지우기 전에 까닭을 읽는다.
+        let miss = cred_tier::turn_miss_now(w, agent, root, channel).await?;
+        let Some(s) = run_pick::spend_on_fail(w, agent, root).await? else {
+            return Ok(None);
+        };
+        if !s.required || (s.started && !refused) {
+            return Ok(None);
+        }
+        let body = run_pick::fail_body(s.name.as_deref(), miss);
+        Ok::<_, sqlx::Error>(Some((body, s.credential_id)))
+    };
+    read.await.unwrap_or_else(|e| {
+        eprintln!(
+            "message.fail: turn credential pick read failed ({})",
+            crate::db_trace::kind(&e)
+        );
+        None
+    })
+}
+
 /// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다. `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지
 /// 않은 것일 때만 있다.
 fn put_model_mismatch(
@@ -976,6 +1010,24 @@ pub async fn answer_fail(
         f.args.post.body = crate::core::model_pair::fail_body(&name, &m);
         put_credential(&mut meta, &id);
         put_model_mismatch(&mut meta, &name, &m);
+    }
+    // 턴에 지정한 연결은 그 턴이 실패로 끝나면 함께 끝난다. 「꼭 이 연결로」 때문에 못 돈 것이면 그 까닭을 적는다.
+    if operator
+        && me.kind == "agent"
+        && let Some(root) = f.args.post.thread_root.clone()
+        && let Some((body, line)) = turn_pick_failed(
+            &st.write,
+            &me.id,
+            &root,
+            &f.args.channel,
+            f.lane_code == Some("combo_unusable"),
+        )
+        .await
+    {
+        f.args.post.body = body;
+        if let Some(c) = line {
+            put_credential(&mut meta, &c);
+        }
     }
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리

@@ -9,6 +9,7 @@
 //! | `DELETE /exec/credentials/{id}` | `key` = 그 비밀의 소유자 · `pool` = 그 오퍼레이터의 소유자나 관리자 |
 //! | `GET /exec/agents/{agentId}/credentials` | 사람 |
 //! | `PUT`·`DELETE /exec/agents/{agentId}/credentials/{credentialId}` · `PUT …/default` | 그 에이전트의 소유자 |
+//! | `GET`·`PUT /exec/agents/{agentId}/credential-preference` (`{ "kind" }` 선호 연결 종류) | 읽기 = 그 에이전트의 소유자·관리자 · 쓰기 = 그 에이전트의 소유자 · `HARKROOM_RUN_PICK` 이 꺼져 있으면 409 `preference_off` |
 //! | `GET`·`PUT /exec/agents/{agentId}/credentials/tiers` (X7 단계) · `…/credential-tiers` (P3 그룹) | 읽기 = 그 에이전트의 소유자·관리자 · 쓰기 = 그 에이전트의 소유자(관리자도 못 함) · 단계 고르기(`HARKROOM_CRED_TIER=on`)일 때만 — 아니면 409 `tier_off` |
 //! | `GET /exec/agents/{agentId}/lines` (AG1 줄 상태) | 그 에이전트의 소유자·관리자 · 읽기 GRANT 가 다 있을 때만 붙는다 |
 //!
@@ -267,6 +268,120 @@ pub async fn set_model(
     }
 }
 
+fn preference_off() -> Response {
+    crate::directory::json_err(
+        StatusCode::CONFLICT,
+        "preference_off",
+        "connection preference is not on",
+    )
+}
+
+/// 에이전트의 선호 연결 종류 읽기([`super::run_pick`]) — 문은 단계 읽기와 같다. `allowed` 는 허용 목록에 있는 그 종류의 줄 수다:
+/// 0 이면 그 종류를 골라도 쓸 줄이 없다.
+pub async fn get_preference(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+) -> Response {
+    match preference(&st, &me, &auth, &agent_id).await {
+        Ok(Some(v)) => json_ok(StatusCode::OK, v),
+        Ok(None) => preference_off(),
+        Err(e) => fail(e),
+    }
+}
+
+/// 꺼져 있으면 `None`.
+async fn preference(
+    st: &ExecComboState,
+    me: &crate::auth::Account,
+    auth: &crate::auth::Auth,
+    agent_id: &str,
+) -> Result<Option<serde_json::Value>, ComboError> {
+    use super::run_pick::{self as rp, Kind};
+    let viewer = super::exec_combo::human(me, auth)?;
+    super::exec_combo::uuid(agent_id, "agentId")?;
+    let mine: bool = sqlx::query_scalar(rp::OWNER_SQL)
+        .bind(agent_id)
+        .bind(viewer)
+        .fetch_one(&st.write)
+        .await?;
+    if !mine && !super::exec_combo::can_manage(me, auth) {
+        return Err(ComboError::Forbidden);
+    }
+    if !rp::on(agent_id) {
+        return Ok(None);
+    }
+    let mut c = st.write.acquire().await?;
+    let kind = rp::load_kind(&mut c, agent_id).await?;
+    let lines: Vec<String> = sqlx::query_scalar(
+        "select c.kind from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+          where x.agent_id = $1::uuid",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut *c)
+    .await?;
+    let count = |k: Kind| {
+        lines
+            .iter()
+            .filter(|l| Kind::of_line(Some(l)) == Some(k))
+            .count()
+    };
+    Ok(Some(json!({
+        "kind": kind.map(Kind::tag),
+        "allowed": { "subscription": count(Kind::Subscription), "api_key": count(Kind::ApiKey) },
+    })))
+}
+
+/// 에이전트의 선호 연결 종류 정하기 `{ "kind": "subscription"|"api_key"|null }` — 그 에이전트의 주인만(관리자도 못 함).
+pub async fn set_preference(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::run_pick as rp;
+    let done = async {
+        let owner = super::exec_combo::human(&me, &auth)?;
+        super::exec_combo::uuid(&agent_id, "agentId")?;
+        if !rp::on(&agent_id) {
+            return Ok(None);
+        }
+        let kind = body_json(&raw).and_then(|b| parse_preference(&b))?;
+        if !rp::set_kind(&st.write, owner, &agent_id, kind).await? {
+            return Err(ComboError::Forbidden);
+        }
+        Ok(Some(kind))
+    }
+    .await;
+    match done {
+        Ok(Some(kind)) => {
+            let detail = json!({ "kind": kind.map(rp::Kind::tag) });
+            let action = "exec.credential.preference_set";
+            audit(&st, &parts, &me, action, &agent_id, detail).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(None) => preference_off(),
+        Err(e) => fail(e),
+    }
+}
+
+/// 본문은 `kind` 한 칸이다. `null` 은 「정하지 않음」이고, 칸이 없으면 받지 않는다.
+fn parse_preference(v: &serde_json::Value) -> Result<Option<super::run_pick::Kind>, ComboError> {
+    use serde_json::Value;
+    let o = v.as_object().ok_or(ComboError::Invalid("body"))?;
+    if o.len() != 1 {
+        return Err(ComboError::Invalid("body"));
+    }
+    match o.get("kind") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => super::run_pick::Kind::from_tag(s)
+            .map(Some)
+            .ok_or(ComboError::Invalid("kind")),
+        _ => Err(ComboError::Invalid("kind")),
+    }
+}
+
 /// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
 pub async fn set_order(
     State(st): St,
@@ -473,6 +588,14 @@ pub fn routes(
         .put("/exec/agents/{agentId}/credentials/tiers", set_tiers)
         .get("/exec/agents/{agentId}/credential-tiers", list_tier_groups)
         .put("/exec/agents/{agentId}/credential-tiers", set_tier_groups)
+        .get(
+            "/exec/agents/{agentId}/credential-preference",
+            get_preference,
+        )
+        .put(
+            "/exec/agents/{agentId}/credential-preference",
+            set_preference,
+        )
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,

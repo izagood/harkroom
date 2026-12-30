@@ -224,6 +224,8 @@ pub enum Denial {
     /// 남은 줄이 모두 그 턴의 모델을 쓸 수 없다([`super::cred_tier::settle_exhausted`]). 옛 러너는 모르는 코드를 「꽉 참」으로 읽고
     /// 계속 다시 물으므로 아는 코드로 낸다 — 모델과 연결 이름은 실패 글을 세울 때 서버가 적는다.
     ModelMismatch,
+    /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다([`super::run_pick`]). 까닭은 실패 글을 세울 때 서버가 적는다.
+    TurnPick,
 }
 
 impl Denial {
@@ -247,7 +249,8 @@ impl Denial {
             | Denial::KeyDevice
             | Denial::Unsupported
             | Denial::Unusable
-            | Denial::ModelMismatch => "combo_unusable",
+            | Denial::ModelMismatch
+            | Denial::TurnPick => "combo_unusable",
         }
     }
 
@@ -265,6 +268,7 @@ impl Denial {
             Denial::Unsupported => "unsupported",
             Denial::Unusable => "unusable",
             Denial::ModelMismatch => "model_mismatch",
+            Denial::TurnPick => "turn_pick",
         }
     }
 }
@@ -969,6 +973,7 @@ mod tests {
             Denial::Unsupported,
             Denial::Unusable,
             Denial::ModelMismatch,
+            Denial::TurnPick,
         ] {
             assert!(
                 [

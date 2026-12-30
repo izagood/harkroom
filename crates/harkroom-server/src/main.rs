@@ -4771,6 +4771,18 @@ async fn main() {
             ),
         }
     }
+    // 턴이 쓸 연결 고르기(336) — 표·권한이 없으면 스위치 `HARKROOM_RUN_PICK` 을 켜도 돌지 않는다. 단계 고르기(`HARKROOM_CRED_TIER=on`)도 켜져야 한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::run_pick;
+        match write::missing_in(w, run_pick::RUN_PICK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => run_pick::enable(),
+            Ok(m) => eprintln!("front: run pick not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: run pick not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;
