@@ -307,6 +307,7 @@ fn turn_files(root: &std::path::Path) -> (crate::turn_mcp_plan::TurnFiles, std::
         mcp_config_path: f.clone(),
         opencode_turn_config: None,
         owned_turn_config: None,
+        lane_shell_env: None,
     };
     (crate::turn_mcp_plan::TurnFiles::of(&plan, root, "t1"), f)
 }

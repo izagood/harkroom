@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, TurnKeyDelivery, turn_key_delivery_of};
+use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
 use crate::opencode_home::{opencode_dirs, opencode_lane_home};
 
@@ -457,7 +458,10 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
+        for (k, v) in lane
+            .iter()
+            .filter(|(k, _)| *k != LANE_LOCAL_ENV && *k != LANE_SHELL_ENV_FILE)
+        {
             // 커스텀 키 줄의 모델·추가 env 는 이름이 자유다(공용 규칙 `harkroom_proto::exec_key_env`) — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)
