@@ -317,7 +317,8 @@ async fn write(
             if let Some(chain) = want.get("pool") {
                 let (ids, tiers): (Vec<String>, Vec<i16>) = steps(chain).into_iter().unzip();
                 let before = setting_pool::chain(conn, id, &me.id).await?;
-                let wrote = setting_pool::write(conn, &me.id, id, &before, &ids, &tiers).await?;
+                let wrote =
+                    setting_pool::write(conn, me, &me.id, id, &before, &ids, &tiers).await?;
                 let wrote = wrote.map_err(no)?.ok_or_else(|| no("no_change"))?;
                 let after = setting_pool::chain_json(conn, id, &me.id).await?;
                 done.paused += wrote.paused;

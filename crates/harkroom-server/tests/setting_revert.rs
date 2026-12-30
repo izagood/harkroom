@@ -3,7 +3,7 @@ use axum::http::Method;
 use harkroom_server::core::mcp::settings::{CHANGE, enable, handle};
 use harkroom_server::core::{automation_speaker, grant_keep, setting_skill};
 use serde_json::{Value, json};
-use setting_world::{World, build};
+use setting_world::{World, build, give_again, grant, pause_records, paused_grant, paused_grants};
 
 mod common;
 mod setting_world;
@@ -402,4 +402,83 @@ async fn a_skill_goes_back_and_stays_unconfirmed_until_read_whole() {
         assert_eq!(s, want, "{seen} {body}: {b}");
     }
     assert_eq!(text(&x, state, "mine").await, "three|t");
+}
+
+#[tokio::test]
+async fn a_harness_that_comes_back_is_recorded_for_paused_grants() {
+    let Some(x) = world().await else { return };
+    let m = x.ready().await;
+    let id = &x.second.id;
+    x.run(
+        "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[id, &x.operator, &x.a.0.id],
+    )
+    .await;
+    let mut lines = Vec::new();
+    for (name, harness) in [("one", "claude-code"), ("two", "codex")] {
+        let line: String = sqlx::query_scalar(
+            "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+             values ($2, 'pool', array[$3::text], $1::uuid, $3, $2 || '-real') returning id::text",
+        )
+        .bind(&x.operator)
+        .bind(name)
+        .bind(harness)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        for sql in [
+            "insert into credential_presence(credential_id, operator_id) values ($1::uuid, $2::uuid)",
+            "update exec_credential set account_side = 'company' where id = $1::uuid and operator_id = $2::uuid",
+        ] {
+            x.run(sql, &[&line, &x.operator]).await;
+        }
+        lines.push(line);
+    }
+    x.run(
+        "insert into agent_exec_credential(agent_id, credential_id, position, tier, is_default) values ($1::uuid, $2::uuid, 0, 1, true)",
+        &[id, &lines[0]],
+    )
+    .await;
+    grant(&x, id).await;
+    let base = paused_grants(&x).await;
+
+    let to = json!({ "op": "pool", "agentId": id, "groups": [[lines[1]]] });
+    let row = applied(&x, &m, to).await;
+    assert_eq!(pause_records(&x, id).await.len(), 1);
+    let first = paused_grant(&x, &base, id).await;
+    // 기본 하네스를 바꾸면 옛 기본은 이 에이전트의 하네스에서 빠진다 — 되돌리면 새로 든다.
+    x.run(
+        "update agent_config set harness = 'codex' where account_id = $1::uuid",
+        &[id],
+    )
+    .await;
+    let shown = look(&x, &row).await;
+    let (s, b) = pick(&x, &row, &shown, &["pool"]).await;
+    assert_eq!(s, 200, "{b}");
+    let records = pause_records(&x, id).await;
+    assert_eq!(records.len(), 2);
+    let want = json!({ "reason": "definition_changed", "fields": ["harnesses"], "suspended": 0 });
+    assert_eq!(records[1], (x.a.0.id.clone(), want));
+    let (s, b) = give_again(&x, &base, id, &first["changes"][0]["at"]).await;
+    assert_eq!((s, &b["error"]["code"]), (409, &json!("changed_since")));
+
+    // 산 허락도 같다: 다시 허락한 뒤 또 새로 들면 멈추고 적는다.
+    let now = paused_grant(&x, &base, id).await;
+    assert_eq!(
+        give_again(&x, &base, id, &now["changes"][0]["at"]).await.0,
+        200
+    );
+    let to = json!({ "op": "pool", "agentId": id, "groups": [[lines[1]]] });
+    let row = applied(&x, &m, to).await;
+    assert_eq!(pause_records(&x, id).await.len(), 2);
+    x.run(
+        "delete from agent_harness where agent_id = $1::uuid and harness = 'claude-code'",
+        &[id],
+    )
+    .await;
+    let shown = look(&x, &row).await;
+    let (s, b) = pick(&x, &row, &shown, &["pool"]).await;
+    assert_eq!((s, &b["pausedNow"]), (200, &json!(1)), "{b}");
+    let records = pause_records(&x, id).await;
+    assert_eq!((records.len(), &records[2].1["suspended"]), (3, &json!(1)));
 }
