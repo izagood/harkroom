@@ -1884,17 +1884,11 @@ export class ApiClient {
     return this.withKeyDevice(operatorId, (device) => this.req('POST', `/exec/agents/${encodeURIComponent(agentId)}/keys`, { ...body, ...device }));
   }
   /**
-   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 기기 없이 한 번 더 보낸다 —
-   * 그 거절은 아무것도 저장하지 않으므로 키가 둘 생기지 않고, 기기 때문에 키 넣기가 막히지 않는다. 줄은 「기기 모름」으로 남는다.
+   * 키 요청에 이 컴퓨터의 기기 id 를 싣는다. 서버가 그 기기를 받지 않으면(다른 계정이 등록했거나 폐기됨) 거절을 그대로 올린다 —
+   * 기기 없이 다시 보내면 쓸 기기가 안 적힌 키 줄이 조용히 생긴다. 그 거절은 아무것도 저장하지 않는다.
    */
-  private async withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
-    if (!operatorId) return send();
-    try {
-      return await send({ operatorId });
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:')) return send();
-      throw e;
-    }
+  private withKeyDevice<T>(operatorId: string | undefined, send: (device?: { operatorId: string }) => Promise<T>): Promise<T> {
+    return operatorId ? send({ operatorId }) : send();
   }
   /** 키 바꾸기(K2b) — 「키 넣기」로 만든 줄의 값만 새 판으로. 줄 id·순서·범위는 그대로다. */
   replaceAgentExecKey(agentId: string, credentialId: string, value: string): Promise<{ id: string }> {
@@ -1932,6 +1926,10 @@ export class ApiClient {
   /** 저장된 내 키를 내 에이전트에게 준다. */
   giveExecKey(credentialId: string, agentId: string, operatorId?: string): Promise<ExecKeyGiven> {
     return this.withKeyDevice(operatorId, (device) => this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}`, device));
+  }
+  /** 그 에이전트가 이 키를 쓸 기기를 통째로 바꾼다(비면 어느 기기에서도 쓰지 않는다). 줄 상태가 `keyDevices` 를 실을 때만 부른다. */
+  setExecKeyDevices(credentialId: string, agentId: string, operatorIds: string[]): Promise<{ agentId: string; operatorIds: string[] }> {
+    return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/agents/${encodeURIComponent(agentId)}/devices`, { operatorIds });
   }
   /** 값만 새 판으로. */
   replaceExecKey(credentialId: string, value: string): Promise<{ id: string }> {
@@ -2403,6 +2401,10 @@ export function poolMaybeOn(row: ExecCredentialRow, operatorId: string): boolean
   if (row.presenceDevices !== undefined && row.presenceDevices !== null) return true;
   return row.operatorId === operatorId;
 }
+/** 키 넣기·주기가 「이 컴퓨터가 내 기기가 아니다」로 거절됐나(400 `operatorId: …`). */
+export function keyDeviceRefused(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 400 && e.message.startsWith('operatorId:');
+}
 /** 줄 상태 답의 한 줄(AG1). `why` 는 서버의 까닭 코드다 — 모르는 코드는 화면이 뭉뚱그려 적는다. */
 export interface ExecLineStatus {
   id: string; kind: string; position: number; isDefault: boolean;
@@ -2415,6 +2417,10 @@ export interface ExecLineStatus {
   humanPins: number;
   /** 키 줄만 — 부여 요약. */
   grant?: { scope: 'none' | 'suspended' | 'channels' | 'all'; suspendReason: string | null };
+  /** 키 줄만 — 이 키를 쓰려고 고른 기기. `null` = 아직 안 골랐다(「모든 기기」가 아니다) · `[]` = 쓸 기기가 없다 · 없으면 옛 서버. */
+  keyDevices?: string[] | null;
+  /** 서버가 고르지 않은 기기를 실제로 막나. 참이 아니면 「고른 기기에서만」이라고 적지 않는다. */
+  keyDevicesEnforced?: boolean;
   /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
   limit?: { reason: string; until: string };
 }

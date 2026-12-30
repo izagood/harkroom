@@ -108,12 +108,6 @@ describe.each(cases)('%s', (way, path) => {
     expect(sent[0]!.body ?? {}).not.toHaveProperty('operatorId');
   });
 
-  it('서버가 이 기기를 받지 않으면 기기 없이 한 번 더 보내 키는 들어간다', async () => {
-    const sent = server({ refuse: { status: 400, message: 'operatorId: invalid' } });
-    await ways[way]();
-    expect(sent.map((s) => s.body?.operatorId)).toEqual([DEVICE, undefined]);
-  });
-
   it('deviceRecorded 가 거짓이어도 키 넣기는 된 것이고 다시 보내지 않는다', async () => {
     const sent = server({ recorded: false });
     await ways[way]();
@@ -121,8 +115,20 @@ describe.each(cases)('%s', (way, path) => {
   });
 });
 
-it.each([[400, 'value: invalid'], [409, 'operatorId: invalid'], [500, 'operatorId: boom']])('다른 거절(%i %s)은 다시 보내지 않는다', async (status, message) => {
+it.each([[400, 'operatorId: invalid'], [400, 'value: invalid'], [409, 'operatorId: invalid'], [500, 'operatorId: boom']])('거절(%i %s)은 기기 없이 다시 보내지 않는다', async (status, message) => {
   const sent = server({ refuse: { status, message } });
   await expect(new ApiClient(URL_A, 'tok').enterExecKey('anthropic', VALUE, ['a1'], DEVICE)).rejects.toMatchObject({ status });
   expect(sent).toHaveLength(1);
+});
+
+it('서버가 이 기기를 받지 않으면 키가 아니라 기기 탓이라고 적고 넣은 것으로 치지 않는다', async () => {
+  const sent = server({ refuse: { status: 400, message: 'operatorId: invalid' } });
+  const done = vi.fn();
+  render(<AddExecKeyForm agentId="a1" harness="claude-code" lineNumber={1} unset={false} onDone={done} />);
+  await settle();
+  type();
+  fireEvent.click(screen.getByText('넣기'));
+  expect((await screen.findByTestId('exec-key-failed')).textContent).toContain('내 기기로 등록돼 있지 않다');
+  expect(sent).toHaveLength(1);
+  expect(done).not.toHaveBeenCalled();
 });
