@@ -1162,34 +1162,35 @@ async fn fetch_rows_with(
         ),
     };
     // 스레드 쪽은 머리 글의 집계가 스레드 전체를 읽는다 — 읽기 풀을 다 쥐지 못하게 자리를 잡고 읽는다([`super::read_gate`]).
-    let seat = match q.thread {
-        Some(_) => Some(super::read_gate::enter().await?),
-        None => None,
-    };
     let fetched = if let Some(t) = q.thread.as_deref() {
+        let mut conn = super::read_gate::conn(pool).await?;
         if let Some(a) = q.around {
             base(t_around)
                 .bind(t)
                 .bind(a)
                 .bind(half)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await
         } else if let Some(b) = q.before {
             base(t_before)
                 .bind(t)
                 .bind(b)
                 .bind(limit)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await
         } else if let Some(n) = q.since.filter(|n| *n > 0) {
             base(t_since)
                 .bind(t)
                 .bind(n)
                 .bind(limit)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await
         } else {
-            base(t_latest).bind(t).bind(limit).fetch_all(pool).await
+            base(t_latest)
+                .bind(t)
+                .bind(limit)
+                .fetch_all(&mut *conn)
+                .await
         }
     } else if let Some(a) = q.around {
         base(&s.around).bind(a).bind(half).fetch_all(pool).await
@@ -1204,7 +1205,6 @@ async fn fetch_rows_with(
     } else {
         base(&s.latest).bind(limit).fetch_all(pool).await
     };
-    drop(seat);
     let mut rows: Vec<Row> = match fetched {
         Ok(r) => r
             .into_iter()
@@ -1326,14 +1326,14 @@ async fn turn_rows(
     };
     let rows = match thread {
         Some(t) => {
-            let _seat = super::read_gate::enter().await?;
+            let mut conn = super::read_gate::conn(pool).await?;
             q(&s.thread_since_turn)
                 .bind(t)
                 .bind(since)
                 .bind(limit)
                 .bind(me)
                 .bind(turn_id)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         None => {
@@ -1368,13 +1368,13 @@ async fn filtered_rows(
     };
     let rows = match thread {
         Some(t) => {
-            let _seat = super::read_gate::enter().await?;
+            let mut conn = super::read_gate::conn(pool).await?;
             q(&s.thread_since_filtered)
                 .bind(t)
                 .bind(since)
                 .bind(limit)
                 .bind(&param)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         None => {

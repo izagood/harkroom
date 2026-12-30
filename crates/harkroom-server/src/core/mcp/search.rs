@@ -188,15 +188,18 @@ pub async fn fetch_rows_for(
     askers: &[String],
 ) -> Result<Vec<String>, SearchFail> {
     // 검색 자리에 더해 무거운 읽기 전체의 자리도 잡는다 — 검색과 스레드·받은함 조회가 함께 몰려도 풀이 다 차지 않는다.
-    let seats = async {
+    let seat = async {
         let own = SEARCH_GATE.acquire().await.ok()?;
-        Some((crate::core::read_gate::enter_total().await?, own))
+        crate::core::read_gate::seat_with(own).await
     };
-    let _seats = match tokio::time::timeout(SEARCH_GATE_WAIT, seats).await {
+    let seat = match tokio::time::timeout(SEARCH_GATE_WAIT, seat).await {
         Ok(Some(s)) => s,
         _ => return Err(SearchFail::Busy),
     };
-    let mut tx = pool.begin().await.map_err(SearchFail::Db)?;
+    let mut conn = seat.conn(pool).await.map_err(SearchFail::Db)?;
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(SearchFail::Db)?;
     sqlx::query(SEARCH_TX_SETUP)
         .execute(&mut *tx)
         .await

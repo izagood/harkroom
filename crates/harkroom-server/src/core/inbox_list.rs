@@ -174,20 +174,23 @@ pub async fn list_inbox(
     q: InboxQuery,
     v2: bool,
 ) -> sqlx::Result<Vec<InboxRow>> {
-    // 덧붙임까지 끝날 때 놓는다 — 안의 문장들은 연결을 한 번에 하나씩만 빌린다([`super::read_gate`]).
-    let _seat = super::read_gate::enter().await?;
+    // 덧붙임까지 자리 하나·연결 하나로 읽는다([`super::read_gate`]). 에이전트의 폴은 제 자리가 따로 있다.
+    let mut conn = match q {
+        InboxQuery::WakeOnly { .. } => super::read_gate::poll_conn(pool).await?,
+        _ => super::read_gate::conn(pool).await?,
+    };
     let s = sql();
     let rows: Vec<BaseRow> = match q {
         InboxQuery::Unread { since: None } => {
             sqlx::query_as(s.unread.as_str())
                 .bind(me)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::UnreadUnleased => {
             sqlx::query_as(s.unread_unleased.as_str())
                 .bind(me)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::WakeOnly { unleased } => {
@@ -196,20 +199,23 @@ pub async fn list_inbox(
             } else {
                 &s.wake_only
             };
-            sqlx::query_as(q.as_str()).bind(me).fetch_all(pool).await?
+            sqlx::query_as(q.as_str())
+                .bind(me)
+                .fetch_all(&mut *conn)
+                .await?
         }
         InboxQuery::Unread { since: Some(n) } => {
             sqlx::query_as(s.unread_since.as_str())
                 .bind(me)
                 .bind(n)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::Since(n) => {
             sqlx::query_as(s.since.as_str())
                 .bind(me)
                 .bind(n)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::Newest {
@@ -219,7 +225,7 @@ pub async fn list_inbox(
             sqlx::query_as(s.newest.as_str())
                 .bind(me)
                 .bind(limit + 1)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::Newest {
@@ -230,12 +236,15 @@ pub async fn list_inbox(
                 .bind(me)
                 .bind(b)
                 .bind(limit + 1)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
         }
         InboxQuery::All { compact } => {
             let q = if compact { &s.compact } else { &s.all };
-            sqlx::query_as(q.as_str()).bind(me).fetch_all(pool).await?
+            sqlx::query_as(q.as_str())
+                .bind(me)
+                .fetch_all(&mut *conn)
+                .await?
         }
     };
     let mut team_ids: Vec<String> = rows.iter().filter_map(|r| r.2.clone()).collect();
@@ -247,20 +256,21 @@ pub async fn list_inbox(
         let roster: Vec<(String, String, String, String, Option<String>, bool)> =
             sqlx::query_as(s.roster.as_str())
                 .bind(&team_ids)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?;
         team_calls(roster)
     };
-    let ex = extras(pool, me, &rows).await?;
+    let ex = extras(&mut conn, me, &rows).await?;
     let summaries = if v2 {
         let roots = uniq(
             rows.iter()
                 .map(|r| r.5.clone().unwrap_or_else(|| r.3.clone())),
         );
-        delegation_summaries(pool, me, &roots).await?
+        delegation_summaries(&mut conn, me, &roots).await?
     } else {
         HashMap::new()
     };
+    drop(conn);
     Ok(rows
         .into_iter()
         .map(|(body, id, team, message_id, reason, root)| {
@@ -332,7 +342,7 @@ type WatchRow = (String, String, String, i64, String, String, String);
 
 /// TS `delegationSummariesFor` — 스레드 머리 id → 위임 요약 JSON 들. **담당 쪽은 자기 한 줄·자기 감시만** 받는다(넘긴 쪽은 전부).
 async fn delegation_summaries(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     me: &str,
     roots: &[String],
 ) -> sqlx::Result<HashMap<String, Vec<String>>> {
@@ -344,7 +354,7 @@ async fn delegation_summaries(
         .bind(me)
         .bind(roots)
         .bind(DELEGATION_SUMMARY_PER_THREAD)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     if dl.is_empty() {
         return Ok(HashMap::new());
@@ -352,11 +362,11 @@ async fn delegation_summaries(
     let ids: Vec<String> = dl.iter().map(|d| d.0.clone()).collect();
     let items: Vec<ItemRow> = sqlx::query_as(s.summary_items.as_str())
         .bind(&ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     let watches: Vec<WatchRow> = sqlx::query_as(s.summary_watches.as_str())
         .bind(&ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     Ok(summaries_json(me, dl, &items, &watches))
 }
@@ -518,7 +528,7 @@ fn uniq(ids: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 /// TS `listInbox` 의 덧붙임 셋(넘겨받은 일·접힌 깨움·시작한 곳). 거르는 사유도 TS 와 같다 — 대상이 없으면 묻지 않는다.
-async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extras> {
+async fn extras(conn: &mut sqlx::PgConnection, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extras> {
     let s = sql();
     let mut ex = Extras::default();
     let done_ids = uniq(
@@ -530,20 +540,20 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
         let got: Vec<(String, String, String, String, Option<String>)> =
             sqlx::query_as(s.outcomes.as_str())
                 .bind(&done_ids)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?;
         let groups = group_outcomes(got);
         if !groups.is_empty() {
             // N10 — 자기 쪼개기 조각을 모아 깨운 위임 글이면 조각별 결말 표(`meta.splitCollect`)를 결말에 함께 싣는다.
             let collected: HashMap<String, String> = sqlx::query_as(SPLIT_COLLECTED_SQL)
                 .bind(&done_ids)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
                 .into_iter()
                 .collect();
             let report_to: HashMap<String, String> = sqlx::query_as(CALL_REPORT_TO_SQL)
                 .bind(&done_ids)
-                .fetch_all(pool)
+                .fetch_all(&mut *conn)
                 .await?
                 .into_iter()
                 .collect();
@@ -568,7 +578,7 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
     if !handed_ids.is_empty() {
         let got: Vec<(String, String, Option<String>)> = sqlx::query_as(s.handed.as_str())
             .bind(&handed_ids)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
         for (mid, lead, team) in got {
             ex.handed
@@ -580,7 +590,7 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
         let got: Vec<(String, String, String, Option<String>)> = sqlx::query_as(s.folded.as_str())
             .bind(me)
             .bind(&call_ids)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
         for (by, reason, wake_at, report_to) in got {
             ex.folded.entry(by).or_default().push(canceled_wake_json(
@@ -599,7 +609,7 @@ async fn extras(pool: &PgPool, me: &str, rows: &[BaseRow]) -> sqlx::Result<Extra
         let got: Vec<(String, String, String)> = sqlx::query_as(s.started.as_str())
             .bind(me)
             .bind(&start_ids)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
         for (mid, channel, root) in got {
             ex.started.insert(
