@@ -87,6 +87,26 @@ describe('확인 필요', () => {
     press('skill-confirm-edited');
     await waitFor(() => expect(c.confirmSkill).toHaveBeenCalledWith('edited', EDITED.body));
   });
+  it('더블클릭으로는 확인되지 않는다', async () => {
+    const c = setup(); render(<SkillsSettings />);
+    const button = await screen.findByTestId('skill-confirm-edited');
+    fireEvent.click(button, { detail: 1 }); fireEvent.click(button, { detail: 2 });
+    expect(c.confirmSkill).not.toHaveBeenCalled();
+    expect(id('skill-read-first-edited')).toBeTruthy();
+  });
+  it('바뀐 줄이 칸을 넘치면 아래에 더 있다고 말한다', async () => {
+    const tall = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(1229);
+    try {
+      setup(); render(<SkillsSettings />);
+      fireEvent.click(await screen.findByTestId('skill-confirm-edited'));
+      expect(id('skill-lines-edited').textContent).toContain('아래에 내용이 더 있다');
+    } finally { tall.mockRestore(); }
+  });
+  it('맡은 에이전트가 없으면 모든 에이전트라고 적는다', async () => {
+    setup({ settingDelegates: vi.fn(async () => ({ enabled: true, delegates: [] })) }); render(<SkillsSettings />);
+    await waitFor(() => expect(id('skill-who-edited').textContent).toContain('모든 에이전트 3명'));
+    expect(id('skills-group-confirm').textContent).not.toContain('설정을 맡은 에이전트도');
+  });
   it('새 스킬은 본문 전부를 보인다', async () => {
     setup(); render(<SkillsSettings />);
     await screen.findByTestId('skill-confirm-fresh');

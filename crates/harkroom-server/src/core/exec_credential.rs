@@ -416,7 +416,7 @@ pub fn wide_devices() -> bool {
     super::device_allow::manage_on()
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞)·연결의 모델. `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
 /// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 macro_rules! allow_list {
     ($device:expr) => {
@@ -426,7 +426,8 @@ macro_rules! allow_list {
         concat!(
             "select coalesce(json_agg((",
             $json,
-            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
+            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'model', a.model, 'effort', a.effort, 'modelSetBy', a.model_set_by, \
+              'needsModel', a.needs_model and a.model is null) \
               || case when c.kind = 'pool' and not ",
             $device,
             " then jsonb_build_object('usable', false) else '{}'::jsonb end \
@@ -475,11 +476,11 @@ pub fn line_harness_on() -> bool {
 
 /// H7 — 허용 목록 문장에 줄 하네스(`agent_exec_credential.harness`)를 더한 판. 바인드 같음.
 fn with_line_harness(base: &str) -> String {
-    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position)";
+    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position,";
     assert!(base.contains(at), "allow_list isDefault");
     base.replacen(
         at,
-        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness)",
+        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness,",
         1,
     )
 }

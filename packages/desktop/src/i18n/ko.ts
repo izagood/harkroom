@@ -959,6 +959,8 @@ export const ko = {
   'skills.row.waiting': '관리자의 승인을 기다림',
   'skills.group.confirm': "확인 필요",
   'skills.toConfirm.about': "설정을 맡은 에이전트가 만들거나 고쳤다. 확인하면 설정을 맡은 에이전트도 이 내용을 쓴다.",
+  'skills.toConfirm.aboutNone': "설정을 맡았던 에이전트가 만들거나 고쳤다. 내용을 읽고 확인한다.",
+  'skills.toConfirm.everyone': "모든 에이전트 {count}명",
   'skills.toConfirm.edited': "고침",
   'skills.toConfirm.new': "새 스킬",
   'skills.toConfirm.editedBy': "{who:이가} 고침",

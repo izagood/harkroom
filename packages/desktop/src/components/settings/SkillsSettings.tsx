@@ -297,7 +297,9 @@ export function SkillsSettings({ targetId, onToConfirm }: {
             )}
             {confirming && restoring !== skill.slug && (
               <Button variant="solid" testId={`skill-confirm-${skill.slug}`} disabled={waiting || reading || confirmingDisable === skill.slug}
-                onClick={() => {
+                onClick={(e) => {
+                  // 더블클릭의 둘째는 읽고 누른 것이 아니다.
+                  if (e.detail > 1) return;
                   // 본문을 접은 채로는, 그리고 읽는 사이 바뀐 새 내용은 한 번에 확인하지 않는다.
                   if (!open || (changed.has(skill.slug) && readFirst !== skill.slug)) { setExpandedSlug(skill.slug); setReadFirst(skill.slug); return; }
                   void run(skill.slug, () => getController().confirmSkill(skill.slug, skill.body), t('skills.toConfirm.failed'));
@@ -404,7 +406,7 @@ export function SkillsSettings({ targetId, onToConfirm }: {
             return (
               <section key={g.id} data-testid={`skills-group-${g.id}`} className="mb-6">
                 <h3 className="mb-2 text-body font-semibold text-fg">{t(g.title)} <span className="font-normal text-fg-muted">{items.length}</span></h3>
-                {g.id === 'confirm' && items.length > 0 && <p className="-mt-1 mb-2 break-keep text-meta text-fg-muted">{t('skills.toConfirm.about')}</p>}
+                {g.id === 'confirm' && items.length > 0 && <p className="-mt-1 mb-2 break-keep text-meta text-fg-muted">{t(delegates?.delegates.length === 0 ? 'skills.toConfirm.aboutNone' : 'skills.toConfirm.about')}</p>}
                 {items.length === 0
                   ? <p className="text-fg-muted">{t('skills.group.none')}</p>
                   : <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">{items.map((s) => row(s, g.id))}</div>}

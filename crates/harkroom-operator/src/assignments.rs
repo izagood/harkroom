@@ -694,7 +694,23 @@ impl AssignmentReconciler {
         env
     }
 
-    pub fn on_unassign(&self, _base_url: &str, agent_id: &str, drain: bool) {
+    /// 배정 묶음에 없는 에이전트를 배정 표와 다시 띄우기 예약에서 뺀다. 떠 있는 러너에는 신호를 보내지 않는다.
+    pub fn retain_assigned(&self, keep: &HashSet<String>) {
+        let gone: Vec<String> = {
+            let st = self.st();
+            st.assigned
+                .keys()
+                .filter(|a| !keep.contains(*a))
+                .cloned()
+                .collect()
+        };
+        for id in gone {
+            self.forget(&id);
+        }
+    }
+
+    /// 배정과 그것에 달린 표지·예약을 지운다. 회수 예약(`reclaims`)은 둔다 — 물러나는 러너의 SIGKILL 이 남아야 한다.
+    fn forget(&self, agent_id: &str) {
         let respawn = {
             let mut st = self.st();
             st.assigned.remove(agent_id);
@@ -710,6 +726,10 @@ impl AssignmentReconciler {
         if let Some(c) = respawn {
             c();
         }
+    }
+
+    pub fn on_unassign(&self, _base_url: &str, agent_id: &str, drain: bool) {
+        self.forget(agent_id);
         if !self.deps.is_alive(agent_id) {
             return;
         }
@@ -2116,6 +2136,39 @@ mod tests {
         // 배정이 없는 에이전트: 조합 줄이 있으면 막고, 없으면 지금 그대로.
         assert!(r.combo_gate("x", "nobody", &ComboWant::Key));
         assert!(!r.combo_gate("x", "nobody", &ComboWant::Local));
+    }
+
+    /// 묶음에 없는 에이전트는 재기동·풀 훑기 예약까지 지우고, 떠 있는 러너와 묶음에 있는 것은 그대로 둔다.
+    #[test]
+    fn retain_assigned_cancels_respawn_and_pool_sweep_without_a_signal() {
+        let pool = LocalAgent {
+            pool: true,
+            ..Default::default()
+        };
+        for (local, code) in [(LocalAgent::default(), 1), (pool, 0)] {
+            for kept in [false, true] {
+                let (f, r) = setup();
+                r.on_assign(
+                    "u",
+                    def(CredentialScope::Community, None),
+                    Some(local.clone()),
+                )
+                .unwrap();
+                f.kill("a1");
+                r.on_runner_exit("a1", Some(code), None);
+                let keep: HashSet<String> = kept.then(|| "a1".to_string()).into_iter().collect();
+                r.retain_assigned(&keep);
+                f.advance(POOL_SWEEP_MS);
+                let want = if kept { 2 } else { 1 };
+                assert_eq!(f.spawns.lock().unwrap().len(), want, "{code} {kept}");
+                assert_eq!(r.on_wake("a1") == PoolWake::NotMine, !kept);
+            }
+        }
+        let (f, r) = setup();
+        r.on_assign("u", def(CredentialScope::Community, None), None)
+            .unwrap();
+        r.retain_assigned(&HashSet::new());
+        assert!(f.signals.lock().unwrap().is_empty());
     }
 
     /// CR5: 로컬 설정이 키 모드인 에이전트 — 풀 조합으로 다시 뜬 러너(구독 풀)는 조합 줄 없는 스레드가 오면 키 모드로 돌아간다.
