@@ -22,9 +22,12 @@ pub enum Family {
 /// 모델 이름을 어디서 가져왔나 — 고칠 곳을 가리킨다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From {
-    Key,
+    /// 연결 줄에 적힌 모델.
+    Line,
     Thread,
     Agent,
+    /// 고른 모델이 없다 — 골라야 쓸 수 있는 연결이다([`Row::lacks_model`]).
+    Missing,
 }
 
 /// 안 맞는 짝의 모델.
@@ -109,18 +112,30 @@ pub struct Picks {
     pub agent_model: Option<String>,
     /// (하네스, 모델).
     pub thread: Option<(String, String)>,
+    /// 스레드 모델을 어느 연결용으로 골랐나. 비면 연결을 모르는 옛 지정이다.
+    pub thread_for: Option<String>,
     /// 스레드 모델을 에이전트 주인이 골랐나. 모르면 거짓이다.
     pub thread_by_owner: bool,
 }
 
-/// 그 줄로 돌면 쓸 모델(순수) — 키 → 같은 하네스의 스레드 모델 → 기본 하네스면 에이전트 모델([`super::lease_model::choose`] 의 차례).
+/// 그 줄로 돌면 쓸 모델(순수) — 이 연결용 스레드 모델 → 연결 줄의 모델 → 연결을 모르는 같은 하네스의 스레드 모델 → 기본 하네스면
+/// 에이전트 모델([`super::lease_model::choose`] 의 차례). 다른 연결용으로 고른 스레드 모델은 보지 않는다.
 fn model_for<'a>(row: &'a Row, picks: &'a Picks) -> Option<(&'a str, From)> {
     let some = |m: Option<&'a str>, from| m.filter(|m| !m.is_empty()).map(|m| (m, from));
-    some(row.key_model.as_deref(), From::Key)
-        .or_else(|| {
-            let (h, m) = picks.thread.as_ref()?;
-            some((*h == row.harness).then_some(m.as_str()), From::Thread)
-        })
+    let thread = |here: bool| {
+        let (h, m) = picks.thread.as_ref()?;
+        let wanted = match picks.thread_for.as_deref() {
+            Some(id) => here && row.id.as_deref() == Some(id),
+            None => !here,
+        };
+        some(
+            (wanted && *h == row.harness).then_some(m.as_str()),
+            From::Thread,
+        )
+    };
+    thread(true)
+        .or_else(|| some(row.line_model.as_deref(), From::Line))
+        .or_else(|| thread(false))
         .or_else(|| {
             let same = picks.agent_harness == row.harness;
             some(picks.agent_model.as_deref().filter(|_| same), From::Agent)
@@ -129,6 +144,13 @@ fn model_for<'a>(row: &'a Row, picks: &'a Picks) -> Option<(&'a str, From)> {
 
 /// 안 맞는 짝이면 그 모델(순수). 맞거나 모르면 `None`.
 pub fn misfit(row: &Row, picks: &Picks) -> Option<Misfit> {
+    if row.lacks_model() {
+        return Some(Misfit {
+            model: String::new(),
+            from: From::Missing,
+            holds_tier: false,
+        });
+    }
     let (model, from) = model_for(row, picks)?;
     (family(model)? != accepts(row)?).then(|| Misfit {
         model: model.to_owned(),
@@ -138,7 +160,7 @@ pub fn misfit(row: &Row, picks: &Picks) -> Option<Misfit> {
 }
 
 const PICKS_SQL: &str = "select c.harness, c.model, t.harness, t.model, \
-       coalesce(t.set_by = c.owner_account_id, false) from agent_config c \
+       coalesce(t.set_by = c.owner_account_id, false), t.credential_id::text from agent_config c \
      left join thread_agent_model t on t.agent_id = c.account_id and t.thread_root_id = $2::uuid \
      where c.account_id = $1::uuid";
 
@@ -148,6 +170,7 @@ type PicksRow = (
     Option<String>,
     Option<String>,
     bool,
+    Option<String>,
 );
 
 /// 정한 모델을 안쪽 저장점에서 읽는다. 못 읽으면 `None` — 짝을 모르는 것이라 아무 줄도 막지 않는다.
@@ -166,10 +189,11 @@ pub async fn load(
     match read {
         Ok(r) => {
             sp.commit().await?;
-            Ok(r.map(|(h, m, th, tm, by_owner)| Picks {
+            Ok(r.map(|(h, m, th, tm, by_owner, for_id)| Picks {
                 agent_harness: h.unwrap_or_else(|| "claude-code".to_owned()),
                 agent_model: m,
                 thread: th.zip(tm),
+                thread_for: for_id,
                 thread_by_owner: by_owner,
             }))
         }
@@ -186,6 +210,13 @@ pub async fn load(
 
 /// 실패 글의 본문(순수) — 어느 모델과 연결이 안 맞는지, 무엇을 고치면 되는지.
 pub fn fail_body(connection: &str, m: &Misfit) -> String {
+    if m.from == From::Missing {
+        return format!(
+            "(시작하지 않았습니다 — 「{}」 연결은 쓸 모델을 아직 고르지 않았고, 지금 대신 쓸 연결도 없습니다. \
+             이 연결의 모델을 고른 뒤 다시 불러 주세요.)",
+            super::cred_line::plain_label(connection),
+        );
+    }
     if m.holds_tier {
         return format!(
             "(시작하지 않았습니다 — 「{}」 연결은 {} 모델을 쓸 수 없습니다. 이 스레드에서 고른 모델을 바꾼 뒤 다시 불러 주세요. \
@@ -195,7 +226,9 @@ pub fn fail_body(connection: &str, m: &Misfit) -> String {
         );
     }
     let fix = match m.from {
-        From::Key => "그 키에 적은 모델을",
+        From::Line => "그 연결에 정한 모델을",
+        // 위에서 답했다.
+        From::Missing => "이 연결의 모델을",
         From::Thread => "이 스레드에서 고른 모델을",
         From::Agent => "에이전트 설정의 모델을",
     };
@@ -226,7 +259,8 @@ mod tests {
             pool_name: None,
             base_url: None,
             secret_id: None,
-            key_model: None,
+            line_model: None,
+            needs_model: false,
             key_env: None,
             key_device: true,
             channel: None,
@@ -245,6 +279,7 @@ mod tests {
             agent_harness: harness.into(),
             agent_model: Some(model.into()),
             thread: None,
+            thread_for: None,
             thread_by_owner: false,
         }
     }
@@ -335,11 +370,31 @@ mod tests {
             None
         );
         let mut k = key("claude-code", "https://api.anthropic.com");
-        k.key_model = Some("opus".into());
+        k.line_model = Some("opus".into());
         assert_eq!(
             misfit(&k, &agent("claude-code", "glm-4.6")),
             None,
-            "키 모델이 먼저다"
+            "연결 줄의 모델이 먼저다"
         );
+        // 연결을 모르는 스레드 모델은 줄 모델 뒤, 이 연결용으로 고른 것은 앞, 다른 연결용은 안 본다.
+        let mut p = agent("claude-code", "opus");
+        p.thread = Some(("claude-code".into(), "glm-4.6".into()));
+        assert_eq!(misfit(&k, &p), None);
+        p.thread_for = Some("c".into());
+        let m = misfit(&k, &p).unwrap();
+        assert_eq!((m.from, m.holds_tier), (From::Thread, true));
+        p.thread_for = Some("other".into());
+        assert_eq!(misfit(&k, &p), None);
+        assert_eq!(
+            misfit(&row("pool", "claude-code"), &p),
+            None,
+            "에이전트 모델"
+        );
+        // 모델을 골라야 하는 줄은 이 연결용 모델이 있어야 산다. 주소를 모르는 키라도 비켜 간다.
+        let mut n = key("claude-code", "https://llm.example.com");
+        n.needs_model = true;
+        assert_eq!(misfit(&n, &p).unwrap().from, From::Missing);
+        n.line_model = Some("m".into());
+        assert_eq!(misfit(&n, &p), None);
     }
 }

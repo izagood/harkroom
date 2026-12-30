@@ -195,6 +195,7 @@ async fn write_one(
         .bind(model)
         .bind(effort)
         .bind(actor)
+        .bind(None::<&str>)
         .execute(&mut **tx)
         .await?;
     Ok(Some((

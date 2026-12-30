@@ -61,18 +61,19 @@ pub(crate) const AGENT_SQL: &str = "select a.kind, c.harness from account a left
 const CFG_SQL: &str = "select harness, model from agent_config where account_id = $1::uuid";
 pub(crate) const CLEAR_SQL: &str =
     "delete from thread_agent_model where thread_root_id = $1::uuid and agent_id = $2::uuid";
-pub(crate) const UPSERT_SQL: &str = "insert into thread_agent_model (thread_root_id, agent_id, harness, model, effort, set_by, set_by_kind) \
-     values ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, 'human') \
+/// `$7` 은 어느 연결용으로 골랐나(모르면 null) — 다시 고르면 고른 사람과 함께 늘 덮는다.
+pub(crate) const UPSERT_SQL: &str = "insert into thread_agent_model (thread_root_id, agent_id, harness, model, effort, set_by, set_by_kind, credential_id) \
+     values ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, 'human', $7::uuid) \
      on conflict (thread_root_id, agent_id) do update set \
        harness = excluded.harness, model = excluded.model, effort = excluded.effort, \
-       set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = now()";
+       set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, credential_id = excluded.credential_id, set_at = now()";
 macro_rules! row_sql {
     ($stale:expr) => {
         concat!(
             "select json_build_object(",
             "'threadRootId', t.thread_root_id, 'agentId', t.agent_id, 'harness', t.harness, ",
             "'model', t.model, 'effort', t.effort, 'setBy', t.set_by, 'setByKind', t.set_by_kind, ",
-            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), ",
+            "'setAt', to_char(t.set_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'credentialId', t.credential_id, ",
             "'currentHarness', coalesce(c.harness, 'claude-code'), ",
             $stale,
             ")::text from thread_agent_model t left join agent_config c on c.account_id = t.agent_id ",
@@ -142,6 +143,21 @@ pub(crate) fn parse_harness(bytes: &[u8]) -> Result<Option<String>, ()> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(h)) if super::agent_model_picks::harness_name_ok(h) => {
             Ok(Some(h.clone()))
+        }
+        _ => Err(()),
+    }
+}
+
+/// 본문의 `credentialId` — 어느 연결용으로 고른 모델인가(빠짐·null 이면 모름). 하네스는 그 연결의 것이라 `harness` 와 같이 받지 않는다.
+fn parse_credential(bytes: &[u8], harness: Option<&str>) -> Result<Option<String>, ()> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+    match v.get("credentialId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(c)) if harness.is_none() && crate::lists::is_zod_uuid(c) => {
+            Ok(Some(c.clone()))
         }
         _ => Err(()),
     }
@@ -378,6 +394,9 @@ pub async fn set(
     let Ok(raw_harness) = parse_harness(&bytes) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", "invalid body");
     };
+    let Ok(credential) = parse_credential(&bytes, raw_harness.as_deref()) else {
+        return json_err(StatusCode::BAD_REQUEST, "bad_request", "invalid body");
+    };
     let w = &st.post.write;
     let gate: Option<(bool, bool)> = match sqlx::query_as(gate_sql())
         .bind(&id)
@@ -407,7 +426,8 @@ pub async fn set(
     }
     let model = clean_axis(raw_model.as_deref(), MODEL_ID_MAX);
     let effort = clean_axis(raw_effort.as_deref(), EFFORT_MAX);
-    if !axis_valid(model.as_deref()) || !axis_valid(effort.as_deref()) {
+    // 연결까지 고른 모델의 꼴은 그 연결을 알아야 본다(아래 [`super::line_model::model_error`]).
+    if credential.is_none() && (!axis_valid(model.as_deref()) || !axis_valid(effort.as_deref())) {
         return json_err(
             StatusCode::BAD_REQUEST,
             "bad_model_value",
@@ -486,6 +506,10 @@ pub async fn set(
             }
         }
     };
+    if let Some(credential) = credential {
+        let pick = (model, effort);
+        return set_for_line(&st, &parts, &me, (&id, &root, &agent), &credential, pick).await;
+    }
     match check_offered_in(
         w,
         &agent,
@@ -521,6 +545,7 @@ pub async fn set(
             .bind(&model)
             .bind(&effort)
             .bind(&me.id)
+            .bind(None::<&str>)
             .execute(w)
             .await
         {
@@ -596,6 +621,88 @@ pub async fn set(
         "{{\"row\":{}}}",
         row.unwrap_or_else(|| "null".to_owned())
     ))
+}
+
+/// 이 스레드에서 **그 연결의** 모델을 고른다 — 그 연결을 먼저 쓰기로 함께 정한다. 막히면 단계 고르기가 다음 연결로 넘긴다.
+/// 연결을 고를 수 있는 사람만([`super::thread_credential::pick_refused`]) — 1단계 밖 연결의 모델은 에이전트 주인만 고른다.
+async fn set_for_line(
+    st: &SetState,
+    parts: &axum::http::request::Parts,
+    me: &crate::auth::Account,
+    (channel, root, agent): (&str, &str, &str),
+    credential: &str,
+    (model, effort): (Option<String>, Option<String>),
+) -> Response {
+    use super::{line_model, thread_credential as tc};
+    let w = &st.post.write;
+    match tc::pick_refused(w, agent, credential, &me.id).await {
+        Ok(None) => {}
+        Ok(Some((code, msg))) => return json_err(StatusCode::FORBIDDEN, code, msg),
+        Err(e) => return internal(e),
+    }
+    let line = match line_model::line(w, agent, credential).await {
+        Ok(Some(l)) => l,
+        // 앞 판정 뒤에 목록에서 빠졌다.
+        Ok(None) => {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "credential_not_allowed",
+                "그 에이전트의 소유자가 허용한 자격이 아니다",
+            );
+        }
+        Err(e) => return internal(e),
+    };
+    if model.is_none() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "model_required",
+            "연결의 모델을 골라야 한다",
+        );
+    }
+    match line_model::model_error(w, agent, &line, model.as_deref(), effort.as_deref()).await {
+        Ok(None) => {}
+        Ok(Some((code, msg))) => return json_err(StatusCode::BAD_REQUEST, code, &msg),
+        Err(e) => return internal(e),
+    }
+    let pick = tc::ModelPick {
+        harness: line.harness,
+        model,
+        effort,
+    };
+    if let Err(e) = tc::write_model(&st.post, channel, root, &me.id, agent, credential, &pick).await
+    {
+        return internal(e);
+    }
+    let axes = (pick.model.clone(), pick.effort.clone());
+    if let Err(e) = announce_pick(&st.post, channel, root, &me.id, agent, Some(&axes), None).await {
+        return internal(e);
+    }
+    let ip = ip_of(parts, &st.trust);
+    record_audit(
+        w,
+        AuditEntry {
+            action: "thread.agent_model.set",
+            actor_id: Some(&me.id),
+            actor_handle: Some(&me.handle),
+            target: Some(root),
+            ip: ip.as_deref(),
+            detail: json!({ "agentId": agent, "model": pick.model, "effort": pick.effort,
+                "harness": pick.harness, "credentialId": credential }),
+        },
+    )
+    .await;
+    match sqlx::query_scalar::<_, String>(row_sql())
+        .bind(root)
+        .bind(agent)
+        .fetch_optional(w)
+        .await
+    {
+        Ok(row) => json_ok(format!(
+            "{{\"row\":{}}}",
+            row.unwrap_or_else(|| "null".to_owned())
+        )),
+        Err(e) => internal(e),
+    }
 }
 
 /// TS `announceChange` + `emitChanged` — 사람 작성창 칩(REST 글의 `agentModels`, [`super::msg_post_models`])이 커밋된 뒤 바뀐 줄마다 부른다.

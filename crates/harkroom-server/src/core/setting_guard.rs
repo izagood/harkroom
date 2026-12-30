@@ -111,6 +111,7 @@ mod tests {
         "DELETE /exec/agents/{agentId}/credentials/{credentialId}",
         "PUT /exec/agents/{agentId}/credentials/{credentialId}",
         "PUT /exec/agents/{agentId}/credentials/{credentialId}/default",
+        "PUT /exec/agents/{agentId}/credentials/{credentialId}/model",
         "POST /exec/agents/{agentId}/keys",
         "PUT /exec/agents/{agentId}/keys/{credentialId}/value",
         "POST /exec/credentials",

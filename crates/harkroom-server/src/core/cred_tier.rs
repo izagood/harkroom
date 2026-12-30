@@ -500,7 +500,9 @@ macro_rules! tier_body {
                  or (c.owner_account_id is not null and x.added_by = c.owner_account_id)) as allowed, \
               c.operator_id::text, c.pool_harness, c.pool_name, l.base_url, l.secret_id::text, \
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
-              l.model as key_model, l.env::text as key_env, \
+              coalesce((select t.model from thread_agent_model t where t.agent_id = $1::uuid and t.thread_root_id = $2::uuid \
+                          and t.credential_id = c.id and t.harness = a.harness), x.model) as line_model, x.needs_model, \
+              l.env::text as key_env, \
               x.tier, \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
@@ -832,7 +834,8 @@ async fn load_rows(
                 pool_name: r.try_get(7)?,
                 base_url: r.try_get(8)?,
                 secret_id: r.try_get(9)?,
-                key_model: r.try_get("key_model")?,
+                line_model: r.try_get("line_model")?,
+                needs_model: r.try_get("needs_model")?,
                 key_env: r.try_get("key_env")?,
                 // 이 기기에서 쓰나는 `here` 가, 고른 기기가 살아 있나는 `anywhere` 가 본다.
                 key_device: true,
@@ -1552,8 +1555,9 @@ pub fn pick_with(
 pub const PREF_SQL: &str = "select p.credential_id::text from thread_agent_credential p \
      where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.set_by_kind in ('human', 'agent')";
 
+/// 연결까지 고른 스레드 모델(`credential_id`)은 뺀다 — 그 하네스는 그 연결의 것이고, 뒤에 다른 연결을 고르면 그 연결을 막는다.
 pub const PREF_HARNESS_SQL: &str = "select m.harness from thread_agent_model m \
-     where m.agent_id = $1::uuid and m.thread_root_id = $2::uuid";
+     where m.agent_id = $1::uuid and m.thread_root_id = $2::uuid and m.credential_id is null";
 
 pub async fn load_pref(
     conn: &mut sqlx::PgConnection,
@@ -1656,7 +1660,8 @@ mod tests {
                 pool_name: (kind == "pool").then(|| "default".into()),
                 base_url: None,
                 secret_id: None,
-                key_model: None,
+                line_model: None,
+                needs_model: false,
                 key_device: true,
                 key_env: None,
                 channel: None,
