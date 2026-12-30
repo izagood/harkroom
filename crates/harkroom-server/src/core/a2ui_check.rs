@@ -402,7 +402,7 @@ const ACTION_LABEL_MAX: usize = 40;
 /// ChoicePicker 선택지 라벨(`choiceOptionLabel`) — message.ask 입구 상한과 같다. 서버가 지은 ask 카드가 선택지를 자르지 않게.
 pub const CHOICE_OPTION_LABEL_MAX: usize = 200;
 /// 에이전트 층 선택지 라벨은 actionLabel 과 같은 40 을 지킨다(스키마의 층별 갈래 — 거절 코드는 `schema`).
-const AGENT_OPTION_LABEL_MAX: usize = ACTION_LABEL_MAX;
+pub(super) const AGENT_OPTION_LABEL_MAX: usize = ACTION_LABEL_MAX;
 const ACTION_VALUE_MAX: usize = 32;
 const OPTIONS_MIN: usize = 2;
 const OPTIONS_MAX: usize = 8;
