@@ -7,6 +7,9 @@ library;
 /// 읽은 지 이보다 오래되면 「옛 값」이다.
 const Duration usageStaleAfter = Duration(minutes: 30);
 
+/// 기기는 이 안에 시도한 계정을 다시 재지 않는다 — 더 일찍 보내면 앞의 실패가 그대로 돌아온다.
+const Duration usageRereadGap = Duration(seconds: 60);
+
 /// 어느 한도든 이만큼 차면 「곧 참」이다.
 const double usageNearPercent = 90;
 
@@ -84,12 +87,16 @@ class UsageAccount {
 }
 
 class UsagePool {
-  const UsagePool({required this.credentialId, required this.pool, this.accountCount, this.accounts = const []});
+  const UsagePool({required this.credentialId, required this.pool, this.harness, this.accountCount, this.accounts = const []});
 
   final String credentialId;
   final String pool;
+  final String? harness;
   final int? accountCount;
   final List<UsageAccount> accounts;
+
+  /// 기기는 아직 Claude 값만 올린다. 다른 연결은 값이 하나라도 오면 저절로 세진다.
+  bool get reportable => harness == 'claude-code' || accounts.isNotEmpty;
 
   static UsagePool? fromJson(Map<String, Object?> o) {
     final id = _text(o['credentialId']);
@@ -99,9 +106,42 @@ class UsagePool {
     return UsagePool(
       credentialId: id,
       pool: name,
+      harness: _text(o['harness']),
       accountCount: count is int ? count : null,
       accounts: _maps(o['accounts']).map(UsageAccount.fromJson).nonNulls.toList(growable: false),
     );
+  }
+}
+
+/// 한 기기의 새로고침 상태. 이름은 서버의 낱말과 같다([noResponse] 만 `no_response`).
+enum UsageRefreshState {
+  reading,
+  done,
+  noResponse,
+  failed,
+  offline,
+  unsupported,
+  off;
+
+  static UsageRefreshState? parse(Object? v) =>
+      v == 'no_response' ? noResponse : values.where((s) => s != noResponse && s.name == v).firstOrNull;
+}
+
+class UsageRefresh {
+  const UsageRefresh({required this.state, this.startedAt, this.endsAt});
+
+  final UsageRefreshState state;
+
+  /// 둘 다 서버 시계다. 기기 시계인 `readAt` 과 견주지 않는다.
+  final DateTime? startedAt;
+  final DateTime? endsAt;
+
+  static UsageRefresh? _parse(Object? v) {
+    final o = _map(v);
+    final state = UsageRefreshState.parse(o?['state']);
+    return state == null
+        ? null
+        : UsageRefresh(state: state, startedAt: _time(o!['startedAt']), endsAt: _time(o['endsAt']));
   }
 }
 
@@ -112,6 +152,7 @@ class UsageDevice {
     this.online = false,
     this.upload = true,
     this.canReport,
+    this.refresh,
     this.pools = const [],
   });
 
@@ -124,7 +165,18 @@ class UsageDevice {
 
   /// 값을 보낼 수 있는 판인가. 끊겨 있으면 모른다(null).
   final bool? canReport;
+
+  /// 마지막 새로고침. 비면 끝난 것으로 본다(누른 적이 없거나, 10분이 지났거나, 서버가 다시 떴다).
+  final UsageRefresh? refresh;
   final List<UsagePool> pools;
+
+  bool get isReading => upload && refresh?.state == UsageRefreshState.reading;
+
+  /// 그 기기의 설정 파일에서 올리기를 껐다. 앱의 스위치([upload])는 켜져 있다.
+  bool get fileOff => upload && refresh?.state == UsageRefreshState.off;
+
+  /// 받을 값이 없는 기기 — 새로고침한 기기 수에 넣지 않는다.
+  bool get nothingToRead => !pools.any((p) => p.reportable);
 
   static UsageDevice? fromJson(Map<String, Object?> o) {
     final id = _text(o['operatorId']);
@@ -136,26 +188,57 @@ class UsageDevice {
       online: o['online'] == true,
       upload: o['upload'] != false,
       canReport: can is bool ? can : null,
+      refresh: UsageRefresh._parse(o['refresh']),
       pools: _maps(o['pools']).map(UsagePool.fromJson).nonNulls.toList(growable: false),
     );
   }
 }
 
 class ProviderUsage {
-  const ProviderUsage({this.devices = const [], this.needsNotice = false});
+  const ProviderUsage({this.devices = const [], this.needsNotice = false, this.canRefresh = false, this.now});
 
   final List<UsageDevice> devices;
 
   /// 올리기 전 안내를 아직 확인하지 않았다. 옛 서버에는 이 칸이 없다 — 그때는 안내를 띄우지 않는다.
   final bool needsNotice;
 
+  /// 기기들을 다시 재게 할 수 있는 서버인가. 옛 서버에는 `refresh` 칸이 아예 없고, 기능을 끈 서버는 눌러도 받지 않는다.
+  final bool canRefresh;
+
+  /// 답을 지은 때의 서버 시각.
+  final DateTime? now;
+
   factory ProviderUsage.fromJson(Map<String, Object?> o) => ProviderUsage(
         devices: _maps(o['devices']).map(UsageDevice.fromJson).nonNulls.toList(growable: false),
         needsNotice: o['needsNotice'] == true,
+        canRefresh: o['enabled'] != false && _maps(o['devices']).any((d) => d.containsKey('refresh')),
+        now: _time(o['now']),
       );
 
   /// 구독 연결이 하나라도 있는가.
   bool get hasPools => devices.any((d) => d.pools.isNotEmpty);
+}
+
+/// 새로고침을 누른 답.
+class UsageRefreshStart {
+  const UsageRefreshStart({required this.started, required this.states});
+
+  /// 이번에 새로 보낸 기기 수.
+  final int started;
+
+  /// 기기 id → 상태. 모르는 상태는 빈다.
+  final Map<String, UsageRefreshState?> states;
+
+  factory UsageRefreshStart.fromJson(Map<String, Object?> o) {
+    final n = o['started'];
+    return UsageRefreshStart(
+      started: n is int ? n : 0,
+      states: {
+        for (final d in _maps(o['devices']))
+          ?_text(d['operatorId']): UsageRefreshState.parse(d['state']),
+      },
+    );
+  }
 }
 
 // ── 화면 모양 ──────────────────────────────────────────────────────────────
@@ -184,9 +267,17 @@ class UsageRow {
     this.until,
     this.onlyOn,
     this.sameAs,
+    this.reading = false,
+    this.notUpdated = false,
   });
 
   final String key;
+
+  /// 새 값을 기다린다 — 보이는 값은 앞 값이다.
+  final bool reading;
+
+  /// 새로고침했는데 이 계정만 새 값을 못 읽었다.
+  final bool notUpdated;
 
   /// 이 연결에서 이 계정을 가진 기기들. 비지 않는다.
   final List<UsageSource> sources;
@@ -247,6 +338,10 @@ class UsagePoolView {
   bool get allOff => devices.every((d) => !d.upload);
 
   /// 올리는 기기가 모두 끊겨 있다.
+  /// 새 값을 읽는 중인 기기. 받을 값이 없는 연결은 기다리는 것이 아니다.
+  bool isReading(UsageDevice d) => d.isReading && d.pools.any((p) => p.credentialId == id && p.reportable);
+  bool get reading => devices.any(isReading);
+
   bool get allOffline => !allOff && devices.where((d) => d.upload).every((d) => !d.online);
 
   /// 이 연결의 기기들이 읽은 가장 늦은 때.
@@ -260,10 +355,18 @@ class UsagePoolView {
 typedef OfflineDevice = ({String id, String name, DateTime readAt});
 
 class UsageBoard {
-  const UsageBoard({required this.pools, required this.offline, required this.total, required this.available, this.readAt});
+  const UsageBoard({
+    required this.pools,
+    required this.offline,
+    required this.total,
+    required this.available,
+    this.refresh = const UsageRefreshView(),
+    this.readAt,
+  });
 
   final List<UsagePoolView> pools;
   final List<OfflineDevice> offline;
+  final UsageRefreshView refresh;
 
   /// 계정 수와 그중 여유 있는 수. 여러 연결에 있는 같은 구독은 한 번만 센다.
   final int total;
@@ -272,8 +375,68 @@ class UsageBoard {
   /// 값을 아는 계정이 하나도 없다(계정이 없는 것도 든다).
   bool get allUnknown => pools.every((p) => p.allUnknown);
 
-  /// 화면 머리의 「{time}에 읽음」 — 연결된 기기 가운데 가장 오래된 것. 이 시각보다 옛 값은 끊긴 기기의 것뿐이다.
+  /// 받은 값이 하나라도 있는가.
+  bool get hasValues => pools.any((p) => p.rows.any((r) => r.readAt != null));
+
+  /// 화면 머리의 「{time}에 읽음」 — 연결된 기기 가운데 가장 오래된 것. 새로 읽지 못해 띠에 나온 기기와 계정은 뺀다: 이 시각보다 옛
+  /// 값은 끊긴 기기와 띠에 적힌 것뿐이다. 띠에 나온 기기밖에 없으면 빈다.
   final DateTime? readAt;
+}
+
+/// 새로고침이 왜 덜 됐는가. 한 기기는 띠에 한 번만 나온다.
+enum UsageBandKind {
+  /// 일부 계정만 못 읽었다.
+  accounts,
+
+  /// 계정을 하나도 못 읽었다.
+  all,
+
+  /// 서버가 값을 저장하지 못했다.
+  failed,
+  noResponse,
+}
+
+/// [readAt] 은 그 기기가 앞서 읽은 때다.
+typedef UsageBand = ({UsageDevice device, UsageBandKind kind, int count, DateTime? readAt});
+
+/// 새로고침의 진행과 결과.
+class UsageRefreshView {
+  const UsageRefreshView({
+    this.total = 0,
+    this.done = 0,
+    this.reading = false,
+    this.bands = const [],
+    this.outdated = const [],
+  });
+
+  /// 새 값을 줄 수 있는 기기 수와 그중 읽은 수.
+  final int total;
+  final int done;
+  final bool reading;
+  final List<UsageBand> bands;
+
+  /// 값은 올리지만 새로고침을 모르는 옛 판 기기.
+  final List<UsageDevice> outdated;
+}
+
+/// 새로고침을 누른 직후의 한 줄.
+enum UsagePressNote { noneOnline, noneReadable, justRead, soon, startFailed }
+
+/// 진행이 보이면 말하지 않는다. 받을 값이 없는 기기([idle])는 세지 않는다.
+UsagePressNote? usagePressNote(UsageRefreshStart out, Set<String> idle) {
+  const skip = {null, UsageRefreshState.offline, UsageRefreshState.unsupported, UsageRefreshState.off};
+  final counted = [
+    for (final MapEntry(:key, :value) in out.states.entries)
+      if (!skip.contains(value) && !idle.contains(key)) value,
+  ];
+  if (counted.contains(UsageRefreshState.reading)) return null;
+  if (counted.isEmpty) {
+    return out.states.isNotEmpty && out.states.values.every((s) => s == UsageRefreshState.offline)
+        ? UsagePressNote.noneOnline
+        : UsagePressNote.noneReadable;
+  }
+  if (out.started > 0) return null;
+  return counted.every((s) => s == UsageRefreshState.done) ? UsagePressNote.justRead : UsagePressNote.soon;
 }
 
 DateTime? _latest(Iterable<DateTime?> all) {
@@ -319,6 +482,50 @@ List<UsageSource> _readers(Iterable<UsageSource> all) {
   final near = live.where((l) => l.percent >= usageNearPercent).toList();
   if (near.isNotEmpty) return (UsageStatus.near, until(near));
   return (UsageStatus.available, null);
+}
+
+/// 새로고침에서 이 기기가 새 값을 못 읽은 계정. 로그인 풀림은 다시 읽어도 풀리지 않고, 같은 구독을 다른 기기가 새로 읽었으면 실패가 아니다.
+/// [shared] 는 같은 구독을 읽은 기록 모두다.
+bool _readFailed(UsageSource s, List<UsageSource> shared) {
+  final failure = s.account.failure;
+  if (s.device.refresh?.state != UsageRefreshState.done || failure == null || failure == 'signed_out') return false;
+  return !shared.any((x) => x.device.id != s.device.id && _readFresh(x));
+}
+
+bool _readFresh(UsageSource s) => s.account.failure == null && s.device.refresh?.state == UsageRefreshState.done;
+
+UsageRefreshView _refreshView(ProviderUsage usage, Map<int, List<UsageSource>> byGroup) {
+  var (total, done, reading) = (0, 0, false);
+  final bands = <UsageBand>[];
+  final outdated = <UsageDevice>[];
+  for (final d in usage.devices) {
+    final state = d.upload ? d.refresh?.state : null;
+    final accounts = [for (final p in d.pools) ...p.accounts];
+    final readAt = _latest(accounts.map((a) => a.readAt));
+    if (state == UsageRefreshState.unsupported && d.online && readAt != null) outdated.add(d);
+    final kind = switch (state) {
+      null || UsageRefreshState.offline || UsageRefreshState.unsupported || UsageRefreshState.off => null,
+      _ when d.nothingToRead => null,
+      final s => s,
+    };
+    if (kind == null) continue;
+    total++;
+    if (kind == UsageRefreshState.reading) {
+      reading = true;
+      continue;
+    }
+    final count = accounts.where((a) => _readFailed(UsageSource(d, a), byGroup[a.sameGroup] ?? const [])).length;
+    final band = switch (kind) {
+      UsageRefreshState.failed => UsageBandKind.failed,
+      UsageRefreshState.noResponse => UsageBandKind.noResponse,
+      _ when count == 0 => null,
+      _ => count == accounts.length ? UsageBandKind.all : UsageBandKind.accounts,
+    };
+    if (band == null || band == UsageBandKind.accounts) done++;
+    // 끊긴 기기는 「끊김」 띠와 연결 머리가 이미 말한다.
+    if (band != null && d.online) bands.add((device: d, kind: band, count: count, readAt: readAt));
+  }
+  return UsageRefreshView(total: total, done: done, reading: reading, bands: bands, outdated: outdated);
 }
 
 const _statusOrder = [
@@ -405,6 +612,8 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
             ? sources.first.device.name
             : null,
         sameAs: earlier,
+        reading: sources.any((s) => s.device.isReading) && !shared.any(_readFresh),
+        notUpdated: sources.every((s) => _readFailed(s, shared)),
       ));
     }
     for (final r in rows) {
@@ -434,9 +643,16 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
 
   DateTime? lastRead(UsageDevice d) =>
       _latest([for (final p in d.pools) for (final a in accountsOf(d, p)) a.readAt]);
+  final refresh = _refreshView(usage, byGroup);
+  final banded = {for (final b in refresh.bands) b.device.id: b.kind};
   DateTime? oldest;
   for (final d in usage.devices.where((d) => d.online)) {
-    final t = lastRead(d);
+    final t = switch (banded[d.id]) {
+      null => lastRead(d),
+      UsageBandKind.accounts =>
+        _latest([for (final p in d.pools) for (final a in p.accounts) if (a.failure == null) a.readAt]),
+      _ => null,
+    };
     if (t != null && (oldest == null || t.isBefore(oldest))) oldest = t;
   }
 
@@ -464,6 +680,7 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
     ],
     total: counted.length,
     available: available,
-    readAt: oldest ?? _latest(usage.devices.map(lastRead)),
+    refresh: refresh,
+    readAt: oldest ?? (banded.isEmpty ? _latest(usage.devices.map(lastRead)) : null),
   );
 }

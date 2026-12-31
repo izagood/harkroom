@@ -30,6 +30,26 @@ abstract class Strings {
   String get usageSubtitleLoading;
   String get usageSubtitleNotice;
   String usageReadAt(String time);
+  String get usageRefresh;
+  String get usageRefreshing;
+  String usageProgress(int done, int total);
+  String usageDeviceReading(String device);
+  String usageSomeUpdated(int done, int total);
+  String get usageNoneUpdated;
+  String usageBandAccounts(int n);
+  String usageBandAll(String device);
+  String usageBandFailed(String device);
+  String usageBandNoResponse(String device);
+  String usageBandFrom(String device, String time);
+  String get usageReread;
+  String usageNotUpdated(String time);
+  String usageOutdated(String device);
+  String usageFileOff(String device);
+  String get usagePressNoneOnline;
+  String get usagePressNoneReadable;
+  String get usagePressJustRead;
+  String get usagePressSoon;
+  String get usagePressFailed;
   String get usageStatusAvailable;
   String get usageStatusNear;
   String get usageStatusFull;
@@ -2732,6 +2752,26 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageSubtitleLoading': s.usageSubtitleLoading,
       'usageSubtitleNotice': s.usageSubtitleNotice,
       'usageReadAt': s.usageReadAt('x'),
+      'usageRefresh': s.usageRefresh,
+      'usageRefreshing': s.usageRefreshing,
+      'usageProgress': s.usageProgress(2, 2),
+      'usageDeviceReading': s.usageDeviceReading('x'),
+      'usageSomeUpdated': s.usageSomeUpdated(2, 2),
+      'usageNoneUpdated': s.usageNoneUpdated,
+      'usageBandAccounts': s.usageBandAccounts(2),
+      'usageBandAll': s.usageBandAll('x'),
+      'usageBandFailed': s.usageBandFailed('x'),
+      'usageBandNoResponse': s.usageBandNoResponse('x'),
+      'usageBandFrom': s.usageBandFrom('x', 'x'),
+      'usageReread': s.usageReread,
+      'usageNotUpdated': s.usageNotUpdated('x'),
+      'usageOutdated': s.usageOutdated('x'),
+      'usageFileOff': s.usageFileOff('x'),
+      'usagePressNoneOnline': s.usagePressNoneOnline,
+      'usagePressNoneReadable': s.usagePressNoneReadable,
+      'usagePressJustRead': s.usagePressJustRead,
+      'usagePressSoon': s.usagePressSoon,
+      'usagePressFailed': s.usagePressFailed,
       'usageStatusAvailable': s.usageStatusAvailable,
       'usageStatusNear': s.usageStatusNear,
       'usageStatusFull': s.usageStatusFull,

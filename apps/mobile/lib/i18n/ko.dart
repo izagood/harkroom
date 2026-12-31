@@ -1108,6 +1108,46 @@ class StringsKo implements Strings {
   @override
   String usageReadAt(String time) => '$time에 읽음';
   @override
+  String get usageRefresh => '사용량 새로고침';
+  @override
+  String get usageRefreshing => '새로고침 중…';
+  @override
+  String usageProgress(int done, int total) => '$done/$total대 읽음 · 읽는 중';
+  @override
+  String usageDeviceReading(String device) => '$device 읽는 중';
+  @override
+  String usageSomeUpdated(int done, int total) => '$total대 중 $done대 새로 읽음';
+  @override
+  String get usageNoneUpdated => '새로 읽은 기기가 없다';
+  @override
+  String usageBandAccounts(int n) => '계정 $n개를 새로 읽지 못함';
+  @override
+  String usageBandAll(String device) => '$device 사용량을 읽지 못함';
+  @override
+  String usageBandFailed(String device) => '$device 값을 저장하지 못함';
+  @override
+  String usageBandNoResponse(String device) => '$device 응답 없음';
+  @override
+  String usageBandFrom(String device, String time) => '$device: $time 값';
+  @override
+  String get usageReread => '다시 읽기';
+  @override
+  String usageNotUpdated(String time) => '새로 읽지 못함 · $time 값';
+  @override
+  String usageOutdated(String device) => '$device의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다';
+  @override
+  String usageFileOff(String device) => '$device: 그 기기의 설정 파일에서 올리기를 껐다';
+  @override
+  String get usagePressNoneOnline => '연결된 기기가 없어 새로 읽지 못했다';
+  @override
+  String get usagePressNoneReadable => '지금 새로 읽을 수 있는 기기가 없다';
+  @override
+  String get usagePressJustRead => '방금 읽었다. 잠시 뒤 다시 누른다';
+  @override
+  String get usagePressSoon => '잠시 뒤 다시 누른다';
+  @override
+  String get usagePressFailed => '새로고침을 시작하지 못했다';
+  @override
   String get usageStatusAvailable => '여유';
   @override
   String get usageStatusNear => '곧 참';

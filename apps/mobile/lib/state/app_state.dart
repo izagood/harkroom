@@ -13,7 +13,7 @@
 library;
 
 
-import 'dart:async' show StreamController;
+import 'dart:async' show StreamController, Timer;
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 
@@ -2131,6 +2131,14 @@ class AppState extends ChangeNotifier {
   LoadFailure? usageConfirmFailure;
   bool usageJustConfirmed = false;
 
+  /// 새로고침을 보내는 중 / 누른 직후의 한 줄.
+  bool usageRefreshing = false;
+  UsagePressNote? usageNote;
+
+  /// 서버 시각 − 이 폰의 시각.
+  Duration _usageSkew = Duration.zero;
+  Timer? _usageEnds;
+
   int _usageWatchers = 0;
   Future<void>? _usageRead;
   bool _usageAgain = false;
@@ -2143,6 +2151,10 @@ class AppState extends ChangeNotifier {
     usageConfirming = false;
     usageConfirmFailure = null;
     usageJustConfirmed = false;
+    usageRefreshing = false;
+    usageNote = null;
+    _usageSkew = Duration.zero;
+    _usageEnds?.cancel();
     // 앞 세션의 읽기가 아직 돌아도 새 세션은 기다리지 않는다 — 늦은 답은 세대·계정으로 버린다.
     _usageRead = null;
     _usageAgain = false;
@@ -2154,7 +2166,65 @@ class AppState extends ChangeNotifier {
     unawaited(loadProviderUsage());
   }
 
-  void unwatchUsage() => _usageWatchers--;
+  void unwatchUsage() {
+    if (--_usageWatchers == 0) _usageEnds?.cancel();
+  }
+
+  /// 답이 없는 기기는 알림도 오지 않는다 — 기다림이 끝나는 때 한 번 다시 읽는다.
+  void _awaitUsageEnds() {
+    _usageEnds?.cancel();
+    if (_usageWatchers == 0) return;
+    DateTime? last;
+    for (final d in providerUsage?.devices ?? const <UsageDevice>[]) {
+      final at = d.isReading ? d.refresh?.endsAt : null;
+      if (at != null && (last == null || at.isAfter(last))) last = at;
+    }
+    if (last == null) return;
+    final left = last.difference(DateTime.now().add(_usageSkew)) + const Duration(milliseconds: 500);
+    _usageEnds = Timer(left < const Duration(seconds: 1) ? const Duration(seconds: 1) : left, () => unawaited(loadProviderUsage()));
+  }
+
+  /// 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만([다시 읽기]). 그럴 수 없는 서버면 서버의 값만 다시 읽는다.
+  Future<void> refreshUsage([List<String>? ids]) async {
+    final api = _api;
+    final usage = providerUsage;
+    if (api == null || usageRefreshing) return;
+    usageNote = null;
+    if (usage == null || !usage.canRefresh || usage.needsNotice) {
+      notifyListeners();
+      return loadProviderUsage();
+    }
+    final now = DateTime.now().add(_usageSkew);
+    final tooSoon = ids != null &&
+        usage.devices.any((d) =>
+            ids.contains(d.id) && (d.refresh?.startedAt?.add(usageRereadGap).isAfter(now) ?? false));
+    if (tooSoon) {
+      usageNote = UsagePressNote.soon;
+      notifyListeners();
+      return;
+    }
+    final gen = _generation;
+    final who = me?.id;
+    usageRefreshing = true;
+    notifyListeners();
+    try {
+      final out = await api.refreshProviderUsage(ids);
+      if (gen != _generation || who != me?.id) return;
+      usageNote = usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id});
+      await loadProviderUsage();
+    } on Object catch (e) {
+      if (gen != _generation || who != me?.id) return;
+      // 안내를 아직 확인하지 않았거나 기능이 꺼졌다 — 다시 읽으면 화면이 그 모습이 된다.
+      if (e is ApiError && e.status == 409) {
+        await loadProviderUsage();
+      } else {
+        usageNote = UsagePressNote.startFailed;
+      }
+    }
+    if (gen != _generation || who != me?.id) return;
+    usageRefreshing = false;
+    notifyListeners();
+  }
 
   /// 다시 읽는다. 읽는 중에 또 부르면 끝난 뒤 한 번만 더 읽는다 — 기기 여러 대가 잇달아 올려도 겹치지 않는다.
   Future<void> loadProviderUsage() {
@@ -2190,6 +2260,8 @@ class AppState extends ChangeNotifier {
         usageSupported = true;
         usageLoad = LoadState.loaded;
         usageFailure = null;
+        _usageSkew = usage.now?.difference(DateTime.now()) ?? Duration.zero;
+        _awaitUsageEnds();
       } on Object catch (e) {
         if (gen != _generation || who != me?.id) return;
         usageFailure = LoadFailure.of(e);
@@ -2237,8 +2309,9 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭을 걷는다.
+  /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭, 새로고침을 누른 직후의 한 줄을 걷는다.
   void leaveUsage() {
+    usageNote = null;
     usageJustConfirmed = false;
     usageConfirmFailure = null;
   }
@@ -3737,6 +3810,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _usageEnds?.cancel();
     _dropDirect();
     _ws?.close();
     _api?.close();
