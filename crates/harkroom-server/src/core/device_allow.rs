@@ -885,7 +885,8 @@ async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
         let (pool, hub) = (pool.clone(), hub.clone());
         let (operator, agent) = (operator.clone(), agent.clone());
         async move {
-            if !super::gate_shadow::extra_devices(&agent)
+            // 답이 이 읽기를 기다린다 — 시한이 있는 쪽으로 읽는다.
+            if !super::gate_shadow::extra_devices_in_turn(&agent)
                 .await?
                 .contains(&operator)
             {
