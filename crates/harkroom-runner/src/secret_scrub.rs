@@ -257,7 +257,7 @@ pub fn mask_file_in_place(path: &Path, needles: &[String]) -> io::Result<usize> 
 }
 
 /// 링크를 따라가지 않고 연 뒤, **연 핸들**이 일반 파일인지 본다.
-fn open_in_place(path: &Path, write: bool) -> io::Result<fs::File> {
+pub(crate) fn open_in_place(path: &Path, write: bool) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true).write(write);
     #[cfg(unix)]

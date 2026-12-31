@@ -4197,6 +4197,9 @@ export class Controller {
     return this.api.deleteGrant(accountId, capability, scope);
   }
   deleteGrantById(accountId: string, grantId: string): Promise<void> { return this.api.deleteGrantById(accountId, grantId); }
+  agentRole(agentId: string) { return this.api.agentRole(agentId); }
+  putAgentRole(agentId: string, body: Parameters<ApiClient['putAgentRole']>[1]) { return this.api.putAgentRole(agentId, body); }
+  revokeAgentRole(agentId: string) { return this.api.revokeAgentRole(agentId); }
   listUseGrants(agentId: string) { return this.api.listUseGrants(agentId); }
   previewUseGrant(agentId: string, body: Parameters<ApiClient['previewUseGrant']>[1]) { return this.api.previewUseGrant(agentId, body); }
   createUseGrant(agentId: string, body: Parameters<ApiClient['createUseGrant']>[1]) { return this.api.createUseGrant(agentId, body); }

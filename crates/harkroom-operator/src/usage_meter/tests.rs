@@ -375,7 +375,7 @@ fn another_sign_in_does_not_get_the_cached_reading() {
     let log = Arc::new(Mutex::new(vec![]));
     let m = meters(log.clone());
     let count = || {
-        m.poller_measure(&dir);
+        m.poller_measure(&dir, false);
         log.lock().unwrap().len()
     };
     sign_in("a");

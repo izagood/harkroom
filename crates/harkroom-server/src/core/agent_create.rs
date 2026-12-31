@@ -1072,6 +1072,7 @@ async fn save_definition(
     if fields.contains(&"ownerAccountId") {
         old_turns = hand::owner_changed(&mut tx, id).await?;
         super::setting_delegate::close_on_new_owner(&mut tx, who, id).await?;
+        super::agent_role::close_on_new_owner(&mut tx, who, id).await?;
     }
     let mut stopped = Vec::new();
     if fields.is_empty() {

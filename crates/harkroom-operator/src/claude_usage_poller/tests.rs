@@ -60,7 +60,7 @@ fn setup(root: &Path, shared_file: bool) -> (ClaudeUsagePoller, Fake) {
         pools_path: root.join("pools.json"),
         now: Box::new(move || clock2.load(Ordering::SeqCst) as f64),
         read_sign_in: Box::new(|_| SignIn::default()),
-        measure: Box::new(move |dir| {
+        measure: Box::new(move |dir, _| {
             let name = dir.file_name().unwrap().to_string_lossy().to_string();
             calls.lock().unwrap().push(name.clone());
             let now = clock.load(Ordering::SeqCst) as f64;
@@ -269,7 +269,7 @@ fn overlapping_ticks_measure_once() {
             pools_path: root.join("pools.json"),
             now: Box::new(move || clock.load(Ordering::SeqCst) as f64),
             read_sign_in: Box::new(|_| SignIn::default()),
-            measure: Box::new(move |_| {
+            measure: Box::new(move |_, _| {
                 calls.lock().unwrap().push("aria".into());
                 let (m, cv) = &*g;
                 let mut open = m.lock().unwrap();
@@ -476,7 +476,7 @@ impl OneAccount {
                     label: k.map(|k| format!("team {k}")),
                 }
             }),
-            measure: Box::new(move |_| {
+            measure: Box::new(move |_, _| {
                 let at = c2.load(Ordering::SeqCst) as f64;
                 match n2.lock().unwrap().1 {
                     Pct::Fail => Measured::failed(at, "timeout"),
@@ -579,7 +579,7 @@ fn a_sign_in_during_the_measurement_drops_the_reading() {
             ),
             label: None,
         }),
-        measure: Box::new(move |_| {
+        measure: Box::new(move |_, _| {
             let mut m = Measured::failed(c2.load(Ordering::SeqCst) as f64, "x");
             m.error = None;
             m.session = Some(UsageWindow {
@@ -644,4 +644,83 @@ fn sign_in_name_is_the_team_then_the_mail() {
         Some(mail)
     );
     assert_eq!(read(json!({})), None);
+}
+
+/// 새로고침은 기한을 기다리지 않는다. 1분 안에 잰 계정은 건너뛰고, 30초 안의 다음 새로고침은 기다릴 시간만 받는다.
+#[cfg(unix)]
+#[test]
+fn a_refresh_measures_now_but_skips_recent_accounts() {
+    let root = tmp_root("refresh", &["aria", "bex"]);
+    let (p, f) = setup(&root, false);
+    p.tick();
+    f.take_calls();
+    f.advance(59_000.0);
+    assert_eq!(p.refresh(), Ok(()));
+    assert!(f.take_calls().is_empty(), "1분 안에 쟀다");
+    f.advance(1_000.0);
+    assert_eq!(p.refresh(), Ok(()));
+    assert_eq!(f.take_calls(), ["aria", "bex"]);
+    // 새 계정이 생겨 잴 것이 있어도 30초 안에는 시작하지 않는다.
+    fs::create_dir_all(root.join("work/cleo")).unwrap();
+    f.advance(10_000.0);
+    assert_eq!(p.refresh(), Err(Duration::from_secs(20)));
+    assert!(f.take_calls().is_empty());
+    f.advance(20_000.0);
+    assert_eq!(p.refresh(), Ok(()));
+    assert_eq!(f.take_calls(), ["cleo"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 30초는 이 기기의 모든 커뮤니티를 합쳐 센다 — 같은 뿌리를 쓰는 다른 오퍼레이터의 새로고침도 막는다.
+#[cfg(unix)]
+#[test]
+fn the_refresh_gap_is_shared_by_every_community_on_the_device() {
+    let root = tmp_root("refresh-shared", &["aria"]);
+    let ((a, fa), (b, fb)) = (setup(&root, true), setup(&root, true));
+    assert_eq!(a.refresh(), Ok(()));
+    assert_eq!(fa.take_calls(), ["aria"]);
+    fb.advance(5_000.0);
+    assert_eq!(b.refresh(), Err(Duration::from_secs(25)));
+    assert!(fb.take_calls().is_empty());
+    fb.advance(25_000.0);
+    assert_eq!(b.refresh(), Ok(()));
+    assert_eq!(fb.take_calls(), ["aria"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 재는 중에 누르면 그 회차에 붙는다 — 같은 계정을 한 번 더 재지 않는다.
+#[cfg(unix)]
+#[test]
+fn a_refresh_joins_a_running_round() {
+    let root = tmp_root("refresh-join", &["aria"]);
+    let calls = Arc::new(AtomicU64::new(0));
+    let (up, started) = std::sync::mpsc::channel::<()>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (up, wait) = (Mutex::new(up), Mutex::new(wait));
+    let n = calls.clone();
+    let p = ClaudeUsagePoller::new(PollerOpts {
+        root: root.clone(),
+        pools_path: root.join("pools.json"),
+        now: Box::new(|| T0),
+        read_sign_in: Box::new(|_| SignIn::default()),
+        measure: Box::new(move |_, _| {
+            n.fetch_add(1, Ordering::SeqCst);
+            up.lock().unwrap().send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+            Measured::failed(T0, "timeout")
+        }),
+        log: None,
+        shared_file: false,
+    });
+    let (p1, p2) = (p.clone(), p.clone());
+    let round = std::thread::spawn(move || p1.tick());
+    started.recv().unwrap();
+    let pressed = std::thread::spawn(move || p2.refresh());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!pressed.is_finished());
+    go.send(()).unwrap();
+    round.join().unwrap();
+    assert_eq!(pressed.join().unwrap(), Ok(()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(&root);
 }
