@@ -1403,8 +1403,6 @@ class StringsKo implements Strings {
   @override
   String keyUsageTitleHost(String host) => '$host의 API 키';
   @override
-  String keyUsageTitleTagged(String title, String tag) => '$title · $tag';
-  @override
   String keyUsageUsedBy(String names) => '쓰는 에이전트: $names';
   @override
   String get savedTitle => '저장된 메시지';

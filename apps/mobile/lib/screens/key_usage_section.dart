@@ -28,7 +28,7 @@ List<String> keyTitles(List<ExecKey> keys, Strings t) {
   final names = keys.map(plain).toList();
   return [
     for (final (i, k) in keys.indexed)
-      names.where((n) => n == names[i]).length > 1 ? t.keyUsageTitleTagged(names[i], k.tag) : names[i],
+      names.where((n) => n == names[i]).length > 1 ? '${names[i]} · ${k.tag}' : names[i],
   ];
 }
 
@@ -94,17 +94,11 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
             label: t.keyUsagePeriod,
             child: SegmentedButton<int>(
               key: const Key('key-usage-period'),
-              // 고른 기간은 색만이 아니라 ✓ 로도 보인다.
+              // 고른 기간은 색만이 아니라 ✓ 로도 보인다. 기본 아이콘은 자리를 넓게 써서 폭 320 의 영어에서 「7 days」가 두 줄로 꺾인다.
+              showSelectedIcon: false,
               segments: [
                 for (final d in keyUsageDays)
-                  ButtonSegment(
-                    value: d,
-                    label: Text(switch (d) {
-                      1 => t.keyUsageDaysToday,
-                      7 => t.keyUsageDaysWeek,
-                      _ => t.keyUsageDaysMonth,
-                    }),
-                  ),
+                  ButtonSegment(value: d, label: _periodLabel(d, app.keyUsagePeriod == d, t)),
               ],
               selected: {app.keyUsagePeriod},
               onSelectionChanged: (s) => app.setKeyUsagePeriod(s.first),
@@ -161,6 +155,11 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
         ],
       ),
     );
+  }
+
+  static Widget _periodLabel(int days, bool selected, Strings t) {
+    final name = switch (days) { 1 => t.keyUsageDaysToday, 7 => t.keyUsageDaysWeek, _ => t.keyUsageDaysMonth };
+    return Text(selected ? '✓ $name' : name, semanticsLabel: name);
   }
 
   static String? _topModel(KeyUsageRow row, Strings t) {
@@ -271,7 +270,7 @@ class _KeyCardState extends State<_KeyCard> {
                 width: 22,
                 height: 22,
                 child: canOpen
-                    ? Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: k.fgMuted)
+                    ? Align(alignment: Alignment.centerLeft, child: Icon(open ? Icons.expand_more : Icons.chevron_right, size: 18, color: k.fgMuted))
                     : null,
               ),
               Expanded(
@@ -352,7 +351,7 @@ class _KeyCardState extends State<_KeyCard> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: CustomPaint(
-        foregroundPainter: _CardBorder(color: widget.deleted ? k.borderStrong : k.border, dashed: widget.deleted),
+        foregroundPainter: _CardBorder(color: widget.deleted ? k.fgSubtle : k.border, dashed: widget.deleted),
         child: Material(
           color: k.surfaceRaised,
           borderRadius: BorderRadius.circular(HarkroomRadius.card),

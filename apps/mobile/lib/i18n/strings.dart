@@ -153,7 +153,6 @@ abstract class Strings {
   String get keyUsageTag;
   String keyUsageTitleProvider(String provider);
   String keyUsageTitleHost(String host);
-  String keyUsageTitleTagged(String title, String tag);
   String keyUsageUsedBy(String names);
 
   // ── 연결 화면 ────────────────────────────────────────────────────────
@@ -2954,7 +2953,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'keyUsageTag': s.keyUsageTag,
       'keyUsageTitleProvider': s.keyUsageTitleProvider('x'),
       'keyUsageTitleHost': s.keyUsageTitleHost('x'),
-      'keyUsageTitleTagged': s.keyUsageTitleTagged('x', 'x'),
       'keyUsageUsedBy': s.keyUsageUsedBy('x'),
       'savedTitle': s.savedTitle,
       'savedTabOpen': s.savedTabOpen,

@@ -1400,8 +1400,6 @@ class StringsEn implements Strings {
   @override
   String keyUsageTitleHost(String host) => 'API key for $host';
   @override
-  String keyUsageTitleTagged(String title, String tag) => '$title · $tag';
-  @override
   String keyUsageUsedBy(String names) => 'Used by: $names';
   @override
   String get savedTitle => 'Saved messages';
