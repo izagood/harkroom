@@ -7344,6 +7344,7 @@ async fn main() {
                     relay_link::db_assign_check(state.pool.clone()),
                     relay_live::link_hooks(relay_live, Some(presence)),
                 );
+                relay_link::set_process_link(link.clone());
                 let rc = relay_routes::RelayCore::new(
                     state.pool.clone(),
                     write.clone(),

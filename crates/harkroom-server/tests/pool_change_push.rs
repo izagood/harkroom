@@ -521,6 +521,97 @@ async fn turned_on_definitions_follow_the_lines() {
     assert_eq!((a, b, c), (gone.clone(), gone.clone(), gone));
 }
 
+/// 줄에서 정하면: 끝까지 읽은 보고에서 빠진 풀은 그 기기에서만 거두고, 다시 올라오면 되살린다. 쓰는 차례와 있음 줄은 지우지 않는다.
+#[tokio::test]
+async fn turned_on_a_missing_pool_rests_and_comes_back() {
+    let Some(w) = world().await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let report = |ty: &str, names: Value, complete: Value| json!({ "type": ty, "accountPools": { "claude-code": names }, "accountPoolsComplete": complete });
+    let read = json!(["claude-code"]);
+    let mut one = hello(&w.base, &w.ops[0].1, json!(["team", "side"])).await;
+    let mut two = hello(&w.base, &w.ops[1].1, json!(["team"])).await;
+    told(&mut one, &w.bot).await;
+    told(&mut two, &w.bot).await;
+    run(
+        &w.pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&w.bot],
+    )
+    .await;
+    let line = id(
+        &w.pool,
+        "select id::text from exec_credential where kind = 'pool' and pool_name = 'team' and owner_account_id = $1::uuid",
+        &[&w.human],
+    )
+    .await;
+    let path = format!("/exec/agents/{}/credentials/{line}", w.bot);
+    let (s, b) = req(&w.base, Method::PUT, &path, &w.sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(told(&mut one, &w.bot).await, ["assign"]);
+    assert_eq!(told(&mut two, &w.bot).await, ["assign+pool"]);
+
+    // 끝까지 읽지 못한 보고에서 빠진 것은 모름이다 — 그대로 둔다.
+    say(&mut one, report("hello", json!(["side"]), json!([]))).await;
+    assert_eq!(told(&mut one, &w.bot).await, ["assign", "synced"]);
+    // 하나만 빠져도, 하나도 없어도 「지금 없음」이다.
+    say(
+        &mut one,
+        report("account.pools", json!(["side"]), read.clone()),
+    )
+    .await;
+    assert_eq!(told(&mut one, &w.bot).await, ["unassign"]);
+    say(&mut two, report("account.pools", json!([]), read.clone())).await;
+    assert_eq!(told(&mut two, &w.bot).await, ["unassign"]);
+    let kept = "select (select count(*) from agent_exec_credential where agent_id = $1::uuid)::text || ' ' || \
+                       (select count(*) from credential_presence where credential_id = $2::uuid)::text";
+    assert_eq!(id(&w.pool, kept, &[&w.bot, &line]).await, "1 2");
+
+    // 간격 안에 돌아온 보고도 버리지 않는다.
+    say(
+        &mut one,
+        report("account.pools", json!(["side", "team"]), read.clone()),
+    )
+    .await;
+    say(&mut two, report("account.pools", json!(["team"]), read)).await;
+    let back = |ws| async {
+        let ws: &mut Ws = ws;
+        for _ in 0..10 {
+            let seen = told(ws, &w.bot).await;
+            if !seen.is_empty() {
+                return seen;
+            }
+        }
+        vec![]
+    };
+    let (a, b) = tokio::join!(back(&mut one), back(&mut two));
+    assert_eq!((a, b), (vec!["assign"], vec!["assign+pool"]));
+}
+
+/// 줄에서 정하면: 배정을 풀 때 거둘 후보를 읽지 못해도 이전 배정 기기에서는 거둔다.
+#[tokio::test]
+async fn turned_on_an_unreadable_reach_still_withdraws_the_assigned_device() {
+    let Some(w) = world().await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let mut one = hello(&w.base, &w.ops[0].1, json!([])).await;
+    assert_eq!(told(&mut one, &w.bot).await, ["assign", "synced"]);
+    // 후보를 찾는 문장만 이 표를 읽는다.
+    run(
+        &w.pool,
+        "alter table agent_operator_allow rename to agent_operator_allow_away",
+        &[],
+    )
+    .await;
+    assert!(run_device::reach_now(&w.bot).await.is_err());
+    let path = format!("/accounts/agents/{}/assignment", w.bot);
+    let (s, b) = req(&w.base, Method::DELETE, &path, &w.sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(told(&mut one, &w.bot).await, ["unassign"]);
+}
+
 /// 줄에서 정하면: 키 줄의 쓸 기기를 고르거나 바꾸거나 키를 지운 직후, 바뀐 기기에 정의가 가고 빠진 기기에서 거둬진다.
 #[tokio::test]
 async fn turned_on_key_device_changes_reach_the_devices() {
