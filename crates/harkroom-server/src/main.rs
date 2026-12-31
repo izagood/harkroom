@@ -7401,7 +7401,7 @@ async fn main() {
             core_routes.http, core_routes.sockets
         );
         // 코어 줄과 같은 경로의 다른 메서드(예: 코어 `GET /channels/{id}/messages` 옆 TS `POST`)는 TS 로 — 405 가 나지 않게.
-        harkroom_server::route_table::ts_fallback(core_routes.router)
+        harkroom_server::route_table::ts_fallback(core_routes.router, state.cors.clone())
     };
     eprintln!(
         "front: core {}",
