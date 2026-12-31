@@ -771,6 +771,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
           if (place === null || row.mine !== undefined || row.operatorId === null || data.myOperators.has(row.operatorId)) return place;
           return data.opsState === 'failed' ? { kind: 'unknown' } : null;
         };
+        /** 자리 설명에 적을 기기 — 판정(`poolPlace`)은 서버처럼 사라진 기기도 세지만, 적는 것은 지금 있는 기기만이다. */
+        const nowOn = (row: ExecCredentialRow, ids: readonly string[]): readonly string[] => {
+          const holders = poolHolders(row);
+          return holders ? ids.filter((id) => holders.some((p) => p.operatorId === id)) : ids;
+        };
         /** 「다른 기기에만 있음」의 설명과 버튼 — 꺼진 [추가] 와 그 거절이 같은 말을 한다. */
         const elsewhere = (where: readonly string[], refused: boolean): { detail: string[]; action?: ReasonAction } => {
           const names = known(where);
@@ -807,7 +812,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             case 'otherDevice': {
               const row = data.all.find((r) => r.id === f.id);
               const place = row ? placeOf(row) : null;
-              const e = elsewhere(place?.kind === 'elsewhere' ? place.devices : [], true);
+              if (row && place && poolHolderCount(row) === 0) return note(t('execCred.fail.add.refused'), [t('aiConn.remoteNone')]);
+              const e = elsewhere(row && place?.kind === 'elsewhere' ? nowOn(row, place.devices) : [], true);
               return note(t('execCred.fail.add.otherDevice'), e.detail, { action: e.action });
             }
             case 'forbidden': return note(t(add ? 'execCred.fail.add.refused' : 'execCred.fail.change.refused'),
@@ -1225,9 +1231,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 const placeNote = () => {
                   if (!place) return null;
                   const common = { testId: `exec-credential-place-${row.id}`, shortId };
+                  if (poolHolderCount(row) === 0) return <ReasonNote {...common} mark="warn" short={t('execCred.state.noDevice')} />;
                   if (place.kind === 'unknown') return <ReasonNote {...common} mark="unknown" short={t('execCred.place.unknown')} detail={[t('execCred.place.unknown.detail')]} />;
-                  if (place.kind === 'elsewhere') return <ReasonNote {...common} mark="no" short={t('execCred.place.off')} peek={peekAdd === row.id} {...elsewhere(place.devices, false)} />;
-                  const names = known(place.devices);
+                  if (place.kind === 'elsewhere') return <ReasonNote {...common} mark="no" short={t('execCred.place.off')} peek={peekAdd === row.id} {...elsewhere(nowOn(row, place.devices), false)} />;
+                  const here = nowOn(row, place.devices);
+                  // 일하는 기기에서는 사라졌고 다른 기기에만 남았다. 서버가 받아 주므로 [추가]는 켜 두고, 못 더한다는 설명도 붙이지 않는다.
+                  if (here.length === 0) return <ReasonNote {...common} mark="warn" short={t('execCred.place.off')} />;
+                  const names = known(here);
                   if (names.length === 0) return <ReasonNote {...common} mark="ok" short={t('execCred.place.onNoName')} />;
                   return names.length === 1
                     ? <ReasonNote {...common} mark="ok" short={t('execCred.place.on', { devices: names[0]! })} />

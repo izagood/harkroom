@@ -442,6 +442,7 @@ describe('서버와 사람에 따라', () => {
     const away = await screen.findByTestId('ai-remote-away');
     expect(away.textContent).not.toContain('로그인 필요');
     expect(away.textContent).toContain('지금 이 연결을 가진 기기가 없다');
+    expect(away.textContent).not.toContain('다른 기기에 있는 연결이다');
     // 남은 기기가 모두 로그아웃이면 로그인이 필요하다 — 사라진 기기가 그것을 가리지 않는다.
     expect(within(screen.getByTestId('ai-remote-mixed')).getByText('로그인 필요')).toBeTruthy();
   });

@@ -105,6 +105,42 @@ describe('[추가] 버튼', () => {
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'p1'));
   });
 
+  describe('기기에서 사라진 풀 — 적는 기기는 지금 있는 기기만, [추가] 판정은 그대로', () => {
+    const at = (operatorId: string, n: number) => ({ operatorId, usable: n, accounts: n });
+    const show = async (presence: ExecCredentialRow['presence'], runs: string[]) => {
+      mount({ execCredentials: vi.fn(async () => [pool({ presenceDevices: presence!.length, presence })]), agentExecLines: vi.fn(async () => lines(runs)) });
+      return { note: await place(), off: (await addBtn()).getAttribute('aria-disabled') === 'true' };
+    };
+    it('모두 사라졌으면 「가진 기기 없음」이고 기기 더하기를 권하지 않는다', async () => {
+      const on = await show([at('op-a', 0)], ['op-a']);
+      expect(on.note.textContent).toBe('!가진 기기 없음');
+      expect(on.off).toBe(false);
+      cleanup();
+      const elsewhere = await show([at('op-b', 0)], ['op-a']);
+      expect(elsewhere.note.textContent).toBe('!가진 기기 없음');
+      expect(elsewhere.off).toBe(true);
+    });
+    it('남은 기기만 센다', async () => {
+      const { note, off } = await show([at('op-a', 0), at('op-b', 1)], ['op-a', 'op-b']);
+      expect(note.textContent).toBe('✓office-mini에 있음');
+      expect(off).toBe(false);
+    });
+    it('일하는 기기에서만 사라졌으면 「다른 기기에만 있음」이고 [추가]는 켜 둔다', async () => {
+      const { note, off } = await show([at('op-a', 0), at('op-b', 1)], ['op-a']);
+      expect(note.textContent).toBe('!다른 기기에만 있음');
+      expect(off).toBe(false);
+    });
+    it('「○○에만 있음」에도 사라진 기기는 적지 않는다', async () => {
+      const { note, off } = await show([at('op-b', 1), at('op-c', 0)], ['op-a']);
+      expect(off).toBe(true);
+      expect(openDetail(note)).toContain('office-mini에만 있어');
+      cleanup();
+      const swapped = await show([at('op-a', 0), at('op-b', 1)], ['op-c']);
+      expect(openDetail(swapped.note)).toContain('office-mini에만 있어');
+      expect(swapped.note.textContent).not.toContain('my-macbook');
+    });
+  });
+
   it('옛 서버(poolDevices 없음)면 모르는 것이다 — 켜 둔다', async () => {
     const api = mount({ agentExecLines: vi.fn(async () => lines()) });
     expect((await place()).textContent).toContain('어느 기기에 있는지 확인 못 함');
