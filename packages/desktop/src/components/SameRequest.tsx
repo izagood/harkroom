@@ -41,25 +41,45 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
   if (threads.length === 0) return null;
   const named = threads.flatMap((x) => {
     const name = effectiveThreadTitle({
-      manual: x.threadTitle?.manual, agent: x.threadTitle?.agent,
+      // 지운 뒤에 비는 이름은 없는 이름이다 — 글자 없는 링크가 서지 않게 고르기 전에 지운다.
+      manual: plainText(x.threadTitle?.manual ?? ''), agent: plainText(x.threadTitle?.agent ?? ''),
       rule: x.threadExcerpt ? ruleTitleFromText(plainText(lineWithHandles(x.threadExcerpt, accounts, groups, teams ?? undefined))) : null,
     })?.text;
-    return name ? [{ id: x.threadRootId, name: plainText(name) }] : [];
+    return name ? [{ id: x.threadRootId, name }] : [];
   });
   const unnamed = threads.filter((x) => !named.some((n) => n.id === x.threadRootId));
   const rest = t(named.length > 0 ? 'sameRequest.unnamed' : 'sameRequest.places', { count: unnamed.length });
   const only = unnamed.length === 1 ? unnamed[0] : undefined;
   return (
     <div data-testid="also-threads" className="mt-2 text-sub text-fg-muted">
-      {wide && <p>{t('sameRequest.reachAll', { name: wide, count: threads.length + 1 })}</p>}
       {narrow && <p data-testid="reach-here">{t('sameRequest.reachHere', { name: narrow, count: threads.length })}</p>}
-      <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: threads.length + 1 })}</p>
+      {wide && <WideReach name={wide} others={threads.length} />}
+      <DenyReach others={threads.length} />
       <p>{t('sameRequest.alsoWaiting')}{' '}
         {named.map((x, i) => <span key={x.id}>{i > 0 && ', '}<CardMessageLink messageId={x.id} className="text-link underline">{x.name}</CardMessageLink></span>)}
         {unnamed.length > 0 && <span>{named.length > 0 && ', '}{only ? <CardMessageLink messageId={only.threadRootId} className="text-link underline">{rest}</CardMessageLink> : rest}</span>}
       </p>
     </div>
   );
+}
+
+/** [거절]이 적용되는 스레드 수. `others` 는 이 카드의 스레드 말고 같이 기다리는 수다. */
+function DenyReach({ others }: { others: number }) {
+  const t = useT();
+  return <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: others + 1 })}</p>;
+}
+
+/** 오래 가는 허락이 적용되는 스레드 수. `name` 은 그 버튼의 이름이다. */
+function WideReach({ name, others }: { name: string; others: number }) {
+  const t = useT();
+  return <p data-testid="reach-wide">{t('sameRequest.reachAll', { name, count: others + 1 })}</p>;
+}
+
+/** 묶음 카드의 줄 — 스레드 모두에 적용되는 답만 적는다. 좁은 허락의 「이 스레드」는 거기서 묶음이 선 스레드로 읽힌다. */
+export function BundleReach({ ids, wide, canDeny }: { ids: unknown; wide: string | null; canDeny: boolean }) {
+  const others = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string').length;
+  if (others === 0 || (!wide && !canDeny)) return null;
+  return <div className="mt-2 text-sub text-fg-muted">{wide && <WideReach name={wide} others={others} />}{canDeny && <DenyReach others={others} />}</div>;
 }
 
 /** 스레드의 권한 카드 — 카드에는 스레드 id 만 있어 이름은 받아 둔 첫 글에서 찾는다. */

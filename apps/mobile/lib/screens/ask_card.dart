@@ -875,13 +875,28 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             if (open && !owner && (card != null || decision.hold != null) && widget.embeddedTrailing != null)
               Align(alignment: Alignment.centerRight, child: widget.embeddedTrailing),
             if (showOptions) ...[
-              if (open && !elsewhere && perm.kind == 'tool' && perm.alsoThreads.isNotEmpty)
-                AlsoThreads(
-                  ids: perm.alsoThreads,
-                  wide: [for (final o in order) if (o != permOptApproveOnce && o != permOptApproveTurn) label(o)].firstOrNull,
-                  narrow: order.contains(permOptApproveTurn) ? label(permOptApproveTurn) : null,
-                  deny: canDeny ? t.permDeny : null,
-                ),
+              if (open && !perm.isMirror && perm.kind == 'tool' && perm.alsoThreads.isNotEmpty)
+                if (widget.embeddedAnswer == null)
+                  AlsoThreads(
+                    ids: perm.alsoThreads,
+                    allows: [
+                      for (final o in order)
+                        if (o == permOptApproveTurn) (label(o), true) else if (o != permOptApproveOnce) (label(o), false),
+                    ],
+                    canDeny: canDeny,
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: BundleReach(
+                      others: perm.alsoThreads.length,
+                      wide: [
+                        for (final o in order)
+                          if (o != permOptApproveTurn && o != permOptApproveOnce) label(o),
+                      ],
+                      canDeny: canDeny,
+                    ),
+                  ),
               for (final o in order)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),

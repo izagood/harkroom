@@ -7866,6 +7866,7 @@ export const en = {
   'mcpLogin.left': "Devices that may still have an old sign-in: {devices}. It's removed when the device reconnects.",
   'mcpLogin.unrevoked': "Devices whose old token couldn't be revoked: {devices}. It may work until it expires.",
   'mcpLogin.unknownNote': "Couldn't read the current state. Checking again shortly.",
+  'mcpLogin.checkingNote': "Checking the server sign-in status. You can sign in once it's confirmed.",
   'mcpLogin.slackRemoved': "If a device you removed had a slack sign-in, revoke it in your slack settings.",
   'mcpLogin.revoking': "Revoking the tokens given to your devices… Running turns lose access once that's done.",
   'mcpLogin.revokeFailed': "Couldn't revoke the token",

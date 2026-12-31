@@ -555,6 +555,7 @@ where
             p.handles = handles;
             p.state_dir = c.state_dir.clone();
             p.new_workspace_dir = workspace;
+            p.workspace_base_dir = c.workspace_base_dir.clone();
             p.home = c.home.clone();
             p.parent_env = c.parent_env.clone();
             if let Some(oc) = c.opencode.clone() {

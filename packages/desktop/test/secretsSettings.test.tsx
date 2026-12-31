@@ -305,7 +305,8 @@ describe('SecretsSettings', () => {
       render(<SecretsSettings targetId="id-b" />);
       const b = await screen.findByTestId('secret-b');
       await waitFor(() => expect(b.getAttribute('data-flash')).toBe('true'));
-      expect(scroll).toHaveBeenCalledTimes(1);
+      // 강조가 그려진 뒤의 효과가 스크롤한다 — 강조만 보고 바로 세면 아직 0번일 수 있다.
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
       expect(scroll.mock.contexts[0]).toBe(b);
       expect(screen.getByTestId('secret-a').getAttribute('data-flash')).toBeNull();
       cleanup();
@@ -313,6 +314,8 @@ describe('SecretsSettings', () => {
       setup({}, [secret('a')]);
       render(<SecretsSettings targetId="gone" />);
       await screen.findByTestId('secret-a');
+      // 바로 보면 늦게 오는 스크롤을 놓친다 — 효과가 돌 틈을 준 뒤 본다.
+      await act(() => new Promise<void>((done) => { setTimeout(done, 50); }));
       expect(scroll).not.toHaveBeenCalled();
       expect(screen.getByTestId('secret-a').getAttribute('data-flash')).toBeNull();
     } finally {
