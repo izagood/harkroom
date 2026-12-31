@@ -315,6 +315,7 @@ pub mod settings_rest;
 pub mod shared_instructions;
 pub mod shared_instructions_apply;
 pub mod split_collect;
+pub mod stalled_work;
 pub mod step_up_end;
 pub mod step_up_open;
 pub mod step_work;
