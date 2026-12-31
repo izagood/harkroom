@@ -196,6 +196,18 @@ impl World {
     }
     /// 사용량을 올릴 줄 아는 기기로 붙는다.
     async fn socket(&self, device_name: &str) -> Ws {
+        self.socket_as(device_name, json!({"type": "hello", "usageReport": true}))
+            .await
+    }
+    /// 새로고침까지 아는 기기로 붙는다.
+    async fn fresh_socket(&self, device_name: &str) -> Ws {
+        self.socket_as(
+            device_name,
+            json!({"type": "hello", "usageReport": true, "usageRefresh": true}),
+        )
+        .await
+    }
+    async fn socket_as(&self, device_name: &str, hello: Value) -> Ws {
         let mut req = format!("{}/operator", self.base.replace("http://", "ws://"))
             .into_client_request()
             .unwrap();
@@ -204,8 +216,9 @@ impl World {
             format!("Bearer hkop_{device_name}").parse().unwrap(),
         );
         let mut ws = tokio_tungstenite::connect_async(req).await.unwrap().0;
-        let hello = json!({"type": "hello", "usageReport": true}).to_string();
-        ws.send(Message::Text(hello.into())).await.unwrap();
+        ws.send(Message::Text(hello.to_string().into()))
+            .await
+            .unwrap();
         ws
     }
 }
@@ -1184,5 +1197,287 @@ async fn a_server_without_the_grant_does_not_ask() {
             );
             assert_eq!(count().await.unwrap(), 0);
         }
+    }
+}
+
+const REFRESH: &str = "/accounts/me/provider-usage/refresh";
+
+/// 다음 `usage.refresh` 프레임 전체. `wait` 안에 없으면 None.
+async fn asked(ws: &mut Ws, wait: Duration) -> Option<Value> {
+    tokio::time::timeout(wait, async {
+        while let Some(Ok(m)) = ws.next().await {
+            if let Message::Text(t) = m {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "usage.refresh" {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn answer(ws: &mut Ws, n: &Value, mut report: Value) {
+    report["refreshed"] = n.clone();
+    ws.send(Message::Text(report.to_string().into()))
+        .await
+        .unwrap();
+}
+
+impl World {
+    /// 운영처럼 이벤트 표를 듣는다 — 새로고침은 이벤트로만 기기에 닿는다.
+    async fn listen(&self) {
+        harkroom_server::core::events::spawn_outbox_listener(
+            self.admin.clone(),
+            std::env::var("HARKROOM_TEST_DATABASE_URL").unwrap(),
+            self.core.events.clone(),
+        );
+        self.opened().await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    /// 같은 DB 를 쓰는 다른 서버 프로세스.
+    async fn sibling(&self) -> World {
+        let core = OperatorCore::new(
+            self.admin.clone(),
+            self.write.clone(),
+            Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+            Hub::new(),
+            OperatorHub::new(),
+            OpTiming::default(),
+        );
+        let _ = core.usage_key.set(KEY);
+        let app = router(
+            core.clone(),
+            AuthPools {
+                read: self.admin.clone(),
+                write: Some(self.write.clone()),
+            },
+            Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        World {
+            admin: self.admin.clone(),
+            write: self.write.clone(),
+            base: format!("http://{}", common::serve(app).await),
+            core,
+        }
+    }
+    async fn refresh(&self, token: &str, body: &str) -> (StatusCode, Value) {
+        let (s, v, cache) = self.call(Method::POST, REFRESH, token, &[], body).await;
+        if s == StatusCode::OK {
+            assert_eq!(cache, "no-store");
+        }
+        (s, v)
+    }
+    /// 그 기기의 새로고침 상태가 `want` 가 될 때까지 기다린다.
+    async fn reaches(&self, token: &str, device: &str, want: &str) {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            last = self.refresh_of(token, device).await;
+            if last["state"] == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{want} 가 되지 않았다: {last}");
+    }
+    async fn refresh_of(&self, token: &str, device: &str) -> Value {
+        let (_, v, _) = self.mine(token).await;
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["operatorId"] == device)
+            .unwrap()["refresh"]
+            .clone()
+    }
+}
+
+fn state_of(v: &Value, device: &str) -> Value {
+    v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["operatorId"] == device)
+        .map_or(Value::Null, |d| d["state"].clone())
+}
+
+const LONG: Duration = Duration::from_secs(10);
+const SHORT: Duration = Duration::from_millis(500);
+
+/// 본인의 붙어 있는 기기에만 간다. 옛 오퍼레이터·끊긴 기기는 곧바로 그 까닭으로 끝나고, 끈 기기와 남의 기기에는 가지 않는다.
+#[tokio::test]
+async fn a_refresh_reaches_only_my_live_devices() {
+    let Some(w) = world().await else { return };
+    let me = w.human("rf-me", "member").await;
+    let other = w.human("rf-other", "admin").await;
+    let mut ids = vec![];
+    for (owner, name) in [
+        (&me, "rf-live"),
+        (&me, "rf-old"),
+        (&me, "rf-gone"),
+        (&me, "rf-off"),
+        (&other, "rf-theirs"),
+    ] {
+        let d = w.device(owner, name).await;
+        w.pool_on(&d, "team").await;
+        ids.push(d);
+    }
+    let [live, old, gone, off, theirs] = &ids[..] else {
+        unreachable!()
+    };
+    w.listen().await;
+    let path = format!("/operators/{off}/usage-upload");
+    w.call(Method::PUT, &path, "s-rf-me", &[], r#"{"enabled":false}"#)
+        .await;
+    let mut a = w.fresh_socket("rf-live").await;
+    let mut b = w.socket("rf-old").await;
+    let mut c = w.fresh_socket("rf-off").await;
+    let mut d = w.fresh_socket("rf-theirs").await;
+    assert_eq!(told(&mut a, LONG).await, Some(true));
+    assert_eq!(told(&mut b, LONG).await, Some(true));
+    assert_eq!(told(&mut c, LONG).await, Some(false));
+    assert_eq!(told(&mut d, LONG).await, Some(true));
+
+    // 기기 토큰은 누르지 못한다. 본문이 틀리면 400.
+    assert_eq!(w.refresh("hkop_rf-live", "").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.refresh("nobody", "").await.0, StatusCode::UNAUTHORIZED);
+    let bad = r#"{"operatorIds":["x"]}"#;
+    assert_eq!(w.refresh("s-rf-me", bad).await.0, StatusCode::BAD_REQUEST);
+    // 남의 기기를 골라도 없는 것과 같다.
+    let pick = json!({ "operatorIds": [theirs] }).to_string();
+    let (s, v) = w.refresh("s-rf-me", &pick).await;
+    assert_eq!(
+        (s, &v["started"], &v["devices"]),
+        (StatusCode::OK, &json!(0), &json!([]))
+    );
+
+    let (s, v) = w.refresh("s-rf-me", "").await;
+    assert_eq!((s, &v["started"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(v["devices"].as_array().unwrap().len(), 3, "끈 기기는 없다");
+    assert_eq!(state_of(&v, live), "reading");
+    assert_eq!(state_of(&v, old), "unsupported");
+    assert_eq!(state_of(&v, gone), "offline");
+    let f = asked(&mut a, LONG).await.unwrap();
+    assert_eq!(
+        f,
+        json!({ "type": "usage.refresh", "n": f["n"] }),
+        "번호만 싣는다"
+    );
+    for ws in [&mut b, &mut c, &mut d] {
+        assert_eq!(asked(ws, SHORT).await, None);
+    }
+    assert_eq!(w.refresh_of("s-rf-me", live).await["state"], "reading");
+    assert_eq!(w.refresh_of("s-rf-me", off).await, Value::Null);
+    assert_eq!(w.refresh_of("s-rf-other", theirs).await, Value::Null);
+
+    // 재는 중에 또 누르면 붙는다. 묻지 않은 번호의 답은 끝으로 치지 않는다.
+    assert_eq!(w.refresh("s-rf-me", "").await.1["started"], 0);
+    assert_eq!(asked(&mut a, SHORT).await, None);
+    let r = report("team", json!([acct("a1", now_ms())]));
+    answer(&mut a, &json!(5), r.clone()).await;
+    tokio::time::sleep(SHORT).await;
+    assert_eq!(w.refresh_of("s-rf-me", live).await["state"], "reading");
+    answer(&mut a, &f["n"], r).await;
+    // 같은 기기의 보고는 10초에 하나씩 처리한다.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    w.reaches("s-rf-me", live, "done").await;
+    assert_eq!(w.rows(live).await, 1);
+
+    // 30초 안에는 다시 보내지 않는다.
+    let (_, v) = w.refresh("s-rf-me", "").await;
+    assert_eq!(
+        (&v["started"], state_of(&v, live)),
+        (&json!(0), json!("done"))
+    );
+    assert_eq!(asked(&mut a, SHORT).await, None);
+}
+
+/// 안내를 확인하기 전에는 누를 수 없고, 기기가 번호를 실어 보내도 저장되지 않는다.
+#[tokio::test]
+async fn a_refresh_before_the_notice_uploads_nothing() {
+    let Some(w) = world().await else { return };
+    let me = w.newcomer("rn-me", "member").await;
+    let d = w.device(&me, "rn-d").await;
+    w.pool_on(&d, "team").await;
+    w.listen().await;
+    let mut ws = w.fresh_socket("rn-d").await;
+    assert_eq!(told(&mut ws, LONG).await, Some(false));
+    let (s, v) = w.refresh("s-rn-me", "").await;
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("notice_required"))
+    );
+    // 이벤트가 꾸며져 와도 보내기 직전에 다시 확인한다.
+    w.core.events.emit(json!({"type": "usage.changed", "refresh": {"n": now_ms(), "asked": [d], "offline": []}, "audience": [me]}));
+    assert_eq!(asked(&mut ws, SHORT).await, None);
+    let r = report("team", json!([acct("a1", now_ms())]));
+    answer(&mut ws, &json!(now_ms()), r).await;
+    tokio::time::sleep(SHORT).await;
+    assert_eq!(w.rows(&d).await, 0);
+}
+
+/// 재는 사이 끊긴 기기와 설정 파일에서 끈 기기도 끝난다.
+#[tokio::test]
+async fn a_dropped_or_locally_off_device_ends_the_refresh() {
+    let Some(w) = world().await else { return };
+    let me = w.human("rd-me", "member").await;
+    let (drop_, off) = (
+        w.device(&me, "rd-drop").await,
+        w.device(&me, "rd-off").await,
+    );
+    for d in [&drop_, &off] {
+        w.pool_on(d, "team").await;
+        assert!(w.send(d, "team", json!([acct("a1", now_ms())])).await);
+    }
+    w.listen().await;
+    let (mut a, mut b) = (
+        w.fresh_socket("rd-drop").await,
+        w.fresh_socket("rd-off").await,
+    );
+    assert_eq!(told(&mut a, LONG).await, Some(true));
+    assert_eq!(told(&mut b, LONG).await, Some(true));
+    assert_eq!(w.refresh("s-rd-me", "").await.1["started"], 2);
+    asked(&mut a, LONG).await.unwrap();
+    let n = asked(&mut b, LONG).await.unwrap()["n"].clone();
+    a.close(None).await.unwrap();
+    w.reaches("s-rd-me", &drop_, "no_response").await;
+    assert_eq!(w.rows(&drop_).await, 1, "앞 값은 남는다");
+    let r = json!({"type": "usage.report", "enabled": false, "pools": []});
+    answer(&mut b, &n, r).await;
+    w.reaches("s-rd-me", &off, "off").await;
+    assert_eq!(w.rows(&off).await, 0);
+}
+
+/// 다른 서버 프로세스에 붙은 기기에도 닿고 양쪽 상태가 같다. 받는 쪽은 주인을 다시 확인한다.
+#[tokio::test]
+async fn a_refresh_crosses_processes_and_the_receiver_checks_the_owner() {
+    let Some(w) = world().await else { return };
+    let me = w.human("rp-me", "member").await;
+    let other = w.human("rp-other", "member").await;
+    let d = w.device(&me, "rp-d").await;
+    w.pool_on(&d, "team").await;
+    let far = w.sibling().await;
+    w.listen().await;
+    far.listen().await;
+    let mut ws = far.fresh_socket("rp-d").await;
+    assert_eq!(told(&mut ws, LONG).await, Some(true));
+
+    // 남의 이름으로 온 요청은 기기에 가지 않는다.
+    far.core.events.emit(json!({"type": "usage.changed", "refresh": {"n": now_ms(), "asked": [d], "offline": []}, "audience": [other]}));
+    assert_eq!(asked(&mut ws, SHORT).await, None);
+
+    let (_, v) = w.refresh("s-rp-me", "").await;
+    assert_eq!(state_of(&v, &d), "offline", "이 프로세스에는 없다");
+    let n = asked(&mut ws, LONG).await.unwrap()["n"].clone();
+    for p in [&w, &far] {
+        p.reaches("s-rp-me", &d, "reading").await;
+    }
+    let r = report("team", json!([acct("a1", now_ms())]));
+    answer(&mut ws, &n, r).await;
+    for p in [&w, &far] {
+        p.reaches("s-rp-me", &d, "done").await;
     }
 }

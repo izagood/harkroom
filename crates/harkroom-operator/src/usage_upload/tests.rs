@@ -42,6 +42,9 @@ struct Fake {
     usage: RefCell<Option<Vec<PoolUsage>>>,
     sent: RefCell<Vec<Value>>,
     up: Cell<bool>,
+    /// 남은 만큼 「아직 차례가 아니다」를 돌려준다.
+    busy: RefCell<Vec<Duration>>,
+    measured: Cell<usize>,
 }
 
 impl Fake {
@@ -51,6 +54,8 @@ impl Fake {
             usage: RefCell::new(Some(vec![pool("team", vec![acct("a1")])])),
             sent: RefCell::default(),
             up: Cell::new(true),
+            busy: RefCell::default(),
+            measured: Cell::new(0),
         }
     }
     fn take(&self) -> Vec<Value> {
@@ -72,6 +77,13 @@ impl Ports for Fake {
                 .push(serde_json::to_value(f).unwrap());
         }
         self.up.get()
+    }
+    fn refresh(&self) -> Result<(), Duration> {
+        if let Some(w) = self.busy.borrow_mut().pop() {
+            return Err(w);
+        }
+        self.measured.set(self.measured.get() + 1);
+        Ok(())
     }
 }
 
@@ -264,4 +276,77 @@ fn a_broken_config_file_does_not_turn_it_back_on() {
     assert_eq!(read(off), DeviceSwitch::Off);
     assert_eq!(read(&off[..off.len() - 3]), DeviceSwitch::Unknown);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 새로고침은 값이 앞과 같아도 번호를 실어 한 번 답한다. 번호는 그 답 하나에만 실린다.
+#[test]
+fn a_refresh_is_answered_once_with_its_number() {
+    let (u, f) = (Uploader::default(), Fake::new());
+    assert_eq!(u.asked(5), None, "켜짐을 듣기 전에는 받지 않는다");
+    u.opened();
+    assert_eq!(u.asked(5), None);
+    u.switched(true);
+    u.beat(&f);
+    assert_eq!(f.take()[0].get("refreshed"), None);
+    let a = u.asked(5).unwrap();
+    assert!(u.refresh(a, &f, &|_| ()));
+    u.beat(&f);
+    u.beat(&f);
+    let sent = f.take();
+    assert_eq!((sent.len(), &sent[0]["refreshed"]), (1, &json!(5)));
+    assert_eq!(f.measured.get(), 1);
+}
+
+/// 서버에서 껐거나(안내 확인 전 포함) 기기에서 껐으면 재지 않고 값도 안 나간다.
+#[test]
+fn a_switched_off_device_neither_measures_nor_uploads() {
+    let (u, f) = (Uploader::default(), Fake::new());
+    u.opened();
+    u.switched(false);
+    assert_eq!(u.asked(1), None);
+
+    // 받은 뒤에 꺼졌다.
+    u.switched(true);
+    let a = u.asked(2).unwrap();
+    u.switched(false);
+    assert!(!u.refresh(a, &f, &|_| ()));
+    u.beat(&f);
+    assert!(f.take().is_empty());
+
+    // 기기에서 껐다 — 「꺼짐」으로 답해 화면이 기다리지 않게 한다.
+    u.switched(true);
+    f.switch.set(DeviceSwitch::Off);
+    assert!(u.refresh(u.asked(3).unwrap(), &f, &|_| ()));
+    u.beat(&f);
+    let mut want = off_json();
+    want["refreshed"] = json!(3);
+    assert_eq!(f.take(), [want]);
+    f.switch.set(DeviceSwitch::Unknown);
+    assert!(!u.refresh(u.asked(4).unwrap(), &f, &|_| ()));
+    assert_eq!(f.measured.get(), 0);
+}
+
+#[test]
+fn a_refresh_waits_its_turn_and_forgets_the_old_connection() {
+    let (u, f) = (Uploader::default(), Fake::new());
+    u.opened();
+    u.switched(true);
+    let slept = RefCell::new(vec![]);
+    let sleep = |d| slept.borrow_mut().push(d);
+    f.busy.replace(vec![Duration::from_secs(20)]);
+    assert!(u.refresh(u.asked(1).unwrap(), &f, &sleep));
+    assert_eq!(*slept.borrow(), [Duration::from_secs(20)]);
+    // 기다림이 너무 길면 그만둔다 — 서버가 「응답 없음」으로 닫는다.
+    f.busy.replace(vec![Duration::from_secs(20); 2]);
+    assert!(!u.refresh(u.asked(2).unwrap(), &f, &sleep));
+
+    u.beat(&f);
+    f.take();
+    let old = u.asked(3).unwrap();
+    u.closed();
+    u.opened();
+    u.switched(true);
+    assert!(!u.refresh(old, &f, &sleep));
+    u.beat(&f);
+    assert_eq!(f.take()[0].get("refreshed"), None);
 }

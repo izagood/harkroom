@@ -17,8 +17,11 @@
 //! - 사람이 로그인한 세션만 받는다. 에이전트·기기 토큰은 403 이고 MCP 도구는 없다. 관리자 예외도 없다 — SQL 이 매번 기기 주인 =
 //!   풀 주인 = 나를 본다.
 //!
+//! 새로고침은 [`refresh`] 가 맡는다.
+//!
 //! 이름(팀 이름·메일)은 이 표에 암호문으로만 두고([`label`]) 본인 응답에서만 푼다. 서버 키가 없으면 저장하지 않는다. 로그·감사·이벤트에는 싣지 않고, DB 오류는 종류만 적는다.
 pub mod label;
+pub mod refresh;
 
 use super::exec_credential::pool_name_ok;
 use super::operator::OperatorCore;
@@ -95,9 +98,18 @@ impl Lane {
     pub fn is_open(&self) -> bool {
         self.state().open
     }
-    pub fn put(&self, operator_id: &str, frame: Map<String, Value>) {
+    pub fn put(&self, operator_id: &str, mut frame: Map<String, Value>) {
         let mut s = self.state();
         if s.open {
+            // 덮이는 보고가 새로고침의 답이었으면 번호를 잇는다 — 뒤의 보고는 그보다 새 모습이다.
+            if !frame.contains_key(refresh::ANSWER)
+                && let Some(n) = s
+                    .pending
+                    .get_mut(operator_id)
+                    .and_then(|old| old.remove(refresh::ANSWER))
+            {
+                frame.insert(refresh::ANSWER.to_owned(), n);
+            }
             s.pending.insert(operator_id.to_owned(), frame);
             self.0.1.notify_one();
         }
@@ -700,7 +712,10 @@ pub fn spawn(core: Arc<OperatorCore>) {
                                 None => continue,
                             }
                         }
-                        Ok(_) => continue,
+                        Ok(e) => {
+                            refresh::heard(&teller, &e).await;
+                            continue;
+                        }
                         Err(broadcast::error::RecvError::Lagged(_)) => teller.hub.online_ids(),
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
@@ -721,16 +736,26 @@ pub fn spawn(core: Arc<OperatorCore>) {
                     last.retain(|_, t| now.saturating_duration_since(*t) < MIN_GAP);
                     last.insert(id.clone(), now);
                     let at = now_ms();
-                    let Some(report) = parse(&frame, at) else {
-                        continue;
+                    let report = parse(&frame, at);
+                    let ended = match &report {
+                        None => refresh::Phase::Failed,
+                        Some(r) => match store(&core.write, &id, r, core.usage_key.get(), at).await
+                        {
+                            Ok(_) if *r == Report::Off => refresh::Phase::Off,
+                            Ok(_) => refresh::Phase::Done,
+                            Err(e) => {
+                                // 종류만 — DB 오류 글에는 줄 내용이 섞일 수 있다.
+                                eprintln!(
+                                    "core: provider usage write failed ({})",
+                                    crate::db_trace::kind(&e)
+                                );
+                                refresh::Phase::Failed
+                            }
+                        },
                     };
-                    if let Err(e) = store(&core.write, &id, &report, core.usage_key.get(), at).await
-                    {
-                        // 종류만 — DB 오류 글에는 줄 내용이 섞일 수 있다.
-                        eprintln!(
-                            "core: provider usage write failed ({})",
-                            crate::db_trace::kind(&e)
-                        );
+                    // 적은 **뒤에** 끝났다고 알린다 — 화면이 다시 읽으면 새 값이 있다.
+                    if let Some(n) = frame.get(refresh::ANSWER).and_then(Value::as_i64) {
+                        refresh::answered(&core, &id, n, ended).await;
                     }
                 }
                 Err(None) => notified.await,
@@ -876,7 +901,14 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
             devices.push(json!({
                 "operatorId": r.0, "name": r.1, "label": r.2, "lastSeenAt": iso(r.3),
                 "online": core.hub.is_online(&r.0), "upload": r.4,
-                "canReport": core.hub.reports_usage(&r.0), "pools": [],
+                "canReport": core.hub.reports_usage(&r.0),
+                // 끈 기기의 새로고침은 보이지 않는다 — 값도 없다.
+                "refresh": if r.4 {
+                    core.usage_refresh.view(&r.0, &me.id, core.hub.is_online(&r.0), now_ms())
+                } else {
+                    Value::Null
+                },
+                "pools": [],
             }));
         }
         let Some(pools) = devices.last_mut().and_then(|d| d["pools"].as_array_mut()) else {

@@ -450,6 +450,13 @@ pub mod p2 {
                 skip_serializing_if = "Option::is_none"
             )]
             usage_report: Option<bool>,
+            /// 새로고침(`usage.refresh`)을 받을 줄 안다. 싣지 않으면 서버는 그 프레임을 보내지 않는다.
+            #[serde(
+                default,
+                rename = "usageRefresh",
+                skip_serializing_if = "Option::is_none"
+            )]
+            usage_refresh: Option<bool>,
             /// 이 오퍼레이터가 깨움으로 러너를 빌려 띄우는 풀 에이전트들(`runnerPool: true`). 서버는 이 에이전트를 러너가 내려가
             /// 있어도 부를 수 있는 대상으로 본다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
             #[serde(
@@ -625,6 +632,9 @@ pub mod p2 {
         UsageReport {
             enabled: bool,
             pools: Vec<UsageReportPool>,
+            /// 이 보고가 답하는 새로고침의 번호(`usage.refresh` 의 `n`). 스스로 올리는 보고에는 없다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            refreshed: Option<i64>,
         },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
@@ -866,6 +876,10 @@ pub mod p2 {
         /// hello 에 `usageReport: true` 를 실은 오퍼레이터에게만 간다.
         #[serde(rename = "usage.upload", rename_all = "camelCase")]
         UsageUpload { enabled: bool },
+        /// 주인이 새로고침을 눌렀다 — 다시 재고 `refreshed: n` 을 실은 `usage.report` 로 답한다. **번호만** 싣는다(계정·경로·명령 없음).
+        /// 올리기를 끈 기기는 재지 않는다. hello 에 `usageRefresh: true` 를 실은 오퍼레이터에게만 간다.
+        #[serde(rename = "usage.refresh", rename_all = "camelCase")]
+        UsageRefresh { n: i64 },
         /// `work.renew` 의 답(I2b) — 실제로 갱신된 작업 id(빠진 것은 잃은 줄)와 적용된 임대 길이.
         #[serde(rename = "work.renewed", rename_all = "camelCase")]
         WorkRenewed {
@@ -879,7 +893,7 @@ pub mod p2 {
     }
 
     /// 정본의 `SERVER_TYPES`.
-    pub const SERVER_TO_OPERATOR_TYPES: [&str; 20] = [
+    pub const SERVER_TO_OPERATOR_TYPES: [&str; 21] = [
         "assign",
         "unassign",
         "assign.synced",
@@ -900,6 +914,7 @@ pub mod p2 {
         "work.pulled",
         "work.nudge",
         "usage.upload",
+        "usage.refresh",
     ];
 }
 
