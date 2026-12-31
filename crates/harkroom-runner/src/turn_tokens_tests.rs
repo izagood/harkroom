@@ -582,6 +582,30 @@ fn only_the_size_seen_at_open_is_read() {
     );
 }
 
+/// 일반 파일만 연다. 다른 것은 기다리지 않고 「모름」이다.
+#[cfg(unix)]
+#[test]
+fn only_regular_files_are_opened() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = Dir::new("regular");
+    d.write("real.jsonl", &[rec_of("model-a", "m1", &at(1), 10, 1)]);
+    let (link, pipe) = (d.0.join("link.jsonl"), d.0.join("pipe.jsonl"));
+    std::os::unix::fs::symlink(d.0.join("real.jsonl"), &link).unwrap();
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` 은 NUL 로 끝나는 살아 있는 문자열이다.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    for p in [&link, &pipe, &d.0] {
+        assert_eq!(
+            read_turn_tokens(AgentHarness::ClaudeCode, Some(p), &[], SINCE),
+            None,
+            "{}",
+            p.display()
+        );
+    }
+    let real = d.0.join("real.jsonl");
+    assert!(read_turn_tokens(AgentHarness::ClaudeCode, Some(&real), &[], SINCE).is_some());
+}
+
 const ROOT: &str = "00000000-0000-4000-8000-000000000001";
 const CHILD: &str = "00000000-0000-4000-8000-000000000002";
 

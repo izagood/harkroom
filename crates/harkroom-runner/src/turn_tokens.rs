@@ -27,6 +27,7 @@ use crate::adapter::{AgentHarness, TokenRecord, token_record_of};
 use crate::harness_records::extract_filename_uuid;
 use crate::late_records::{self, LateRecord};
 use crate::poll_loop::parse_iso_offset_ms;
+use crate::secret_scrub::open_in_place;
 
 /// 본 기록이 이보다 크면 읽지 않는다(「모름」) — 턴 끝을 붙잡지 않는다. 하위 에이전트 기록까지 더한 크기의 상한이기도 하다.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -364,7 +365,7 @@ impl Tally {
         sessions: &BTreeSet<String>,
     ) -> rusqlite::Result<Option<String>> {
         let marks = vec!["?"; sessions.len()].join(",");
-        let c = late_records::open(db)?;
+        let c = late_records::open_read_only(db)?;
         let mut q = c.prepare(&format!(
             "SELECT json_extract(m.data, '$.modelID'), s.parent_id IS NULL, \
                json_extract(p.data, '$.tokens.input'), json_extract(p.data, '$.tokens.output'), \
@@ -532,12 +533,12 @@ impl<R: BufRead> Iterator for Lines<R> {
     }
 }
 
-/// 크기 상한을 나눠 쓰며 여는 자리. 파일은 **열 때 확인한 크기까지만** 읽는다 — 읽는 동안 커진 몫은 보지 않는다.
+/// 크기 상한을 나눠 쓰며 여는 자리. 가리기와 같은 방식([`open_in_place`])으로 일반 파일만 연다. 파일은 **열 때 확인한 크기까지만** 읽는다 — 읽는 동안 커진 몫은 보지 않는다.
 struct Budget(u64);
 
 impl Budget {
     fn open(&mut self, path: &Path) -> Option<Lines<BufReader<std::io::Take<std::fs::File>>>> {
-        let file = std::fs::File::open(path).ok()?;
+        let file = open_in_place(path, false).ok()?;
         let len = file.metadata().ok()?.len();
         self.0 = self.0.checked_sub(len)?;
         Some(Lines(BufReader::new(file.take(len))))

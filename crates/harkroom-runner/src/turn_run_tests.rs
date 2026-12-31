@@ -765,3 +765,68 @@ fn records_of_a_session_known_only_after_the_turn_are_masked() {
         }
     }
 }
+
+/// omp 하위 기록도 본 기록처럼 가린 뒤에 읽는다 — 파일에도 보고 본문에도 턴의 값이 없다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn omp_side_records_are_masked_before_the_report() {
+    let w = world("omp-side");
+    let link = link();
+    let client = HarkroomRestClient::new(&link);
+    let ops = Ops {
+        log: RefCell::default(),
+        lease: w.lease.clone(),
+    };
+    let omp = w.root.join("omp");
+    let sessions = crate::omp_home::omp_dirs(&omp).sessions_dir;
+    let main = sessions.join(format!("2026-11-15T00-00-00-000Z_{SID}.jsonl"));
+    let side = main.with_extension("").join("in").join("A1.jsonl");
+    let mut s = setup(&w);
+    s.scrub.homes = TranscriptHomes {
+        omp_home: Some(&omp),
+        ..TranscriptHomes::default()
+    };
+    let mut i = input(&client, &w, &ops, 0);
+    i.harness = AgentHarness::Omp;
+    i.spawn = Box::new(|_| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let at = crate::pty_record::iso_utc(now.as_millis() + 1);
+        let reply = |model: &str, id: &str| {
+            serde_json::json!({"type": "message", "timestamp": at, "message": {
+                "role": "assistant", "model": model, "responseId": id, "timestamp": 1,
+                "usage": {"input": 5, "output": 2, "cacheRead": 0, "cacheWrite": 0}}})
+        };
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&main, format!("{}\n", reply("model-a", "r1"))).unwrap();
+        std::fs::write(
+            &side,
+            format!(
+                "{}\n{}\n",
+                reply(&format!("m-{}", w.key), "r2"),
+                reply(&format!("m-{}", w.secret), "r3")
+            ),
+        )
+        .unwrap();
+        Ok(TurnResult {
+            exit_code: 0,
+            timed_out: false,
+            tail: String::new(),
+            injected: true,
+        })
+    });
+    let live = LiveTurn::default();
+    let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
+    assert!(r.is_ok());
+    let body = link.activity_bodies.lock().unwrap()[0].clone().unwrap();
+    let kept = std::fs::read_to_string(&side).unwrap();
+    for v in [&w.key, &w.secret] {
+        assert!(!kept.contains(v.as_str()), "기록에 값이 남았다");
+        assert!(!body.contains(v.as_str()), "보고에 값이 실렸다");
+    }
+    // 가린 하위 기록도 토큰은 센다.
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["tokens"]["messages"], 3);
+    assert_eq!(body["tokens"]["input"], 15);
+}
