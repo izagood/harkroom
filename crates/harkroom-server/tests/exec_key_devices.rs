@@ -993,19 +993,33 @@ async fn lines_of_present_agents_come_first() {
     assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
     let delete = "update account set deleted_at = now() where id = $1::uuid";
     run(&e.pool, delete, &[&gone]).await;
-    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK));
-    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
-    // 안 고른 옛 줄이어도 같다.
     let open = "update agent_exec_credential set devices_open = $2::bool where agent_id = $1::uuid";
-    run(&e.pool, open, &[&gone, "true"]).await;
-    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
-    run(&e.pool, open, &[&gone, "false"]).await;
+    // 나머지 줄이 고른 줄이든 안 고른 옛 줄이든, 도는 기기를 줄에서 정하든 아니든 같다.
+    let follows_present = async || {
+        for old in ["false", "true"] {
+            run(&e.pool, open, &[&gone, old]).await;
+            assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK), "{old}");
+            assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF), "{old}");
+        }
+        run(&e.pool, open, &[&gone, "false"]).await;
+    };
     // 지금 있는 에이전트의 줄이 없으면 나머지 줄이 고른 기기만 — 줄이 없는 것으로 읽지 않는다.
+    let follows_rest = async || {
+        assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OFF, OFF));
+        assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    };
     let drop =
         "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
+    follows_present().await;
     run(&e.pool, drop, &[&e.bot, &e.key]).await;
-    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OFF, OFF));
-    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    follows_rest().await;
+
+    run(&e.pool, "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)", &[&e.bot, &e.key]).await;
+    e.choose(&[&e.a]).await.unwrap();
+    run_device::enable(e.pool.clone());
+    follows_present().await;
+    run(&e.pool, drop, &[&e.bot, &e.key]).await;
+    follows_rest().await;
 }
 
 /// 키 넣기로 넣은 비밀 — 이름 길은 지킴이 막고, 줄이 모두 빠지면 쓸 기기가 없다. 키로 이은 적 없는 비밀은 걸리지 않는다.
