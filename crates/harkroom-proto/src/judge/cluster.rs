@@ -125,8 +125,9 @@ const KUBECTL: Spec = Spec {
 };
 #[rustfmt::skip]
 const HELM: Spec = Spec {
-    short: "n",
+    short: "fn",
     long: &[
+        "--repo", "--values", "--set-file",
         "--burst-limit", "--color", "--kube-apiserver", "--kube-as-group", "--kube-as-user", "--kube-ca-file",
         "--kube-context", "--kube-tls-server-name", "--kube-token", "--kubeconfig", "--namespace", "--qps",
         "--registry-config", "--repository-cache", "--repository-config",
@@ -290,11 +291,12 @@ fn manifest(text: &str) -> Reconciler {
         }
         group(v.split('/').next().unwrap_or_default())
     });
-    // 셸이 통째로 채우는 줄에는 무엇이 더 있는지 모른다.
-    let filled = text
+    // 셸이 통째로 채우는 줄과, 이름을 따로 적거나 숫자로 적은 글자에는 무엇이 더 있는지 모른다.
+    let filled = (text
         .lines()
-        .any(|l| l.trim_start().starts_with(['$', '`']))
-        .then_some(Reconciler::Unknown);
+        .any(|l| l.trim_start().starts_with(['$', '`', '?']))
+        || ["\\u", "\\U", "\\x"].iter().any(|x| text.contains(x)))
+    .then_some(Reconciler::Unknown);
     worst(kinds.into_iter().map(kind).chain(groups).chain(filled))
 }
 
@@ -312,12 +314,74 @@ fn files(a: &Args, p: &Piece) -> Option<Reconciler> {
     })))
 }
 
-/// kubectl·oc·helm 이 쓰는 연결과, 바꾸는 자원.
-pub(super) fn cluster(base: &str, words: &[Word], p: &Piece) -> (Option<Link>, Reconciler) {
+/// 자원이나 차트를 받아 오는 주소들과, 다른 프로그램을 돌리는지.
+pub(super) fn fetched<'a>(
+    base: &str,
+    words: &'a [Word],
+    more: bool,
+) -> (Vec<(&'a str, bool)>, bool) {
     let helm = base == "helm";
     let a = Args::read(words, if helm { &HELM } else { &KUBECTL });
-    if a.names.is_empty() || a.has(&["-h", "--help"]) {
+    let option =
+        |w: &Word, names: &[&str]| names.contains(&w.text.split('=').next().unwrap_or_default());
+    let runs = if helm {
+        let plugin = a.name(0) == Some("plugin");
+        (plugin
+            && a.name(1)
+                .map_or(more, |v| matches!(v, "install" | "add" | "update" | "up")))
+            || words.iter().any(|w| w.text.starts_with("--post-renderer"))
+    } else {
+        let names = ["--enable-exec", "--enable-helm", "--enable-alpha-plugins"];
+        words.iter().any(|w| option(w, &names))
+    };
+    // 클러스터의 주소와 글자로 넣는 값은 받아 오는 곳이 아니다.
+    #[rustfmt::skip]
+    let sources = ["f", "--filename", "k", "--kustomize", "--repo", "--values", "--set-file"];
+    let opts = a.opts.iter().filter(|o| sources.contains(&o.name));
+    let kustomize = !helm && a.name(0) == Some("kustomize");
+    let mut from: Vec<_> = opts
+        .filter_map(|o| Some((o.name, o.value?)))
+        .filter(|(name, (v, _))| {
+            v.contains("://") || matches!(*name, "k" | "--kustomize") && is_remote(v)
+        })
+        .map(|(_, v)| v)
+        .collect();
+    let named = words.iter().filter(|w| {
+        a.names.contains(&w.text.as_str())
+            && ((helm && w.text.contains("://")) || (kustomize && is_remote(&w.text)))
+    });
+    from.extend(named.map(|w| (w.text.as_str(), w.open)));
+    (from, runs)
+}
+
+/// kustomize 가 원격으로 읽는 주소인가. `https://` 없이 저장소 이름만 적어도 된다.
+fn is_remote(path: &str) -> bool {
+    let first = path.split('/').next().unwrap_or_default();
+    path.contains("://")
+        || path.contains("?ref=")
+        || path.starts_with("git@")
+        || path.starts_with("git::")
+        || (first.contains('.') && !first.starts_with('.') && path.matches('/').count() > 1)
+}
+
+/// kubectl·oc·helm 이 쓰는 연결과, 바꾸는 자원. `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
+pub(super) fn cluster(
+    base: &str,
+    words: &[Word],
+    p: &Piece,
+    more: bool,
+) -> (Option<Link>, Reconciler) {
+    let helm = base == "helm";
+    let a = Args::read(words, if helm { &HELM } else { &KUBECTL });
+    if a.has(&["-h", "--help"]) {
         return (None, Reconciler::None);
+    }
+    if a.names.is_empty() {
+        return if more {
+            (Some(Link::Requests), Reconciler::Unknown)
+        } else {
+            (None, Reconciler::None)
+        };
     }
     let Some(sub) = a.name(0) else {
         // 하위 명령의 자리를 모른다.
@@ -376,10 +440,15 @@ fn changed(sub: &str, a: &Args, p: &Piece) -> Reconciler {
 
 /// argocd·flux 가 바꾸는 자원. 하위 명령의 자리만 본다 — 뒤에 오는 것은 앱의 이름이다.
 #[rustfmt::skip]
-pub(super) fn deployer(base: &str, words: &[Word]) -> Reconciler {
+pub(super) fn deployer(base: &str, words: &[Word], more: bool) -> Reconciler {
     let a = Args::read(words, &DEPLOYER);
-    if a.names.is_empty() || a.has(&["-h", "--help"]) {
+    // 하위 명령이 모자라면 도움말만 나온다. 뒤에 더 붙으면 무엇이 될지 모른다.
+    let short = if more { Reconciler::Unknown } else { Reconciler::None };
+    if a.has(&["-h", "--help"]) {
         return Reconciler::None;
+    }
+    if a.names.is_empty() {
+        return short;
     }
     let Some(sub) = a.name(0) else {
         return Reconciler::Unknown;
@@ -402,8 +471,7 @@ pub(super) fn deployer(base: &str, words: &[Word]) -> Reconciler {
     }
     let at = if matches!(a.name(1), Some("actions" | "role" | "windows")) { 2 } else { 1 };
     if a.names.len() <= at {
-        // 도움말만 나온다.
-        return Reconciler::None;
+        return short;
     }
     match a.name(at) {
         Some(
