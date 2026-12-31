@@ -90,7 +90,7 @@ export function MergeDenialPanel({ message, onOpenSettings }: { message: Message
             : <span>#{d.number}</span>}
         </dd>
         <dt className="text-fg-subtle">{t('blocked.today')}</dt>
-        <dd>{t('blocked.count', { n: String(d.count), when: d.lastAt ? new Date(d.lastAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '' })}</dd>
+        <dd>{t('blocked.count', { count: d.count, when: d.lastAt ? new Date(d.lastAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '' })}</dd>
       </dl>
       {d.obsolete && <p className="mt-1 text-fg-subtle" data-testid="merge-denial-obsolete" data-reason={d.obsolete.reason}>{t(d.obsolete.reason === 'closed' ? 'mergeCard.obsoleteClosed' : 'mergeCard.obsoleteMerged')}</p>}
       {until && !d.obsolete && <p className="mt-1 text-fg" data-testid="merge-denial-granted">{t('mergeDenial.granted', { date: fmt(until) })}</p>}

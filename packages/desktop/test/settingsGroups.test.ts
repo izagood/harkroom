@@ -17,7 +17,7 @@ describe('설정 목차 다섯 묶음 (설정 10판)', () => {
     expect(byGroup.runtime).toEqual(['operators', 'claude-accounts']);
     expect(byGroup.workspace).toEqual(['workspace', 'invite', 'integrations']);
     expect(byGroup.agents!.filter((id) => id !== 'gallery'))
-      .toEqual(['agents', 'shared-instructions', 'skills', 'automations']);
+      .toEqual(['agents', 'shared-instructions', 'skills', 'automations', 'setting-changes']);
   });
 
   /** 예전 자리로 바로 가던 링크 — 합쳐진 화면의 맞는 탭이 열려야 한다. */

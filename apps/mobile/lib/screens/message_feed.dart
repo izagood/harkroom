@@ -125,6 +125,7 @@ List<FeedItem> buildFeed(List<MessageRow> messages) {
   final nextOwnAt = <String, DateTime>{};
   final latestOwnAt = <String, DateTime>{};
   for (final m in messages.reversed) {
+    if (m.isServerLine) continue;
     final next = latestOwnAt[m.authorId];
     if (next != null) nextOwnAt[m.id] = next;
     latestOwnAt[m.authorId] = m.createdAt;
@@ -151,6 +152,12 @@ List<FeedItem> buildFeed(List<MessageRow> messages) {
     // 알 수 없다(designer #980).
     final dayBreak = prevDay == null || day != prevDay;
     prevDay = day;
+    if (m.isServerLine) {
+      flush();
+      out.add(FeedMessage(m, dayBreak: dayBreak));
+      prev = null;
+      continue;
+    }
     if (m.kind == MessageKind.progress) {
       if (run.isNotEmpty && run.last.authorId != m.authorId) flush();
       run.add(m);

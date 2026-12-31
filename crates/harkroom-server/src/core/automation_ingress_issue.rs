@@ -86,6 +86,13 @@ fn precheck(kind: Option<&str>, has_box: bool) -> Option<Response> {
             "schedule automations do not receive events",
         ));
     }
+    if kind == Some("failure") {
+        return Some(json_err(
+            StatusCode::BAD_REQUEST,
+            "failure_has_no_ingress",
+            "repeated-failure automations do not receive events",
+        ));
+    }
     if kind == Some("github") && !has_box {
         return Some(json_err(
             StatusCode::CONFLICT,
@@ -248,6 +255,10 @@ mod tests {
             StatusCode::CONFLICT
         );
         assert!(precheck(Some("github"), true).is_none());
+        assert_eq!(
+            precheck(Some("failure"), true).unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
         assert!(precheck(Some("webhook"), false).is_none());
     }
 

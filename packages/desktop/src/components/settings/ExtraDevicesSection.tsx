@@ -282,7 +282,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-meta font-medium text-fg-muted">{t('agents.devices.heading')}</span>
         <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
-          {statusUnknown ? t('agents.devices.countOnly', { n: running.length }) : t('agents.devices.count', { n: String(running.length), online: String(online) })}
+          {statusUnknown ? t('agents.devices.countOnly', { count: running.length }) : t('agents.devices.count', { n: String(running.length), online: String(online) })}
         </span>
         <button
           type="button"

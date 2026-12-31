@@ -52,6 +52,10 @@ pub trait LanePorts: Send + Sync {
     fn note_mode(&self, runner_id: &str, on: bool);
     /// 그 에이전트의 로컬 lane 설정 — 부를 때마다 `operator.json` 에서 읽는다. 없거나 틀리면 None.
     fn lane_of(&self, agent_id: &str) -> Option<ProviderLane>;
+    /// 이 기기에서 모델 서버(`base_url`)까지 연결이 열리나. 실물은 [`crate::model_reach::reachable`]. 기본은 보지 않음(닿는다).
+    fn model_reachable(&self, _base_url: &str, _env: &[(String, String)]) -> bool {
+        true
+    }
 }
 
 fn answer(req: &RunnerLinkRequest, status: u16, body: Value) -> RunnerLinkResponse {
@@ -418,21 +422,23 @@ pub fn mount_rebased(
             model,
             env,
         }) => {
-            // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다(값이 아니라 설정이다 — 비밀은 path 의 파일에만 있다).
-            let mut lane = json!({"baseUrl": rebase(&base_url), "path": path.to_string_lossy()});
+            // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다. 추가 env 에는 비밀이 들 수 있다 — 로그에 찍지 않는다.
+            let to = rebase(&base_url);
+            // 중계로 도는 턴은 주소·열쇠가 중계의 것이어야 한다. 추가 env 가 그 둘을 덮으면 중계를 지나치므로 띄우지 않는다.
+            if to != base_url && env.overrides_connection() {
+                return failed("relay_unavailable");
+            }
+            let mut lane = json!({"baseUrl": to, "path": path.to_string_lossy()});
             if let Some(m) = model {
                 lane["model"] = json!(m);
             }
             if !env.is_empty() {
-                lane["env"] = Value::Object(env.into_iter().map(|(k, v)| (k, json!(v))).collect());
+                lane["env"] = env.to_json();
             }
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
         Ok(ComboMount::None) => {}
-        // 임대가 없으면 조합을 물을 수 없다 — 로컬 설정도 없으면 지금까지처럼 `{lane: null}` 이다.
-        Err(raw) if raw == "no_lease" && lane_of().is_none() => {
-            return Some(answer(req, 200, json!({"lane": null})));
-        }
+        // 임대가 없으면(만료 포함) 조합을 물을 수 없다 — 로컬 설정이 없어도 「설정 없음」(`{lane: null}`)으로 바꿔 말하지 않는다.
         Err(raw) => return failed(&raw),
     }
     let Some(lane) = lane_of() else {
@@ -517,6 +523,92 @@ pub fn limit_report(
             Some(refuse(req, status, &code))
         }
     }
+}
+
+/// 러너가 「이 기기에서 모델 서버에 닿지 못했다」를 서버에 알려 달라고 하는 길(relay 만).
+pub const MODEL_UNREACHABLE_PATH: &str = "/agent/model-unreachable";
+
+/// [`MODEL_UNREACHABLE_PATH`] `{cause}` — 오퍼레이터가 그 턴 임대로 서버에 한 번 알린다. 답은 `{ok, marked}`. `marked` 면 서버가
+/// 이 기기에서 그 키 줄을 잠시 비켜 두었다 — 러너는 임대를 놓고 새로 청한다. 옛 서버는 거절하고, 그때는 코드 답이다.
+pub fn unreachable_report(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    cause_report(
+        (MODEL_UNREACHABLE_PATH, "모델 서버에 닿지 못함"),
+        agent_id,
+        req,
+        from,
+        report_for,
+        log,
+    )
+}
+
+/// 러너가 「이 기기에 하네스 로그인이 없다」를 서버에 알려 달라고 하는 길(relay 만).
+pub const LOGIN_MISSING_PATH: &str = "/agent/login-missing";
+
+/// [`LOGIN_MISSING_PATH`] `{cause}` — 꼴은 [`unreachable_report`] 와 같다. `marked` 면 서버가 이 기기의 로그인 줄을 잠시 빼 두었다.
+pub fn login_missing_report(
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    cause_report(
+        (LOGIN_MISSING_PATH, "로그인 없음"),
+        agent_id,
+        req,
+        from,
+        report_for,
+        log,
+    )
+}
+
+/// `{cause}` 하나를 받아 그 턴 임대로 서버에 한 번 알리는 길의 몸통. `what` 은 로그에 적는 이름이다.
+fn cause_report(
+    (path, what): (&str, &str),
+    agent_id: &str,
+    req: &RunnerLinkRequest,
+    from: RunnerLinkKind,
+    report_for: &dyn Fn(&str) -> Result<bool, String>,
+    log: &dyn Fn(&str),
+) -> Option<RunnerLinkResponse> {
+    if !is_post_to(req, path) {
+        return None;
+    }
+    if from != RunnerLinkKind::Relay {
+        return Some(refuse(req, 403, "forbidden"));
+    }
+    let RunnerLinkRequest::HttpForward { body, .. } = req else {
+        return None;
+    };
+    let cause = body
+        .as_deref()
+        .and_then(|b| serde_json::from_str::<Value>(b).ok())
+        .and_then(|v| v.get("cause").and_then(Value::as_str).map(str::to_string))
+        .filter(|c| !c.is_empty() && c.chars().count() <= CAUSE_MAX);
+    let Some(cause) = cause else {
+        return Some(refuse(req, 400, "bad_request"));
+    };
+    Some(match report_for(&cause) {
+        Ok(marked) => {
+            log(&format!(
+                "provider-lane: agent={agent_id} {what} — 서버에 알렸다 (marked={marked})"
+            ));
+            answer(req, 200, json!({"ok": true, "marked": marked}))
+        }
+        Err(raw) => {
+            let code = mount_failure_code(&raw);
+            log(&format!(
+                "provider-lane: agent={agent_id} {what} — 서버에 알리지 못했다: {code}"
+            ));
+            refuse(req, if code == "no_lease" { 409 } else { 502 }, &code)
+        }
+    })
 }
 
 /// 마운트 실패 코드는 `^[a-z0-9_]{1,64}$` 만 그대로 싣고, 그 밖은 `unavailable` 로 접는다.
@@ -1313,7 +1405,7 @@ mod tests {
                 base_url: "https://combo.example.com/v1".into(),
                 path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
                 model: None,
-                env: Vec::new(),
+                env: Default::default(),
             })
         };
         // 본문의 다른 칸(조합 id·주소·이름)은 읽지 않는다 — 조합 물음에는 cause 만 간다.
@@ -1337,6 +1429,46 @@ mod tests {
             json!({"lane": {"baseUrl": "https://combo.example.com/v1", "path": "/state/turn-secrets/lease-1/sec-9"}})
         );
         assert_eq!(*seen.borrow(), vec!["c1".to_string()]);
+    }
+
+    /// 추가 env 는 이름과 상관없이 러너까지 간다. 중계로 도는 턴만, 주소·열쇠를 덮는 이름이 있으면 띄우지 않는다.
+    #[test]
+    fn extra_env_reaches_the_runner_and_never_bypasses_the_relay() {
+        let never = |_: &str, _: &str| -> Result<PathBuf, String> { panic!("로컬 길") };
+        let ask = |env: Value, rebase: &dyn Fn(&str) -> String| {
+            let combo = |_: &str| {
+                Ok(ComboMount::Key {
+                    base_url: "https://combo.example.com/v1".into(),
+                    path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
+                    model: None,
+                    env: harkroom_proto::exec_key_env::parse_env(&env).unwrap(),
+                })
+            };
+            let req = fwd("POST", PROVIDER_LANE_MOUNT_PATH, r#"{"cause":"c1"}"#);
+            let lines = RefCell::new(String::new());
+            let log = |l: &str| lines.borrow_mut().push_str(l);
+            let kind = RunnerLinkKind::Relay;
+            let r = mount_rebased("a", &req, kind, &combo, &|| None, &never, rebase, &log);
+            assert!(!lines.borrow().contains("hidden-value"));
+            parts(r)
+        };
+        let same = |u: &str| u.to_string();
+        let relay = |_: &str| "http://127.0.0.1:9/v1".to_string();
+        let free = json!({"MY_CUSTOM_KEY": "hidden-value", "https_proxy": "x"});
+        let over = json!({"ANTHROPIC_BASE_URL": "https://other.example.com"});
+        for (env, rebase) in [
+            (&free, &same as &dyn Fn(&str) -> String),
+            (&free, &relay),
+            (&over, &same),
+        ] {
+            let (s, b) = ask(env.clone(), rebase);
+            assert_eq!((s, &b["lane"]["env"]), (200, env));
+        }
+        let (s, b) = ask(over, &relay);
+        assert_eq!(
+            (s, b["error"]["code"].as_str()),
+            (502, Some("relay_unavailable"))
+        );
     }
 
     #[test]
@@ -1372,7 +1504,7 @@ mod tests {
             let l = lines.borrow().join("\n");
             assert!(!l.contains("example.com") && !l.contains("lane-key"), "{l}");
         }
-        // 임대도 로컬 설정도 없으면 지금까지처럼 `{lane: null}`.
+        // 임대도 로컬 설정도 없으면 `no_lease` — 「설정 없음」으로 답하면 러너가 주소·키를 확인하라고 안내한다.
         let combo = |_: &str| -> Result<ComboMount, String> { Err("no_lease".into()) };
         let (s, b) = parts(mount(
             "a",
@@ -1383,6 +1515,6 @@ mod tests {
             &never,
             &|_| {},
         ));
-        assert_eq!((s, b), (200, json!({"lane": null})));
+        assert_eq!((s, b), (409, json!({"error": {"code": "no_lease"}})));
     }
 }

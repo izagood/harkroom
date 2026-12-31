@@ -184,6 +184,15 @@ describe('ProgressRow — 상태 한 줄', () => {
     expect(screen.getByText('테스트를 돌린다')).toBeTruthy();
   });
 
+  it('지운 에이전트는 이름줄과 터미널 설명 모두 난수 이름을 보이지 않는다', () => {
+    const { accounts } = useAppStore.getState();
+    useAppStore.getState().set({ accounts: { ...accounts, [FORGE]: { ...accounts[FORGE]!, handle: 'deleted-6e73a89f', deleted: true } } });
+    const { container } = render(<ProgressRow messages={[prog('p1', 'a')]} />);
+    expect(screen.getByText('지운 에이전트')).toBeTruthy();
+    expect(screen.getByText('터미널 보기').title).toContain('지운 에이전트의 터미널을 연다');
+    expect(container.innerHTML).not.toContain('deleted-');
+  });
+
   it('한 줄뿐이면 펼치기를 그리지 않는다 — 접힌 것이 없다', () => {
     render(<ProgressRow messages={[prog('p1', '혼자')]} />);
     expect(screen.queryByTestId('progress-expand')).toBeNull();

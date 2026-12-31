@@ -28,7 +28,32 @@ pub const AGENT_CONFIG_PRIVILEGES: &[(&str, &str)] = &[
 #[derive(Clone)]
 pub struct AgentConfigState {
     pub read: PgPool,
+    /// 수령 시각([`ACK_SQL`])만 쓴다 — 종료 요청이 없는 조회는 이 풀을 빌리지 않는다.
     pub write: PgPool,
+    /// 공통 지시문을 읽는 풀 — 읽기 역할이 그 표를 읽을 수 있으면 `read` 와 같다([`shared_pool`]).
+    pub shared: PgPool,
+}
+
+/// 공통 지시문을 읽을 풀을 고른다. 읽기 역할에 권한이 모자라면(또는 확인하지 못하면) 전처럼 쓰기 풀에서 읽는다 —
+/// 규칙이 빠지거나 턴이 시작되지 않는 것보다 낫다.
+pub async fn shared_pool(read: &PgPool, write: &PgPool) -> PgPool {
+    use super::shared_instructions_apply::DELIVER_READ_PRIVILEGES;
+    match crate::write::missing_in(read, DELIVER_READ_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => read.clone(),
+        Ok(m) => {
+            eprintln!(
+                "front: agent config reads shared instructions with the write role — read role is missing {m:?}"
+            );
+            write.clone()
+        }
+        Err(e) => {
+            eprintln!(
+                "front: agent config reads shared instructions with the write role — privilege check failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            write.clone()
+        }
+    }
 }
 
 /// TS `ackAgentStop`.
@@ -86,7 +111,7 @@ pub async fn config(
         }
     }
     // 공통 지시문은 **이 답에만** 합친다. 못 읽으면 500 — 규칙이 빠진 채 턴이 시작되지 않게 한다.
-    let view = match super::shared_instructions_apply::deliver(&st.write, &me.id, view).await {
+    let view = match super::shared_instructions_apply::deliver(&st.shared, &me.id, view).await {
         Ok(v) => v,
         Err(e) => return internal(e),
     };

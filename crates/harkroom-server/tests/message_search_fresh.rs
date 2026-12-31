@@ -22,7 +22,7 @@ struct Db {
     name: String,
 }
 
-/// 빈 DB 에 `FILE` 앞까지 돌린다.
+/// 빈 DB 에 `FILE` 만 빼고 전부 돌린다 — 뒤 번호가 먼저 적용된 DB 에서도 `FILE` 이 돌아야 한다.
 async fn before() -> Option<Db> {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
@@ -45,7 +45,7 @@ async fn before() -> Option<Db> {
         opts,
         name,
     };
-    db.migrate(|n| n < FILE).await;
+    db.migrate(|n| n != FILE).await;
     Some(db)
 }
 

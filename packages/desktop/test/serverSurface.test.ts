@@ -18,6 +18,8 @@
 // 예외 하나: **없으면 스스로 물러나는 읽기**(`GET /threads/:p/turns` — 404 면 다시 묻지 않고 옛 판정으로 그린다, `threadTurns.ts`).
 // 옛 서버 앞에서도 화면이 같은 뜻으로 서므로 하한을 올릴 근거가 아니다. 물러나는 길은 시험으로 못 박아 둔다(`threadTurns.test.tsx`).
 // `GET /threads/:p/work`(작업 서랍)도 같다 — 404 면 다시 묻지 않고 서랍 맨 위에 한 줄로 말한 뒤 턴·카드·예약으로 그린다(`threadPanelProgress.test.tsx`).
+// `GET /threads/:p/progress`(다른 스레드에서 하는 일)도 같다 — 404 면 다시 묻지 않고 줄을 세우지 않는다(`elsewhereLines.test.tsx`).
+// `GET /channels/:p/progress`(목록의 상태)도 같다 — 404 면 다시 묻지 않고 목록은 옛 상태를 그린다(`channelElsewhere.test.tsx`).
 // `/exec/credentials…`·`…/agent-credentials…`(CR7 쓸 자격)도 같다 — 읽기가 실패하면 자격 칸은 「불러오지 못했다」 한 줄, 스레드 자격 칩은 안 그리고, 쓰기는 읽은 뒤에만 부른다(`execCredentials.test.tsx`).
 // `…/exec/agents/:p/keys`·`…/keys/:p/value`(RT3 키 한 칸 넣기·바꾸기)도 같다 — 단추는 자격 목록을 읽은 뒤에만 서고, 옛 서버의 404·405 는 「서버가 이 기능을 아직 모른다」 한 줄로 끝난다(`execKeyForms.test.tsx`).
 // `PUT·DELETE /threads/:p/title`(스레드 제목 고치기)도 같다 — 옛 서버의 404·405 는 입력칸 옆 「서버가 이 기능을 아직 몰라요」 한 줄로 끝나고 보이는 제목은 규칙 제목 그대로다(`ThreadTitleLine.tsx`).
@@ -30,10 +32,22 @@
 // `/shared-instructions…`(공통 지시문)도 같다 — 읽기가 404 면 「서버 업데이트가 필요하다」 한 줄로 물러나고, 나머지는 읽은 뒤에만 부른다(`sharedInstructions.test.tsx`).
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
 // `/exec/keys…` 여섯(한곳에서 다루는 API 키)도 같다 — 읽기가 404 면 에이전트를 골라 넣는 옛 길로 물러나고, 나머지는 읽기가 답한 뒤에만 부른다(`execKeysSection.test.tsx`).
+// `…/agents/:p/devices`(그 키를 쓸 기기 고르기)도 같다 — 줄 상태가 `keyDevices` 를 실을 때만 버튼이 선다(`keyDevicesForm.test.tsx`). `0.5.999` 의 뜻은 아래와 같다.
+// `/exec/keys/:p/settings` 둘(넣은 키의 설정 고치기)도 같다 — 읽기가 404 면 폼은 키 값만 바꾸는 옛 길로 물러나고, 고치기는 읽기가 답한 뒤에만
+// 부른다(`connectionKeys.test.tsx`). `0.5.999` 는 아직 서버에 없다는 뜻이다 — 서버 판이 나가면 그 번호로 고친다.
+// `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`). `0.5.999` 의 뜻도 아래와 같다.
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
 // `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —
 // 서버 판이 나가면 그 번호로 고친다.
+// `/mcp-logins…` 다섯(서버가 맡는 MCP 로그인)도 같다 — 읽기가 404 면 기기마다 로그인하는 지금 화면으로 서고, 나머지는 읽은 뒤에만 부른다
+// (`mcpServerLogin.test.tsx`). `0.5.999` 의 뜻도 같다.
+// `/automations/:p/edits/:p…` 둘(수정 제안 승인·거절)도 같다 — 새 서버만 싣는 `edits` 의 줄에서만 부른다(`automation.test.tsx`).
+// `/setting-approvals/:p` 둘(설정 변경의 승인 카드)은 새 서버만 세우는 카드(`permissionRequest.kind: 'setting'`)에서만 부른다.
+// `/setting-delegates`·`/setting-changes…` 여섯(설정 변경 화면)도 같다 — 읽기가 404 면 목차에 줄을 세우지 않고, 나머지는 그 화면에서만 부른다
+// (`settingChanges.test.tsx`). `0.5.999` 의 뜻도 같다.
+// `/exec/credentials/:p/account-side`(회사·개인 표시)도 같다 — `/setting-delegates` 가 켜졌다고 답한 서버에서만 표시를 그리고 부른다(`accountSide.test.tsx`).
+// `/skills/:p/confirm`·`/restore`(에이전트가 바로 쓴 스킬의 확인)도 같다 — 새 서버만 싣는 `unconfirmedAt` 이 있는 줄에서만 부른다(`skillConfirm.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.

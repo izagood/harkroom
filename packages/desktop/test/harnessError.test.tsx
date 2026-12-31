@@ -30,7 +30,11 @@ describe('readHarnessError', () => {
     ['Invalid API key · Please run /login', 'login'],
     ['API Error: 401 {"type":"authentication_error"}', 'login'],
     ["You've hit your session limit", 'limit'],
-    ['API Error: 429 slow down', 'limit'],
+    ['API Error: 429 slow down', 'busy'],
+    ['API Error: Request rejected (429)', 'busy'],
+    ['API Error: 429 {"type":"rate_limit_error"}', 'busy'],
+    ['API Error: 429 You exceeded your current quota', 'limit'],
+    ['API Error: 429 Extra usage is required', 'limit'],
     ['API Error: 529 Overloaded', 'busy'],
     ['API Error: Unable to connect to API (ECONNREFUSED)', 'network'],
     ['something new', 'other'],
@@ -75,6 +79,12 @@ describe('실패 카드의 AI 서비스 오류', () => {
     render(<MessageItem message={fail(trail, REASON)} />);
     expect(screen.getByText(/로그인이 풀림/)).toBeTruthy();
     expect(screen.getByTestId('harness-error').textContent).not.toContain('저절로');
+  });
+
+  it('오래 이어지는 기다림의 알림(`waitNote`)은 보통 글이다 — 실패 카드가 없다', () => {
+    render(<MessageItem message={msg('m-w', 'c1', 1, '한 시간 넘게 이어지고 있습니다', 'a-bot', { meta: { kind: 'waitNote' } })} />);
+    expect(screen.getByText('한 시간 넘게 이어지고 있습니다')).toBeTruthy();
+    expect(screen.queryByTestId('failure-card')).toBeNull();
   });
 
   it.each(['canceled', 'provider_lane', 'account_gate', 'slow_start', 'folder_trust'])('표지 %s 가 붙으면 본문을 숨기지 않는다', (code) => {

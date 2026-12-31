@@ -60,12 +60,12 @@ pub const LINE_STATUS_PRIVILEGES: &[(&str, &str)] = &[
 pub const LINE_LIMIT_PRIVILEGES: &[(&str, &str)] = &[("exec_credential_limit", "SELECT")];
 
 /// 한 에이전트(`$1`)의 허용 줄에 선 **살아 있는** 한도 표지 — 줄 id · 까닭 · 풀리는 때(ms). 지난 표지는 읽지 않는다
-/// (단계 고르기의 읽기 [`super::cred_tier::TIER_SQL`] 와 같은 조건 `until > now()`). 허용 목록 밖 줄의 표지는 안 나온다.
+/// (단계 고르기의 읽기 [`super::cred_tier::TIER_SQL`] 와 같은 조건 `until > now()`, 옛 서버가 남긴 `key_cap` 은 뺀다). 허용 목록 밖 줄의 표지는 안 나온다.
 /// 보는 사람 조건은 여기 없다 — [`read`] 가 [`material`] 로 먼저 가린 뒤에만 부른다.
 pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
           (extract(epoch from lm.until) * 1000)::bigint, lm.operator_id::text \
      from exec_credential_limit lm \
-    where lm.until > now() \
+    where lm.until > now() and lm.reason <> 'key_cap' \
       and exists (select 1 from agent_exec_credential a \
                    where a.agent_id = $1::uuid and a.credential_id = lm.credential_id)";
 
@@ -73,14 +73,14 @@ pub const LIMITS_SQL: &str = "select lm.credential_id::text, lm.reason, \
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitRow {
     pub credential_id: String,
-    /// `exec_credential_limit.reason` 글자 그대로(`quota` | `key_cap`).
+    /// `exec_credential_limit.reason` 글자 그대로(`quota` | `unreachable`).
     pub reason: String,
     pub until_ms: i64,
     /// 표지에 적힌 기기(`exec_credential_limit.operator_id`). 어느 기기에 걸리는지는 [`limit_hits`] 가 정한다.
     pub operator_id: Option<String>,
 }
 
-/// 한도가 기기에 안 묶인 줄 — **키뿐**이다(키 하루 상한은 키에 붙는다). SQL 쪽 같은 조건은 [`UNBOUND_SQL`].
+/// 한도가 기기에 안 묶인 줄 — **키뿐**이다(키 한도는 키에 붙는다). SQL 쪽 같은 조건은 [`UNBOUND_SQL`].
 /// 기기 없는 로컬(옛 로컬 줄)은 묶인 쪽이다(H12-A): 그 줄 하나를 여러 기기·에이전트가 같이 쓰지만 실제로 도는 것은
 /// **기기마다 다른 로그인**이라, 한 기기의 한도가 다른 기기의 로컬을 막으면 안 된다. `_line_operator` 는 부르는 쪽 모양을 지킨다.
 pub fn line_unbound(kind: &str, _line_operator: Option<&str>) -> bool {
@@ -101,6 +101,14 @@ pub fn limit_hits(
     device: &str,
 ) -> bool {
     mark_operator.is_none() || line_unbound(kind, line_operator) || mark_operator == Some(device)
+}
+
+/// [`limit_hits`] 에 까닭까지 본 판 — `unreachable`(그 기기에서 모델 서버에 닿지 못함)은 키 줄이라도 그 기기에만 걸린다.
+pub fn mark_hits(kind: &str, reason: &str, mark_operator: Option<&str>, device: &str) -> bool {
+    if reason == super::cred_limit::Limit::Unreachable.tag() {
+        return mark_operator == Some(device);
+    }
+    limit_hits(kind, None, mark_operator, device)
 }
 
 static LIMITS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -140,6 +148,7 @@ pub const STATUS_SQL: &str = "select json_build_object(\
           'operatorLive', coalesce((select w.revoked_at is null from operator w where w.id = c.operator_id), false), \
           'ownerAdded', exists (select 1 from operator w where w.id = c.operator_id and w.owner_account_id = a.added_by), \
           'poolHarness', c.pool_harness, 'poolName', c.pool_name, \
+          'keyDevices', case when c.kind = 'key' then to_json(exec_key_devices(a.agent_id, c.id)) end, \
           'baseUrl', l.base_url, 'secretId', l.secret_id, \
           'secretOwner', (select x.owner_account_id from secret x where x.id = l.secret_id), \
           'secretExpired', coalesce((select x.expires_at <= now() from secret x where x.id = l.secret_id), false), \
@@ -169,6 +178,9 @@ pub struct DeviceRow {
     pub usable: bool,
     pub assigned: bool,
     pub allowed: bool,
+    /// 줄 판([`lines_sql`])만 — 「쓰는 차례」의 줄로 셈해 이 기기에서 돌 수 있나. 있으면 `assigned`·`allowed` 대신 이것으로 판정한다.
+    #[serde(default)]
+    pub runs: Option<bool>,
     /// H7 — 그 기기가 hello 로 「깔림」이라 보고한 하네스(줄 하네스 판만). `None` = 하네스 보고가 없는 옛 기기(기본 하네스만 있다고 본다).
     #[serde(default)]
     pub installed: Option<Vec<String>>,
@@ -210,6 +222,9 @@ pub struct LineRow {
     #[serde(default)]
     pub grants: Vec<GrantRow>,
     pub human_pins: i64,
+    /// 키 줄을 쓸 기기로 고른 것(`exec_key_devices`). `None` = 아직 안 고른 옛 줄 — 고를 때까지 전처럼 돈다.
+    #[serde(default)]
+    pub key_devices: Option<Vec<String>>,
     /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
     #[serde(default)]
     pub cred_owner: Option<String>,
@@ -279,6 +294,8 @@ pub enum Why {
     GrantSuspended,
     /// 키 줄 — 부여는 살아 있으나 이 기기에서는 열리지 않는다(기기 판정).
     DeviceNotAllowed,
+    /// 키 줄 — 그 키를 쓸 기기로 고르지 않았다.
+    KeyDeviceOff,
     /// 풀 줄(있음 판) — 그 기기가 그 풀이 있다고 보고하지 않았다.
     NoPool,
     /// 풀 줄(있음 판) — 그 기기에 풀은 있으나 쓸 수 있는 계정이 0 이다(로그아웃).
@@ -303,6 +320,7 @@ impl Why {
             Why::GrantOtherDevice => "grant_other_device",
             Why::GrantSuspended => "grant_suspended",
             Why::DeviceNotAllowed => "device_not_allowed",
+            Why::KeyDeviceOff => "key_device_off",
             Why::NoPool => "no_pool",
             Why::LoggedOut => "logged_out",
         }
@@ -321,12 +339,40 @@ fn installed_on(m: &Material, d: &DeviceRow, h: &str) -> bool {
 /// 줄 하네스 판([`status_line_sql`]), 아니면 [`STATUS_SQL`] 그대로. 단계 고르기가 `on` 이면 그 위에 있음 판([`presence_sql`]).
 /// 바인드는 같다.
 pub fn status_sql() -> &'static str {
-    status_sql_of(
-        super::cred_tier::multi_of(
-            super::cred_tier::mode(),
-            super::cred_tier::harness_pick_enabled(),
-        ),
-        super::exec_credential::tier_on(),
+    let multi = super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    );
+    let presence = super::exec_credential::tier_on();
+    let base = status_sql_of(multi, presence);
+    if !super::run_device::on() {
+        return base;
+    }
+    static LINES: [std::sync::OnceLock<String>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    LINES[usize::from(multi) * 2 + usize::from(presence)].get_or_init(|| lines_sql(base))
+}
+
+/// 도는 기기를 줄에서 정할 때([`super::run_device::on`])의 판(순수) — 기기 목록에 줄로 돌 근거가 있는 기기를 더하고 `runs` 를 싣는다.
+/// 배정·허용 기기도 그대로 나온다 — 거기서 왜 안 도는지 보여야 한다. 바인드 같음.
+pub fn lines_sql(base: &str) -> String {
+    let device = "'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), ";
+    let tail = "or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), ";
+    assert!(base.starts_with("select ") && base.contains(device) && base.contains(tail));
+    format!(
+        "{} {}",
+        super::run_device::run_device_ctes!("a.id = $1::uuid"),
+        base.replacen(
+            device,
+            &format!(
+                "{device}'runs', exists (select 1 from basis b where b.awake and b.operator_id = o.id), "
+            ),
+            1,
+        )
+        .replacen(
+            tail,
+            &format!("or exists (select 1 from basis b where b.operator_id = o.id) {tail}"),
+            1,
+        )
     )
 }
 
@@ -481,6 +527,15 @@ pub fn usable_on(
             if !url_ok || line.secret_id.is_none() {
                 return Err(Why::NoKey);
             }
+            if super::exec_line_device::enforced()
+                && super::exec_line_device::off_here(
+                    line.key_devices.as_deref(),
+                    &d.id,
+                    d.runs.is_some(),
+                )
+            {
+                return Err(Why::KeyDeviceOff);
+            }
             // 값 꺼내기 사슬과 같은 순서: 만료 → 주인 비활성 → 부여 → 기기 → 지금 판.
             if line.secret_expired {
                 return Err(Why::SecretExpired);
@@ -509,8 +564,8 @@ pub fn usable_on(
             if device_gate {
                 let dev = Device {
                     usable: d.usable,
-                    assigned: d.assigned,
-                    allowed: d.allowed,
+                    assigned: d.runs.is_none() && d.assigned,
+                    allowed: d.runs.unwrap_or(d.allowed),
                     own_device: d.owner.is_some() && d.owner == line.secret_owner,
                 };
                 let bound = live.iter().any(|g| g.operator_id.is_some());
@@ -550,7 +605,7 @@ fn pool_content_ok(line: &LineRow, want: &str) -> Result<(), Why> {
 pub fn state_of(r: Result<(), Why>) -> &'static str {
     match r {
         Ok(()) => "present",
-        Err(Why::NoPool | Why::OtherDevice) => "absent",
+        Err(Why::NoPool | Why::OtherDevice | Why::KeyDeviceOff) => "absent",
         Err(Why::LoggedOut) => "loggedOut",
         Err(_) => "error",
     }
@@ -639,6 +694,10 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
             });
             if let Some((scope, reason)) = grant_scope(l) {
                 v["grant"] = json!({ "scope": scope, "suspendReason": reason });
+                // 고른 기기. `null` 이면 「기기를 골라 주세요」다 — 「모든 기기」로 읽지 않는다.
+                v["keyDevices"] = json!(l.key_devices);
+                // 거짓이면 아직 막지 않는다 — 화면은 「고른 기기에서만 씀」이라고 쓰지 않는다.
+                v["keyDevicesEnforced"] = json!(super::exec_line_device::enforced());
             }
             v
         })
@@ -690,12 +749,12 @@ pub fn pool_devices(m: &Material, wide: bool) -> Value {
 /// 판정된 기기 가운데 하나에 걸리는([`limit_hits`]) 표지만 싣는다.
 fn mark_shows(line: &Value, mark: &LimitRow) -> bool {
     let kind = line["kind"].as_str().unwrap_or_default();
-    line_unbound(kind, None)
+    (line_unbound(kind, None) && mark.reason != super::cred_limit::Limit::Unreachable.tag())
         || line["devices"].as_array().is_some_and(|ds| {
             ds.iter()
                 .filter(|d| d["usable"] == true)
                 .filter_map(|d| d["operatorId"].as_str())
-                .any(|d| limit_hits(kind, None, mark.operator_id.as_deref(), d))
+                .any(|d| mark_hits(kind, &mark.reason, mark.operator_id.as_deref(), d))
         })
 }
 
@@ -813,6 +872,7 @@ mod tests {
 
     fn dev(id: &str, owner: &str, assigned: bool) -> DeviceRow {
         DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some(owner.into()),
             usable: true,
@@ -843,6 +903,7 @@ mod tests {
             has_value: false,
             grants: vec![],
             human_pins: 0,
+            key_devices: None,
             cred_owner: None,
             cred_owner_added: false,
             presence: None,
@@ -1111,6 +1172,36 @@ mod tests {
     }
 
     #[test]
+    fn lines_sql_adds_the_running_devices_to_every_variant() {
+        for multi in [false, true] {
+            for presence in [false, true] {
+                let base = status_sql_of(multi, presence);
+                let t = lines_sql(base);
+                assert!(t.starts_with("with ag as ("), "{t}");
+                assert_eq!(t.matches("'runs', exists").count(), 1);
+                assert_eq!(t.matches("from basis b where").count(), 2);
+                assert!(t.contains("$3::boolean or g.owner_account_id = $2::uuid"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_line_follows_runs_when_it_is_there() {
+        let k = LineRow {
+            key_devices: Some(vec![D1.into()]),
+            ..key(vec![grant(None, false)])
+        };
+        let mut m = mat(vec![k.clone()]);
+        let at = |m: &Material| usable_on(m, &k, &m.devices[0], true);
+        assert_eq!(at(&m), Ok(()));
+        // 배정 기기라도 돌지 않으면 열리지 않는다.
+        m.devices[0].runs = Some(false);
+        assert_eq!(at(&m), Err(Why::DeviceNotAllowed));
+        m.devices[0].runs = Some(true);
+        assert_eq!(at(&m), Ok(()));
+    }
+
+    #[test]
     fn presence_sql_adds_owner_and_live_presence_only() {
         for (multi, sql) in [
             (false, status_sql_of(false, true)),
@@ -1284,6 +1375,10 @@ mod tests {
         // 키·기기 없는 로컬: 표지의 기기와 상관없이 모든 기기에 걸린다(D11 — 키 줄 기기 표지를 예전 고르기가 못 읽던 것).
         assert!(limit_hits("key", None, Some("op-1"), "op-2"));
         assert!(limit_hits("key", None, None, "op-2"));
+        // 닿지 못함은 키라도 그 기기에만 걸린다.
+        assert!(mark_hits("key", "unreachable", Some("op-1"), "op-1"));
+        assert!(!mark_hits("key", "unreachable", Some("op-1"), "op-2"));
+        assert!(mark_hits("key", "key_cap", Some("op-1"), "op-2"));
         // 기기 없는 로컬(H12-A): 그 기기 표지만 걸린다 — 공유 줄이라 다른 기기의 로컬을 막지 않는다.
         assert!(!limit_hits("local", None, Some("op-1"), "op-2"));
         assert!(limit_hits("local", None, Some("op-2"), "op-2"));
@@ -1323,7 +1418,8 @@ mod tests {
         let rows = [
             mark("line-local", "quota"),
             mark("line-b", "mystery"),
-            mark("not-in-answer", "key_cap"),
+            mark("not-in-answer", "quota"),
+            mark("line-b", "key_cap"),
         ];
         let v = with_limits(plain.clone(), Some(&rows));
         assert_eq!(v["lines"][0]["limit"]["reason"], "quota");

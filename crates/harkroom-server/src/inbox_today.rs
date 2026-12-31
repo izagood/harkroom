@@ -249,7 +249,7 @@ fn open_rows_sql(counts: bool) -> &'static str {
          from fails f join message m on m.id = f.id
        union all
        select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
-              left(coalesce(case when p.kind in ('secret', 'api') then
+              left(coalesce(case when p.kind in ('secret', 'api', 'setting') then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = p.card_message_id) end, p.target), {TEXT_MAX}),
               p.kind, p.reason, p.id
          from perms p
@@ -350,11 +350,13 @@ pub async fn open_body(
         .and_then(|c| serde_json::from_str(&c.2).ok())
         .unwrap_or_default();
     let seen = cursor.filter(|c| c.1 > 0).map(|c| (c.0, c.1));
+    let mut conn = crate::core::read_gate::conn(pool).await?;
     let rows: Vec<OpenRow> = sqlx::query_as(open_rows_sql(counts))
         .bind(account)
         .bind(human)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
+    drop(conn);
     let mut body = build_open(&rows, seen.as_ref(), &cards);
     if let Some(items) = body["items"].as_array_mut() {
         let mut conn = pool.acquire().await?;
@@ -892,13 +894,15 @@ async fn done_body(
             (at, String::new())
         }
     };
+    let mut conn = crate::core::read_gate::conn(pool).await?;
     let rows: Vec<DoneRow> = sqlx::query_as(done_rows_sql())
         .bind(account)
         .bind(&since.0)
         .bind(&since.1)
         .bind(limit + 1)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
+    drop(conn);
     let more = rows.len() as i64 > limit;
     let rows = &rows[..rows.len().min(limit as usize)];
     let items: Vec<Value> = rows

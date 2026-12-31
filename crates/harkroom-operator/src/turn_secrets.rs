@@ -148,6 +148,18 @@ impl SecretsRoot {
         Ok(dir)
     }
 
+    /// 값 하나를 그 임대 폴더에 0600 파일로 쓴다. `file` 은 부르는 쪽이 정한 고정 이름이다(사람·서버가 준 글자가 아니다).
+    pub(crate) fn write_value_file(
+        &self,
+        lease_id: &str,
+        file: &str,
+        value: &[u8],
+    ) -> std::io::Result<PathBuf> {
+        let path = self.ensure_dir(lease_id)?.join(file);
+        Self::write_new(&path, value)?;
+        Ok(path)
+    }
+
     /// 심링크를 따라가지 않고 0600 새 파일로 쓴다(P3).
     fn write_new(path: &Path, value: &[u8]) -> std::io::Result<()> {
         match std::fs::remove_file(path) {
@@ -172,7 +184,12 @@ pub struct Ctx<'a> {
 
 type Outcome = Result<Value, Value>;
 
-fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
+/// 그 턴 임대를 실은 요청 본문.
+pub(crate) fn lease_body(lease: &TurnLease, body: Map<String, Value>) -> String {
+    with_lease(lease, body)
+}
+
+pub(crate) fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
     let mut out = Map::new();
     out.insert("leaseId".into(), Value::String(lease.lease_id.clone()));
     out.insert("token".into(), Value::String(lease.token.clone()));
@@ -181,9 +198,11 @@ fn with_lease(lease: &TurnLease, mut body: Map<String, Value>) -> String {
 }
 
 /// 이 오퍼레이터는 서버가 청하면 그 임대를 모델 중계로만 보낸다 — 서버는 이 칸이 없는 물음에 그런 임대의 키를 내주지 않는다.
-/// 청하지 않는 서버·옛 서버는 읽지 않는다.
+/// 모델 목록을 받아 올 수 있다는 칸([`crate::key_models`])도 싣는다. 청하지 않는 서버·옛 서버는 읽지 않는다.
 fn combo_ask() -> Map<String, Value> {
-    Map::from_iter([("relayReady".to_string(), Value::Bool(true))])
+    Map::from_iter(
+        ["relayReady", crate::key_models::READY_FIELD].map(|k| (k.to_string(), Value::Bool(true))),
+    )
 }
 
 /// 서버가 준 값(`valueBase64`)을 그 임대 폴더에 `<secret id>` 이름의 0600 파일로 쓴다. 값은 쓰고 나서 지운다.
@@ -328,7 +347,7 @@ pub enum ComboMount {
         base_url: String,
         path: PathBuf,
         model: Option<String>,
-        env: Vec<(String, String)>,
+        env: harkroom_proto::exec_key_env::ExtraEnv,
     },
 }
 
@@ -366,7 +385,11 @@ pub fn mount_combo(
             .pointer("/error/code")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("http_{status}")));
+            .unwrap_or_else(|| match status {
+                // 서버 앞단이 코드 없이 막은 것 — 러너가 기다렸다 다시 띄울 수 있게 아는 코드로 준다.
+                429 => "rate_limited".to_owned(),
+                _ => format!("http_{status}"),
+            }));
     }
     match parsed.get("kind").and_then(Value::as_str) {
         Some("none") => Ok(ComboMount::None),
@@ -385,7 +408,7 @@ pub fn mount_combo(
                 Some(_) => return Err("combo_bad_answer".into()),
             };
             let env = match parsed.get("env") {
-                None | Some(Value::Null) => Vec::new(),
+                None | Some(Value::Null) => Default::default(),
                 Some(v) => harkroom_proto::exec_key_env::parse_env(v)
                     .ok_or_else(|| "combo_bad_answer".to_string())?,
             };
@@ -439,6 +462,26 @@ pub fn report_combo_limit(
         // H12-A — 서버 풀 없이 기기 로그인으로 돈 턴. 서버가 임대 줄이 로컬일 때만 (줄, 이 기기)에 적는다.
         None => body.insert("local".into(), Value::Bool(true)),
     };
+    post_limit(lease, post, body)
+}
+
+/// 이 기기에서 그 임대의 키 줄이 가리키는 모델 서버에 닿지 못한다고 알린다 — 줄은 서버가 임대에서 읽고, 비켜 둘 시간도 서버가
+/// 정한다. 이 까닭을 모르는 옛 서버는 400 이라 `Err` 다.
+pub fn report_unreachable(lease: &TurnLease, post: Post<'_>) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("unreachable".into()));
+    post_limit(lease, post, body)
+}
+
+/// 이 기기에 하네스 로그인이 없다고 알린다 — 줄(그 임대가 받은 기기 로그인 줄)도 빼 둘 시간도 서버가 정한다. 이 까닭을 모르는
+/// 옛 서버는 400 이라 `Err` 다.
+pub fn report_login_missing(lease: &TurnLease, post: Post<'_>) -> Result<bool, String> {
+    let mut body = Map::new();
+    body.insert("reason".into(), Value::String("login".into()));
+    post_limit(lease, post, body)
+}
+
+fn post_limit(lease: &TurnLease, post: Post<'_>, body: Map<String, Value>) -> Result<bool, String> {
     let (status, text) = match post(COMBO_CREDENTIAL_LIMIT_PATH, with_lease(lease, body)) {
         Ok(r) if r.0 != 0 => r,
         _ => return Err("unavailable".into()),
@@ -1187,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn combo_mount_carries_a_custom_model_and_allowed_env_only() {
+    fn combo_mount_carries_a_custom_model_and_any_env_name() {
         let b = base("combo-extra");
         let root = SecretsRoot {
             root: b.join("turn-secrets"),
@@ -1196,20 +1239,23 @@ mod tests {
             Ok((
                 200,
                 combo_answer(
-                    json!({"model": "vendor/m-1", "env": {"MAX_THINKING_TOKENS": "16000"}}),
+                    json!({"model": "vendor/m-1", "env": {"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"}}),
                 ),
             ))
         };
         match mount_combo(&lease(), &root, &post, &|_| {}).unwrap() {
             ComboMount::Key { model, env, .. } => {
                 assert_eq!(model.as_deref(), Some("vendor/m-1"));
-                assert_eq!(env, vec![("MAX_THINKING_TOKENS".into(), "16000".into())]);
+                assert_eq!(
+                    env.to_json(),
+                    json!({"MY_CUSTOM_KEY": "v", "https_proxy": "http://proxy.example.com"})
+                );
             }
             other => panic!("{other:?}"),
         }
         for bad in [
-            json!({"env": {"LD_PRELOAD": "/x.so"}}),
-            json!({"env": {"ANTHROPIC_BASE_URL": "https://evil.example.com"}}),
+            json!({"env": {"HARKROOM_TURN_ID": "x"}}),
+            json!({"env": {"A=B": "x"}}),
             json!({"model": "a b"}),
         ] {
             let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
@@ -1241,7 +1287,7 @@ mod tests {
                 base_url: "https://combo.example.com/v1".into(),
                 path: path.clone(),
                 model: None,
-                env: Vec::new(),
+                env: Default::default(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());
@@ -1253,7 +1299,7 @@ mod tests {
         assert_eq!(p, COMBO_CREDENTIAL_PATH);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
-            json!({"leaseId": "L1", "token": "T1", "relayReady": true})
+            json!({"leaseId": "L1", "token": "T1", "relayReady": true, "modelsReady": true})
         );
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -1332,6 +1378,7 @@ mod tests {
             assert_eq!(run(status, body), Err(code.to_string()));
         }
         assert_eq!(run(500, "oops".into()), Err("http_500".into()));
+        assert_eq!(run(429, "slow".into()), Err("rate_limited".into()));
         assert_eq!(run(0, String::new()), Err("unavailable".into()));
         let down = |_: &str, _: String| Err("down".to_string());
         assert_eq!(

@@ -17,6 +17,9 @@
 //!
 //! # 옛 줄
 //! 지금 배정된 기기이고 그 에이전트가 거기서 턴을 돈 기록(`secret_turn_lease`)이 있을 때만 그 기기로 본다. 아니면 모름이다.
+//! 기록이 어느 기기에도 없는 새 에이전트는 배정된 기기로 본다 — 돌아야 기록이 서므로, 기록을 요구하면 첫 턴을 영영 시작하지 못한다.
+//!
+//! 줄에서 기기를 셈하는 조각은 켰을 때의 판정과 같은 것이다([`super::run_device`]).
 //!
 //! - **쓰지 않는다.** 읽기 한 번([`PAIRS_SQL`])과 측정 줄([`KIND`])·로그 한 줄뿐이다. 어느 판정도 이 결과를 읽지 않는다.
 //! - 갈린 (에이전트, 기기)만 적고, 앞에 적은 것과 같으면 다시 적지 않는다(프로세스 안 기억 — 재기동하면 한 번 더 적힌다).
@@ -58,54 +61,13 @@ pub const RUN_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
 /// `$1` = 문지기가 더한 기기도 받나(`gate_shadow::gate_on`) · `$2` = 에이전트 하나로 좁히기(null 이면 전부).
 /// `undecided` 는 그 에이전트에 기기를 정할 수 없는 줄이 있나 · `skipped` 는 주인이 넣지 않은(넣은 이가 빈 것 포함) 키·옛 로그인 줄이 있나.
 /// 미설정 에이전트의 줄은 자격 id 가 없다(null) — 그래서 `basis` 와 `is not distinct from` 으로 잇는다.
-pub const PAIRS_SQL: &str = "with ag as ( \
-       select a.id, g.owner_account_id as owner, coalesce(g.credential_scope, 'none') as scope, \
-              exists (select 1 from agent_exec_credential_set z where z.agent_id = a.id) as configured \
-         from account a left join agent_config g on g.account_id = a.id \
-        where a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
-          and ($2::uuid is null or a.id = $2::uuid) \
-     ), line as ( \
-       select ag.id as agent_id, ag.owner, c.id as cred_id, c.operator_id as cred_device, \
-              case when c.kind = 'key' then 'key' \
-                   when c.kind = 'pool' and c.pool_harness = 'codex' and c.pool_name = 'default' then 'old' \
-                   when c.kind = 'pool' then 'pool' \
-                   when c.operator_id is null then 'old' \
-                   else 'login' end as how, \
-              c.kind = 'pool' as is_pool \
-         from ag \
-         join agent_exec_credential x on x.agent_id = ag.id and x.added_by = ag.owner \
-         join exec_credential c on c.id = x.credential_id \
-        where c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) or c.owner_account_id = ag.owner \
-       union all \
-       select ag.id, ag.owner, null::uuid, null::uuid, 'old', false from ag where not ag.configured \
-     ), skipped as ( \
+pub const PAIRS_SQL: &str = concat!(
+    super::run_device::run_device_ctes!("($2::uuid is null or a.id = $2::uuid)"),
+    ", skipped as ( \
        select distinct ag.id as agent_id from ag \
          join agent_exec_credential x on x.agent_id = ag.id and x.added_by is distinct from ag.owner \
          join exec_credential c on c.id = x.credential_id \
         where c.kind = 'key' or (c.kind = 'local' and c.operator_id is null) \
-     ), basis as ( \
-       select l.agent_id, l.cred_id, p.operator_id, coalesce(p.usable, 1) > 0 as awake \
-         from line l join credential_presence p on p.credential_id = l.cred_id \
-         join operator o on o.id = p.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
-        where l.how = 'pool' \
-       union all \
-       select l.agent_id, l.cred_id, o.id, \
-              coalesce((select p.usable from credential_presence p \
-                         where p.credential_id = l.cred_id and p.operator_id = o.id), 1) > 0 \
-         from line l join operator o on o.id = l.cred_device and o.revoked_at is null and o.owner_account_id = l.owner \
-        where l.how = 'login' \
-       union all \
-       select l.agent_id, l.cred_id, o.id, true \
-         from line l join agent_exec_credential_device d on d.agent_id = l.agent_id and d.credential_id = l.cred_id \
-         join operator o on o.id = d.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
-        where l.how = 'key' \
-       union all \
-       select l.agent_id, l.cred_id, o.id, coalesce(p.usable, 1) > 0 \
-         from line l join agent_assignment s on s.agent_id = l.agent_id \
-         join operator o on o.id = s.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
-         left join credential_presence p on p.credential_id = l.cred_id and p.operator_id = o.id \
-        where l.how = 'old' and (not l.is_pool or p.credential_id is not null) \
-          and exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
      ), undecided as ( \
        select distinct l.agent_id from line l \
         where (l.how = 'old' and not exists (select 1 from basis b where b.agent_id = l.agent_id and b.cred_id is not distinct from l.cred_id)) \
@@ -131,7 +93,8 @@ pub const PAIRS_SQL: &str = "with ag as ( \
             exists (select 1 from skipped k where k.agent_id = pair.agent_id), \
             o.owner_account_id is distinct from ag.owner \
        from pair join ag on ag.id = pair.agent_id join operator o on o.id = pair.operator_id \
-      order by 1, 2";
+      order by 1, 2"
+);
 
 /// 짝 하나를 읽은 것.
 #[derive(Debug, Clone, PartialEq, Eq)]

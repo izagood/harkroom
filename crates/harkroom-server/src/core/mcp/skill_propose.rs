@@ -13,6 +13,7 @@ use crate::core::content_scan::scan_write;
 use crate::core::msg_edit::MAX_MESSAGE_BODY_CHARS;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState};
 use crate::core::msg_read::{channel_visible, is_uuid};
+use crate::core::setting_skill;
 use serde_json::{Map, Value, json};
 use sqlx::Row;
 use std::sync::OnceLock;
@@ -195,14 +196,22 @@ pub async fn answer(st: &PostState, me: &Account, args: &Value) -> Option<String
         ));
     }
     let reason = hit.as_ref().map(|h| h.reason.as_str());
+    // 덮이는 본문을 이전 판으로 남긴다. 표의 권한이 없으면 전처럼 덮기만 한다.
+    let mut tx = st.write.begin().await.ok()?;
+    if setting_skill::ready() {
+        setting_skill::keep_revision(&mut tx, &a.slug, &a.body)
+            .await
+            .ok()?;
+    }
     let row = sqlx::query(upsert_sql())
         .bind(&a.slug)
         .bind(&a.body)
         .bind(&me.id)
         .bind(reason)
-        .fetch_one(&st.write)
+        .fetch_one(&mut *tx)
         .await
         .ok()?;
+    tx.commit().await.ok()?;
     let skill = Skill {
         slug: row.try_get("slug").ok()?,
         body: row.try_get("body").ok()?,

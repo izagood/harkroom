@@ -264,6 +264,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             .await
         );
         if let Some(label) = hit {
+            db!(super::mcp_login_revoke::on_device_revoked(&mut tx, old).await);
             if let Some(label) = label {
                 row = db!(sqlx::query_scalar(concat!(
                     "update operator set label = $2 where id = $1::uuid returning ",
@@ -283,20 +284,11 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_all(&mut *tx)
                 .await
             );
+            db!(super::exec_line_device::replace_in(&mut tx, old, &new_id).await);
             let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
-                db!(
-                    sqlx::query(
-                        "update secret_grant set suspended_at = now(), suspend_reason = $2 \
-                          where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $3::uuid"
-                    )
-                    .bind(agent)
-                    .bind("assignment_changed")
-                    .bind(&new_id)
-                    .execute(&mut *tx)
-                    .await
-                );
+                db!(super::secret_device::suspend_on_move(&mut tx, agent, &new_id).await);
                 let reason = "assignment_changed";
                 let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
                 let who = super::grant_pause::DeviceActor {
@@ -310,7 +302,17 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             replaced = Some((old.clone(), moved));
         }
     }
-    db!(tx.commit().await);
+    let old = replaced.as_ref().map(|(old, _)| old.as_str());
+    // 이름은 멈춤 줄에 적힐 뿐이다 — 못 읽어도 멈춘다.
+    let by: Option<String> = match old {
+        Some(_) => sqlx::query_scalar("select handle from account where id = $1::uuid")
+            .bind(&owner)
+            .fetch_one(&core.pool)
+            .await
+            .ok(),
+        None => None,
+    };
+    db!(commit_and_cut(&core, tx, old, by.as_deref().unwrap_or("")).await);
     // 등록 코드는 소유자가 로그인해서 낸다 — 옮긴 이는 그 소유자다.
     super::grant_pause::notify_device(&owner, true, stopped);
     // H1 허용 표(기록만) — 옮겨진 배정을 따라 맞춘다.
@@ -320,10 +322,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
         }
     }
     let operator = view(&core, &row, None);
-    // commit 뒤의 일은 응답을 막지 못한다(security #1025) — 끊기·감사·이벤트가 실패해도 토큰은 돌려준다.
-    if let Some((old, _)) = &replaced {
-        core.hub.disconnect(old, 4401, "operator revoked");
-    }
+    // commit 뒤의 일은 응답을 막지 못한다(security #1025) — 감사·이벤트가 실패해도 토큰은 돌려준다.
     let ip = ip_of(&parts, &core.trust);
     let mut detail = json!({ "name": name });
     if let Some((old, _)) = &replaced {
@@ -638,6 +637,27 @@ pub async fn rename(
     json_text(view(&core, &row, Some(&me.id)))
 }
 
+/// 커밋하고, 거둔 기기(`gone`)가 있으면 그 기기의 턴을 멈춘 뒤 연결을 끊는다. 한 일로 묶어 요청이 끊겨도 끝까지 간다.
+async fn commit_and_cut(
+    core: &Arc<OperatorCore>,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    gone: Option<&str>,
+    by: &str,
+) -> sqlx::Result<()> {
+    let Some(gone) = gone.map(str::to_owned) else {
+        return tx.commit().await;
+    };
+    let (core, by) = (core.clone(), by.to_owned());
+    super::agent_disable::detached(async move {
+        tx.commit().await?;
+        super::mcp_login_hand::stop_device(&gone, &by);
+        core.hub.disconnect(&gone, 4401, "operator revoked");
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+}
+
 /// `DELETE /operators/{id}` — 폐기, 붙어 있던 소켓은 4401. 204.
 pub async fn revoke(
     State(core): State<Arc<OperatorCore>>,
@@ -646,17 +666,20 @@ pub async fn revoke(
 ) -> Response {
     let (_, auth, parts) = tri!(body_auth(req).await);
     let me = tri!(require_cap(&core.pool, &auth, "operator.manage", Some(op_target(&id))).await);
+    let mut tx = db!(core.write.begin().await);
     let hit: Option<String> = db!(
         sqlx::query_scalar(
             "update operator set revoked_at = now() where id = $1::uuid and revoked_at is null returning id::text"
         )
         .bind(&id)
-        .fetch_optional(&core.write)
+        .fetch_optional(&mut *tx)
         .await
     );
     if hit.is_none() {
         return not_found();
     }
+    db!(super::mcp_login_revoke::on_device_revoked(&mut tx, &id).await);
+    db!(commit_and_cut(&core, tx, Some(&id), &me.handle).await);
     record_audit(
         &core.write,
         AuditEntry {
@@ -669,7 +692,6 @@ pub async fn revoke(
         },
     )
     .await;
-    core.hub.disconnect(&id, 4401, "operator revoked");
     core.changed_all(&id);
     // 다른 서버 프로세스에 붙은 연결도 곧바로 끊기게 outbox 로도 낸다.
     super::operator_device_key::announce(&core, &id).await;

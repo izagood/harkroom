@@ -7,7 +7,7 @@
 //! - 쓰기 출처(`writeOrigin`): 턴 id 는 `x-harkroom-turn-id`(UUID 꼴만, TS 와 같다)를 이전 판 `turn_id` 에 싣는다. 회차 id(run_id)는
 //!   백그라운드 회차의 set·merge([`super::bg_write`])만 싣는다. restore 는 회차 허용 목록 밖이라 입장에서 거절된다.
 //! - 쓰기 풀은 [`MEMORY_BODY_PRIVILEGES`] 가 다 있을 때만 있다(`main.rs`). 없으면 이 셋은 TS 가 답한다(B1a 다섯은 그대로).
-use super::mem_writes::{SLUG_HINT, conflict as slug_conflict, internal};
+use super::mem_writes::{SLUG_HINT, clean_revision, internal, lock_row};
 use super::reads2::valid_slug;
 use super::respond::text_result;
 use super::tools::err;
@@ -641,6 +641,11 @@ async fn set(
             "이 서버는 아직 `when` 칸을 쓸 수 없다(권한 없음) — when 을 빼고 다시 써라. 아무것도 저장하지 않았다.",
         ));
     }
+    let guard = match expect {
+        None => Guard::Missing,
+        Some(None) => Guard::Absent,
+        Some(Some(at)) => Guard::At(at),
+    };
     // 새 이름으로 쪼개 쓰는 것을 막는다. 판(ifUpdatedAt 시각)을 준 쓰기는 있는 것을 고치는 것이라 보지 않는다.
     let similar = if slug != "core" && value.is_some() && !matches!(expect, Some(Some(_))) {
         similar_existing(read, me, slug, description).await.ok()?
@@ -668,7 +673,7 @@ async fn set(
     });
     // 여기부터 쓰기다(W1).
     let r = match value {
-        None => delete(write, me, turn, slug, expect).await,
+        None => delete(write, me, turn, slug, guard).await,
         Some(v) => {
             upsert(
                 write,
@@ -678,7 +683,7 @@ async fn set(
                 v,
                 description,
                 kind,
-                expect,
+                guard,
                 flag.as_ref(),
                 when,
             )
@@ -692,17 +697,22 @@ async fn set(
     match r {
         SetOutcome::Conflict(now) => {
             let message = match &now {
-                Some(at) => format!(
-                    "그 사이 다른 턴이 이 기억을 고쳤다(지금 판 {at}). memory.get 으로 지금 값을 읽고, 네 변경을 합쳐 그 updatedAt 으로 다시 써라 — 덮어쓰면 그 턴이 적은 것이 사라진다."
+                Some(c) => format!(
+                    "그 사이 다른 턴이 이 기억을 고쳤다(지금 판 {}). {} 덮어쓰면 그 턴이 적은 것이 사라진다. 아무것도 바꾸지 않았다.",
+                    c.updated_at,
+                    c.how_to_retry()
                 ),
                 None => "그 사이 이 기억이 지워졌다. 되살릴 것인지 먼저 판단하고, 되살린다면 ifUpdatedAt: null 로 써라.".to_owned(),
             };
-            return Some(err_obj(
-                &Obj::default()
-                    .v("code", "conflict")
-                    .v("message", message)
-                    .v("updatedAt", now),
-            ));
+            return Some(refused("conflict", now, message));
+        }
+        SetOutcome::Required(now) => {
+            let message = format!(
+                "있는 기억을 고치거나 지울 때는 ifUpdatedAt 이 필수다(지금 판 {}). {} 아무것도 바꾸지 않았다.",
+                now.updated_at,
+                now.how_to_retry()
+            );
+            return Some(refused(REQUIRED, Some(now), message));
         }
         SetOutcome::TooMany => {
             return Some(err(
@@ -753,91 +763,196 @@ async fn set(
 pub(crate) enum SetOutcome {
     Ok,
     TooMany,
-    Conflict(Option<String>),
+    /// 준 판과 지금 판이 다르다. `None` 이면 지금은 없다.
+    Conflict(Option<Current>),
+    /// 있는 기억인데 판을 주지 않았다([`Guard::Missing`]).
+    Required(Current),
 }
 
-const CURRENT_SQL: &str = concat!(
-    "select ",
-    iso!("updated_at"),
-    ", coalesce(date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $3::timestamptz), false) \
-     from agent_memory where account_id = $1::uuid and slug = $2"
-);
+/// 쓰기가 대 보는 판.
+#[derive(Clone, Copy)]
+pub(crate) enum Guard<'a> {
+    /// 대 보지 않는다 — 사람 화면(REST)이 판 없이 부른 것. MCP 는 쓰지 않는다.
+    Any,
+    /// 에이전트가 판을 주지 않았다 — 없는 기억이면 새로 만들고, 있으면 [`SetOutcome::Required`].
+    Missing,
+    /// `null` — 아직 없어야 한다.
+    Absent,
+    At(&'a str),
+}
 
-/// `currentUpdatedAt` + ms 비교.
-async fn current(
-    c: &PgPool,
+/// 판 없이 고치려 한 거절의 코드 — `thread.note` 와 같다.
+const REQUIRED: &str = "if_updated_at_required";
+
+/// 거절에 같이 싣는 지금 판. 본문은 `memory.get` 이 보여 주는 것과 같다 — 쓰기 검사에 걸린 판의 글은 싣지 않고 걸리기 전 판을 싣는다.
+pub(crate) struct Current {
+    pub updated_at: String,
+    value: Option<String>,
+    description: Option<String>,
+    when: Option<String>,
+    archived: bool,
+    flagged: bool,
+}
+
+impl Current {
+    fn how_to_retry(&self) -> &'static str {
+        match (self.flagged, &self.value) {
+            (false, _) => {
+                "같이 온 value 가 지금 본문이다 — 네 변경을 합쳐 그 updatedAt 으로 다시 써라."
+            }
+            (true, Some(_)) => {
+                "지금 판은 쓰기 검사에 걸려 싣지 않는다. 같이 온 value 는 걸리기 전 마지막 판이다 — 네 변경을 합쳐 그 updatedAt 으로 다시 써라."
+            }
+            (true, None) => {
+                "지금 판은 쓰기 검사에 걸려 싣지 않고, 걸리기 전 판도 없다. 다시 쓸 거면 그 updatedAt 으로 써라."
+            }
+        }
+    }
+
+    /// `updatedAt` 뒤에 본문 칸들을 붙인다. 없는 칸은 싣지 않는다(`memory.get` 과 같다). 본문이 없으면 `value: null`.
+    fn fields(&self, out: Obj) -> Obj {
+        let mut out = out
+            .v("updatedAt", self.updated_at.as_str())
+            .v("value", self.value.clone());
+        for (k, v) in [("description", &self.description), ("when", &self.when)] {
+            if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
+                out.push_v(k, v);
+            }
+        }
+        if self.archived {
+            out.push_v("archived", true);
+        }
+        if self.flagged {
+            out.push_v("flagged", true);
+        }
+        out
+    }
+}
+
+/// `{ error: { code, updatedAt, value, …, message } }`. 지금 없으면 `updatedAt`·`value` 가 `null`.
+fn refused(code: &'static str, now: Option<Current>, message: String) -> String {
+    let o = Obj::default().v("code", code);
+    let o = match &now {
+        Some(c) => c.fields(o),
+        None => o.v("updatedAt", Value::Null).v("value", Value::Null),
+    };
+    err_obj(&o.v("message", message))
+}
+
+/// 지금 판을 읽는다. 행을 잠근 트랜잭션 안에서 부른다.
+async fn read_current(
+    c: &mut sqlx::PgConnection,
     me: &Account,
     slug: &str,
-    at: Option<&str>,
-) -> Result<Option<(String, bool)>, sqlx::Error> {
-    sqlx::query_as(CURRENT_SQL)
-        .bind(&me.id)
-        .bind(slug)
-        .bind(at)
-        .fetch_optional(c)
-        .await
+) -> Result<Option<Current>, sqlx::Error> {
+    type R = (String, String, Option<String>, Option<String>, bool, bool);
+    let row: Option<R> = sqlx::query_as(concat!(
+        "select ",
+        iso!("updated_at"),
+        ", value, description, when_hint, archived_at is not null, flagged_at is not null \
+         from agent_memory where account_id = $1::uuid and slug = $2"
+    ))
+    .bind(&me.id)
+    .bind(slug)
+    .fetch_optional(&mut *c)
+    .await?;
+    let Some((updated_at, value, description, when, archived, flagged)) = row else {
+        return Ok(None);
+    };
+    let (value, description, when) = if flagged {
+        let (v, d) = clean_revision(&mut *c, &me.id, slug).await?.unzip();
+        (v, d.flatten(), None)
+    } else {
+        (Some(value), description, when)
+    };
+    Ok(Some(Current {
+        updated_at,
+        value,
+        description,
+        when,
+        archived,
+        flagged,
+    }))
 }
 
-/// `setMemory(value = null)`.
-#[allow(clippy::option_option)]
+/// 이 이름을 만들거나 덮는 쓰기를 한 줄로 세운다(트랜잭션이 끝날 때까지). 아직 없는 기억은 잠글 행이 없어, 둘이 같이 만들면
+/// 뒤의 것이 앞의 것을 이전 판도 없이 덮는다. 행 잠금보다 **먼저**, 트랜잭션마다 하나만 잡는다(교착 없음).
+async fn lock_slug(
+    c: &mut sqlx::PgConnection,
+    me: &Account,
+    slug: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "select pg_advisory_xact_lock(hashtextextended('agent_memory:' || $1::uuid::text || ':' || $2::text, 0))",
+    )
+    .bind(&me.id)
+    .bind(slug)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// 행을 잠그고 판을 대 본다. 어긋나면 `Some(거절)`.
+async fn check_guard(
+    c: &mut sqlx::PgConnection,
+    me: &Account,
+    slug: &str,
+    guard: Guard<'_>,
+) -> Result<Option<SetOutcome>, sqlx::Error> {
+    let at = match guard {
+        Guard::At(at) => Some(at),
+        _ => None,
+    };
+    let row = lock_row(&mut *c, &me.id, slug, Some(at)).await?;
+    let ok = match (guard, &row) {
+        (Guard::Any, _) | (Guard::Missing | Guard::Absent, None) => true,
+        (Guard::At(_), Some((_, _, same))) => *same,
+        (Guard::Missing | Guard::Absent, Some(_)) | (Guard::At(_), None) => false,
+    };
+    if ok {
+        return Ok(None);
+    }
+    let now = read_current(&mut *c, me, slug).await?;
+    Ok(Some(match (guard, now) {
+        (Guard::Missing, Some(now)) => SetOutcome::Required(now),
+        (_, now) => SetOutcome::Conflict(now),
+    }))
+}
+
+/// `setMemory(value = null)`. 이미 없으면 할 일이 없다(`Ok`).
 pub(crate) async fn delete(
     write: &PgPool,
     me: &Account,
     turn: Origin<'_>,
     slug: &str,
-    expect: Option<Option<&str>>,
+    guard: Guard<'_>,
 ) -> Result<SetOutcome, sqlx::Error> {
-    match expect {
-        Some(None) => {
-            let now = current(write, me, slug, None).await?;
-            Ok(now.map_or(SetOutcome::Ok, |(at, _)| SetOutcome::Conflict(Some(at))))
-        }
-        Some(Some(at)) => {
-            let n = sqlx::query(
-                "with d as ( \
-                   delete from agent_memory where account_id = $1::uuid and slug = $2 \
-                     and date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $3::timestamptz) \
-                   returning slug, value, description, updated_at, flagged_at, kind) \
-                 insert into agent_memory_revision (account_id, slug, value, description, updated_at, flagged, kind, run_id, turn_id) \
-                 select $1::uuid, slug, value, description, updated_at, flagged_at is not null, kind, $5::uuid, $4::uuid from d",
-            )
-            .bind(&me.id)
-            .bind(slug)
-            .bind(at)
-            .bind(turn.turn)
-.bind(turn.run)
-            .execute(write)
-            .await?
-            .rows_affected();
-            if n > 0 {
-                prune_revisions(write, me, slug).await?;
-                return Ok(SetOutcome::Ok);
-            }
-            let now = current(write, me, slug, None).await?;
-            Ok(now.map_or(SetOutcome::Ok, |(at, _)| SetOutcome::Conflict(Some(at))))
-        }
-        None => {
-            sqlx::query(
-                "with d as ( \
-                   delete from agent_memory where account_id = $1::uuid and slug = $2 \
-                   returning slug, value, description, updated_at, flagged_at, kind) \
-                 insert into agent_memory_revision (account_id, slug, value, description, updated_at, flagged, kind, run_id, turn_id) \
-                 select $1::uuid, slug, value, description, updated_at, flagged_at is not null, kind, $4::uuid, $3::uuid from d",
-            )
-            .bind(&me.id)
-            .bind(slug)
-            .bind(turn.turn)
-.bind(turn.run)
-            .execute(write)
-            .await?;
-            prune_revisions(write, me, slug).await?;
-            Ok(SetOutcome::Ok)
-        }
+    let mut tx = write.begin().await?;
+    match check_guard(&mut tx, me, slug, guard).await? {
+        None => {}
+        Some(SetOutcome::Conflict(None)) => return Ok(SetOutcome::Ok),
+        Some(no) => return Ok(no),
     }
+    sqlx::query(
+        "with d as ( \
+           delete from agent_memory where account_id = $1::uuid and slug = $2 \
+           returning slug, value, description, updated_at, flagged_at, kind) \
+         insert into agent_memory_revision (account_id, slug, value, description, updated_at, flagged, kind, run_id, turn_id) \
+         select $1::uuid, slug, value, description, updated_at, flagged_at is not null, kind, $4::uuid, $3::uuid from d",
+    )
+    .bind(&me.id)
+    .bind(slug)
+    .bind(turn.turn)
+    .bind(turn.run)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    prune_revisions(write, me, slug).await?;
+    Ok(SetOutcome::Ok)
 }
 
-/// `setMemory(value = 문자열)` — TS 와 같은 한 문장(상한·판 비교·이전 판).
-#[allow(clippy::too_many_arguments, clippy::option_option)]
+/// `setMemory(value = 문자열)`. 이름과 행을 잠근 뒤에 이전 값을 읽는다 — 겹친 쓰기는 앞의 것이 끝난 뒤 그 값을 이전 판으로 남긴다.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn upsert(
     write: &PgPool,
     me: &Account,
@@ -846,25 +961,23 @@ pub(crate) async fn upsert(
     value: &str,
     description: Option<&str>,
     kind: Option<&str>,
-    expect: Option<Option<&str>>,
+    guard: Guard<'_>,
     flag: Option<&ScanHit>,
     when: Option<&str>,
 ) -> Result<SetOutcome, sqlx::Error> {
     let mut tx = write.begin().await?;
-    let mode = match expect {
-        None => "none",
-        Some(None) => "absent",
-        Some(Some(_)) => "at",
-    };
+    lock_slug(&mut tx, me, slug).await?;
+    if let Some(no) = check_guard(&mut tx, me, slug, guard).await? {
+        return Ok(no);
+    }
     let n: i32 = sqlx::query_scalar(
         "with prev as ( \
            select slug, value, description, updated_at, flagged_at, archived_at, kind from agent_memory where account_id = $1::uuid and slug = $2), \
          ins as ( \
            insert into agent_memory (account_id, slug, value, description, kind, flagged_at, flag_reason) \
-           select $1::uuid, $2, $3, nullif($5, ''), coalesce($7, 'topic'), case when $10::text is null then null else now() end, $10::text \
-           where ((select count(*) from agent_memory where account_id = $1::uuid and archived_at is null) < $4 \
-              or exists (select 1 from prev where archived_at is null)) \
-             and ($8 = 'none' or ($8 = 'absent' and not exists (select 1 from prev)) or ($8 = 'at' and exists (select 1 from prev))) \
+           select $1::uuid, $2, $3, nullif($5, ''), coalesce($7, 'topic'), case when $8::text is null then null else now() end, $8::text \
+           where (select count(*) from agent_memory where account_id = $1::uuid and archived_at is null) < $4 \
+              or exists (select 1 from prev where archived_at is null) \
            on conflict (account_id, slug) do update set \
              value = excluded.value, \
              description = case when $6 then excluded.description else agent_memory.description end, \
@@ -872,13 +985,11 @@ pub(crate) async fn upsert(
              flagged_at = excluded.flagged_at, \
              flag_reason = excluded.flag_reason, \
              archived_at = null, \
-             updated_at = now() \
-           where $8 = 'none' \
-              or ($8 = 'at' and date_trunc('milliseconds', agent_memory.updated_at) = date_trunc('milliseconds', $9::timestamptz)) \
+             updated_at = greatest(now(), agent_memory.updated_at + interval '1 millisecond') \
            returning 1), \
          rev as ( \
            insert into agent_memory_revision (account_id, slug, value, description, updated_at, flagged, kind, run_id, turn_id) \
-           select $1::uuid, slug, value, description, updated_at, flagged_at is not null, kind, $12::uuid, $11::uuid from prev where exists (select 1 from ins) \
+           select $1::uuid, slug, value, description, updated_at, flagged_at is not null, kind, $10::uuid, $9::uuid from prev where exists (select 1 from ins) \
            returning 1) \
          select (select count(*) from ins)::int",
     )
@@ -889,8 +1000,6 @@ pub(crate) async fn upsert(
     .bind(description)
     .bind(description.is_some())
     .bind(kind)
-    .bind(mode)
-    .bind(expect.flatten())
     .bind(flag.map(|f| f.reason.as_str()))
     .bind(turn.turn)
 .bind(turn.run)
@@ -898,17 +1007,6 @@ pub(crate) async fn upsert(
     .await?;
     if n == 0 {
         tx.rollback().await?;
-        if let Some(e) = expect {
-            let now = current(write, me, slug, e).await?;
-            let matches = match (e, &now) {
-                (None, None) => true,
-                (Some(_), Some((_, same))) => *same,
-                _ => false,
-            };
-            if !matches {
-                return Ok(SetOutcome::Conflict(now.map(|x| x.0)));
-            }
-        }
         return Ok(SetOutcome::TooMany);
     }
     // 본문과 「언제」는 한 트랜잭션이다 — 새 본문에 옛 「언제」가 붙은 채 보이는 순간이 없다. 빈 글자면 지운다.
@@ -943,8 +1041,7 @@ pub(crate) async fn upsert(
     Ok(SetOutcome::Ok)
 }
 
-/// JS 객체 키 차례(정수 꼴 키가 먼저, 오름차순)를 따질 수 없어 — serde_json 은 키를 정렬한다 — 어긋난 판이 둘 이상이면 TS 에 맡긴다.
-/// 하나면 차례와 상관없이 같은 답이다.
+/// `ifUpdatedAt` 의 {slug: 판}. `None` 값은 「없어야 한다」.
 type Expect = Vec<(String, Option<String>)>;
 
 fn expect_arg(args: &Value) -> Option<Option<Expect>> {
@@ -1012,6 +1109,25 @@ async fn merge(
             "core 는 합치기의 대상이 아니다 — memory.set 으로 써라",
         ));
     }
+    // 합칠 대상이 아닌 이름의 판 — 오타면 정작 대상의 판이 빠진 것이고, from 에서 빠뜨린 것이면 그 내용이 합쳐지지 않는다.
+    let stray: Vec<String> = expect
+        .iter()
+        .flatten()
+        .map(|(s, _)| s.as_str())
+        .filter(|s| *s != into && !from_in.contains(s))
+        .map(str::to_owned)
+        .collect();
+    if !stray.is_empty() {
+        return Some(err_obj(
+            &Obj::default()
+                .v("code", "not_merge_target")
+                .v("slugs", stray)
+                .v(
+                    "message",
+                    "ifUpdatedAt 에 into·from 에 없는 이름(slugs)이 있다 — 이름을 고치거나, 합칠 기억이면 from 에 넣거나, 아니면 빼라. 아무것도 바꾸지 않았다.",
+                ),
+        ));
+    }
     if let Some(r) = kind_refusal(kind) {
         return Some(r);
     }
@@ -1033,13 +1149,11 @@ async fn merge(
         value,
         description,
         kind,
-        expect.as_deref(),
+        expect.as_deref().unwrap_or(&[]),
     )
     .await;
     let r = match r {
-        Ok(Some(r)) => r,
-        // 어긋난 판이 둘 이상 — 롤백했으니 TS 가 처음부터 돈다.
-        Ok(None) => return None,
+        Ok(r) => r,
         Err(_) => return Some(internal()),
     };
     let flag = match r {
@@ -1057,7 +1171,7 @@ async fn merge(
                 ),
             ));
         }
-        MergeOutcome::Conflict(slug, at) => return Some(slug_conflict(&slug, at.as_deref())),
+        MergeOutcome::Refused(bad) => return Some(merge_refused(&bad)),
         MergeOutcome::Ok(flag) => flag,
     };
     let tail: Result<String, sqlx::Error> = async {
@@ -1095,7 +1209,66 @@ enum MergeOutcome {
     Ok(Option<ScanHit>),
     TooMany,
     NotFound(Vec<String>),
-    Conflict(String, Option<String>),
+    /// 판이 빠졌거나 어긋난 것들.
+    Refused(Vec<Mismatch>),
+}
+
+struct Mismatch {
+    slug: String,
+    /// 판을 주지 않았다(거짓이면 준 판과 다르다).
+    missing: bool,
+    now: Option<Current>,
+}
+
+/// 합치기 거절 하나에 싣는 본문의 합(UTF-16). 넘치는 것은 `memory.get` 으로 읽게 한다.
+const MERGE_BODIES: usize = 20_000;
+
+/// `{ error: { code, slug, updatedAt, current: [{ slug, updatedAt, value, … }], message } }`. `slug`·`updatedAt` 은 첫 어긋난 것.
+/// 본문을 못 실은 것은 판도 싣지 않는다 — 읽지 않은 본문의 판으로 다시 부르지 않게.
+fn merge_refused(bad: &[Mismatch]) -> String {
+    let mut room = MERGE_BODIES;
+    let mut omitted = false;
+    let mut items = vec![];
+    for m in bad {
+        let o = Obj::default().v("slug", m.slug.as_str());
+        let o = match &m.now {
+            None => o.v("updatedAt", Value::Null),
+            Some(c) => {
+                let n = c.value.as_deref().map_or(0, js_len);
+                if n > room {
+                    omitted = true;
+                    o.v("omitted", true)
+                } else {
+                    room -= n;
+                    c.fields(o)
+                }
+            }
+        };
+        items.push(o.text());
+    }
+    let required = bad.iter().all(|m| m.missing);
+    let mut message = if required {
+        "합칠 때는 있는 into 와 from 전부의 판이 ifUpdatedAt({slug: updatedAt})에 있어야 한다."
+    } else {
+        "읽은 뒤에 바뀌었거나 판이 빠진 기억이 있다(current)."
+    }
+    .to_owned();
+    message.push_str(" current 의 value 가 지금 본문이다 — 빠진 내용이 있으면 value 에 합치고, 그 updatedAt 들을 ifUpdatedAt 에 넣어 다시 불러라. 아무것도 바꾸지 않았다.");
+    if omitted {
+        message.push_str(" omitted 는 길어서 못 실었다 — memory.get 으로 읽어라.");
+    }
+    let first = &bad[0];
+    err_obj(
+        &Obj::default()
+            .v("code", if required { REQUIRED } else { "conflict" })
+            .v("slug", first.slug.as_str())
+            .v(
+                "updatedAt",
+                first.now.as_ref().map(|c| c.updated_at.clone()),
+            )
+            .raw("current", format!("[{}]", items.join(",")))
+            .v("message", message),
+    )
 }
 
 /// 잠근 행: slug → (value, description, updated_at ISO, flagged, archived, kind, ms 비교용 epoch ms).
@@ -1171,7 +1344,7 @@ async fn epoch_ms(c: &mut sqlx::PgConnection, at: &str) -> Result<i64, sqlx::Err
     .await
 }
 
-/// `mergeMemory`. `Ok(None)` = 어긋난 판이 둘 이상(롤백, TS 로).
+/// `mergeMemory`.
 #[allow(clippy::too_many_arguments)]
 async fn merge_tx(
     write: &PgPool,
@@ -1182,10 +1355,11 @@ async fn merge_tx(
     value: &str,
     description: Option<&str>,
     kind: Option<&str>,
-    expect: Option<&[(String, Option<String>)]>,
-) -> Result<Option<MergeOutcome>, sqlx::Error> {
+    expect: &[(String, Option<String>)],
+) -> Result<MergeOutcome, sqlx::Error> {
     let mut flag = scan_write(&[Some(value), description]);
     let mut tx = write.begin().await?;
+    lock_slug(&mut tx, me, into).await?;
     let mut all = vec![into];
     all.extend_from_slice(from);
     let rows = lock_rows(&mut tx, me, &all).await?;
@@ -1197,27 +1371,31 @@ async fn merge_tx(
         .collect();
     if !missing.is_empty() {
         tx.rollback().await?;
-        return Ok(Some(MergeOutcome::NotFound(missing)));
+        return Ok(MergeOutcome::NotFound(missing));
     }
-    let mut bad: Vec<(String, Option<String>)> = vec![];
-    for (slug, want) in expect.unwrap_or(&[]) {
-        let have = get(slug);
-        let same = match (have, want) {
-            (None, None) => true,
-            (Some(h), Some(w)) => h.updated_ms == epoch_ms(&mut tx, w).await?,
+    // from 도 본다 — 읽은 뒤 from 에 더해진 내용은 합친 본문에 없는 채 보관된다.
+    let mut bad = vec![];
+    for slug in all.iter().copied() {
+        let want = expect.iter().find(|(s, _)| s == slug).map(|(_, at)| at);
+        let same = match (get(slug), want) {
+            (None, None | Some(None)) => true,
+            (Some(h), Some(Some(w))) => h.updated_ms == epoch_ms(&mut tx, w).await?,
             _ => false,
         };
         if !same {
-            bad.push((slug.clone(), have.map(|h| h.updated_iso.clone())));
+            bad.push(Mismatch {
+                slug: slug.to_owned(),
+                missing: want.is_none(),
+                now: match get(slug) {
+                    Some(_) => read_current(&mut tx, me, slug).await?,
+                    None => None,
+                },
+            });
         }
     }
-    if bad.len() > 1 {
+    if !bad.is_empty() {
         tx.rollback().await?;
-        return Ok(None);
-    }
-    if let Some((slug, at)) = bad.pop() {
-        tx.rollback().await?;
-        return Ok(Some(MergeOutcome::Conflict(slug, at)));
+        return Ok(MergeOutcome::Refused(bad));
     }
     let prev = get(into);
     if prev.is_none_or(|p| p.archived) {
@@ -1227,7 +1405,7 @@ async fn merge_tx(
             .count() as i64;
         if active_count(&mut tx, me).await? - freed >= MAX_ITEMS {
             tx.rollback().await?;
-            return Ok(Some(MergeOutcome::TooMany));
+            return Ok(MergeOutcome::TooMany);
         }
     }
     sqlx::query(
@@ -1238,7 +1416,7 @@ async fn merge_tx(
            description = case when $7 then excluded.description else agent_memory.description end, \
            kind = coalesce($5, agent_memory.kind), \
            flagged_at = excluded.flagged_at, flag_reason = excluded.flag_reason, \
-           archived_at = null, updated_at = now()",
+           archived_at = null, updated_at = greatest(now(), agent_memory.updated_at + interval '1 millisecond')",
     )
     .bind(&me.id)
     .bind(into)
@@ -1296,7 +1474,7 @@ async fn merge_tx(
     .await?;
     if !from.is_empty() {
         sqlx::query(
-            "update agent_memory set archived_at = now(), updated_at = now() \
+            "update agent_memory set archived_at = now(), updated_at = greatest(now(), updated_at + interval '1 millisecond') \
              where account_id = $1::uuid and slug = any($2::text[]) and archived_at is null",
         )
         .bind(&me.id)
@@ -1306,7 +1484,7 @@ async fn merge_tx(
         prune_archived(&mut tx, me).await?;
     }
     tx.commit().await?;
-    Ok(Some(MergeOutcome::Ok(flag)))
+    Ok(MergeOutcome::Ok(flag))
 }
 
 /// [`restore_one`] 의 결말 — TS `restoreMemory` 의 `'ok' | 'not_found' | 'too_many'`.
@@ -1325,6 +1503,7 @@ pub(crate) async fn restore_one(
     turn: Origin<'_>,
 ) -> Result<Restored, sqlx::Error> {
     let mut tx = write.begin().await?;
+    lock_slug(&mut tx, me, slug).await?;
     type RevRow = (i64, String, Option<String>, bool, Option<String>);
     let rev: Option<RevRow> = sqlx::query_as(
         "select id, value, description, flagged, kind from agent_memory_revision \
@@ -1375,7 +1554,7 @@ pub(crate) async fn restore_one(
            value = excluded.value, description = excluded.description, \
            kind = excluded.kind, \
            flagged_at = excluded.flagged_at, flag_reason = excluded.flag_reason, \
-           archived_at = null, updated_at = now()",
+           archived_at = null, updated_at = greatest(now(), agent_memory.updated_at + interval '1 millisecond')",
     )
     .bind(&me.id)
     .bind(slug)

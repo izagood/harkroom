@@ -22,7 +22,7 @@ void main() {
   test('🙋·🚨 는 이유를 붙이고 80자에서 자른다', () {
     expect(threadStatusSentence(mark('my-turn', '어느 쪽?'), t, nameOf), 'Your turn · harkbot · 어느 쪽?');
     final long = 'x' * 100;
-    expect(threadStatusSentence(mark('stuck', long), t, nameOf), 'Stuck · harkbot · ${'x' * 80}…');
+    expect(threadStatusSentence(mark('stuck', long), t, nameOf), 'Blocked · harkbot · ${'x' * 80}…');
   });
 
   test('⏳ 의 이유는 상대 이름으로 바꾸고, 모르는 id 는 뺀다', () {

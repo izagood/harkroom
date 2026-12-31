@@ -457,45 +457,9 @@ pub async fn set(
         }
         Some(_) => {}
     }
-    // 허용 목록에 없는 것과 지금 하네스로 못 쓰는 것을 구분해 알려 주지 않는다(남의 자격 줄이 있는지 새지 않게).
-    match sqlx::query_scalar::<_, bool>(pick_allowed_sql())
-        .bind(&agent)
-        .bind(&credential)
-        .fetch_optional(w)
-        .await
-    {
-        Ok(Some(true)) => {}
-        Ok(_) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "credential_not_allowed",
-                "그 에이전트의 소유자가 허용한 자격이 아니거나 지금 하네스로 쓸 수 없다",
-            );
-        }
-        Err(e) => return internal(e),
-    }
-    // X3b — 1단계 밖(긴급용 뒤 단계) 자격을 스레드에 고정하는 것은 에이전트 주인만. 남이 싼/비싼 풀을 마음대로 못 쓰게.
-    match sqlx::query_as::<_, (bool, Option<String>)>(TIER_OWNER_SQL)
-        .bind(&agent)
-        .bind(&credential)
-        .fetch_optional(w)
-        .await
-    {
-        Ok(Some((outside, owner))) if tier_pick_allowed(outside, owner.as_deref(), &me.id) => {}
-        Ok(Some(_)) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "credential_tier_owner_only",
-                "1단계 밖 자격은 그 에이전트의 주인만 스레드에 정한다",
-            );
-        }
-        Ok(None) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "credential_not_allowed",
-                "그 에이전트의 소유자가 허용한 자격이 아니거나 지금 하네스로 쓸 수 없다",
-            );
-        }
+    match pick_refused(w, &agent, &credential, &me.id).await {
+        Ok(None) => {}
+        Ok(Some((code, msg))) => return json_err(StatusCode::FORBIDDEN, code, msg),
         Err(e) => return internal(e),
     }
     let peek: Option<Option<String>> = match sqlx::query_scalar(PEEK_SQL)
@@ -567,9 +531,17 @@ pub async fn write(
     actor: &str,
 ) -> sqlx::Result<Option<Option<String>>> {
     let mut tx = w.begin().await?;
-    let previous = write_on(&mut tx, root, agent, credential, actor).await?;
+    let previous = write_on(&mut tx, root, agent, credential, actor, None).await?;
     tx.commit().await?;
     Ok(previous)
+}
+
+/// 이 연결용으로 고른 모델 — 연결과 한 트랜잭션에서 쓴다.
+#[derive(Debug, Clone)]
+pub struct ModelPick {
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// [`write`] 의 몸통 — 부르는 쪽의 트랜잭션 안에서 앞 지정을 잡아 읽고 쓴다(커밋은 부르는 쪽 몫).
@@ -579,6 +551,7 @@ async fn write_on(
     agent: &str,
     credential: &str,
     actor: &str,
+    pick: Option<&ModelPick>,
 ) -> sqlx::Result<Option<Option<String>>> {
     let previous: Option<Option<String>> = sqlx::query_scalar(PREVIOUS_SQL)
         .bind(root)
@@ -592,6 +565,18 @@ async fn write_on(
         .bind(actor)
         .execute(&mut *conn)
         .await?;
+    if let Some(p) = pick {
+        sqlx::query(super::thread_model_set::UPSERT_SQL)
+            .bind(root)
+            .bind(agent)
+            .bind(&p.harness)
+            .bind(&p.model)
+            .bind(&p.effort)
+            .bind(actor)
+            .bind(credential)
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(previous)
 }
 
@@ -603,6 +588,7 @@ struct WriteHook<'a> {
     agent: &'a str,
     credential: &'a str,
     actor: &'a str,
+    pick: Option<&'a ModelPick>,
     /// 쓴 뒤 채운다 — 잡아 읽은 앞 지정.
     previous: std::sync::OnceLock<Option<Option<String>>>,
 }
@@ -615,8 +601,15 @@ impl BeforeCommit for WriteHook<'_> {
         _notified: &'a std::collections::HashSet<String>,
     ) -> BeforeCommitFuture<'a> {
         Box::pin(async move {
-            let previous =
-                write_on(&mut *tx, self.root, self.agent, self.credential, self.actor).await?;
+            let previous = write_on(
+                &mut *tx,
+                self.root,
+                self.agent,
+                self.credential,
+                self.actor,
+                self.pick,
+            )
+            .await?;
             if matches!(&previous, Some(Some(p)) if p == self.credential) {
                 return Ok(Some(super::msg_post::Rejection {
                     status: 409,
@@ -647,6 +640,7 @@ pub async fn write_with_line(
         agent,
         credential,
         actor,
+        pick: None,
         previous: std::sync::OnceLock::new(),
     };
     if announce(st, channel, root, actor, agent, credential, changed, &hook).await?
@@ -655,6 +649,79 @@ pub async fn write_with_line(
         return Ok(previous);
     }
     write(&st.write, root, agent, credential, actor).await
+}
+
+/// 이 스레드에서 「그 연결의 이 모델」을 고른다 — 연결을 먼저 쓰기로 정하는 것과 모델이 함께 서거나 함께 없다.
+/// 연결이 바뀌었으면 [`write_with_line`] 과 같은 줄(내용이 어디로 가는지)을 남긴다. 모델 줄은 부르는 쪽이 남긴다.
+pub async fn write_model(
+    st: &PostState,
+    channel: &str,
+    root: &str,
+    actor: &str,
+    agent: &str,
+    credential: &str,
+    pick: &ModelPick,
+) -> sqlx::Result<()> {
+    let peek: Option<Option<String>> = sqlx::query_scalar(PEEK_SQL)
+        .bind(root)
+        .bind(agent)
+        .fetch_optional(&st.write)
+        .await?;
+    if !matches!(&peek, Some(Some(p)) if p == credential) {
+        let hook = WriteHook {
+            root,
+            agent,
+            credential,
+            actor,
+            pick: Some(pick),
+            previous: std::sync::OnceLock::new(),
+        };
+        let changed = peek.is_some();
+        if announce(st, channel, root, actor, agent, credential, changed, &hook).await?
+            && hook.previous.get().is_some()
+        {
+            return Ok(());
+        }
+    }
+    let mut tx = st.write.begin().await?;
+    write_on(&mut tx, root, agent, credential, actor, Some(pick)).await?;
+    tx.commit().await
+}
+
+/// 그 사람이 이 스레드에서 이 연결을 고를 수 있나 — 허용 목록에 있고, 1단계 밖이면 에이전트 주인만. 막히면 (코드, 문구).
+/// 허용 목록에 없는 것과 지금 하네스로 못 쓰는 것을 구분해 알려 주지 않는다(남의 자격 줄이 있는지 새지 않게).
+pub async fn pick_refused(
+    w: &sqlx::PgPool,
+    agent: &str,
+    credential: &str,
+    me: &str,
+) -> sqlx::Result<Option<(&'static str, &'static str)>> {
+    let not_allowed = Some((
+        "credential_not_allowed",
+        "그 에이전트의 소유자가 허용한 자격이 아니거나 지금 하네스로 쓸 수 없다",
+    ));
+    let allowed: Option<bool> = sqlx::query_scalar(pick_allowed_sql())
+        .bind(agent)
+        .bind(credential)
+        .fetch_optional(w)
+        .await?;
+    if allowed != Some(true) {
+        return Ok(not_allowed);
+    }
+    // X3b — 1단계 밖(긴급용 뒤 단계) 자격을 스레드에 고정하는 것은 에이전트 주인만. 남이 싼/비싼 풀을 마음대로 못 쓰게.
+    let tier: Option<(bool, Option<String>)> = sqlx::query_as(TIER_OWNER_SQL)
+        .bind(agent)
+        .bind(credential)
+        .fetch_optional(w)
+        .await?;
+    Ok(match tier {
+        Some((outside, owner)) if tier_pick_allowed(outside, owner.as_deref(), me) => None,
+        Some(_) => Some((
+            "credential_tier_owner_only",
+            "1단계 밖 자격은 그 에이전트의 주인만 스레드에 정한다",
+        )),
+        None => not_allowed,
+    })
 }
 
 /// 시스템 줄을 올린다 — 올라갔으면 `true`(그때 `hook` 이 같은 트랜잭션에서 돌았다).

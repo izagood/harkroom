@@ -1,5 +1,5 @@
 //! s245 W-B — 한도 대기 길을 실제 스키마에서 본다(`core/quota_wait.rs`, 스위치 `HARKROOM_QUOTA_WAIT=on`).
-//! 기다리면 풀리는 실패 글(API 키 하루 상한 `key_cap` · 풀리는 때 `waitUntil` 을 실은 실패)은 위임 의무를 닫지 않고
+//! 기다리면 풀리는 실패 글(풀리는 때 `waitUntil` 을 실은 실패 · 옛 서버의 키 하루 상한 `key_cap`)은 위임 의무를 닫지 않고
 //! 대기 줄 + 예약 행 하나를 세운다. 같은 스레드에서 다시 부딪혀도 줄은 늘지 않고, 보통 실패는 지금처럼 닫는다.
 //! 스위치가 꺼졌을 때의 길은 `delegation_close_match.rs` 끝에서 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use harkroom_server::auth::Account;
@@ -166,7 +166,7 @@ async fn a_quota_failure_waits_instead_of_closing() {
     };
     let key_cap = |root: &str| json!({ "channelId": channel, "threadRootId": root, "body": "키 상한", "retryable": true, "code": "provider_lane", "laneCode": "key_cap" });
 
-    // ① 키 하루 상한 — 실패 글은 서되 의무는 열린 채이고, 대기 줄 + 예약 행이 하나 선다.
+    // ① 옛 서버가 준 키 하루 상한 답 — 실패 글은 서되 의무는 열린 채이고, 대기 줄 + 예약 행이 하나 선다.
     let r1 = thread(&pool, ch, &alice.id).await;
     let d1 = deleg(&pool, ch, &r1, l, m, None).await;
     fail(key_cap(&r1)).await;
@@ -176,9 +176,9 @@ async fn a_quota_failure_waits_instead_of_closing() {
         "기다림은 의무를 닫지 않는다"
     );
     assert_eq!(waits(&pool, &r1, m).await, (1, 1));
-    // 예약은 다음 KST 자정 — 지금부터 하루 안이고, 대기 줄 meta 의 wakeAt 과 같은 값이다.
-    let (in_a_day, same): (bool, bool) = sqlx::query_as(
-        "select k.wake_at > now() and k.wake_at <= now() + interval '24 hours', \
+    // 상한은 없앴으니 자정을 기다리지 않고 1분 뒤다. 대기 줄 meta 의 wakeAt 과 같은 값이다.
+    let (soon, same): (bool, bool) = sqlx::query_as(
+        "select k.wake_at > now() and k.wake_at <= now() + interval '2 minutes', \
                 k.wake_at = (m.meta->'wake'->>'wakeAt')::timestamptz \
            from agent_wake k join message m on m.id = k.message_id where m.thread_root_id = $1::uuid",
     )
@@ -186,7 +186,7 @@ async fn a_quota_failure_waits_instead_of_closing() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(in_a_day && same);
+    assert!(soon && same);
     // 같은 한도에 다시 부딪혀도 줄은 늘지 않고 의무도 그대로다.
     fail(key_cap(&r1)).await;
     assert_eq!(item(&pool, &d1).await.0, None);

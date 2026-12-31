@@ -7,15 +7,19 @@
 //! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
 //! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
 use crate::assignments::{
-    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, Sig, SpawnError,
-    SpawnResult, Task,
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN, Sig,
+    SpawnError, SpawnResult, Task,
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
-use crate::mcp_config::{build_mcp_config, read_local_mcp_definitions, write_agent_mcp_config};
-use crate::mcp_oauth::{DefRef, McpOAuth};
+use crate::mcp_config::{
+    build_mcp_config, config_lock, read_local_mcp_definitions, remote_def_refs,
+    write_agent_mcp_config,
+};
+use crate::mcp_oauth::McpOAuth;
 use crate::runner_link::RunnerLinkServer;
 use crate::runners::{RunnerTable, SpawnOutcome, pid_alive};
+use crate::turn_mcp_tokens::{ServerManaged, device_names};
 use harkroom_proto::p2::{AgentDefinition, OperatorToServerFrame, ServerToOperatorFrame};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,27 +39,92 @@ pub const OWNER_WAIT: Duration = Duration::from_secs(15);
 /// `/operators/self` 의 소유자 id — 붙을 때마다 새로 읽는다(TS `selfOwner`). 읽는 중이면 기다린다.
 #[derive(Default)]
 pub struct OwnerCell {
-    st: Mutex<Option<Option<String>>>,
+    st: Mutex<OwnerRead>,
     cv: Condvar,
+}
+
+#[derive(Default)]
+struct OwnerRead {
+    /// 몇 번째 읽기인가 — 다시 붙거나 끊기면 는다. 앞 연결의 늦은 답이 지금 값을 덮지 않게 한다.
+    turn: u64,
+    /// `None` = 읽는 중, `Some(None)` = 물었지만 모른다.
+    answer: Option<Option<String>>,
 }
 
 impl OwnerCell {
     /// 새로 읽기 시작 — 그 사이 묻는 쪽은 기다린다.
-    pub fn begin(&self) {
-        *lock(&self.st) = None;
+    /// 돌려주는 번호는 [`Self::set`] 이 견준다.
+    pub fn begin(&self) -> u64 {
+        let mut g = lock(&self.st);
+        g.turn += 1;
+        g.answer = None;
+        g.turn
     }
-    pub fn set(&self, owner: Option<String>) {
-        *lock(&self.st) = Some(owner);
+    /// 그 번호의 읽기가 아직 지금 것이면 답을 적고 `true`.
+    pub fn set(&self, turn: u64, owner: Option<String>) -> bool {
+        let mut g = lock(&self.st);
+        if g.turn != turn {
+            return false;
+        }
+        g.answer = Some(owner);
         self.cv.notify_all();
+        true
+    }
+    /// 연결이 끊겼다 — 하던 읽기를 그만둔다. 이미 읽은 값은 두고, 읽는 중이었으면 「모른다」로 둔다.
+    pub fn stop(&self) {
+        let mut g = lock(&self.st);
+        g.turn += 1;
+        g.answer.get_or_insert(None);
+        self.cv.notify_all();
+    }
+    fn is_current(&self, turn: u64) -> bool {
+        lock(&self.st).turn == turn
     }
     /// 답이 오면 그 값, 시한을 넘기면 `None`(모른다 → personal 거절).
     pub fn wait(&self, timeout: Duration) -> Option<String> {
         let g = lock(&self.st);
         let (g, _) = self
             .cv
-            .wait_timeout_while(g, timeout, |s| s.is_none())
+            .wait_timeout_while(g, timeout, |s| s.answer.is_none())
             .unwrap_or_else(|p| p.into_inner());
-        g.clone().flatten()
+        g.answer.clone().flatten()
+    }
+}
+
+/// 소유자를 못 읽었을 때 다시 묻는 간격 — 마지막 값을 되풀이한다.
+const OWNER_RETRY_SECS: [u64; 7] = [1, 2, 4, 8, 16, 32, 60];
+
+/// 소유자를 읽을 때까지 묻는다. 서버의 일시 오류 한 번이 다음 접속 때까지 「주인을 모른다」로 굳지 않게 한다.
+/// 읽으면 `on_known`(거절했던 배정을 다시 잰다)을 부르고 끝난다. 다시 붙거나 끊기면 그만둔다 — 그때는 새 읽기의 몫이다.
+/// 못 읽은 동안은 「모른다」로 두어 personal 배정을 계속 거절한다.
+pub fn read_owner_until_known(
+    cell: &OwnerCell,
+    turn: u64,
+    read: &dyn Fn() -> Option<String>,
+    sleep: &dyn Fn(Duration),
+    on_known: &dyn Fn(),
+) {
+    let mut tries = 0;
+    loop {
+        let owner = read();
+        let known = owner.is_some();
+        if !cell.set(turn, owner) {
+            return;
+        }
+        if known {
+            if tries > 0 {
+                eprintln!("이 기기의 소유자를 확인했다 — 거절했던 배정을 다시 본다");
+            }
+            on_known();
+            return;
+        }
+        let secs = OWNER_RETRY_SECS[tries.min(OWNER_RETRY_SECS.len() - 1)];
+        tries += 1;
+        eprintln!("이 기기의 소유자를 확인하지 못했다 — {secs}초 뒤 다시 묻는다");
+        sleep(Duration::from_secs(secs));
+        if !cell.is_current(turn) {
+            return;
+        }
     }
 }
 
@@ -71,14 +140,11 @@ pub fn read_self(transport: &dyn Transport, base_url: &str, token: &str) -> Opti
                 .map(str::to_string)
         }
         Ok(r) => {
-            eprintln!(
-                "/operators/self 실패({}) — personal 배정은 거절된다: {base_url}",
-                r.status
-            );
+            eprintln!("/operators/self 실패({}): {base_url}", r.status);
             None
         }
         Err(e) => {
-            eprintln!("/operators/self 실패 — personal 배정은 거절된다: {e}");
+            eprintln!("/operators/self 실패: {e}");
             None
         }
     }
@@ -118,6 +184,8 @@ pub struct SystemDeps {
     pub mcp_registry: PathBuf,
     pub claude_config: Option<PathBuf>,
     pub oauth: Arc<McpOAuth>,
+    /// 서버가 로그인을 맡은 도구 — 공용 설정에 싣지 않는다(턴마다 따로 받는다).
+    pub server_managed: Arc<ServerManaged>,
     /// 에이전트마다 마지막 기동에서 정의가 없어 뺀 MCP 이름 — `on_started` 가 읽는다.
     pub missing_mcp: MissingMcp,
     /// 하네스 MCP 설정 파일을 쓸 폴더(`<root>/operator/mcp`).
@@ -349,36 +417,48 @@ impl AssignmentDeps for SystemDeps {
         if let Some(e) = unread {
             eprintln!("MCP 정의를 읽지 못했다(읽은 것만으로 띄운다): {e}");
         }
-        let mut remote = BTreeMap::new();
-        for n in &definition.mcp_servers {
-            if let Some(d) = definitions.get(n)
-                && let Some(url) = d.get("url").and_then(Value::as_str)
-            {
-                remote.insert(
-                    n.clone(),
-                    DefRef {
-                        url: Some(url.to_string()),
-                        client_id: d
-                            .get("oauth")
-                            .and_then(|o| o.get("clientId"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string),
-                    },
-                );
+        // 토큰을 읽은 뒤 쓰기 전에 다시 인증했으면 다시 읽는다 — 옛 토큰이 파일에 남지 않게.
+        let mut tries = 0;
+        let (mut built, _writing) = loop {
+            let mut names = device_names(
+                &self.server_managed,
+                &definition.agent_id,
+                &definition.mcp_servers,
+            );
+            let mut auth = self
+                .oauth
+                .tokens_for(&remote_def_refs(&names, &definitions))
+                .unwrap_or_else(|e| {
+                    eprintln!("MCP OAuth 토큰을 읽지 못했다(토큰 없이 띄운다): {e:?}");
+                    Default::default()
+                });
+            let writing = config_lock();
+            tries += 1;
+            let moved = auth
+                .tokens
+                .iter()
+                .any(|(n, t)| !self.oauth.is_current(n, t))
+                || names
+                    != device_names(
+                        &self.server_managed,
+                        &definition.agent_id,
+                        &definition.mcp_servers,
+                    );
+            if moved && tries < 4 {
+                continue;
             }
-        }
-        let auth = self.oauth.tokens_for(&remote).unwrap_or_else(|e| {
-            eprintln!("MCP OAuth 토큰을 읽지 못했다(토큰 없이 띄운다): {e:?}");
-            Default::default()
-        });
-        let mut built = build_mcp_config(
-            &self.operator_bin,
-            &definition.mcp_servers,
-            &definitions,
-            &auth.tokens,
-            &auth.expired,
-        );
+            // 그래도 계속 바뀌면 지금 것이 아닌 토큰과 그 사이 서버가 맡은 도구는 싣지 않는다.
+            auth.tokens.retain(|n, t| self.oauth.is_current(n, t));
+            names = device_names(&self.server_managed, &definition.agent_id, &names);
+            let built = build_mcp_config(
+                &self.operator_bin,
+                &names,
+                &definitions,
+                &auth.tokens,
+                &auth.expired,
+            );
+            break (built, writing);
+        };
         // 없는 것만 빼고 띄운다 — MCP 하나 때문에 에이전트 전체가 답을 못 하면 안 된다. 빠진 이름은 `runner.started` 가 서버에 싣는다.
         if !built.missing.is_empty() {
             eprintln!(
@@ -469,6 +549,8 @@ enum Job {
     Recheck,
     /// 배정 묶음에 없는 자동 칸 — 러너를 내린 뒤 칸을 지운다(칸을 먼저 지우면 이어받은 러너를 거둘 길이 없다).
     ReleaseAuto(String),
+    /// 배정 묶음을 받았다 — 묶음에 없는 에이전트를 조정기의 배정 표와 다시 띄우기 예약에서 뺀다.
+    DropUnsynced,
     Restart(String),
     /// 깨움(I1b) — 반납된 풀 에이전트면 러너를 빌려 띄운다.
     Wake(String),
@@ -529,6 +611,8 @@ struct Worker {
     /// 버리면 사람이 나중에 허용하거나 풀을 넣어도, 서버가 정의를 다시 보낼 때([다시 시작]·재접속)까지 뜨지 않는다.
     /// 번호는 그 정의가 온 `Assign` 의 것 — 다시 잴 때도 아직 유효한지 견준다.
     pending: HashMap<String, (AgentDefinition, u64)>,
+    /// 이 기기의 소유자를 확인하지 못해 거절한 배정. 확인되면 다시 처리한다 — 서버는 정의를 다시 보내지 않는다.
+    owner_wait: HashMap<String, (AgentDefinition, u64)>,
 }
 
 impl Worker {
@@ -564,6 +648,7 @@ impl Worker {
     /// 받을지 잰 답(`local`)대로 띄우거나 거절한다.
     fn apply(&mut self, def: AgentDefinition, local: Option<LocalAgent>, seq: u64) {
         let agent_id = def.agent_id.clone();
+        self.owner_wait.remove(&agent_id);
         if local.as_ref().is_some_and(|l| !l.auto) {
             self.pending.remove(&agent_id);
         } else {
@@ -604,25 +689,85 @@ impl Worker {
             }
             return;
         }
-        match self.rec.on_assign(&self.base_url, def, Some(local)) {
-            Ok(AssignOutcome::Refused(reason)) => self.refused(agent_id, reason),
+        match self.rec.on_assign(&self.base_url, def.clone(), Some(local)) {
+            Ok(AssignOutcome::Refused(reason)) => {
+                if reason == OWNER_UNKNOWN {
+                    self.owner_wait.insert(agent_id.clone(), (def, seq));
+                }
+                self.refused(agent_id, reason);
+            }
             Ok(_) => {}
             Err(e) => eprintln!("배정 처리 실패: {e}"),
         }
     }
 
     /// 쥔 정의마다 받을지 다시 재고, **답이 뒤집힌 것만** 처리한다(거절 통지를 되풀이하거나 반납된 러너를 깨우지 않게).
-    /// 이번 연결에서 서버가 준 배정 묶음에 있는 것만 본다 — 끊긴 사이 풀린 배정을 옛 정의로 띄우지 않는다. 묶음을 아직
-    /// 못 받았으면 아무것도 하지 않는다: 묶음 끝(`assign.synced`)이 다시 부른다.
+    /// 이번 연결에서 서버가 준 배정만 본다 — 끊긴 사이 풀린 배정을 옛 정의로 띄우지 않는다. 묶음 끝(`assign.synced`)을
+    /// 받았으면 그 목록에 있는 것, 아직이면 이번 연결에서 정의가 온 것이다. 묶음 끝은 서버가 못 보낼 수 있어 기다리지 않는다.
     fn recheck(&mut self) {
-        let Some(keep) = lock(&self.synced).keep.clone() else {
-            return;
+        let (keep, defs) = {
+            let st = lock(&self.synced);
+            (st.keep.clone(), st.defs.clone())
         };
-        self.pending.retain(|a, _| keep.contains(a));
-        let defs: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
-        for (def, seq) in defs {
+        if let Some(keep) = &keep {
+            self.pending.retain(|a, _| keep.contains(a));
+            self.owner_wait.retain(|a, _| keep.contains(a));
+        }
+        let ready = |seq: &u64| keep.is_some() || defs.contains(seq);
+        let old: HashSet<&String> = self
+            .pending
+            .iter()
+            .chain(&self.owner_wait)
+            .filter(|(_, (_, seq))| !ready(seq))
+            .map(|(a, _)| a)
+            .collect();
+        if !old.is_empty() {
+            eprintln!(
+                "배정 {}개는 다시 보지 않는다 — 이번 연결에서 정의도 묶음 끝(assign.synced)도 받지 못했다",
+                old.len()
+            );
+        }
+        let waiting: Vec<String> = self
+            .owner_wait
+            .iter()
+            .filter(|(_, (_, seq))| ready(seq))
+            .map(|(a, _)| a.clone())
+            .collect();
+        if !waiting.is_empty() {
+            if self.rec.owner_known() {
+                eprintln!(
+                    "소유자를 몰라 거절했던 배정 {}개를 다시 처리한다(묶음 끝 {})",
+                    waiting.len(),
+                    if keep.is_some() {
+                        "받음"
+                    } else {
+                        "아직 못 받음"
+                    }
+                );
+                for id in waiting {
+                    if let Some((def, seq)) = self.owner_wait.remove(&id) {
+                        let local = self.rec.local_entry(&id);
+                        self.assign(def, local, seq);
+                    }
+                }
+            } else {
+                // 아직 모르면 그대로 둔다 — 같은 거절을 되풀이해 알리지 않는다.
+                eprintln!(
+                    "소유자를 몰라 거절한 배정 {}개는 다시 보지 않는다 — 소유자를 아직 모른다",
+                    waiting.len()
+                );
+            }
+        }
+        let held: Vec<(AgentDefinition, u64)> = self.pending.values().cloned().collect();
+        for (def, seq) in held {
+            if !ready(&seq) {
+                continue;
+            }
             // 그 사이 풀렸거나 더 새 배정이 왔다 — 그 프레임의 처리에 맡긴다.
             if !lock(&self.live).is(&def.agent_id, seq) {
+                continue;
+            }
+            if self.owner_wait.contains_key(&def.agent_id) {
                 continue;
             }
             let had = lock(&self.assigned).contains(&def.agent_id);
@@ -652,6 +797,8 @@ pub struct AssignmentFrames {
 struct SyncedState {
     keep: Option<HashSet<String>>,
     this_link: HashSet<String>,
+    /// 이번 연결에서 온 정의의 [`Live`] 번호 — 묶음 끝을 못 받아도 이것만은 다시 볼 수 있다.
+    defs: HashSet<u64>,
 }
 
 /// `assign.synced` 의 목록 모양 검사(TS `parseAssignSynced`) — 틀리면 None(= 못 받음 → 회수 안 함).
@@ -734,6 +881,7 @@ impl AssignmentFrames {
             send,
             new_id,
             pending: HashMap::new(),
+            owner_wait: HashMap::new(),
         };
         let _ = std::thread::Builder::new()
             .name("assignments".into())
@@ -744,6 +892,7 @@ impl AssignmentFrames {
                         Job::Recheck => worker.recheck(),
                         Job::Unassign(agent_id, drain) => {
                             worker.pending.remove(&agent_id);
+                            worker.owner_wait.remove(&agent_id);
                             worker.rec.on_unassign(&worker.base_url, &agent_id, drain);
                             worker.rec.auto_release(&agent_id);
                         }
@@ -755,8 +904,16 @@ impl AssignmentFrames {
                             );
                             if unassigned {
                                 worker.pending.remove(&agent_id);
+                                worker.owner_wait.remove(&agent_id);
                                 worker.rec.on_unassign(&worker.base_url, &agent_id, true);
                                 worker.rec.auto_release(&agent_id);
+                            }
+                        }
+                        Job::DropUnsynced => {
+                            // 그 사이 온 배정은 남길 것에 들어 있다. 연결이 바뀌었으면 다음 묶음에서 다시 본다.
+                            let keep = lock(&worker.synced).keep.clone();
+                            if let Some(keep) = keep {
+                                worker.rec.retain_assigned(&keep);
                             }
                         }
                         Job::Flush(done) => {
@@ -848,6 +1005,7 @@ impl AssignmentFrames {
                 }
                 let l = local(agent_id);
                 let seq = lock(&self.live).put(agent_id);
+                lock(&self.synced).defs.insert(seq);
                 // 사람이 넣은 칸이면 곧바로 배정 집합에 든다(뒤따르는 깨움을 놓치지 않게). 없거나 자동으로 받은 칸은 작업 스레드가 재고 넣는다.
                 if l.as_ref().is_some_and(|l| !l.auto) {
                     lock(&self.assigned).insert(agent_id.clone());
@@ -874,6 +1032,11 @@ impl AssignmentFrames {
                 };
                 {
                     let mut st = lock(&self.synced);
+                    eprintln!(
+                        "배정 묶음 끝(assign.synced)을 받았다 — 목록 {}개, 이번 연결에서 온 배정 {}개",
+                        keep.len(),
+                        st.this_link.len()
+                    );
                     keep.extend(st.this_link.iter().cloned());
                     st.keep = Some(keep.clone());
                 }
@@ -901,6 +1064,8 @@ impl AssignmentFrames {
                         gone.len()
                     );
                 }
+                // 배정 집합에서만 빼면 앞서 걸린 다시 띄우기 예약이 옛 정의로 러너를 띄운다.
+                self.push(Job::DropUnsynced);
                 // 묶음을 받는 사이 바뀐 설정·풀은 건너뛰었다 — 지금 값으로 한 번 잰다.
                 self.recheck();
                 true

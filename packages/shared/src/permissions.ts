@@ -73,7 +73,18 @@ export interface GrantRow {
   principal?: { accountId: string | null };
   /** 보는 사람이 못 보는 채널의 줄 — 서버가 `id`·`expiresAt` 만 싣고 나머지 글자 칸은 빈 문자열로 준다. */
   hidden?: true;
+  /** `tool.allow` 전용: 이 줄이 묶인 저장소와 그 안의 위치. 저장소가 아닌 폴더면 `repo` 가 비고 `repoPath` 가 절대 경로다. 위치가 없는 줄은 둘 다 빈 문자열이고, 옛 서버는 싣지 않는다. */
+  repo?: string;
+  repoPath?: string;
+  /**
+   * 위치로만 본 상태 — 적힌 위치에 묶임 · 위치 제한 없음 · 통하지 않음 · 위치를 따지지 않음. 기한과 시킨 사람은 보지 않으므로
+   * `bound`·`anywhere` 를 「지금 통한다」고 읽지 않는다.
+   */
+  placeState?: 'bound' | 'anywhere' | 'closed' | 'none';
 }
+
+/** 7일 허락이 통하는 저장소와 위치. */
+export interface GrantPlace { repo: string; path: string }
 
 export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type ApiMethod = typeof API_METHODS[number];

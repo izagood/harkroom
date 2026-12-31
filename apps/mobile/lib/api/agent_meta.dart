@@ -175,6 +175,86 @@ class WakeLoop {
   }
 }
 
+/// 맡긴 일이 30분 막히면 서버가 세우는 카드의 표지(`meta.stuckCard`). 서버만 싣는다. 원본은 shared `readStuckCard` 다.
+class StuckCard {
+  const StuckCard({
+    required this.stage,
+    required this.minutes,
+    this.why,
+    this.again = false,
+    this.quota = false,
+    this.quotaUntil,
+    this.repo,
+    this.number,
+    this.threadId,
+    this.hidden = false,
+    this.ended,
+  });
+
+  static const Set<String> _stages = {'checks', 'conflict', 'queue', 'review', 'merge', 'agent'};
+  static final RegExp _uuid = RegExp(r'^[0-9a-fA-F-]{36}$');
+
+  /// 막힌 분·PR 번호 — 회차가 아니라 천을 쉽게 넘는다([WakeLoop._count] 의 상한을 쓰지 않는다).
+  static bool _positive(Object? v) => v is int && v >= 1;
+
+  /// 막힌 곳 — [_stages] 가운데 하나.
+  final String stage;
+
+  /// 담당이 멈춘 까닭(`silent`·`failed`·`quota`) — [stage] 가 `agent` 일 때만 뜻이 있다.
+  final String? why;
+
+  /// 카드를 세울 때까지 막힌 분.
+  final int minutes;
+
+  /// 같은 막힘으로 다시 묻는 카드다.
+  final bool again;
+
+  /// 카드의 에이전트가 사용 한도에 걸려 있다. [quotaUntil] 은 풀리는 때.
+  final bool quota;
+  final DateTime? quotaUntil;
+
+  /// 막힌 PR. 둘 다 있거나 둘 다 없다.
+  final String? repo;
+  final int? number;
+
+  /// 작업 스레드의 머리 글.
+  final String? threadId;
+
+  /// 작업 채널을 못 보는 사람이 있을 수 있어 PR·작업 스레드를 뺐다.
+  final bool hidden;
+
+  /// 답하기 전에 서버가 닫았다 — `resolved` 막힌 곳이 풀림 · `over` 일이나 PR 이 끝남.
+  final String? ended;
+
+  /// 모양이 틀리면 `null` — 그때 화면은 서버 글자 그대로 그린다.
+  static StuckCard? read(Map<String, Object?> meta) {
+    final s = meta['stuckCard'];
+    if (s is! Map) return null;
+    final stage = s['stage'];
+    final minutes = s['minutes'];
+    if (stage is! String || !_stages.contains(stage) || !_positive(minutes)) return null;
+    final why = s['why'];
+    final until = s['quotaUntil'];
+    final pr = s['pr'];
+    final hasPr = pr is Map && pr['repo'] is String && _positive(pr['number']);
+    final thread = s['threadId'];
+    final ended = s['ended'];
+    return StuckCard(
+      stage: stage,
+      minutes: minutes as int,
+      why: why == 'silent' || why == 'failed' || why == 'quota' ? why as String : null,
+      again: s['again'] == true,
+      quota: s['quota'] == true,
+      quotaUntil: until is String ? DateTime.tryParse(until) : null,
+      repo: hasPr ? pr['repo'] as String : null,
+      number: hasPr ? pr['number'] as int : null,
+      threadId: thread is String && _uuid.hasMatch(thread) ? thread : null,
+      hidden: s['hidden'] == true,
+      ended: ended == 'resolved' || ended == 'over' ? ended as String : null,
+    );
+  }
+}
+
 /// 목적 확인 멈춤 카드의 표지(`meta.loopStall`). 서버만 싣는다. 원본은 shared `readLoopStall` 이다.
 class LoopStall {
   const LoopStall({required this.workId, required this.round, required this.idle, this.cap = false});

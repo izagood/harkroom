@@ -17,6 +17,7 @@
 //! - 저장은 화면이 본 판(`baseRevision`)이 지금 판일 때만 된다. 아니면 409 이고 지금 판을 같이 준다.
 //! - 바꾸는 요청은 미리보기가 준 `token` 을 돌려준다. 그 사이 판·받는 이·허락 수가 달라졌으면 409 `preview_stale` 이고 새 미리보기를 준다.
 //! - 새 판·받기·허락 정지·감사 줄은 한 트랜잭션이다([`super::shared_instructions_apply`]). 저장은 [`LOCK_SQL`] 로 줄 세운다.
+//!   닿는 에이전트의 정의 저장·허락 주기와도 줄을 선다([`ap::plan_locked`]).
 //! - 저장·되돌리기는 [`enable_writes`] 를 부른 서버에서만 된다. 글이 턴에 실릴 때 비밀 허락을 다루는 코드와 **함께** 켜야 하기
 //!   때문이다 — 그 전에 저장된 글이 아무 확인 없이 실리기 시작하는 일을 막는다. 꺼져 있으면 503 이다.
 use super::shared_instructions_apply::{self as ap, Actor, Change};
@@ -363,7 +364,7 @@ async fn save(
         return Ok(ok(v));
     }
     let change = Change::Save;
-    let rows = ap::plan(
+    let rows = ap::plan_locked(
         &mut tx,
         &me.id,
         cur["authorId"].as_str(),
@@ -534,7 +535,7 @@ async fn switch(
     }
     let body = str_of(&cur, "body");
     let change = Change::Receive(want);
-    let rows = ap::plan(
+    let rows = ap::plan_locked(
         &mut tx,
         &me.id,
         cur["authorId"].as_str(),

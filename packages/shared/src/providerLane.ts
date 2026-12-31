@@ -113,6 +113,7 @@ export const PI_LANE_MEASURED_VERSIONS = ['1.4.0'] as const;
  * - 서버가 그 턴에 기기 로컬 설정의 키를 쓰지 않게 한 것: `device_key_owner_only`(소유자가 시킨 턴이 아님 — 서버에 저장한 키 줄은 이 까닭으로 막히지 않는다)
  * - 서버가 그 턴에 이 에이전트의 API 키를 내주지 않은 것: `key_owner_only`(소유자가 시킨 턴이 아님 — 구독 줄은 이 까닭으로 막히지 않는다)
  * - 부름이 오래돼 서버가 턴 임대를 주지 않은 것: `call_too_old`(6시간 넘게 처리되지 않은 부름 — 새로 부르면 풀린다)
+ * - 오퍼레이터가 키를 마운트하며 본 것: `model_unreachable`(이 기기에서 모델 서버까지 연결이 열리지 않음 — 띄우지 않는다)
  * - 서버 비밀 꺼내기가 정하는 것: `not_granted`·`grant_suspended`·`lease_invalid`·`not_found`·`secret_expired`·`secret_store_disabled`·`rate_limited`
  */
 export const PROVIDER_LANE_FAILURE_CODES = [
@@ -120,7 +121,7 @@ export const PROVIDER_LANE_FAILURE_CODES = [
   'no_lease', 'forbidden', 'bad_request', 'unavailable',
   'not_granted', 'grant_suspended', 'lease_invalid', 'not_found', 'secret_expired', 'secret_store_disabled', 'rate_limited',
   'combo_pool_unknown', 'combo_not_allowed', 'combo_unusable', 'combo_thread_mismatch', 'combo_mode_mismatch', 'combo_bad_url', 'combo_bad_answer',
-  'wrong_channel', 'credential_blocked', 'key_cap', 'sandbox_missing', 'relay_unavailable', 'device_key_owner_only', 'key_owner_only', 'call_too_old',
+  'wrong_channel', 'credential_blocked', 'key_cap', 'sandbox_missing', 'relay_unavailable', 'device_key_owner_only', 'key_owner_only', 'call_too_old', 'model_unreachable',
   'unknown',
 ] as const;
 export type ProviderLaneFailureCode = (typeof PROVIDER_LANE_FAILURE_CODES)[number];

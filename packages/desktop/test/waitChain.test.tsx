@@ -51,6 +51,13 @@ const chain = (messages: MessageRow[], live: Liveness = ALIVE) =>
   waitChain({ messages, myAccountId: ME, live });
 
 describe('waitChain — 사슬을 잇는다', () => {
+  it('지목된 다른 사람을 기다리는 것은 교착이 아니다 — 사람에게는 러너가 없다', () => {
+    const isPerson = (id: string) => id === 'u-bob';
+    expect(waitChain({ messages: [ask('m1', 1, FORGE, 'u-bob')], myAccountId: ME, live: ALIVE, isPerson }).end).toBe('other');
+    const links = [{ waiter: FORGE, blockedBy: 'u-bob', askedAt: '2026-01-01T00:00:00Z' }];
+    expect(waitChainFromLinks({ links, myAccountId: ME, live: ALIVE, isPerson })!.end).toBe('other');
+  });
+
   it('기다리는 것이 없으면 사슬도 없다', () => {
     const c = chain([msg('m1', 'c1', 1, '안녕', ME)]);
     expect(c.end).toBe('none');

@@ -18,6 +18,10 @@ struct Server {
     combo: bool,
     /// 자격 답에 싣는 「중계로만」의 시킨 사람.
     ask: Option<Value>,
+    /// 자격 답에 모델 목록 청함을 싣고, 키 주소를 이것으로 준다.
+    models_at: Option<String>,
+    /// 모델 목록 알림의 몸.
+    models: Mutex<Vec<Value>>,
     on_value: OnceLock<Hook>,
 }
 
@@ -30,6 +34,10 @@ impl Transport for Server {
         body: Option<Vec<u8>>,
     ) -> Result<crate::forward::HttpReply, String> {
         lock(&self.urls).push(url.into());
+        if url.ends_with(crate::key_models::REPORT_PATH) {
+            let v = serde_json::from_slice(body.as_deref().unwrap_or_default()).unwrap();
+            lock(&self.models).push(v);
+        }
         let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
         let hook = || {
             if let Some(f) = self.on_value.get() {
@@ -60,6 +68,10 @@ impl Transport for Server {
         } else {
             json!({"kind":"none"})
         };
+        if let (true, Some(at)) = (credential, &self.models_at) {
+            body["modelsAsk"] = json!("ask-1");
+            body["baseUrl"] = json!(at);
+        }
         if let (true, Some(who)) = (credential, &self.ask) {
             body["relay"] = json!({ "who": who, "left": 0 });
         }
@@ -122,6 +134,7 @@ fn handler(tag: &str, server: &Arc<Server>, relay: RelayMode) -> (Arc<LinkHandle
         poll_stopped: Arc::new(OnceLock::new()),
         cleanup_owners: Arc::new(OnceLock::new()),
         mcp_rejected: Arc::new(OnceLock::new()),
+        turn_mcp: Arc::new(OnceLock::new()),
         lane,
         work_claims: Arc::new(OnceLock::new()),
         lane_gate_log: GateLog::default(),
@@ -239,6 +252,47 @@ fn a_relayed_turn_gets_a_temporary_key_and_the_lane_secret_stays_closed() {
         h.on_notice("r1", "a1", json!({"type":"secret.leaseEnded","cause":"c1"}));
         assert_eq!(probe(relay.port(), &key), "HTTP/1.1 401");
         relay.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 서버가 청하면 오퍼레이터가 턴과 따로 부르고 결과만 알린다 — 러너의 답에는 청함도 결과도 없다. 중계로 도는 턴도 같다.
+#[test]
+fn a_model_list_ask_is_answered_to_the_server_only() {
+    // 닫힌 포트 — 바깥으로 나가지 않고 「안 닿음」이 된다.
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let at = format!("https://{}", l.local_addr().unwrap());
+    drop(l);
+    for relayed in [false, true] {
+        let server = Arc::new(Server {
+            combo: true,
+            models_at: Some(at.clone()),
+            ..Default::default()
+        });
+        let relay = relayed.then(|| ModelRelay::start().unwrap());
+        let mode = relay.clone().map_or(RelayMode::Off, RelayMode::On);
+        let tag = if relayed { "list-relay" } else { "list" };
+        let (h, dir) = handler(tag, &server, mode);
+        let (s, v) = mount(&h);
+        assert_eq!(s, 200);
+        let told = v.to_string();
+        assert!(
+            !told.contains("ask-1") && !told.contains("models"),
+            "{told}"
+        );
+        for _ in 0..200 {
+            if !lock(&server.models).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            *lock(&server.models),
+            [json!({"leaseId": "L1", "token": "tk", "askId": "ask-1", "failed": "unreachable"})]
+        );
+        if let Some(r) = relay {
+            r.shutdown();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -378,7 +432,8 @@ fn a_turn_the_server_asked_for_only_gets_a_temporary_key() {
             };
             assert!(h.relay.for_lease(Some("L2")).is_off());
             assert_eq!(probe(relay.port(), &key), "HTTP/1.1 404");
-            // 서버가 고른 키만 남은 양을 알고(0 이면 곧바로 다시 묻는다) 그 에이전트 이름으로 이 서버에 알린다.
+            // 서버가 고른 키의 사용량만 그 에이전트 이름으로 이 서버에 알린다.
+            relay.count_for_test("L1");
             let rows = relay.usage_pending(&h.base_url);
             assert_eq!(rows.contains_key("a1"), combo);
             h.report_usage(true);

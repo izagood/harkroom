@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'setting_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
 import 'thread_results.dart';
@@ -288,6 +289,14 @@ class ApiClient {
       _list(_obj(await _send('GET', '/agent-sessions?scope=visible'))['sessions'])
           .map(AgentActivity.fromJson)
           .toList(growable: false);
+
+  /// 이 스레드에서 시작해 다른 스레드에서 도는 일. 꺼져 있거나 이 길이 없는 서버는 404 다.
+  Future<ElsewhereWork> threadElsewhere(String rootId) async =>
+      ElsewhereWork.fromJson(_obj(await _send('GET', '/threads/${Uri.encodeComponent(rootId)}/progress')));
+
+  /// 채널의 스레드마다 다른 스레드에 남은 일의 상태 하나. 꺼져 있거나 이 길이 없는 서버는 404 다.
+  Future<Map<String, ElsewhereState>> channelElsewhere(String channelId) async =>
+      ElsewhereState.readAll(_obj(await _send('GET', '/channels/${Uri.encodeComponent(channelId)}/progress')));
 
   /// 내가 시킨 턴 하나를 멈추게 한다. 202 는 접수일 뿐이고, 끝은 목록에서 사라지는 것으로 안다.
   Future<void> stopAgentSession(String sessionId) async {
@@ -715,6 +724,14 @@ class ApiClient {
   /// 이번 한 번 허락. [digest] 는 화면에 보인 내용의 것이다 — 그 사이 바뀌었으면 409 `content_changed`.
   Future<MessageRow> approveOwnerApproval(String messageId, String digest) async =>
       MessageRow.fromJson(_obj(await _send('POST', '/owner-approvals/$messageId/approve', body: {'digest': digest})));
+
+  /// 설정 변경 승인 카드의 내용 — 설정 변경을 맡긴 사람에게만 온다.
+  Future<SettingApprovalView> settingApproval(String messageId) async =>
+      SettingApprovalView.fromJson(_obj(await _send('GET', '/setting-approvals/$messageId')));
+
+  /// 보인 변경을 승인한다 — 그 사이 설정이 바뀌었으면 409 이고 아무것도 적용되지 않는다.
+  Future<MessageRow> approveSettingApproval(String messageId, String digest) async =>
+      MessageRow.fromJson(_obj(await _send('POST', '/setting-approvals/$messageId/approve', body: {'digest': digest})));
 
   Future<MessageRow> answerAsk(String channelId, String messageId, String optionId) async {
     final res = await _send(

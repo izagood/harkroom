@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -39,6 +39,7 @@ import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
 import { noteThreadRoot, notifyVisibleTurnsChanged, refreshThreadRoots } from '../lib/agentTurns';
 import { clearRefPreviewsForSession, evictRefPreview, retryFailedRefPreviews } from '../lib/refPreviewCache';
+import { shownHandle, type AccountName } from '../lib/accountNames';
 
 /**
  * 오퍼레이터 기동·자동 등록이 실패했을 때 다시 해 보는 간격(ms). 첫 값은 짧게 — 앱 재시작 직후 서버의 몇 초짜리
@@ -1121,7 +1122,7 @@ export class Controller {
     switch (e.type) {
       case 'message.created':
         store.upsertMessages(e.message.channelId, [e.message]);
-        this.bumpUnread(e.message.channelId, e.message.authorId);
+        this.bumpUnread(e.message);
         this.swallow(this.announceNewMessage(e.message));
         if (e.message.threadRootId) {
           store.bumpThreadCounts(
@@ -1246,7 +1247,8 @@ export class Controller {
           && 지금.threadRootId === e.threadRootId;
         // 이미 보고 있으면 아무것도 안 한다. 같은 자리를 다시 세우면 xterm 이 다시 붙어
         // 화면이 깜빡이고, 사람이 치고 있던 입력이 끊긴다.
-        if (같은자리) break;
+        // 다른 화면이 그 터미널을 덮고 있으면 보고 있는 것이 아니다 — 아래에서 카드를 세운다.
+        if (같은자리 && !store.sideCovered) break;
         // 실패 토스트가 아니라 **관문 카드**로 세운다(2026-10-09 A안). 아래에서 터미널을
         // 자동으로 열면 `set({ terminalTarget })` 이 이 카드를 곧바로 내린다 — 이미 열린
         // 터미널 위에 "터미널에서 기다립니다"를 겹쳐 말하지 않는다.
@@ -1372,7 +1374,7 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 돌고 있는 일의 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
         notifyVisibleTurnsChanged(this);
         break;
@@ -1413,12 +1415,31 @@ export class Controller {
   /**
    * 배지를 올린다. 보고 있는 채널과 내가 쓴 것은 올리지 않는다 — 열려 있는 채널에 배지가
    * 뜨면 배지가 "가봐야 할 곳"이라는 뜻을 잃고, 자기 발화에 배지가 뜨면 더 무의미하다.
+   *
+   * 채널 칸이 접혀 있으면(`channelFolded`) 활성 채널도 보고 있는 것이 아니다 — 올린다. 열려서 **보이는** 그 스레드의 답글만 뺀다.
    */
-  private bumpUnread(channelId: string, authorId: string): void {
+  private bumpUnread({ channelId, authorId, threadRootId }: MessageRow): void {
     const store = this.store.getState();
-    if (channelId === store.activeChannelId || authorId === store.me?.id) return;
+    if (authorId === store.me?.id) return;
+    if (channelId === store.activeChannelId) {
+      if (!store.channelFolded || (threadRootId && threadRootId === store.threadRootId && !store.sideCovered)) return;
+      this.foldedUnread = { channelId, navGen: this.navGen };
+    }
     const cur = store.reads[channelId] ?? { lastReadSeq: 0, unread: 0 };
     store.set({ reads: { ...store.reads, [channelId]: { ...cur, unread: cur.unread + 1 } } });
+  }
+
+  /** 접힌 동안 활성 채널에 안 읽은 수를 올렸다 — 채널이 다시 보이면 읽음으로 한다. */
+  private foldedUnread: { channelId: string; navGen: number } | null = null;
+
+  /** 메인 창의 채널 칸이 접히거나 다시 보인다(`Workspace`). */
+  setChannelFolded(folded: boolean): void {
+    this.store.getState().set({ channelFolded: folded });
+    if (folded) return;
+    const held = this.foldedUnread;
+    this.foldedUnread = null;
+    // 그사이 채널을 열었으면(`navGen`) 그 열기가 구분선을 얼리고 읽음 처리한다 — 먼저 지우면 구분선이 사라진다.
+    if (held && held.navGen === this.navGen) this.markWindowRead(held.channelId);
   }
 
   /**
@@ -1681,6 +1702,12 @@ export class Controller {
     return true;
   }
 
+  /** 알림 제목의 글쓴이. 지운 계정은 부를 수 없으니 `@` 없이 적는다. 모르는 계정이면 null. */
+  private notifyName(a: AccountName | undefined): string | null {
+    if (!a) return null;
+    return a.deleted ? shownHandle(a, this.t()) : `@${a.handle}`;
+  }
+
   private async announceNewMessage(message: MessageRow): Promise<void> {
     const store = this.store.getState();
     // 내가 쓴 것은 알리지 않는다. 보고 있는 창에도 띄우지 않는다 — 배지가 그 일을 한다.
@@ -1709,14 +1736,14 @@ export class Controller {
     const where = channel
       ? `#${channel.name}`
       : dm
-        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => store.accounts[id]?.handle ?? '…').join(', ')
+        ? dm.memberIds.filter((id) => id !== store.me?.id).map((id) => shownHandle(store.accounts[id], this.t())).join(', ')
         : 'Harkroom';
     // 시스템 줄의 author 는 말한 사람이 아니다(시스템 줄 C안 c4) — 알림 제목에 그 이름을 달지 않는다.
-    const author = message.kind === 'system' ? null : store.accounts[message.authorId]?.handle;
+    const author = message.kind === 'system' ? null : this.notifyName(store.accounts[message.authorId]);
 
     this.notifiedMessages.add(message.id);
     await this.notifier.notify({
-      title: `${author ? `@${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
+      title: `${author ? `${author} ` : ''}posted in ${where}`.trim() + this.communitySuffix(),
       // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다 — 멘션 알림과 같은 규칙이다.
       // 본문은 `displayBody` 를 지난다(#329) — 시스템 메시지는 자리표시자를 갖고 있어
       // 원본을 그대로 실으면 OS 알림에만 그 글자가 뜬다.
@@ -1810,20 +1837,20 @@ export class Controller {
       if (!prefs.enabled || !wanted[e.reason]) continue;
 
       // 시스템 줄은 누구의 말도 아니다(C안 c4) — 「@jaebin 답글」 처럼 보이지 않게 이름을 빼고 Harkroom 으로.
-      const author = row && row.kind !== 'system' ? accounts[row.authorId]?.handle : null;
+      const author = row && row.kind !== 'system' ? this.notifyName(accounts[row.authorId]) : null;
       const channel = channels.find((c) => c.id === e.channelId);
       const dm = dms.find((d) => d.id === e.channelId);
       const where = channel
         ? `#${channel.name}`
         : dm
-          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => accounts[id]?.handle ?? '…').join(', ')
+          ? dm.memberIds.filter((id) => id !== me?.id).map((id) => shownHandle(accounts[id], this.t())).join(', ')
           : 'Harkroom';
       // 본문이 스토어에 없으면(창 밖으로 밀려난 채널 등) 이유만으로도 알림은 성립한다.
       const generic = `New ${e.reason.replace('_', ' ')}`;
 
       this.notifiedMessages.add(e.messageId);
       await this.notifier.notify({
-        title: `${author ? `@${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
+        title: `${author ? `${author} ` : ''}${label[e.reason]} ${where}`.trim() + this.communitySuffix(),
         // 미리보기를 끄면 제목(누가·어디서)은 남기고 대화 내용만 뺀다.
         // `displayBody` 를 지나는 이유는 `announceNewMessage` 와 같다(#329) — 본문을
         // 사람에게 보여 주는 자리는 예외 없이 같은 함수를 지나야 자리표시자가 새지 않는다.
@@ -2060,7 +2087,7 @@ export class Controller {
     }
     this.store.getState().pushHistory({ channelId, threadRootId: rootId });
     this.rememberPlace(channelId, rootId);
-    this.store.getState().set({ threadRootId: rootId, threadFetch: null });
+    this.store.getState().set({ threadRootId: rootId, threadFetch: null, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
     let page;
     try {
       page = await pagePromise;
@@ -2180,8 +2207,10 @@ export class Controller {
    *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
    *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
    *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
+   *
+   * `opts.thread` 는 「스레드에서 열기」다 — 대상이 스레드의 첫 글이어도 그 스레드까지 연다. 없으면 채널의 그 자리로만 간다.
    */
-  async openMessage(messageId: string, known?: MessageRow): Promise<void> {
+  async openMessage(messageId: string, known?: MessageRow, opts: { thread?: boolean } = {}): Promise<void> {
     let target: MessageRow;
     // 부르는 쪽이 그 행을 이미 들고 있으면(검색 결과) 선조회를 건너뛴다 — 왕복 하나가 준다. 쓰는
     // 것은 id·채널·seq·스레드 뿌리·alsoInChannel 뿐이고, 모두 메시지가 사는 동안 바뀌지 않는다.
@@ -2228,7 +2257,7 @@ export class Controller {
     earlyThread?.catch(() => undefined);
     const finishJump = this.beginJump(target.channelId);
     try {
-      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread, opts.thread === true);
     } finally {
       finishJump();
     }
@@ -2241,6 +2270,7 @@ export class Controller {
     covered: () => boolean,
     earlyAround: Promise<MessagePage> | null,
     earlyThread: Promise<MessagePage> | null,
+    rootThread: boolean,
   ): Promise<void> {
     const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
     // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
@@ -2287,6 +2317,10 @@ export class Controller {
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
+    } else if (rootThread) {
+      // 스레드의 첫 글이다 — 채널의 그 자리로 간 뒤 그 글의 스레드도 연다.
+      await this.openThread(target.id, { channelId: target.channelId });
       if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
@@ -4011,7 +4045,7 @@ export class Controller {
       // 뒤로·앞으로도 이동이다 — 목적지가 본문이면 본문을 되찾는다(`openChannel` 의 `reveal`).
       if (!entry.threadRootId) st.set({ channelRevealSeq: st.channelRevealSeq + 1 });
       await this.openChannelWithoutHistory(entry.channelId);
-      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId });
+      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
       return true;
     }
     return false;
@@ -4174,6 +4208,18 @@ export class Controller {
   approveOwnerApproval(messageId: string, channelId: string, digest: string) {
     return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
   }
+  settingDelegates() { return this.api.settingDelegates(); }
+  giveSettingDelegate(agentId: string) { return this.api.giveSettingDelegate(agentId); }
+  revokeSettingDelegate(agentId: string) { return this.api.revokeSettingDelegate(agentId); }
+  settingChanges(q?: SettingChangeQuery) { return this.api.settingChanges(q); }
+  previewSettingRevert(id: string) { return this.api.previewSettingRevert(id); }
+  applySettingRevert(id: string, fields: string[], digest: string) { return this.api.applySettingRevert(id, fields, digest); }
+  withholdSettingValue(value: string, apply: boolean) { return this.api.withholdSettingValue(value, apply); }
+  settingApproval(messageId: string) { return this.api.settingApproval(messageId); }
+  /** 설정 변경의 승인 — 거절 까닭을 돌려준다(null 이면 적용됐다). */
+  approveSettingApproval(messageId: string, channelId: string, digest: string) {
+    return this.sendAskAnswer(messageId, channelId, () => this.api.approveSettingApproval(messageId, digest));
+  }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }
@@ -4319,6 +4365,9 @@ export class Controller {
   approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
     return this.api.approveSkill(slug, body);
   }
+
+  confirmSkill(slug: string, body: string) { return this.api.confirmSkill(slug, body); }
+  restoreSkill(slug: string, seen: string, body: string) { return this.api.restoreSkill(slug, seen, body); }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {
