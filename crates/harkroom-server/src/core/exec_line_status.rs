@@ -225,6 +225,9 @@ pub struct LineRow {
     /// 키 줄을 쓸 기기로 고른 것(`exec_key_devices`). `None` = 아직 안 고른 옛 줄 — 고를 때까지 전처럼 돈다.
     #[serde(default)]
     pub key_devices: Option<Vec<String>>,
+    /// 줄 판([`lines_sql`])만 — 에이전트 책임자가 넣은 줄인가. 도는 기기 셈은 책임자가 넣은 줄만 근거로 삼는다.
+    #[serde(default)]
+    pub by_owner: Option<bool>,
     /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
     #[serde(default)]
     pub cred_owner: Option<String>,
@@ -357,7 +360,13 @@ pub fn status_sql() -> &'static str {
 pub fn lines_sql(base: &str) -> String {
     let device = "'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), ";
     let tail = "or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), ";
-    assert!(base.starts_with("select ") && base.contains(device) && base.contains(tail));
+    let key = "'keyDevices', case ";
+    assert!(
+        base.starts_with("select ")
+            && base.contains(device)
+            && base.contains(tail)
+            && base.contains(key)
+    );
     format!(
         "{} {}",
         super::run_device::run_device_ctes!("a.id = $1::uuid"),
@@ -371,6 +380,11 @@ pub fn lines_sql(base: &str) -> String {
         .replacen(
             tail,
             &format!("or exists (select 1 from basis b where b.operator_id = o.id) {tail}"),
+            1,
+        )
+        .replacen(
+            key,
+            &format!("'byOwner', coalesce(a.added_by = g.owner_account_id, false), {key}"),
             1,
         )
     )
@@ -698,6 +712,10 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
                 v["keyDevices"] = json!(l.key_devices);
                 // 거짓이면 아직 막지 않는다 — 화면은 「고른 기기에서만 씀」이라고 쓰지 않는다.
                 v["keyDevicesEnforced"] = json!(super::exec_line_device::enforced());
+                // 도는 기기를 줄에서 정할 때만 싣는다. 참이면 책임자의 기기를 고르는 것만으로 거기서 돈다.
+                if let Some(by_owner) = l.by_owner {
+                    v["keyDevicesRun"] = json!(by_owner);
+                }
             }
             v
         })
@@ -904,6 +922,7 @@ mod tests {
             grants: vec![],
             human_pins: 0,
             key_devices: None,
+            by_owner: None,
             cred_owner: None,
             cred_owner_added: false,
             presence: None,
@@ -1179,9 +1198,30 @@ mod tests {
                 let t = lines_sql(base);
                 assert!(t.starts_with("with ag as ("), "{t}");
                 assert_eq!(t.matches("'runs', exists").count(), 1);
+                assert_eq!(t.matches("'byOwner', ").count(), 1);
+                assert!(!base.contains("'byOwner'"));
                 assert_eq!(t.matches("from basis b where").count(), 2);
                 assert!(t.contains("$3::boolean or g.owner_account_id = $2::uuid"));
             }
+        }
+    }
+
+    #[test]
+    fn key_devices_run_is_there_only_when_lines_decide() {
+        for (by_owner, want) in [
+            (None, None),
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+        ] {
+            let k = LineRow {
+                by_owner,
+                ..key(vec![grant(None, false)])
+            };
+            let v = answer(&mat(vec![k]), true);
+            assert_eq!(
+                v["lines"][0].get("keyDevicesRun"),
+                want.map(Value::from).as_ref()
+            );
         }
     }
 

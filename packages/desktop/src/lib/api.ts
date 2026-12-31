@@ -2463,6 +2463,11 @@ export interface ExecLineStatus {
   keyDevices?: string[] | null;
   /** 서버가 고르지 않은 기기를 실제로 막나. 참이 아니면 「고른 기기에서만」이라고 적지 않는다. */
   keyDevicesEnforced?: boolean;
+  /**
+   * 서버가 도는 기기를 「쓰는 차례」의 줄에서 정할 때만 온다. 그때는 아직 안 고른 키(`keyDevices: null`)로는 돌지 않는다.
+   * 참이면 책임자가 자기 기기를 고르는 것만으로 거기서 돈다. 거짓이면 책임자가 넣은 키가 아니라 골라도 돌지 않는다.
+   */
+  keyDevicesRun?: boolean;
   /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
   limit?: { reason: string; until: string };
 }

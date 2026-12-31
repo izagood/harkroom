@@ -1076,6 +1076,7 @@ mod tests {
         };
         let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
             key_devices: None,
+            by_owner: None,
             id: format!("l-{kind}"),
             kind: kind.into(),
             position: 0,

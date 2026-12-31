@@ -2,7 +2,8 @@
  * API 키 줄의 「기기 고르기」 — 이 에이전트가 그 키를 쓸 기기를 더하고 뺀다(시안 v1 4절). 키 값·부여는 건드리지 않는다.
  *
  * - 서버가 줄 상태에 `keyDevices` 를 실을 때만 선다(옛 서버에서는 줄도 버튼도 지금 그대로다).
- * - `null` = 아직 안 고른 줄(고를 때까지 전처럼 돈다) · `[]` = 쓸 기기가 없다. 둘을 같은 말로 적지 않는다.
+ * - `null` = 아직 안 고른 줄 · `[]` = 쓸 기기가 없다. 둘을 같은 말로 적지 않는다.
+ * - 안 고른 줄은 고를 때까지 전처럼 돈다. 서버가 도는 기기를 줄에서 정하면(`keyDevicesRun` 이 있음) 고를 때까지 돌지 않는다.
  * - 서버가 아직 막지 않으면(`keyDevicesEnforced` 가 참이 아님) 「고른 기기에서만」이라고 적지 않는다.
  * - 저장은 목록을 통째로 바꾼다. 서버는 하나라도 내 기기가 아니면 아무것도 바꾸지 않는다.
  *   그래서 저장 직전에 목록을 다시 읽어, 여는 동안 바뀌었으면 보내지 않고 새 목록에서 다시 고르게 한다.
@@ -21,7 +22,7 @@ export interface KeyDeviceChoice {
   live: boolean | null;
   /** 에이전트가 도는 기기(칩의 「이 기기」와 같은 뜻). */
   current: boolean;
-  /** 이 에이전트를 돌릴 수 있는 기기인가. 아니면 골라도 그 기기에서 돌지 않는다. */
+  /** 이 에이전트를 돌리는 기기이거나, 고르면 돌리게 되는 기기인가. 아니면 골라도 그 기기에서 돌지 않는다. */
   runsAgent: boolean;
 }
 
@@ -60,17 +61,18 @@ export function KeyDevicesNote({ rowId, status, nameOf }: { rowId: string; statu
   const chosen = status?.keyDevices;
   if (chosen === undefined) return null;
   const on = status?.keyDevicesEnforced === true;
+  const byLines = status?.keyDevicesRun !== undefined;
   const bound = boundElsewhere(status);
   const idle = notRunningHere(status);
   const names = (ids: readonly string[]) => ids.map(nameOf).join(' · ');
   const warn = 'text-meta text-warning [overflow-wrap:anywhere]';
   return (
     <div data-testid={`exec-key-devices-note-${rowId}`} className="space-y-1">
-      {chosen === null && <div data-kind="pick" className={warn}><span aria-hidden>! </span>{t('execKey.devices.pick')}</div>}
+      {chosen === null && <div data-kind="pick" className={warn}><span aria-hidden>{byLines ? '✕' : '!'} </span>{t(byLines ? 'execKey.devices.pickBlocked' : 'execKey.devices.pick')}</div>}
       {chosen?.length === 0 && <div data-kind="none" className={warn}><span aria-hidden>{on ? '✕' : '!'} </span>{t(on ? 'execKey.devices.none' : 'execKey.devices.noneNotYet')}</div>}
       {chosen && chosen.length > 0 && !on && <div data-kind="not-yet" className="text-meta text-fg-muted [overflow-wrap:anywhere]">{t('execKey.devices.notYet', { names: names(chosen) })}</div>}
       {bound.length > 0 && <div data-kind="bound" className={warn}><span aria-hidden>✕ </span>{t('execKey.devices.bound', { names: names(bound) })}</div>}
-      {idle.length > 0 && <div data-kind="not-running" className={warn}><span aria-hidden>✕ </span>{t('execKey.devices.chosenNotRunning', { names: names(idle) })}</div>}
+      {idle.length > 0 && <div data-kind="not-running" className={warn}><span aria-hidden>✕ </span>{t(!byLines ? 'execKey.devices.chosenNotRunning' : status?.keyDevicesRun ? 'execKey.devices.chosenIdle' : 'execKey.devices.chosenCannotRun', { names: names(idle) })}</div>}
     </div>
   );
 }

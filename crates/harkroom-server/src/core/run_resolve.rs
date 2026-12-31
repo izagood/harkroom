@@ -482,6 +482,7 @@ mod tests {
     fn line(id: &str, kind: &str, default: bool) -> LineRow {
         LineRow {
             key_devices: None,
+            by_owner: None,
             id: id.into(),
             kind: kind.into(),
             position: 0,
