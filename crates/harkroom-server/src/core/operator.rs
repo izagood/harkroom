@@ -444,6 +444,7 @@ pub fn routes(
             super::operator_assign::delete_assignment,
         )
         .get("/accounts/agents", super::operator_stop::list_agents)
+        .get("/accounts/me/key-usage", super::key_usage::mine)
         .get("/accounts/agent-states", super::agent_activity::states)
         .get(
             "/accounts/agents/{id}/activity",

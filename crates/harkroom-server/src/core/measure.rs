@@ -600,6 +600,13 @@ pub fn turn_harness(
     }
 }
 
+const TOKEN_KEYS: [&str; 4] = ["input", "output", "cacheRead", "cacheWrite"];
+
+fn model_name(o: &serde_json::Map<String, Value>) -> Option<String> {
+    let m = o.get("model").and_then(Value::as_str)?;
+    super::provider_usage::clean_text(m, MODEL_ID_MAX_CHARS)
+}
+
 /// 러너가 턴 끝 보고(`POST /agent/activity`)의 선택 칸 `tokens` 로 보낸 값 → [`KIND_TURN_TOKENS`] 한 줄.
 /// 거절하지 않는다: 음수·상한 넘는 수·수가 아닌 칸은 그 칸만 버리고, 모르는 칸은 무시한다. 토큰 수가 하나도
 /// 남지 않으면 줄을 만들지 않는다(`None`). `value` 는 남은 토큰 수의 합. 글·경로는 싣지 않는다 — 수와 이름만.
@@ -608,7 +615,7 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
     let mut detail = serde_json::Map::new();
     let mut total: i64 = 0;
     let mut any = false;
-    for key in ["input", "output", "cacheRead", "cacheWrite"] {
+    for key in TOKEN_KEYS {
         if let Some(n) = bounded(t.get(key), TOKEN_COUNT_MAX) {
             total = total.saturating_add(n);
             any = true;
@@ -624,19 +631,33 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
     if let Some(n) = bounded(t.get("durationMs"), TURN_DURATION_MAX_MS) {
         detail.insert("durationMs".into(), json!(n));
     }
-    // 하네스 이름은 소문자·숫자·`-` 만(아니면 버린다). 모델 id 는 하네스가 준 글자 그대로 — 제어 문자만 빼고 길이를 자른다.
+    // 하네스 이름은 소문자·숫자·`-` 만(아니면 버린다). 모델 id 는 하네스가 준 글자 그대로 — 제어 문자·방향을 바꾸는 문자·보이지 않는 문자를 빼고 길이를 자른다.
     if let Some(h) = harness_name(t.get("harness")) {
         detail.insert("harness".into(), json!(h));
     }
-    if let Some(m) = t.get("model").and_then(Value::as_str) {
-        let m: String = m
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(MODEL_ID_MAX_CHARS)
+    if let Some(m) = model_name(t) {
+        detail.insert("model".into(), json!(m));
+    }
+    // 모델마다 한 줄 — 이름과 네 칸만 골라 싣는다. 칸이 없으면(옛 러너) 싣지 않는다: 빈 배열은 「토큰을 쓰지 않았다」다.
+    if let Some(list) = t.get("models").and_then(Value::as_array) {
+        let rows: Vec<Value> = list
+            .iter()
+            .take(super::key_usage::MAX_MODELS)
+            .filter_map(Value::as_object)
+            .map(|o| {
+                let mut row = serde_json::Map::new();
+                for key in TOKEN_KEYS {
+                    if let Some(n) = bounded(o.get(key), TOKEN_COUNT_MAX) {
+                        row.insert(key.into(), json!(n));
+                    }
+                }
+                if let Some(m) = model_name(o) {
+                    row.insert("model".into(), json!(m));
+                }
+                Value::Object(row)
+            })
             .collect();
-        if !m.is_empty() {
-            detail.insert("model".into(), json!(m));
-        }
+        detail.insert("models".into(), json!(rows));
     }
     // F1c-5 — 이 턴의 임대 id(`secret_turn_lease.id`). uuid 꼴만 소문자로 싣고 아니면 버린다. 측정 꼬리표일 뿐이다 —
     // 러너가 고른 값이므로 임대와 잇는 쪽이 `lease.agent_id = account_id` 를 같이 본다.
@@ -646,6 +667,14 @@ pub fn turn_tokens_event(account: &str, tokens: &Value) -> Option<Event> {
         .filter(|l| super::channels::is_uuid(l))
     {
         detail.insert("turnLeaseId".into(), json!(l.to_ascii_lowercase()));
+    }
+    // 시도 id — 같은 보고가 두 번 오면 키 사용량이 한 번만 센다([`super::key_usage`]). 러너가 고른 값이라 그 에이전트 안에서만 뜻이 있다.
+    if let Some(a) = t
+        .get("attemptId")
+        .and_then(Value::as_str)
+        .filter(|a| super::channels::is_uuid(a))
+    {
+        detail.insert("attemptId".into(), json!(a.to_ascii_lowercase()));
     }
     Some(Event {
         kind: KIND_TURN_TOKENS,
@@ -881,6 +910,35 @@ mod tests {
                 "cacheRead": 100, "cacheWrite": 7, "messages": 3, "durationMs": 1200
             })
         );
+    }
+
+    #[test]
+    fn turn_tokens_keeps_model_rows_and_the_attempt_id() {
+        let id = "0E5B1C2A-7F3D-4B8E-9A10-1234567890AB";
+        let e = turn_tokens_event(
+            "a1",
+            &json!({ "input": 3, "attemptId": id, "models": [
+                { "model": format!("m\n\u{202E}{}", "x".repeat(200)), "input": 1, "output": -2, "credentialId": "x" },
+                { "input": 2 }, 7,
+            ]}),
+        )
+        .unwrap();
+        let d = e.detail.unwrap();
+        assert_eq!(d["attemptId"], id.to_ascii_lowercase());
+        let name = format!("m{}", "x".repeat(MODEL_ID_MAX_CHARS - 1));
+        assert_eq!(
+            d["models"],
+            json!([{ "model": name, "input": 1 }, { "input": 2 }])
+        );
+        let d = turn_tokens_event("a1", &json!({ "input": 1, "attemptId": "../x" }))
+            .unwrap()
+            .detail
+            .unwrap();
+        assert!(d.get("attemptId").is_none() && d.get("models").is_none());
+        let many: Vec<_> = (0..99).map(|_| json!({ "input": 1 })).collect();
+        let d = turn_tokens_event("a1", &json!({ "input": 1, "models": many })).unwrap();
+        let n = d.detail.unwrap()["models"].as_array().unwrap().len();
+        assert_eq!(n, super::super::key_usage::MAX_MODELS);
     }
 
     #[test]
