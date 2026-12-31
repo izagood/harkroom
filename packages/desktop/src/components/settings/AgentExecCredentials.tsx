@@ -36,10 +36,11 @@
  *   (`lib/poolPlace.ts`). 기기 목록을 다시 읽지 못하면 전에 읽은 이름은 두고 켜짐 여부만 모르는 것으로 돌린다.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import type { OperatorView } from '@harkroom/shared';
+import type { AgentModelOptions, OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
 import { ReasonNote, type ReasonAction } from './ReasonNote';
 import { EditExecKeyForm } from './EditExecKeyForm';
+import { LineModelRow } from './LineModel';
 import { AddExecKeyForm, harnessName } from './ExecKeyForms';
 import { boundElsewhere, KeyDevicesForm, KeyDevicesNote } from './KeyDevicesForm';
 import { clock } from './AgentPoolChain';
@@ -185,6 +186,8 @@ type Loaded = {
   groups: string[][] | null;
   /** H7 — 서버가 줄마다 그 줄의 하네스로 고른다(`lineHarness`). 참이면 줄이 기본 하네스와 달라도 흐리지 않는다. */
   lineHarness: boolean;
+  /** 연결마다 모델을 고르는 서버인가. 거짓이면 모델 칸을 그리지 않는다. */
+  lineModels: boolean;
 };
 
 type OpsPart = Pick<Loaded, 'ops' | 'opNames' | 'myOperators' | 'opsState' | 'opsAt'>;
@@ -411,7 +414,7 @@ function TierUseNotice({ use, name, now }: { use: TierUse; name: string | null; 
   );
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null, localUsage }: {
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null, localUsage, defaultModel, agentDefault = null, onLineModels }: {
   agentId: string; harness: string; canEdit: boolean;
   /** 이 에이전트가 도는 기기(배정 기기) — 맨 위 띠와 풀 카드의 「이 기기」 테가 이것이다. 없으면 띠는 「배정된 기기가 없다」. */
   runsOnOperatorId?: string | null;
@@ -435,6 +438,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
    * 풀 순서는 그 줄로 돌 때만 쓰이므로 줄과 한 자리에서 읽힌다.
    */
   localExtra?: ReactNode;
+  /** 모델을 비운 연결이 쓸 에이전트 기본 모델 칸 — 연결마다 모델을 고르는 서버에서만 목록 아래에 접혀 선다. */
+  defaultModel?: ReactNode;
+  /** 저장된 에이전트 기본 모델. 정하지 않았으면 null. */
+  agentDefault?: string | null;
+  /** 연결마다 모델을 고르는 서버인가 — 부모가 맨 위 모델 칸을 내릴지 정한다. */
+  onLineModels?: (on: boolean) => void;
   /** 주면 목록 아래에 「도는 기기」 칸이 선다(관리자 + 서버 문지기 켬일 때만 실제로 그려진다). */
   devices?: ExecDevicesProps;
 }) {
@@ -451,7 +460,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [addingKey, setAddingKey] = useState(0);
   const [freshId, setFreshId] = useState<string | null>(null);
   const freshRef = useRef<HTMLLIElement | null>(null);
-  const [keyNote, setKeyNote] = useState<'added' | 'replaced' | null>(null);
+  const [keyNote, setKeyNote] = useState<'added' | 'replaced' | 'modelMissed' | null>(null);
   /** 열린 키 줄 폼(「설정 고치기」·「기기 고르기」) — 목록 전체에서 하나다. */
   const [keyForm, setKeyForm] = useState<{ kind: 'edit' | 'devices'; id: string } | null>(null);
   /** 그 폼에 저장하지 않은 내용이 있나 · 그래서 다른 폼을 열지 못한 줄. */
@@ -503,7 +512,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       ]);
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true }));
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true, lineModels: mine.lineModels === true }));
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
       const now = { allowed: mine.credentials, groups };
@@ -595,6 +604,20 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, harness]);
 
+  const lineModels = data !== null && data !== 'error' && data.lineModels;
+  useEffect(() => {
+    if (data !== null) onLineModels?.(lineModels);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data === null, lineModels]);
+  const [modelOptions, setModelOptions] = useState<AgentModelOptions | null | 'unknown'>(null);
+  useEffect(() => {
+    if (!lineModels || !canEdit) return;
+    let live = true;
+    Promise.resolve().then(() => getController().agentModelOptions(agentId)).then(
+      (o) => { if (live) setModelOptions(o); }, () => { if (live) setModelOptions('unknown'); });
+    return () => { live = false; };
+  }, [agentId, lineModels, canEdit]);
+
   const run = async (saving: Saving, fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
     setBusy(true);
     setFailed(null);
@@ -651,9 +674,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       )}
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
-      {keyNote && <p role="status" data-testid="exec-key-note" className="text-meta text-state-active"><span aria-hidden>✓ </span>{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
+      {keyNote === 'modelMissed' && <p role="status" data-testid="exec-key-note" className="text-meta text-warning"><span aria-hidden>! </span>{t('lineModel.addedNoModel')}</p>}
+      {keyNote && keyNote !== 'modelMissed' && <p role="status" data-testid="exec-key-note" className="text-meta text-state-active"><span aria-hidden>✓ </span>{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
       {/* 기기 id 가 없는 곳(브라우저·폰)에서 넣은 줄 — 기기를 고르면 사라진다. */}
-      {keyNote === 'added' && freshId !== null && loaded?.lines?.get(freshId)?.keyDevices?.length === 0 && (
+      {(keyNote === 'added' || keyNote === 'modelMissed') && freshId !== null && loaded?.lines?.get(freshId)?.keyDevices?.length === 0 && (
         <p role="status" data-testid="exec-key-no-device" className="text-meta text-warning"><span aria-hidden>! </span>{t('execKey.add.noDevice')}</p>
       )}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
@@ -1037,6 +1061,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
               )}
               {!cardDevices && rowActions}
+              {data.lineModels && row.model !== undefined && (
+                <LineModelRow agentId={agentId} row={row} name={name} harness={rowHarness(row) ?? harness} options={modelOptions}
+                  agentDefault={agentDefault} canEdit={canEdit} onSaved={() => load(true)} />
+              )}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
               {keyFormHeld === row.id && keyFormDirty && (
                 <p role="alert" data-testid="exec-key-form-held" className="basis-full text-meta text-warning"><span aria-hidden>! </span>{t('execKey.formHeld')}</p>
@@ -1179,9 +1207,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
             )}
             {addingKey > 0 && (
-              <AddExecKeyForm agentId={agentId} harness={harness} anyHarness={data.lineHarness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
+              <AddExecKeyForm agentId={agentId} harness={harness} lineModels={data.lineModels} anyHarness={data.lineHarness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
                 canCustomAddress={devices?.isAdmin ?? false}
-                onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
+                onDone={(made, id, missed) => { setAddingKey(0); if (made) { setKeyNote(missed ? 'modelMissed' : 'added'); setFreshId(id ?? null); void load(); } }} />
             )}
             {groups && ordered.length > 0 && (
               <div data-testid="exec-credentials-tiers" className="space-y-2">
@@ -1189,7 +1217,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <TierUseNotice use={using} now={now}
                     name={using.kind === 'over' && using.only !== null ? rowName(allowedById.get(using.only)!) : null} />
                 )}
-                {groups.map((g, k) => tierBox(g, k))}
+                {groups.flatMap((g, k) => [
+                  ...(data.lineModels && k > 0 ? [<p key={`next-${k}`} className="text-center text-meta text-fg-muted"><span aria-hidden>↓ </span>{t('lineModel.nextTier')}</p>] : []),
+                  tierBox(g, k),
+                ])}
                 {Array.from({ length: emptyTiers }, (_, m) => tierBox([], groups.length + m))}
                 {canEdit && (
                   <button type="button" data-testid="exec-tier-new" disabled={busy}
@@ -1204,6 +1235,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
                 {ordered.map((row, i) => rowItem(row, i + 1, null))}
               </ol>
+            )}
+            {data.lineModels && ordered.length > 0 && (
+              <p data-testid="line-model-cost" className="text-meta text-fg-muted">{t('lineModel.costNote')}</p>
+            )}
+            {data.lineModels && defaultModel && (
+              <details data-testid="line-model-default" className="rounded-row border border-border px-3 py-2">
+                <summary className="cursor-pointer text-meta text-fg">{t('lineModel.defaultFold', { model: agentDefault ?? t('threadModel.picker.harnessDefault') })}</summary>
+                <div className="mt-2 space-y-3">{defaultModel}</div>
+              </details>
             )}
             {!hasLocalRow && localExtra}
             {/* 빈 묶음은 그리지 않는다(designer s415 B) — 「0 · 모두 넣었다」·「키 줄이 없다」 같은 줄은 할 일이 없는 개발 낱말이다.

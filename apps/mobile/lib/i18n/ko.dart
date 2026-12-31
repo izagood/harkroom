@@ -186,6 +186,48 @@ class StringsKo implements Strings {
   String get modelCostNote => '고급 모델은 주간 한도를 빨리 쓴다. 도중에 바꾸면 캐시가 한 번 빗나가고, 작은 모델은 긴 스레드를 다 못 담을 수 있다.';
 
   @override
+  String get modelLineLabel => '연결';
+
+  @override
+  String get modelLineAny => '연결을 정하지 않음';
+
+  @override
+  String get modelLineNow => '지금 연결';
+
+  @override
+  String get modelLineAnyNote => '모델을 비운 연결에만 쓴다. 연결에 모델이 있으면 그 모델이 먼저다.';
+
+  @override
+  String get modelLineKeeps => '먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
+  String get modelLineResetOnly => '모델만 되돌리기';
+
+  @override
+  String get modelLineResetKeeps => '모델을 되돌려도 먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
+  String get modelLineTier => '{n}단계';
+
+  @override
+  String get modelLinePick => '모델을 고른다';
+
+  @override
+  String get modelLineFirst => '이 연결을 먼저 쓴다. 막히면 다음 연결로 넘어가고 스레드에 ↪ 줄이 남는다.';
+
+  @override
+  String get modelLineOwnerOnly => '다른 단계 연결의 모델은 에이전트 책임자만 고른다.';
+
+  @override
+  String get modelLineCost => '비용은 그 연결의 키 주인이 낸다.';
+
+  @override
+  String get modelLineFailed => '모델을 바꾸지 못했다. 연결은 그대로다.';
+
+  @override
+  String get modelLineLocal => '기기 로그인';
+
+  @override
   String get modelNextTurn => '다음 턴부터 선호한다. 그 AI 도구를 지금 단계에서 쓸 수 없으면 쓸 수 있는 도구로 일하고 스레드에 ↪ 줄이 남는다.';
 
   @override
@@ -2673,10 +2715,12 @@ class StringsKo implements Strings {
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 연결이 바쁨',
         'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
-        'reason.quota': '{fromTier}단계 모두 사용 한도 소진·로그인 끊김',
+        'miss.modelUnset': '선호한 연결의 모델을 아직 고르지 않음',
+        'reason.quota': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)',
         'reason.key_cap': '{fromTier}단계 모두 키 예산 상한 도달',
-        'reason.unreachable': '{fromTier}단계 모두 모델 서버에 닿지 못함',
+        'reason.unreachable': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)',
         'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
+        'reason.modelUnset': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)',
       };
 
   @override
