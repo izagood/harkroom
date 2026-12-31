@@ -232,8 +232,12 @@ pub fn keep_settings(repo: &Path, keep: &Path) -> Result<(), String> {
             private_dir(all).map_err(fail)?;
         }
         private_dir(keep).map_err(fail)?;
-        let same =
-            |p: &Path| matches!((std::fs::read(&from), std::fs::read(p)), (Ok(a), Ok(b)) if a == b);
+        let size = std::fs::metadata(&from).map_err(fail)?.len();
+        // 우리가 남긴 사본은 늘 보통 파일이다 — 크기까지 같을 때만 읽어 견준다.
+        let same = |p: &Path| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() == size)
+                && matches!((std::fs::read(&from), std::fs::read(p)), (Ok(a), Ok(b)) if a == b)
+        };
         if (0..)
             .map(|n| keep.join(format!("{name}.{n}")))
             .take_while(|p| std::fs::symlink_metadata(p).is_ok())

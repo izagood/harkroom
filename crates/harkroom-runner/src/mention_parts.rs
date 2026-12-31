@@ -493,6 +493,9 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub handles: HashMap<String, String>,
     pub state_dir: PathBuf,
     pub new_workspace_dir: String,
+    /// 러너가 만드는 작업 폴더의 뿌리 — 이 밖의 폴더(사람이 지정한 폴더)면 설정을 걷기 전에 사본을 남긴다.
+    /// 비어 있으면 남기지 않는다(시험용).
+    pub workspace_base_dir: PathBuf,
     pub system: SystemInputs,
     pub base: TurnCommandOptions<'a>,
     pub parent_env: BTreeMap<String, String>,
@@ -766,6 +769,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             handles: HashMap::new(),
             state_dir: PathBuf::new(),
             new_workspace_dir: String::new(),
+            workspace_base_dir: PathBuf::new(),
             system,
             base,
             parent_env: BTreeMap::new(),
@@ -1400,6 +1404,17 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                     builtins: None,
                 },
             );
+            // 사본을 못 남기면 띄우지 않는다 — 사람의 설정을 되돌릴 길 없이 지우지 않는다(터미널과 같다).
+            crate::workspace::keep_outside_settings(
+                &self.workspace_base_dir,
+                &self.me_id,
+                &self.key,
+                ws,
+            )
+            .map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail()
+            })?;
             crate::skills_sync::scrub_workspace_settings(ws);
         }
         // codex 턴 직전 준비(c1, 정본 `syncCodexAuth` → `sweepCodexRules`) — 로그인 링크는 실패해도 가고, 규칙 지우기 실패는 띄우지 않는다.
