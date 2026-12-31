@@ -10,6 +10,9 @@ const Duration usageStaleAfter = Duration(minutes: 30);
 /// 기기는 이 안에 시도한 계정을 다시 재지 않는다 — 더 일찍 보내면 앞의 실패가 그대로 돌아온다.
 const Duration usageRereadGap = Duration(seconds: 60);
 
+/// 새로고침을 누른 직후의 한 줄을 보이는 동안.
+const Duration usageNoteFor = Duration(seconds: 60);
+
 /// 어느 한도든 이만큼 차면 「곧 참」이다.
 const double usageNearPercent = 90;
 
@@ -388,7 +391,7 @@ enum UsageBandKind {
   /// 일부 계정만 못 읽었다.
   accounts,
 
-  /// 계정을 하나도 못 읽었다.
+  /// 계정을 하나도 못 읽었다. 로그인이 풀린 계정은 치지 않는다.
   all,
 
   /// 서버가 값을 저장하지 못했다.
@@ -514,16 +517,21 @@ UsageRefreshView _refreshView(ProviderUsage usage, Map<int, List<UsageSource>> b
       reading = true;
       continue;
     }
+    // 로그인이 풀린 계정은 다시 읽어도 새 값이 없다 — 나머지가 모두 실패했으면 이 기기에서 읽은 것이 없다.
+    final readable = accounts.where((a) => a.failure != 'signed_out');
     final count = accounts.where((a) => _readFailed(UsageSource(d, a), byGroup[a.sameGroup] ?? const [])).length;
     final band = switch (kind) {
       UsageRefreshState.failed => UsageBandKind.failed,
       UsageRefreshState.noResponse => UsageBandKind.noResponse,
       _ when count == 0 => null,
-      _ => count == accounts.length ? UsageBandKind.all : UsageBandKind.accounts,
+      _ => count == readable.length ? UsageBandKind.all : UsageBandKind.accounts,
     };
     if (band == null || band == UsageBandKind.accounts) done++;
     // 끊긴 기기는 「끊김」 띠와 연결 머리가 이미 말한다.
-    if (band != null && d.online) bands.add((device: d, kind: band, count: count, readAt: readAt));
+    if (band != null && d.online) {
+      final at = band == UsageBandKind.all ? _latest(readable.map((a) => a.readAt)) : readAt;
+      bands.add((device: d, kind: band, count: count, readAt: at));
+    }
   }
   return UsageRefreshView(total: total, done: done, reading: reading, bands: bands, outdated: outdated);
 }

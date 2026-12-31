@@ -407,7 +407,10 @@ void main() {
       expect(inBand('blind', 'blind 사용량을 읽지 못함'), findsOneWidget);
       expect(inBand('part', '계정 1개를 새로 읽지 못함'), findsOneWidget);
       expect(_says('5대 중 2대'), findsOneWidget);
-      expect(_says('새로 읽지 못함 · 11:20 값'), findsOneWidget);
+      expect(_says('Behind  새로 읽지 못함'), findsOneWidget);
+      expect(_says('옛 값  11:20'), findsOneWidget);
+      expect(_says('11:20 값'), findsNothing, reason: '「옛 값」이 적은 시각을 앞에서 또 적지 않는다');
+      expect(_says('Acc-blind  새로 읽지 못함 · 13:51 값'), findsOneWidget);
       expect(_says('✕ quiet'), findsOneWidget);
       expect(_says('✕ part'), findsNothing, reason: '일부만 못 읽은 기기의 연결 머리에는 표시하지 않는다');
       expect(find.byKey(const Key('usage-band-mac')), findsNothing);
@@ -455,6 +458,33 @@ void main() {
       await tester.tap(button);
       await _settle(tester);
       expect(_says('연결된 기기가 없어 새로 읽지 못했다'), findsOneWidget);
+    });
+
+    testWidgets('누른 직후의 한 줄은 1분 뒤 걷힌다. 다시 누르면 그때부터 1분이다', (tester) async {
+      final server = UsageServer([dev('mac', state: 'done')], needsNotice: false)
+        ..onPress = () => _pressed({'mac': 'done'});
+      await _show(tester, server);
+      final app = AppScope.read(tester.element(find.byType(UsageScreen)));
+      // 시계를 돌려 보려면 답도 시험의 시계 안에서 와야 한다.
+      Future<void> press() async {
+        unawaited(app.refreshUsage());
+        await tester.pump();
+        await tester.pump();
+      }
+
+      await press();
+      expect(_says('방금 읽었다'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 40));
+      await press();
+      await tester.pump(const Duration(seconds: 59));
+      expect(_says('방금 읽었다'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byKey(const Key('usage-note')), findsNothing);
+
+      server.offline = true;
+      await press();
+      await tester.pump(const Duration(minutes: 5));
+      expect(_says('새로고침을 시작하지 못했다'), findsOneWidget, reason: '[다시 시도]가 있어 남긴다');
     });
 
     testWidgets('서버에 닿지 못하면 [다시 시도]. 다시 누르면 문구가 걷힌다', (tester) async {

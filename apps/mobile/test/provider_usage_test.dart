@@ -193,6 +193,31 @@ void main() {
       expect(b.pools.single.rows.any((r) => r.notUpdated), isFalse);
     });
 
+    test('로그인 풀린 계정을 뺀 나머지가 모두 실패면 하나도 못 읽은 기기다', () {
+      final b = board([
+        device('d1', pools: [
+          pool('p', [
+            account('a', group: 1, weekly: 1, readAgo: 90, failure: 'timeout'),
+            account('b', group: 2, weekly: 1, readAgo: 5, failure: 'signed_out'),
+          ]),
+        ], refresh: refreshed('done')),
+      ]);
+      expect((b.refresh.done, b.refresh.total), (0, 1));
+      final band = b.refresh.bands.single;
+      expect((band.kind, band.count), (UsageBandKind.all, 1));
+      expect(band.readAt!.isAtSameMomentAs(usageNow.subtract(const Duration(minutes: 90))), isTrue,
+          reason: '로그인 풀린 계정의 시각을 이 기기의 값이라고 적지 않는다');
+      expect(b.readAt, isNull);
+    });
+
+    test('모두 로그인이 풀린 기기는 실패로 세지 않는다', () {
+      final v = board([
+        device('d1', pools: [pool('p', acc('a', failure: 'signed_out'))], refresh: refreshed('done')),
+      ]).refresh;
+      expect((v.done, v.total), (1, 1));
+      expect(v.bands, isEmpty);
+    });
+
     test('누른 뒤 끊긴 기기는 분모에 남고 띠에는 나오지 않는다', () {
       final v = board([
         device('d1', pools: [pool('p', acc('a'))], refresh: refreshed('done')),

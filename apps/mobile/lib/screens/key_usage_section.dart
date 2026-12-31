@@ -72,7 +72,8 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
     final gone = usage?.deleted ?? const <KeyUsageRow>[];
     final goneTitles = deletedKeyTitles(gone, t);
     final rest = _allDeleted ? 0 : gone.length - keyUsageDeletedShown;
-    final loading = usage == null && !held.failed;
+    // 첫 읽기가 실패해 띠가 선 채로 다시 읽을 때도 읽는 중이라고 말한다.
+    final loading = usage == null && (!held.failed || app.keyUsageReading);
 
     return Padding(
       key: const Key('key-usage'),
@@ -80,14 +81,24 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // 묶음을 나누지 않으면 화면 낭독기가 맨 아래 줄과 카드의 글까지 제목과 한 덩어리로 먼저 읽는다.
           Semantics(
+            container: true,
             header: true,
             child: Text(t.keyUsageTitle,
                 style: TextStyle(fontSize: HarkroomType.name, fontWeight: FontWeight.w600, color: k.fg)),
           ),
           const SizedBox(height: 2),
-          Text(t.keyUsageSeparate, style: TextStyle(fontSize: 13, height: 1.45, color: k.fg)),
-          Text(t.keyUsageScope, style: muted),
+          Semantics(
+            container: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(t.keyUsageSeparate, style: TextStyle(fontSize: 13, height: 1.45, color: k.fg)),
+                Text(t.keyUsageScope, style: muted),
+              ],
+            ),
+          ),
           const SizedBox(height: 10),
           Semantics(
             container: true,
@@ -107,6 +118,7 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
           const SizedBox(height: 4),
           // 읽는 중은 칸 전체에 하나 — 키마다 두면 화면 낭독기가 같은 말을 키 수만큼 읽는다.
           Semantics(
+            container: true,
             liveRegion: loading,
             child: Text(
               usage != null ? keyPeriodLine(usage, t) : (loading ? t.keyUsageLoading : ''),
@@ -115,7 +127,7 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
             ),
           ),
           const SizedBox(height: 8),
-          if (held.failed) _Failed(onRetry: app.retryKeyUsage),
+          if (held.failed) _Failed(onRetry: app.keyUsageReading ? null : app.retryKeyUsage),
           for (final (i, key) in held.keys.indexed)
             _KeyCard(
               key: Key('key-usage-${key.id}'),
@@ -149,9 +161,15 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
           if (usage != null && held.keys.isEmpty && gone.isEmpty && !held.failed)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: Text(t.keyUsageNone, key: const Key('key-usage-empty'), style: muted),
+              child: Semantics(
+                container: true,
+                child: Text(t.keyUsageNone, key: const Key('key-usage-empty'), style: muted),
+              ),
             ),
-          Text(t.keyUsageRetention, key: const Key('key-usage-foot'), style: muted),
+          Semantics(
+            container: true,
+            child: Text(t.keyUsageRetention, key: const Key('key-usage-foot'), style: muted),
+          ),
         ],
       ),
     );
@@ -172,7 +190,8 @@ class _KeyUsageSectionState extends State<KeyUsageSection> {
 class _Failed extends StatelessWidget {
   const _Failed({required this.onRetry});
 
-  final VoidCallback onRetry;
+  /// 비면 읽는 중이라 단추를 끈다.
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -341,11 +360,14 @@ class _KeyCardState extends State<_KeyCard> {
       ),
     );
 
-    Widget foot(List<Widget> children, {Key? key}) => Container(
+    Widget foot(List<Widget> children, {Key? key}) => Semantics(
           key: key,
-          decoration: BoxDecoration(border: Border(top: BorderSide(color: k.border))),
-          padding: const EdgeInsets.fromLTRB(34, 8, 12, 8),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+          container: true,
+          child: Container(
+            decoration: BoxDecoration(border: Border(top: BorderSide(color: k.border))),
+            padding: const EdgeInsets.fromLTRB(34, 8, 12, 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+          ),
         );
 
     return Padding(
@@ -361,6 +383,7 @@ class _KeyCardState extends State<_KeyCard> {
             children: [
               if (canOpen)
                 Semantics(
+                  container: true,
                   button: true,
                   expanded: open,
                   onTapHint: open ? t.usageCollapse(widget.title) : t.usageExpand(widget.title),
