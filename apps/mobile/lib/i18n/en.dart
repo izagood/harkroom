@@ -1266,7 +1266,7 @@ class StringsEn implements Strings {
   @override
   String usageCollapse(String name) => 'Collapse $name';
   @override
-  String get usageEmpty => 'No subscriptions connected';
+  String get usageEmpty => 'No AI connections';
   @override
   String get usageEmptyHint => 'Add one in the desktop app under Settings › AI connections and it appears here.';
   @override
@@ -1323,6 +1323,84 @@ class StringsEn implements Strings {
   String get usageNoticeFailServer => 'the server didn’t accept it';
   @override
   String get usageNoticeDone => 'Confirmed. Usage appears here as your devices upload it.';
+  @override
+  String get keyUsageTitle => 'API key usage';
+  @override
+  String get keyUsageSeparate => 'Separate from subscriptions. Recorded on the server even if Upload usage is off or you haven’t confirmed the notice.';
+  @override
+  String get keyUsageScope => 'Counts only use in Harkroom, not use of the same key elsewhere.';
+  @override
+  String get keyUsageRetention => 'Usage older than 90 days isn’t shown here. The server still keeps the token records after that.';
+  @override
+  String get keyUsagePeriod => 'Usage period';
+  @override
+  String get keyUsageDaysToday => 'Today';
+  @override
+  String get keyUsageDaysWeek => '7 days';
+  @override
+  String get keyUsageDaysMonth => '30 days';
+  @override
+  String keyUsageSinceToday(String date) => 'Since $date 00:00 · Korea time';
+  @override
+  String keyUsageRange(String date) => '$date to today · Korea time';
+  @override
+  String keyUsageFirstRecord(String date) => 'First record in this period: $date · Korea time';
+  @override
+  String get keyUsageInput => 'Input';
+  @override
+  String get keyUsageOutput => 'Output';
+  @override
+  String get keyUsageCacheRead => 'Cache read';
+  @override
+  String get keyUsageCacheWrite => 'Cache write';
+  @override
+  String get keyUsageInputHint => 'Doesn’t include tokens read from or written to the cache';
+  @override
+  String keyUsageTokens(String n) => '$n tokens';
+  @override
+  String keyUsageTurns(int count) => count == 1 ? '$count turn' : '$count turns';
+  @override
+  String get keyUsageLastUsed => 'Last used';
+  @override
+  String keyUsageToday(String time) => 'today $time';
+  @override
+  String keyUsageMoreModels(int n) => 'Show $n more';
+  @override
+  String get keyUsageNone => 'No recorded use in this period';
+  @override
+  String keyUsageMissed(int count) => count == 1 ? '$count turn without a token record' : '$count turns without a token record';
+  @override
+  String get keyUsageMissedNote => 'Any tokens these turns used aren’t in the numbers above. Some of them may have ended before using the key.';
+  @override
+  String keyUsageOnlyMissed(int count) => count == 1 ? 'Only $count turn, without a token record' : 'Only $count turns, all without a token record';
+  @override
+  String get keyUsageOnlyMissedNote => 'If Harkroom is out of date on the device running the agent, counting starts after you update it. Some of these turns may have ended before using the key.';
+  @override
+  String get keyUsageUnknownModel => 'Unknown model';
+  @override
+  String get keyUsageDeleted => 'Deleted key';
+  @override
+  String keyUsageDeletedTitle(String date) => 'Key last used $date';
+  @override
+  String keyUsageDeletedTitleTime(String date, String time) => 'Key last used $date $time';
+  @override
+  String keyUsageTopModel(String model, int n) => '$model + $n more';
+  @override
+  String get keyUsageDeletedNote => 'A key’s name is deleted with the key, so deleted keys are told apart by last use and model.';
+  @override
+  String keyUsageMoreDeleted(int count) => count == 1 ? 'Show $count more deleted key' : 'Show $count more deleted keys';
+  @override
+  String get keyUsageLoading => 'Loading API key usage…';
+  @override
+  String get keyUsageLoadFailed => 'Couldn’t load API key usage';
+  @override
+  String get keyUsageTag => 'API key';
+  @override
+  String keyUsageTitleProvider(String provider) => '$provider API key';
+  @override
+  String keyUsageTitleHost(String host) => 'API key for $host';
+  @override
+  String keyUsageUsedBy(String names) => 'Used by: $names';
   @override
   String get savedTitle => 'Saved messages';
   @override
