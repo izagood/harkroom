@@ -22,6 +22,7 @@
   "GET /accounts/agents/:p/memory-cleanup": "0.5.87",
   "GET /accounts/agents/:p/use-grants": "0.5.999",
   "GET /accounts/login-ids": "0.4.184",
+  "GET /accounts/me/key-usage": "0.5.838",
   "GET /accounts/me/provider-usage": "0.5.820",
   "GET /agents/:p/decide-check": "0.4.315",
   "GET /agents/:p/merge-accounts": "0.4.170",
