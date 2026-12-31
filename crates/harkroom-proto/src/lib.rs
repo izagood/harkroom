@@ -27,6 +27,7 @@ pub mod exec_key_env_secret;
 pub mod exec_key_models;
 pub mod failure_cause;
 pub mod hard_to_undo;
+pub mod judge;
 pub mod log_line;
 pub mod readonly_command;
 pub mod shell_scan;
