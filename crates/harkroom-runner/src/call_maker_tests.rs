@@ -590,8 +590,18 @@ fn the_work_folder_mark_follows_the_session_record_when_there_is_one() {
             },
         )
         .unwrap();
+    // 쓴 때도 그 폴더에 적힌다.
+    let refs = crate::clone_cleanup::refs_file(&old).unwrap();
+    std::fs::create_dir_all(refs.parent().unwrap()).unwrap();
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    std::fs::File::create(&refs)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
     workspace_of(&m, &target(1, None, "h"));
     assert_eq!(m.mark_resolver()("c1/t1").base, vec![old]);
+    let used = std::fs::metadata(&refs).unwrap().modified().unwrap();
+    assert!(used > long_ago);
 }
 
 fn argv_system() -> SystemInputs {

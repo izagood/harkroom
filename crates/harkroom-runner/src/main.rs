@@ -775,12 +775,13 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
         list_worktrees: Box::new(cr::git_worktree_paths),
         home: home_s.clone(),
         workspace_dir_of: Box::new(move |k| ws_store.get(k).map(|r| r.workspace_dir)),
-        delete_thread: Some(Box::new(move |k| {
+        delete_thread: Some(Box::new(move |k, busy| {
             cr::delete_thread(
                 &del_store,
                 &del_base,
                 &cr::claude_project_roots_under(&del_root),
                 k,
+                busy,
             )
         })),
         now_iso: Box::new(cr::now_iso),
