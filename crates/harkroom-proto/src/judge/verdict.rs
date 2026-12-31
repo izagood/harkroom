@@ -194,6 +194,7 @@ impl From<Digest> for String {
 state! {
     /// 카드를 만들 때 본, 링크를 따라가지 않은 종류.
     FileKind {
+        /// 보통 파일. 소켓·장치·파이프는 여기 들지 않는다.
         File = "file",
         Dir = "dir",
         Link = "link",

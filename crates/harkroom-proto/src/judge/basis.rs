@@ -106,11 +106,25 @@ pub struct Asker {
     pub may_ask: YesNo,
 }
 
+state! {
+    /// 이 일이 어떻게 이 턴에 왔나.
+    ///
+    /// 칸이 없으면 읽기를 거절한다. 거쳐 온 역할이 없다는 것만으로는 곧장 온 일인지 알 수 없다 —
+    /// 역할 없는 에이전트가 넘겼거나 기록이 끊겨도 [`Handed::roles`] 는 빈다.
+    Via {
+        /// 다른 에이전트를 거치지 않은 것을 서버가 확인했다.
+        Direct = "direct",
+        /// 다른 에이전트가 넘겼다.
+        Agent = "agent",
+    } else Unknown
+}
+
 /// 다른 에이전트를 거쳐 온 길.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handed {
-    /// 넘겨 온 역할들. 처음 시작한 쪽부터 차례대로. 곧장 온 일이면 비어 있다.
+    pub via: Via,
+    /// 넘겨 온 역할들. 처음 시작한 쪽부터 차례대로. 비었다고 곧장 온 일로 읽지 않는다([`Via`]).
     pub roles: Vec<RoleRef>,
     /// 받는 에이전트의 사람이 이 길로 넘어온 일을 받기로 골랐나. 고르기 전이면 `no` 다.
     pub accepted: YesNo,
@@ -120,14 +134,14 @@ pub struct Handed {
 ///
 /// 모든 칸이 필수다. 빠진 칸을 채워 주는 기본값이 없다:
 /// ```compile_fail,E0063
-/// use harkroom_proto::judge::{RootFacts, Root, Handed, YesNo, Asker, AccountId};
+/// use harkroom_proto::judge::{RootFacts, Root, Handed, Via, YesNo, Asker, AccountId};
 /// let id = AccountId::new("11111111-1111-4111-8111-111111111111").unwrap();
 /// let _ = RootFacts {
 ///     agent: id.clone(),
 ///     root: Root::Unrecorded {},
 ///     by: Asker { id, may_ask: YesNo::Yes },
 ///     judged_role: None,
-///     handed: Handed { roles: vec![], accepted: YesNo::No },
+///     handed: Handed { via: Via::Direct, roles: vec![], accepted: YesNo::No },
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,9 +175,9 @@ pub enum NotAsked {
     NoRole,
     /// 넘어온 일을 받기로 고르지 않았다.
     HandedNotAccepted,
-    /// 적힌 길이 서로 어긋난다 — 처음 시작한 역할이나 판정한 역할이 맞지 않는다.
+    /// 적힌 길이 서로 어긋난다 — 처음 시작한 역할이나 판정한 역할, 거쳐 왔다는 표시와 역할 목록이 맞지 않는다.
     PathBroken,
-    /// 뿌리를 모르는데 다른 에이전트를 거쳐 왔다. 처음 시작한 역할을 확인할 수 없다.
+    /// 거쳐 왔는지 모르거나, 뿌리를 모르는데 다른 에이전트를 거쳐 왔다. 처음 시작한 역할을 확인할 수 없다.
     StartUnknown,
 }
 
@@ -197,23 +211,26 @@ impl Asked {
             Root::Work { .. } => {}
             Root::Role { role: start, .. } => {
                 let judged = facts.judged_role.as_ref().ok_or(NotAsked::NoRole)?;
-                match handed.roles.first() {
+                match (handed.via, handed.roles.first()) {
+                    (Via::Unknown, _) => return Err(NotAsked::StartUnknown),
                     // 곧장 시작한 일이면 시작한 역할이 곧 판정한 역할이다.
-                    None if judged != start => return Err(NotAsked::PathBroken),
-                    None => {}
-                    Some(first) if first != start => return Err(NotAsked::PathBroken),
-                    Some(_) if handed.accepted != YesNo::Yes => {
-                        return Err(NotAsked::HandedNotAccepted);
+                    (Via::Direct, None) if judged == start => {}
+                    (Via::Agent, Some(first)) if first == start => {
+                        if handed.accepted != YesNo::Yes {
+                            return Err(NotAsked::HandedNotAccepted);
+                        }
                     }
-                    Some(_) => {}
+                    (Via::Direct | Via::Agent, _) => return Err(NotAsked::PathBroken),
                 }
             }
             Root::Unrecorded {} => {
                 if facts.judged_role.is_none() {
                     return Err(NotAsked::NoRole);
                 }
-                if !handed.roles.is_empty() {
-                    return Err(NotAsked::StartUnknown);
+                match (handed.via, handed.roles.is_empty()) {
+                    (Via::Direct, true) => {}
+                    (Via::Direct, false) => return Err(NotAsked::PathBroken),
+                    (Via::Agent | Via::Unknown, _) => return Err(NotAsked::StartUnknown),
                 }
             }
         }
@@ -242,6 +259,10 @@ impl Asked {
 
     pub fn judged_role(&self) -> Option<&RoleRef> {
         self.facts.judged_role.as_ref()
+    }
+
+    pub fn via(&self) -> Via {
+        self.facts.handed.via
     }
 
     pub fn handed_roles(&self) -> &[RoleRef] {

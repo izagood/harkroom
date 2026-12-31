@@ -17,7 +17,7 @@ fn work_facts() -> Value {
         "root": { "kind": "work", "id": uid(2), "work": uid(3) },
         "by": { "id": uid(4), "mayAsk": "yes" },
         "judgedRole": null,
-        "handed": { "roles": [], "accepted": "no" },
+        "handed": { "via": "direct", "roles": [], "accepted": "no" },
         "outside": "no",
     })
 }
@@ -131,7 +131,7 @@ fn only_a_person_who_may_ask_counts() {
 #[test]
 fn root_judged_role_and_handed_roles_are_kept_apart() {
     let mut v = with(role_facts(), "judgedRole", role(12));
-    v["handed"] = json!({ "roles": [role(10), role(11)], "accepted": "yes" });
+    v["handed"] = json!({ "via": "agent", "roles": [role(10), role(11)], "accepted": "yes" });
     let a = asked(v).unwrap();
     assert_eq!(a.root_id().unwrap().as_str(), uid(2));
     assert_eq!(a.judged_role().unwrap().id.as_str(), uid(12));
@@ -149,7 +149,7 @@ fn root_judged_role_and_handed_roles_are_kept_apart() {
 fn handed_work_needs_a_whole_path_and_acceptance() {
     let handed = |roles: Value, accepted: &str| {
         let mut v = with(role_facts(), "judgedRole", role(12));
-        v["handed"] = json!({ "roles": roles, "accepted": accepted });
+        v["handed"] = json!({ "via": "agent", "roles": roles, "accepted": accepted });
         asked(v).err()
     };
     assert_eq!(handed(json!([role(10)]), "yes"), None);
@@ -161,17 +161,84 @@ fn handed_work_needs_a_whole_path_and_acceptance() {
     }
     // 처음 시작한 역할이 길에서 빠졌다.
     assert_eq!(handed(json!([role(11)]), "yes"), Some(NotAsked::PathBroken));
-    // 넘어왔다는 기록 없이 다른 역할로 판정했다.
+    // 넘어왔다는데 넘긴 역할이 없다.
     assert_eq!(handed(json!([]), "yes"), Some(NotAsked::PathBroken));
     // 판이 다르면 다른 역할이다.
     let old = json!([{ "id": uid(10), "version": 2 }]);
     assert_eq!(handed(old, "yes"), Some(NotAsked::PathBroken));
 }
 
+/// 거쳐 온 표시와 역할 목록의 모든 짝. 받기로 골랐어도 답은 같다.
+#[test]
+fn an_empty_path_is_direct_only_when_the_server_says_so() {
+    let answer = |base: Value, via: &str, roles: Value| {
+        let handed = json!({ "via": via, "roles": roles, "accepted": "yes" });
+        asked(with(base, "handed", handed)).err()
+    };
+    let unrecorded = || with(role_facts(), "root", json!({ "kind": "unrecorded" }));
+    let (none, one) = (json!([]), json!([role(10)]));
+    use NotAsked::{PathBroken, StartUnknown};
+
+    assert_eq!(answer(role_facts(), "direct", none.clone()), None);
+    assert_eq!(
+        answer(role_facts(), "direct", one.clone()),
+        Some(PathBroken)
+    );
+    assert_eq!(
+        answer(role_facts(), "agent", none.clone()),
+        Some(PathBroken)
+    );
+    assert_eq!(answer(role_facts(), "agent", one.clone()), None);
+
+    // 예약이나 자동화로 곧장 깬 턴.
+    assert_eq!(answer(unrecorded(), "direct", none.clone()), None);
+    assert_eq!(
+        answer(unrecorded(), "direct", one.clone()),
+        Some(PathBroken)
+    );
+    // 역할 없는 에이전트가 스스로 시작해 넘긴 일: 넘긴 쪽에 적을 역할이 없다.
+    assert_eq!(
+        answer(unrecorded(), "agent", none.clone()),
+        Some(StartUnknown)
+    );
+    assert_eq!(
+        answer(unrecorded(), "agent", one.clone()),
+        Some(StartUnknown)
+    );
+
+    // 기록이 끊겨 길도 모르는 일. 모르는 글자도 같다.
+    for via in ["unknown", "robot"] {
+        for roles in [none.clone(), one.clone()] {
+            for base in [role_facts(), unrecorded()] {
+                assert_eq!(
+                    answer(base, via, roles.clone()),
+                    Some(StartUnknown),
+                    "{via}"
+                );
+            }
+            assert_eq!(answer(work_facts(), via, roles), None, "{via}");
+        }
+    }
+
+    // 칸이 없으면 읽지 않는다.
+    for key in ["via", "roles", "accepted"] {
+        let mut v = work_facts();
+        v["handed"].as_object_mut().unwrap().remove(key);
+        assert!(serde_json::from_value::<RootFacts>(v).is_err(), "{key}");
+    }
+}
+
+/// 넘어왔다는 기록 없이 다른 역할로 판정했다.
+#[test]
+fn direct_role_work_is_judged_by_the_role_that_started_it() {
+    let v = with(role_facts(), "judgedRole", role(12));
+    assert_eq!(asked(v).err(), Some(NotAsked::PathBroken));
+}
+
 #[test]
 fn work_a_person_asked_for_does_not_need_acceptance() {
     let mut v = work_facts();
-    v["handed"] = json!({ "roles": [role(10)], "accepted": "no" });
+    v["handed"] = json!({ "via": "agent", "roles": [role(10)], "accepted": "no" });
     assert!(asked(v).is_ok());
 }
 
@@ -198,7 +265,7 @@ fn unrecorded_root_is_treated_as_having_outside_text() {
     let handed = with(
         v,
         "handed",
-        json!({ "roles": [role(10)], "accepted": "yes" }),
+        json!({ "via": "agent", "roles": [role(10)], "accepted": "yes" }),
     );
     assert_eq!(asked(handed).err(), Some(NotAsked::StartUnknown));
 }
@@ -363,6 +430,7 @@ fn closed_hosts_cannot_become_doors() {
         "::ffff:10.0.0.1",
         "64:ff9b::a00:1",
         "2002:a00:1::",
+        "168.63.129.16",
         "2001:0:1::",
         "fd00::1",
         "fe80::1",
@@ -393,6 +461,7 @@ fn closed_hosts_cannot_become_doors() {
         "example.com",
         "Files.Example.com",
         "93.184.216.34",
+        "168.63.129.17",
         "2606:4700::1111",
     ] {
         assert!(make(name).is_ok(), "{name}");
@@ -415,7 +484,7 @@ fn host_needs_a_cap() {
 
 #[test]
 fn closed_files_cannot_become_doors() {
-    let read = |p: &str| door(json!({ "kind": "readPath", "path": p })).err();
+    let read = |p: &str| door(json!({ "kind": "readPath", "path": p, "file": "file" })).err();
     for p in [
         // 홈의 숨김 파일과 그것을 품은 폴더
         "/home/u/.aws/credentials",
@@ -449,6 +518,29 @@ fn closed_files_cannot_become_doors() {
         "/opt/x/.aws/config",
         "/opt/.config/gh/hosts.yml",
         "/Users/a/Library/Keychains/login",
+        "/etc/kubernetes/admin.conf",
+        "/private/etc/kubernetes/admin.conf",
+        "/etc/rancher/k3s/k3s.yaml",
+        "/var/lib/rancher/k3s/server/token",
+        "/var/lib/kubelet/config.json",
+        "/tmp/krb5cc_1000",
+        "/private/tmp/krb5cc_501",
+        "/opt/x/.dockercfg",
+        "/opt/x/.config/containers/auth.json",
+        "/opt/x/.config/hub",
+        "/opt/x/.local/share/keyrings/login.keyring",
+        // 다른 사용자의 홈
+        "/home/user2/.claude/.credentials.json",
+        "/home/user2/notes/.env",
+        "/Users/b/.zsh_history",
+        "/root/.bash_history",
+        "/private/var/root/.zsh_history",
+        // 맥의 Library 와, 같은 홈을 가리키는 다른 경로
+        "/home/u/Library/Cookies/Cookies.binarycookies",
+        "/Users/b/Library/Application Support/Browser/Cookies",
+        "/System/Volumes/Data/Users/u/notes.txt",
+        "/System/Volumes/Data/srv/operator/x",
+        "/.vol/1/2",
     ] {
         assert_eq!(read(p), Some(DoorRefused::ClosedPath), "{p}");
     }
@@ -470,9 +562,34 @@ fn closed_files_cannot_become_doors() {
         "/var/log/app.log",
         "/srv/data/a",
         "/home/user2/a",
+        "/home/u/notes/library/a.txt",
+        "/usr/share/library/a",
+        "/etc/rancher.txt",
+        "/private/var/log/app.log",
+        "/System/Library/a.plist",
     ] {
         assert_eq!(read(p), None, "{p}");
     }
+}
+
+#[test]
+fn only_a_plain_file_becomes_a_read_door() {
+    let read =
+        |p: &str, kind: &str| door(json!({ "kind": "readPath", "path": p, "file": kind })).err();
+    for p in ["/home/user2", "/opt", "/tmp", "/srv/data", "/etc/hosts"] {
+        for kind in ["dir", "link", "socket", "unknown"] {
+            assert_eq!(read(p, kind), Some(DoorRefused::NotFile), "{p} {kind}");
+        }
+    }
+    assert_eq!(read("/etc/hosts", "file"), None);
+    let no_kind = json!({ "kind": "readPath", "path": "/etc/hosts" });
+    assert!(serde_json::from_value::<DoorSpec>(no_kind).is_err());
+    // 카드에 적어도 같다.
+    let folder = json!({ "kind": "readPath", "path": "/opt", "file": "dir" });
+    assert_eq!(
+        approval(json!({ "kind": "doors", "doors": [folder] })).err(),
+        Some(PinRefused::Door(DoorRefused::NotFile))
+    );
 }
 
 #[test]
@@ -578,6 +695,11 @@ fn approved_command_is_checked() {
     assert_eq!(check("results", json!(["dist/app.js"])), None);
 
     assert_eq!(check("logins", login("/home/u/.kube/config", "file")), None);
+    // 읽기 문으로는 닫혀 있어도, 카드에 파일 하나를 적으면 로그인으로 쓸 수 있다.
+    assert_eq!(
+        check("logins", login("/etc/rancher/k3s/k3s.yaml", "file")),
+        None
+    );
     for kind in ["dir", "link", "unknown", "folder"] {
         assert_eq!(
             check("logins", login("/home/u/.kube", kind)),
@@ -590,6 +712,12 @@ fn approved_command_is_checked() {
         "/home/u/.config/gh/hosts.yml",
         "/home/u/.docker/config.json",
         "/home/u/.git-credentials",
+        "/home/u/.config/containers/auth.json",
+        "/home/u/.config/hub",
+        "/home/u/.dockercfg",
+        "/home/u/.local/share/keyrings/login.keyring",
+        "/Users/a/Library/Application Support/glab-cli/config.yml",
+        "/System/Volumes/Data/Users/a/.ssh/id_ed25519",
         "/srv/operator/key",
     ] {
         assert_eq!(

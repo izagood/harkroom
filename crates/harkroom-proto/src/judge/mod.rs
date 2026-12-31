@@ -31,7 +31,7 @@ mod verdict;
 pub use ask::{Act, Ask, Backstop, Can, Credential, Lane, Mode, ShellAct, WrapperAct};
 pub use basis::{
     Approval, ApprovalFacts, ApprovedScope, Asked, Asker, Basis, Handed, MandateLine, NotAsked,
-    Outside, POLICY_VERSION, PolicyLine, RoleRef, Root, RootFacts, ScopeSpec, YesNo,
+    Outside, POLICY_VERSION, PolicyLine, RoleRef, Root, RootFacts, ScopeSpec, Via, YesNo,
 };
 pub use door::{
     Access, Closed, Connection, Door, DoorRefused, DoorSpec, Doors, Host, ReadPath, RiskChoice,

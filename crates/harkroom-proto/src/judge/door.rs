@@ -2,6 +2,7 @@
 
 use super::id::{ConnectionId, SecretId};
 use super::state;
+use super::verdict::FileKind;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU64;
@@ -19,6 +20,7 @@ pub enum DoorSpec {
     Connection(Connection),
     ReadPath {
         path: String,
+        file: FileKind,
     },
     Secret {
         id: SecretId,
@@ -53,10 +55,12 @@ pub enum DoorRefused {
     ClosedHost,
     /// 이름의 꼴이 아니거나 포트가 0 이다.
     BadHost,
-    /// 늘 닫힌 파일이나 폴더, 홈의 숨김 파일, 그것을 품은 폴더.
+    /// 늘 닫힌 파일이나 폴더, 어느 사용자든 홈의 숨김 파일과 `Library`, 그것을 품은 폴더.
     ClosedPath,
     /// 절대 경로가 아니거나 `.`·`..` 가 든 경로.
     BadPath,
+    /// 보통 파일이 아니다. 폴더를 열면 그 안의 닫힌 이름까지 열린다. 링크·소켓·모르는 종류도 받지 않는다.
+    NotFile,
     /// 연결과 처음 보는 곳을 한 상자에 같이 열 수 없다.
     ConnectionWithNewHost,
     /// 연결과 비밀을 한 상자에 같이 열 수 없다.
@@ -73,7 +77,9 @@ impl Door {
                 seen,
             } => Self::Host(Host::new(&name, port, cap, seen)?),
             DoorSpec::Connection(c) => Self::Connection(c),
-            DoorSpec::ReadPath { path } => Self::ReadPath(ReadPath::new(&path, closed)?),
+            DoorSpec::ReadPath { path, file } => {
+                Self::ReadPath(ReadPath::new(&path, file, closed)?)
+            }
             DoorSpec::Secret { id, version } => Self::Secret(SecretDoor { id, version }),
         })
     }
@@ -252,6 +258,10 @@ pub fn closed_address(ip: IpAddr) -> bool {
 }
 
 fn closed_v4(ip: Ipv4Addr) -> bool {
+    // 공인 주소 꼴이지만 클라우드가 가상 머신에 설정을 주는 주소.
+    if ip.octets() == [168, 63, 129, 16] {
+        return true;
+    }
     let [a, b, c, _] = ip.octets();
     matches!(
         (a, b, c),
@@ -373,22 +383,49 @@ impl Closed {
 
     /// 어떤 문으로도, 카드로도 열지 않는 곳인가.
     fn never(&self, path: &[String]) -> bool {
-        path.is_empty()
-            || self.home.starts_with(path)
-            || SYSTEM_DIRS.iter().any(|d| touches(path, d))
-            || self
-                .dirs
-                .iter()
-                .any(|d| path.starts_with(d) || d.starts_with(path))
-            || path.iter().any(|c| NEVER_NAMES.contains(&c.as_str()))
-            || path
-                .windows(2)
-                .any(|w| w[0] == ".config" && NEVER_CONFIG.contains(&w[1].as_str()))
+        let own = |path: &[String]| {
+            path.is_empty()
+                || self.home.starts_with(path)
+                // 맨 위의 숨김 이름은 맥에서 다른 길로 같은 파일을 여는 통로다(`/.vol` 등).
+                || path[0].starts_with('.')
+                || SYSTEM_DIRS.iter().any(|d| touches(path, d))
+                || self
+                    .dirs
+                    .iter()
+                    .any(|d| path.starts_with(d) || d.starts_with(path))
+                || path.iter().any(|c| NEVER_NAMES.contains(&c.as_str()))
+                || NEVER_RUNS.iter().any(|run| has_run(path, run))
+        };
+        own(path) || without_private(path).is_some_and(own)
     }
 
-    fn hidden_in_home(&self, path: &[String]) -> bool {
-        path.strip_prefix(self.home.as_slice())
-            .is_some_and(|rest| rest.iter().any(|c| c.starts_with('.')))
+    /// 카드 없이도, 카드의 읽기 문으로도 열지 않는 곳인가. 로그인 칸에는 적을 수 있다.
+    fn credential(&self, path: &[String]) -> bool {
+        let own = |path: &[String]| {
+            self.private_in_home(path)
+                || CREDENTIAL_DIRS.iter().any(|d| touches(path, d))
+                || path.iter().any(|c| {
+                    CREDENTIAL_NAMES.contains(&c.as_str())
+                        || CREDENTIAL_PREFIXES.iter().any(|p| c.starts_with(p))
+                })
+        };
+        own(path) || without_private(path).is_some_and(own)
+    }
+
+    /// 어느 사용자든 홈의 숨김 파일이나 맥의 `~/Library`(브라우저 쿠키, 앱 로그인)인가.
+    fn private_in_home(&self, path: &[String]) -> bool {
+        let parts: Vec<&str> = path.iter().map(String::as_str).collect();
+        let others = match parts.as_slice() {
+            ["home" | "users", _, rest @ ..] | ["root", rest @ ..] | ["var", "root", rest @ ..] => {
+                Some(rest.len())
+            }
+            _ => None,
+        };
+        let mine = path.strip_prefix(self.home.as_slice()).map(<[String]>::len);
+        [others, mine].into_iter().flatten().any(|n| {
+            let rest = &parts[parts.len() - n..];
+            rest.first() == Some(&"library") || rest.iter().any(|c| c.starts_with('.'))
+        })
     }
 
     /// 카드에 적은 로그인 파일로도 열 수 없는 곳인지 본다.
@@ -401,14 +438,15 @@ impl Closed {
     }
 }
 
-/// 프로세스·장치·소켓이 있는 곳.
+/// 프로세스·장치·소켓이 있는 곳과, 같은 디스크를 다른 경로로 보여 주는 곳.
 const SYSTEM_DIRS: &[&[&str]] = &[
     &["proc"],
     &["sys"],
     &["dev"],
     &["run"],
     &["var", "run"],
-    &["private", "var", "run"],
+    // 맥: `/System/Volumes/Data/Users/…` 는 `/Users/…` 와 같은 파일이다.
+    &["system", "volumes"],
 ];
 
 /// 전용 통로가 있거나 다른 자격을 여는 이름. 어느 깊이에 있어도 닫는다.
@@ -418,12 +456,22 @@ const NEVER_NAMES: &[&str] = &[
     ".netrc",
     "_netrc",
     ".docker",
+    ".dockercfg",
     ".gnupg",
     "keychains",
 ];
 
-/// `.config` 바로 아래의 같은 것.
-const NEVER_CONFIG: &[&str] = &["gh", "glab", "glab-cli", "git"];
+/// 이어진 이름으로 알아보는 같은 것. 어느 깊이에 있어도 닫는다.
+const NEVER_RUNS: &[&[&str]] = &[
+    &[".config", "gh"],
+    &[".config", "hub"],
+    &[".config", "glab"],
+    &[".config", "glab-cli"],
+    &[".config", "git"],
+    &[".config", "containers"],
+    &[".local", "share", "keyrings"],
+    &["library", "application support", "glab-cli"],
+];
 
 /// 홈 밖에 있어도 자격이 들어 있는 이름.
 const CREDENTIAL_NAMES: &[&str] = &[
@@ -435,6 +483,30 @@ const CREDENTIAL_NAMES: &[&str] = &[
     ".pgpass",
     ".vault-token",
 ];
+
+/// 이렇게 시작하는 이름도 같다(`/tmp/krb5cc_1000`).
+const CREDENTIAL_PREFIXES: &[&str] = &["krb5cc"];
+
+/// 홈 밖에서 클러스터 자격이 있는 폴더.
+const CREDENTIAL_DIRS: &[&[&str]] = &[
+    &["etc", "kubernetes"],
+    &["etc", "rancher"],
+    &["var", "lib", "kubelet"],
+    &["var", "lib", "rancher"],
+];
+
+/// 맥에서 `/etc`·`/tmp`·`/var` 의 실제 경로는 `/private` 아래다. 앞을 뗀 것도 같이 견준다.
+fn without_private(path: &[String]) -> Option<&[String]> {
+    match path {
+        [first, rest @ ..] if first == "private" && !rest.is_empty() => Some(rest),
+        _ => None,
+    }
+}
+
+fn has_run(path: &[String], run: &[&str]) -> bool {
+    path.windows(run.len())
+        .any(|w| w.iter().zip(run).all(|(a, b)| a == b))
+}
 
 fn touches(path: &[String], dir: &[&str]) -> bool {
     path.iter().zip(dir).all(|(a, b)| a == b)
@@ -468,14 +540,14 @@ pub struct ReadPath {
 }
 
 impl ReadPath {
-    /// `path` 는 링크를 푼 실제 경로여야 한다.
-    pub fn new(path: &str, closed: &Closed) -> Result<Self, DoorRefused> {
+    /// `path` 는 링크를 푼 실제 경로, `file` 은 그 경로에서 본 종류여야 한다.
+    pub fn new(path: &str, file: FileKind, closed: &Closed) -> Result<Self, DoorRefused> {
         let p = parts(path)?;
-        if closed.never(&p)
-            || closed.hidden_in_home(&p)
-            || p.iter().any(|c| CREDENTIAL_NAMES.contains(&c.as_str()))
-        {
+        if closed.never(&p) || closed.credential(&p) {
             return Err(DoorRefused::ClosedPath);
+        }
+        if file != FileKind::File {
+            return Err(DoorRefused::NotFile);
         }
         Ok(Self {
             path: path.to_owned(),
