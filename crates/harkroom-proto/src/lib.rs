@@ -29,6 +29,7 @@ pub mod failure_cause;
 pub mod hard_to_undo;
 pub mod judge;
 pub mod log_line;
+pub mod protected_names;
 pub mod readonly_command;
 pub mod shell_scan;
 pub mod tool_rules;
