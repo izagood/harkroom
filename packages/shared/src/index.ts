@@ -4767,6 +4767,7 @@ export const MEMORY_ITEMS_WARN_COUNT = 180;
 export const JOURNAL_EXPIRING_WINDOW = 5;
 
 export * from './permissions.js';
+export * from './agentRole.js';
 export * from './useGrants.js';
 export * from './passwordRule.js';
 export * from './toolRules.js';
