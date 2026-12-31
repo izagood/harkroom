@@ -100,12 +100,29 @@ impl Scan {
     }
 }
 
+/// 줄을 잇는 `\\`+줄바꿈을 뺀 글. 여러 번 풀릴 수 있어, 빼고 나서 새로 붙은 것도 뺀다.
+fn joined(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for x in text.chars() {
+        if x == '\n' && out.ends_with('\\') {
+            out.pop();
+        } else {
+            out.push(x);
+        }
+    }
+    out
+}
+
 /// 글에 치환의 꼴이 들었는가.
 fn shows_subst(text: &str) -> bool {
-    text.contains('`')
-        || ["$(", "<(", ">(", "${ ", "${|"]
-            .iter()
-            .any(|x| text.contains(x))
+    let shows = |text: &str| {
+        text.contains('`')
+            || ["$(", "<(", ">(", "${|"].iter().any(|x| text.contains(x))
+            || text
+                .match_indices("${")
+                .any(|(i, x)| text[i + x.len()..].starts_with(char::is_whitespace))
+    };
+    shows(text) || text.contains("\\\n") && shows(&joined(text))
 }
 
 /// 글자로 둔 치환이 든 낱말인가.
@@ -511,6 +528,14 @@ fn plain_index(c: &[char], i: usize) -> Option<usize> {
     (c.get(i + 1 + n) == Some(&']')).then_some(i + n + 2)
 }
 
+/// `i` 부터 이어지는 첨자(`[1][2]`)가 모두 [`plain_index`] 이면 그 뒤의 자리. 첨자가 없으면 `i` 다.
+fn plain_indexes(c: &[char], mut i: usize) -> Option<usize> {
+    while c.get(i) == Some(&'[') {
+        i = unjoined(c, plain_index(c, i)?);
+    }
+    Some(i)
+}
+
 /// 줄을 잇는 `\\`+줄바꿈을 건너뛴 자리.
 fn unjoined(c: &[char], mut i: usize) -> usize {
     while c.get(i) == Some(&'\\') && c.get(i + 1) == Some(&'\n') {
@@ -542,7 +567,7 @@ fn indexed(c: &[char], i: usize) -> bool {
             .then(|| unjoined(c, j + 1))
             .or((j > start).then_some(j))
     });
-    end.is_some_and(|j| c.get(j) == Some(&'[') && plain_index(c, j).is_none())
+    end.is_some_and(|j| plain_indexes(c, j).is_none())
 }
 
 /// `${` 바로 뒤(`j`)가 값을 셈·첨자·이름으로 다시 읽는 꼴인가. 숫자만 적은 것은 아니다.
@@ -554,7 +579,7 @@ fn rereads(c: &[char], j: usize) -> bool {
         let Some(n) = head.iter().position(|x| *x == ')') else {
             return true;
         };
-        if head[..n].iter().any(|x| "PlrI".contains(*x)) {
+        if head[..n].iter().any(|x| "PlrI#".contains(*x)) {
             return true;
         }
         j += n + 1;
@@ -579,12 +604,9 @@ fn rereads(c: &[char], j: usize) -> bool {
     } else if matches!(c.get(j), Some('"' | '`' | '\\')) {
         return true;
     }
-    if c.get(j) == Some(&'[') {
-        match plain_index(c, j) {
-            Some(next) => j = unjoined(c, next),
-            None => return true,
-        }
-    }
+    let Some(j) = plain_indexes(c, j) else {
+        return true;
+    };
     c.get(j) == Some(&':')
         && c.get(j + 1).is_some_and(|x| !"-=+?".contains(*x))
         && c[j..]
@@ -665,6 +687,10 @@ fn backtick(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) ->
 
 /// 글자로 둔 치환이 첨자(`이름[ ]`) 안에 있는가 — 값을 셈으로 다시 읽는 자리에서는 그 치환이 돈다.
 fn subscripted(text: &str) -> bool {
+    in_index(text) || text.contains("\\\n") && in_index(&joined(text))
+}
+
+fn in_index(text: &str) -> bool {
     let c: Vec<char> = text.chars().collect();
     let (mut depth, mut unsure) = (0usize, false);
     for (i, x) in c.iter().enumerate() {
@@ -724,7 +750,8 @@ fn one_word(c: &[char], mut i: usize, out: &mut Scan) -> (Word, bool, usize) {
     out.held |= holds_subst(&w);
     // 보낼 곳에 괄호가 붙으면 어디까지가 그 낱말인지 셸마다 다르다.
     out.broken |= c.get(i) == Some(&'(');
-    (w, quoted, i)
+    // 끝의 `\\` 는 줄 밖까지 센다.
+    (w, quoted, i.min(c.len()))
 }
 
 /// zsh 의 `>! 파일`·`>!파일` 이면 그 파일도 쓰는 곳에 더한다. 다른 셸에서는 `!` 가 파일 이름이고 뒤의 낱말은 인자라서,
@@ -807,6 +834,21 @@ fn in_word(c: &[char], i: usize, w: &mut Word, out: &mut Scan) -> usize {
             backtick(c, i, false, w, out)
         }
     }
+}
+
+/// 글자로 둔 `i` 의 글자와, 셸이 그것에 바로 이어 읽을 두 글자.
+fn escaped(c: &[char], i: usize) -> String {
+    let mut out = String::new();
+    let mut j = i;
+    while let Some(x) = c.get(j).filter(|_| out.len() < 3) {
+        // 뒤를 볼 필요가 없는 글자면 여기서 그친다 — 이은 줄을 자리마다 다시 세지 않는다.
+        if out.is_empty() && !"$<>`".contains(*x) {
+            break;
+        }
+        out.push(*x);
+        j = unjoined(c, j + 1);
+    }
+    out
 }
 
 /// 표준 입력에 글을 더한다. 여러 번 적으면 zsh 는 차례로 모두 읽는다 — 앞의 글과 한 줄로 붙지 않는다.
@@ -972,8 +1014,7 @@ pub fn scan(line: &str) -> Scan {
                             j = match b[j] {
                                 '\\' => {
                                     out.broken |= j > 0 && b[j - 1] == '$' && cuts(&b, j);
-                                    let rest: String = b[j + 1..].iter().take(3).collect();
-                                    out.held |= shows_subst(&rest);
+                                    out.held |= shows_subst(&escaped(&b, j + 1));
                                     j + 2
                                 }
                                 '$' => dollar(&b, j, true, &mut sink, &mut out),
@@ -982,6 +1023,7 @@ pub fn scan(line: &str) -> Scan {
                             };
                         }
                         filled = sink.open;
+                        let body = joined(&body);
                         out.held |= body.contains("<(") || body.contains(">(");
                     }
                     out.held |= doc.literal && shows_subst(&body);
