@@ -37,6 +37,8 @@ pub struct RecordScrub<'a> {
     pub homes: TranscriptHomes<'a>,
     /// 이 턴의 임대 id — 활동 보고의 토큰 줄에 꼬리표로 싣는다(F1c-5).
     pub lease_id: Option<&'a str>,
+    /// 이 시도의 턴 id(시도마다 새 v4) — 토큰 보고가 두 번 가도 서버가 한 번만 적게 하는 표지다(K2).
+    pub attempt_id: Option<&'a str>,
 }
 
 /// 가림 목록을 지을 재료. 목록([`TurnSecrets`])은 **마운트 뒤·임대 끝 전**에 짓는다 — 하네스가 돈 뒤 정리 가드가
@@ -145,7 +147,7 @@ pub fn run_attempt<'a, L: RunnerLink>(
             })
             .map(|t| {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                crate::turn_tokens::activity_body(harness, &t, ms, scrub.lease_id)
+                crate::turn_tokens::activity_body(harness, &t, ms, scrub.lease_id, scrub.attempt_id)
             });
         if let Err(e) = client.report_activity_with(tokens.as_ref()) {
             eprintln!(

@@ -284,6 +284,15 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_one(&mut *tx)
                 .await);
             }
+            // 「사용량 올리기」를 꺼 둔 기기는 다시 등록해도 꺼져 있다.
+            db!(sqlx::query(
+                "update operator n set usage_upload = false from operator o \
+                      where n.id = $2::uuid and o.id = $1::uuid and not o.usage_upload"
+            )
+            .bind(old)
+            .bind(&new_id)
+            .execute(&mut *tx)
+            .await);
             let moved: Vec<String> = db!(
                 sqlx::query_scalar(
                     "update agent_assignment set operator_id = $2::uuid where operator_id = $1::uuid returning agent_id::text"

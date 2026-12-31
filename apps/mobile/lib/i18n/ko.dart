@@ -920,23 +920,35 @@ class StringsKo implements Strings {
   @override
   String get agentsRunning => '지금 일하는 중';
   @override
-  String agentsRunningCount(int agents, int turns) => '에이전트 $agents개 · $turns건';
+  String agentsRunningCount(int agents, int turns, int threads) => '에이전트 $agents개 · $turns건 · 스레드 $threads개';
   @override
   String tabAgentsWorking(int count) => '에이전트 — $count건 일하는 중';
   @override
   String get tabAgentsUnknown => '에이전트 — 일하는 수 확인 안 됨';
   @override
-  String get agentsWaiting => '예약';
+  String get agentsWaiting => '기다리는 예약';
+  @override
+  String agentsWaitingCount(int count) => '$agentsWaiting $count';
+  @override
+  String get agentsWakeSoon => '곧';
+  @override
+  String get agentsUnderMinute => '1분 미만';
+  @override
+  String get agentsTitleLoading => '스레드 제목을 불러오는 중…';
+  @override
+  String get agentsTitleMissing => '제목을 불러오지 못한 스레드';
+  @override
+  String get agentsTitleNone => '제목 없는 스레드';
+  @override
+  String get agentsNoThread => '어느 스레드의 일인지 모른다';
   @override
   String get agentsAll => '에이전트 전체';
   @override
   String get agentsNoneRunning => '지금 일하는 에이전트가 없다.';
   @override
-  String get agentsRunningUnknown => '지금 일하는 에이전트를 확인하지 못했다.';
+  String get agentsLoadFailed => '불러오지 못했다';
   @override
-  String get agentsLoadFailed => '에이전트 상태를 읽지 못했다.';
-  @override
-  String get agentsMine => '내 것';
+  String get agentsStale => '새로 읽지 못함';
   @override
   String get elsewhereWorking => '다른 스레드에서 일하는 중';
   @override
@@ -1085,6 +1097,142 @@ class StringsKo implements Strings {
   String get savedSaveFailed => '담지 못했다';
   @override
   String get savedActionFailed => '바꾸지 못했다';
+  @override
+  String get usageTitle => 'AI 사용량';
+  @override
+  String usageSubtitle(int n, int m) => '계정 $n개 중 $m개에 여유';
+  @override
+  String get usageSubtitleLoading => '사용량을 불러오는 중…';
+  @override
+  String get usageSubtitleNotice => '안내를 확인하면 보인다';
+  @override
+  String usageReadAt(String time) => '$time에 읽음';
+  @override
+  String get usageStatusAvailable => '여유';
+  @override
+  String get usageStatusNear => '곧 참';
+  @override
+  String get usageStatusFull => '다 씀';
+  @override
+  String get usageStatusSignedOut => '로그인 풀림';
+  @override
+  String get usageStatusStale => '옛 값';
+  @override
+  String get usageStatusUnknown => '모름';
+  @override
+  String get usageUploadOff => '올리기 꺼짐';
+  @override
+  String usageUntil(String time) => '$time까지';
+  @override
+  String usagePoolAvailable(int m, int n) => '여유 $m/$n';
+  @override
+  String usageDeviceOffline(String device) => '$device 끊김';
+  @override
+  String usageOfflineBand(String device, String time) => '$device 끊김 · $time 값을 보인다';
+  @override
+  String usageOnlyOn(String device) => '$device에만';
+  @override
+  String usageSameAs(String pool) => '$pool 연결과 같은 구독';
+  @override
+  String usageDeviceOff(String device) => '$device · 올리기 꺼짐';
+  @override
+  String get usageLimitSession => '5시간';
+  @override
+  String get usageLimitWeekly => '주간';
+  @override
+  String usageLimitModel(String model) => '$model 주간';
+  @override
+  String get usageReset => '초기화됨';
+  @override
+  String get usageResetWaiting => '초기화됨. 새 값을 기다린다';
+  @override
+  String usageResetsAt(String time) => '$time에 초기화';
+  @override
+  String get usageResetUnknown => '초기화 시각 모름';
+  @override
+  String usageSignInAgain(String device) => '$device에서 다시 로그인하면 풀린다';
+  @override
+  String get usageNoReading => '아직 받은 값이 없다';
+  @override
+  String usageUpdateDevice(String device) => '$device의 하크룸을 업데이트하면 보인다';
+  @override
+  String usageUploadsOnReconnect(String device) => '$device: 연결되면 올린다';
+  @override
+  String usageReadFailed(String reason) => '사용량을 읽지 못했다 ($reason)';
+  @override
+  String usageLastReadFailed(String reason) => '마지막 읽기 실패: $reason';
+  @override
+  String usageReadBy(String list) => '읽음: $list';
+  @override
+  String usageAccountCount(int n) => '계정 $n개';
+  @override
+  String get usageTurnOnHint => '데스크톱 앱의 설정 › 실행 기기에서 켠다';
+  @override
+  String get usageUnnamed => '이름 없는 계정';
+  @override
+  String usageYesterday(String time) => '어제 $time';
+  @override
+  String usageExpand(String name) => '$name 펼치기';
+  @override
+  String usageCollapse(String name) => '$name 접기';
+  @override
+  String get usageEmpty => '구독 연결이 없다';
+  @override
+  String get usageEmptyHint => '데스크톱 앱의 설정 › AI 연결에서 더하면 여기에 보인다.';
+  @override
+  String get usageLoadFailed => '사용량을 불러오지 못했다';
+  @override
+  String get usageUnsupported => '이 서버에서는 아직 사용량을 볼 수 없다';
+  @override
+  String get usageFailSignedOut => '로그인 풀림';
+  @override
+  String get usageFailRateLimited => '요청이 너무 많음';
+  @override
+  String get usageFailTimeout => '시간 초과';
+  @override
+  String get usageFailNetwork => '네트워크 오류';
+  @override
+  String get usageFailUnsupported => '지원하지 않음';
+  @override
+  String get usageFailOther => '알 수 없는 까닭';
+  @override
+  String get usageNoticeTitle => '내 모든 기기의 AI 사용량을 한곳에서 보기';
+  @override
+  String get usageNoticeLead => '내 기기들이 사용량을 서버에 올려야 다른 기기와 폰에서 볼 수 있다. 확인하기 전에는 올리지 않는다.';
+  @override
+  String get usageNoticeWhat => '올리는 것';
+  @override
+  String get usageNoticeWhatBody => 'AI 구독의 사용량과 계정 이름(팀 이름, 없으면 메일)을 이 커뮤니티의 서버에 올린다.';
+  @override
+  String get usageNoticeWho => '보는 사람';
+  @override
+  String get usageNoticeWhoBody => '앱에서는 나만 본다. 서버를 운영하는 사람도 볼 수 있다.';
+  @override
+  String get usageNoticeDevices => '적용되는 기기';
+  @override
+  String get usageNoticeDevicesBody => '이 커뮤니티의 내 기기 모두. 나중에 등록하는 기기도 켜진 채로 시작한다.';
+  @override
+  String usageNoticeDevicesOn(String devices) => '지금: $devices';
+  @override
+  String usageNoticeDevicesOff(String devices) => '꺼 둠: $devices';
+  @override
+  String get usageNoticeOff => '끄기';
+  @override
+  String get usageNoticeOffBody => '기기마다 끌 수 있다. 끄면 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 한동안 남을 수 있다.';
+  @override
+  String get usageNoticeOffWhere => '데스크톱 앱의 설정 › 실행 기기에서 끈다. 확인하기 전에도 끌 수 있다.';
+  @override
+  String get usageNoticeConfirm => '확인하고 올리기 시작';
+  @override
+  String get usageNoticeSaving => '저장하는 중…';
+  @override
+  String usageNoticeFailed(String reason) => '확인을 저장하지 못했다: $reason';
+  @override
+  String get usageNoticeFailNetwork => '서버에 닿지 못했다';
+  @override
+  String get usageNoticeFailServer => '서버가 받지 않았다';
+  @override
+  String get usageNoticeDone => '확인했다. 기기가 올리는 대로 여기에 보인다.';
   @override
   String get savedTitle => '저장된 메시지';
   @override

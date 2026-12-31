@@ -979,9 +979,39 @@ pub async fn serve_pre(
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     // SDK 는 어떤 처리기(입장 확인·leakGuard·회차 관문 포함)보다 먼저 zod 로 인자를 본다 — 같은 자리에서 같은 글자로 답한다.
-    if let Some(r) = zod_reply(&v, pre) {
-        return Some(r);
-    }
+    let Some(refused) = zod_reply(&v, pre) else {
+        return serve_checked(ci, headers, v, served, answer, pre).await;
+    };
+    // 뜻이 하나뿐인 꼴이면 고친 인자로 처음부터 간다(입장 확인·leakGuard 도 고친 것을 본다). Rust 가 답하지 못하면 원래 거절이다 —
+    // 넘기는 것은 고치지 않은 원래 바이트라서다.
+    let Some(fixed) = repaired(&v) else {
+        return Some(refused);
+    };
+    Some(
+        serve_checked(ci, headers, fixed, served, answer, pre)
+            .await
+            .unwrap_or(refused),
+    )
+}
+
+/// 거절될 `tools/call` 의 인자를 고친 요청([`super::zod_gate::repair`]). 고칠 수 없으면 `None`.
+fn repaired(v: &serde_json::Value) -> Option<serde_json::Value> {
+    let name = v.pointer("/params/name")?.as_str()?;
+    let args = super::zod_gate::repair(name, v.pointer("/params/arguments")?)?;
+    let mut v = v.clone();
+    *v.pointer_mut("/params/arguments")? = args;
+    Some(v)
+}
+
+/// 인자 검증을 지난 요청 — [`serve_pre`] 의 나머지(갈림 → 앞부분 → 입장 확인 → 도구).
+async fn serve_checked(
+    ci: ConnectInfo<SocketAddr>,
+    headers: &axum::http::HeaderMap,
+    v: serde_json::Value,
+    served: &[&str],
+    answer: &Answer<'_>,
+    pre: &Pre<'_>,
+) -> Option<Response<Body>> {
     if served.is_empty() {
         return None;
     }

@@ -99,6 +99,11 @@ const p2OperatorToServer = [
   { type: 'work.pull', requestId: 'q5', slotGeneration: 3, max: 2, leaseSecs: 120, agents: [ID] },
   { type: 'work.pull', requestId: 'q6', slotGeneration: 0, max: 1 },
   { type: 'account.pools', accountPools: { 'claude-code': ['work', 'home'], codex: [] } },
+  { type: 'usage.report', enabled: true, pools: [{ harness: 'claude-code', pool: 'work', complete: true, accounts: [
+    { account: 'a1', label: 'Org-Lime', sameAs: '0123456789abcdef', readAtMs: 1767225600000, session: { usedPercent: 22, resetsAtMs: null }, weekly: { usedPercent: 75.5, resetsAtMs: 1767225600000 }, modelWeekly: [{ label: 'Model', window: { usedPercent: 3, resetsAtMs: null } }] },
+    { account: 'a2', readAtMs: null, error: 'signed_out' },
+  ] }] },
+  { type: 'usage.report', enabled: false, pools: [] },
   { type: 'runner.announce', runnerId: RUNNER, sessions: [session] },
   { type: 'runner.announce', runnerId: RUNNER, sessions: [], caps: ['interactive'] as unknown as Extract<OperatorToServerFrame, { type: 'runner.announce' }>['caps'] },
   { type: 'session.started', runnerId: RUNNER, session },
@@ -145,6 +150,7 @@ const p2ServerToOperator = [
   { type: 'work.pulled', requestId: 'q5', works: [{ workId: ID, agentId: ID, channelId: ID, threadRootId: ID, rootId: ID, attempts: 1, leaseExpiresAt: '2026-01-01T00:00:00.000Z' }] },
   { type: 'work.pulled', requestId: 'q6', works: [], error: 'work_pull_disabled' },
   { type: 'work.nudge', agentId: ID },
+  { type: 'usage.upload', enabled: false },
 ] satisfies ServerToOperatorFrame[];
 
 // ── P3 앱(Tauri) ↔ 오퍼레이터 소켓 — 봉투. 요청별 payload 타입은 S2 앞 PR 에서 Rust 로 옮긴다. ─────────────

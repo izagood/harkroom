@@ -139,6 +139,7 @@ mod tests {
         "DELETE /operators/{id}",
         "PATCH /operators/{id}",
         "DELETE /operators/{id}/device-key",
+        "PUT /operators/{id}/usage-upload",
         "PUT /settings/agent-defaults",
         "PUT /settings/agent-limits",
         "PUT /settings/memory-cleanup",
@@ -355,6 +356,7 @@ mod tests {
             "가입·로그인과 사람 계정. 에이전트 계정으로는 할 수 없다.",
             &[
                 "DELETE /accounts/me",
+                "PUT /accounts/me/provider-usage/notice",
                 "PUT /auth/device-key",
                 "POST /auth/device-key/challenge",
                 "DELETE /auth/devices/{id}",

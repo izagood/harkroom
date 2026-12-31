@@ -135,7 +135,7 @@ async fn main() {
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
     harkroom_server::core::search_rest::warn_if_c_ctype(&pool).await;
-    enable_search_table(&pool).await;
+    let search_worker = enable_search_table(&pool).await;
     // 감사 `ip` 규칙 — TS `TRUST_PROXY` 와 같은 꼴. 모르는 값이면 기동하지 않는다(TS 와 같다).
     let trust =
         match harkroom_server::trust_proxy::parse(std::env::var("TRUST_PROXY").ok().as_deref()) {
@@ -4719,6 +4719,18 @@ async fn main() {
             ),
         }
     }
+    // 멈춘 일(344) — 표·권한이 없으면 스위치 `HARKROOM_STALLED_WORK` 를 켜도 적지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::stalled_work;
+        match write::missing_in(w, stalled_work::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => stalled_work::enable(),
+            Ok(m) => eprintln!("front: stalled work not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: stalled work not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 되풀이 실패 세기(315) — 표·권한이 없으면 스위치 `HARKROOM_FAILURE_REPEAT` 를 켜도 세지 않는다.
     if let Some(w) = &state.write {
         use harkroom_server::core::failure_repeat;
@@ -7384,7 +7396,7 @@ async fn main() {
     // C5b — 서버 루프(예약 깨움 등). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     // 스위치와 프로세스 허브를 모두 맞춘 뒤, 요청을 받기 전에 띄운다. 위에서 새로 켜는 것은 이 줄보다 앞에 둔다(`startup_order_tests`).
     if has_write {
-        spawn_loops(embedder).await;
+        spawn_loops(embedder, search_worker).await;
     }
     if let Some((gate, post)) = switch_trial_loop {
         harkroom_server::loops::switch_trial::spawn(gate, post);
@@ -8814,59 +8826,60 @@ async fn run_message_search_tool() {
     std::process::exit(code);
 }
 
-/// 검색이 새 표를 읽게 한다 — 스위치가 켜져 있고 준비가 됐을 때만. 아니면 옛 검색에 남는다(기동은 막지 않는다).
-async fn enable_search_table(pool: &sqlx::PgPool) {
+/// 검색이 새 표를 읽게 한다 — 스위치(없으면 DB 의 기본값)가 새 표를 가리키고 준비가 됐을 때만. 아니면 옛 검색에 남는다(기동은 막지
+/// 않는다). 검색 표의 뒤쪽 작업을 띄울지를 돌려준다.
+async fn enable_search_table(pool: &sqlx::PgPool) -> bool {
     use harkroom_server::core::search_table as st;
     use harkroom_server::loops::message_search as ms;
-    st::enable(
-        pool,
-        std::env::var(st::READ_ENV).ok().as_deref(),
-        ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()),
-    )
-    .await;
+    let by_default = st::table_by_default(pool).await;
+    let worker = ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref(), by_default);
+    let switch = std::env::var(st::READ_ENV).ok();
+    st::enable(pool, switch.as_deref(), worker, by_default).await;
+    worker
 }
 
-/// 검색 표의 뒤쪽 작업 — 스위치가 켜져 있을 때만. 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
-async fn spawn_message_search(url: &str) {
+/// 검색 표의 뒤쪽 작업 — `on` 일 때만([`enable_search_table`]). 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
+async fn spawn_message_search(url: &str, on: bool) {
     use harkroom_server::loops::message_search as ms;
-    if !ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()) {
+    if !on {
         eprintln!("front: loop message.search off");
         return;
     }
-    let pool = match db_trace::options(url, "hk-search") {
-        Ok(o) => {
-            db_trace::with_work(loop_pool_options(1), "hk-search")
-                .connect_with(o)
-                .await
-        }
-        Err(e) => Err(e),
-    };
-    let pool = match pool {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "front: loop message.search off — connect failed ({})",
-                db_trace::kind(&e)
-            );
-            return;
-        }
-    };
-    match write::missing_in(&pool, ms::PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
+    match open_message_search(url).await {
+        Ok(pool) => {
             eprintln!("front: loop message.search on");
             ms::spawn(pool);
         }
-        Ok(m) => eprintln!("front: loop message.search off — missing privileges {m:?}"),
-        Err(e) => eprintln!(
-            "front: loop message.search off — privilege check failed ({})",
-            db_trace::kind(&e)
-        ),
+        Err(why) => {
+            let source = harkroom_server::core::search_table::source();
+            eprintln!("{}", ms::off_line(source, &why));
+        }
+    }
+}
+
+/// 검색 표의 뒤쪽 작업이 쓸 풀 — 연결과 권한을 확인한다. 안 되면 까닭을 돌려준다.
+async fn open_message_search(url: &str) -> Result<sqlx::PgPool, String> {
+    use harkroom_server::loops::message_search as ms;
+    let pool = async {
+        db_trace::with_work(loop_pool_options(1), "hk-search")
+            .connect_with(db_trace::options(url, "hk-search")?)
+            .await
+    }
+    .await
+    .map_err(|e| format!("connect failed ({})", db_trace::kind(&e)))?;
+    match write::missing_in(&pool, ms::PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => Ok(pool),
+        Ok(m) => Err(format!("missing privileges {m:?}")),
+        Err(e) => Err(format!("privilege check failed ({})", db_trace::kind(&e))),
     }
 }
 
 /// 서버 루프 전용 풀(문지기·sweep)을 따로 연다 — 루프 tick 은 문지기 연결 1 + sweep 연결 1 + 이벤트 연결 1 을 쓰는데 쓰기 풀은
 /// 요청과 나눠 쓴다. 이 풀이 막혀도 요청은 막히지 않는다. 권한([`loops::wake::WAKE_PRIVILEGES`])이 모자라면 띄우지 않는다(TS 에 남는다).
-async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
+async fn spawn_loops(
+    embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>,
+    search_worker: bool,
+) {
     use harkroom_server::loops::{
         bg, bg_produce, delegation_deadline, delegation_stuck, mandate_idle, memory_embed,
         outbox_prune, permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
@@ -8877,7 +8890,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     else {
         return;
     };
-    spawn_message_search(&url).await;
+    spawn_message_search(&url, search_worker).await;
     // 풀 둘 — 문지기(잠금) 연결 전용 `gate` 와 sweep 이 쓰는 `pool`. 잠금 연결을 쥔 채 같은 풀에서 sweep 연결을 빌리면 루프가 겹칠 때
     // 풀이 바닥나 sweep 이 acquire 시한에 걸린다. gate 는 루프 수만큼(한 루프는 tick 하나에 잠금 연결 하나), pool 은 sweep 몫(wake 는
     // 한 건 트랜잭션 + 커밋 뒤 이벤트 = 2).
@@ -9026,6 +9039,8 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     }
     // 막힘 훑기 — 권한과 스위치는 돌 때마다 `core::delegation_stuck::on` 이 본다. 꺼져 있으면 아무 문장도 돌지 않는다.
     delegation_stuck::spawn(gate.clone(), pool.clone());
+    // 멈춘 일 훑기 — 권한과 스위치는 돌 때마다 `core::stalled_work::on` 이 본다.
+    harkroom_server::loops::stalled_work::spawn(gate.clone(), pool.clone());
     // 되풀이 실패 훑기 — 권한과 스위치는 돌 때마다 `core::failure_repeat::on` 이 본다.
     harkroom_server::loops::failure_repeat::spawn(gate.clone(), pool.clone());
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
@@ -9036,6 +9051,18 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
         }
         Ok(m) => eprintln!("front: loop outbox.prune off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop outbox.prune off — privilege check failed: {e}"),
+    }
+    // 구독 사용량의 7일 보관 — 스위치 없이 늘 지운다. 문지기 이름 `provider.usage`.
+    {
+        use harkroom_server::loops::provider_usage as pu;
+        match write::missing_in(&pool, pu::PRUNE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                eprintln!("front: loop provider.usage on");
+                pu::spawn(gate.clone(), pool.clone());
+            }
+            Ok(m) => eprintln!("front: loop provider.usage off — missing privileges {m:?}"),
+            Err(e) => eprintln!("front: loop provider.usage off — privilege check failed: {e}"),
+        }
     }
     // decision 4 — avcs 투영(lease·커서·상태 줄). 문지기 이름 `projection`(줄이 없으면 `rust` — 돈다; 바인딩된 repo 가 없으면 할 일이 없다).
     {
@@ -9315,7 +9342,7 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
 /// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
-/// | 쓰기, 검색 표 작업을 켰을 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on`) | 위에 1 더 | 27 | 54 |
+/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 27 | 54 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·
@@ -9381,6 +9408,7 @@ mod loop_pool_tests {
             permission_expire::PERMISSION_EXPIRE_SWEEP_INTERVAL,
             delegation_deadline::DELEGATION_SWEEP_INTERVAL,
             delegation_stuck::DELEGATION_STUCK_INTERVAL,
+            stalled_work::STALLED_WORK_INTERVAL,
             failure_repeat::FAILURE_REPEAT_INTERVAL,
             outbox_prune::OUTBOX_PRUNE_INTERVAL,
             projection::POLL,

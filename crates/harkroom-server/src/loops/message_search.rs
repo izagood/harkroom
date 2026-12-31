@@ -1,13 +1,15 @@
 //! 검색 표(`message_search`, 298)를 글 저장 밖에서 고치는 뒤쪽 작업과, 옛 글을 그 표로 옮기는 손 도구.
 //!
 //! - 글이 바뀌면 DB 트리거가 `message_search_queue` 에 글 번호 한 줄을 넣는다(서버 판과 무관). [`step`] 이 글 하나를 처리한다.
-//! - **기본 꺼짐**: `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 뜬다. 꺼져 있어도 글 저장은 그대로고 대기줄만 쌓인다.
+//! - `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때 뜬다. 값이 없으면 처음부터 검색 표로 찾는 새 DB(312)에서만 뜬다. 꺼져 있어도 글 저장은
+//!   그대로고 대기줄만 쌓인다.
 //! - 한 번에 하나: 처리·복사 트랜잭션은 맨 앞에서 같은 advisory 잠금([`LOCK_KEY`])을 잡는다. 트랜잭션 잠금이라 파드가 죽으면 함께
 //!   풀리고, 그 트랜잭션의 쓰기와 대기줄 지우기도 함께 되돌아간다 — 빠지는 글이 없다. 문지기(`run_gated`)는 쓰지 않는다.
 //! - 본문은 잠금과 대기줄 읽기 **뒤의 문장**에서 읽는다(READ COMMITTED). 그래서 본 줄보다 오래된 본문을 쓰는 일이 없고, 읽은 뒤의
 //!   편집은 새 줄로 남아 다음에 처리된다. `message` 줄은 잠그지 않는다 — 편집이 기다리지 않는다.
 //! - 한 글이 [`MAX_ATTEMPTS`] 번 실패하면 건너뛰고 로그에 `ALERT` 를 남긴다. 로그에는 글 번호와 SQLSTATE 만 싣는다(본문 없음).
 //! - 운영 절차: `docs/operations.md` 14절.
+use crate::core::mcp::search::Source;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 
@@ -71,8 +73,23 @@ const BACKLOG_SQL: &str = "select count(*) filter (where failed_at is null), \
      coalesce(extract(epoch from now() - min(enqueued_at) filter (where failed_at is null)), 0)::bigint \
      from message_search_queue";
 
-pub fn worker_enabled(v: Option<&str>) -> bool {
-    v.map(str::trim) == Some("on")
+/// `by_default` 는 값이 없을 때의 답이다(`core::search_table::table_by_default`).
+pub fn worker_enabled(v: Option<&str>, by_default: bool) -> bool {
+    match v.map(str::trim) {
+        None | Some("") => by_default,
+        Some(v) => v == "on",
+    }
+}
+
+/// 켜야 할 작업을 못 띄웠을 때의 기동 로그 한 줄. 검색이 새 표를 읽고 있으면 `ALERT` 다 — 대기줄을 줄일 작업이 없어 검색이 점점
+/// 느려진다. 옛 검색이면 대기줄만 쌓이므로 알리기만 한다.
+pub fn off_line(source: Source, why: &str) -> String {
+    match source {
+        Source::Table => format!(
+            "front: ALERT loop message.search off — {why}; search reads message_search, so it slows down as the queue grows (docs/operations.md 14-1)"
+        ),
+        Source::Message => format!("front: loop message.search off — {why}"),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -441,9 +458,12 @@ mod tests {
     #[test]
     fn worker_is_opt_in() {
         for v in [None, Some(""), Some("1"), Some("off")] {
-            assert!(!worker_enabled(v), "{v:?}");
+            assert!(!worker_enabled(v, false), "{v:?}");
         }
-        assert!(worker_enabled(Some("on")));
+        assert!(worker_enabled(Some("on"), false));
+        // 새 DB — 값이 없으면 켜지고, 끈다고 적으면 꺼진다.
+        assert!(worker_enabled(None, true) && worker_enabled(Some(""), true));
+        assert!(!worker_enabled(Some("off"), true));
     }
 
     #[test]

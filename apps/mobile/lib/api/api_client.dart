@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'provider_usage.dart';
 import 'setting_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
@@ -863,6 +864,16 @@ class ApiClient {
       _send('PATCH', '/saved/$messageId', body: {'state': state.name});
 
   Future<void> unsaveMessage(String messageId) => _send('DELETE', '/saved/$messageId');
+
+  // ── AI 사용량 ─────────────────────────────────────────────────────────
+
+  /// 내 기기들의 AI 구독 사용량. 이 기능이 없는 옛 서버는 404 다.
+  Future<ProviderUsage> providerUsage() async =>
+      ProviderUsage.fromJson(_obj(await _send('GET', '/accounts/me/provider-usage')));
+
+  /// 올리기 전 안내를 확인했다고 적는다 — 이 커뮤니티의 켜 둔 내 기기가 모두 올리기 시작한다.
+  Future<void> confirmUsageNotice() =>
+      _send('PUT', '/accounts/me/provider-usage/notice', body: {'confirmed': true});
 
   // ── 소켓 ──────────────────────────────────────────────────────────────
 

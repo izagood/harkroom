@@ -10,6 +10,8 @@ use harkroom_server::core::mcp::search::{Source, golden_sql};
 use serde_json::Value;
 use sqlx::PgPool;
 
+mod common;
+
 /// 시드 모양.
 const ROWS: i64 = 100_000;
 /// 뿌리 수(5%) — 나머지 95% 가 답글.
@@ -113,6 +115,7 @@ async fn scale_explain_buffers_within_budget() {
         return;
     };
     let db = PgPool::connect(&url).await.unwrap();
+    common::old_search::restore(&db).await;
     let started = std::time::Instant::now();
     let me = one(&db, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "sc_human").await;
     let bot = one(

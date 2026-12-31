@@ -205,6 +205,50 @@ async fn states_activity_and_expired_grants() {
     assert_eq!(v["recentThreads"].as_array().unwrap().len(), 2, "{raw}");
     assert!(raw.contains("aa-hidden-title"), "{raw}");
 
+    // ---- 첫 글이 지워진 스레드: 지금 하는 일의 줄은 남고 제목·발췌만 빠진다 ----
+    let titles = |v: &Value| {
+        let mut t: Vec<(String, Value, Value)> = v["working"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["thread"])
+            .map(|t| {
+                (
+                    t["channelName"].as_str().unwrap().to_string(),
+                    t["title"].clone(),
+                    t["excerpt"].clone(),
+                )
+            })
+            .collect();
+        t.sort_by(|a, b| a.0.cmp(&b.0));
+        t
+    };
+    let row = |n: &str, t: Value, e: Value| (n.to_string(), t, e);
+    let open_row = row("aa-open", json!("aa-open-title"), json!("aa-open-body"));
+    assert_eq!(
+        titles(&v),
+        [
+            row(
+                "aa-hidden",
+                json!("aa-hidden-title"),
+                json!("aa-hidden-body")
+            ),
+            open_row.clone(),
+        ]
+    );
+    sqlx::query("update message set deleted_at = now() where channel_id = $1::uuid and thread_root_id is null")
+        .bind(&hidden)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, v, raw) = call(&base, Method::GET, &path, "aa-alice").await;
+    assert_eq!(
+        titles(&v),
+        [row("aa-hidden", Value::Null, Value::Null), open_row],
+        "{raw}"
+    );
+    assert_eq!(v["recentThreads"].as_array().unwrap().len(), 1, "{raw}");
+
     // ---- 만료된 허락 지우기 ----
     for (cap, scope, expires) in [
         ("tool.allow", "old-1", "now() - interval '1 day'"),
