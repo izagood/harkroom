@@ -116,8 +116,13 @@ pub mod claude {
         }
     }
 
-    pub fn always_args(_mode: TurnMode) -> Vec<String> {
-        Vec::new()
+    /// 멘션 턴은 계정과 작업 폴더의 설정만 읽는다. 허락과 hook 은 [`permission_rules`] 가 `--settings` 로 따로 주므로 그대로 산다.
+    /// 백그라운드 회차와 리뷰 포크도 이 argv 에서 만들어져 같다. 사람이 직접 여는 터미널은 바꾸지 않는다.
+    pub fn always_args(mode: TurnMode) -> Vec<String> {
+        match mode {
+            TurnMode::Mention => v(&["--setting-sources", "user,project"]),
+            TurnMode::Interactive => Vec::new(),
+        }
     }
 
     /// 꺼짐도 플래그로 말한다(계정 기억으로 스스로 켜지는 것을 막는다).
@@ -1002,6 +1007,15 @@ mod tests {
             claude::prompt("지시", Some("/x/sp")).unwrap(),
             ["--append-system-prompt-file", "/x/sp"]
         );
+    }
+
+    #[test]
+    fn claude_mention_names_its_setting_sources() {
+        assert_eq!(
+            claude::always_args(TurnMode::Mention),
+            ["--setting-sources", "user,project"]
+        );
+        assert!(claude::always_args(TurnMode::Interactive).is_empty());
     }
 
     #[test]
