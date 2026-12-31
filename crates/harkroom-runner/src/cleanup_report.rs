@@ -388,6 +388,9 @@ pub fn delete_thread(
         return DeleteOutcome::Absent;
     };
     let ws = Path::new(&rec.workspace_dir);
+    if std::fs::symlink_metadata(ws).is_ok_and(|m| m.is_symlink()) {
+        return DeleteOutcome::Refused;
+    }
     if let Some(root) = thread_root(workspace_base_dir, ws) {
         match kind_of(&root) {
             Kind::Other => {}

@@ -28,9 +28,14 @@ const TRASH: &str = ".removing";
 /// 남기는 까닭(러너 로그에 적는다).
 pub type Why = &'static str;
 
-/// 스레드 폴더의 뿌리 — `workspace_base_dir` 바로 아래 이름. 이름으로만 정한다.
+/// 스레드 폴더의 뿌리 — `workspace_base_dir` 바로 아래 이름. 실제 경로로 견주고, 폴더가 이미 없으면 적힌 글자로 견준다.
 pub fn thread_root(base: &Path, workspace_dir: &Path) -> Option<PathBuf> {
-    let rel = workspace_dir.strip_prefix(base).ok()?;
+    let real = (fs::canonicalize(base), fs::canonicalize(workspace_dir));
+    let rel = match &real {
+        (Ok(b), Ok(w)) => w.strip_prefix(b),
+        _ => workspace_dir.strip_prefix(base),
+    }
+    .ok()?;
     if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
@@ -241,6 +246,7 @@ fn inspect(root: &Path, refs: &Path, limit: Duration) -> Result<(), Why> {
     if !git(root, &status, Stdio::null(), limit)?.is_empty() {
         return Err("커밋하지 않은 변경이 있다");
     }
+    submodules_untouched(root, limit)?;
     // 뒤의 `--not` 은 앞의 것을 되돌린다 — 표준 입력의 `^` 를 뒤집어 읽는 git 이 있다.
     let left = [
         "rev-list",
@@ -257,6 +263,43 @@ fn inspect(root: &Path, refs: &Path, limit: Duration) -> Result<(), Why> {
         return Err("push 하지 않은 커밋이 있다");
     }
     no_other_repo(root, limit)
+}
+
+/// 서브모듈 자리가 커밋 그대로이고 그 폴더가 비어 있는가. 서브모듈 안에서 git 을 돌리지 않는다.
+fn submodules_untouched(root: &Path, limit: Duration) -> Result<(), Why> {
+    const CHANGED: Why = "서브모듈 자리에 변경이 있다";
+    let staged = [
+        "diff-index",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--ignore-submodules=none",
+        "HEAD",
+    ];
+    if !git(root, &staged, Stdio::null(), limit)?.is_empty() {
+        return Err(CHANGED);
+    }
+    let files = git(root, &["ls-files", "-s", "-z"], Stdio::null(), limit)?;
+    for line in files
+        .split(|b| *b == 0)
+        .filter(|l| l.starts_with(b"160000 "))
+    {
+        let path = line
+            .splitn(2, |b| *b == b'\t')
+            .nth(1)
+            .and_then(|p| std::str::from_utf8(p).ok())
+            .ok_or(CHANGED)?;
+        match fs::read_dir(root.join(path)) {
+            Ok(d) => {
+                if d.count() > 0 {
+                    return Err(CHANGED);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return Err(CHANGED),
+        }
+    }
+    Ok(())
 }
 
 /// 시작 목록을 꼴까지 보고 처음으로 되감아 돌려준다.
@@ -352,9 +395,11 @@ fn known(key: &str, value: &str) -> bool {
         "core.symlinks" => cfg!(windows) || value == "true",
         "remote.origin.url" => value.is_empty() || remote_host_url(value),
         "remote.origin.fetch" => value == "+refs/heads/*:refs/remotes/origin/*",
+        // `gh` 가 적는 기본 저장소·기준 브랜치.
+        "remote.origin.gh-resolved" => true,
         _ => {
             key.starts_with("branch.")
-                && [".remote", ".merge", ".rebase"]
+                && [".remote", ".merge", ".rebase", ".gh-merge-base"]
                     .iter()
                     .any(|e| key.ends_with(e))
         }

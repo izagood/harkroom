@@ -150,6 +150,56 @@ fn keeps_changes() {
     f.keeps("커밋하지 않은 변경이 있다");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_same_folder_is_checked_however_it_is_written() {
+    let f = fx("spelling");
+    let link = f.top.join("link");
+    std::os::unix::fs::symlink(&f.base, &link).unwrap();
+    let name = f.root.file_name().unwrap();
+    let dots = f.base.join("..").join(f.base.file_name().unwrap());
+    fs::write(f.root.join("new.txt"), "x").unwrap();
+    for written in [link.join(name), dots.join(name), f.root.join("sub/..")] {
+        f.record(&written);
+        f.keeps("커밋하지 않은 변경이 있다");
+        note_use(&f.base, &written).unwrap();
+        f.keeps("최근에 쓴 폴더다");
+        age(&f.refs, IDLE * 2);
+    }
+    // 뿌리를 링크로 적었을 때.
+    f.record(&f.root);
+    assert_eq!(
+        delete_thread(&f.store, &link, &[], KEY, &|| false),
+        DeleteOutcome::Kept("커밋하지 않은 변경이 있다")
+    );
+    // 폴더 자체가 링크면 손대지 않는다.
+    let alias = f.base.join("harkroom-a-22222222-git");
+    std::os::unix::fs::symlink(&f.root, &alias).unwrap();
+    f.record(&alias);
+    assert_eq!(f.delete(&|| false), DeleteOutcome::Refused);
+    fs::remove_file(&alias).unwrap();
+    fs::remove_file(f.root.join("new.txt")).unwrap();
+    f.record(&link.join(name));
+    f.deletes();
+}
+
+#[test]
+fn keeps_submodule_changes() {
+    let why = "서브모듈 자리에 변경이 있다";
+    let f = fx("submodule");
+    let start = sh(&f.root, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{start},m");
+    sh(&f.root, &["update-index", "--add", "--cacheinfo", &link]);
+    f.keeps(why);
+    let c = f.commit(&f.root);
+    sh(&f.root, &["update-ref", "refs/remotes/origin/mine", &c]);
+    fs::create_dir_all(f.root.join("m")).unwrap();
+    fs::write(f.root.join("m/x"), "x").unwrap();
+    f.keeps(why);
+    fs::remove_file(f.root.join("m/x")).unwrap();
+    f.deletes();
+}
+
 #[test]
 fn keeps_commits_wherever_they_are_named() {
     let why = "push 하지 않은 커밋이 있다";
@@ -237,6 +287,18 @@ fn keeps_a_folder_with_unknown_settings() {
         );
         f.keeps("모르는 저장소 설정이 있다");
         fs::write(&config, was).unwrap();
+    }
+    f.deletes();
+}
+
+#[test]
+fn settings_written_by_gh_are_known() {
+    let f = fx("gh");
+    for (k, v) in [
+        ("remote.origin.gh-resolved", "base"),
+        ("branch.mine.gh-merge-base", "main"),
+    ] {
+        sh(&f.root, &["config", k, v]);
     }
     f.deletes();
 }
