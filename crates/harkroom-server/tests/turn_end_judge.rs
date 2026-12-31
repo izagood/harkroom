@@ -1843,6 +1843,19 @@ async fn roots_of_stopped_turns_are_settled_once_nothing_is_left() {
     finish(&t).await;
     assert_eq!(settle().await, 0);
     assert_eq!(st(e.state(&t.work).await), open());
+    // 에이전트가 쓴 글이 턴 없이 읽혔다 — 글에 적힌 시킨 사람으로 가른다.
+    for (by, closes) in [(Some(&e.human), true), (Some(&guest), false), (None, false)] {
+        let t = ready(None).await;
+        asked(&t.lease, &e.human).await;
+        let m = joined(&t, &other).await;
+        e.noted(&m, by).await;
+        e.read(&e.agent, &m).await;
+        stop(&t, REQ).await;
+        finish(&t).await;
+        assert_eq!(settle().await, usize::from(closes), "{by:?}");
+        let want = if closes { canceled() } else { open() };
+        assert_eq!(st(e.state(&t.work).await), want, "{by:?}");
+    }
 
     // ⑦ 아직 턴이 되지 않은 깨움 — 라우팅 사건이 없어도 기다리고, 처리되면 닫는다.
     let far = e.turn().await;
@@ -1894,6 +1907,176 @@ async fn roots_of_stopped_turns_are_settled_once_nothing_is_left() {
         e.read(&e.agent, &line).await;
         assert_eq!(settle().await, 1, "{reason}");
         assert_eq!(st(e.state(&t.work).await), canceled(), "{reason}");
+    }
+}
+
+impl Env {
+    /// 글에 적힌 시킨 사람 두 칸.
+    async fn noted(&self, message: &str, by: Option<&String>) {
+        sqlx::query(
+            "update message set principal_account_id = $2::uuid, shadow_principal_id = $2::uuid, \
+                    shadow_principal_branch = 'same' where id = $1::uuid",
+        )
+        .bind(message)
+        .bind(by)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+}
+
+/// 멈춘 턴의 끝에서 뿌리를 닫는 때 — 시킨 본인의 멈춤은 그 사람만의 작업을, 소유자·admin 의 멈춤은 가리지 않고 닫는다.
+#[tokio::test]
+async fn a_stopped_turn_closes_its_root_at_turn_end() {
+    use harkroom_server::core::turn_end_judge::{Skip, TURN_CLOSE_PRIVILEGES};
+    use harkroom_server::core::work_route::route_with_mode;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&w, TURN_CLOSE_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let human = one(&admin, HUMAN, &["tejst_te_human"]).await;
+    let guest = one(&admin, HUMAN, &["tejst_te_guest"]).await;
+    let agent = one(&admin, AGENT, &["tejst_te_agent"]).await;
+    let other = one(&admin, AGENT, &["tejst_te_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "tejst-te-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tejst-te", &human],
+    )
+    .await;
+    let e = Env {
+        admin,
+        w,
+        human,
+        agent,
+        op,
+        ch,
+        mode: Mode::On,
+    };
+    // 임대의 시킨 사람 — 두 칸이 다 있어야 안다.
+    let asked = async |lease: &str, who: Option<&String>| {
+        sqlx::query("update secret_turn_lease set principal_account_id = coalesce($2::uuid, principal_account_id), shadow_principal_id = $2::uuid where id = $1::uuid")
+            .bind(lease)
+            .bind(who)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+    };
+    let stop = async |who: &str, t: &Turn, extra: &str| {
+        sqlx::query(
+            "insert into audit_log(action, actor_id, actor_handle, target, detail) \
+             values ('agent.turn.canceled', $1::uuid, 'x', $2, \
+                     jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text) || $5::jsonb)",
+        )
+        .bind(who)
+        .bind(&e.agent)
+        .bind(&e.ch)
+        .bind(&t.cause)
+        .bind(extra)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    };
+    // 첫 사람의 턴이 있는 작업에 글을 하나 더 보낸다.
+    let joined = async |t: &Turn, who: &str| {
+        let m = e.reply(&t.cause, who, "{}", &e.agent).await;
+        let routed = route_with_mode(&e.w, &m, std::slice::from_ref(&e.agent), true)
+            .await
+            .unwrap();
+        assert_eq!(routed[0].0, t.work);
+        m
+    };
+    let first = async || {
+        let t = e.turn().await;
+        e.read(&e.agent, &t.cause).await;
+        asked(&t.lease, Some(&e.human)).await;
+        t
+    };
+    let check = async |t: &Turn, j: Judged, closes: bool, why: &str| {
+        assert_eq!(
+            j.close.map(|c| (c.by, c.state)),
+            Some(("canceled", "canceled")),
+            "{why}"
+        );
+        let skip = (!closes).then_some(Skip::Shared);
+        assert_eq!((j.closed, j.skip), (closes, skip), "{why}");
+        let want = if closes { "canceled" } else { "open" };
+        assert_eq!(e.state(&t.work).await, (want.to_owned(), closes), "{why}");
+    };
+    const REQ: &str = r#"{"via":"requester"}"#;
+    const PASSED: &str = r#"{"stoppedBy":"requester"}"#;
+
+    // ① 그 사람만의 작업.
+    for extra in [REQ, PASSED, "{}"] {
+        let t = first().await;
+        stop(&e.human, &t, extra).await;
+        check(&t, e.finish(&t).await, true, extra).await;
+    }
+
+    // ② 같은 작업에서 두 사람의 턴이 돌았고, 뒤의 턴이 멈췄다. `(뒤 턴을 시킨 사람, 앞 턴을 시킨 사람을 아는가, 감사 줄, 닫는가)`
+    for (who, known, extra, closes) in [
+        (&guest, true, REQ, false),
+        (&guest, true, PASSED, false),
+        (&e.human, true, REQ, true),
+        (&e.human, false, REQ, false),
+        // 소유자·admin 의 멈춤.
+        (&guest, true, "{}", true),
+        (&e.human, false, "{}", true),
+    ] {
+        let t = first().await;
+        if !known {
+            asked(&t.lease, None).await;
+        }
+        assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+        let m = joined(&t, who).await;
+        let (l, k) = e.lease(&e.agent, &m).await;
+        e.read(&e.agent, &m).await;
+        asked(&l, Some(who)).await;
+        stop(who, &t, extra).await;
+        assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
+        let j = judge_with(&e.w, &l, &e.agent, e.mode)
+            .await
+            .unwrap()
+            .expect("judged");
+        check(&t, j, closes, &format!("{} {known} {extra}", who == &guest)).await;
+    }
+
+    // ③ 도는 턴에 글이 턴 없이 읽혔다. `(쓴 계정, 글에 적힌 시킨 사람, 감사 줄, 닫는가)`
+    for (author, by, extra, closes) in [
+        (&e.human, None, REQ, true),
+        (&guest, None, REQ, false),
+        (&guest, None, "{}", true),
+        (&other, Some(&e.human), REQ, true),
+        (&other, Some(&guest), REQ, false),
+        (&other, None, REQ, false),
+        (&other, Some(&guest), "{}", true),
+    ] {
+        let t = first().await;
+        let m = joined(&t, author).await;
+        e.read(&e.agent, &m).await;
+        if author == &other {
+            e.noted(&m, by).await;
+        }
+        stop(&e.human, &t, extra).await;
+        let why = format!("{author} {by:?} {extra}");
+        check(&t, e.finish(&t).await, closes, &why).await;
     }
 }
 
