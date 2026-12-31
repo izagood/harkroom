@@ -3485,6 +3485,13 @@ export type WsServerEvent =
   | { type: 'saved.changed'; messageId: string; state: 'open' | 'done' | null; accountId: string }
   /** 오퍼레이터가 등록·폐기·접속·단절됐다(스펙 2026-09-20 §4). 목록을 다시 읽으라는 신호다. */
   | { type: 'operator.changed'; operatorId: string; audience: 'all' | string[] }
+  /**
+   * 내 기기의 구독 사용량이나 「사용량 올리기」가 바뀌었다. **신호뿐이다** — 값과 이름은 싣지 않고 기기 주인에게만 간다.
+   * 화면은 `GET /accounts/me/provider-usage` 를 다시 부른다. 올리기 전 안내를 확인했을 때(`noticeConfirmed`)는 기기 하나의 일이
+   * 아니라서 `operatorId` 가 없다.
+   */
+  | { type: 'usage.changed'; operatorId: string; uploadSwitched?: true; audience: string[] }
+  | { type: 'usage.changed'; operatorId?: undefined; noticeConfirmed: true; audience: string[] }
   /** 에이전트의 배정이 바뀌었다(§3). 화면은 그 에이전트 하나만 다시 읽는다. */
   | { type: 'agent_assignment.changed'; agentId: string; audience: 'all' }
   /** grant 나 역할이 바뀌었다(§6). 그 계정의 화면 게이트가 다시 서야 한다. */

@@ -123,6 +123,7 @@ pub mod turn_tool_hide;
 pub mod turn_uploads;
 pub mod update;
 pub mod usage_meter;
+pub mod usage_upload;
 pub mod wake_forward;
 pub mod wipe;
 pub mod work_claims;

@@ -212,9 +212,15 @@ async fn each_line_kind_names_its_devices() {
     let all = [a.as_str(), b.as_str(), theirs.as_str()];
     use Verdict::*;
 
-    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 배정 기기에서 돈 기록이 있어야 그 기기로 본다.
+    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 어디서도 돈 적이 없으면 배정 기기, 돈 적이 있으면 거기서 돈 기록이 있어야 한다.
     let fresh = agent(&pool, "rds-fresh", &me).await;
+    assert_eq!(got(&pool, &fresh, false, &all).await, [None, None, None]);
     assign(&pool, &fresh, &a, &me).await;
+    assert_eq!(
+        got(&pool, &fresh, false, &all).await,
+        [Some(Same), None, None]
+    );
+    ran(&pool, &fresh, &b, &me, "rds-ran-fresh-b").await;
     assert_eq!(
         got(&pool, &fresh, false, &all).await,
         [Some(Unknown), None, None]
@@ -437,6 +443,63 @@ async fn turned_on_the_lines_alone_open_auth_and_relay() {
     assert_eq!(both().await, (true, false));
     drop_line(&pool, &ag, &p).await;
     assert_eq!(both().await, (false, false));
+}
+
+/// 새 에이전트는 돈 기록이 없다 — 켠 뒤에도 배정된 기기가 첫 일을 잡아야 한다(못 잡으면 기록도 영영 서지 않는다).
+#[tokio::test]
+async fn turned_on_a_new_agent_claims_its_first_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdn-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdn-a").await,
+        device(&pool, &me, "rdn-b").await,
+    );
+    // 만들 때 심는 줄(기기가 안 적힌 로그인)이 있는 에이전트와, 심기가 꺼진 서버가 만든 줄 없는 에이전트.
+    let seeded = agent(&pool, "rdn-seeded", &me).await;
+    let mut conn = pool.acquire().await.unwrap();
+    harkroom_server::core::exec_credential::seed_created_in(&mut conn, &seeded, &me)
+        .await
+        .unwrap();
+    drop(conn);
+    let lines = "select count(*)::text from agent_exec_credential where agent_id = $1::uuid";
+    assert_eq!(one(&pool, lines, &[&seeded]).await, "1");
+    let bare = agent(&pool, "rdn-bare", &me).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind) values ('rdn', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    for ag in [&seeded, &bare] {
+        assign(&pool, ag, &a, &me).await;
+        let root = one(
+            &pool,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+            &[&channel, &me],
+        )
+        .await;
+        run(
+            &pool,
+            "insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+             select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' from (select gen_random_uuid() as id) g",
+            &[&channel, &root, ag, &me],
+        )
+        .await;
+    }
+    run_device::enable(pool.clone());
+    let claim = async |d: &str| {
+        work_claim::claim_next_with(&pool, true, d, 0, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(claim(&b).await.is_none());
+    assert!(claim(&a).await.is_some(), "the first of two new agents");
+    assert!(claim(&a).await.is_some(), "the second of two new agents");
 }
 
 /// 그 기기에 갈 깨움이 있나.
