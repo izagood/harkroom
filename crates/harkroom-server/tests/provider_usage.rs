@@ -1,4 +1,4 @@
-//! 구독 사용량(표 `provider_usage`, 마이그 340~342)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
+//! 구독 사용량(표 `provider_usage`, 마이그 340·341·343)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
 //! 도는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 이름·메일은 모두 지어낸 것이다.
 mod common;
 

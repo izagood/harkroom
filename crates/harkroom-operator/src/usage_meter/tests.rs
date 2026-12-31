@@ -362,3 +362,29 @@ fn panicking_measure_becomes_network_failure() {
     let out = in_batches(&[1], |_| panic!("boom"));
     assert_eq!(out[0].error.as_deref(), Some("network"));
 }
+
+/// 같은 폴더에 다른 계정이 로그인하면 캐시(2분) 안이라도 앞 계정에서 잰 값을 돌려주지 않는다. 잊기는 로그인과 상관없이 듣는다.
+#[test]
+fn another_sign_in_does_not_get_the_cached_reading() {
+    let dir = std::env::temp_dir().join(format!("hk-usage-signin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sign_in = |who: &str| {
+        let v = json!({ "oauthAccount": { "organizationUuid": "o", "accountUuid": who } });
+        std::fs::write(dir.join(".claude.json"), v.to_string()).unwrap();
+    };
+    let log = Arc::new(Mutex::new(vec![]));
+    let m = meters(log.clone());
+    let count = || {
+        m.poller_measure(&dir);
+        log.lock().unwrap().len()
+    };
+    sign_in("a");
+    assert_eq!((count(), count()), (1, 1));
+    sign_in("b");
+    assert_eq!((count(), count()), (2, 2));
+    m.claude_cache.forget(&dir.to_string_lossy());
+    assert_eq!(count(), 3);
+    m.claude_cache.forget_under(&dir);
+    assert_eq!(count(), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
