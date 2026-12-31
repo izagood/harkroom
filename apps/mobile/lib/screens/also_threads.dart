@@ -80,7 +80,7 @@ class AlsoThreads extends StatelessWidget {
   }
 }
 
-/// [거절]이 적용되는 스레드 수. 묶음 카드의 줄에는 이것만 둔다 — 거기서는 「이 스레드」가 묶음이 선 스레드로 읽힌다.
+/// [거절]이 적용되는 스레드 수.
 class DenyReach extends StatelessWidget {
   const DenyReach({super.key, required this.others});
 
@@ -92,5 +92,31 @@ class DenyReach extends StatelessWidget {
         context.t.permReachAll(context.t.permDeny, others + 1),
         key: const Key('perm-reach-deny'),
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.tokens.fgMuted),
+      );
+}
+
+/// 묶음 카드의 줄 — 스레드 모두에 적용되는 답만 적는다. 좁은 허락의 「이 스레드」는 거기서 묶음이 선 스레드로 읽힌다.
+class BundleReach extends StatelessWidget {
+  const BundleReach({super.key, required this.others, required this.wide, required this.canDeny});
+
+  final int others;
+
+  /// 스레드 모두에 적용되는 허락 버튼의 이름. 카드의 버튼 순서대로 준다.
+  final List<String> wide;
+
+  final bool canDeny;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final name in wide)
+            Text(
+              context.t.permReachAll(name, others + 1),
+              key: const Key('perm-reach-wide'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.tokens.fgMuted),
+            ),
+          if (canDeny) DenyReach(others: others),
+        ],
       );
 }

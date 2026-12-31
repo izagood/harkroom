@@ -76,9 +76,12 @@ describe('AskBundleCard', () => {
     useAppStore.getState().set({ me: acc('u-other', 'carol') });
     const card = { upTo: 'once', options: ['approve_once', 'deny'], why: 'stage', stage: 2 };
     decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: ME, card });
-    roots = { r1: permRoot('r1') };
+    roots = { r1: permRoot('r1', { alsoThreads: ['t2', 't3'] }) };
     render(<MessageItem message={bundleMessage([item('r1', { options: [] })])} />);
     expect((await screen.findByTestId('card-no-week')).textContent).toContain('여기서 허락할 수 없다');
+    // 7일 버튼이 없는 사람에게는 거절의 범위만 적는다.
+    expect(screen.getByTestId('reach-deny')).toBeTruthy();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
     expect(screen.getByTestId('ask-option-deny')).toBeTruthy();
     cleanup();
@@ -122,25 +125,29 @@ describe('AskBundleCard', () => {
     expect(openMessage).toHaveBeenCalledWith('r1');
   });
 
-  it('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 거절이 몇 곳에 적용되는지 적는다', async () => {
+  it('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 7일 허락과 거절이 몇 곳에 적용되는지 적는다', async () => {
     newServer();
     roots = { r1: permRoot('r1', { alsoThreads: ['t2', 't3'] }) };
     render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
     await screen.findByTestId('ask-option-deny');
     expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    expect(screen.getByTestId('reach-wide').textContent).toBe(`${screen.getByTestId('ask-option-approve_new_mandate').textContent}: 스레드 3곳에 모두 적용된다`);
+    expect(screen.getByTestId('reach-wide').nextElementSibling).toBe(screen.getByTestId('reach-deny'));
     expect(screen.queryByTestId('also-threads')).toBeNull();
     // 혼자 기다리는 카드와, 거절할 수 없는 사람에게는 없다.
     cleanup();
     roots = { r1: permRoot('r1', { requestId: 'q2', alsoThreads: [] }) };
     render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
-    await screen.findByTestId('ask-option-deny');
+    await screen.findByTestId('ask-option-approve_new_mandate');
     expect(screen.queryByTestId('reach-deny')).toBeNull();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
     cleanup();
     decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: SEC });
     roots = { r1: permRoot('r1', { requestId: 'q3', ownerAccountId: SEC, alsoThreads: ['t2'] }) };
     render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
     await screen.findByTestId('mandate-owner-only');
     expect(screen.queryByTestId('reach-deny')).toBeNull();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
   });
 
   it('권한 줄: 결정권이 없으면 버튼·링크 없이 기다리는 줄만 선다', async () => {

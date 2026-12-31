@@ -885,8 +885,18 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                     ],
                     canDeny: canDeny,
                   )
-                else if (canDeny)
-                  Padding(padding: const EdgeInsets.only(bottom: 6), child: DenyReach(others: perm.alsoThreads.length)),
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: BundleReach(
+                      others: perm.alsoThreads.length,
+                      wide: [
+                        for (final o in order)
+                          if (o != permOptApproveTurn && o != permOptApproveOnce) label(o),
+                      ],
+                      canDeny: canDeny,
+                    ),
+                  ),
               for (final o in order)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),

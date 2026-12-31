@@ -647,3 +647,204 @@ fn a_card_added_by_an_unknown_start_is_told_from_the_others() {
     let aws = go("aws s3 ls", clear, None, None, Footing::Person);
     assert_eq!(aws, ("card", Some(CardWhy::Connection)));
 }
+
+/// 맞지 않는 줄을 모두 모은다.
+fn wrong<'a>(lines: &[&'a str], right: impl Fn(&Needs) -> bool) -> Vec<&'a str> {
+    let bad = |l: &&&str| !right(&of(l));
+    lines.iter().filter(bad).copied().collect()
+}
+
+#[test]
+fn an_option_or_a_script_can_run_another_program() {
+    let lines = [
+        "tar -xf a.tar --to-command=./x",
+        "tar -cf a.tar --checkpoint=1 --checkpoint-action=exec=./x b",
+        "tar -I ./x -cf a.tar b",
+        "tar --use-compress-prog=./x -cf a.tar b",
+        "tar cIf ./x a.tar b",
+        "sort --compress-program=./x a",
+        "split --filter='./x' a",
+        "rg --pre ./x a",
+        "zip -T -TT ./x a.zip b",
+        "install -s --strip-program=./x a b",
+        "bat --pager ./x a",
+        "sed '1e ./x' a",
+        "sed 's/a/b/e' a",
+        "sed -n -e p -e 's|a|b|ge' a",
+        "sed -i '' '1e ./x' a",
+        "sed -f a.sed b",
+        "sed \"$S\" a",
+        "awk 'BEGIN { system(\"x\") }'",
+        "awk '{ print $1 | \"x\" }' a",
+        "awk '{ \"x\" | getline a }' a",
+        "awk -f a.awk b",
+        "git bisect run ./x",
+        "git rebase -x ./x main",
+        "git rebase --exec ./x main",
+        "git -c alias.x='!./x' x",
+        "git -c core.sshCommand=./x status",
+        "git submodule foreach ./x",
+        "git $V",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+}
+
+#[test]
+fn everyday_text_commands_are_still_plain() {
+    let lines = [
+        "tar -xzf a.tgz -C out",
+        "tar czf a.tgz --exclude=x b",
+        "tar xf a.tar",
+        "tar --checkpoint=100 -xf a.tar",
+        "sort -k2,2n -t, a",
+        "split -l 10 a b",
+        "rg --pretty -n a src",
+        "zip -r a.zip b",
+        "install -m 755 a b",
+        "sed -n '1,20p' a",
+        "sed -i 's/a/b/g' a",
+        "sed -i '' 's/a/b/g' a",
+        "sed -i.bak -e 's|/a|/e|' a",
+        "sed -E 's/(a|b)/\\1e/; /^#/d' a",
+        "sed \"s/a/$B/g\" a",
+        "sed \"${N}q\" a",
+        "sed -n \"${A},${B}p\" a",
+        "sed '/a/,/b/{s/c/d/;p}' a",
+        "sed '$d' a",
+        "awk '{print $1}' a",
+        "awk -F: '$3 > 10 || /x|y/ { n += $2 / 2 } END { print n }' a",
+        "awk -F'|' '{ print $2 }' a",
+        "awk -v n=\"$N\" 'NR==n { print \"a|b\" }' a",
+        "git -c user.name=a commit -m x",
+        "git -c core.pager=cat log",
+        "git -C ../a diff --stat",
+        "git rebase --continue",
+        "git bisect good",
+        "git log --oneline -5",
+        "git commit -m \"$M\"",
+        "sudo ls",
+        "ls | xargs",
+        "ls | xargs rm -f",
+    ];
+    assert_eq!(wrong(&lines, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn words_added_later_are_not_known() {
+    let kube = [
+        "cat a | xargs kubectl",
+        "cat a | xargs -n 3 kubectl -n a",
+        "cat a | xargs helm",
+        "cat a | xargs argocd",
+        "cat a | xargs argocd app",
+    ];
+    let right =
+        |n: &Needs| n.links.contains(&Link::Requests) && n.reconciler == Reconciler::Unknown;
+    assert_eq!(wrong(&kube, right), [""; 0]);
+    assert_eq!(wrong(&["cat a | xargs git"], |n| n.blind), [""; 0]);
+    // 줄에 다 적혀 있으면 도움말만 나온다.
+    let whole = ["kubectl", "argocd app", "ls | xargs kubectl get pods"];
+    let none = |n: &Needs| n.reconciler == Reconciler::None;
+    assert_eq!(wrong(&whole, none), [""; 0]);
+}
+
+#[test]
+fn a_place_filled_by_the_shell_is_a_new_host() {
+    let lines = [
+        "rsync -a . \"$DEST\"",
+        "rclone copy a \"$DEST\"",
+        "cat a | xargs rsync -a",
+        "cat a > /dev/tcp/a.example.com/80",
+        "exec 3<>/dev/tcp/$H/80",
+        "echo a > /dev/udp/a.example.com/53",
+    ];
+    let right = |n: &Needs| n.hosts.fresh == 1 && n.send_open;
+    assert_eq!(wrong(&lines, right), [""; 0]);
+    let near = of("echo a > /dev/tcp/127.0.0.1/80").hosts;
+    assert_eq!((near.fresh, near.closed), (0, 1));
+}
+
+#[test]
+fn a_shell_reads_its_commands_from_where_they_are() {
+    let url = "https://docs.example.com/a";
+    for front in [
+        "sudo -s",
+        "sudo -i",
+        "sudo -u bob -i",
+        "sudo --login",
+        "doas -s",
+        "bash -s",
+        "bash",
+    ] {
+        let n = of(&format!("{front} <<'E'\ncurl {url}\nE"));
+        assert_eq!((n.hosts.read_known, n.blind), (1, false), "{front}");
+    }
+    let lines = [
+        "cat a | sudo -s",
+        "bash x.sh -c ls",
+        "bash x.sh <<< yes",
+        "bash -x x.sh -c ls",
+        "bash --rcfile a <<< ls",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    assert!(of("bash -o pipefail -c 'ls'").is_empty());
+    assert!(of("bash -euo pipefail -c 'ls'").is_empty());
+}
+
+#[test]
+fn charts_and_resources_are_fetched_from_their_address() {
+    let known = [
+        "helm template a oci://r.example.com/c",
+        "helm template a c --repo https://r.example.com",
+        "helm template a ./c -f https://r.example.com/v.yaml",
+        "kubectl kustomize https://git.example.com/o/r",
+        "kubectl kustomize git.example.com/o/r",
+        "kubectl apply -f https://r.example.com/a.yaml",
+        "kubectl apply -k git.example.com/o/r",
+        "helm plugin install https://git.example.com/o/r",
+    ];
+    let right = |n: &Needs| n.hosts.read_known + n.hosts.fresh == 1;
+    assert_eq!(wrong(&known, right), [""; 0]);
+    let runs = [
+        "helm plugin install https://git.example.com/o/r",
+        "helm plugin update a",
+        "helm template a ./c --post-renderer ./x",
+        "helm upgrade a ./c --post-renderer=./x",
+        "kubectl kustomize --enable-helm a",
+    ];
+    assert_eq!(wrong(&runs, |n| n.blind), [""; 0]);
+    let local = [
+        "helm template a ./c -f v.yaml",
+        "helm template a ./c --set url=https://a.example.com",
+        "helm plugin list",
+        "kubectl kustomize overlays/a",
+        "kubectl kustomize ../a/b/c",
+    ];
+    assert_eq!(wrong(&local, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn every_file_curl_sends_is_measured() {
+    for option in [
+        "-H @a",
+        "--header @a",
+        "-b @a",
+        "--cookie=@a",
+        "--url-query @a",
+    ] {
+        let (_, files) = needs(&format!("curl {option} https://a.example.com"));
+        let files: Vec<_> = files.into_iter().map(|f| f.0).collect();
+        assert_eq!(files, ["a"], "{option}");
+    }
+}
+
+#[test]
+fn a_kind_written_another_way_is_not_none() {
+    let lines = [
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n? kind\n: Application\nE",
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n\"k\\u0069nd\": Application\nE",
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n\"k\\x69nd\": Application\nE",
+    ];
+    let right = |n: &Needs| n.reconciler == Reconciler::Unknown;
+    assert_eq!(wrong(&lines, right), [""; 0]);
+}
