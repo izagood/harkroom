@@ -700,6 +700,8 @@ const NUMBERS: &[&str] = &[
     "EPOCH*",
     "BASH*",
     "ZSH_*",
+    "ZLE_*",
+    "status",
 ];
 /// 뒤의 글을 다시 풀지 않는 것으로 아는 `set -o` 의 이름.
 const PLAIN_SET: &[&str] = &[

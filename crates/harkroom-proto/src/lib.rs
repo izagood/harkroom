@@ -443,6 +443,13 @@ pub mod p2 {
             /// `work.nudge` 프레임을 받을 줄 안다(X4b). 싣지 않으면 서버는 그 프레임을 보내지 않는다 — 옛 오퍼레이터는 싣지 않는다.
             #[serde(default, rename = "workNudge", skip_serializing_if = "Option::is_none")]
             work_nudge: Option<bool>,
+            /// 구독 사용량(`usage.report`)을 올릴 줄 알고 `usage.upload` 를 받을 줄 안다. 싣지 않으면 서버는 그 프레임을 보내지 않는다.
+            #[serde(
+                default,
+                rename = "usageReport",
+                skip_serializing_if = "Option::is_none"
+            )]
+            usage_report: Option<bool>,
             /// 이 오퍼레이터가 깨움으로 러너를 빌려 띄우는 풀 에이전트들(`runnerPool: true`). 서버는 이 에이전트를 러너가 내려가
             /// 있어도 부를 수 있는 대상으로 본다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
             #[serde(
