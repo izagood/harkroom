@@ -640,7 +640,7 @@ void main() {
     testWidgets('구독 연결이 하나도 없으면 안내 대신 빈 화면', (tester) async {
       await _show(tester, UsageServer([device('linux')], needsNotice: true));
       expect(find.byKey(const Key('usage-notice')), findsNothing);
-      expect(_says('구독 연결이 없다'), findsOneWidget);
+      expect(_says('AI 연결이 없다'), findsOneWidget);
     });
   });
 
