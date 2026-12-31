@@ -32,6 +32,11 @@ import { ConfirmBand, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow
 import { serviceName } from './serviceName';
 import { useSettingDelegates } from './SkillConfirm';
 import { UsageRefreshControl } from './ProviderUsageBars';
+import { boardReadAt, buildPools, refreshView } from '../../lib/allUsage';
+import { countedOf, findPool, PoolWhy, RemoteRows, type CountedAccount, type UsageBoard } from './usageBoard';
+import { UsageConfirmed, UsageNotice, UsageProgress } from './UsageNotice';
+import { DeviceChips, PoolAvailable, StatusCounts, UsageColumns } from './UsageRows';
+import { useAllUsage } from './useAllUsage';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 
 /** 원격 로그인 명령(`account login`)이 다루는 서비스. 명령에 서비스 칸이 없다. */
@@ -41,7 +46,7 @@ const LOCAL = 'local';
 
 type Panel = { kind: 'login' } | { kind: 'key'; central: boolean } | { kind: 'device'; pool?: string } | { kind: 'sides' } | null;
 
-export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agentId: string) => void } = {}) {
+export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpenAgent?: (agentId: string) => void; /** 설정 › 실행 기기를 연다. */ onOpenDevices?: () => void } = {}) {
   const t = useT();
   // 등록부는 오퍼레이터가 정본이다. 답이 오기 전·옛 오퍼레이터면 claude·codex 둘을 그린다.
   const [registry, setHarnesses] = useState<readonly HarnessSpec[]>(FALLBACK_HARNESSES);
@@ -141,6 +146,43 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   const usages = harnesses.map((h) => sums[h.harness]?.usage).filter((u) => !!u);
   const readAt = usages.flatMap((u) => (u.updatedAtMs === null ? [] : [u.updatedAtMs]));
 
+  // ── 내 모든 기기의 사용량(시안 v6) ─────────────────────────────────────────
+  const all = useAllUsage();
+  const [asked, setAsked] = useState(false);
+  const hasLocal = local && usages.length > 0 && total > keyRows.length + remote.length + locals;
+  // 구독 연결이 하나도 없으면 올릴 것이 없다 — 안내도 판도 세우지 않는다.
+  const data = hasLocal || remote.length > 0 || harnesses.some((h) => (sums[h.harness]?.pools?.length ?? 0) > 0) ? all.usage : null;
+  const localAt = readAt.length > 0 ? Math.min(...readAt) : null;
+  const localBusy = usages.some((u) => u.refreshing);
+  const localRead = { id: devices.thisDeviceId, reading: localBusy, failed: usages.some((u) => u.error), has: hasLocal, asked };
+  const view = data && !data.needsNotice ? refreshView(data, localRead) : null;
+  const poolViews = data ? buildPools(data, all.now) : [];
+  const board: UsageBoard | null = data && {
+    usage: data, pools: poolViews, here: devices.thisDeviceId, now: all.now,
+    failed: new Set(view?.bands.filter((b) => b.kind !== 'accounts').map((b) => b.device.id)),
+    order: [], onOpenDevices,
+  };
+  const remoteView = (row: ExecCredentialRow) => (board ? findPool(board, row.id, row.harnesses[0] ?? '', row.poolName ?? '') : null);
+  if (board) board.order = [
+    ...harnesses.flatMap((h) => (sums[h.harness]?.pools ?? []).flatMap((p) => findPool(board, null, h.runnerHarness, p)?.id ?? [])),
+    ...remote.map((row) => remoteView(row)?.id ?? row.id),
+  ];
+  const accounts = new Map<string, CountedAccount>();
+  const seen = board ? [...harnesses.flatMap((h) => sums[h.harness]?.counted ?? []), ...remote.flatMap((row) => remoteView(row)?.rows.map(countedOf) ?? [])] : [];
+  // 이 기기의 계정이 이미 대신 세는 구독은 다른 연결에 있어도 다시 세지 않는다.
+  const twins = new Set(seen.filter((c) => c.twin).map((c) => c.key));
+  for (const c of seen) if (!twins.has(c.key) && !accounts.has(c.key)) accounts.set(c.key, c);
+  // 모델이 여럿이면 칸 하나에 이름을 붙일 수 없다 — 이름은 줄의 말풍선에 선다.
+  const models = new Set(seen.flatMap((a) => a.models));
+  const gotValue = !!data?.devices.some((d) => d.pools.some((p) => p.accounts.some((a) => a.readAt !== null)));
+  // 쓸 수 있는 값이 하나도 없는, 모두 꺼 둔 연결은 맨 아래로.
+  const allOff = (row: ExecCredentialRow) => { const v = remoteView(row); return !!v && v.devices.length > 0 && v.devices.every((d) => !d.upload); };
+  const remoteSorted = board ? [...remote].sort((a, b) => Number(allOff(a)) - Number(allOff(b))) : remote;
+  const refreshAll = () => {
+    if (hasLocal) { setAsked(true); for (const u of usages) u.refresh(); }
+    void all.refresh(hasLocal);
+  };
+
   const canKeys = keys.kind === 'ready' || keys.kind === 'old';
   const items = [
     ...(local ? [{ label: t('aiConn.add.login'), detail: t('aiConn.add.loginNote'), onSelect: () => open({ kind: 'login' }) }] : []),
@@ -151,14 +193,14 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
   return (
     <SettingsPage section="claude-accounts" description={t('aiConn.subtitle')} layout="page" action={(
       <div className="flex flex-wrap items-start justify-end gap-2">
-        {local && usages.length > 0 && total > keyRows.length + remote.length + locals && (
+        {(hasLocal || (data?.canRefresh && !data.needsNotice)) && (
           <UsageRefreshControl
             testId="ai-usage-refresh"
-            refreshing={usages.some((u) => u.refreshing)}
+            refreshing={localBusy || !!view?.reading}
             // 가장 오래된 것을 적는다 — 하나라도 낡았으면 그 시각이 정직하다.
-            updatedAtMs={readAt.length > 0 ? Math.min(...readAt) : null}
+            updatedAtMs={data ? boardReadAt(data, { id: devices.thisDeviceId, readAt: localAt }, view?.bands ?? []) : localAt}
             error={usages.find((u) => u.error)?.error ?? null}
-            onRefresh={() => { for (const u of usages) u.refresh(); }}
+            onRefresh={refreshAll}
           />
         )}
         <div ref={addRef} className="relative">
@@ -186,6 +228,11 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
       {!marking && sides && <SideBand lines={sides} devices={devices} onOpen={() => open({ kind: 'sides' })} />}
       {/* 표시하는 동안 목록은 가리기만 한다 — 떼면 로그인 진행과 읽은 값이 사라진다. */}
       <div hidden={marking}>
+      {data?.needsNotice && <UsageNotice state={all} usage={data} here={devices.thisDeviceId} onOpenDevices={onOpenDevices} />}
+      {/* 첫 값이 오면 그 값이 답이다 — 줄은 물러난다. */}
+      {data && !data.needsNotice && all.confirmed && !gotValue && <UsageConfirmed />}
+      {(view || all.failed) && <UsageProgress view={view ?? { total: 0, done: 0, reading: false, bands: [], outdated: [] }} state={all} here={devices.thisDeviceId} onReread={(id) => void all.refresh(false, [id])} onRetry={refreshAll} />}
+      {board && <StatusCounts statuses={[...accounts.values()].map((a) => a.status)} />}
 
       {chips.length > 1 && (
         <div role="group" aria-label={t('aiConn.filter')} className="mb-4 flex flex-wrap gap-2">
@@ -199,11 +246,12 @@ export function ProviderAccountsSettings({ onOpenAgent }: { onOpenAgent?: (agent
       )}
 
       {!local && <p className="mb-4 break-keep text-meta text-fg-muted" data-testid="ai-no-local">{t('aiConn.noLocal')}</p>}
+      {board && accounts.size > 0 && only !== KEYS && only !== LOCAL && <UsageColumns model={models.size === 1 ? [...models][0]! : null} />}
       {harnesses.map((h) => (
-        <HarnessAccountsSection key={h.harness} spec={h} page={{ loginSlot: slot, request, hidden: !shows(h.runnerHarness), devices, onSummary, poolTag }} />
+        <HarnessAccountsSection key={h.harness} spec={h} page={{ loginSlot: slot, request, hidden: !shows(h.runnerHarness), devices, onSummary, poolTag, board }} />
       ))}
-      {remote.filter((r) => only === null || r.harnesses.includes(only)).map((row) => (
-        <RemotePool key={row.id} row={row} tag={tagOf(row.id)} devices={devices} onLogin={() => open({ kind: 'device', pool: row.poolName ?? undefined })} />
+      {remoteSorted.filter((r) => only === null || r.harnesses.includes(only)).map((row) => (
+        <RemotePool key={row.id} row={row} tag={tagOf(row.id)} devices={devices} board={board} onLogin={() => open({ kind: 'device', pool: row.poolName ?? undefined })} />
       ))}
 
       {keys.kind === 'loading' && <Skeleton label={t('aiKeys.loading')} rows={1} />}
@@ -353,7 +401,7 @@ function OtherDevicePanel({ pool: given, marked, onClose }: { pool?: string; /**
   );
 }
 
-function RemotePool({ row, tag, devices, onLogin }: { row: ExecCredentialRow; tag?: ReactNode; devices: PoolDeviceIndex; onLogin(): void }) {
+function RemotePool({ row, tag, devices, board, onLogin }: { row: ExecCredentialRow; tag?: ReactNode; devices: PoolDeviceIndex; board: UsageBoard | null; onLogin(): void }) {
   const t = useT();
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -367,25 +415,55 @@ function RemotePool({ row, tag, devices, onLogin }: { row: ExecCredentialRow; ta
     try { await getController().api.deleteExecCredential(row.id); devices.reload(); }
     catch (e) { setError(errorText(e, t, t('devices.lines.removeFailed'))); setBusy(false); }
   };
+  const below = asking || error ? (
+    <div className="space-y-2">
+      {asking && (
+        <ConfirmBand label={t('devices.lines.confirmTitle', { name })} actions={<>
+          <Button disabled={busy} onClick={() => setAsking(false)}>{t('devices.keep')}</Button>
+          <Button variant="danger" disabled={busy} ariaBusy={busy} onClick={() => void remove()}>{t('devices.remove')}</Button>
+        </>}><b>{t('devices.lines.confirmTitle', { name })}</b> {t('devices.lines.confirmBody')}</ConfirmBand>
+      )}
+      {error && <RowNote>{error}</RowNote>}
+    </div>
+  ) : undefined;
+  const canLogin = row.harnesses.includes(REMOTE_LOGIN_HARNESS);
+  if (board) {
+    const pool = findPool(board, row.id, row.harnesses[0] ?? '', name);
+    const where = pool ? pool.devices.map((d) => d.name || t('aiConn.unnamedDevice')).join(', ') : on ? deviceNames(on, devices.thisDeviceId, t) : '';
+    return (
+      <section data-testid={`ai-remote-${row.id}`} aria-label={name} className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
+        <SettingRow
+          label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span>{tag}<Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag>
+            {pool && <DeviceChips devices={pool.devices} here={board.here} now={board.now} failed={board.failed} />}</span>}
+          note={!pool ? t('aiConn.remoteNone') : undefined} below={below}>
+          <RowActions>
+            {pool && pool.rows.length > 0 && <PoolAvailable statuses={pool.rows.map((r) => r.status)} />}
+            {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
+            {needsLogin && canLogin && <Button variant="solid" ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
+            <div className="relative">
+              <Menu placement="bottom" className="right-0" items={[
+                ...(canLogin ? [{ label: t('aiConn.add.device'), ...(where ? { detail: t('allUsage.manageOn', { device: where }) } : {}), onSelect: onLogin }] : []),
+                { label: t('devices.lines.removeAction', { name }), tone: 'danger' as const, separatorBefore: canLogin, onSelect: () => { setError(null); setAsking(true); } },
+              ]} renderTrigger={(p) => (
+                <button {...p} type="button" aria-label={t('claudeAccounts.pool.actionsAria', { pool: name })} className="rounded-row border border-border px-2.5 py-1.5 font-medium text-fg hover:bg-surface-hover">⋯</button>
+              )} />
+            </div>
+          </RowActions>
+        </SettingRow>
+        {pool && pool.rows.length > 0 ? <RemoteRows board={board} pool={pool} rows={pool.rows} />
+          : <PoolWhy board={board} pool={pool} openDevices={board.onOpenDevices && <Button onClick={board.onOpenDevices}>{t('allUsage.openDevices')}</Button>} />}
+      </section>
+    );
+  }
   return (
     <div className="mb-4 rounded-card border border-border bg-surface-raised">
       <SettingRow testId={`ai-remote-${row.id}`}
         label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span>{tag}<Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag></span>}
         note={<>{t('aiConn.remote')}{on && ` ${on.length > 0 ? t('aiConn.devices', { names: deviceNames(on, devices.thisDeviceId, t) }) : t('aiConn.remoteNone')}`}</>}
-        below={asking || error ? (
-          <div className="space-y-2">
-            {asking && (
-              <ConfirmBand label={t('devices.lines.confirmTitle', { name })} actions={<>
-                <Button disabled={busy} onClick={() => setAsking(false)}>{t('devices.keep')}</Button>
-                <Button variant="danger" disabled={busy} ariaBusy={busy} onClick={() => void remove()}>{t('devices.remove')}</Button>
-              </>}><b>{t('devices.lines.confirmTitle', { name })}</b> {t('devices.lines.confirmBody')}</ConfirmBand>
-            )}
-            {error && <RowNote>{error}</RowNote>}
-          </div>
-        ) : undefined}>
+        below={below}>
         <RowActions>
           {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
-          {row.harnesses.includes(REMOTE_LOGIN_HARNESS) && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
+          {canLogin && <Button variant={needsLogin ? 'solid' : 'secondary'} ariaLabel={`${name} — ${t('aiConn.add.device')}`} onClick={onLogin}>{t('aiConn.add.device')}</Button>}
           <Button variant="danger" ariaLabel={t('devices.lines.removeAction', { name })} onClick={() => { setError(null); setAsking(true); }}>{t('aiConn.removeLine')}</Button>
         </RowActions>
       </SettingRow>

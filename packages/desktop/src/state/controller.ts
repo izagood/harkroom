@@ -1409,6 +1409,10 @@ export class Controller {
       case 'operator.changed':
         store.set({ operatorsRevision: store.operatorsRevision + 1 });
         break;
+      /** 내 기기의 사용량·「사용량 올리기」·안내 확인·새로고침이 바뀌었다. 무엇이 바뀌었는지 보지 않고 다시 읽게만 한다(기기 id 가 없을 수도 있다). */
+      case 'usage.changed':
+        store.set({ usageRevision: store.usageRevision + 1 });
+        break;
     }
   }
 
