@@ -30,6 +30,9 @@ Map<String, Object?>? decideCheck;
 /// `GET /messages/root1`(거울의 원본)이 돌려줄 meta. null 이면 404 — 원본을 볼 수 없는 사람.
 Map<String, Object?>? rootMeta;
 
+/// `GET /messages/root-t`(같이 기다리는 스레드의 첫 글). null 이면 404 — 볼 수 없는 스레드.
+Map<String, Object?>? threadRoot;
+
 /// 「어느 일」 답. 던지면 502.
 Future<Map<String, Object?>> Function()? cardWork;
 
@@ -56,6 +59,7 @@ MockClient _client() => MockClient((req) async {
       if (path == '/agents/ag1/decide-check' && decideCheck != null && req.url.queryParameters['channelId'] == 'c1') {
         return _json(decideCheck!);
       }
+      if (path == '/messages/root-t' && threadRoot != null) return _json(threadRoot!);
       if (path == '/messages/root1' && rootMeta != null) return _json(_row(rootMeta!, 'root1'));
       if (path == '/agents/ag1/permission-requests/r1/work' && cardWork != null) {
         try {
@@ -247,6 +251,56 @@ void main() {
           ...pr,
         },
       );
+
+  group('같은 요청을 여러 스레드가 기다리는 카드', () {
+    const known = 'root-t';
+    Map<String, Object?> shared(List<String> also, {List<String> opts = const ['approve_mandate', 'approve_turn', 'deny'], Map<String, Object?> ask = const {}, Map<String, Object?> pr = const {}}) =>
+        toolMeta(opts: opts, ask: ask, pr: {'place': placed, 'alsoThreads': also, ...pr});
+    final box = find.byKey(const Key('perm-also-threads'));
+
+    testWidgets('버튼 위에 버튼마다 적용되는 곳을 적고, 아는 스레드는 제목으로 잇는다', (tester) async {
+      threadRoot = {..._row(const {}, known), 'body': '어제 배포한 것 이상 없는지 봐 줄래?', 'threadTitle': {'agent': '배포 뒤 점검', 'manual': null}};
+      addTearDown(() => threadRoot = null);
+      await tester.pumpWidget(wrap(app, card(shared([known, 'hidden-1']))));
+      await tester.pumpAndSettle();
+      expect(find.text('이 명령만 7일 허락: 스레드 3곳에 모두 적용된다'), findsOneWidget);
+      expect(find.text('이번 실행만 허락: 이 스레드에만 적용된다. 다른 2곳은 다시 묻는다'), findsOneWidget);
+      expect(find.text('거절: 스레드 3곳에 모두 적용된다'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('perm-also-$known')), matching: find.text('배포 뒤 점검')), findsOneWidget);
+      // 볼 수 없는 스레드는 수만 적고, 하나뿐이면 그 수가 링크다.
+      expect(find.descendant(of: find.byKey(const Key('perm-also-hidden-1')), matching: find.text('그 밖의 1곳')), findsOneWidget);
+      expect(tester.getBottomLeft(box).dy <= tester.getTopLeft(find.byKey(const Key('ask-option-m1-approve_turn'))).dy, isTrue);
+    });
+
+    testWidgets('이름을 모르는 스레드가 둘이면 수만 적고, 없는 버튼은 말하지 않는다', (tester) async {
+      await tester.pumpWidget(wrap(app, card(shared(['hidden-1', 'hidden-2'], opts: ['approve_turn', 'deny']))));
+      await tester.pumpAndSettle();
+      expect(find.text('2곳'), findsOneWidget);
+      expect(find.descendant(of: box, matching: find.byType(InkWell)), findsNothing);
+      expect(find.textContaining('7일 허락:'), findsNothing);
+    });
+
+    testWidgets('영어 단수', (tester) async {
+      await tester.pumpWidget(wrap(app, card(shared(['hidden-1'])), lang: 'en'));
+      await tester.pumpAndSettle();
+      expect(find.text('Allow this run only: applies to this thread only. The other thread will ask again'), findsOneWidget);
+      expect(find.text('Deny: applies to all 2 threads'), findsOneWidget);
+      expect(find.text('1 thread'), findsOneWidget);
+    });
+
+    testWidgets('혼자 기다리거나, 답했거나, 정할 수 없는 사람에게는 없다', (tester) async {
+      for (final meta in [
+        shared(const []),
+        shared(const ['hidden-1'], ask: {'answeredWith': 'deny', 'answeredBy': 'me-1'}, pr: {'status': 'denied'}),
+        shared(const ['hidden-1'], pr: {'ownerAccountId': 'owner-9'}),
+      ]) {
+        await tester.pumpWidget(wrap(app, card(meta)));
+        await tester.pumpAndSettle();
+        expect(box, findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+  });
 
   testWidgets('위치가 적힌 명령 카드: 저장소와 위치, 다른 브랜치 경고', (tester) async {
     await tester.pumpWidget(wrap(app, card(commandMeta(asker: 'me-1', pr: {'place': placed}))));

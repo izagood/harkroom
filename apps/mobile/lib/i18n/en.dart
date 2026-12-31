@@ -187,6 +187,48 @@ class StringsEn implements Strings {
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
+  String get modelLineLabel => 'Connection';
+
+  @override
+  String get modelLineAny => 'No specific connection';
+
+  @override
+  String get modelLineNow => 'Current connection';
+
+  @override
+  String get modelLineAnyNote => 'Used only by connections without a model. If a connection has its own model, that one comes first.';
+
+  @override
+  String get modelLineKeeps => '{name} is still used first.';
+
+  @override
+  String get modelLineResetOnly => 'Reset model only';
+
+  @override
+  String get modelLineResetKeeps => 'Resetting the model keeps {name} as the connection used first.';
+
+  @override
+  String get modelLineTier => 'Tier {n}';
+
+  @override
+  String get modelLinePick => 'Choose a model';
+
+  @override
+  String get modelLineFirst => 'This connection is used first. If it\'s blocked, the next one takes over and a ↪ line is left in the thread.';
+
+  @override
+  String get modelLineOwnerOnly => 'Only the agent\'s owner can choose models for connections in other tiers.';
+
+  @override
+  String get modelLineCost => 'The owner of that connection\'s key pays for it.';
+
+  @override
+  String get modelLineFailed => 'Couldn\'t change the model. The connection is unchanged.';
+
+  @override
+  String get modelLineLocal => 'Device login';
+
+  @override
   String get modelNextTurn => 'Preferred from the next turn. If that AI tool can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
@@ -365,6 +407,18 @@ class StringsEn implements Strings {
 
   @override
   String get permDeny => 'Deny';
+
+  @override
+  String permReachAll(String button, int count) => '$button: applies to all $count threads';
+  @override
+  String permReachHere(String button, int others) =>
+      '$button: applies to this thread only. The other ${others == 1 ? 'thread' : '$others threads'} will ask again';
+  @override
+  String get permAlsoWaiting => 'Also waiting:';
+  @override
+  String permAlsoUnnamed(int count) => '$count more';
+  @override
+  String permAlsoPlaces(int count) => count == 1 ? '1 thread' : '$count threads';
 
   @override
   String get permOnceOperatorPicks => 'The running device picks the account';
@@ -2669,10 +2723,12 @@ class StringsEn implements Strings {
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
         'miss.model': 'the preferred connection can\'t use the model {model}',
-        'reason.quota': 'every Tier {fromTier} line is out of quota or logged out',
+        'miss.modelUnset': 'no model has been chosen for the preferred connection yet',
+        'reason.quota': 'no Tier {fromTier} connection is available right now (out of quota or logged out)',
         'reason.key_cap': 'every Tier {fromTier} line hit its key budget cap',
-        'reason.unreachable': 'every Tier {fromTier} line couldn\'t reach the model server',
+        'reason.unreachable': 'no Tier {fromTier} connection is available right now (couldn\'t reach the model server)',
         'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
+        'reason.modelUnset': 'no Tier {fromTier} connection is available right now (a connection has no model chosen yet)',
       };
 
   @override

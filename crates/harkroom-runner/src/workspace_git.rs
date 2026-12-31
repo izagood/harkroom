@@ -213,7 +213,8 @@ fn private_copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::io::copy(&mut src, &mut o.open(to)?).map(|_| ())
 }
 
-/// 지정한 폴더를 그대로 쓰기 전에, 턴 준비가 지울 `.claude/settings*.json` 의 사본을 `keep` 아래에 남긴다. 있던 사본은 덮지 않는다.
+/// 지정한 폴더를 그대로 쓰기 전에, 턴 준비가 지울 `.claude/settings*.json` 의 사본을 `keep` 아래에 남긴다. 있던 사본은 덮지 않고,
+/// 같은 내용의 사본이 이미 있으면 더 만들지 않는다.
 /// 사본을 못 남기면 `Err` — 턴을 띄우지 않는다. `.claude` 가 링크면 링크만 지워지므로 남길 것이 없다.
 pub fn keep_settings(repo: &Path, keep: &Path) -> Result<(), String> {
     let claude = repo.join(".claude");
@@ -231,6 +232,15 @@ pub fn keep_settings(repo: &Path, keep: &Path) -> Result<(), String> {
             private_dir(all).map_err(fail)?;
         }
         private_dir(keep).map_err(fail)?;
+        let same =
+            |p: &Path| matches!((std::fs::read(&from), std::fs::read(p)), (Ok(a), Ok(b)) if a == b);
+        if (0..)
+            .map(|n| keep.join(format!("{name}.{n}")))
+            .take_while(|p| std::fs::symlink_metadata(p).is_ok())
+            .any(|p| same(&p))
+        {
+            continue;
+        }
         let to = (0..)
             .map(|n| keep.join(format!("{name}.{n}")))
             .find(|p| std::fs::symlink_metadata(p).is_err())

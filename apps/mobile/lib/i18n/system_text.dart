@@ -300,11 +300,17 @@ String? _routeText(Object? v) {
 
 String? _routeTier(Object? v) => v is int && v >= 0 && v <= 32767 ? '$v' : null;
 
-/// 까닭 한 마디([tier] 는 단계 넘어감의 앞 단계). 모델이 안 맞는 까닭(`model`)은 모델 이름이 있어야 문장이 된다 — 없으면 `null`.
+/// 서버 본문으로 물러난 자격 길 줄의 앞 화살표를 뗀다 — 화살표는 줄 왼쪽 아이콘이 이미 그린다. 데스크톱 `credRouteBody` 와 같다.
+String credRouteBody(MessageRow m, String body) =>
+    credRouteOf(m) == null ? body : body.replaceFirst(RegExp(r'^[↪↩⤵⤴]\s*'), '');
+
+/// 까닭 한 마디([tier] 는 단계 넘어감의 앞 단계). 까닭이 `model` 인데 모델 칸이 없으면 그 연결의 모델을 아직 고르지 않은 것이다.
+/// 칸은 있는데 못 쓸 값이면 `null`.
 String? _routeWhy(String kind, Object? tag, Object? rawModel, Strings t, [String tier = '']) {
   if (tag is! String) return null;
-  final why = t.credRouteWhy['$kind.$tag']?.replaceFirst('{fromTier}', tier);
-  if (tag != 'model') return why;
+  final unset = tag == 'model' && rawModel == null;
+  final why = t.credRouteWhy[unset ? '$kind.modelUnset' : '$kind.$tag']?.replaceFirst('{fromTier}', tier);
+  if (tag != 'model' || unset) return why;
   final model = _routeText(rawModel);
   return model == null ? null : why?.replaceFirst('{model}', model);
 }

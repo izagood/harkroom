@@ -3,16 +3,19 @@
 //! - 있는 것은 그대로 읽기 전용으로 덮는다. 없는 보호 이름은 **빈 자리를 만들어** 덮는다 — 안 그러면 상자가 새로 만들 수 있다.
 //! - 만든 빈 자리는 만들기 **전에** 장부에 적고, 그 작업 폴더의 **마지막** 상자가 끝난 뒤에 치운다. 도우미가 강제로 죽으면 장부가
 //!   남고, 다음 도우미가 뜨면서 치운다([`clean_leftovers`]).
+//! - 빈 자리로 막을 수 없는 git 설정 파일은 「없던 파일」로 장부에 적는다. 장부는 상자가 아니라 작업 폴더의 것이라, 겹쳐 도는
+//!   상자들이 같은 답을 본다. 상자가 끝날 때마다 지우고, 마지막 상자가 끝나야 장부에서 뺀다.
 //! - 묶을 자리는 작업 폴더에서부터 링크를 따라가지 않고 연 fd 로 넘긴다. 다른 상자가 그 사이 폴더를 링크로 바꿔도 밖의 파일이
 //!   상자에 들어오지 않는다.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use harkroom_proto::protected_names::{PROTECTED_LITERALS, is_protected};
@@ -23,6 +26,8 @@ const WALK_TIME: Duration = Duration::from_millis(300);
 const REPOS_MAX: usize = 64;
 /// 받은 코드가 쌓이는 폴더 — 안의 저장소는 이 턴이 여는 것이 아니다.
 const WALK_SKIP: &[&str] = &["node_modules", "target", ".venv", "venv"];
+/// git 폴더에 있으면 읽는 설정. 빈 파일로 미리 막으면 git 이 멈춰서, 없던 것은 장부에 적고 뒤에 지운다.
+const GIT_EXTRA: &[&str] = &["config.worktree", "commondir"];
 
 #[derive(Debug)]
 pub enum GuardError {
@@ -51,22 +56,28 @@ pub struct Guard {
     books: Books,
     /// 이 상자가 도는 동안 쥐는 잠금(여럿이 함께 쥔다).
     running: File,
-    /// 상자가 뜨기 전에 없던 git 설정 파일(작업 폴더 기준). 끝난 뒤 생겨 있으면 지운다.
-    absent: Vec<PathBuf>,
-    /// 저장소가 너무 많아 다 묶지 못했다.
+    /// 하위 저장소 가운데 묶지 못했거나 보지 못한 것이 있다.
     pub partial: bool,
+}
+
+/// 묶을 것을 모으는 동안의 값.
+struct Found {
+    pins: Vec<Pin>,
+    /// 없던 git 설정 파일(작업 폴더 기준). 처음에는 장부에 이미 있던 것이다.
+    absent: BTreeSet<PathBuf>,
+    partial: bool,
 }
 
 /// 작업 폴더 하나의 장부와 잠금. 작업 폴더 밖, 도우미의 폴더에 둔다.
 struct Books {
     journal: PathBuf,
+    absent: PathBuf,
     running: PathBuf,
     turnstile: PathBuf,
 }
 
 impl Books {
     fn of(state: &Path, ws: &Path) -> io::Result<Self> {
-        use std::os::unix::ffi::OsStrExt;
         let hash = ring::digest::digest(&ring::digest::SHA256, ws.as_os_str().as_bytes());
         let key: String = hash.as_ref()[..12]
             .iter()
@@ -78,6 +89,7 @@ impl Books {
             .create(state)?;
         Ok(Self {
             journal: state.join(format!("{key}.made")),
+            absent: state.join(format!("{key}.absent")),
             running: state.join(format!("{key}.running")),
             turnstile: state.join(format!("{key}.lock")),
         })
@@ -99,14 +111,54 @@ impl Books {
     }
 
     fn write(&self, made: &[Made]) -> io::Result<()> {
-        let tmp = self.journal.with_extension("tmp");
-        let mut f = File::create(&tmp)?;
+        let mut text = Vec::new();
         for m in made {
-            writeln!(f, "{} {} {}", m.dev, m.ino, m.name)?;
+            writeln!(text, "{} {} {}", m.dev, m.ino, m.name)?;
         }
-        f.sync_all()?;
-        fs::rename(&tmp, &self.journal)
+        replace(&self.journal, &text)
     }
+
+    /// 없던 git 설정 파일들. 이름에 줄바꿈이 들 수 있어 NUL 로 가른다.
+    fn read_absent(&self) -> io::Result<BTreeSet<PathBuf>> {
+        let bytes = match fs::read(&self.absent) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            r => r?,
+        };
+        Ok(bytes
+            .split(|b| *b == 0)
+            .map(|b| PathBuf::from(OsString::from_vec(b.to_vec())))
+            // 장부에 적을 수 있는 이름은 목록의 것뿐이다.
+            .filter(|p| {
+                GIT_EXTRA
+                    .iter()
+                    .any(|n| p.file_name() == Some(OsStr::new(n)))
+                    && p.components().all(|c| matches!(c, Component::Normal(_)))
+            })
+            .collect())
+    }
+
+    fn write_absent(&self, files: &BTreeSet<PathBuf>) -> io::Result<()> {
+        if files.is_empty() {
+            return match fs::remove_file(&self.absent) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            };
+        }
+        let mut bytes = Vec::new();
+        for p in files {
+            bytes.extend_from_slice(p.as_os_str().as_bytes());
+            bytes.push(0);
+        }
+        replace(&self.absent, &bytes)
+    }
+}
+
+fn replace(p: &Path, content: &[u8]) -> io::Result<()> {
+    let tmp = p.with_extension("tmp");
+    let mut f = File::create(&tmp)?;
+    f.write_all(content)?;
+    f.sync_all()?;
+    fs::rename(&tmp, p)
 }
 
 trait Mode0700 {
@@ -150,7 +202,6 @@ impl Made {
 
 /// `dir` 아래의 `rel` 을 링크를 하나도 지나지 않고 연다.
 pub(super) fn open_beneath(dir: RawFd, rel: &Path, flags: i32) -> io::Result<OwnedFd> {
-    use std::os::unix::ffi::OsStrExt;
     let path = CString::new(rel.as_os_str().as_bytes())?;
     // SAFETY: `open_how` 는 0 으로 채운 값이 올바른 값이다.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
@@ -186,13 +237,16 @@ fn stat_fd(fd: &OwnedFd) -> io::Result<fs::Metadata> {
     File::from(fd.try_clone()?).metadata()
 }
 
-fn names_in(dir: &OwnedFd, rel: &Path) -> io::Result<Vec<(String, fs::FileType)>> {
+fn names_in(dir: &OwnedFd, rel: &Path) -> io::Result<Vec<(OsString, fs::FileType)>> {
     let d = open_beneath(dir.as_raw_fd(), rel, libc::O_RDONLY | libc::O_DIRECTORY)?;
     let mut out = Vec::new();
     for e in fs::read_dir(format!("/proc/self/fd/{}", d.as_raw_fd()))? {
         let e = e?;
-        if let (Ok(name), Ok(ty)) = (e.file_name().into_string(), e.file_type()) {
-            out.push((name, ty));
+        match e.file_type() {
+            Ok(ty) => out.push((e.file_name(), ty)),
+            // 읽는 사이 사라졌다.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(out)
@@ -200,14 +254,83 @@ fn names_in(dir: &OwnedFd, rel: &Path) -> io::Result<Vec<(String, fs::FileType)>
 
 const HERE: &str = ".";
 
+/// 글자로 읽히는 이름만. 보호 이름은 모두 글자로 읽힌다.
+fn text_names(dir: &OwnedFd) -> io::Result<impl Iterator<Item = String>> {
+    Ok(names_in(dir, Path::new(HERE))?
+        .into_iter()
+        .filter_map(|(n, _)| n.into_string().ok()))
+}
+
+/// 치우기를 막는 폴더 권한을 푼다. 명령이 바꿔 둔 것일 수 있다.
+fn open_up(dir: &OwnedFd) -> io::Result<()> {
+    let mode = stat_fd(dir)?.mode() & 0o7777;
+    fs::set_permissions(
+        format!("/proc/self/fd/{}", dir.as_raw_fd()),
+        fs::Permissions::from_mode(mode | 0o700),
+    )
+}
+
+/// 치울 폴더를 한 칸씩 연다. 링크는 지나지 않는다.
+fn open_to_clean(root: &OwnedFd, rel: &Path) -> io::Result<OwnedFd> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut at = root.try_clone()?;
+    for c in rel.components() {
+        let next = Path::new(c.as_os_str());
+        at = match open_beneath(at.as_raw_fd(), next, flags) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                open_up(&at)?;
+                open_beneath(at.as_raw_fd(), next, flags)?
+            }
+            r => r?,
+        };
+    }
+    Ok(at)
+}
+
+/// 없던 파일이 생겨 있으면 지운다. 지우지 못해 남은 것을 돌려준다.
+fn remove_absent(root: &OwnedFd, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let gone = |r: io::Result<()>| match r {
+        Ok(()) => true,
+        // 폴더째 사라졌거나 다른 것이 됐다.
+        Err(e) => matches!(
+            e.raw_os_error(),
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+        ),
+    };
+    files
+        .iter()
+        .filter(|file| {
+            let (Some(git), Some(name)) =
+                (file.parent(), file.file_name().and_then(|n| n.to_str()))
+            else {
+                return false;
+            };
+            match open_to_clean(root, git) {
+                Ok(d) => !gone(unlink(&d, name, false)) && !gone(unlink(&d, name, true)),
+                Err(e) => !gone(Err(e)),
+            }
+        })
+        .cloned()
+        .collect()
+}
+
 fn unlink(dir: &OwnedFd, name: &str, is_dir: bool) -> io::Result<()> {
     let c = CString::new(name)?;
     let flag = if is_dir { libc::AT_REMOVEDIR } else { 0 };
-    // SAFETY: 살아 있는 fd 와 NUL 로 끝나는 이름이다.
-    if unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), flag) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    let once = || {
+        // SAFETY: 살아 있는 fd 와 NUL 로 끝나는 이름이다.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), flag) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    match once() {
+        Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
+            open_up(dir)?;
+            once()
+        }
+        r => r,
     }
 }
 
@@ -258,7 +381,7 @@ fn remove_made(root: &OwnedFd, made: &[Made]) {
     }
 }
 
-/// 앞 도우미가 강제로 죽어 남긴 빈 자리를 치운다. 아직 도는 상자가 있으면 그대로 둔다.
+/// 앞 도우미가 강제로 죽어 남긴 것을 치운다. 아직 도는 상자가 있으면 그대로 둔다.
 pub fn clean_leftovers(ws: &Path, state: &Path) -> io::Result<()> {
     let books = Books::of(state, ws)?;
     let _turn = books.enter()?;
@@ -267,15 +390,23 @@ pub fn clean_leftovers(ws: &Path, state: &Path) -> io::Result<()> {
 
 /// 도는 상자가 없으면 장부를 비운다. [`Books::enter`] 를 쥔 채 부른다.
 fn settle(books: &Books, root: &OwnedFd) -> io::Result<()> {
-    if lock_file(&books.running)?.try_lock().is_err() {
+    let alone = lock_file(&books.running)?;
+    if alone.try_lock().is_err() {
         return Ok(());
     }
+    // 닫히기만 기다리면, 그 순간 다른 스레드가 띄우던 자식이 잠금을 잠깐 더 쥔다.
+    alone.unlock()?;
     let made = books.read();
     if !made.is_empty() {
         remove_made(root, &made);
         fs::remove_file(&books.journal)?;
     }
-    Ok(())
+    let absent = books.read_absent()?;
+    if absent.is_empty() {
+        return Ok(());
+    }
+    // 못 지운 것은 장부에 남겨 다음에 다시 본다.
+    books.write_absent(&remove_absent(root, &absent))
 }
 
 /// 하네스가 찾는 글자는 아니지만 대소문자만 다른 보호 이름(`agents.md`).
@@ -284,9 +415,7 @@ fn is_case_variant(name: &str) -> bool {
 }
 
 pub fn case_variants(ws: &Path) -> io::Result<BTreeSet<String>> {
-    Ok(names_in(&open_dir(ws)?, Path::new(HERE))?
-        .into_iter()
-        .map(|(n, _)| n)
+    Ok(text_names(&open_dir(ws)?)?
         .filter(|n| is_case_variant(n))
         .collect())
 }
@@ -304,10 +433,7 @@ pub fn prepare(
     let running = lock_file(&books.running)?;
     running.lock_shared()?;
 
-    let there: BTreeSet<String> = names_in(&root, Path::new(HERE))?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let there: BTreeSet<String> = text_names(&root)?.collect();
     let mut made = books.read();
     let missing: Vec<(&str, bool)> = PROTECTED_LITERALS
         .iter()
@@ -319,12 +445,11 @@ pub fn prepare(
         root,
         books,
         running,
-        absent: Vec::new(),
         partial: false,
     };
     let result = guard.pin_all(&mut made, &missing, &there, release);
     match result {
-        Ok((pins, absent, partial)) => {
+        Ok(found) => {
             // git 이 새 파일로 보는 것은 파일뿐이다(빈 폴더는 안 보인다).
             let hidden = made
                 .iter()
@@ -333,11 +458,10 @@ pub fn prepare(
                 .collect();
             Ok((
                 Guard {
-                    absent,
-                    partial,
+                    partial: found.partial,
                     ..guard
                 },
-                pins,
+                found.pins,
                 hidden,
             ))
         }
@@ -350,8 +474,6 @@ pub fn prepare(
     }
 }
 
-type Pinned = (Vec<Pin>, Vec<PathBuf>, bool);
-
 impl Guard {
     fn pin_all(
         &self,
@@ -359,7 +481,7 @@ impl Guard {
         missing: &[(&str, bool)],
         there: &BTreeSet<String>,
         release: &[String],
-    ) -> Result<Pinned, GuardError> {
+    ) -> Result<Found, GuardError> {
         if !missing.is_empty() {
             let kept: Vec<Made> = made
                 .iter()
@@ -392,18 +514,25 @@ impl Guard {
             self.books.write(&next)?;
             *made = next;
         }
-        let mut pins = Vec::new();
-        for (name, _) in names_in(&self.root, Path::new(HERE))? {
+        // 앞에 뜬 상자가 도는 중이면 그때 없던 것을 이어받는다. 지금 있는 것은 그 상자가 만든 것일 수 있다.
+        let mut found = Found {
+            pins: Vec::new(),
+            absent: self.books.read_absent()?,
+            partial: false,
+        };
+        remove_absent(&self.root, &found.absent);
+        for name in text_names(&self.root)? {
             if is_protected(&name) && !release.contains(&name) {
-                pins.push(
+                found.pins.push(
                     self.pin(Path::new(&name), true)
                         .map_err(|_| GuardError::Unpinnable(name))?,
                 );
             }
         }
-        let mut absent = Vec::new();
-        let partial = self.pin_repos(&mut pins, &mut absent)?;
-        Ok((pins, absent, partial))
+        self.pin_repos(&mut found)?;
+        // 상자가 뜨기 전에 적는다.
+        self.books.write_absent(&found.absent)?;
+        Ok(found)
     }
 
     fn open(&self, rel: &Path) -> io::Result<OwnedFd> {
@@ -424,62 +553,60 @@ impl Guard {
         })
     }
 
-    /// 저장소마다 설정과 hook 을 묶는다. 맨 위 저장소를 못 묶으면 상자를 띄우지 않고, 하위의 것은 건너뛴다.
-    fn pin_repos(
-        &self,
-        pins: &mut Vec<Pin>,
-        absent: &mut Vec<PathBuf>,
-    ) -> Result<bool, GuardError> {
-        let mut partial = false;
+    /// 저장소마다 설정과 hook 을 묶는다. 맨 위 저장소를 못 묶으면 상자를 띄우지 않고, 하위의 것은 건너뛰고 알린다.
+    fn pin_repos(&self, found: &mut Found) -> Result<(), GuardError> {
         let end = Instant::now() + WALK_TIME;
         let mut seen = 0usize;
         let mut repos = 0usize;
         let mut queue = std::collections::VecDeque::from([PathBuf::from(HERE)]);
         while let Some(dir) = queue.pop_front() {
+            let top = dir == Path::new(HERE);
             let Ok(names) = names_in(&self.root, &dir) else {
+                found.partial = true;
                 continue;
             };
             for (name, ty) in names {
                 seen += 1;
-                let rel = if dir == Path::new(HERE) {
+                let rel = if top {
                     PathBuf::from(&name)
                 } else {
                     dir.join(&name)
                 };
                 if name == ".git" {
-                    let top = dir == Path::new(HERE);
                     if repos >= REPOS_MAX && !top {
-                        partial = true;
+                        found.partial = true;
                         continue;
                     }
                     repos += 1;
                     let done = if ty.is_dir() {
-                        self.pin_git_dir(&rel, pins, absent, 0)
+                        self.pin_git_dir(&rel, found, 0)
                     } else {
-                        self.pin(&rel, true).map(|p| pins.push(p))
+                        self.pin(&rel, true).map(|p| found.pins.push(p))
                     };
-                    if top && done.is_err() {
-                        return Err(GuardError::Unpinnable(name));
+                    if done.is_err() {
+                        if top {
+                            return Err(GuardError::Unpinnable(".git".into()));
+                        }
+                        found.partial = true;
                     }
-                } else if ty.is_dir() && !WALK_SKIP.contains(&name.as_str()) {
+                } else if ty.is_dir()
+                    && !WALK_SKIP.iter().any(|s| name == *s)
+                    // 이미 통째로 묶은 폴더 안에는 따로 묶을 것이 없다.
+                    && !(top && found.pins.iter().any(|p| p.dest == self.ws.join(&rel)))
+                {
                     queue.push_back(rel);
                 }
             }
             if seen > WALK_MAX || Instant::now() > end {
-                return Ok(true);
+                found.partial = true;
+                return Ok(());
             }
         }
-        Ok(partial)
+        Ok(())
     }
 
     /// git 폴더 하나: 폴더 자신은 이름을 못 바꾸게 제자리에 묶고, 설정과 hook 은 읽기 전용으로 덮는다.
-    fn pin_git_dir(
-        &self,
-        git: &Path,
-        pins: &mut Vec<Pin>,
-        absent: &mut Vec<PathBuf>,
-        depth: usize,
-    ) -> io::Result<()> {
+    fn pin_git_dir(&self, git: &Path, found: &mut Found, depth: usize) -> io::Result<()> {
         let here = open_beneath(
             self.root.as_raw_fd(),
             git,
@@ -491,44 +618,51 @@ impl Guard {
                 _ => {}
             }
         }
-        pins.push(self.pin(git, false)?);
+        found.pins.push(self.pin(git, false)?);
         for name in ["config", "hooks"] {
-            pins.push(self.pin(&git.join(name), true)?);
+            found.pins.push(self.pin(&git.join(name), true)?);
         }
         let names = names_in(&self.root, git)?;
-        for name in ["config.worktree", "commondir"] {
+        for name in GIT_EXTRA {
+            let file = git.join(name);
+            if found.absent.contains(&file) {
+                continue;
+            }
             if names.iter().any(|(n, _)| n == name) {
-                pins.push(self.pin(&git.join(name), true)?);
+                found.pins.push(self.pin(&file, true)?);
             } else {
-                absent.push(git.join(name));
+                found.absent.insert(file);
             }
         }
-        if depth < 3 && names.iter().any(|(n, t)| n == "modules" && t.is_dir()) {
-            self.pin_modules(&git.join("modules"), pins, absent, depth + 1)?;
+        if names.iter().any(|(n, t)| n == "modules" && t.is_dir()) {
+            if depth < 3 {
+                self.pin_modules(&git.join("modules"), found, depth + 1)?;
+            } else {
+                found.partial = true;
+            }
         }
         Ok(())
     }
 
     /// 하위 모듈의 git 폴더는 `.git/modules/<이름>` 에 있고 이름에 `/` 가 들 수 있다.
-    fn pin_modules(
-        &self,
-        dir: &Path,
-        pins: &mut Vec<Pin>,
-        absent: &mut Vec<PathBuf>,
-        depth: usize,
-    ) -> io::Result<()> {
+    fn pin_modules(&self, dir: &Path, found: &mut Found, depth: usize) -> io::Result<()> {
         if depth > 6 {
+            found.partial = true;
             return Ok(());
         }
         for (name, ty) in names_in(&self.root, dir)? {
-            if !ty.is_dir() || pins.len() > REPOS_MAX * 4 {
+            if !ty.is_dir() {
                 continue;
+            }
+            if found.pins.len() > REPOS_MAX * 4 {
+                found.partial = true;
+                return Ok(());
             }
             let sub = dir.join(&name);
             if names_in(&self.root, &sub)?.iter().any(|(n, _)| n == "HEAD") {
-                self.pin_git_dir(&sub, pins, absent, depth)?;
+                self.pin_git_dir(&sub, found, depth)?;
             } else {
-                self.pin_modules(&sub, pins, absent, depth + 1)?;
+                self.pin_modules(&sub, found, depth + 1)?;
             }
         }
         Ok(())
@@ -536,22 +670,9 @@ impl Guard {
 
     /// 상자가 끝난 뒤 부른다.
     pub fn finish(self) -> io::Result<()> {
-        // 이 파일들이 생기면 git 이 다른 설정을 읽는다. 빈 파일로 미리 막으면 git 이 멈춰서 뒤에 지운다.
-        for file in &self.absent {
-            let (Some(git), Some(name)) =
-                (file.parent(), file.file_name().and_then(|n| n.to_str()))
-            else {
-                continue;
-            };
-            if let Ok(d) = open_beneath(
-                self.root.as_raw_fd(),
-                git,
-                libc::O_RDONLY | libc::O_DIRECTORY,
-            ) {
-                let _ = unlink(&d, name, false);
-            }
-        }
         let _turn = self.books.enter()?;
+        // 다른 상자가 돌고 있어도 지금 지운다. 장부에는 마지막 상자가 끝날 때까지 남는다.
+        remove_absent(&self.root, &self.books.read_absent()?);
         self.running.unlock()?;
         settle(&self.books, &self.root)
     }
