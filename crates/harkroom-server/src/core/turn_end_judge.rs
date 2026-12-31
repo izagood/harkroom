@@ -6,7 +6,8 @@
 //! - **닫는 것은 뿌리 작업뿐이다**([`Mode::On`], [`close_root`]). 위임이 낳은 하위 작업은 위임 쪽(`work_shadow`)이 닫는다 — 여기서는
 //!   건드리지 않는다. 뿌리도 아래 가운데 하나라도 있으면 닫지 않고 까닭을 사건에 적는다([`Skip`]):
 //!   그 뿌리 아래 안 끝난 작업 · 그 스레드에서 그 에이전트의 살아 있는 임대(뒤 턴이 돌고 있다) · 그 작업으로 라우팅됐는데 아직
-//!   안 읽힌 글(턴이 곧 뜬다). 닫기는 라우팅과 같은 (스레드, 에이전트) 잠금 아래에서 한다 — 닫는 사이에 글이 그 작업으로 가지 않는다.
+//!   안 읽힌 글(턴이 곧 뜬다) · 시킨 본인이 멈췄는데 그 작업에 다른 사람의 몫이 있다(소유자·admin 의 멈춤은 가리지 않는다).
+//!   닫기는 라우팅과 같은 (스레드, 에이전트) 잠금 아래에서 한다 — 닫는 사이에 글이 그 작업으로 가지 않는다.
 //! - **닫힌 뿌리는 다시 열지 않는다.** 닫힌 뒤 그 스레드에 온 글은 라우팅이 새 뿌리를 세우고(`work_route` 는 열린 작업만 찾는다),
 //!   새 위임도 위임 쪽이 새 뿌리를 세워 그 밑에 하위 작업을 둔다. 한 스레드에 뿌리가 차례로 여럿 생긴다 — 뿌리 하나는 「한 번의
 //!   부름에서 끝맺음까지」다. 작업을 못 찾은 판정(`work=none`)은 닫을 것이 없고, 사건도 작업 행도 만들지 않는다.
@@ -76,6 +77,9 @@ pub const TURN_CLOSE_PRIVILEGES: &[(&str, &str)] = &[
     ("inbox.account_id", "SELECT"),
     ("inbox.message_id", "SELECT"),
     ("inbox.read_at", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.kind", "SELECT"),
+    ("audit_log.actor_id", "SELECT"),
 ];
 
 /// 멈춘 턴의 뿌리 마저 닫기([`settle_stopped`])에 더 드는 읽기. 없으면 그것만 돌지 않는다.
@@ -130,6 +134,10 @@ pub const STOPPED_BATCH: i64 = 50;
 const STOPPED_FIND_MS: u32 = 5_000;
 /// 이 훑기가 닫을 때 사건에 적는 까닭([`Close::by`]).
 const BY_STOPPED: &str = "stopped";
+/// 멈춘 턴의 끝에서 닫을 때 사건에 적는 까닭([`would_close`]).
+const BY_CANCELED: &str = "canceled";
+/// 실패를 알린 턴의 끝에서 닫을 때 사건에 적는 까닭([`would_close`]).
+const BY_FAIL: &str = "fail";
 
 /// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드·막혀서 서버가 세운 카드(`stuck_card`)는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
@@ -188,6 +196,38 @@ macro_rules! open_sub_delegation {
     };
 }
 
+/// 임대 `l` 의 턴을 멈춘 감사 줄 `a` 인가 — 스레드가 안 적힌 옛 줄은 채널까지만 가른다.
+macro_rules! stop_line {
+    () => {
+        "a.action = 'agent.turn.canceled' and a.target = l.agent_id::text \
+                 and a.at >= l.created_at and a.detail->>'channelId' = l.channel_id::text \
+                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text"
+    };
+}
+
+/// 작업 `k` 가 온전히 감사 줄 `a` 의 사람 것인가 — 작업이 선 뒤 그 자리에서 돈 턴이 전부 그 사람이 시킨 것이고, 그 작업으로 온 글도
+/// 전부 그 사람의 것이다. 사람의 글은 쓴 사람으로, 에이전트의 글은 거기 적힌 시킨 사람으로 견준다. 모르는 것이 하나라도 있으면 아니다.
+/// 담당 앞으로 서버가 쓴 줄(시킨 사람을 계산하지 않는다)은 세지 않는다.
+macro_rules! solely_asked {
+    () => {
+        concat!(
+            "(not exists (select 1 from secret_turn_lease o where o.agent_id = k.assignee_account_id and o.thread_root_id = k.thread_root_id \
+                         and coalesce(o.ended_at, o.expires_at) >= k.created_at and ",
+            super::cancel_requester::asked_by!("a.actor_id", "o."),
+            " is not true) \
+      and not exists (select 1 from work_event re \
+                        left join message rm on rm.id = (case when re.payload->>'messageId' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' \
+                                                              then (re.payload->>'messageId')::uuid end) \
+                        left join account ra on ra.id = coalesce(rm.author_id, re.actor_account_id) \
+                       where re.work_id = k.id and re.kind = 'message.routed' \
+                         and not coalesce(rm.author_id = k.assignee_account_id and rm.shadow_principal_branch is null, false) \
+                         and (case when ra.kind = 'human' then a.actor_id = ra.id else ",
+            super::cancel_requester::asked_by!("a.actor_id", "rm."),
+            " end) is not true))"
+        )
+    };
+}
+
 /// 사실 문장을 짓는다 — `$end` 는 임대의 끝 칸을 고르는 식, `$cond` 는 읽을 임대의 조건.
 macro_rules! facts_sql {
     ($end:literal, $cond:literal) => {
@@ -214,10 +254,9 @@ macro_rules! facts_sql {
     ", ",
     open_sub_delegation!("l.agent_id", "l.thread_root_id"),
     ", exists (select 1 from mine), \
-       exists (select 1 from audit_log a where a.action = 'agent.turn.canceled' and a.target = l.agent_id::text \
-                 and a.at >= l.created_at and a.detail->>'channelId' = l.channel_id::text \
-                 and coalesce(a.detail->>'threadRootId', l.thread_root_id::text) = l.thread_root_id::text \
-                 and (",
+       exists (select 1 from audit_log a where ",
+    stop_line!(),
+    " and (",
     super::cancel_requester::not_by_requester!(),
     " or ",
     super::cancel_requester::asked_by!("a.actor_id", "l."),
@@ -520,8 +559,7 @@ pub const SWEEP_WATCH_SQL: &str = sweep_sql!(
 
 /// 사람이 멈춘 턴의 열린 뿌리 — `$1` 기다린 초, `$2` 줄 수. 돌려주는 칸: 작업, 담당, 스레드, 임대.
 /// - 멈춤은 사람의 것만 읽는다(`person_stop`). 스레드가 안 적힌 옛 감사 줄은 읽지 않는다.
-/// - 시킨 본인의 멈춤은 그 작업이 온전히 그 사람 것일 때만 닿는다: 작업이 선 뒤 멈출 때까지 그 자리에서 돈 턴이 전부 그 사람이 시킨
-///   것이고(시킨 사람을 모르는 턴이 하나라도 있으면 아니다), 그 작업으로 온 다른 사람의 글이 없다.
+/// - 시킨 본인의 멈춤은 그 작업이 온전히 그 사람 것일 때만 닿는다(`solely_asked`). 턴 끝에서 닫을 때도 같다([`STOP_REACHES_SQL`]).
 /// - 그 턴이 맡았던 작업([`WORK_SQL`])만이다.
 /// - 멈춘 뒤 새 턴·이 작업으로 온 글·사람의 글이 있으면 뺀다. 그 턴이 보고를 냈으면 보고가 정한다([`Skip::OpenUnder`]).
 /// - 아직 움직일 것(도는 턴·안 끝난 아래 작업·열린 깨움(안 읽힌 글도 깨움이다)·열린 카드·예약·넘긴 위임·PR 감시)이 있으면 뺀다.
@@ -543,13 +581,9 @@ const STOPPED_SQL: &str = concat!(
     super::cancel_requester::not_by_requester!(),
     " or (",
     super::cancel_requester::asked_by!("a.actor_id", "l."),
-    " and not exists (select 1 from secret_turn_lease o where o.agent_id = k.assignee_account_id and o.thread_root_id = k.thread_root_id \
-                         and o.created_at <= a.at and coalesce(o.ended_at, o.expires_at) >= k.created_at and ",
-    super::cancel_requester::asked_by!("a.actor_id", "o."),
-    " is not true) \
-      and not exists (select 1 from work_event re join account ra on ra.id = re.actor_account_id and ra.kind = 'human' \
-                       where re.work_id = k.id and re.kind = 'message.routed' and ra.id is distinct from a.actor_id) \
-    )) order by k.id, a.at desc, l.created_at desc, l.id desc \
+    " and ",
+    solely_asked!(),
+    ")) order by k.id, a.at desc, l.created_at desc, l.id desc \
      ), waking as materialized ( \
        select o.agent, o.thread from ",
     open_wakes!(),
@@ -576,6 +610,22 @@ const STOPPED_SQL: &str = concat!(
     open_sub_delegation!("w.assignee_account_id", "w.thread_root_id"),
     " and w.id::text = (select t.id from (/*target*/) as t(id, root, via)) \
       order by h.at, w.id limit $2"
+);
+
+/// 임대 `$2` 의 턴을 멈춘 것이 뿌리 작업 `$1` 까지 닫는가 — 시킨 본인의 멈춤이면 그 작업이 온전히 그 사람 것일 때만이다.
+/// 멈춘 적이 없는 턴이면 null. 멈춘 턴인지는 사실 문장([`FACTS_SQL`])과 같은 줄로 가른다.
+const STOP_REACHES_SQL: &str = concat!(
+    "select bool_or(",
+    super::cancel_requester::not_by_requester!(),
+    " or ",
+    solely_asked!(),
+    ") from secret_turn_lease l join work k on k.id = $1::uuid join audit_log a on ",
+    stop_line!(),
+    " where l.id = $2::uuid and (",
+    super::cancel_requester::not_by_requester!(),
+    " or ",
+    super::cancel_requester::asked_by!("a.actor_id", "l."),
+    ")"
 );
 
 /// 닫기 직전에 잠금 아래에서 다시 보는 열린 깨움 — `$1` 담당, `$2` 스레드.
@@ -642,6 +692,8 @@ pub enum Skip {
     LiveTurn,
     /// 그 작업으로 라우팅된 글이 아직 안 읽혔다 — 턴이 곧 뜬다.
     PendingMessage,
+    /// 시킨 본인이 자기 턴을 멈췄는데 그 작업이 온전히 그 사람 것은 아니다([`STOP_REACHES_SQL`]).
+    Shared,
     /// 보고(`report`)로 닫을 판정인데 목적 아래 열린 것(넘긴 일·내가 관리자인 계획의 안 끝난 단계)이 남았다(N9c) —
     /// 보고는 받되 뿌리는 닫지 않고 기다린다([`report_waits`]).
     OpenUnder,
@@ -655,6 +707,7 @@ impl Skip {
             Skip::OpenChild => "open_child",
             Skip::LiveTurn => "live_turn",
             Skip::PendingMessage => "pending_message",
+            Skip::Shared => "shared",
             Skip::OpenUnder => "open_under",
         }
     }
@@ -741,9 +794,9 @@ pub struct Close {
 pub fn would_close(f: Facts, v: Verdict) -> Option<Close> {
     let close = |by, state| Some(Close { by, state });
     match v {
-        Verdict::Settled if f.posted_fail => close("fail", "failed"),
+        Verdict::Settled if f.posted_fail => close(BY_FAIL, "failed"),
         Verdict::Settled if f.posted_report => close("report", "done"),
-        Verdict::Settled => close("canceled", "canceled"),
+        Verdict::Settled => close(BY_CANCELED, "canceled"),
         Verdict::Silent if f.posted_any => close("answered", "done"),
         _ => None,
     }
@@ -1149,6 +1202,17 @@ pub async fn close_root(
             .await?
     {
         return Ok(Some(Skip::PendingMessage));
+    }
+    // 멈춘 적이 없는 턴의 끝은 가리지 않는다.
+    if [BY_CANCELED, BY_FAIL].contains(&close.by) {
+        let reaches: Option<bool> = sqlx::query_scalar(STOP_REACHES_SQL)
+            .bind(work_id)
+            .bind(lease_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !reaches.unwrap_or(close.by == BY_FAIL) {
+            return Ok(Some(Skip::Shared));
+        }
     }
     let done = sqlx::query(CLOSE_SQL)
         .bind(work_id)
@@ -1760,10 +1824,14 @@ mod tests {
                 assert!(!low.contains(w), "{w}: {sql}");
             }
         }
-        // 닫기에 더 드는 권한은 작업 상태 고치기와 인박스의 세 칸 읽기뿐이다.
+        // 닫기에 더 드는 권한은 작업 상태 고치기와 인박스·계정·감사 줄의 칸 읽기뿐이다.
         for (t, p) in TURN_CLOSE_PRIVILEGES {
             assert!(
-                (*t == "work" && *p == "UPDATE") || (t.starts_with("inbox.") && *p == "SELECT"),
+                (*t == "work" && *p == "UPDATE")
+                    || (["inbox.", "account.", "audit_log."]
+                        .iter()
+                        .any(|x| t.starts_with(x))
+                        && *p == "SELECT"),
                 "{t} {p}"
             );
         }

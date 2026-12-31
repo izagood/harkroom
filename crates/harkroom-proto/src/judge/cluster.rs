@@ -255,6 +255,9 @@ fn targets(a: &Args, at: usize) -> Reconciler {
     )
 }
 
+/// 종류와 API 그룹의 이름은 이보다 짧다. 더 긴 값은 여기까지만 읽는다.
+const MAX_VALUE: usize = 512;
+
 /// YAML·JSON 글에서 이 이름의 값들. 값이 다음 줄에 있으면 빈 글이다.
 fn values<'t>(text: &'t str, key: &str) -> Vec<&'t str> {
     let quote = ['"', '\''];
@@ -272,7 +275,11 @@ fn values<'t>(text: &'t str, key: &str) -> Vec<&'t str> {
                 continue;
             };
             let value = value.trim_start().trim_start_matches(quote);
-            let end = value.find(|c: char| c.is_whitespace() || ",}\"'".contains(c));
+            let end = value
+                .char_indices()
+                .enumerate()
+                .find(|(n, (_, c))| *n == MAX_VALUE || c.is_whitespace() || ",}\"'".contains(*c))
+                .map(|(_, (at, _))| at);
             out.push(&value[..end.unwrap_or(value.len())]);
         }
     }
@@ -300,18 +307,27 @@ fn manifest(text: &str) -> Reconciler {
     worst(kinds.into_iter().map(kind).chain(groups).chain(filled))
 }
 
-/// 파일로 준 자원들. 파일을 주지 않았으면 `None`.
-fn files(a: &Args, p: &Piece) -> Option<Reconciler> {
-    let mut given = a
+/// 파일로 준 자원들. 파일을 주지 않았으면 `None`. 줄에 적힌 글은 한 번만 읽는다.
+fn files(a: &Args, p: &Piece, may_read: &mut dyn FnMut(&str) -> bool) -> Option<Reconciler> {
+    let typed: Vec<bool> = a
         .opts
         .iter()
         .filter(|o| matches!(o.name, "f" | "--filename" | "k" | "--kustomize"))
-        .peekable();
-    given.peek()?;
-    Some(worst(given.map(|o| match (o.value, &p.stdin) {
-        (Some(("-" | "/dev/stdin", false)), Some(text)) => manifest(text),
-        _ => Reconciler::File,
-    })))
+        .map(|o| p.stdin.is_some() && matches!(o.value, Some(("-" | "/dev/stdin", false))))
+        .collect();
+    if typed.is_empty() {
+        return None;
+    }
+    let file = typed.contains(&false).then_some(Reconciler::File);
+    let text = p.stdin.as_deref().filter(|_| typed.contains(&true));
+    let text = text.map(|t| {
+        if may_read(t) {
+            manifest(t)
+        } else {
+            Reconciler::Unknown
+        }
+    });
+    Some(worst(file.into_iter().chain(text)))
 }
 
 /// 자원이나 차트를 받아 오는 주소들과, 다른 프로그램을 돌리는지.
@@ -370,12 +386,13 @@ fn is_remote(path: &str) -> bool {
         || (first.contains('.') && !first.starts_with('.') && path.matches('/').count() > 1)
 }
 
-/// kubectl·oc·helm 이 쓰는 연결과, 바꾸는 자원. `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
+/// kubectl·oc·helm 이 쓰는 연결과, 바꾸는 자원. `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이고, `may_read` 는 줄에 적힌 글을 읽어도 되는지 답한다.
 pub(super) fn cluster(
     base: &str,
     words: &[Word],
     p: &Piece,
     more: bool,
+    may_read: &mut dyn FnMut(&str) -> bool,
 ) -> (Option<Link>, Reconciler) {
     let helm = base == "helm";
     let a = Args::read(words, if helm { &HELM } else { &KUBECTL });
@@ -403,7 +420,7 @@ pub(super) fn cluster(
         "exec" | "port-forward" | "attach" | "cp" | "rsh" | "rsync" => Link::Stream,
         _ => Link::Requests,
     };
-    (Some(link), changed(sub, &a, p))
+    (Some(link), changed(sub, &a, p, may_read))
 }
 
 /// 차트 안에 무엇이 있는지는 줄에 없다.
@@ -418,7 +435,7 @@ fn release(sub: &str) -> Reconciler {
 }
 
 #[rustfmt::skip]
-fn changed(sub: &str, a: &Args, p: &Piece) -> Reconciler {
+fn changed(sub: &str, a: &Args, p: &Piece, may_read: &mut dyn FnMut(&str) -> bool) -> Reconciler {
     let next = a.name(1);
     let at = match sub {
         "get" | "describe" | "logs" | "top" | "version" | "api-resources" | "api-versions" | "cluster-info"
@@ -441,7 +458,7 @@ fn changed(sub: &str, a: &Args, p: &Piece) -> Reconciler {
         let named = path.split(['/', '?']).any(|s| group(s) == Reconciler::Named || kind(s) == Reconciler::Named);
         return if named { Reconciler::Named } else { Reconciler::Unknown };
     }
-    files(a, p).unwrap_or_else(|| targets(a, at))
+    files(a, p, may_read).unwrap_or_else(|| targets(a, at))
 }
 
 /// argocd·flux 가 바꾸는 자원. 하위 명령의 자리만 본다 — 뒤에 오는 것은 앱의 이름이다.
