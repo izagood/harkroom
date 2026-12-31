@@ -114,6 +114,47 @@ abstract class Strings {
   String get usageNoticeFailServer;
   String get usageNoticeDone;
 
+  // ── API 키 사용량 ──
+  String get keyUsageTitle;
+  String get keyUsageSeparate;
+  String get keyUsageScope;
+  String get keyUsageRetention;
+  String get keyUsagePeriod;
+  String get keyUsageDaysToday;
+  String get keyUsageDaysWeek;
+  String get keyUsageDaysMonth;
+  String keyUsageSinceToday(String date);
+  String keyUsageRange(String date);
+  String keyUsageFirstRecord(String date);
+  String get keyUsageInput;
+  String get keyUsageOutput;
+  String get keyUsageCacheRead;
+  String get keyUsageCacheWrite;
+  String get keyUsageInputHint;
+  String keyUsageTokens(String n);
+  String keyUsageTurns(int count);
+  String get keyUsageLastUsed;
+  String keyUsageToday(String time);
+  String keyUsageMoreModels(int n);
+  String get keyUsageNone;
+  String keyUsageMissed(int count);
+  String get keyUsageMissedNote;
+  String keyUsageOnlyMissed(int count);
+  String get keyUsageOnlyMissedNote;
+  String get keyUsageUnknownModel;
+  String get keyUsageDeleted;
+  String keyUsageDeletedTitle(String date);
+  String keyUsageDeletedTitleTime(String date, String time);
+  String keyUsageTopModel(String model, int n);
+  String get keyUsageDeletedNote;
+  String keyUsageMoreDeleted(int count);
+  String get keyUsageLoading;
+  String get keyUsageLoadFailed;
+  String get keyUsageTag;
+  String keyUsageTitleProvider(String provider);
+  String keyUsageTitleHost(String host);
+  String keyUsageUsedBy(String names);
+
   // ── 연결 화면 ────────────────────────────────────────────────────────
   /// 서버 주소를 받는 화면의 제목.
   String get connectTitle;
@@ -2874,6 +2915,45 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageNoticeFailNetwork': s.usageNoticeFailNetwork,
       'usageNoticeFailServer': s.usageNoticeFailServer,
       'usageNoticeDone': s.usageNoticeDone,
+      'keyUsageTitle': s.keyUsageTitle,
+      'keyUsageSeparate': s.keyUsageSeparate,
+      'keyUsageScope': s.keyUsageScope,
+      'keyUsageRetention': s.keyUsageRetention,
+      'keyUsagePeriod': s.keyUsagePeriod,
+      'keyUsageDaysToday': s.keyUsageDaysToday,
+      'keyUsageDaysWeek': s.keyUsageDaysWeek,
+      'keyUsageDaysMonth': s.keyUsageDaysMonth,
+      'keyUsageSinceToday': s.keyUsageSinceToday('x'),
+      'keyUsageRange': s.keyUsageRange('x'),
+      'keyUsageFirstRecord': s.keyUsageFirstRecord('x'),
+      'keyUsageInput': s.keyUsageInput,
+      'keyUsageOutput': s.keyUsageOutput,
+      'keyUsageCacheRead': s.keyUsageCacheRead,
+      'keyUsageCacheWrite': s.keyUsageCacheWrite,
+      'keyUsageInputHint': s.keyUsageInputHint,
+      'keyUsageTokens': s.keyUsageTokens('x'),
+      'keyUsageTurns': s.keyUsageTurns(2),
+      'keyUsageLastUsed': s.keyUsageLastUsed,
+      'keyUsageToday': s.keyUsageToday('x'),
+      'keyUsageMoreModels': s.keyUsageMoreModels(2),
+      'keyUsageNone': s.keyUsageNone,
+      'keyUsageMissed': s.keyUsageMissed(2),
+      'keyUsageMissedNote': s.keyUsageMissedNote,
+      'keyUsageOnlyMissed': s.keyUsageOnlyMissed(2),
+      'keyUsageOnlyMissedNote': s.keyUsageOnlyMissedNote,
+      'keyUsageUnknownModel': s.keyUsageUnknownModel,
+      'keyUsageDeleted': s.keyUsageDeleted,
+      'keyUsageDeletedTitle': s.keyUsageDeletedTitle('x'),
+      'keyUsageDeletedTitleTime': s.keyUsageDeletedTitleTime('x', 'x'),
+      'keyUsageTopModel': s.keyUsageTopModel('x', 2),
+      'keyUsageDeletedNote': s.keyUsageDeletedNote,
+      'keyUsageMoreDeleted': s.keyUsageMoreDeleted(2),
+      'keyUsageLoading': s.keyUsageLoading,
+      'keyUsageLoadFailed': s.keyUsageLoadFailed,
+      'keyUsageTag': s.keyUsageTag,
+      'keyUsageTitleProvider': s.keyUsageTitleProvider('x'),
+      'keyUsageTitleHost': s.keyUsageTitleHost('x'),
+      'keyUsageUsedBy': s.keyUsageUsedBy('x'),
       'savedTitle': s.savedTitle,
       'savedTabOpen': s.savedTabOpen,
       'savedTabDone': s.savedTabDone,
