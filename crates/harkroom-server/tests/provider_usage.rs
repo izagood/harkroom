@@ -1,4 +1,4 @@
-//! 구독 사용량(표 `provider_usage`, 마이그 340)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
+//! 구독 사용량(표 `provider_usage`, 마이그 340·341·343)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
 //! 도는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 이름·메일은 모두 지어낸 것이다.
 mod common;
 
@@ -57,6 +57,7 @@ async fn world() -> Option<World> {
         OperatorHub::new(),
         OpTiming::default(),
     );
+    core.usage_key.set(KEY).unwrap();
     let app = router(
         core.clone(),
         AuthPools {
@@ -87,8 +88,18 @@ impl World {
         .await
         .unwrap()
     }
-    /// 세션 토큰은 `s-<handle>`.
+    /// 세션 토큰은 `s-<handle>`. 올리기 전 안내를 이미 확인한 사람이다.
     async fn human(&self, handle: &str, role: &str) -> String {
+        let id = self.newcomer(handle, role).await;
+        sqlx::query("insert into provider_usage_notice(account_id) values ($1::uuid)")
+            .bind(&id)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        id
+    }
+    /// 안내를 아직 확인하지 않은 사람.
+    async fn newcomer(&self, handle: &str, role: &str) -> String {
         let id = self.account(handle, "human", role).await;
         sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
             .bind(hash_token(&format!("s-{handle}")))
@@ -164,6 +175,57 @@ impl World {
         self.call(Method::GET, "/accounts/me/provider-usage", token, &[], "")
             .await
     }
+}
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const NOTICE: &str = "/accounts/me/provider-usage/notice";
+const YES: &str = r#"{"confirmed":true}"#;
+
+impl World {
+    /// 일꾼이 권한을 보고 줄을 열 때까지 기다린다.
+    async fn opened(&self) {
+        for _ in 0..100 {
+            if self.core.hub.usage_lane().is_open() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the usage worker did not start");
+    }
+    /// 사용량을 올릴 줄 아는 기기로 붙는다.
+    async fn socket(&self, device_name: &str) -> Ws {
+        let mut req = format!("{}/operator", self.base.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            format!("Bearer hkop_{device_name}").parse().unwrap(),
+        );
+        let mut ws = tokio_tungstenite::connect_async(req).await.unwrap().0;
+        let hello = json!({"type": "hello", "usageReport": true}).to_string();
+        ws.send(Message::Text(hello.into())).await.unwrap();
+        ws
+    }
+}
+
+/// 다음 `usage.upload` 의 값. `wait` 안에 없으면 None.
+async fn told(ws: &mut Ws, wait: Duration) -> Option<bool> {
+    tokio::time::timeout(wait, async {
+        while let Some(Ok(m)) = ws.next().await {
+            if let Message::Text(t) = m {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "usage.upload" {
+                    return v["enabled"].as_bool();
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn report(pool: &str, accounts: Value) -> Value {
@@ -341,6 +403,157 @@ async fn only_the_owner_reads_and_switches() {
     .await
     .unwrap();
     assert_eq!(leaked, 0);
+}
+
+/// 표의 모든 칸을 글로 — bytea 는 바이트 그대로 훑는다.
+async fn whole_table(w: &World) -> String {
+    let rows: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("select to_jsonb(u)::text, label_sealed from provider_usage u")
+            .fetch_all(&w.admin)
+            .await
+            .unwrap();
+    rows.iter()
+        .map(|(t, b)| {
+            format!(
+                "{t} {}",
+                String::from_utf8_lossy(b.as_deref().unwrap_or(&[]))
+            )
+        })
+        .collect()
+}
+
+/// 본인 화면에 보이는 이름들(기기 → 풀 → 계정 차례).
+fn names(v: &Value) -> Vec<Value> {
+    v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|d| d["pools"].as_array().unwrap())
+        .flat_map(|p| p["accounts"].as_array().unwrap())
+        .map(|a| a["label"].clone())
+        .collect()
+}
+
+async fn changes(w: &World) -> i64 {
+    sqlx::query_scalar("select count(*) from event_outbox where event->>'type' = 'usage.changed'")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_table_never_holds_a_plain_name() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pn-me", "member").await;
+    let d = w.device(&me, "pn-d").await;
+    w.pool_on(&d, "team").await;
+    assert!(w.send(&d, "team", json!([acct("a1", now_ms())])).await);
+    let raw = whole_table(&w).await;
+    let hex = hex::encode(LABEL);
+    assert!(raw.contains("label_sealed") && !raw.contains(LABEL) && !raw.contains(&hex));
+    assert_eq!(names(&w.mine("s-pn-me").await.1), [json!(LABEL)]);
+    // 평문을 받는 칸이 남아 있지 않다.
+    let plain: i64 = sqlx::query_scalar(
+        "select count(*) from information_schema.columns where table_name = 'provider_usage' and column_name = 'label'",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(plain, 0);
+}
+
+#[tokio::test]
+async fn without_the_server_key_the_name_is_empty() {
+    let Some(w) = world().await else { return };
+    let me = w.human("px-me", "member").await;
+    let d = w.device(&me, "px-d").await;
+    w.pool_on(&d, "team").await;
+    let now = now_ms();
+    let f = report("team", json!([acct("a1", now)]));
+    let r = parse(f.as_object().unwrap(), now).unwrap();
+    assert!(store(&w.write, &d, &r, None, now).await.unwrap());
+    assert!(!whole_table(&w).await.contains(LABEL));
+    let blank: bool = sqlx::query_scalar("select label_sealed is null from provider_usage")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert!(blank);
+    let (_, v, _) = w.mine("s-px-me").await;
+    assert_eq!(names(&v), [Value::Null]);
+    assert_eq!(
+        v["devices"][0]["pools"][0]["accounts"][0]["limits"]["weekly"]["usedPercent"], 75.0,
+        "이름만 비고 사용률은 남는다"
+    );
+    // 키가 없는 동안의 되풀이도 「바뀜」이 아니다. 키가 생기면 다음 보고에서 이름이 찬다.
+    assert!(!store(&w.write, &d, &r, None, now).await.unwrap());
+    assert!(store(&w.write, &d, &r, Some(&KEY), now).await.unwrap());
+    assert_eq!(names(&w.mine("s-px-me").await.1), [json!(LABEL)]);
+    // 다른 키로 봉한 이름은 오류가 아니라 빈 이름이다.
+    assert!(store(&w.write, &d, &r, Some(&[9; 32]), now).await.unwrap());
+    let (s, v, _) = w.mine("s-px-me").await;
+    assert_eq!((s, names(&v)), (StatusCode::OK, vec![Value::Null]));
+}
+
+#[tokio::test]
+async fn the_same_report_twice_tells_once() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pt-me", "member").await;
+    let d = w.device(&me, "pt-d").await;
+    w.pool_on(&d, "team").await;
+    let sealed = async || -> Vec<u8> {
+        sqlx::query_scalar("select label_sealed from provider_usage")
+            .fetch_one(&w.admin)
+            .await
+            .unwrap()
+    };
+    let mut a = acct("a1", now_ms());
+    assert!(w.send(&d, "team", json!([a])).await);
+    let first = sealed().await;
+    assert!(!w.send(&d, "team", json!([a])).await);
+    assert_ne!(first, sealed().await, "암호문은 달라졌다");
+    assert_eq!(changes(&w).await, 1);
+    // 이름이 정말 바뀌면 알린다.
+    a["label"] = json!("Org-Mint");
+    assert!(w.send(&d, "team", json!([a])).await);
+    assert_eq!(changes(&w).await, 2);
+}
+
+#[tokio::test]
+async fn a_name_moved_to_another_row_does_not_open() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pv-me", "member").await;
+    let (d1, d2) = (w.device(&me, "pv-d1").await, w.device(&me, "pv-d2").await);
+    for (d, p) in [(&d1, "team"), (&d1, "other"), (&d2, "team")] {
+        w.pool_on(d, p).await;
+    }
+    // 차례: (d1, other, a1) · (d1, team, a1) · (d1, team, a2) · (d2, team, a1)
+    w.send(&d1, "other", json!([acct("a1", now_ms())])).await;
+    w.send(
+        &d1,
+        "team",
+        json!([acct("a1", now_ms()), acct("a2", now_ms())]),
+    )
+    .await;
+    w.send(&d2, "team", json!([acct("a1", now_ms())])).await;
+    assert_eq!(names(&w.mine("s-pv-me").await.1), vec![json!(LABEL); 4]);
+    // (d1, team, a1) 의 암호문을 나머지 셋에 옮긴다 — 풀만·계정 자리만·기기만 다른 줄이다.
+    let moved = sqlx::query(
+        "update provider_usage u set label_sealed = s.label_sealed \
+           from provider_usage s join exec_credential c on c.id = s.credential_id and c.pool_name = 'team' \
+          where s.operator_id = $1::uuid and s.account_ref = 'a1' \
+            and (u.credential_id, u.operator_id, u.account_ref) <> (s.credential_id, s.operator_id, s.account_ref)",
+    )
+    .bind(&d1)
+    .execute(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(moved.rows_affected(), 3);
+    let (s, v, _) = w.mine("s-pv-me").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        names(&v),
+        [Value::Null, json!(LABEL), Value::Null, Value::Null]
+    );
 }
 
 #[tokio::test]
@@ -630,8 +843,8 @@ async fn an_old_reading_ends_seven_days_after_it_was_read() {
     // 한 번도 못 읽은 계정은 이름이 비고, 다시 올려도 이름이 돌아오지 않는다.
     w.send(&d, "team", json!([{"account": "never", "label": LABEL}]))
         .await;
-    let rows: Vec<(String, Option<String>)> =
-        sqlx::query_as("select account_ref, label from provider_usage")
+    let rows: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("select account_ref, label_sealed from provider_usage")
             .fetch_all(&w.admin)
             .await
             .unwrap();
@@ -711,4 +924,265 @@ async fn the_socket_takes_reports_and_tells_the_switch() {
     .await
     .unwrap();
     assert_eq!(seen, [true, false], "붙을 때의 값, 그다음 끈 값");
+}
+
+#[tokio::test]
+async fn nothing_is_kept_until_the_owner_confirms_the_notice() {
+    let Some(w) = world().await else { return };
+    let me = w.newcomer("nk-me", "member").await;
+    let (on, off) = (w.device(&me, "nk-on").await, w.device(&me, "nk-off").await);
+    for d in [&on, &off] {
+        w.pool_on(d, "team").await;
+    }
+    w.opened().await;
+    let (mut a, mut b) = (w.socket("nk-on").await, w.socket("nk-off").await);
+    let long = Duration::from_secs(10);
+    assert_eq!(told(&mut a, long).await, Some(false), "켜 둔 기기도 꺼짐");
+    assert_eq!(told(&mut b, long).await, Some(false));
+
+    // 보고가 와도 0줄이다 — 저장 함수로도, 소켓으로도.
+    assert!(!w.send(&on, "team", json!([acct("a1", now_ms())])).await);
+    let f = report("team", json!([acct("a1", now_ms())])).to_string();
+    a.send(Message::Text(f.into())).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!((w.rows(&on).await, changes(&w).await), (0, 0));
+
+    // 확인 전에도 스위치를 끄고 켤 수 있고, 켜도 기기에는 꺼짐이 간다.
+    let path = |d: &str| format!("/operators/{d}/usage-upload");
+    let (yes, no) = (r#"{"enabled":true}"#, r#"{"enabled":false}"#);
+    w.call(Method::PUT, &path(&off), "s-nk-me", &[], no).await;
+    for body in [no, yes] {
+        let (s, _, _) = w.call(Method::PUT, &path(&on), "s-nk-me", &[], body).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    while let Some(v) = told(&mut a, Duration::from_millis(700)).await {
+        assert!(!v, "확인 전에는 켬이 가지 않는다");
+    }
+    while let Some(v) = told(&mut b, Duration::from_millis(300)).await {
+        assert!(!v);
+    }
+
+    // 확인하면 켜 둔 기기만 곧바로 시작한다. 확인 전에 끈 기기는 꺼진 채다.
+    let (s, v, cache) = w.call(Method::PUT, NOTICE, "s-nk-me", &[], YES).await;
+    assert_eq!(
+        (s, &v["needsNotice"], cache.as_str()),
+        (StatusCode::OK, &json!(false), "no-store")
+    );
+    assert_eq!(told(&mut a, long).await, Some(true));
+    while let Some(v) = told(&mut b, Duration::from_millis(700)).await {
+        assert!(!v, "끈 기기에는 켬이 가지 않는다");
+    }
+    assert!(w.send(&on, "team", json!([acct("a1", now_ms())])).await);
+    assert!(!w.send(&off, "team", json!([acct("a1", now_ms())])).await);
+    assert_eq!((w.rows(&on).await, w.rows(&off).await), (1, 0));
+
+    // 나중에 등록한 기기는 켜진 채로 시작한다.
+    let late = w.device(&me, "nk-late").await;
+    w.pool_on(&late, "team").await;
+    let mut c = w.socket("nk-late").await;
+    assert_eq!(told(&mut c, long).await, Some(true));
+    assert!(w.send(&late, "team", json!([acct("a1", now_ms())])).await);
+}
+
+/// 다른 서버 프로세스가 받은 확인도 이 프로세스에 붙은 기기에 닿는다 — 이벤트만으로 알린다.
+#[tokio::test]
+async fn a_confirmation_from_another_process_reaches_the_devices() {
+    let Some(w) = world().await else { return };
+    let me = w.newcomer("np-me", "member").await;
+    let other = w.newcomer("np-other", "member").await;
+    w.device(&me, "np-d").await;
+    w.device(&other, "np-o").await;
+    w.opened().await;
+    let (mut mine, mut theirs) = (w.socket("np-d").await, w.socket("np-o").await);
+    let long = Duration::from_secs(10);
+    assert_eq!(told(&mut mine, long).await, Some(false));
+    assert_eq!(told(&mut theirs, long).await, Some(false));
+    sqlx::query("insert into provider_usage_notice(account_id) values ($1::uuid)")
+        .bind(&me)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    w.core
+        .events
+        .emit(json!({"type": "usage.changed", "noticeConfirmed": true, "audience": [me]}));
+    assert_eq!(told(&mut mine, long).await, Some(true));
+    assert_eq!(
+        told(&mut theirs, Duration::from_millis(500)).await,
+        None,
+        "남의 기기는 그대로다"
+    );
+}
+
+#[tokio::test]
+async fn only_the_person_can_confirm_and_it_is_told_once() {
+    let Some(w) = world().await else { return };
+    let me = w.newcomer("nc-me", "member").await;
+    let other = w.newcomer("nc-other", "member").await;
+    w.newcomer("nc-admin", "owner").await;
+    let bot = w.account("nc-bot", "agent", "member").await;
+    let d = w.device(&me, "nc-d").await;
+    for (q, a, b) in [
+        (
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+            &bot,
+            &me,
+        ),
+        (
+            "insert into agent_assignment(agent_id, operator_id, assigned_by) select $1::uuid, id, owner_account_id from operator where owner_account_id = $2::uuid",
+            &bot,
+            &me,
+        ),
+    ] {
+        sqlx::query(q)
+            .bind(a)
+            .bind(b)
+            .execute(&w.admin)
+            .await
+            .unwrap();
+    }
+    sqlx::query("insert into pat(account_id, label, token_hash) values ($1::uuid, 't', $2)")
+        .bind(&bot)
+        .bind(hash_token("pat-nc"))
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    w.pool_on(&d, "team").await;
+    w.opened().await;
+    let who = async || -> Vec<String> {
+        sqlx::query_scalar("select account_id::text from provider_usage_notice")
+            .fetch_all(&w.admin)
+            .await
+            .unwrap()
+    };
+
+    // 에이전트 토큰, 기기 토큰, 기기 토큰으로 선 에이전트는 대신 확인하지 못한다.
+    let as_bot = [("x-harkroom-agent", bot.as_str())];
+    for (t, more) in [
+        ("pat-nc", &[][..]),
+        ("hkop_nc-d", &[][..]),
+        ("hkop_nc-d", &as_bot[..]),
+    ] {
+        let (s, _, _) = w.call(Method::PUT, NOTICE, t, more, YES).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{t}");
+    }
+    let (s, _, _) = w.call(Method::PUT, NOTICE, "nobody", &[], YES).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    for body in ["{}", r#"{"confirmed":false}"#, r#"{"confirmed":"true"}"#] {
+        let (s, _, _) = w.call(Method::PUT, NOTICE, "s-nc-me", &[], body).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(who().await.is_empty());
+
+    // 관리자가 본문에 남의 id 를 적어도 제 확인만 적힌다.
+    let body = json!({"confirmed": true, "accountId": me}).to_string();
+    w.call(Method::PUT, NOTICE, "s-nc-admin", &[], &body).await;
+    assert!(!who().await.contains(&me));
+
+    // 확인 전에도 안내에 적을 기기 이름과 스위치, 연결이 응답에 있다.
+    w.call(
+        Method::PUT,
+        &format!("/operators/{d}/usage-upload"),
+        "s-nc-me",
+        &[],
+        r#"{"enabled":false}"#,
+    )
+    .await;
+    let (_, v, _) = w.mine("s-nc-me").await;
+    let dev = &v["devices"][0];
+    assert_eq!(v["needsNotice"], true);
+    assert_eq!(
+        (&dev["name"], &dev["upload"], &dev["pools"][0]["pool"]),
+        (&json!("nc-d"), &json!(false), &json!("team"))
+    );
+
+    let before = changes(&w).await;
+    for _ in 0..2 {
+        let (s, _, _) = w.call(Method::PUT, NOTICE, "s-nc-me", &[], YES).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    assert_eq!(changes(&w).await, before + 1, "되풀이해도 한 번만 알린다");
+    let told: String = sqlx::query_scalar(
+        "select event::text from event_outbox where event ? 'noticeConfirmed' and event->'audience' = jsonb_build_array($1)",
+    )
+    .bind(&me)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&told).unwrap(),
+        json!({"type": "usage.changed", "noticeConfirmed": true, "audience": [me]}),
+        "그 사람이 열어 둔 앱에만 간다"
+    );
+    assert_eq!(w.mine("s-nc-me").await.1["needsNotice"], false);
+    assert_eq!(w.mine("s-nc-other").await.1["needsNotice"], true);
+    assert!(!who().await.contains(&other));
+}
+
+/// 쓰기 권한이 하나라도 없는 서버 — 「확인 전」을 알리지 않고 확인도 받지 않는다.
+#[tokio::test]
+async fn a_server_without_the_grant_does_not_ask() {
+    let Some(w) = world().await else { return };
+    w.newcomer("ng-me", "member").await;
+    w.opened().await;
+    assert_eq!(w.mine("s-ng-me").await.1["needsNotice"], true);
+    let role: String = sqlx::query_scalar("select current_user::text")
+        .fetch_one(&w.write)
+        .await
+        .unwrap();
+    let count = || {
+        sqlx::query_scalar::<_, i64>("select count(*) from provider_usage_notice")
+            .fetch_one(&w.admin)
+    };
+    for (cut, table) in [
+        ("insert", "provider_usage"),
+        ("insert", "provider_usage_notice"),
+    ] {
+        for (verb, dir) in [("revoke", "from"), ("grant", "to")] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{verb} {cut} on {table} {dir} \"{role}\""
+            )))
+            .execute(&w.admin)
+            .await
+            .unwrap();
+            if verb == "grant" {
+                continue;
+            }
+            // 그 권한으로 새로 뜬 서버.
+            let core = OperatorCore::new(
+                w.admin.clone(),
+                w.write.clone(),
+                Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+                Hub::new(),
+                OperatorHub::new(),
+                OpTiming::default(),
+            );
+            let app = router(
+                core.clone(),
+                AuthPools {
+                    read: w.admin.clone(),
+                    write: Some(w.write.clone()),
+                },
+                Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+            );
+            let bare = World {
+                admin: w.admin.clone(),
+                write: w.write.clone(),
+                base: format!("http://{}", common::serve(app).await),
+                core,
+            };
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let (s, v, _) = bare.mine("s-ng-me").await;
+            assert_eq!(
+                (s, &v["needsNotice"]),
+                (StatusCode::OK, &json!(false)),
+                "{table}"
+            );
+            let (s, v, _) = bare.call(Method::PUT, NOTICE, "s-ng-me", &[], YES).await;
+            assert_eq!(
+                (s, &v["error"]["code"]),
+                (StatusCode::CONFLICT, &json!("usage_off"))
+            );
+            assert_eq!(count().await.unwrap(), 0);
+        }
+    }
 }

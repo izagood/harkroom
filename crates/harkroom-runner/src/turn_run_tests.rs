@@ -156,6 +156,7 @@ fn setup(w: &World) -> AttemptSetup<'_> {
                 ..TranscriptHomes::default()
             },
             lease_id: Some("lease-9"),
+            attempt_id: Some("attempt-9"),
         },
     }
 }
@@ -419,12 +420,64 @@ fn activity_report_carries_turn_tokens_from_the_record() {
     );
     // F1c-5 — 이 턴의 임대 id 가 토큰 줄 꼬리표로 실린다.
     assert_eq!(t["turnLeaseId"], "lease-9");
+    // K2 — 시도 id 와 모델별 줄도 같은 보고에 실린다.
+    assert_eq!(t["attemptId"], "attempt-9");
+    assert_eq!(
+        t["models"],
+        serde_json::json!([{ "input": 6, "output": 10, "cacheRead": 40, "cacheWrite": 0, "messages": 2, "model": "model-a" }])
+    );
     assert_eq!(t["messages"], 2);
     assert!(t["durationMs"].is_u64());
     assert!(
         !bodies[0].as_deref().unwrap().contains("글"),
         "글은 싣지 않는다"
     );
+}
+
+/// 토큰 보고가 거절돼도(서버 오류) 턴은 그대로 끝난다. 다시 보내지도 않는다.
+#[test]
+fn a_failed_token_report_does_not_fail_the_turn() {
+    let w = world("tokfail");
+    let mut link = link();
+    link.status.insert("/agent/activity", 500);
+    let client = HarkroomRestClient::new(&link);
+    let ops = Ops {
+        log: RefCell::default(),
+        lease: w.lease.clone(),
+    };
+    let (end, live) = (Mutex::new(EndState::default()), LiveTurn::default());
+    let masked = Cell::new(false);
+    let mut inp = input(&client, &w, &ops, 0);
+    inp.spawn = Box::new(|_| {
+        std::fs::write(
+            &w.record,
+            r#"{"type":"assistant","timestamp":"2999-01-01T00:00:00.000Z","message":{"id":"m1","usage":{"input_tokens":3}}}"#,
+        )
+        .unwrap();
+        Ok(TurnResult {
+            exit_code: 0,
+            timed_out: false,
+            tail: String::new(),
+            injected: true,
+        })
+    });
+    let after_ran = Cell::new(false);
+    let r = run_attempt(
+        setup(&w),
+        inp,
+        &ops,
+        &live,
+        outcome_with(&end, &live, &w, &masked),
+        |_| {
+            after_ran.set(true);
+            Ok(())
+        },
+    );
+    assert!(r.is_ok());
+    assert!(after_ran.get(), "턴 뒤 일도 이어서 돈다");
+    let bodies = link.activity_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].as_deref().unwrap().contains("\"tokens\""));
 }
 
 /// 실패해도 기록·실패 문장의 목록에 마운트한 비밀이 있다 · 턴 뒤 IO 는 돌지 않는다.

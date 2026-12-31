@@ -22,6 +22,7 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/provider_usage.dart';
 import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
@@ -941,6 +942,7 @@ class AppState extends ChangeNotifier {
       messagePreviews.clear();
       attachmentPreviews.clear();
       agentThreadRoots.clear();
+      _clearUsage();
     }
     _previewsAccountId = who.id;
 
@@ -1138,6 +1140,7 @@ class AppState extends ChangeNotifier {
     // 부팅을 막지 않는다 — 채널 목록이 먼저 서고 받은 것은 뒤따라 온다.
     unawaited(loadInbox());
     unawaited(loadSavedSummary());
+    unawaited(loadProviderUsage());
     _startOtherPolling();
   }
 
@@ -1286,6 +1289,7 @@ class AppState extends ChangeNotifier {
       },
       loadInbox,
       loadSavedSummary,
+      if (_usageWatchers > 0) loadProviderUsage,
     ];
     await runLimited(jobs, catchUpConcurrency);
     if (gen != _generation) return;
@@ -1393,6 +1397,9 @@ class AppState extends ChangeNotifier {
         _removeMessage(channelId, messageId);
         messagePreviews.evict(messageId);
         agentThreadRoots.remove(messageId);
+      case 'usage.changed':
+        // 기기가 올릴 때마다 온다 — 보고 있을 때만 다시 읽는다. 화면을 열 때는 언제나 새로 읽는다.
+        if (_usageWatchers > 0) unawaited(loadProviderUsage());
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -2105,6 +2112,135 @@ class AppState extends ChangeNotifier {
       ids.forEach(_inboxReadAt.remove);
       // 다음 `loadInbox` 가 서버의 사실로 덮는다.
     }
+  }
+
+  // ── AI 사용량 ─────────────────────────────────────────────────────────
+
+  /// 내 모든 기기의 AI 사용량. 이름에 메일이 있을 수 있어 메모리에만 둔다.
+  ProviderUsage? providerUsage;
+  LoadState usageLoad = LoadState.loading;
+
+  /// 이 서버에 기능이 있는가. 첫 답 전에는 null, 옛 서버(404)는 거짓이다.
+  bool? usageSupported;
+
+  /// 마지막 읽기가 실패했다. 앞서 받은 값은 그대로 둔다.
+  LoadFailure? usageFailure;
+
+  /// 안내 확인을 저장하는 중 / 저장하지 못한 까닭 / 이 화면에서 방금 확인했다.
+  bool usageConfirming = false;
+  LoadFailure? usageConfirmFailure;
+  bool usageJustConfirmed = false;
+
+  int _usageWatchers = 0;
+  Future<void>? _usageRead;
+  bool _usageAgain = false;
+
+  void _clearUsage() {
+    providerUsage = null;
+    usageLoad = LoadState.loading;
+    usageSupported = null;
+    usageFailure = null;
+    usageConfirming = false;
+    usageConfirmFailure = null;
+    usageJustConfirmed = false;
+    // 앞 세션의 읽기가 아직 돌아도 새 세션은 기다리지 않는다 — 늦은 답은 세대·계정으로 버린다.
+    _usageRead = null;
+    _usageAgain = false;
+  }
+
+  /// 사용량을 보이는 화면이 열려 있는 동안만 「바뀜」을 따라간다.
+  void watchUsage() {
+    _usageWatchers++;
+    unawaited(loadProviderUsage());
+  }
+
+  void unwatchUsage() => _usageWatchers--;
+
+  /// 다시 읽는다. 읽는 중에 또 부르면 끝난 뒤 한 번만 더 읽는다 — 기기 여러 대가 잇달아 올려도 겹치지 않는다.
+  Future<void> loadProviderUsage() {
+    if (_usageRead case final running?) {
+      _usageAgain = true;
+      return running;
+    }
+    late final Future<void> run;
+    run = _readUsage().whenComplete(() {
+      if (identical(_usageRead, run)) _usageRead = null;
+    });
+    return _usageRead = run;
+  }
+
+  /// 「다시 시도」 — 누른 것이 보이게 불러오는 중으로 되돌린 뒤 읽는다.
+  void retryProviderUsage() {
+    usageLoad = LoadState.loading;
+    notifyListeners();
+    unawaited(loadProviderUsage());
+  }
+
+  Future<void> _readUsage() async {
+    final gen = _generation;
+    final who = me?.id;
+    do {
+      _usageAgain = false;
+      final api = _api;
+      if (api == null) return;
+      try {
+        final usage = await api.providerUsage();
+        if (gen != _generation || who != me?.id) return;
+        providerUsage = usage;
+        usageSupported = true;
+        usageLoad = LoadState.loaded;
+        usageFailure = null;
+      } on Object catch (e) {
+        if (gen != _generation || who != me?.id) return;
+        usageFailure = LoadFailure.of(e);
+        if (usageFailure == LoadFailure.forbidden) {
+          // 이 기능이 없는 서버다. 앞서 받은 값이 있어도 더는 맞지 않는다.
+          usageSupported = false;
+          providerUsage = null;
+        }
+        if (providerUsage == null) usageLoad = LoadState.failed;
+      }
+      notifyListeners();
+    } while (_usageAgain);
+  }
+
+  /// 올리기 전 안내를 확인한다. 저장에 실패하면 안내가 그대로 남고 까닭이 선다.
+  Future<void> confirmUsageNotice() async {
+    final api = _api;
+    if (api == null || usageConfirming) return;
+    final gen = _generation;
+    final who = me?.id;
+    usageConfirming = true;
+    usageConfirmFailure = null;
+    notifyListeners();
+    try {
+      await api.confirmUsageNotice();
+      if (gen != _generation || who != me?.id) return;
+      usageJustConfirmed = true;
+      providerUsage = ProviderUsage(devices: providerUsage?.devices ?? const []);
+      usageConfirming = false;
+      notifyListeners();
+      await loadProviderUsage();
+    } on Object catch (e) {
+      if (gen != _generation || who != me?.id) return;
+      usageConfirming = false;
+      usageConfirmFailure = LoadFailure.of(e);
+      notifyListeners();
+      // 서버는 적었는데 답만 끊겼을 수 있다 — 한 번 다시 읽어, 적혔으면 실패라고 두지 않는다.
+      await loadProviderUsage();
+      if (gen != _generation || who != me?.id) return;
+      if (usageConfirmFailure != null && providerUsage?.needsNotice == false) {
+        usageConfirmFailure = null;
+        usageJustConfirmed = true;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭을 걷는다.
+  void leaveUsage() {
+    usageJustConfirmed = false;
+    usageConfirmFailure = null;
   }
 
   // ── 나중에 볼 메시지(#219) ─────────────────────────────────────────────
@@ -3574,6 +3710,7 @@ class AppState extends ChangeNotifier {
     threadLoad.clear();
     failures.clear();
     inboxLoad = LoadState.loading;
+    _clearUsage();
     // 담아 둔 것도 그 계정의 것이다.
     savedIds.clear();
     savedOpenCount = 0;

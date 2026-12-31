@@ -1,4 +1,4 @@
-//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340).
+//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340·341·343).
 //!
 //! 받기
 //! - 기기 id 는 인증된 연결에서만 얻는다. 본문의 기기·주인 id 는 읽지 않는다. 그 기기 주인의 풀이고 그 기기에 있다고 적힌
@@ -8,11 +8,18 @@
 //! - 허용한 칸만 골라 새로 만든다([`parse`]). 기기가 보낸 값은 꾸밀 수 있다 — **화면 표시에만 쓰고 계정 고르기·권한 판단에 쓰지 않는다.**
 //! - 비교용 값은 서버 키로 한 번 더 섞어 저장한다([`same_key`]). 받은 값은 저장도 로그도 하지 않는다. 앱에는 묶음 번호만 준다.
 //!
+//! 올리기 전 안내
+//! - 안내를 확인한 사람(`provider_usage_notice`)의 기기만 올린다. 확인 전에는 기기에 꺼짐을 알리고([`tell_device`]) 보고가 와도 저장하지
+//!   않는다([`DEVICE_SQL`]). 확인은 본인의 로그인 세션만 적는다([`confirm_notice`]).
+//! - 「확인 전」은 이 서버에서 기능이 켜졌을 때만 앱에 알린다 — 꺼진 서버에서는 확인해도 시작되는 것이 없다.
+//!
 //! 보기·끄기
 //! - 사람이 로그인한 세션만 받는다. 에이전트·기기 토큰은 403 이고 MCP 도구는 없다. 관리자 예외도 없다 — SQL 이 매번 기기 주인 =
 //!   풀 주인 = 나를 본다.
 //!
-//! 이름(팀 이름·메일)은 이 표와 본인 응답에만 있다. 로그·감사·이벤트에는 싣지 않고, DB 오류는 종류만 적는다.
+//! 이름(팀 이름·메일)은 이 표에 암호문으로만 두고([`label`]) 본인 응답에서만 푼다. 서버 키가 없으면 저장하지 않는다. 로그·감사·이벤트에는 싣지 않고, DB 오류는 종류만 적는다.
+pub mod label;
+
 use super::exec_credential::pool_name_ok;
 use super::operator::OperatorCore;
 use super::operator_frames::hmac_sha256;
@@ -55,6 +62,8 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("provider_usage", "INSERT"),
     ("provider_usage", "UPDATE"),
     ("provider_usage", "DELETE"),
+    ("provider_usage_notice", "SELECT"),
+    ("provider_usage_notice", "INSERT"),
     ("credential_presence", "SELECT"),
     ("exec_credential", "SELECT"),
     ("operator", "SELECT"),
@@ -81,6 +90,10 @@ impl Lane {
     /// 일꾼이 받기 시작한다. 그 전(권한 없음 등)에 온 것은 버린다.
     pub fn open(&self) {
         self.state().open = true;
+    }
+    /// 이 서버에서 이 기능이 켜졌는가 — 권한을 확인하고 일꾼이 떴다.
+    pub fn is_open(&self) -> bool {
+        self.state().open
     }
     pub fn put(&self, operator_id: &str, frame: Map<String, Value>) {
         let mut s = self.state();
@@ -322,7 +335,7 @@ pub fn same_key(key: Option<&[u8; 32]>, owner: &str, harness: &str, value: &str)
 
 // ---- 적기 ----
 
-/// 표에 적는 한 줄(견주는 칸).
+/// 표에 적는 한 줄(견주는 칸). `label` 은 푼 이름이다 — 암호문은 봉할 때마다 달라 견줄 수 없다.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     label: Option<String>,
@@ -394,8 +407,12 @@ macro_rules! ms_of {
 
 /// 폐기·끄기와 겹치지 않게 기기 줄을 잡는다. `operator` 줄의 고침과 서로 기다린다 — 먼저 끄면 여기서 걸리고, 먼저 적으면 뒤에 오는
 /// 끄기의 트리거가 그 줄까지 지운다. 같은 기기의 저장끼리도 기다려야(`for share` 로는 안 된다) 계정 수를 세고 적는 사이가 비지 않는다.
-const DEVICE_SQL: &str = "select owner_account_id::text from operator \
-     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null for no key update";
+///
+/// 주인이 안내를 확인하기 전이면 줄이 없다 — 켜진 기기의 보고도 저장하지 않는다.
+const DEVICE_SQL: &str = "select owner_account_id::text from operator o \
+     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null \
+       and exists (select 1 from provider_usage_notice n where n.account_id = o.owner_account_id) \
+       for no key update of o";
 
 /// 그 기기 주인의 풀이고 그 기기에 있다고 적힌 풀만.
 const POOL_SQL: &str = "select c.id::text from exec_credential c \
@@ -403,7 +420,7 @@ const POOL_SQL: &str = "select c.id::text from exec_credential c \
       where c.kind = 'pool' and c.owner_account_id = $2::uuid and c.pool_harness = $3 and c.pool_name = $4";
 
 const OLD_SQL: &str = concat!(
-    "select account_ref, label, same_key, limits::text, failure, ",
+    "select account_ref, label_sealed, same_key, limits::text, failure, ",
     ms_of!("read_at"),
     ", ",
     ms_of!("ignore_read_until"),
@@ -413,11 +430,11 @@ const OLD_SQL: &str = concat!(
 );
 
 const PUT_SQL: &str = "insert into provider_usage \
-       (credential_id, operator_id, account_ref, label, same_key, limits, failure, read_at, ignore_read_until, first_seen_at, reported_at) \
+       (credential_id, operator_id, account_ref, label_sealed, same_key, limits, failure, read_at, ignore_read_until, first_seen_at, reported_at) \
      values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, to_timestamp($8::bigint / 1000.0), to_timestamp($9::bigint / 1000.0), \
              to_timestamp($10::bigint / 1000.0), now()) \
      on conflict (credential_id, operator_id, account_ref) do update \
-       set label = excluded.label, same_key = excluded.same_key, limits = excluded.limits, failure = excluded.failure, \
+       set label_sealed = excluded.label_sealed, same_key = excluded.same_key, limits = excluded.limits, failure = excluded.failure, \
            read_at = excluded.read_at, ignore_read_until = excluded.ignore_read_until, first_seen_at = excluded.first_seen_at, \
            reported_at = now()";
 
@@ -426,7 +443,7 @@ const DROP_ONE_SQL: &str = "delete from provider_usage \
 
 type OldRow = (
     String,
-    Option<String>,
+    Option<Vec<u8>>,
     Option<String>,
     String,
     Option<String>,
@@ -483,7 +500,11 @@ pub async fn store(
                     .into_iter()
                     .map(|r| {
                         let row = Row {
-                            label: r.1,
+                            label: open_label(
+                                key,
+                                label::Place::new(&id, operator_id, &r.0),
+                                r.1.as_deref(),
+                            ),
                             same_key: r.2,
                             limits: serde_json::from_str(&r.3).unwrap_or(Value::Null),
                             failure: r.4,
@@ -521,7 +542,17 @@ pub async fn store(
                         .as_ref()
                         .and_then(|s| same_key(key, &owner, &p.harness, &s.0));
                     let before = old.remove(&a.account);
-                    let Some(row) = next_row(before.as_ref(), a, same, now_ms) else {
+                    let row = next_row(before.as_ref(), a, same, now_ms).map(|mut row| {
+                        // 봉하지 못하면(키 없음) 이름 없이 적는다. 견주는 값도 같이 비워야 보고마다 「바뀜」이 되지 않는다.
+                        let sealed = key.zip(row.label.as_deref()).and_then(|(k, n)| {
+                            label::seal(k, label::Place::new(&id, operator_id, &a.account), n)
+                        });
+                        if sealed.is_none() {
+                            row.label = None;
+                        }
+                        (row, sealed)
+                    });
+                    let Some((row, sealed)) = row else {
                         if before.is_some() {
                             changed = true;
                             held -= 1;
@@ -546,7 +577,7 @@ pub async fn store(
                         .bind(&id)
                         .bind(operator_id)
                         .bind(&a.account)
-                        .bind(&row.label)
+                        .bind(&sealed)
                         .bind(&row.same_key)
                         .bind(row.limits.to_string())
                         .bind(&row.failure)
@@ -566,6 +597,15 @@ pub async fn store(
     Ok(changed)
 }
 
+/// 저장된 이름을 푼다. 키가 없거나 열리지 않으면 빈 이름이다.
+fn open_label(
+    key: Option<&[u8; 32]>,
+    place: label::Place<'_>,
+    sealed: Option<&[u8]>,
+) -> Option<String> {
+    label::open(key?, place, sealed?)
+}
+
 /// 「바뀜」 신호 — 기기 id 뿐이고 주인에게만 간다. 값·이름은 싣지 않는다. `switched` 는 올리기 스위치가 바뀐 것이다(기기가 붙은
 /// 서버 프로세스가 기기에 알린다).
 fn changed_event(operator_id: &str, owner: &str, switched: bool) -> Value {
@@ -576,16 +616,41 @@ fn changed_event(operator_id: &str, owner: &str, switched: bool) -> Value {
     e
 }
 
-/// 기기에 지금 스위치 값을 알린다. 그 프레임을 안다고 밝힌 기기에만 간다.
+/// 안내를 확인했다는 신호 — 그 사람의 다른 앱은 안내를 거두고, 기기가 붙은 서버 프로세스는 그 사람의 기기들에 알린다.
+fn confirmed_event(owner: &str) -> Value {
+    json!({ "type": "usage.changed", "noticeConfirmed": true, "audience": [owner] })
+}
+
+/// 그 사람의 폐기되지 않은 기기들.
+async fn devices_of(pool: &PgPool, owner: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select id::text from operator where owner_account_id = $1::uuid and revoked_at is null",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!(
+            "core: usage devices read failed ({})",
+            crate::db_trace::kind(&e)
+        );
+        vec![]
+    })
+}
+
+/// 기기에 지금 올려도 되는지 알린다 — 스위치가 켜져 있고 주인이 안내를 확인했을 때만 켬이다. 그 프레임을 안다고 밝힌 기기에만 간다.
 async fn tell_device(pool: &PgPool, hub: &OperatorHub, operator_id: &str) {
     if hub.reports_usage(operator_id) != Some(true) {
         return;
     }
     let on: Result<Option<bool>, _> =
-        sqlx::query_scalar("select usage_upload from operator where id = $1::uuid")
-            .bind(operator_id)
-            .fetch_optional(pool)
-            .await;
+        sqlx::query_scalar(
+            "select o.usage_upload and exists (select 1 from provider_usage_notice n where n.account_id = o.owner_account_id) \
+               from operator o where o.id = $1::uuid",
+        )
+        .bind(operator_id)
+        .fetch_optional(pool)
+        .await;
     match on {
         Ok(Some(on)) => {
             hub.send_usage_upload(operator_id, on);
@@ -599,7 +664,7 @@ async fn tell_device(pool: &PgPool, hub: &OperatorHub, operator_id: &str) {
 }
 
 /// 일꾼을 띄운다 — 권한이 없으면 이 기능만 끈다.
-pub fn spawn(core: Arc<OperatorCore>, key: Option<[u8; 32]>) {
+pub fn spawn(core: Arc<OperatorCore>) {
     let (mut frames, mut events) = (core.hub.subscribe_frames(), core.events.subscribe());
     tokio::spawn(async move {
         match crate::write::missing_in(&core.write, PRIVILEGES, &[]).await {
@@ -627,13 +692,21 @@ pub fn spawn(core: Arc<OperatorCore>, key: Option<[u8; 32]>) {
                         Ok(e) if e.get("uploadSwitched") == Some(&Value::Bool(true)) => {
                             e.get("operatorId").and_then(Value::as_str).map(str::to_owned).into_iter().collect()
                         }
+                        Ok(e) if e.get("type").and_then(Value::as_str) == Some("usage.changed")
+                            && e.get("noticeConfirmed") == Some(&Value::Bool(true)) =>
+                        {
+                            match e.pointer("/audience/0").and_then(Value::as_str) {
+                                Some(owner) => devices_of(&teller.write, owner).await,
+                                None => continue,
+                            }
+                        }
                         Ok(_) => continue,
                         Err(broadcast::error::RecvError::Lagged(_)) => teller.hub.online_ids(),
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                 };
                 for id in ids {
-                    tell_device(&teller.pool, &teller.hub, &id).await;
+                    tell_device(&teller.write, &teller.hub, &id).await;
                 }
             }
         });
@@ -651,7 +724,8 @@ pub fn spawn(core: Arc<OperatorCore>, key: Option<[u8; 32]>) {
                     let Some(report) = parse(&frame, at) else {
                         continue;
                     };
-                    if let Err(e) = store(&core.write, &id, &report, key.as_ref(), at).await {
+                    if let Err(e) = store(&core.write, &id, &report, core.usage_key.get(), at).await
+                    {
                         // 종류만 — DB 오류 글에는 줄 내용이 섞일 수 있다.
                         eprintln!(
                             "core: provider usage write failed ({})",
@@ -707,7 +781,7 @@ pub const MINE_SQL: &str = concat!(
     "select o.id::text, o.name, o.label, ",
     ms_of!("o.last_seen_at"),
     ", o.usage_upload, c.id::text, c.pool_harness, c.pool_name, p.capacity, \
-     u.account_ref, u.label, u.same_key, u.limits::text, u.failure, ",
+     u.account_ref, u.label_sealed, u.same_key, u.limits::text, u.failure, ",
     ms_of!("u.read_at"),
     ", ",
     ms_of!("u.reported_at"),
@@ -734,7 +808,7 @@ type Mine = (
     Option<String>,
     Option<i32>,
     Option<String>,
-    Option<String>,
+    Option<Vec<u8>>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -784,6 +858,12 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
         Ok(r) => r,
         Err(e) => return no_store(internal(e)),
     };
+    // 꺼진 서버에서는 안내를 띄우지 않는다 — 확인해도 시작되는 것이 없다.
+    let needs_notice = core.hub.usage_lane().is_open()
+        && match confirmed(&core.write, &me.id).await {
+            Ok(done) => !done,
+            Err(e) => return no_store(internal(e)),
+        };
     // 비교용 값은 내보내지 않는다 — 이 응답 안에서만 뜻이 있는 번호로 바꾼다. 값 순서라 계정이 늘거나 줄지 않으면 번호가 그대로다.
     let keys: BTreeSet<&str> = rows.iter().filter_map(|r| r.11.as_deref()).collect();
     let group = |k: Option<&str>| {
@@ -815,16 +895,103 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
             &r.9,
             pools.last_mut().and_then(|p| p["accounts"].as_array_mut()),
         ) {
+            let place = label::Place::new(cred, &r.0, account);
+            let name = open_label(core.usage_key.get(), place, r.10.as_deref());
             list.push(json!({
-                "account": account, "label": r.10, "sameGroup": group(r.11.as_deref()),
+                "account": account, "label": name, "sameGroup": group(r.11.as_deref()),
                 "limits": limits_view(r.12.as_deref()), "failure": r.13,
                 "readAt": iso(r.14), "reportedAt": iso(r.15),
             }));
         }
     }
     no_store(super::operator_rest::json_text(
-        json!({ "devices": devices, "now": iso_from_ms(now_ms()) }).to_string(),
+        json!({ "devices": devices, "needsNotice": needs_notice, "now": iso_from_ms(now_ms()) })
+            .to_string(),
     ))
+}
+
+async fn confirmed(pool: &PgPool, me: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select exists (select 1 from provider_usage_notice where account_id = $1::uuid)",
+    )
+    .bind(me)
+    .fetch_one(pool)
+    .await
+}
+
+/// `PUT /accounts/me/provider-usage/notice` `{ confirmed: true }` — 올리기 전 안내를 확인했다. 본인의 로그인 세션만.
+///
+/// 사람마다 이 서버에서 한 번이다. 다시 불러도 처음 시각이 남고 알림도 다시 가지 않는다. 거두는 길은 없다 — 멈추는 것은 기기마다의
+/// 스위치다. 기능이 꺼진 서버는 409 다(안내를 띄우지 않았으니 받을 확인도 없다).
+pub async fn confirm_notice(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = match read_body(&parts.headers, body).await {
+        Ok(b) => b,
+        Err(r) => return no_store(r),
+    };
+    let auth = parts.extensions.get::<Auth>().cloned().unwrap_or_default();
+    let me = match person(&auth) {
+        Ok(m) => m,
+        Err(r) => return no_store(r),
+    };
+    let yes = matches!(&body, Body::Json(Value::Object(o)) if o.get("confirmed") == Some(&Value::Bool(true)));
+    if !yes {
+        return no_store(json_err(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "confirmed",
+        ));
+    }
+    if !core.hub.usage_lane().is_open() {
+        return no_store(json_err(
+            StatusCode::CONFLICT,
+            "usage_off",
+            "AI usage is not turned on for this server",
+        ));
+    }
+    let first = match confirm(&core.write, &me.id).await {
+        Ok(f) => f,
+        Err(e) => return no_store(internal(e)),
+    };
+    if first {
+        for id in devices_of(&core.write, &me.id).await {
+            tell_device(&core.write, &core.hub, &id).await;
+        }
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "account.usage_notice",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&me.id),
+                ip: ip_of(&parts, &core.trust).as_deref(),
+                detail: json!({ "confirmed": true }),
+            },
+        )
+        .await;
+    }
+    no_store(
+        super::operator_rest::json_text(json!({ "needsNotice": false }).to_string())
+            .into_response(),
+    )
+}
+
+/// 확인을 적는다. 처음이면 같은 트랜잭션에서 「바뀜」을 알리고 참이다.
+async fn confirm(pool: &PgPool, me: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let first = sqlx::query(
+        "insert into provider_usage_notice (account_id) values ($1::uuid) on conflict do nothing",
+    )
+    .bind(me)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if first {
+        emit_event(&mut tx, &confirmed_event(me)).await?;
+    }
+    tx.commit().await?;
+    Ok(first)
 }
 
 /// `PUT /operators/{id}/usage-upload` `{ enabled }` — 기기 주인만. 남의 기기는 없는 것과 같은 404 다.

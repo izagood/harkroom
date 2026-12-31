@@ -208,7 +208,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'communities' && <CommunitySettings onCommunitiesEmpty={onCommunitiesEmpty} onLeave={onBack} />}
           {/* AgentsSettings 는 자체 2단 레이아웃이라 SettingsPage 여백을 쓰지 않는다. */}
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
-          {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
+          {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} onOpenDevices={() => setSection('operators')} />}
           {section === 'shared-instructions' && <SharedInstructionsSettings />}
           {section === 'agent-defaults' && <AgentDefaultsSettings onBack={() => setSection('agents')} />}
           {section === 'workspace' && <WorkspaceSettings />}

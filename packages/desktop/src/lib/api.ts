@@ -1315,6 +1315,26 @@ export class ApiClient {
     return this.req('PATCH', `/operators/${id}`, { label });
   }
 
+  /** 내 모든 기기의 구독 사용량. 모양은 `parseAllUsage` 가 본다. */
+  providerUsage(): Promise<unknown> {
+    return this.req('GET', '/accounts/me/provider-usage');
+  }
+
+  /** 올리기 전 안내를 확인했다 — 이때부터 켜 둔 내 기기들이 올린다. 되돌리는 길은 없고 기기마다 끈다. */
+  confirmUsageNotice(): Promise<{ needsNotice: boolean }> {
+    return this.req('PUT', '/accounts/me/provider-usage/notice', { confirmed: true });
+  }
+
+  /** 붙어 있는 내 기기들도 사용량을 다시 재게 한다. `operatorIds` 를 주면 그 기기만. */
+  refreshProviderUsage(operatorIds?: string[]): Promise<{ started: number; devices: { operatorId: string; state: string }[] }> {
+    return this.req('POST', '/accounts/me/provider-usage/refresh', operatorIds ? { operatorIds } : {});
+  }
+
+  /** 기기의 「사용량 올리기」. 끄면 서버가 그 기기의 값을 바로 지운다. 기기 주인만. */
+  setUsageUpload(id: string, enabled: boolean): Promise<{ operatorId: string; upload: boolean }> {
+    return this.req('PUT', `/operators/${id}/usage-upload`, { enabled });
+  }
+
   /** 에이전트를 오퍼레이터에 배정한다. 능력에 없으면 409 `not_capable`. */
   assignAgent(agentId: string, operatorId: string): Promise<AgentAssignmentView> {
     return this.req('PUT', `/accounts/agents/${agentId}/assignment`, { operatorId });
