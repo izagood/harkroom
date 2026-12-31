@@ -27,7 +27,9 @@ pub mod exec_key_env_secret;
 pub mod exec_key_models;
 pub mod failure_cause;
 pub mod hard_to_undo;
+pub mod judge;
 pub mod log_line;
+pub mod protected_names;
 pub mod readonly_command;
 pub mod shell_scan;
 pub mod tool_rules;
@@ -267,6 +269,54 @@ pub mod p2 {
     pub type AccountPoolSizes =
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, AccountPoolSize>>;
 
+    /// 한도 하나의 값. `usedPercent` 는 0~100(서버가 자른다), 초기화 시각은 모르면 비운다.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct UsageReportWindow {
+        pub used_percent: serde_json::Number,
+        pub resets_at_ms: Option<i64>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UsageReportModel {
+        pub label: String,
+        pub window: UsageReportWindow,
+    }
+
+    /// 풀 안의 계정 하나. 토큰·원래 계정 id·경로는 싣지 않는다.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct UsageReportAccount {
+        /// 그 기기의 풀 안에서 이 계정의 자리(`[A-Za-z0-9._-]{1,64}`).
+        pub account: String,
+        /// 화면에 보일 이름 — 팀 이름, 없으면 메일.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub label: Option<String>,
+        /// 같은 구독인지 견줄 값(소문자 hex 16~64자). 서버가 한 번 더 섞어 저장한다. 만들 수 없으면 싣지 않는다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub same_as: Option<String>,
+        /// 값을 읽은 때. 한 번도 못 읽었으면 비운다. 7일은 이때부터 센다.
+        pub read_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub session: Option<UsageReportWindow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub weekly: Option<UsageReportWindow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub model_weekly: Option<Vec<UsageReportModel>>,
+        /// 마지막 재기가 실패한 까닭(`signed_out`·`rate_limited`·`timeout`·`network`·`unsupported`·`other`). 성공했으면 없다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UsageReportPool {
+        pub harness: String,
+        pub pool: String,
+        /// 이 풀의 계정을 **끝까지 읽었다**. 참일 때만 서버가 목록에 없는 계정을 지운다.
+        pub complete: bool,
+        pub accounts: Vec<UsageReportAccount>,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct RunnerAnnounce {
@@ -398,6 +448,20 @@ pub mod p2 {
             /// `work.nudge` 프레임을 받을 줄 안다(X4b). 싣지 않으면 서버는 그 프레임을 보내지 않는다 — 옛 오퍼레이터는 싣지 않는다.
             #[serde(default, rename = "workNudge", skip_serializing_if = "Option::is_none")]
             work_nudge: Option<bool>,
+            /// 구독 사용량(`usage.report`)을 올릴 줄 알고 `usage.upload` 를 받을 줄 안다. 싣지 않으면 서버는 그 프레임을 보내지 않는다.
+            #[serde(
+                default,
+                rename = "usageReport",
+                skip_serializing_if = "Option::is_none"
+            )]
+            usage_report: Option<bool>,
+            /// 새로고침(`usage.refresh`)을 받을 줄 안다. 싣지 않으면 서버는 그 프레임을 보내지 않는다.
+            #[serde(
+                default,
+                rename = "usageRefresh",
+                skip_serializing_if = "Option::is_none"
+            )]
+            usage_refresh: Option<bool>,
             /// 이 오퍼레이터가 깨움으로 러너를 빌려 띄우는 풀 에이전트들(`runnerPool: true`). 서버는 이 에이전트를 러너가 내려가
             /// 있어도 부를 수 있는 대상으로 본다. 비었으면 싣지 않는다 — 옛 서버는 모르는 칸을 버린다.
             #[serde(
@@ -566,6 +630,17 @@ pub mod p2 {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             account_pools_removed: Option<std::collections::BTreeMap<String, Vec<String>>>,
         },
+        /// 이 기기의 구독 사용량 — 언제나 그때의 **전체 모습**이다(서버는 기기마다 마지막 것 하나만 10초에 한 번 본다).
+        /// `enabled: false` 는 「이 기기에서 껐다」이고 서버가 이 기기의 값을 모두 지운다(그때 `pools` 는 비운다).
+        /// 프레임 64KB, 풀 16개, 풀마다 계정 32개, 계정마다 모델별 한도 8개까지. 답은 없다. 모르는 옛 서버는 버린다.
+        #[serde(rename = "usage.report", rename_all = "camelCase")]
+        UsageReport {
+            enabled: bool,
+            pools: Vec<UsageReportPool>,
+            /// 이 보고가 답하는 새로고침의 번호(`usage.refresh` 의 `n`). 스스로 올리는 보고에는 없다.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            refreshed: Option<i64>,
+        },
         /// 쥔 임대를 묶어서 민다(I2b). `held` 의 횟수는 잡을 때 받은 값 그대로다. 답은 `work.renewed`.
         #[serde(rename = "work.renew", rename_all = "camelCase")]
         WorkRenew {
@@ -656,7 +731,7 @@ pub mod p2 {
     }
 
     /// 정본의 `OPERATOR_TYPES`.
-    pub const OPERATOR_TO_SERVER_TYPES: [&str; 26] = [
+    pub const OPERATOR_TO_SERVER_TYPES: [&str; 27] = [
         "hello",
         "capabilities",
         "runner.started",
@@ -683,6 +758,7 @@ pub mod p2 {
         "work.release",
         "work.pull",
         "account.pools",
+        "usage.report",
     ];
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,6 +877,14 @@ pub mod p2 {
         /// hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
         #[serde(rename = "work.nudge", rename_all = "camelCase")]
         WorkNudge { agent_id: String },
+        /// 이 기기의 「사용량 올리기」가 켜져 있나 — hello 뒤와 바뀔 때. 꺼져 있으면 올리지 않는다(올려도 서버가 받지 않는다).
+        /// hello 에 `usageReport: true` 를 실은 오퍼레이터에게만 간다.
+        #[serde(rename = "usage.upload", rename_all = "camelCase")]
+        UsageUpload { enabled: bool },
+        /// 주인이 새로고침을 눌렀다 — 다시 재고 `refreshed: n` 을 실은 `usage.report` 로 답한다. **번호만** 싣는다(계정·경로·명령 없음).
+        /// 올리기를 끈 기기는 재지 않는다. hello 에 `usageRefresh: true` 를 실은 오퍼레이터에게만 간다.
+        #[serde(rename = "usage.refresh", rename_all = "camelCase")]
+        UsageRefresh { n: i64 },
         /// `work.renew` 의 답(I2b) — 실제로 갱신된 작업 id(빠진 것은 잃은 줄)와 적용된 임대 길이.
         #[serde(rename = "work.renewed", rename_all = "camelCase")]
         WorkRenewed {
@@ -814,7 +898,7 @@ pub mod p2 {
     }
 
     /// 정본의 `SERVER_TYPES`.
-    pub const SERVER_TO_OPERATOR_TYPES: [&str; 19] = [
+    pub const SERVER_TO_OPERATOR_TYPES: [&str; 21] = [
         "assign",
         "unassign",
         "assign.synced",
@@ -834,6 +918,8 @@ pub mod p2 {
         "work.renewed",
         "work.pulled",
         "work.nudge",
+        "usage.upload",
+        "usage.refresh",
     ];
 }
 

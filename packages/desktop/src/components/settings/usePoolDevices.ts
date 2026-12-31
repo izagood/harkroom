@@ -9,10 +9,10 @@
  * 그리지 않는다. 「보고한 기기가 없다」는 서버가 `presence: []` 를 실제로 줬을 때만이다. 풀 줄은 **내 것(`mine`)만** 맞춘다 —
  * 관리자에게는 남의 같은 이름 풀 줄도 오므로, 이름·하네스만으로 찾으면 남의 기기가 내 풀 카드에 붙는다.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { Translate } from '../../i18n';
-import type { ExecCredentialRow } from '../../lib/api';
+import type { AccountSide, ExecCredentialRow } from '../../lib/api';
 import { hasOperatorLocalSurface, listLocalAgents } from '../../lib/operatorLocal';
 import { operatorNameOf } from '../../lib/operatorName';
 import { getController } from '../../state/controller';
@@ -25,6 +25,14 @@ export interface PoolDeviceIndex {
   /** 내 풀 줄 가운데 서버가 아는 것 전부. 못 읽었으면 null. */
   rows: readonly ExecCredentialRow[] | null;
   devicesOfRow(row: ExecCredentialRow): PoolDevice[] | null;
+  /** 받은 자격 줄 전부(풀·키·기기 로그인, 남의 것 포함). 못 읽었으면 null. */
+  lines: readonly ExecCredentialRow[] | null;
+  /** 내 기기의 이름. 목록에 없는 기기면 null, 이름이 없으면 빈 글. */
+  deviceName(operatorId: string): string | null;
+  /** 서버에 적은 「회사 / 개인」 표시를 목록에도 적는다. */
+  noteSide(id: string, side: AccountSide | null): void;
+  /** 이 화면이 떠 있는 사이 여기서 지우지 않았는데 표시가 사라진 줄 — 계정이 바뀌었을 수 있다. 다시 적으면 빠진다. */
+  sideLost: ReadonlySet<string>;
   reload(): void;
 }
 
@@ -53,7 +61,7 @@ export function findPoolDevices(
   rows: readonly ExecCredentialRow[] | null, names: ReadonlyMap<string, string>, runnerHarness: string, poolName: string,
 ): PoolDevice[] | null {
   if (!rows) return null;
-  const row = rows.find((r) => r.mine === true && r.poolName === poolName
+  const row = rows.find((r) => r.kind === 'pool' && r.mine === true && r.poolName === poolName
     && (r.harness === runnerHarness || r.harnesses.includes(runnerHarness)));
   return row ? poolDevicesOf(row, names) : null;
 }
@@ -62,6 +70,11 @@ export function usePoolDevices(enabled = true): PoolDeviceIndex {
   const [again, setAgain] = useState(0);
   const [rows, setRows] = useState<ExecCredentialRow[] | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [sideLost, setSideLost] = useState<ReadonlySet<string>>(new Set());
+  /** 마지막으로 안 표시. 다시 읽은 것과 견준다. */
+  const sides = useRef(new Map<string, AccountSide>());
+  /** 표시를 적으면 오른다 — 그 전에 떠난 읽기의 답은 옛 표시라 버린다. */
+  const wrote = useRef(0);
   const [thisDeviceId, setThisDeviceId] = useState<string | null>(null);
   useEffect(() => {
     if (!enabled) return;
@@ -71,7 +84,16 @@ export function usePoolDevices(enabled = true): PoolDeviceIndex {
     try { ctl = getController(); } catch { return () => { live = false; }; }
     const api = ctl.api;
     if (api && typeof api.execCredentials === 'function') {
-      void api.execCredentials().then((r) => { if (live) setRows(r.filter((x) => x.kind === 'pool')); }).catch(() => {});
+      const at = wrote.current;
+      void api.execCredentials().then((r) => {
+        if (!live) return;
+        // 버리기만 하면 그 사이 서버가 지운 다른 줄의 표시가 남는다 — 한 번 더 읽는다.
+        if (at !== wrote.current) { setAgain((n) => n + 1); return; }
+        const lost = r.filter((x) => !x.accountSide && sides.current.has(x.id)).map((x) => x.id);
+        sides.current = new Map(r.flatMap((x) => (x.accountSide ? [[x.id, x.accountSide] as const] : [])));
+        setSideLost((prev) => new Set([...prev, ...lost].filter((id) => !sides.current.has(id))));
+        setRows(r);
+      }).catch(() => {});
     }
     void Promise.resolve().then(() => ctl.operators()).then((ops) => {
       if (live) setNames(new Map((ops ?? []).map((o) => [o.id, operatorNameOf(o) ?? ''])));
@@ -87,7 +109,16 @@ export function usePoolDevices(enabled = true): PoolDeviceIndex {
   }, [enabled, again]);
   return {
     thisDeviceId,
-    rows: rows && rows.filter((r) => r.mine === true),
+    rows: rows && rows.filter((r) => r.kind === 'pool' && r.mine === true),
+    lines: rows,
+    deviceName: (id) => names.get(id) ?? null,
+    sideLost,
+    noteSide: (id, side) => {
+      wrote.current += 1;
+      if (side) sides.current.set(id, side); else sides.current.delete(id);
+      setSideLost((prev) => new Set([...prev].filter((x) => x !== id)));
+      setRows((prev) => prev && prev.map((r) => (r.id === id ? { ...r, accountSide: side } : r)));
+    },
     devicesOfRow: (row) => poolDevicesOf(row, names),
     reload: () => setAgain((n) => n + 1),
     devicesOf: (runnerHarness, poolName) => findPoolDevices(rows, names, runnerHarness, poolName),

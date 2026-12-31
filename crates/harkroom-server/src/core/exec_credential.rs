@@ -411,12 +411,25 @@ macro_rules! pool_on_run_device_tier {
     };
 }
 
+/// 도는 기기를 줄에서 정할 때([`super::run_device::on`])의 넣기 조건: 폐기되지 않은 **줄 주인의** 기기 가운데 하나에 있는가. 넣으면
+/// 그 기기에서 돌게 되므로 배정·허용은 묻지 않는다. 이름이 `default` 인 codex 풀은 기기마다 계정이 다를 수 있어 배정 기기에 있을 때만이다.
+macro_rules! pool_on_owner_device {
+    ($agent:literal) => {
+        concat!(
+            "(case when c.pool_harness = 'codex' and c.pool_name = 'default' then ",
+            pool_on_assigned_device_tier!($agent),
+            " else exists (select 1 from credential_presence pq join operator po on po.id = pq.operator_id \
+              where pq.credential_id = c.id and po.revoked_at is null and po.owner_account_id = c.owner_account_id) end)"
+        )
+    };
+}
+
 /// 풀 줄의 기기를 「배정 ∪ 더한 기기」로 볼까 — 기기 더하기·빼기가 켜져 있을 때만(`HARKROOM_MULTI_DEVICE`, 허용 표 읽기 권한 포함).
 pub fn wide_devices() -> bool {
     super::device_allow::manage_on()
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞)·연결의 모델. `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
 /// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 macro_rules! allow_list {
     ($device:expr) => {
@@ -426,7 +439,8 @@ macro_rules! allow_list {
         concat!(
             "select coalesce(json_agg((",
             $json,
-            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
+            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'model', a.model, 'effort', a.effort, 'modelSetBy', a.model_set_by, \
+              'needsModel', a.needs_model and a.model is null) \
               || case when c.kind = 'pool' and not ",
             $device,
             " then jsonb_build_object('usable', false) else '{}'::jsonb end \
@@ -454,8 +468,21 @@ pub const ALLOW_LIST_TIER_WIDE_SQL: &str = allow_list!(
     credential_json_tier!()
 );
 
-/// 지금 쓸 목록 문장 — `tier` = 단계 고르기 `on`([`tier_on`]).
+/// 도는 기기를 줄에서 정할 때의 목록 — 풀 줄은 그 줄로 돌 근거가 있는 기기가 하나도 없을 때만 `usable: false` 다. 바인드 같음.
+pub const ALLOW_LIST_LINES_SQL: &str = allow_list!(
+    concat!(
+        "exists (",
+        super::run_device::run_device_ctes!("a.id = $3::uuid"),
+        " select 1 from basis b where b.cred_id = c.id)"
+    ),
+    credential_json_tier!()
+);
+
+/// 지금 쓸 목록 문장 — `tier` = 단계 고르기 `on`([`tier_on`]). 도는 기기를 줄에서 정하면 둘 다 보지 않는다.
 pub fn allow_list_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return ALLOW_LIST_LINES_SQL;
+    }
     match (tier, wide) {
         (true, true) => ALLOW_LIST_TIER_WIDE_SQL,
         (true, false) => ALLOW_LIST_TIER_SQL,
@@ -475,11 +502,11 @@ pub fn line_harness_on() -> bool {
 
 /// H7 — 허용 목록 문장에 줄 하네스(`agent_exec_credential.harness`)를 더한 판. 바인드 같음.
 fn with_line_harness(base: &str) -> String {
-    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position)";
+    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position,";
     assert!(base.contains(at), "allow_list isDefault");
     base.replacen(
         at,
-        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness)",
+        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness,",
         1,
     )
 }
@@ -488,7 +515,10 @@ fn with_line_harness(base: &str) -> String {
 pub fn allow_list_line_sql(wide: bool) -> &'static str {
     static W: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static N: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if wide {
+    static L: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if super::run_device::on() {
+        L.get_or_init(|| with_line_harness(ALLOW_LIST_LINES_SQL))
+    } else if wide {
         W.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_WIDE_SQL))
     } else {
         N.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_SQL))
@@ -586,8 +616,25 @@ pub const ALLOW_ADD_TIER_GUARDED_WIDE_SQL: &str = allow_add!(
     tier_pool_owner!()
 );
 
-/// 지금 쓸 넣기 문장 — 바인드 순서는 여덟이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다 · `tier` = 단계 고르기 `on`.
+/// 도는 기기를 줄에서 정할 때의 넣기 — 풀의 기기 조건만 [`pool_on_owner_device`] 이고, 에이전트 주인·줄 주인 조건은 그대로다.
+pub const ALLOW_ADD_LINES_SQL: &str =
+    allow_add!(pool_on_owner_device!("$2::uuid"), "", tier_pool_owner!());
+pub const ALLOW_ADD_LINES_GUARDED_SQL: &str = allow_add!(
+    pool_on_owner_device!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and "),
+    tier_pool_owner!()
+);
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 열이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다 · `tier` = 단계 고르기 `on`.
+/// 도는 기기를 줄에서 정하면 둘 다 보지 않는다(그 스위치는 둘이 켜져 있어야 켜진다).
 pub fn allow_add_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return if super::exec_key_guard::enabled() {
+            ALLOW_ADD_LINES_GUARDED_SQL
+        } else {
+            ALLOW_ADD_LINES_SQL
+        };
+    }
     if tier {
         return match (super::exec_key_guard::enabled(), wide) {
             (true, true) => ALLOW_ADD_TIER_GUARDED_WIDE_SQL,
@@ -626,6 +673,9 @@ macro_rules! allow_add_refusal {
 
 /// 거절 까닭 문장 — [`allow_add_sql`] 과 같은 `wide`·`tier` 를 준다.
 pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return allow_add_refusal!(pool_on_owner_device!("$2::uuid"), tier_pool_owner!());
+    }
     match (tier, wide) {
         (true, true) => {
             allow_add_refusal!(pool_on_run_device_tier!("$2::uuid"), tier_pool_owner!())

@@ -7,7 +7,9 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
 use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
 use harkroom_server::core::exec_combo::ComboError;
-use harkroom_server::core::{agent_secret_reveal, exec_key_models as km, secret_writes, switches};
+use harkroom_server::core::{
+    agent_secret_reveal, exec_key_models as km, exec_line_device as ld, secret_writes, switches,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -55,6 +57,13 @@ async fn setup() -> Option<Env> {
     // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
@@ -361,6 +370,60 @@ async fn no_key_or_no_reader_means_no_ask() {
     );
     e.url(URL).await;
     assert!(e.turn("r").await.1.is_some());
+}
+
+/// 막기를 켜면 고르지 않은 기기는 키도, 모델 목록 요청도 받지 못하고 그날 몫도 쓰지 않는다.
+#[tokio::test]
+async fn an_unchosen_device_gets_neither_the_key_nor_the_ask() {
+    let Some(e) = setup().await else { return };
+    ld::enable();
+    ld::enable_set();
+    let elsewhere = one(
+        &e.pool,
+        "insert into operator(owner_account_id, name, token_hash, last_seen_at) values ($1::uuid, 'km-b', $2, now()) returning id::text",
+        &[&e.owner, &hash_token("hkop_key-models-b")],
+    )
+    .await;
+    run(
+        &e.pool,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_KEY_DEVICES', 'all', 'on')",
+        &[],
+    )
+    .await;
+    switches::reload(&e.pool).await.unwrap();
+    let choose = async |device: &String| {
+        ld::set(
+            &e.pool,
+            &e.owner,
+            &e.bot,
+            &e.line,
+            std::slice::from_ref(device),
+        )
+        .await
+        .unwrap();
+    };
+
+    choose(&elsewhere).await;
+    let lease = e.lease("a", &e.owner).await;
+    let (s, b) = e.credential(&lease, "a").await;
+    assert_eq!(
+        (s, &b["error"]["code"]),
+        (403, &json!("combo_unusable")),
+        "{b}"
+    );
+    let said = b.to_string();
+    assert!(
+        !said.contains("modelsAsk") && !said.contains("hunter2"),
+        "{said}"
+    );
+    assert_eq!(
+        one(&e.pool, "select count(*)::text from exec_key_models", &[]).await,
+        "0"
+    );
+
+    // 같은 기기를 고르면 둘 다 받는다 — 막은 것은 기기뿐이다.
+    choose(&e.op).await;
+    assert!(e.turn("b").await.1.is_some());
 }
 
 /// 답은 청한 그 임대에서 한 번만 받고, 턴 도중 임대의 자격 칸이 바뀌어도 청한 키에 적는다.

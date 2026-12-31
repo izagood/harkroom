@@ -28,8 +28,13 @@ pub fn enable() {
     READY.store(true, Ordering::Release);
 }
 
+/// 설정을 쓰는 권한이 다 있나. 스위치는 보지 않는다.
+pub(crate) fn ready() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
 fn on() -> bool {
-    READY.load(Ordering::Acquire) && crate::core::setting_delegate::on()
+    ready() && crate::core::setting_delegate::on()
 }
 
 fn tools() -> String {
@@ -44,11 +49,13 @@ fn tools() -> String {
             "agentId": id("하나만 자세히 볼 에이전트"),
             "automations": { "type": "boolean", "description": "true 면 에이전트 대신 그 사람의 자동화 목록을 준다" },
             "automationId": id("하나만 본문까지 볼 자동화"),
+            "skills": { "type": "boolean", "description": "true 면 스킬 목록을 준다" },
+            "skillSlug": text(40, "하나만 본문까지 볼 스킬"),
         }, "additionalProperties": false }),
     );
     let change = tool(
         CHANGE,
-        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 쓰는 차례(pool)는 groups 로 통째로 바꾼다 — 빠진 줄은 목록에서 빠진다. 회사와 개인을 넘거나 표시가 없으면 승인 카드로 간다. 지우기(delete)는 언제나 승인 카드로 가고 한 부름에 하나만 된다. 자동화도 만들고(automation.create) 고치고 켜고 끄고(automation.update 의 enabled) 지운다(automation.delete — 언제나 승인 카드, 한 부름에 하나). 자동화의 주인은 너를 지정한 사람이고, 바로 만들거나 고친 자동화의 글은 네 이름으로 나간다. 자동화를 고치면 기다리던 수정 제안은 거둬진다. 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이다 — cardMessageId 가 있으면 이 스레드에 카드가 섰고, 승인하면 서버가 적용하므로 다시 부르지 않는다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
+        "에이전트를 만들고(create), 이름·지시문·모델을 고치고(update), 채널에 넣고(join) 뺀다(leave). 쓰는 차례(pool)는 groups 로 통째로 바꾼다 — 빠진 줄은 목록에서 빠진다. 회사와 개인을 넘거나 표시가 없으면 승인 카드로 간다. 지우기(delete)는 언제나 승인 카드로 가고 한 부름에 하나만 된다. 자동화도 만들고(automation.create) 고치고 켜고 끄고(automation.update 의 enabled) 지운다(automation.delete — 언제나 승인 카드, 한 부름에 하나). 자동화의 주인은 너를 지정한 사람이고, 바로 만들거나 고친 자동화의 글은 네 이름으로 나간다. 자동화를 고치면 기다리던 수정 제안은 거둬진다. 스킬도 만들고(skill.create) 고치고 켜고 끄고(skill.update) 지운다(skill.delete — 언제나 승인 카드, 한 부름에 하나). 바로 쓴 스킬은 곧 모든 에이전트에게 깔리지만, 너처럼 설정을 맡은 에이전트에게는 사람이 확인한 뒤에 깔린다. 도구를 허락하는 머리말(name·description 말고 다른 칸)이나 실행되는 명령이 든 스킬은 승인 카드로 간다. 사람이 지정한 에이전트만 쓴다. changes 는 전부 적용되거나 하나도 적용되지 않는다. 적용하면 이 스레드에 한 줄이 남으니 같은 내용을 따로 알리지 않는다. needs_approval 은 사람의 승인이 있어야 하는 변경이다 — cardMessageId 가 있으면 이 스레드에 카드가 섰고, 승인하면 서버가 적용하므로 다시 부르지 않는다. 비밀을 가진 에이전트의 지시문을 바꾸면 비밀 주인이 다시 승인할 때까지 그 비밀이 멈춘다. 비밀 값은 적지 않는다",
         json!({
             "type": "object",
             "properties": { "changes": {
@@ -56,15 +63,16 @@ fn tools() -> String {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": { "type": "string", "enum": ["create", "update", "join", "leave", "pool", "delete", "automation.create", "automation.update", "automation.delete"] },
+                        "op": { "type": "string", "enum": ["create", "update", "join", "leave", "pool", "delete", "automation.create", "automation.update", "automation.delete", "skill.create", "skill.update", "skill.delete"] },
                         "agentId": id("update·join·leave·pool·delete 의 대상"),
                         "channelId": id("join·leave 의 채널, 자동화의 글이 설 채널"),
                         "automationId": id("automation.update·automation.delete 의 대상"),
                         "name": text(100, "자동화 이름"),
-                        "body": { "type": "string", "description": "자동화가 보낼 글 전체 — 에이전트를 부르려면 @이름 을 적는다" },
+                        "body": { "type": "string", "description": "자동화가 보낼 글 전체 — 에이전트를 부르려면 @이름 을 적는다. 스킬이면 SKILL.md 전체(8000자까지)" },
+                        "slug": text(40, "스킬 이름 — 소문자·숫자·하이픈 2~40자, harkroom- 으로 시작하지 않는다"),
                         "trigger": { "type": "object", "description": "자동화의 시작 조건 — automation.propose 의 trigger 와 같은 꼴" },
                         "debounceSec": { "type": ["integer", "null"], "minimum": 0, "maximum": 3600, "description": "밖에서 오는 이벤트를 모으는 초" },
-                        "enabled": { "type": "boolean", "description": "automation.update 에서 켜고 끈다" },
+                        "enabled": { "type": "boolean", "description": "automation.update·skill.update 에서 켜고 끈다" },
                         "handle": text(64, "create 에 필수"),
                         "displayName": text(64, "create 에 필수"),
                         "instructions": text(8000, "지시문 전체 — 있던 글을 덮는다"),
@@ -112,7 +120,7 @@ fn refused(r: &Refused) -> String {
         "denied" => "nothing was applied: the person denied this same change less than an hour ago",
         "too_many_cards" => "nothing was applied: too many approval cards are already waiting",
         "secret_in_value" => {
-            "nothing was applied: a new value or the name of the agent holds a stored secret or could not be checked, so it cannot be shown for approval"
+            "nothing was applied: a new value or the name of the target holds a stored secret or could not be checked"
         }
         "key_needs_person" => {
             "nothing was applied: a key entered in the app can only be added or removed there by its owner; its order can be changed here"
@@ -131,6 +139,18 @@ fn refused(r: &Refused) -> String {
         }
         "channel_not_open" => {
             "nothing was applied: the person who chose this agent cannot post in that channel"
+        }
+        "skill_not_approved" => {
+            "nothing was applied: this skill is still a proposal; a person decides it in the app"
+        }
+        "slug_taken" => {
+            "nothing was applied: a skill with this slug exists; use skill.update, or another slug"
+        }
+        "reserved_slug" => {
+            "nothing was applied: slugs starting with harkroom- are reserved for built-in skills"
+        }
+        "skill_change_unavailable" => {
+            "nothing was applied: this server cannot apply skill changes; use skill.propose"
         }
         "automation_change_unavailable" => {
             "nothing was applied: this server cannot apply automation changes; use automation.propose"
@@ -213,7 +233,12 @@ type AutomationRow = (
 enum What<'a> {
     Agents(Option<&'a str>),
     Automations(Option<&'a str>),
+    Skills(Option<&'a str>),
 }
+
+/// 스킬 — 확인을 기다리면 `confirmed` 가 거짓이다.
+const SKILLS_SQL: &str = "select slug, body, approved_at is not null, disabled_at is null, unconfirmed_at is null \
+       from workspace_skill where $1::text is null or slug = $1 order by slug limit 500";
 
 type AgentRow = (String, String, String, Option<String>, String, Vec<String>);
 
@@ -267,6 +292,32 @@ async fn read(
                 })
                 .collect();
             return Ok(answer(&json!({ "automations": list })));
+        }
+        What::Skills(only) => {
+            let rows: Vec<(String, String, bool, bool, bool)> = sqlx::query_as(SKILLS_SQL)
+                .bind(only)
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.rollback().await?;
+            if only.is_some() && rows.is_empty() {
+                return Ok(err("not_found", "no such skill"));
+            }
+            let list: Vec<Value> = rows
+                .into_iter()
+                .map(|(slug, body, approved, enabled, confirmed)| {
+                    let mut v = json!({
+                        "slug": slug, "approved": approved, "enabled": enabled, "confirmed": approved && confirmed,
+                    });
+                    if only.is_some() {
+                        v["body"] = match veil.hides(&json!(body)) {
+                            true => json!({ "withheld": true }),
+                            false => json!(body),
+                        };
+                    }
+                    v
+                })
+                .collect();
+            return Ok(answer(&json!({ "skills": list })));
         }
     };
     let admin = grantor.role == "owner" || grantor.role == "admin";
@@ -357,25 +408,46 @@ pub async fn handle(
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => return Some(e),
         };
-        let listed = match o.and_then(|o| o.get("automations")) {
-            None => false,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return Some(err("bad_request", "automations must be true or false")),
+        let flag = |k: &str| match o.and_then(|o| o.get(k)) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(err("bad_request", &format!("{k} must be true or false"))),
         };
-        let known = ["agentId", "automations", "automationId"];
+        let (listed, skills) = match (flag("automations"), flag("skills")) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return Some(e),
+        };
+        let slug = match o.and_then(|o| o.get("skillSlug")) {
+            None => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Some(err("bad_request", "skillSlug must be text")),
+        };
+        let known = [
+            "agentId",
+            "automations",
+            "automationId",
+            "skills",
+            "skillSlug",
+        ];
         if o.is_none_or(|o| o.keys().any(|k| !known.contains(&k.as_str()))) {
             return Some(err(
                 "bad_request",
-                "only agentId, automations and automationId are taken",
+                "only agentId, automations, automationId, skills and skillSlug are taken",
+            ));
+        }
+        let asked = [
+            agent.is_some(),
+            listed || automation.is_some(),
+            skills || slug.is_some(),
+        ];
+        if asked.iter().filter(|a| **a).count() > 1 {
+            return Some(err(
+                "bad_request",
+                "ask for agents, automations or skills, one at a time",
             ));
         }
         let what = match (agent, automation) {
-            (Some(_), Some(_)) => {
-                return Some(err(
-                    "bad_request",
-                    "ask for an agent or an automation, not both",
-                ));
-            }
+            _ if asked[2] => What::Skills(slug),
             (None, None) if listed => What::Automations(None),
             (_, Some(a)) => What::Automations(Some(a)),
             (a, None) => What::Agents(a),

@@ -253,6 +253,15 @@ impl LocalAgents {
         })
     }
 
+    /// [`read_config`](Self::read_config) 와 같지만 깨진 파일은 오류다 — 「꺼 두었다」를 못 읽은 것을 기본값(켜짐)으로 치면 안 되는 자리가 쓴다.
+    pub(crate) fn read_config_strict(&self) -> Result<Map<String, Value>, DaemonError> {
+        match self.load()? {
+            Loaded::Ok(m) => Ok(m),
+            Loaded::Missing => Ok(Map::new()),
+            Loaded::Broken => Err(internal("operator.json 이 깨져 있다")),
+        }
+    }
+
     /// 잠그고 읽어 `f` 로 고친 뒤 쓴다(커뮤니티 키 검사 없음 — 칸을 더하지 않는 쓰기용, `local_merge`).
     /// `f` 가 `false` 를 돌려주면 쓰지 않는다. 쓰기 전에 커뮤니티 칸이 하나뿐인지는 그대로 본다.
     pub(crate) fn modify_config(

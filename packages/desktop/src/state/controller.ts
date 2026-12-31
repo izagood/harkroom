@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -1408,6 +1408,10 @@ export class Controller {
       /** 오퍼레이터 목록(과 그 버전)을 다시 읽으라는 신호 — 러너 버전 칩의 기준이 따라온다. */
       case 'operator.changed':
         store.set({ operatorsRevision: store.operatorsRevision + 1 });
+        break;
+      /** 내 기기의 사용량·「사용량 올리기」·안내 확인·새로고침이 바뀌었다. 무엇이 바뀌었는지 보지 않고 다시 읽게만 한다(기기 id 가 없을 수도 있다). */
+      case 'usage.changed':
+        store.set({ usageRevision: store.usageRevision + 1 });
         break;
     }
   }
@@ -3670,9 +3674,11 @@ export class Controller {
    */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
-    harness?: string | null,
+    harness?: string | null, credentialId?: string | null,
   ): Promise<void> {
-    const row = await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
+    const row = credentialId
+      ? await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, null, credentialId)
+      : await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
     this.applyThreadAgentModel(rootId, agentId, row);
   }
 
@@ -4193,6 +4199,9 @@ export class Controller {
     return this.api.deleteGrant(accountId, capability, scope);
   }
   deleteGrantById(accountId: string, grantId: string): Promise<void> { return this.api.deleteGrantById(accountId, grantId); }
+  agentRole(agentId: string) { return this.api.agentRole(agentId); }
+  putAgentRole(agentId: string, body: Parameters<ApiClient['putAgentRole']>[1]) { return this.api.putAgentRole(agentId, body); }
+  revokeAgentRole(agentId: string) { return this.api.revokeAgentRole(agentId); }
   listUseGrants(agentId: string) { return this.api.listUseGrants(agentId); }
   previewUseGrant(agentId: string, body: Parameters<ApiClient['previewUseGrant']>[1]) { return this.api.previewUseGrant(agentId, body); }
   createUseGrant(agentId: string, body: Parameters<ApiClient['createUseGrant']>[1]) { return this.api.createUseGrant(agentId, body); }
@@ -4208,6 +4217,13 @@ export class Controller {
   approveOwnerApproval(messageId: string, channelId: string, digest: string) {
     return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
   }
+  settingDelegates() { return this.api.settingDelegates(); }
+  giveSettingDelegate(agentId: string) { return this.api.giveSettingDelegate(agentId); }
+  revokeSettingDelegate(agentId: string) { return this.api.revokeSettingDelegate(agentId); }
+  settingChanges(q?: SettingChangeQuery) { return this.api.settingChanges(q); }
+  previewSettingRevert(id: string) { return this.api.previewSettingRevert(id); }
+  applySettingRevert(id: string, fields: string[], digest: string) { return this.api.applySettingRevert(id, fields, digest); }
+  withholdSettingValue(value: string, apply: boolean) { return this.api.withholdSettingValue(value, apply); }
   settingApproval(messageId: string) { return this.api.settingApproval(messageId); }
   /** 설정 변경의 승인 — 거절 까닭을 돌려준다(null 이면 적용됐다). */
   approveSettingApproval(messageId: string, channelId: string, digest: string) {
@@ -4358,6 +4374,9 @@ export class Controller {
   approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
     return this.api.approveSkill(slug, body);
   }
+
+  confirmSkill(slug: string, body: string) { return this.api.confirmSkill(slug, body); }
+  restoreSkill(slug: string, seen: string, body: string) { return this.api.restoreSkill(slug, seen, body); }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {

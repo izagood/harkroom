@@ -183,7 +183,7 @@ pub fn parse_with(
             let model = match o.get("model") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(m)) if m.trim().is_empty() => None,
-                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+                Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
                     Some(m.trim().to_owned())
                 }
                 Some(_) => return Err(ComboError::Invalid("model")),
@@ -632,6 +632,7 @@ pub async fn enter_route(
     };
     match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
         Ok(done) => {
+            super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
             let ip = crate::writes_settings::ip_of(&parts, &st.trust);
             crate::write::record_audit(
                 &st.write,

@@ -1072,6 +1072,7 @@ async fn save_definition(
     if fields.contains(&"ownerAccountId") {
         old_turns = hand::owner_changed(&mut tx, id).await?;
         super::setting_delegate::close_on_new_owner(&mut tx, who, id).await?;
+        super::agent_role::close_on_new_owner(&mut tx, who, id).await?;
     }
     let mut stopped = Vec::new();
     if fields.is_empty() {
@@ -1106,10 +1107,15 @@ async fn save_definition(
     };
     // 커밋과 뒷일은 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 옛 책임자의 턴을 멈추고 켬·끔이 다시 시작 없이 기기에 닿는다.
     let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
+    let owner_moved = fields.contains(&"ownerAccountId") && super::run_device::on();
+    let former = owner.map(str::to_owned);
     super::agent_disable::detached(async move {
         tx.commit().await?;
         hand::stop(&old_turns, &by);
-        if mcp_changed {
+        if owner_moved {
+            // 정의도 이 길이 다시 보낸다.
+            super::agent_disable::spawn_owner_changed(&pool, agent, former);
+        } else if mcp_changed {
             super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
         }
         Ok(())
@@ -1239,11 +1245,12 @@ pub(super) struct Edited {
 }
 
 /// 에이전트가 설정 도구로 고치는 칸 — `handle`·`displayName`·`instructions`·`model` 만 읽는다. 다른 칸은 있어도 쓰지 않는다.
-/// 사람의 로그인 세션이 아니므로 지시문이 바뀌면 그 에이전트의 비밀 허락과 켠 도구를 모두 멈춘다. 부르는 쪽이
+/// 지시문이 바뀌면 그 에이전트의 비밀 허락과 켠 도구를 멈춘다(`human_session` 이고 주인이면 앱에서 고칠 때처럼 자기 것은 남는다). 부르는 쪽이
 /// [`super::grant_keep::lock`] 을 먼저 잡는다. `Err` 는 거절 코드이고, 그때 부르는 쪽이 트랜잭션을 되돌린다.
 pub(super) async fn edit_in(
     conn: &mut sqlx::PgConnection,
     me: &crate::auth::Account,
+    human_session: bool,
     id: &str,
     m: &Map<String, Value>,
 ) -> sqlx::Result<Result<Edited, &'static str>> {
@@ -1299,12 +1306,12 @@ pub(super) async fn edit_in(
     if !fields.is_empty() {
         let edit = super::grant_keep::Edit {
             editor: &me.id,
-            human_session: false,
+            human_session,
             owner: before["ownerAccountId"].as_str(),
             fields: &fields,
         };
         stopped = super::grant_keep::suspend(conn, id, &edit).await?;
-        super::mcp_login_hand::halt(conn, id, &me.id, false).await?;
+        super::mcp_login_hand::halt(conn, id, &me.id, human_session).await?;
         let who = super::shared_instructions_apply::Actor { me, ip: None };
         super::shared_instructions_apply::suspended_audit(conn, who, id, None, &fields, stopped.n)
             .await?;

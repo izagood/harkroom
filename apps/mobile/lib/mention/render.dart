@@ -71,5 +71,6 @@ String displayBody(
   final filled = message.kind == MessageKind.system && accountId is String
       ? message.body.split(systemAccountPlaceholder).join(accounts[accountId]?.handle ?? unknownAccount)
       : message.body;
-  return renderMentions(filled, accounts, unknownMention);
+  final text = renderMentions(filled, accounts, unknownMention);
+  return t == null ? text : credRouteBody(message, text);
 }

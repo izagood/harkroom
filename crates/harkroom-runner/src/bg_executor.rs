@@ -347,7 +347,7 @@ const DISTILL_BODY: &[&str] = &[
 const ORGANIZE_BODY: &[&str] = &[
     "할 일 — 구조 정리: memory.list 로 네 기억 전체를 보고 아래 셋을 한다. 확실하지 않은 것은 손대지 않는다.",
     "1. **분야 접두**: 접두 없는 `mem/<이름>` 을 `mem/<분야>/<이름>` 으로 옮긴다 — 새 이름으로 memory.merge(into: 새 slug,",
-    "   from: [옛 slug], value: 본문, kind). 분야는 5~12개로, 이미 쓰는 분야를 먼저 쓴다. 한 번에 다 옮기지 않아도 된다.",
+    "   from: [옛 slug], value: 본문, kind, ifUpdatedAt: {옛 slug: memory.get 의 updatedAt}). 분야는 5~12개로, 이미 쓰는 분야를 먼저 쓴다. 한 번에 다 옮기지 않아도 된다.",
     // security n1: 옮기면 그 이름을 가리키던 core 포인터·`[[이름]]` 이 낡는다 — 회차는 core 를 못 고친다.
     "   **core 나 다른 기억이 가리키는 slug(본문에 그 이름이 있거나 `[[이름]]`)는 옮기지 않는다.** 그래도 옮겼으면",
     // security nit: 러너는 마지막 답의 첫 줄만 회차 요약으로 남긴다 — 줄을 나누면 옛 → 새 가 히스토리에서 사라진다.
@@ -364,7 +364,8 @@ const ORGANIZE_BODY: &[&str] = &[
 const CLEANUP_BODY_REST: &[&str] = &[
     "오래 안 고친 것·큰 것·요약 없음)를 받아 **하나씩 memory.get 으로 읽고** 판단한다.",
     "먼저 memory.lease 를 acquire 로 잡는다(`acquired: false` 면 아무것도 고치지 말고 「없음 — 다른 턴이 정리 중」으로 끝낸다). 끝나면 그 token 으로 release 한다.",
-    "- 같은 주제 여럿 → memory.merge 한 번(into·from·value·kind). 경위는 버리고 되풀이할 사실만 남긴다.",
+    "- 같은 주제 여럿 → memory.merge 한 번(into·from·value·kind·ifUpdatedAt). 경위는 버리고 되풀이할 사실만 남긴다.",
+    "  ifUpdatedAt 은 `{slug: updatedAt}` 꼴로, 있는 into 와 from 전부를 memory.get 으로 읽은 그 updatedAt 이다(새 이름인 into 는 뺀다).",
     "- audit 의 `nearDuplicates`(본문 임베딩이 가까운 짝, `similarity` 높은 순) → 둘 다 읽고 같은 주제면 memory.merge, 다른 주제면 그대로 둔다.",
     "- 안 쓰는 것 → 지우지 말고 memory.archive. 한 스레드의 진행 상태로 보이는 것(delegation-*·review-* 등)이 끝난 일이면 보관한다.",
     "- audit 의 `idleState`(60일 넘게 안 쓰인 상태 꼴·journal) → 되풀이할 교훈이 있으면 먼저 topic·procedure 로 증류하고 나머지는 memory.archive 로 묶어 보관한다.",

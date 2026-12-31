@@ -3,7 +3,7 @@
 //!
 //! | 줄 | 하는 일 |
 //! |---|---|
-//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames }` |
+//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames, lineModels }` |
 //! | `PUT /exec/keys/{credentialId}/settings` | `{ baseUrl?, model?, env?, value? }` → 200 `{ id }` |
 //!
 //! - 누가: **그 비밀의 주인인 사람의 로그인 세션**만. 커스텀 설정은 넣을 때와 같이 관리자이기도 해야 한다. 없는 것·남의 것은
@@ -170,7 +170,7 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::String(m)) if m.trim().is_empty() => Some(None),
-        Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+        Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
             Some(Some(m.trim().to_owned()))
         }
         Some(_) => return Err(ComboError::Invalid("model")),
@@ -276,7 +276,7 @@ pub async fn read(
     Ok(json!({
         "provider": provider_of(&base_url),
         "custom": is_custom(&base_url, model.as_deref(), &env),
-        "baseUrl": base_url, "model": model, "envNames": names,
+        "baseUrl": base_url, "model": model, "envNames": names, "lineModels": true,
     }))
 }
 
@@ -347,6 +347,15 @@ pub async fn edit(
                 .bind(env_text)
                 .execute(&mut *tx)
                 .await?;
+            if *new_model != model {
+                sqlx::query(super::line_model::FOLLOW_KEY_SQL)
+                    .bind(credential_id)
+                    .bind(model.as_deref())
+                    .bind(new_model.as_deref())
+                    .bind(actor)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         // 목록이 꺼져 있으면 그 표의 권한을 확인하지 않은 것이다 — 건드리지 않는다.
         if url_changed && super::exec_key_models::enabled() {

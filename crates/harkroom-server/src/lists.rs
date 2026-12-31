@@ -7,6 +7,7 @@
 //! `Map`·캐시가 없다(`mentionPolicy.ts` 는 「캐시하지 않는다」고 적어 두었다). `GET /settings/projection` 은 프로세스 env
 //! (`projection.envBaseUrl`)를 읽고, 그 표면이 없으면 TS 가 라우트를 등록하지도 않으므로 여기 두지 않는다.
 use crate::auth::{RequireAccount, RequireAdmin};
+use crate::core::setting_skill;
 use crate::directory::{internal, json_err, json_ok, one_json};
 use crate::perm::require_cap;
 use axum::Extension;
@@ -183,7 +184,9 @@ macro_rules! skill_cols {
             crate::iso!("s.disabled_at"),
             " as \"disabledAt\", ",
             crate::iso!("s.flagged_at"),
-            " as \"flaggedAt\", s.flag_reason as \"flagReason\""
+            " as \"flaggedAt\", s.flag_reason as \"flagReason\", ",
+            crate::iso!("s.unconfirmed_at"),
+            " as \"unconfirmedAt\", s.confirmed_body as \"confirmedBody\""
         )
     };
 }
@@ -206,18 +209,27 @@ pub fn parse_skills_query(raw: Option<&str>) -> Result<Option<String>, &'static 
     Ok(state)
 }
 
-/// `GET /skills` — 맨 배열을 낸다. 정렬용 칸(`ord_*`)은 응답에서 뺀다.
+/// `GET /skills` — 맨 배열을 낸다. 정렬용 칸(`ord_*`)은 응답에서 뺀다. 설정을 맡은 에이전트가 깔 스킬(`state=approved`)을 물으면 사람이
+/// 확인한 본문만 준다([`setting_skill::only_confirmed`]).
 pub async fn skills(
     State(pool): State<PgPool>,
-    _: RequireAccount,
+    RequireAccount(me, _): RequireAccount,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let state = match parse_skills_query(raw.as_deref()) {
         Ok(s) => s,
         Err(m) => return invalid(m),
     };
+    let confirmed = match me.kind == "agent" && state.as_deref() == Some("approved") {
+        true => match setting_skill::only_confirmed(&pool, &me.id).await {
+            Ok(v) => v,
+            Err(e) => return internal(e),
+        },
+        false => false,
+    };
     let r = sqlx::query_scalar::<_, String>(SKILLS)
         .bind(state)
+        .bind(confirmed)
         .fetch_one(&pool)
         .await
         .map_err(internal);
@@ -225,9 +237,10 @@ pub async fn skills(
 }
 
 /// `listSkills` + `listSkillUsage` + `skillUsageOf` 를 한 문장으로. 14·30 은 `SKILL_STALE_MIN_AGE_DAYS`·`SKILL_STALE_UNUSED_DAYS`.
-/// `$1` 은 상태 필터(없으면 null). 정렬은 TS 처럼 `approved_at desc, proposed_at desc`(desc 라 null 이 앞) — 정렬용 칸은 빼고 싣는다.
+/// `$1` 은 상태 필터(없으면 null), `$2` 는 확인된 본문만 달라는 뜻(확인된 적 없는 스킬은 빠진다). 정렬은 TS 처럼 `approved_at desc, proposed_at desc`(desc 라 null 이 앞) — 정렬용 칸은 빼고 싣는다.
 const SKILLS: &str = concat!(
-    "select coalesce(json_agg((to_jsonb(x) - 'ord_approved' - 'ord_proposed')::json ",
+    "select coalesce(json_agg((to_jsonb(x) - 'ord_approved' - 'ord_proposed' || ",
+    "case when $2::boolean and x.\"unconfirmedAt\" is not null then jsonb_build_object('body', x.\"confirmedBody\") else '{}' end)::json ",
     "order by x.ord_approved desc, x.ord_proposed desc), '[]'::json)::text from (select ",
     skill_cols!(),
     ", coalesce(u.use_count, 0)::int as \"useCount\", ",
@@ -239,14 +252,14 @@ const SKILLS: &str = concat!(
     "s.approved_at as ord_approved, s.proposed_at as ord_proposed ",
     "from workspace_skill s left join (select slug, count(*) as use_count, max(used_at) as last_used_at ",
     "from workspace_skill_usage group by slug) u on u.slug = s.slug ",
-    "where case $1::text ",
+    "where not ($2::boolean and s.unconfirmed_at is not null and s.confirmed_body is null) and case $1::text ",
     "when 'pending' then s.approved_at is null and s.disabled_at is null ",
     "when 'approved' then s.approved_at is not null and s.disabled_at is null ",
     "when 'disabled' then s.disabled_at is not null ",
     "else true end) x"
 );
 
-const SKILL: &str = concat!(
+pub(crate) const SKILL: &str = concat!(
     "select row_to_json(x)::text from (select ",
     skill_cols!(),
     " from workspace_skill s where s.slug = $1) x"

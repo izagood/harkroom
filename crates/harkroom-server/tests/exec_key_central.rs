@@ -1197,7 +1197,8 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     assert_eq!(
         ed::read(&st, &me, &s, id).await.unwrap(),
         json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
-               "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"]})
+               "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"],
+               "lineModels": true})
     );
 
     // 모델과 아는 이름만 — 키를 안 보내면 지금 키 그대로다. null 은 저장된 값을 지킨다. 다음 턴이 새 값을 받는다.
@@ -1354,8 +1355,7 @@ async fn a_turn_never_pairs_a_new_key_with_the_old_address() {
     let owner = human(&pool, "er-owner").await;
     let bot = agent(&pool, "er-bot", &owner, "claude-code").await;
     let (me, s) = (person(&owner, "admin"), session());
-    let custom =
-        json!({"baseUrl": "https://a.example.com", "value": "k", "agentIds": [bot.clone()]});
+    let custom = json!({"baseUrl": "https://a.example.com", "value": "k", "model": "m", "agentIds": [bot.clone()]});
     let (e, secret) = enter(&pool, &me, custom).await.unwrap();
     let id = e.credential_id.as_str();
     let turns = std::sync::Arc::new(Turns::new(&pool, &owner, &bot, "er-turn").await);

@@ -154,7 +154,8 @@ describe('키 넣기', () => {
 
   it.each([
     ['env: invalid', '추가 설정'], ['baseUrl: invalid', '「주소」 칸'], ['model: invalid', '「모델」 칸'], ['value: invalid', '키는 빈칸 없는'],
-    ['agentIds: invalid', '고른 에이전트'], ['operatorId: invalid', '버전이 다를 수 있다'],
+    ['agentIds: invalid', '고른 에이전트'], ['operatorId: invalid', '내 기기로 등록돼 있지 않다'],
+    ['harness: invalid', '버전이 다를 수 있다'],
   ])('서버가 %s 로 거절하면 그 칸을 짚는다 — 서버 문장은 그리지 않는다', async (message, says) => {
     await openCustom({ enterExecKey: vi.fn(async () => { throw new ApiError(400, 'invalid_request', message); }) });
     fireEvent.click(screen.getByTestId('ai-key-submit'));
@@ -165,8 +166,8 @@ describe('키 넣기', () => {
 
   it('모델이나 키에 빈칸이 있으면 보내기 전에 그 칸에서 말한다', async () => {
     await openCustom();
-    fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
-    expect(screen.getByText(/모델은 빈칸 없는/).textContent).toContain('✗');
+    fireEvent.change(await screen.findByLabelText('모델 (선택)'), { target: { value: 'two words' } });
+    expect(screen.getByText(/모델은 영문·숫자로/).textContent).toContain('✗');
     expect((screen.getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });

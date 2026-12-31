@@ -158,7 +158,7 @@ async fn choose_line(
     wait_off_device: bool,
 ) -> sqlx::Result<(Result<xc::Chosen, xc::Denial>, Option<String>, bool)> {
     use super::cred_tier::StartupGuide;
-    let mut limited = None;
+    let mut exhausted = None;
     match super::cred_tier::startup_guide(&st.write, agent_id, root, operator_id, lease_channel)
         .await?
     {
@@ -166,7 +166,7 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
-        Some(StartupGuide::Limited(c, h)) => limited = Some((c, h)),
+        Some(StartupGuide::Exhausted(rows, multi, ch)) => exhausted = Some((rows, multi, ch)),
         _ => {}
     }
     let judged =
@@ -181,15 +181,18 @@ async fn choose_line(
         if !is_limited {
             return Ok((Ok(line.0), line.1, false));
         }
-        limited = Some(line);
+        // 정한 줄이 이 기기의 것이 아닌데(고르지 않은 키 포함) 이 기기에 한도에 닿은 구독이 있으면 그 줄이다. 턴이 한도에 닿아 기다린다.
+        if judged.verdict.as_ref().is_err_and(|d| d.off_device()) {
+            return Ok((Ok(line.0), line.1, false));
+        }
     }
-    // 정한 줄이 다른 기기의 것인데 이 기기에 한도에 닿은 구독이 있으면 그 줄이다 — 임대 발급과 같다. 턴이 한도에 닿아 기다린다.
-    if let (Err(d), Some((c, h))) = (&judged.verdict, limited)
-        && d.off_device()
-    {
-        return Ok((Ok(c), h, false));
-    }
-    Ok((judged.verdict, None, false))
+    // 어느 단계도 못 쓴 스레드 턴의 마무리는 임대 발급과 같다(한도 줄로 기다리기·모델과 안 맞으면 거절).
+    let Some((rows, multi, channel)) = exhausted else {
+        return Ok((judged.verdict, None, false));
+    };
+    let (verdict, h) =
+        super::cred_tier::settle_exhausted(&rows, operator_id, Some(&channel), judged.verdict);
+    Ok((verdict, h.filter(|_| multi), false))
 }
 
 /// 기동 답의 측정 줄(`startup_pick`)에서 「이 기기에 그 단계 줄이 없는 기다림」을 가리키는 글자.
@@ -307,18 +310,18 @@ async fn lease_credential(w: &PgPool, lease_id: &str) -> sqlx::Result<Option<Str
     )
 }
 
-/// 키 줄의 지금 주소·모델·env 와 살아 있는 키 판 — 한 문장이라 한 순간의 짝이다. `$1` 자격 줄 · `$2` 비밀.
-const LINE_NOW_SQL: &str = "select k.base_url, k.model, k.env::text, \
+/// 키 줄의 지금 주소·env 와 살아 있는 키 판 — 한 문장이라 한 순간의 짝이다. `$1` 자격 줄 · `$2` 비밀.
+const LINE_NOW_SQL: &str = "select k.base_url, k.env::text, \
             (select max(v.version) from secret_version v \
               where v.secret_id = k.secret_id and v.revoked_at is null and v.sealed is not null) \
        from exec_credential c join exec_key_link k on k.id = c.key_link_id \
       where c.id = $1::uuid and k.secret_id = $2::uuid";
 
-/// [`LINE_NOW_SQL`] 의 (주소, 모델, env, 키 판).
-type LineNow = (String, Option<String>, Option<String>, Option<i32>);
+/// [`LINE_NOW_SQL`] 의 (주소, env, 키 판).
+type LineNow = (String, Option<String>, Option<i32>);
 
 /// 고른 키 줄의 값을 꺼낸다. 줄을 읽은 뒤 그 설정이나 키가 바뀌었으면 꺼낸 값을 버리고 `None` — 주소와 키는 늘 같은 때의 짝으로
-/// 나간다. `line` 은 읽어 둔 (주소, 비밀, 모델, env).
+/// 나간다. `line` 은 읽어 둔 (주소, 비밀, env). 모델은 견주지 않는다 — 이 연결 줄의 것이라 주소·키의 짝이 아니다.
 #[allow(clippy::too_many_arguments)]
 async fn reveal_line(
     st: &AgentSecretRevealState,
@@ -326,16 +329,11 @@ async fn reveal_line(
     operator_id: &str,
     lease: &super::agent_secret_reveal::Lease,
     credential_id: &str,
-    line: (
-        &str,
-        &str,
-        &Option<String>,
-        &super::exec_key_enter::StoredEnv,
-    ),
+    line: (&str, &str, &super::exec_key_enter::StoredEnv),
     now_ms: i64,
     now: &str,
 ) -> sqlx::Result<Option<Revealed>> {
-    let (base_url, secret_id, model, env) = line;
+    let (base_url, secret_id, env) = line;
     let revealed = reveal_with(
         st,
         st.keyring.as_ref(),
@@ -356,10 +354,9 @@ async fn reveal_line(
         .bind(secret_id)
         .fetch_optional(&st.write)
         .await?;
-    let same = cur.is_some_and(|(url, m, e, v)| {
+    let same = cur.is_some_and(|(url, e, v)| {
         // 읽어 둔 주소는 판정이 정규화한 것이다 — 같은 꼴로 견준다.
         super::exec_combo::base_url_ok(&url).as_deref() == Some(base_url)
-            && m == *model
             && v == Some(*version)
             && super::exec_key_enter::StoredEnv::read(e.as_deref()).as_ref() == Some(env)
     });
@@ -408,7 +405,7 @@ async fn turn_leased(
             return Ok(Answer::KeyOwnerOnly);
         }
         let others = asker == Asker::Others;
-        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let line = (base_url.as_str(), secret_id.as_str(), &env);
         let revealed = reveal_line(
             st,
             agent_id,
@@ -546,7 +543,7 @@ async fn turn_chosen(
         if asker == Asker::OthersNoKey {
             return Ok(Answer::KeyOwnerOnly);
         }
-        let line = (base_url.as_str(), secret_id.as_str(), &model, &env);
+        let line = (base_url.as_str(), secret_id.as_str(), &env);
         let revealed = reveal_line(
             st,
             agent_id,

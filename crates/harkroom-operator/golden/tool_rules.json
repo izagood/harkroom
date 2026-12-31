@@ -2159,6 +2159,36 @@
    }
   },
   {
+   "input": "Bash(\t ls \n)",
+   "want": {
+    "ok": true,
+    "rule": "Bash(ls)",
+    "kind": "bash_exact",
+    "warnings": []
+   }
+  },
+  {
+   "input": "Bash(ls )",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": "Bash(﻿ls)",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": "Bash(ls :*)",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
    "input": "Bash()",
    "want": {
     "ok": false,
@@ -2897,6 +2927,44 @@
    "want": {
     "ok": false,
     "code": "empty"
+   }
+  },
+  {
+   "input": "\t kubectl --kubeconfig /k/c --context x get pods \n",
+   "want": {
+    "ok": true,
+    "command": "kubectl --kubeconfig /k/c --context x get pods",
+    "warnings": [
+     "reads_file"
+    ],
+    "files": [
+     {
+      "path": "/k/c",
+      "flag": "--kubeconfig",
+      "secret": true
+     }
+    ]
+   }
+  },
+  {
+   "input": "kubectl --kubeconfig /k/c --context x get pods ",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": " kubectl --kubeconfig /k/c --context x get pods",
+   "want": {
+    "ok": false,
+    "code": "bad_chars"
+   }
+  },
+  {
+   "input": "kubectl --kubeconfig /k/c --context x get pods\r",
+   "want": {
+    "ok": false,
+    "code": "shell_syntax"
    }
   },
   {

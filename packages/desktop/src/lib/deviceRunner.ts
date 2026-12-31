@@ -17,6 +17,7 @@ export interface DeviceRunner {
 /** 오퍼레이터의 거절 사유 코드 → 사람 말. 모르는 코드는 그대로 보인다 — 지어내지 않는다. */
 export function refusalText(reason: string, t: Translate): string {
   if (reason === 'personal_on_foreign_operator') return t('agents.assignment.refusedPersonal');
+  if (reason === 'operator_owner_unknown') return t('agents.assignment.refusedOwnerUnknown');
   if (reason === 'local_consent_missing') return t('agents.assignment.refusedConsent');
   if (reason === 'mcp_config_write_failed') return t('agents.assignment.refusedMcpWrite');
   if (reason.startsWith('mcp_server_missing:')) return t('agents.assignment.refusedMcp', { names: reason.slice('mcp_server_missing:'.length) });
@@ -26,6 +27,7 @@ export function refusalText(reason: string, t: Translate): string {
 /** 「시작 거절」 칩 바로 아래에 서는 짧은 까닭 — 거절했다는 말은 칩이 이미 한다. 혼자 서는 줄은 `refusalText` 를 쓴다. */
 export function refusalNote(reason: string, t: Translate): string {
   if (reason === 'personal_on_foreign_operator') return t('deviceChip.refused.personal');
+  if (reason === 'operator_owner_unknown') return t('deviceChip.refused.ownerUnknown');
   if (reason === 'local_consent_missing') return t('deviceChip.refused.consent');
   if (reason === 'mcp_config_write_failed') return t('deviceChip.refused.mcpWrite');
   if (reason.startsWith('mcp_server_missing:')) return t('deviceChip.refused.mcp', { names: reason.slice('mcp_server_missing:'.length) });

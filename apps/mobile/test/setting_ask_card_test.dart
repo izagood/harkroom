@@ -155,6 +155,33 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('스킬 카드는 내용을 보이고, 승인이 확인이 되는 때만 그렇게 알리며, 지우는 카드는 스킬이라고 말한다', (tester) async {
+    Map<String, Object?> skill(String action, Map<String, Object?> more) =>
+        {'action': action, 'agentId': null, 'skillSlug': 'pr-recipe', 'name': 'pr-recipe', 'fields': <String, Object?>{}, ...more};
+    detail = () => _json({
+          ..._edit, 'why': ['skill_tools'],
+          'changes': [
+            skill('skill.created', {
+              'confirmsSkill': true,
+              'fields': {'body': {'before': null, 'after': 'run it'}, 'enabled': {'before': null, 'after': true}},
+            }),
+          ],
+        });
+    await show(tester, {});
+    expect(find.text('pr-recipe · 스킬을 새로 만든다'), findsOneWidget);
+    expect(find.text('스킬 내용'), findsOneWidget);
+    expect(find.text('+ run it'), findsOneWidget);
+    expect(find.textContaining('도구를 허락하거나'), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-confirms-m1')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    detail = () => _json({..._delete, 'losses': null, 'changes': [skill('skill.deleted', {})]});
+    await show(tester, {});
+    expect(find.textContaining('「pr-recipe」 스킬을 지우려 한다'), findsOneWidget);
+    expect(find.textContaining('지우지 말고 꺼 달라고 한다'), findsOneWidget);
+    expect(find.byKey(const Key('setting-ask-confirms-m1')), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('에이전트가 쓴 본문을 고치는 카드는 내 이름으로 나간다고 하지 않고, 시작 조건은 앞뒤를 말로 적는다', (tester) async {
     detail = () => _json({
           ..._edit,

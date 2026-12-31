@@ -10,6 +10,7 @@ import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey, Translate } from '../i18n';
 import { ActionButton } from './ui/ActionButton';
 import { WeekNotes } from './CommandApproval';
+import { AlsoThreads } from './SameRequest';
 import { cardWarnings, LineBox, readCardSource } from './MandateLineBody';
 import { OnceCardRows, onceErrorKey, readPermissionOnce, useOnceApproval } from './PermissionOncePanel';
 
@@ -61,9 +62,11 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
   const files = Array.isArray(item.permissionRequest?.files) && item.permissionRequest.files.length > 0;
   const reason = item.reason ? plainText(item.reason) : null;
 
+  const allowName = permit && t(permit.merge ? 'myTurn.permit.mergeOnce' : permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once');
+
   const allow = () => {
     if (!permit || !choose) return;
-    if (!permit.merge) { choose.answer('permit', permit.optionId, t(permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once')); return; }
+    if (!permit.merge) { choose.answer('permit', permit.optionId, allowName ?? ''); return; }
     const d = once.d;
     if (!d) return;
     // 화면에 보인 PR·커밋을 누를 때 붙잡아 보낸다 — 그 사이 카드가 바뀌면 서버가 거절한다.
@@ -99,12 +102,11 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
           <p className="whitespace-pre-wrap">{reason}</p>
         </>
       )}
+      {choose && canPermit && !permit.merge && <AlsoThreads threads={item.alsoThreads ?? []} narrow={allowName} />}
       {choose && <>
       <div className="mt-2.5 flex flex-wrap gap-2">
         {canPermit && (
-          <ActionButton data-testid="my-turn-allow" onClick={allow}>
-            {t(permit.merge ? 'myTurn.permit.mergeOnce' : permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once')}
-          </ActionButton>
+          <ActionButton data-testid="my-turn-allow" onClick={allow}>{allowName}</ActionButton>
         )}
         {options.some((o) => o.id === 'deny') && (
           <ActionButton data-testid="my-turn-deny" onClick={() => choose.answer('deny', 'deny', t('mandateCard.deny'))}>{t('mandateCard.deny')}</ActionButton>

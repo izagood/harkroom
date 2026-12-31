@@ -12,9 +12,11 @@
  *   `harkroom-proto::exec_key_env`). 보내기 전에 같은 규칙(`lib/execKeyEnv`)으로 먼저 본다 — 보낸 뒤에는 키 칸이
  *   비어 있어, 다른 칸 탓에 거절되면 키부터 다시 붙여 넣어야 한다. env 값도 서버가 키처럼 봉인해 둔다.
  */
+import { effortOk, FetchModels, LineModelFields, useKeyModels } from './LineModel';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
-import { useKeyDevice } from '../../lib/useKeyDevice';
+import { keyDeviceRefused } from '../../lib/api';
+import { useKeyDevice, useKeyDeviceChoice } from '../../lib/useKeyDevice';
 import { getController } from '../../state/controller';
 import { ApiError } from '../../lib/api';
 import { useT } from '../../i18n/useT';
@@ -117,8 +119,14 @@ function badFieldReason(message: string, t: Translate): string {
   }
 }
 
+/** 넣지 못했다는 한 줄. 기기 탓이면 키를 다시 넣어도 풀리지 않으니 그렇게 시키지 않는다. */
+export function keyAddFailed(err: unknown, reason: string, t: Translate): string {
+  return t(keyDeviceRefused(err) ? 'execKey.add.failedDevice' : 'execKey.add.failed', { reason });
+}
+
 /** 거절 → 까닭 한 마디. 서버 문장·값은 싣지 않는다. */
 export function keyFailReason(err: unknown, t: Translate): string {
+  if (keyDeviceRefused(err)) return t('execKey.fail.device');
   if (err instanceof ApiError) {
     if (err.code === 'too_many_keys') return t('execKey.fail.tooMany');
     if (err.code === 'device_gate_off') return t('execKey.fail.gateOff');
@@ -194,7 +202,7 @@ export function KeyInput({ id, value, onChange, disabled, describedBy, invalid =
  * 키 넣기(K1). `lineNumber` = 넣으면 설 줄 번호(목록 끝). `unset` 이면 서버가 「기기 로그인」을 1번에 같이 넣는다(K1b).
  * `onDone(true, id)` = 넣음(부모가 목록을 다시 읽고 완료 줄을 세운다, `id` = 새 줄). `again` 은 `useOpenFocus` 에 넘긴다.
  */
-export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumber, unset, again = 0, canCustomAddress = false, onDone }: {
+export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumber, unset, again = 0, canCustomAddress = false, lineModels = false, onDone }: {
   agentId: string; harness: string; lineNumber: number; unset: boolean; again?: number;
   /**
    * H7(s54 C3 흡수) — 서버가 줄마다 하네스로 고른다. 참이면 공급자를 모두 보이고, 공식 키 줄은 「돌 하네스」를 고른다
@@ -203,12 +211,16 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   anyHarness?: boolean;
   /** 직접 주소를 넣을 수 있는가(지금은 관리자) — 아니면 [커스텀]을 막고 까닭을 미리 보인다. 다 채운 뒤 403 으로 막히지 않게. */
   canCustomAddress?: boolean;
-  onDone: (made: boolean, id?: string) => void;
+  /** 연결마다 모델을 고르는 서버인가 — 그러면 모델은 키가 아니라 이 에이전트의 연결 줄에 적고, 비울 수 없다. */
+  lineModels?: boolean;
+  /** `modelMissed` = 키는 넣었는데 모델은 적지 못했다. */
+  onDone: (made: boolean, id?: string, modelMissed?: boolean) => void;
 }) {
   const t = useT();
   const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
   const formRef = useOpenFocus(again);
   const device = useKeyDevice();
+  const canChoose = useKeyDeviceChoice();
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
   const extraOn = useExtraHarnesses();
   // 꺼진 하네스는 고르지 못한다 — 이 에이전트가 이미 그 하네스면 남긴다.
@@ -224,6 +236,7 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const [custom, setCustom] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [envText, setEnvText] = useState('');
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
@@ -233,8 +246,10 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   const envBad = envProblems.length > 0;
   const modelBad = custom && !modelOk(model);
   const keyBad = !keyValueOk(value);
+  const lineModel = custom && lineModels;
+  const { got, fetch: fetchModels } = useKeyModels(lineModel ? baseUrl : '', lineModel ? value : '');
   const urlBad = custom && baseUrl.trim() !== '' && !customUrlOk(baseUrl);
-  const ready = (custom ? customUrlOk(baseUrl) && !modelBad && !envBad : provider !== '') && value.trim() !== '' && !keyBad && !busy;
+  const ready = (custom ? customUrlOk(baseUrl) && !modelBad && !envBad && (!lineModel || (model.trim() !== '' && effortOk(effort))) : provider !== '') && value.trim() !== '' && !keyBad && !busy;
   // 가려진 칸이라 앞에 적은 키가 남은 줄 모른다 — 보낼 곳이 바뀌면 비운다.
   const pickCustom = (next: boolean) => { if (next !== custom) { setCustom(next); setValue(''); } };
   const submit = (e: FormEvent) => {
@@ -242,8 +257,9 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
     if (!ready) return;
     const sent = value.trim();
     const target: string | ExecKeyCustom = custom
-      ? { baseUrl: baseUrl.trim(), model: model.trim() || undefined, env }
+      ? { baseUrl: baseUrl.trim(), model: lineModel ? undefined : model.trim() || undefined, env }
       : provider;
+    const list = got.kind === 'ready' ? got : null;
     setBusy(true);
     setFailed(null);
     // 보내는 순간 칸을 비운다 — 성공이든 실패든 값이 화면에 남지 않는다.
@@ -254,10 +270,16 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
         const api = getController().api;
         const runs = anyHarness && typeof target === 'string' && runHarness !== harness ? runHarness : undefined;
         const made = await api.enterAgentExecKey(agentId, target, sent, runs, device);
-        onDone(true, typeof made?.id === 'string' ? made.id : undefined);
+        let missed = false;
+        if (lineModel) {
+          if (list) await api.saveExecKeyModels(made.id, list.baseUrl, list.models).catch(() => false);
+          missed = await api.setLineModel(agentId, made.id, model.trim(), effort.trim() || null).then(() => false, () => true);
+        }
+        const madeId = typeof made?.id === 'string' ? made.id : undefined;
+        if (missed) onDone(true, madeId, true); else onDone(true, madeId);
       } catch (err) {
         // 커스텀 줄의 403 은 관리자 제한이다.
-        setFailed(custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t));
+        setFailed(keyAddFailed(err, custom && err instanceof ApiError && err.status === 403 ? t('execKey.custom.fail.forbidden') : keyFailReason(err, t), t));
         setBusy(false);
       }
     })();
@@ -294,13 +316,13 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
                   {urlBad && <BadMark />}{urlBad ? t('execKey.custom.baseUrlBad') : t('execKey.custom.baseUrlHint')}
                 </span>
               </div>
-              <div className="text-meta text-fg-muted">
+              {!lineModel && <div className="text-meta text-fg-muted">
                 <label htmlFor="exec-key-model">{t('execKey.custom.model')}</label>
                 <input id="exec-key-model" className={`mt-1 ${field}`} value={model} disabled={busy}
                   placeholder="vendor/model-name" autoComplete="off" spellCheck={false}
                   aria-invalid={modelBad} aria-describedby="exec-key-model-note" onChange={(e) => setModel(e.target.value)} />
                 <span id="exec-key-model-note" className={`mt-1 block ${modelBad ? 'text-danger' : 'text-fg-subtle'}`}>{modelBad && <BadMark />}{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.custom.modelHint')}</span>
-              </div>
+              </div>}
               <div className="text-meta text-fg-muted">
                 <label htmlFor="exec-key-env">{t('execKey.custom.env')}</label>
                 <textarea id="exec-key-env" rows={4} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy}
@@ -352,12 +374,21 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
               {keyBad && <BadMark />}{keyBad ? t('execKey.keyBad') : tail ? t('execKey.masked', { tail }) : t('execKey.maskedHint')}
             </span>
           </div>
+          {lineModel && (
+            <div data-testid="exec-key-line-model" className="space-y-1 text-meta text-fg-muted">
+              <span>{t('agents.run.model')}</span>
+              <LineModelFields name={t('execKey.add.title')} model={model} effort={effort} onModel={setModel} onEffort={setEffort} disabled={busy}
+                models={got.kind === 'ready' ? got.models.map((id) => ({ id })) : undefined} />
+              <FetchModels got={got} onFetch={fetchModels} disabled={busy || !customUrlOk(baseUrl) || value.trim() === '' || keyBad} />
+            </div>
+          )}
           <p data-testid="exec-key-preview" className="rounded-row bg-surface-sunken px-3 py-2 text-meta text-fg-muted [overflow-wrap:anywhere]">
             {unset ? t('execKey.add.previewUnset') : t('execKey.add.preview', { n: String(lineNumber) })}
+            <span data-testid="exec-key-preview-device" className="block">{t(!canChoose ? 'execKey.add.onAll' : device ? 'execKey.add.onThis' : 'execKey.add.onNone')}</span>
           </p>
         </>
       )}
-      {failed && <p role="alert" data-testid="exec-key-failed" className="text-meta text-danger">{t('execKey.add.failed', { reason: failed })}</p>}
+      {failed && <p role="alert" data-testid="exec-key-failed" className="text-meta text-danger">{failed}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className={secondary} disabled={busy} onClick={() => onDone(false)}>{t('execKey.cancel')}</button>
         {providers.length > 0 && <button type="submit" disabled={!ready} className={primary}>{t('execKey.add.submit')}</button>}

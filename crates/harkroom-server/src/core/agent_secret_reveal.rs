@@ -558,7 +558,8 @@ pub(crate) async fn reveal_with(
         }
     }
     // 키 줄에 이은 비밀은 그 키를 쓸 기기로 고른 곳에서만 이름으로 열린다. 줄에 잇지 않은 비밀은 걸리지 않는다.
-    if matches!(sel, Sel::Name(_)) {
+    // 도는 기기를 줄에서 정하면 실행 자격 길도 본다 — 그 키는 기기를 안 고른 부여만으로 열리지 않는다.
+    if matches!(sel, Sel::Name(_)) || super::run_device::on() {
         use super::exec_line_device as ld;
         match ld::secret_blocked(&st.write, agent_id, &s.id, operator_id).await {
             Ok(false) => {}

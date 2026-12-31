@@ -109,15 +109,33 @@ fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<
                 "[workspace] avcs 가 없고 {} 는 git 으로 나눌 수 없다 — 격리 없이 그 폴더를 쓴다(스레드끼리 같은 파일을 본다)",
                 repo.display()
             );
-            let keep = base
-                .parent()
-                .unwrap_or(base)
-                .join("kept-claude-settings")
-                .join(name);
-            keep_settings(repo, &keep)?;
+            keep_settings(repo, &kept_settings_dir(base, name))?;
             Ok(repo.to_path_buf())
         }
     }
+}
+
+/// 턴 준비가 지울 설정의 사본 자리 — 작업 폴더 뿌리 옆 `kept-claude-settings/<이름>`.
+fn kept_settings_dir(base: &Path, name: &str) -> PathBuf {
+    base.parent()
+        .unwrap_or(base)
+        .join("kept-claude-settings")
+        .join(name)
+}
+
+/// 작업 폴더가 러너가 만든 것이 아니면(사람이 지정한 폴더를 그대로 쓴다) 지울 설정의 사본을 먼저 남긴다.
+/// 터미널은 기록된 폴더를 다시 쓸 때 [`resolve_workspace_dir`] 를 지나지 않아, 띄우기 직전에 이것을 부른다.
+pub fn keep_outside_settings(
+    base: &Path,
+    agent_id: &str,
+    thread_key: &str,
+    workspace_dir: &Path,
+) -> Result<(), String> {
+    if workspace_dir.starts_with(base) {
+        return Ok(());
+    }
+    let name = resolve_workspace_name(base, agent_id, thread_key);
+    crate::workspace_git::keep_settings(workspace_dir, &kept_settings_dir(base, &name))
 }
 
 /// `cmd` 가 PATH 어딘가에 있는가 — 끊어진 링크도 「있다」(깔렸는데 망가진 것이다).

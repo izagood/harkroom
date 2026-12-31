@@ -214,7 +214,7 @@ fn fail(key: &str, p: &Path, why: &str, total: &mut ScrubTally) {
 }
 
 /// 오류의 종류만 — SQLite 오류 글에는 문장·값이 섞일 수 있다.
-fn kind(e: &rusqlite::Error) -> String {
+pub(crate) fn kind(e: &rusqlite::Error) -> String {
     match e.sqlite_error_code() {
         Some(c) => format!("{c:?}"),
         None => "sqlite".to_string(),
@@ -388,6 +388,18 @@ fn opencode_sessions(db: &Path, turn: TurnWindow<'_>) -> rusqlite::Result<BTreeS
 // ───────────────────────── SQLite ─────────────────────────
 
 fn open(db: &Path) -> rusqlite::Result<Connection> {
+    let c = open_with(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // 바꾼 옛 내용을 0 으로 덮는다(기본은 빈 자리에 남긴다).
+    c.pragma_update(None, "secure_delete", true)?;
+    Ok(c)
+}
+
+/// 읽기만 하는 연결.
+pub(crate) fn open_read_only(db: &Path) -> rusqlite::Result<Connection> {
+    open_with(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
+fn open_with(db: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     // 없는 파일을 만들지 않는다(CREATE 없음). 링크는 찾을 때 걸렀고 여기서도 따라가지 않는다.
     // NOFOLLOW 는 위쪽 폴더의 링크도 거절한다(macOS 의 `/tmp`·`/var`) — 폴더는 실경로로 푼다.
     #[cfg(unix)]
@@ -397,13 +409,9 @@ fn open(db: &Path) -> rusqlite::Result<Connection> {
     };
     let c = Connection::open_with_flags(
         db,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     c.busy_timeout(BUSY)?;
-    // 바꾼 옛 내용을 0 으로 덮는다(기본은 빈 자리에 남긴다).
-    c.pragma_update(None, "secure_delete", true)?;
     Ok(c)
 }
 

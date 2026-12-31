@@ -19,7 +19,7 @@ const ruleish = lits.filter((s) => /^(Bash\(|mcp__)/.test(s));
 const cmdish = lits.filter((s) => /^(kubectl|helm|gh|git|docker|KUBECONFIG|\.\/|\/)/.test(s) || /^[a-z][a-z0-9-]* /.test(s));
 const K = '--kubeconfig /k/c --context x';
 const extraCmd = [
-  '', '   ', 'kubectl get pods:*', `kubectl ${K} get pods`, `kubectl  ${K}   get   pods  `, `kubectl ${K} apply -f /a/b.yaml`,
+  '', '   ', `\t kubectl ${K} get pods \n`, `kubectl ${K} get pods\u2028`, `\u00a0kubectl ${K} get pods`, `kubectl ${K} get pods\r`, 'kubectl get pods:*', `kubectl ${K} get pods`, `kubectl  ${K}   get   pods  `, `kubectl ${K} apply -f /a/b.yaml`,
   `kubectl ${K} apply -f a.yaml`, `kubectl ${K} apply -f/a.yaml`, `kubectl ${K} apply -f=/a.yaml`, `kubectl ${K} apply --filename=/a/b.yaml`,
   `kubectl ${K} logs -f pod`, `kubectl ${K} create configmap x --from-file=k=/a/b`, `kubectl ${K} create configmap x --from-file k=rel`,
   `kubectl ${K} apply -f /k/c`, `kubectl ${K} apply -f /a/./b`, `kubectl ${K} apply -f /a/../b`, `kubectl ${K} apply -f /a/`, `kubectl ${K} apply -f`,
@@ -37,7 +37,7 @@ const extraCmd = [
   `kubectl ${K} apply -f /a/b.yaml -f /a/b.yaml --kubeconfig /a/b.yaml`, 'kubectl --kubeconfig /k/c --context x get pods ' + 'x'.repeat(300),
 ];
 const extraRule = [
-  '', 'Bash()', 'Bash(*)', 'Bash(:*)', 'Bash(ls)', 'Bash(ls:*)', 'Bash(git status)', 'Bash(git push origin feat)', 'Bash(git push origin main)', 'Bash(git push origin @)',
+  '', 'Bash(\t ls \n)', 'Bash(ls\u2028)', 'Bash(\ufeffls)', 'Bash(ls\u00a0:*)', 'Bash()', 'Bash(*)', 'Bash(:*)', 'Bash(ls)', 'Bash(ls:*)', 'Bash(git status)', 'Bash(git push origin feat)', 'Bash(git push origin main)', 'Bash(git push origin @)',
   'Bash(git push origin HEAD:refs/heads/x)', 'Bash(git push:*)', 'Bash(git push origin)', 'Bash(git push --all origin x)', 'Bash(git -c x=y status)', 'Bash(git config user.name)',
   'Bash(gh pr view 1)', 'Bash(gh pr view:*)', 'Bash(gh pr:*)', 'Bash(gh pr merge 1)', 'Bash(gh -R o/r pr merge 1)', 'Bash(gh api repos/o/r/pulls)', 'Bash(gh api -X PUT x)',
   'Bash(gh api graphql)', 'Bash(gh api:*)', 'Bash(gh issue list)', 'Bash(gh issue create)', 'Bash(gh issue list:*)', 'Bash(gh pr create --title x)', 'Bash(gh run rerun 1)',

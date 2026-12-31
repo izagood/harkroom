@@ -9,7 +9,7 @@ import { getController } from '../state/controller';
 import { threadRowFor } from '../lib/threadModels';
 import { AgentModelChip } from './AgentModelChip';
 import { GateTerminalButton } from './GateTerminalButton';
-import { laneCodeName, laneCodeText } from '../lib/laneCodes';
+import { laneCodeName, laneCodeText, modelMismatchText } from '../lib/laneCodes';
 import { providerLaneRecallable } from '@harkroom/shared/providerLane';
 import { useLocalLane } from '../lib/localLanes';
 import { bodyRepeatsHarnessError, readHarnessError } from '../lib/harnessError';
@@ -158,7 +158,7 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
         </p>
       ) : lane ? (
         <p data-testid="lane-failure-line" data-lane-code={failure.laneCode ?? 'unknown'} className="px-3 pt-1 text-body text-fg-muted">
-          {laneCodeText(t, failure.laneCode)} · {t('agents.lane.failNoFallback')}
+          {modelMismatchText(t, failure.modelMismatch) ?? `${laneCodeText(t, failure.laneCode)} · ${t('agents.lane.failNoFallback')}`}
         </p>
       ) : !stopped && (
         /* 이유는 **사람이 읽는 말**이다 — 스택트레이스가 아니다. 자세한 것은 터미널이 답한다. */
@@ -238,6 +238,23 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
           >
             {t('failure.resetModelAndRetry')}
           </button>
+        )}
+        {/* 모델이 연결과 안 맞거나 아직 고르지 않았다 — 막힌 그 연결을 골라 둔 채 고르개를 연다. 고르면 작성창만 채운다. */}
+        {lane && failure.modelMismatch && author && (
+          <AgentModelChip
+            agentId={message.authorId}
+            handle={author.handle}
+            value={null}
+            mode="thread"
+            thread={{ channelId: message.channelId, rootId }}
+            connectionId={failure.credentialId ?? null}
+            trigger={t('threadModel.pickModel')}
+            onApply={(v) => (v.credentialId
+              ? getController().setThreadAgentModel(message.channelId, rootId, message.authorId, v.model, v.effort, null, v.credentialId)
+              : getController().setThreadAgentModel(message.channelId, rootId, message.authorId, v.model, v.effort, v.harness))
+              .then(() => setDraft(scope, t('speech.failure.retryDraft', { handle: author.handle })))}
+            onReset={() => getController().setThreadAgentModel(message.channelId, rootId, message.authorId, null, null)}
+          />
         )}
         {/* 다른 모델로 바꾸는 길 — 스레드 머리의 칩과 같은 고르개다. */}
         {modelRejected && author && (

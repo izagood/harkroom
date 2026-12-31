@@ -134,7 +134,7 @@ pub async fn list_allowed(
     match xc::list_allowed(&st.write, &me, &auth, &agent_id).await {
         Ok((configured, v)) => json_ok(
             StatusCode::OK,
-            json!({ "configured": configured, "credentials": v, "lineHarness": xc::line_harness_on() }),
+            json!({ "configured": configured, "credentials": v, "lineHarness": xc::line_harness_on(), "lineModels": true }),
         ),
         Err(e) => fail(e),
     }
@@ -238,6 +238,33 @@ pub async fn set_default(
     let res = xc::set_default(&st.write, &me, &auth, &agent_id, &credential_id).await;
     let action = "exec.credential.default_set";
     allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+}
+
+/// 연결 줄의 모델 정하기 — 에이전트 주인만([`super::line_model::set`]).
+pub async fn set_model(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path((agent_id, credential_id)): Path<(String, String)>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::line_model as lm;
+    let (model, effort) = match body_json(&raw).and_then(|b| lm::parse(&b)) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let pick = (model.as_deref(), effort.as_deref());
+    match lm::set(&st.write, &me, &auth, &agent_id, &credential_id, pick).await {
+        Ok(Ok(())) => {
+            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
+            let detail = json!({ "credentialId": credential_id, "model": model, "effort": effort });
+            let action = "exec.credential.model_set";
+            audit(&st, &parts, &me, action, &agent_id, detail).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err((code, msg))) => crate::directory::json_err(StatusCode::BAD_REQUEST, code, &msg),
+        Err(e) => fail(e),
+    }
 }
 
 /// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
@@ -457,6 +484,10 @@ pub fn routes(
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}/default",
             set_default,
+        )
+        .put(
+            "/exec/agents/{agentId}/credentials/{credentialId}/model",
+            set_model,
         )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(

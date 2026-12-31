@@ -184,9 +184,13 @@ fn leak_cached(tag: u8, base: &'static str, f: fn(&str) -> String) -> &'static s
         .or_insert_with(|| Box::leak(f(base).into_boxed_str()))
 }
 
-/// [`multi_text`] 판 문장(붙들어 둔 것).
+/// [`multi_text`] 판 문장(붙들어 둔 것). 도는 기기를 줄에서 정하면([`super::run_device`]) 허용 줄 대신 그 셈을 보는 판이다.
 pub fn multi_sql(base: &'static str) -> &'static str {
-    leak_cached(1, base, multi_text)
+    if super::run_device::on() {
+        leak_cached(2, base, super::run_device::lines_text)
+    } else {
+        leak_cached(1, base, multi_text)
+    }
 }
 
 /// 이 에이전트(`$1`)를 잡을 자격이 있는([`entitled!`]) 살아 있는 기기 가운데 `$2` 가 아닌 것. `$3` 은 살아 있음의 나이(초).
@@ -205,8 +209,11 @@ pub const OTHER_DEVICES_SQL: &str = concat!(
 /// 여러 기기 잡기(X4a-2) 켬 — 단계 고르기가 `on` 이고(`HARKROOM_CRED_TIER`) 문지기가 허용 표로 판정할 때(`HARKROOM_MULTI_DEVICE=on`,
 /// MO2b)만. 앞것만 켜지면 배정 아닌 기기가 잡아도 그 러너가 인증(`NotAssigned`)에서 막혀 잡기만 돌고, 뒤것만 켜지면 단계 문지기
 /// (`T_o = T*`)가 없어 아무 기기나 잡는다 — 그래서 둘 다일 때만 연다. 꺼짐이면 지금 그대로 배정 기기만 잡는다.
+/// 도는 기기를 줄에서 정하는 것은 그 둘이 켜진 뒤에만 켜진다([`super::run_device::refusal`]).
 pub fn multi_device_now() -> bool {
-    super::cred_tier::mode() == Some(super::cred_tier::Mode::On) && super::gate_shadow::gate_on()
+    super::run_device::on()
+        || (super::cred_tier::mode() == Some(super::cred_tier::Mode::On)
+            && super::gate_shadow::gate_on())
 }
 
 /// 문장 짝을 여러 기기 판으로(켜져 있을 때만).

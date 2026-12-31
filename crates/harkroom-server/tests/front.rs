@@ -132,7 +132,8 @@ async fn core_table_closes_other_methods_on_same_path() {
     let (s, _, _) = send(bare, Method::POST, "/channels/c1/messages", &[], "{}").await;
     assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
 
-    let front = serve(ts_fallback(core()).merge(router())).await;
+    let cors = std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let front = serve(ts_fallback(core(), cors).merge(router())).await;
     let (s, _, text) = send(front, Method::GET, "/channels/c1/messages", &[], "").await;
     assert_eq!(
         (s, text.as_str()),
