@@ -3498,6 +3498,9 @@ export type WsServerEvent =
    */
   | { type: 'usage.changed'; operatorId: string; uploadSwitched?: true; audience: string[] }
   | { type: 'usage.changed'; operatorId?: undefined; noticeConfirmed: true; audience: string[] }
+  /** 새로고침이 시작됐다(`asked`·`offline`)거나 기기 하나의 새로고침이 바뀌었다(`state`). 화면은 다시 부르기만 하면 된다. */
+  | { type: 'usage.changed'; operatorId?: undefined; refresh: { n: number; asked: string[]; offline: string[] }; audience: string[] }
+  | { type: 'usage.changed'; operatorId: string; refresh: { n: number; state: string }; audience: string[] }
   /** 에이전트의 배정이 바뀌었다(§3). 화면은 그 에이전트 하나만 다시 읽는다. */
   | { type: 'agent_assignment.changed'; agentId: string; audience: 'all' }
   /** grant 나 역할이 바뀌었다(§6). 그 계정의 화면 게이트가 다시 서야 한다. */

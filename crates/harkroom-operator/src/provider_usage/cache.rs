@@ -68,6 +68,8 @@ struct Entry {
 pub struct CacheOpts {
     pub stale: bool,
     pub force: bool,
+    /// 이보다 오래된 값만 새로 잰다(TTL 보다 짧게). 재는 중이면 거기 붙는다.
+    pub within_ms: Option<f64>,
 }
 
 type Load = Box<dyn FnOnce() -> Measured + Send + 'static>;
@@ -151,7 +153,12 @@ impl UsageCache {
                         } else {
                             Self::plan_revalidate(&mut g, key, id, value, false)
                         }
-                    } else if now - at < self.ttl_ms {
+                    } else if now - at < opts.within_ms.map_or(self.ttl_ms, |w| w.min(self.ttl_ms))
+                    {
+                        Plan::Wait(value)
+                    } else if let (Some(_), Some(r)) = (opts.within_ms, &refreshing) {
+                        Plan::Wait(r.clone())
+                    } else if opts.within_ms.is_some() && !loaded {
                         Plan::Wait(value)
                     } else if !opts.stale {
                         Self::plan_store(&mut g, key, now)

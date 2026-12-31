@@ -143,8 +143,13 @@ impl UsageMeters {
     }
 
     /// 폴러 경로 — 지금 시각으로, 캐시 기본 모드(TS `port.measureUsage(configDir)`).
-    pub fn poller_measure(&self, dir: &Path) -> Measured {
-        self.measure_claude(dir, (self.now)(), CacheOpts::default())
+    /// `fresh` 는 사람이 누른 새로고침이다 — 2분 캐시 대신 [`REFRESH_SKIP_MS`](crate::claude_usage_poller::REFRESH_SKIP_MS) 안의 값만 그대로 쓴다.
+    pub fn poller_measure(&self, dir: &Path, fresh: bool) -> Measured {
+        let opts = CacheOpts {
+            within_ms: fresh.then_some(crate::claude_usage_poller::REFRESH_SKIP_MS),
+            ..CacheOpts::default()
+        };
+        self.measure_claude(dir, (self.now)(), opts)
     }
 
     /// TS `claudeAccounts.providerUsage(req)`.
@@ -221,12 +226,12 @@ fn mode(forced: bool) -> CacheOpts {
     if forced {
         CacheOpts {
             force: true,
-            stale: false,
+            ..CacheOpts::default()
         }
     } else {
         CacheOpts {
             stale: true,
-            force: false,
+            ..CacheOpts::default()
         }
     }
 }
