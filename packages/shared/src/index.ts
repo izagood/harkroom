@@ -2326,7 +2326,13 @@ export interface InboxTodayOpenItem {
   permissionOptions?: { id: string; label: string; recommended?: true }[];
   /** blocked 가운데 실패 글일 때만. `code` 는 러너가 붙인 표지, `retryable` 은 다시 부르면 풀릴 수 있나. 적히지 않았으면 null. */
   failure?: { code: string | null; retryable: boolean | null };
-  /** 실패 글일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
+  /** permission 일 때만 — 이 카드의 스레드나 같이 기다리는 스레드 가운데 다른 일이 없어 멈춘 곳이 있나. 칸이 없으면 모른다(옛 서버·못 읽음). */
+  stopped?: boolean;
+  /** permission 일 때만 — 같은 요청으로 이 카드를 같이 기다리는 다른 스레드(카드와 같은 채널). 제목도 첫 글도 없으면 수만 센다. */
+  alsoThreads?: { threadRootId: string; threadTitle?: { agent: string | null; manual: string | null }; threadExcerpt?: string }[];
+  /** blocked 가운데 시간이 지나 닫힌 허락일 때만. `createdAt` 은 닫힌 때, `question` 은 청한 것이다. */
+  lapsedPermission?: { kind: string; reason: string | null };
+  /** 실패 글이나 닫힌 허락일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
   canInvoke?: boolean;
   /** 실패 글일 때만 — 그 뒤 내가 이 에이전트를 불렀다가 호출 범위에 막힌 마지막 때. 막힌 적이 없으면 칸이 없다. */
   callDeniedAt?: string;

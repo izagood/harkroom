@@ -10,6 +10,7 @@ import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey, Translate } from '../i18n';
 import { ActionButton } from './ui/ActionButton';
 import { WeekNotes } from './CommandApproval';
+import { AlsoThreads } from './SameRequest';
 import { cardWarnings, LineBox, readCardSource } from './MandateLineBody';
 import { OnceCardRows, onceErrorKey, readPermissionOnce, useOnceApproval } from './PermissionOncePanel';
 
@@ -99,6 +100,7 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
           <p className="whitespace-pre-wrap">{reason}</p>
         </>
       )}
+      {choose && canPermit && !permit.merge && <AlsoThreads threads={item.alsoThreads ?? []} narrow />}
       {choose && <>
       <div className="mt-2.5 flex flex-wrap gap-2">
         {canPermit && (
