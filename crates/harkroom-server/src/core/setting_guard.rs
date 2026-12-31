@@ -358,6 +358,7 @@ mod tests {
                 "DELETE /accounts/me",
                 "PUT /accounts/me/provider-usage/notice",
                 "PUT /auth/device-key",
+                "POST /accounts/me/provider-usage/refresh",
                 "POST /auth/device-key/challenge",
                 "DELETE /auth/devices/{id}",
                 "POST /auth/login",

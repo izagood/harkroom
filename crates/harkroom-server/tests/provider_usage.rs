@@ -1131,13 +1131,17 @@ async fn only_the_person_can_confirm_and_it_is_told_once() {
     assert!(!who().await.contains(&other));
 }
 
-/// 쓰기 권한이 하나라도 없는 서버 — 「확인 전」을 알리지 않고 확인도 받지 않는다.
+/// 쓰기 권한이 하나라도 없는 서버 — 꺼졌다고 알리고(`enabled`), 「확인 전」은 알리지 않고 확인도 받지 않는다.
 #[tokio::test]
 async fn a_server_without_the_grant_does_not_ask() {
     let Some(w) = world().await else { return };
     w.newcomer("ng-me", "member").await;
     w.opened().await;
-    assert_eq!(w.mine("s-ng-me").await.1["needsNotice"], true);
+    let on = w.mine("s-ng-me").await.1;
+    assert_eq!(
+        (&on["enabled"], &on["needsNotice"]),
+        (&json!(true), &json!(true))
+    );
     let role: String = sqlx::query_scalar("select current_user::text")
         .fetch_one(&w.write)
         .await
@@ -1186,8 +1190,8 @@ async fn a_server_without_the_grant_does_not_ask() {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let (s, v, _) = bare.mine("s-ng-me").await;
             assert_eq!(
-                (s, &v["needsNotice"]),
-                (StatusCode::OK, &json!(false)),
+                (s, &v["enabled"], &v["needsNotice"]),
+                (StatusCode::OK, &json!(false), &json!(false)),
                 "{table}"
             );
             let (s, v, _) = bare.call(Method::PUT, NOTICE, "s-ng-me", &[], YES).await;

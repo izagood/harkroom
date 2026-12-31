@@ -869,6 +869,8 @@ fn limits_view(raw: Option<&str>) -> Value {
 }
 
 /// `GET /accounts/me/provider-usage`
+///
+/// `enabled` 는 이 서버에서 기능이 켜졌는지다. 늘 싣는다 — 이 칸이 없는 응답은 칸을 모르는 옛 서버이고, 켜졌는지 알 수 없다.
 pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
     let auth = req.extensions().get::<Auth>().cloned().unwrap_or_default();
     let me = match person(&auth) {
@@ -884,7 +886,8 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
         Err(e) => return no_store(internal(e)),
     };
     // 꺼진 서버에서는 안내를 띄우지 않는다 — 확인해도 시작되는 것이 없다.
-    let needs_notice = core.hub.usage_lane().is_open()
+    let enabled = core.hub.usage_lane().is_open();
+    let needs_notice = enabled
         && match confirmed(&core.write, &me.id).await {
             Ok(done) => !done,
             Err(e) => return no_store(internal(e)),
@@ -937,8 +940,10 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
         }
     }
     no_store(super::operator_rest::json_text(
-        json!({ "devices": devices, "needsNotice": needs_notice, "now": iso_from_ms(now_ms()) })
-            .to_string(),
+        json!({
+            "devices": devices, "enabled": enabled, "needsNotice": needs_notice, "now": iso_from_ms(now_ms()),
+        })
+        .to_string(),
     ))
 }
 
