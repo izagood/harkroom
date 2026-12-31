@@ -14,6 +14,7 @@ import 'package:harkroom/session/usage_days_store.dart';
 import 'package:harkroom/state/app_scope.dart';
 import 'package:harkroom/state/app_state.dart';
 import 'package:harkroom/theme.dart';
+import 'package:harkroom/ui/tokens.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -398,6 +399,25 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('입력 1,840,000 토큰')), findsWidgets);
       handle.dispose();
     });
+
+    for (final (width, scale, rows) in [(375.0, 1.0, 1), (375.0, 1.1, 2), (360.0, 1.0, 2)]) {
+      testWidgets('폭 $width·글자 $scale배에서 네 칸은 $rows줄이고, 양옆 여백은 구독 목록과 같다', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await _show(tester, _one(usageKey('k1', [modelUse('m', 12345678, 1, cacheRead: 2, cacheWrite: 3)])), width: width);
+        await tester.tap(_says('Anthropic API 키'));
+        await tester.pump();
+        for (final of in [_card('k1'), find.byKey(const Key('key-usage-model-m'))]) {
+          final tops = {
+            for (final label in ['입력', '출력', '캐시 읽기', '캐시 쓰기'])
+              tester.getTopLeft(find.descendant(of: of, matching: find.text(label)).first).dy,
+          };
+          expect(tops.length, rows);
+        }
+        expect(tester.getRect(_card('k1')).left, HarkroomSize.gutter);
+        expect(tester.getRect(_card('k1')).right, width - HarkroomSize.gutter);
+      });
+    }
 
     for (final (width, scale) in [(320.0, 1.0), (375.0, 2.0)]) {
       testWidgets('폭 $width·글자 $scale배 영어에서도 넘치지 않는다', (tester) async {
