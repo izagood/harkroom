@@ -14,6 +14,7 @@
 //! | `client.rs` | `box-run <번호>` — 하네스의 셸에서 도는 쪽 |
 //! | `plan.rs` | 상자에 무엇이 보이나 |
 //! | `guard.rs` | 작업 폴더의 보호 이름과 git 설정을 쓰기 금지로 묶고, 막느라 만든 빈 자리를 치운다 |
+//! | `place.rs` | 그 장부를 두는 곳. OS 사용자마다 하나 |
 //! | `filter.rs` | 시스템 콜 거르기(유닉스 소켓, 커널 열쇠 묶음 등) |
 //!
 //! ## 지키는 것
@@ -31,6 +32,8 @@ mod filter;
 mod guard;
 #[cfg(target_os = "linux")]
 pub mod helper;
+#[cfg(target_os = "linux")]
+mod place;
 #[cfg(target_os = "linux")]
 pub mod plan;
 #[cfg(target_os = "linux")]
