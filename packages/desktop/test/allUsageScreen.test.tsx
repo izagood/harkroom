@@ -329,6 +329,26 @@ describe('이 기기의 연결 상자', () => {
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe('✓ 여유 3'));
     expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(['여유 2/2', '여유 2/2']);
   });
+  it.each([
+    // 서버 값은 work 에만 있다. night 의 같은 계정도 번호 1로 센다.
+    ['한 연결에만 서버 값이 있어도', [], '✓ 여유 1', ['여유 1/1', '여유 1/1']],
+    ['다른 기기의 night 에 같은 구독이 있어도', [acct('x', { label: 'Studio-A', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1']],
+    ['이름만 같은 다른 구독은 따로 세면서', [acct('x', { label: 'Studio-A', group: 2 }), acct('y', { label: 'Studio-A', group: 1, session: 100 })], '✓ 여유 2', null],
+  ] as const)('%s 이 기기의 두 연결에 있는 같은 계정은 맨 위에서 한 번만 센다', async (_n, far, counts, heads) => {
+    const same = signedIn('a', 'Studio-A');
+    machine([], []);
+    const tauri = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): Promise<unknown> } }).__TAURI_INTERNALS__;
+    const base = tauri.invoke;
+    tauri.invoke = async (cmd) => (cmd === 'claude_accounts_list' ? { root: '/x', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [{ name: 'work', accounts: [same] }, { name: 'night', accounts: [same] }] }
+      : cmd === 'claude_accounts_provider_usage' ? { measuredAtMs: Date.now(), accounts: [read('a', 10), { ...read('a', 10), pool: 'night' }] } : base(cmd));
+    setup(() => payload([
+      dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Studio-A', group: 1 })]), pool('c2', 'night', [], 1)] }),
+      ...(far.length ? [dev('d2', { pools: [pool('c2', 'night', [...far])] })] : []),
+    ]), {}, [cred('c1', 'work'), cred('c2', 'night')]);
+    render(<ProviderAccountsSettings />);
+    await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe(counts));
+    if (heads) expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(heads);
+  });
   it('이 기기의 읽기 실패도 서버와 같은 낱말로 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [{ pool: 'work', account: 'a', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'http-429' }]);
     setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1 })])] })]));
@@ -444,10 +464,59 @@ describe('실행 기기의 「사용량 올리기」', () => {
     expect([input().checked, input().disabled]).toEqual([true, false]);
     // 옛 버전은 올리지 않는다 — 「올린다」고도, 끌 수 없다고도 하지 않는다.
     expect(screen.getByTestId('usage-upload-d1').textContent).not.toMatch(/서버에 올린다|켜고 끌 수 있다/);
+    expect(screen.getByTestId('usage-upload-state-d1').textContent).toBe('아직 올리지 않음');
+    expect(input().className).toContain('checked:!bg-transparent');
     fireEvent.click(input());
     await waitFor(() => expect([input().checked, input().disabled]).toEqual([false, true]));
     expect(api.setUsageUpload).toHaveBeenCalledWith('d1', false);
-    expect(screen.getByTestId('usage-upload-d1').textContent).toContain('업데이트하면 켜고 끌 수 있다');
+    expect(screen.getByTestId('usage-upload-d1').textContent).toContain('꺼 두면 업데이트한 뒤에도 올리지 않는다');
+    expect(screen.getByTestId('usage-upload-state-d1').textContent).toBe('꺼짐');
+  });
+  it('옛 버전 기기의 글은 안내 확인 전과 뒤, 꺼짐에서 다르다', async () => {
+    let now: unknown = null;
+    setup(() => now);
+    now = payload([dev('d1', { canReport: false })], { needsNotice: true });
+    render(<DevicesSettings onOpenSection={vi.fn()} />);
+    await openDevice('d1');
+    const text = () => screen.getByTestId('usage-upload-d1').querySelector('[id]')!.textContent;
+    await screen.findByTestId('usage-upload-d1');
+    expect([screen.getByTestId('usage-upload-state-d1').textContent, text()]).toEqual(['아직 올리지 않음', '안내를 확인하고 그 기기의 하크룸도 업데이트해야 올리기 시작한다. 빼려면 지금 꺼 둔다.']);
+    now = payload([dev('d1', { canReport: false })]); changed();
+    await waitFor(() => expect(text()).toBe('지금은 올리지 않는다. 그 기기의 하크룸을 업데이트하면 올리기 시작한다. 빼려면 지금 꺼 둔다.전에 올린 것이 있으면 끌 때 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 남을 수 있다.'));
+    act(() => usePrefsStore.getState().setLocale('en'));
+    expect(text()).toMatch(/^Not uploading now\. .*usage numbers\.$/);
+    const off = 'While this is off, that device won’t upload even after an update. To turn it back on, update Harkroom on that device first.';
+    now = payload([dev('d1', { canReport: false, upload: false })]); changed();
+    await waitFor(() => expect(text()).toBe(off));
+    now = payload([dev('d1', { canReport: false, upload: false })], { needsNotice: true }); changed();
+    await screen.findByTestId('usage-upload-notice-d1');
+    expect(text()).toBe(off);
+  });
+  it.each([
+    ['계정을', '저장됨'], ['계정을', '끊김'], ['계정을', '다시 읽는 중'], ['커뮤니티를', '저장됨'], ['커뮤니티를', '끊김'], ['커뮤니티를', '다시 읽는 중'],
+  ])('스위치를 누른 뒤 %s 바꾸면 앞에서 누른 것의 늦은 답(%s)을 버린다', async (what, phase) => {
+    let settle: (() => void) | null = null;
+    let reread: ((v: unknown) => void) | null = null;
+    let reads = 0;
+    const cut = phase !== '저장됨';
+    const first = setup(() => { reads += 1; return reads === 2 && phase === '다시 읽는 중' ? new Promise((r) => { reread = r; }) : payload([dev('d1')]); },
+      { setUsageUpload: vi.fn(() => new Promise((ok, no) => { settle = () => (cut ? no(new Error('cut')) : ok({ operatorId: 'd1', upload: false })); })) });
+    render(<DevicesSettings />);
+    await openDevice('d1');
+    fireEvent.click(await screen.findByTestId('usage-upload-switch-d1'));
+    await waitFor(() => expect(settle).not.toBeNull());
+    if (phase === '다시 읽는 중') { await act(async () => { settle!(); }); await waitFor(() => expect(reread).not.toBeNull()); }
+    // 새 쪽에도 같은 id 의 기기가 켜져 있다 — 앞 답이 새면 스위치나 실패 글에 드러난다.
+    let api = first;
+    if (what === '커뮤니티를') { api = setup(() => payload([dev('d1')]), { baseUrl: 'https://other.example.com' }); changed(); }
+    else act(() => useActiveStore.getState().set({ me: acc('u7', 'mina') } as never));
+    await waitFor(() => expect(api.providerUsage.mock.calls.length).toBeGreaterThan(what === '커뮤니티를' ? 0 : phase === '다시 읽는 중' ? 2 : 1));
+    await act(async () => { await Promise.resolve(); });
+    const before = api.providerUsage.mock.calls.length;
+    await act(async () => { if (reread) reread(payload([dev('d1')])); else settle!(); });
+    expect(api.providerUsage).toHaveBeenCalledTimes(before);
+    expect(screen.queryByTestId('usage-upload-error-d1')).toBeNull();
+    if (what === '커뮤니티를') expect(screen.getByTestId('usage-upload-state-d1').textContent).toBe('켜짐');
   });
   it('바꾸지 못하면 까닭을 적고 앞 값으로 둔다. 뒤늦게 바뀐 것이 보이면 그 글은 물러난다', async () => {
     let on = true;
@@ -459,6 +528,10 @@ describe('실행 기기의 「사용량 올리기」', () => {
     expect((screen.getByTestId('usage-upload-switch-d1') as HTMLInputElement).checked).toBe(true);
     on = false; changed();
     await waitFor(() => expect(screen.queryByTestId('usage-upload-error-d1')).toBeNull());
+    // 다른 곳에서 스위치를 되돌려도 옛 실패 글이 다시 뜨지 않는다.
+    on = true; changed();
+    await waitFor(() => expect(screen.getByTestId('usage-upload-state-d1').textContent).toBe('켜짐'));
+    expect(screen.queryByTestId('usage-upload-error-d1')).toBeNull();
   });
   it('바꾼 답만 끊겼으면 한 번 다시 읽고, 서버가 바꿨으면 실패라고 하지 않는다', async () => {
     let on = false;
