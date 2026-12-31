@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
+import 'package:harkroom/api/provider_usage.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/screens/me_screen.dart';
 import 'package:harkroom/screens/usage_screen.dart';
@@ -30,6 +31,11 @@ class UsageServer {
   int status;
   int confirmStatus = 200;
   bool offline = false;
+
+  /// 확인을 적은 뒤 답만 끊긴다.
+  bool dropConfirmReply = false;
+  Completer<void>? holdConfirm;
+  String accountId = 'me-1';
   Completer<void>? holdRead;
   int reads = 0;
   final confirms = <Object?>[];
@@ -49,10 +55,13 @@ class UsageServer {
           confirms.add(jsonDecode(req.body));
           if (confirmStatus != 200) return _json({'error': {'code': 'x', 'message': 'x'}}, confirmStatus);
           needsNotice = false;
+          if (holdConfirm case final hold?) await hold.future;
+          if (dropConfirmReply) throw http.ClientException('dropped');
           return _json({'needsNotice': false});
         }
         return switch (path) {
-          '/auth/me' => _json({'id': 'me-1', 'handle': 'mina', 'displayName': 'Mina'}),
+          '/auth/login' => _json({'token': 'tok-new'}),
+          '/auth/me' => _json({'id': accountId, 'handle': 'mina', 'displayName': 'Mina'}),
           '/channels' => _json({'channels': <Object?>[]}),
           '/accounts' => _json({'accounts': <Object?>[]}),
           '/reads' => _json({'reads': <Object?>[]}),
@@ -142,6 +151,58 @@ void main() {
     await tester.pump();
     expect(_says('40%'), findsOneWidget);
     expect(_says('에 초기화'), findsNothing);
+    expect(_says('초기화 시각 모름'), findsOneWidget);
+  });
+
+  testWidgets('접힌 줄에는 「초기화 시각 모름」을 적지 않는다', (tester) async {
+    await _show(tester, UsageServer([
+      device('linux', pools: [pool('p', [account('a', label: 'NoTime', weekly: 40, weeklyResetIn: null)])]),
+    ]));
+    expect(_says('40%'), findsOneWidget);
+    expect(_says('초기화 시각 모름'), findsNothing);
+  });
+
+  testWidgets('다른 연결과 같은 구독을 펼치면 「읽음」에 값을 읽은 그 연결의 기기가 최근 순으로 나온다', (tester) async {
+    await _show(tester, UsageServer([
+      device('macbook', pools: [pool('work', [account('a', label: 'Lime', group: 1, weekly: 72)])]),
+      device('home-mac', pools: [pool('home', [account('b', label: 'Lime', group: 1, weekly: 10, readAgo: 890)])]),
+    ]));
+    await tester.tap(find.byKey(const Key('usage-row-cred-home/g1')));
+    await tester.pump();
+    expect(_says('읽음: macbook 13:57 · home-mac 어제 23:10'), findsOneWidget);
+  });
+
+  testWidgets('이 연결의 기기가 읽은 적이 없어도 「읽음: 」만 남지 않는다', (tester) async {
+    await _show(tester, UsageServer([
+      device('macbook', pools: [pool('work', [account('a', label: 'Lime', group: 1, weekly: 72)])]),
+      device('home-mac', pools: [pool('home', [account('b', label: 'Lime', group: 1)])]),
+    ]));
+    await tester.tap(find.byKey(const Key('usage-row-cred-home/g1')));
+    await tester.pump();
+    expect(find.text('읽음: macbook 13:57'), findsOneWidget);
+    expect(find.text('읽음: '), findsNothing);
+  });
+
+  testWidgets('계정이 모두 「모름」인 연결에는 「여유 0/n」을 적지 않는다', (tester) async {
+    await _show(tester, UsageServer([
+      device('linux', pools: [
+        pool('blank', [account('a', label: 'A', group: 1), account('b', label: 'B', group: 2, failure: 'timeout')]),
+        pool('mixed', [account('c', label: 'C', group: 3), account('d', label: 'D', group: 4, failure: 'signed_out')]),
+      ]),
+    ]));
+    expect(_says('여유 0/2'), findsOneWidget, reason: '로그인 풀림은 아는 상태다 — 섞여 있으면 수를 적는다');
+    expect(find.descendant(of: find.byKey(const Key('usage-pool-cred-blank')), matching: _says('여유')), findsNothing);
+  });
+
+  testWidgets('맨 위 여백은 「읽음」이 있을 때만 있다', (tester) async {
+    double gap(Finder f) => tester.getTopLeft(f).dy - tester.getTopLeft(find.byKey(const Key('usage-list'))).dy;
+    final server = UsageServer([device('linux', pools: [pool('p', [account('a', label: 'A')])])]);
+    final app = await _show(tester, server);
+    expect(gap(find.byKey(const Key('usage-pool-cred-p'))), 0);
+    server.devices = [device('linux', pools: [pool('p', [account('a', label: 'A', weekly: 5)])])];
+    await tester.runAsync(app.loadProviderUsage);
+    await tester.pump();
+    expect(gap(find.byKey(const Key('usage-read-at'))), 8);
   });
 
   testWidgets('이름이 빈 계정도 줄로 보이고, 둘이면 순번이 붙는다', (tester) async {
@@ -239,6 +300,12 @@ void main() {
     await tester.runAsync(app.loadProviderUsage);
     await tester.pump();
     expect(_says('안내를 확인하면 보인다'), findsOneWidget);
+    server
+      ..needsNotice = false
+      ..devices = [device('linux', pools: [pool('p', [account('a', label: 'A', group: 1), account('b', label: 'B', group: 2)])])];
+    await tester.runAsync(app.loadProviderUsage);
+    await tester.pump();
+    expect(_says('아직 받은 값이 없다'), findsOneWidget);
   });
 
   group('올리기 전 안내', () {
@@ -276,6 +343,29 @@ void main() {
       await tester.tap(find.byKey(const Key('usage-notice-confirm')));
       await _settle(tester);
       expect(server.confirms, [{'confirmed': true}]);
+      expect(find.byKey(const Key('usage-notice')), findsNothing);
+      expect(find.byKey(const Key('usage-confirmed')), findsOneWidget);
+    });
+
+    testWidgets('「확인했다」는 첫 값이 오면 사라진다', (tester) async {
+      final server = UsageServer(devices(), needsNotice: true);
+      final app = await _show(tester, server);
+      await tester.tap(find.byKey(const Key('usage-notice-confirm')));
+      await _settle(tester);
+      expect(find.byKey(const Key('usage-confirmed')), findsOneWidget);
+      server.devices = [device('macbook', pools: [pool('work', [account('a', label: 'A', weekly: 5)])])];
+      await tester.runAsync(app.loadProviderUsage);
+      await tester.pump();
+      expect(_says('5%'), findsOneWidget);
+      expect(find.byKey(const Key('usage-confirmed')), findsNothing);
+    });
+
+    testWidgets('서버는 확인을 적었는데 답만 끊기면 다시 읽어 목록으로 바뀐다', (tester) async {
+      final server = UsageServer(devices(), needsNotice: true)..dropConfirmReply = true;
+      await _show(tester, server);
+      await tester.tap(find.byKey(const Key('usage-notice-confirm')));
+      await _settle(tester);
+      expect(server.confirms, hasLength(1));
       expect(find.byKey(const Key('usage-notice')), findsNothing);
       expect(find.byKey(const Key('usage-confirmed')), findsOneWidget);
     });
@@ -340,5 +430,60 @@ void main() {
     first.holdRead!.complete();
     await late_;
     expect(app.providerUsage!.devices.map((d) => d.name), ['other-box']);
+  });
+
+  test('다른 커뮤니티로 옮긴 뒤 늦게 온 확인 답은 새 커뮤니티의 안내를 걷지 않는다', () async {
+    final pools = [device('box', pools: [pool('p', [])])];
+    final first = UsageServer(pools, needsNotice: true)..holdConfirm = Completer<void>();
+    final second = UsageServer(pools, needsNotice: true);
+    final app = await _open(first, second: second);
+    final late_ = app.confirmUsageNotice();
+    await app.switchTo(app.communities.last.key);
+    await app.loadProviderUsage();
+    first.holdConfirm!.complete();
+    await late_;
+    expect(app.providerUsage!.needsNotice, isTrue);
+    expect(app.usageJustConfirmed, isFalse);
+    expect(second.confirms, isEmpty);
+  });
+
+  test('같은 서버에 다른 계정으로 로그인하면 앞 계정의 값을 비운다', () async {
+    final server = UsageServer([device('secret-box', pools: [pool('p', [])])]);
+    final app = await _open(server);
+    expect(app.providerUsage, isNotNull);
+    server
+      ..accountId = 'me-2'
+      ..holdRead = Completer<void>();
+    final seen = <ProviderUsage?>[];
+    app.addListener(() {
+      if (app.me?.id == 'me-2') seen.add(app.providerUsage);
+    });
+    await app.login('other', 'pw');
+    expect(app.me!.id, 'me-2');
+    expect(app.providerUsage, isNull);
+    expect(seen, everyElement(isNull));
+    server.holdRead!.complete();
+  });
+
+  testWidgets('계정 이름을 로그에 남기지 않는다', (tester) async {
+    const name = 'someone@example.com';
+    final log = <String>[];
+    final before = debugPrint;
+    debugPrint = (m, {wrapWidth}) => log.add(m ?? '');
+    try {
+      await runZoned(() async {
+        final server = UsageServer([device('linux', pools: [pool('p', [account('a', label: name, weekly: 5)])])]);
+        final app = await _show(tester, server);
+        expect(_says(name), findsOneWidget);
+        await tester.tap(_says(name));
+        await tester.pump();
+        server.offline = true;
+        await tester.runAsync(app.loadProviderUsage);
+        await tester.pump();
+      }, zoneSpecification: ZoneSpecification(print: (_, _, _, m) => log.add(m)));
+    } finally {
+      debugPrint = before;
+    }
+    expect(log.where((m) => m.contains(name)), isEmpty);
   });
 }

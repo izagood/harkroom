@@ -1148,6 +1148,8 @@ class StringsKo implements Strings {
   @override
   String usageResetsAt(String time) => '$time에 초기화';
   @override
+  String get usageResetUnknown => '초기화 시각 모름';
+  @override
   String usageSignInAgain(String device) => '$device에서 다시 로그인하면 풀린다';
   @override
   String get usageNoReading => '아직 받은 값이 없다';

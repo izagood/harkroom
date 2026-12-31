@@ -176,6 +176,7 @@ class UsageRow {
     required this.key,
     required this.sources,
     required this.status,
+    this.readers = const [],
     this.label,
     this.ordinal,
     this.limits = const [],
@@ -189,6 +190,9 @@ class UsageRow {
 
   /// 이 연결에서 이 계정을 가진 기기들. 비지 않는다.
   final List<UsageSource> sources;
+
+  /// 이 구독을 읽은 기기들 — 값을 나눠 쓰는 다른 연결의 기기도 든다. 최근 순이고 기기마다 한 번, 읽은 적이 없으면 빠진다.
+  final List<UsageSource> readers;
   final UsageStatus status;
   final String? label;
 
@@ -236,6 +240,9 @@ class UsagePoolView {
 
   int get available => rows.where((r) => r.status == UsageStatus.available).length;
 
+  /// 값을 아는 계정이 하나도 없다. 이때 「여유 0/n」이라 적으면 다 쓴 것처럼 읽힌다.
+  bool get allUnknown => rows.every((r) => r.status == UsageStatus.unknown);
+
   /// 가진 기기가 모두 「사용량 올리기」를 껐다.
   bool get allOff => devices.every((d) => !d.upload);
 
@@ -262,6 +269,9 @@ class UsageBoard {
   final int total;
   final int available;
 
+  /// 값을 아는 계정이 하나도 없다(계정이 없는 것도 든다).
+  bool get allUnknown => pools.every((p) => p.allUnknown);
+
   /// 화면 머리의 「{time}에 읽음」 — 연결된 기기 가운데 가장 오래된 것. 이 시각보다 옛 값은 끊긴 기기의 것뿐이다.
   final DateTime? readAt;
 }
@@ -280,6 +290,18 @@ UsageAccount? _freshest(Iterable<UsageAccount> all) {
     if (a.readAt != null && (out == null || a.readAt!.isAfter(out.readAt!))) out = a;
   }
   return out;
+}
+
+/// 읽은 기록을 기기마다 가장 최근 것 하나로 줄여 최근 순으로 세운다.
+List<UsageSource> _readers(Iterable<UsageSource> all) {
+  final latest = <String, UsageSource>{};
+  for (final s in all) {
+    final at = s.account.readAt;
+    if (at == null) continue;
+    final had = latest[s.device.id]?.account.readAt;
+    if (had == null || at.isAfter(had)) latest[s.device.id] = s;
+  }
+  return latest.values.toList()..sort((a, b) => b.account.readAt!.compareTo(a.account.readAt!));
 }
 
 (UsageStatus, DateTime?) _judge(List<UsageAccount> own, UsageAccount? best, DateTime now) {
@@ -314,13 +336,13 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
   List<UsageAccount> accountsOf(UsageDevice d, UsagePool p) => d.upload ? p.accounts : const [];
 
   // 같은 구독은 어느 연결·기기에서 읽었든 가장 최근 값을 쓴다.
-  final byGroup = <int, List<UsageAccount>>{};
+  final byGroup = <int, List<UsageSource>>{};
   final holders = <String, List<(UsageDevice, UsagePool)>>{};
   for (final d in usage.devices) {
     for (final p in d.pools) {
       holders.putIfAbsent(p.credentialId, () => []).add((d, p));
       for (final a in accountsOf(d, p)) {
-        if (a.sameGroup case final g?) byGroup.putIfAbsent(g, () => []).add(a);
+        if (a.sameGroup case final g?) byGroup.putIfAbsent(g, () => []).add(UsageSource(d, a));
       }
     }
   }
@@ -340,7 +362,7 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
 
     String? labelOf(List<UsageSource> s) {
       final group = s.first.account.sameGroup;
-      final all = [for (final x in s) x.account, ...?byGroup[group]];
+      final all = [for (final x in [...s, ...?byGroup[group]]) x.account];
       return _freshest(all.where((a) => a.label != null))?.label ?? all.map((a) => a.label).nonNulls.firstOrNull;
     }
 
@@ -364,13 +386,15 @@ UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
     for (final MapEntry(:key, value: sources) in entries) {
       final own = [for (final s in sources) s.account];
       final group = own.first.sameGroup;
-      final best = _freshest(group == null ? own : byGroup[group]!);
+      final shared = group == null ? sources : byGroup[group]!;
+      final best = _freshest(shared.map((s) => s.account));
       final (status, until) = _judge(own, best, now);
       final label = labelOf(sources);
       final earlier = group == null ? null : firstPool[group];
       rows.add(UsageRow(
         key: '$id/$key',
         sources: sources,
+        readers: _readers(shared),
         status: status,
         label: label,
         ordinal: sameName[label]! > 1 ? numbered.update(label, (n) => n + 1, ifAbsent: () => 1) : null,

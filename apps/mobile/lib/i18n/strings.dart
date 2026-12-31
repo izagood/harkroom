@@ -50,6 +50,7 @@ abstract class Strings {
   String get usageReset;
   String get usageResetWaiting;
   String usageResetsAt(String time);
+  String get usageResetUnknown;
   String usageSignInAgain(String device);
   String get usageNoReading;
   String usageUpdateDevice(String device);
@@ -2751,6 +2752,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageReset': s.usageReset,
       'usageResetWaiting': s.usageResetWaiting,
       'usageResetsAt': s.usageResetsAt('x'),
+      'usageResetUnknown': s.usageResetUnknown,
       'usageSignInAgain': s.usageSignInAgain('x'),
       'usageNoReading': s.usageNoReading,
       'usageUpdateDevice': s.usageUpdateDevice('x'),

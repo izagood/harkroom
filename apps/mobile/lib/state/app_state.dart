@@ -2226,6 +2226,14 @@ class AppState extends ChangeNotifier {
       usageConfirming = false;
       usageConfirmFailure = LoadFailure.of(e);
       notifyListeners();
+      // 서버는 적었는데 답만 끊겼을 수 있다 — 한 번 다시 읽어, 적혔으면 실패라고 두지 않는다.
+      await loadProviderUsage();
+      if (gen != _generation || who != me?.id) return;
+      if (usageConfirmFailure != null && providerUsage?.needsNotice == false) {
+        usageConfirmFailure = null;
+        usageJustConfirmed = true;
+        notifyListeners();
+      }
     }
   }
 

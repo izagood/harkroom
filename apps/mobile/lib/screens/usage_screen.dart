@@ -81,7 +81,7 @@ class _UsageEntryTileState extends State<UsageEntryTile> {
       subtitle = t.usageSubtitleNotice;
     } else {
       final board = buildUsageBoard(usage, DateTime.now());
-      subtitle = board.total == 0 ? t.usageNoReading : t.usageSubtitle(board.total, board.available);
+      subtitle = board.allUnknown ? t.usageNoReading : t.usageSubtitle(board.total, board.available);
     }
     return ListTile(
       key: const Key('me-usage'),
@@ -181,11 +181,14 @@ class _UsageScreenState extends State<UsageScreen> {
     final k = context.tokens;
     final now = widget.clock();
     final board = buildUsageBoard(usage, now);
+    // 「올리는 대로 보인다」는 첫 값이 올 때까지만 맞는 말이다.
+    final confirmed = context.app.usageJustConfirmed && board.readAt == null;
     final muted = TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted);
     return ListView(
       key: const Key('usage-list'),
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(bottom: 24),
+      // 연결 머리는 화면 머리에 붙고, 그 위에 글이 설 때만 띄운다.
+      padding: EdgeInsets.only(top: board.readAt != null || confirmed ? 8 : 0, bottom: 24),
       children: [
         if (board.readAt case final at?)
           Padding(
@@ -193,7 +196,7 @@ class _UsageScreenState extends State<UsageScreen> {
             child: Text(t.usageReadAt(usageTimeLabel(at, now, t)),
                 key: const Key('usage-read-at'), textAlign: TextAlign.center, style: muted),
           ),
-        if (context.app.usageJustConfirmed)
+        if (confirmed)
           _NoteBox(key: const Key('usage-confirmed'), icon: Icons.check, text: t.usageNoticeDone, live: true),
         for (final o in board.offline)
           _NoteBox(
@@ -278,6 +281,8 @@ class _PoolHeader extends StatelessWidget {
       trailing = null;
     } else if (pool.allOffline && pool.readAt != null) {
       trailing = usageTimeLabel(pool.readAt!, now, t);
+    } else if (pool.allUnknown) {
+      trailing = null;
     } else {
       trailing = t.usagePoolAvailable(pool.available, pool.rows.length);
     }
@@ -459,23 +464,26 @@ class _AccountRow extends StatelessWidget {
           else ...[
             for (final l in row.limits) ...[
               _LimitBar(limit: l, now: now, stale: stale, wide: true),
-              if (l.isReset(now) || l.resetsAt != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: _LimitBar.wideName + 8, bottom: 4),
-                  child: Text(
-                    l.isReset(now) ? t.usageResetWaiting : t.usageResetsAt(usageTimeLabel(l.resetsAt!, now, t)),
-                    style: muted,
-                  ),
+              Padding(
+                padding: const EdgeInsets.only(left: _LimitBar.wideName + 8, bottom: 4),
+                child: Text(
+                  switch (l.resetsAt) {
+                    null => t.usageResetUnknown,
+                    _ when l.isReset(now) => t.usageResetWaiting,
+                    final at => t.usageResetsAt(usageTimeLabel(at, now, t)),
+                  },
+                  style: muted,
                 ),
+              ),
             ],
-            Text(
-              t.usageReadBy([
-                for (final s in row.sources)
-                  if (s.account.readAt case final at?) '${s.device.name} ${usageTimeLabel(at, now, t)}',
-              ].join(' · ')),
-              key: Key('usage-read-by-${row.key}'),
-              style: muted,
-            ),
+            if (row.readers.isNotEmpty)
+              Text(
+                t.usageReadBy([
+                  for (final s in row.readers) '${s.device.name} ${usageTimeLabel(s.account.readAt!, now, t)}',
+                ].join(' · ')),
+                key: Key('usage-read-by-${row.key}'),
+                style: muted,
+              ),
             for (final s in row.sources)
               if (s.account.failure case final f?)
                 Text('${s.device.name}: ${t.usageLastReadFailed(_reason(f, t))}', style: muted),

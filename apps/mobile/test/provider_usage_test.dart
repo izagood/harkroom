@@ -29,9 +29,25 @@ void main() {
     final home = b.pools.last.rows.single;
     expect(home.sameAs, 'work');
     expect(home.limits.single.percent, 72);
+    expect(home.readers.map((s) => s.device.id), ['d1', 'd2']);
     expect(home.status, UsageStatus.available);
     expect((b.total, b.available), (1, 1));
     expect(b.offline.single.id, 'd2');
+  });
+
+  test('읽은 기기는 연결이 달라도 한 번만, 가장 최근 것으로 적는다', () {
+    final b = board([
+      device('d1', pools: [
+        pool('work', [account('a', label: 'Team A', group: 1, weekly: 10, readAgo: 20)]),
+        pool('home', [account('b', label: 'Team A', group: 1, weekly: 12, readAgo: 4)]),
+      ]),
+      device('d2', pools: [pool('work', [account('c', label: 'Team A', group: 1, weekly: 11, readAgo: 9)])]),
+      device('d3', pools: [pool('work', [account('d', label: 'Team A', group: 1)])]),
+    ]);
+    for (final p in b.pools) {
+      expect([for (final s in p.rows.single.readers) (s.device.id, usageNow.difference(s.account.readAt!).inMinutes)],
+          [('d1', 4), ('d2', 9)]);
+    }
   });
 
   test('비교할 값이 없으면 합치지 않는다', () {

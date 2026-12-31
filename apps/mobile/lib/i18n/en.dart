@@ -1144,6 +1144,8 @@ class StringsEn implements Strings {
   @override
   String usageResetsAt(String time) => 'Resets $time';
   @override
+  String get usageResetUnknown => 'Reset time unknown';
+  @override
   String usageSignInAgain(String device) => 'Sign in again on $device';
   @override
   String get usageNoReading => 'No reading yet';
