@@ -153,8 +153,7 @@ update projection_cursor set last_log_index = 0
 truncate provider_usage;
 ```
 
-그다음 되돌린 시점 뒤에 스위치를 끈 기기를 찾는다. 되돌리기 전 DB 를 읽을 수 있으면 아래로 끈 기기를 적어 둔다. 읽을 수 없으면
-기기 주인들에게 스위치를 다시 봐 달라고 알린다.
+그다음 되돌린 시점 뒤에 스위치를 끈 기기를 찾는다. 되돌리기 전 DB 를 읽을 수 있으면 아래로 끈 기기를 적어 둔다.
 
 ```sql
 select id, owner_account_id from operator where not usage_upload and revoked_at is null;
@@ -165,6 +164,16 @@ select id, owner_account_id from operator where not usage_upload and revoked_at 
 ```sql
 update operator set usage_upload = false where id in ('<적어 둔 기기 id>');
 ```
+
+되돌리기 전 DB 를 읽을 수 없으면 누가 껐는지 모른다. 그대로 띄우면 꺼 둔 기기가 다시 올릴 수 있으므로, 서버를 띄우기 **전에** 쓰기
+권한을 거둔다.
+
+```sql
+revoke insert, update, delete on provider_usage from <쓰기 역할>;
+```
+
+이 기능만 꺼진 채 서버가 뜨고, 스위치는 그동안에도 바꿀 수 있다. 기기 주인들에게 「사용량 올리기」를 다시 봐 달라고 알리고, 모두
+확인한 뒤에 §6-4 의 권한을 다시 주고 서버를 다시 띄운다.
 
 ## 4. 첨부 볼륨의 순서 위험 (도입 시)
 
@@ -616,8 +625,8 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
   `"usageUpload": false` 를 적는다 — 오퍼레이터를 다시 띄우지 않아도 15초 안에 듣고, 서버는 그 기기의 값을 지운다. 둘 중 하나라도
   꺼져 있으면 올라가지 않는다. 둘 다 커뮤니티마다 따로다. 파일이 깨져 읽히지 않으면 아무것도 올리지 않는다.
 - **계정 이름**: 팀 이름이나 메일은 암호문으로만 저장한다(341). 키는 `HARKROOM_MACHINE_ID_KEY` 에서 이 용도로 따로 만들고 DB 에는
-  두지 않는다. 키가 없으면 이름을 저장하지 않고, 키를 바꾸면 다음 보고가 올 때까지 이름이 빈다. 사용률·시각·기기 안의 계정 자리
-  이름은 암호화하지 않는다.
+  두지 않는다. 키가 없으면 이름을 저장하지 않는다. 사용률·시각·기기 안의 계정 자리 이름은 암호화하지 않는다.
+- **서버 키를 바꾸면**: 이름과 사용률이 함께 빈다. 이름은 기기의 첫 보고에서 돌아오고, 사용률은 새로 잰 값이 올 때까지 비어 있다.
 - **권한을 주는 때**: 341 이 든 서버 판이 올라간 뒤에만 위 권한을 준다. 그 앞 판은 이름을 평문으로 적어 백업에 남긴다. 앞 판으로
   되돌릴 때는 권한부터 거둔다.
 - **백업**: DB 전체를 뜨는 물리 백업과 WAL 보관은 표 하나를 빼지 못한다. 화면에서 끄거나 7일이 지나 지운 값도 그 백업이 지워질
