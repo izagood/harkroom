@@ -567,6 +567,47 @@ fn a_box_killed_while_it_starts_is_gone() {
     assert!(r.names().is_empty(), "{:?}", r.names());
 }
 
+/// 명령은 띄운 프로세스가 있는 동안에만 돈다. 이 시험 파일을 다시 띄워 그 프로세스로 쓴다.
+#[test]
+fn a_command_runs_only_while_its_starter_is_there() {
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    if let (Some(ws), Some(root)) = (var("BOX_TEST_WS"), var("BOX_TEST_ROOT")) {
+        let plan = Plan::new(&ws, &root.join("home"), false, &[], &[]).unwrap();
+        let place = Arc::new(Place::open(&ws, &root.join("state")).unwrap());
+        std::fs::write(root.join("starting"), "").unwrap();
+        let what = What::Shell("sleep 0.5; touch late");
+        let b = run::start(&plan, &place, &ws, what, &[]).unwrap();
+        let _ = b.wait();
+        return;
+    }
+    let Some(r) = room() else { return };
+    let starting = r.root.join("starting");
+    for i in 0..60 {
+        let _ = std::fs::remove_file(&starting);
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sandbox::tests::a_command_runs_only_while_its_starter_is_there",
+            ])
+            .env("BOX_TEST_WS", &r.ws)
+            .env("BOX_TEST_ROOT", &r.root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !starting.exists() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_micros(50));
+        }
+        std::thread::sleep(Duration::from_micros(i * 250));
+        c.kill().unwrap();
+        c.wait().unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!r.ws.join("late").exists());
+}
+
 #[test]
 fn a_read_only_box_changes_nothing() {
     let Some(r) = room() else { return };
