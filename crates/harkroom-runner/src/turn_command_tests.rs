@@ -33,10 +33,17 @@ fn claude_mention_auto_order() {
     assert_eq!(p.command, "claude");
     let a = &p.args;
     assert_eq!(
-        &a[..4],
-        ["--session-id", "sid", "--permission-mode", "auto"]
+        &a[..6],
+        [
+            "--session-id",
+            "sid",
+            "--setting-sources",
+            "user,project",
+            "--permission-mode",
+            "auto"
+        ]
     );
-    // 세션 → 권한 → 규칙 → chrome → MCP → 모델 → effort → 지시문
+    // 세션 → 설정 자리 → 권한 → 규칙 → chrome → MCP → 모델 → effort → 지시문
     let order = [
         pos(a, "--permission-mode"),
         pos(a, "--disallowedTools"),
@@ -67,6 +74,23 @@ fn claude_resume_and_interactive_has_no_permission() {
         !a.iter()
             .any(|x| x == "--permission-mode" || x == "--disallowedTools")
     );
+    assert!(!a.iter().any(|x| x == "--setting-sources"));
+}
+
+/// 멘션 턴의 argv 에서 만든 백그라운드 회차와 리뷰 포크도 같은 자리의 설정만 읽는다.
+#[test]
+fn claude_background_and_fork_keep_setting_sources() {
+    let plan = |p: MentionPermission| {
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, p, "/op");
+        o.session_id = Some("sid");
+        o.mcp_config_path = "/m.json";
+        build(&o).unwrap().args
+    };
+    let bg = crate::bg_executor::bg_executor_args(&plan(Readonly), "new").unwrap();
+    let fork = crate::review_fork::review_fork_args(&plan(Auto), "sid", None);
+    for args in [bg, fork] {
+        assert_eq!(args[pos(&args, "--setting-sources") + 1], "user,project");
+    }
 }
 
 #[test]
