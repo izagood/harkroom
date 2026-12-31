@@ -400,7 +400,7 @@ void main() {
       handle.dispose();
     });
 
-    for (final (width, scale, rows) in [(375.0, 1.0, 1), (375.0, 1.1, 2), (360.0, 1.0, 2)]) {
+    for (final (width, scale, rows) in [(390.0, 1.0, 1), (375.0, 1.0, 2), (375.0, 1.1, 2), (360.0, 1.0, 2)]) {
       testWidgets('폭 $width·글자 $scale배에서 네 칸은 $rows줄이고, 양옆 여백은 구독 목록과 같다', (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);

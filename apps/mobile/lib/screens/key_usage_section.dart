@@ -486,7 +486,7 @@ class _Numbers extends StatelessWidget {
     ];
     return LayoutBuilder(builder: (context, box) {
       // 좁거나 글자를 키웠으면 두 칸씩 두 줄로 나눈다.
-      final columns = box.maxWidth / MediaQuery.textScalerOf(context).scale(1) < 310 ? 2 : 4;
+      final columns = box.maxWidth / MediaQuery.textScalerOf(context).scale(1) < 322 ? 2 : 4;
       const gap = 8.0;
       return Wrap(
         spacing: gap,
