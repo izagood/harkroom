@@ -1158,6 +1158,46 @@ class StringsEn implements Strings {
   @override
   String usageReadAt(String time) => 'Read at $time';
   @override
+  String get usageRefresh => 'Refresh usage';
+  @override
+  String get usageRefreshing => 'Refreshing…';
+  @override
+  String usageProgress(int done, int total) => '$done of $total devices read · Reading';
+  @override
+  String usageDeviceReading(String device) => '$device reading';
+  @override
+  String usageSomeUpdated(int done, int total) => '$done of $total devices updated';
+  @override
+  String get usageNoneUpdated => 'No devices updated';
+  @override
+  String usageBandAccounts(int n) => '$n ${n == 1 ? 'account' : 'accounts'} not updated';
+  @override
+  String usageBandAll(String device) => 'Couldn’t read usage on $device';
+  @override
+  String usageBandFailed(String device) => 'Couldn’t save the reading from $device';
+  @override
+  String usageBandNoResponse(String device) => '$device didn’t respond';
+  @override
+  String usageBandFrom(String device, String time) => '$device: from $time';
+  @override
+  String get usageReread => 'Read again';
+  @override
+  String usageNotUpdated(String time) => 'Not updated · from $time';
+  @override
+  String usageOutdated(String device) => 'Update Harkroom on $device to refresh it from here';
+  @override
+  String usageFileOff(String device) => '$device: upload is turned off in its settings file';
+  @override
+  String get usagePressNoneOnline => 'No devices are connected, so nothing was read';
+  @override
+  String get usagePressNoneReadable => 'No devices can be refreshed right now';
+  @override
+  String get usagePressJustRead => 'Just read. Try again in a moment';
+  @override
+  String get usagePressSoon => 'Try again in a moment';
+  @override
+  String get usagePressFailed => 'Couldn’t start refreshing';
+  @override
   String get usageStatusAvailable => 'Available';
   @override
   String get usageStatusNear => 'Almost full';

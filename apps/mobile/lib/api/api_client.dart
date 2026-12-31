@@ -894,6 +894,10 @@ class ApiClient {
   Future<ProviderUsage> providerUsage() async =>
       ProviderUsage.fromJson(_obj(await _send('GET', '/accounts/me/provider-usage')));
 
+  /// 붙어 있는 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만. 진행은 [providerUsage] 의 기기마다의 `refresh` 로 본다.
+  Future<UsageRefreshStart> refreshProviderUsage([List<String>? ids]) async => UsageRefreshStart.fromJson(_obj(
+      await _send('POST', '/accounts/me/provider-usage/refresh', body: ids == null ? null : {'operatorIds': ids})));
+
   /// 올리기 전 안내를 확인했다고 적는다 — 이 커뮤니티의 켜 둔 내 기기가 모두 올리기 시작한다.
   Future<void> confirmUsageNotice() =>
       _send('PUT', '/accounts/me/provider-usage/notice', body: {'confirmed': true});
