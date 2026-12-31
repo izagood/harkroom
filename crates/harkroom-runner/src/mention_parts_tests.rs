@@ -1063,6 +1063,15 @@ fn prepare_keeps_outside_settings_before_clearing_them() {
         let ran = p.prepare(&target(), None, true, "t-1");
 
         assert_eq!(ran.is_ok(), can_keep);
+        if let Err(e) = &ran {
+            // 스레드의 실패 글에 이 문장이 실린다. 이 기기의 디스크가 거의 찼으면 디스크 문장이 먼저다.
+            assert!(
+                e.message.contains("설정의 사본을") || e.message.contains("디스크가 가득 차"),
+                "{}",
+                e.message
+            );
+            assert_ne!(e.message, PREPARE_FAILED);
+        }
         assert_eq!(settings.exists(), !can_keep);
         if can_keep {
             let dir = std::fs::read_dir(&kept).unwrap().next().unwrap().unwrap();

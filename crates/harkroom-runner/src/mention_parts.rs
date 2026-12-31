@@ -1262,14 +1262,15 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         self.bind_pi_attempt(account)?;
         // 디스크가 가득 차서 실패했으면 그렇게 적는다 — 실패한 그때 상태 폴더 자리의 여유를 잰다(`disk_full`).
         let disk_dir = self.state_dir.clone();
-        let fail_with = move |storage_full: bool| AttemptError {
+        let fail_as = move |storage_full: bool, why: &str| AttemptError {
             message: crate::disk_full::prepare_failure(
                 crate::disk_full::free_bytes(&disk_dir),
                 storage_full,
             )
-            .unwrap_or_else(|| PREPARE_FAILED.to_string()),
+            .unwrap_or_else(|| why.to_string()),
             ..AttemptError::default()
         };
+        let fail_with = |storage_full: bool| fail_as(storage_full, PREPARE_FAILED);
         let fail = || fail_with(false);
         let mut new_id = crate::link::random_uuid;
         let mut record = self.store.get(&self.key);
@@ -1413,7 +1414,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             )
             .map_err(|e| {
                 eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
-                fail()
+                fail_as(e.storage_full(), e.notice())
             })?;
             crate::skills_sync::scrub_workspace_settings(ws);
         }

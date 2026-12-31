@@ -616,7 +616,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 &session,
             );
             self.interactive.remove(roster_id);
-            return Err("작업 폴더 설정의 사본을 남기지 못해 띄우지 않는다".to_string());
+            return Err(e.notice().to_string());
         }
         // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것을 지운다.
         prepare_workspace(

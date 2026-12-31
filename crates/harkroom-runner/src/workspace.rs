@@ -70,7 +70,7 @@ pub fn resolve_workspace_dir(
     let git_dir = base.join(format!("{name}-git"));
     // avcs 없이 시작한 스레드는 나중에 avcs 를 깔아도 하던 폴더에서 잇는다.
     if git_dir.is_dir() {
-        return without_avcs(repo_dir, base, &name, &git_dir);
+        return without_avcs(repo_dir, &git_dir);
     }
     let out = dir.to_string_lossy().into_owned();
     let ran = exec(
@@ -85,7 +85,7 @@ pub fn resolve_workspace_dir(
             if !repo_dir.is_dir() {
                 return Err(format!("지정한 작업 폴더가 없다: {repo}"));
             }
-            return without_avcs(repo_dir, base, &name, &git_dir);
+            return without_avcs(repo_dir, &git_dir);
         }
         Err(e) => return Err(format!("avcs 를 부르지 못했다: {e}")),
     };
@@ -100,8 +100,8 @@ pub fn resolve_workspace_dir(
 }
 
 /// avcs 가 없는 기기의 작업 폴더.
-fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<PathBuf, String> {
-    use crate::workspace_git::{Made, keep_settings, thread_worktree};
+fn without_avcs(repo: &Path, git_dir: &Path) -> Result<PathBuf, String> {
+    use crate::workspace_git::{Made, thread_worktree};
     match thread_worktree(repo, git_dir)? {
         Made::Dir(d) => Ok(d),
         Made::NotIsolable => {
@@ -109,7 +109,6 @@ fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<
                 "[workspace] avcs 가 없고 {} 는 git 으로 나눌 수 없다 — 격리 없이 그 폴더를 쓴다(스레드끼리 같은 파일을 본다)",
                 repo.display()
             );
-            keep_settings(repo, &kept_settings_dir(base, name))?;
             Ok(repo.to_path_buf())
         }
     }
@@ -130,7 +129,7 @@ pub fn keep_outside_settings(
     agent_id: &str,
     thread_key: &str,
     workspace_dir: &Path,
-) -> Result<(), String> {
+) -> Result<(), crate::workspace_git::KeepError> {
     if workspace_dir.starts_with(base) {
         return Ok(());
     }

@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -22,6 +23,9 @@ const BWRAP: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"]
 
 /// 죽일 때 `bwrap` 이 안쪽의 번호를 말하기를 기다리는 시간. 보통 몇 ms 안에 온다.
 const KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// 상자 안이 준비됐다고 알리기를 기다리는 시간. 보통 몇 ms 안에 온다.
+const READY_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum BoxError {
@@ -110,8 +114,10 @@ pub enum What<'a> {
     Fixed(&'a [&'a str]),
 }
 
-/// 물려받은 묶음용 fd 를 닫고 명령으로 넘어간다. 첫 인자는 닫을 번호들이다.
-const ENTER: &str = r#"for f in $1; do eval "exec $f<&-"; done; shift; exec "$@""#;
+/// 준비됐다고 알리고, 띄운 쪽의 답을 받은 뒤에만 물려받은 fd 를 닫고 명령으로 넘어간다. 답 없이 끊기면 끝낸다.
+/// 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 그 밖에 닫을 번호들이다.
+const ENTER: &str = r#"printf '\n' >&"$1" && read -r -u "$1" go && [ "$go" = go ] || exit 125
+for f in $1 $2; do eval "exec $f<&-"; done; shift 2; exec "$@""#;
 
 /// 상자를 띄운다. 표준 출력과 오류는 관으로 받는다.
 ///
@@ -148,12 +154,19 @@ fn begin(
     };
     let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden);
     match started {
-        Ok((child, status)) => Ok(Running {
-            child,
-            status,
-            said: Vec::new(),
-            guard,
-        }),
+        Ok((child, status, gate)) => {
+            let mut r = Running {
+                child,
+                status,
+                said: Vec::new(),
+                guard,
+            };
+            if !let_in(gate) {
+                // 까닭은 `wait` 이 가린다.
+                r.kill();
+            }
+            Ok(r)
+        }
         Err(e) => {
             if let Some(g) = guard {
                 let _ = g.finish();
@@ -161,6 +174,16 @@ fn begin(
             Err(e.into())
         }
     }
+}
+
+/// 상자 안이 준비됐다고 알리면 명령을 시작하게 한다. 알리지 않고 끝났거나 너무 늦으면 `false`.
+///
+/// 이 순서라야 [`Plan::base_args`] 의 `--die-with-parent` 가 안팎에 모두 걸린 뒤에 명령이 돈다.
+fn let_in(mut gate: UnixStream) -> bool {
+    let mut b = [0u8; 1];
+    gate.set_read_timeout(Some(READY_WAIT)).is_ok()
+        && gate.read_exact(&mut b).is_ok()
+        && gate.write_all(b"go\n").is_ok()
 }
 
 fn launch(
@@ -171,7 +194,7 @@ fn launch(
     seccomp: OwnedFd,
     pins: &[Pin],
     hidden: &[String],
-) -> io::Result<(Child, File)> {
+) -> io::Result<(Child, File, UnixStream)> {
     let mut args = plan.base_args(cwd);
     let mut add = |items: &[&dyn AsRef<OsStr>]| {
         args.extend(items.iter().map(|i| i.as_ref().to_owned()));
@@ -214,6 +237,8 @@ fn launch(
     add(&[&"--remount-ro", &"/"]);
     let (status_r, status_w) = io::pipe()?;
     let status_w: OwnedFd = status_w.into();
+    let (gate, inside) = UnixStream::pair()?;
+    let inside: OwnedFd = inside.into();
     add(&[&"--seccomp", &seccomp.as_raw_fd().to_string()]);
     add(&[&"--json-status-fd", &status_w.as_raw_fd().to_string()]);
     // 인자는 fd 로 넘긴다 — 명령줄로 주면 상자 안에서 이 기기의 경로가 보인다.
@@ -235,6 +260,7 @@ fn launch(
         ENTER,
         "box",
     ]);
+    cmd.arg(inside.as_raw_fd().to_string());
     cmd.arg(to_close.join(" "));
     match what {
         What::Shell(c) => {
@@ -252,7 +278,7 @@ fn launch(
     let pass: Vec<RawFd> = keep
         .iter()
         .chain(pins.iter().map(|p| &p.source))
-        .chain([&seccomp, &status_w, &packed])
+        .chain([&seccomp, &status_w, &packed, &inside])
         .map(AsRawFd::as_raw_fd)
         .collect();
     // SAFETY: 자식에서 async-signal-safe 한 부름만 한다. fd 들은 spawn 이 돌아올 때까지 살아 있다.
@@ -272,7 +298,7 @@ fn launch(
         });
     }
     let child = cmd.spawn()?;
-    Ok((child, File::from(OwnedFd::from(status_r))))
+    Ok((child, File::from(OwnedFd::from(status_r)), gate))
 }
 
 /// `pid` 가 아직 `parent` 의 자식이면 죽인다. 번호가 다시 쓰였어도 남의 프로세스는 건드리지 않는다.

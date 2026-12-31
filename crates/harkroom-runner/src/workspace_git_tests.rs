@@ -116,14 +116,20 @@ fn a_subfolder_stays_the_subfolder_and_a_removed_folder_is_made_again() {
 fn a_folder_git_cannot_split_is_used_as_is_and_its_settings_are_kept() {
     let r = root("plain");
     let p = r.0.join("repo");
+    let keep = |r: &Root| {
+        let base = r.0.join("state/workspaces");
+        crate::workspace::keep_outside_settings(&base, "agent", "c:t1", &r.0.join("repo")).unwrap()
+    };
     std::fs::create_dir_all(p.join(".claude")).unwrap();
     let settings = p.join(".claude/settings.json");
     std::fs::write(&settings, "mine").unwrap();
     assert_eq!(resolve(&r, "c/t1", &p).unwrap(), p, "저장소가 아니다");
+    keep(&r);
     crate::skills_sync::scrub_workspace_settings(&p);
     assert!(!settings.exists());
     std::fs::write(&settings, "mine2").unwrap();
     assert_eq!(resolve(&r, "c/t1", &p).unwrap(), p);
+    keep(&r);
     let kept = r.0.join("state/kept-claude-settings");
     let kept = std::fs::read_dir(kept)
         .unwrap()
@@ -367,4 +373,67 @@ fn only_regular_files_count_as_a_kept_copy() {
         !keep.join("settings.json.4").exists(),
         "같은 내용은 한 번만"
     );
+}
+
+/// 링크는 적힌 경로만 남기고, 파일도 링크도 아닌 것은 건너뛴다. 읽기와 쓰기의 실패는 서로 다른 문장이고 경로를 싣지 않는다.
+#[cfg(unix)]
+#[test]
+fn each_kind_of_settings_entry_has_its_own_result() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let r = root("kinds");
+    let (p, keep) = (r.0.join("repo"), r.0.join("kept/t"));
+    let claude = p.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let (a, b) = (
+        claude.join("settings.json"),
+        claude.join("settings.local.json"),
+    );
+    let elsewhere = r.0.join("elsewhere.json");
+    std::fs::write(&elsewhere, "elsewhere").unwrap();
+    symlink(&elsewhere, &a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    keep_settings(&p, &keep).unwrap();
+    keep_settings(&p, &keep).unwrap();
+    let names = |d: &Path| -> Vec<String> {
+        std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    assert_eq!(
+        names(&keep),
+        ["settings.json.link.0"],
+        "같은 링크는 한 번만"
+    );
+    assert_eq!(
+        std::fs::read_to_string(keep.join("settings.json.link.0")).unwrap(),
+        elsewhere.to_str().unwrap()
+    );
+
+    let plain = |e: &KeepError| {
+        let t = e.notice();
+        assert!(
+            !t.contains(r.0.to_str().unwrap()) && t.chars().count() <= 160,
+            "{t}"
+        );
+    };
+    // 너무 큰 파일은 읽지 않는다(빈 자리로 크기만 잡는다).
+    std::fs::remove_file(&a).unwrap();
+    let f = std::fs::File::create(&a).unwrap();
+    f.set_len(SETTINGS_MAX + 1).unwrap();
+    let e = keep_settings(&p, &keep).unwrap_err();
+    assert!(matches!(e, KeepError::Read(..)), "{e}");
+    plain(&e);
+    std::fs::write(&a, "mine").unwrap();
+    // 관리자로 돌면 권한이 막지 않는다.
+    if unsafe { libc::getuid() } != 0 {
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = keep_settings(&p, &keep).unwrap_err();
+        assert!(matches!(e, KeepError::Read(..)), "{e}");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(r.0.join("file"), "").unwrap();
+    let e = keep_settings(&p, &r.0.join("file/t")).unwrap_err();
+    assert!(matches!(e, KeepError::Write(..)), "{e}");
+    plain(&e);
 }
