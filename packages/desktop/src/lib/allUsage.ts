@@ -47,6 +47,8 @@ export interface UsageDevice {
   pools: UsagePool[];
 }
 export interface AllUsage {
+  /** 이 서버에서 기능이 켜졌는가. `null` = 이 칸을 모르는 옛 서버라 알 수 없다. */
+  enabled: boolean | null;
   devices: UsageDevice[];
   /** 올리기 전 안내를 아직 확인하지 않았다. 기능이 꺼진 서버는 언제나 거짓이다. */
   needsNotice: boolean;
@@ -84,16 +86,18 @@ export function parseAllUsage(raw: unknown): AllUsage | null {
   const o = obj(raw);
   if (!o || !Array.isArray(o.devices) || typeof o.needsNotice !== 'boolean') return null;
   const rows = objs(o.devices);
+  const enabled = typeof o.enabled === 'boolean' ? o.enabled : null;
   return {
+    enabled,
     needsNotice: o.needsNotice,
-    canRefresh: rows.some((d) => 'refresh' in d),
+    canRefresh: enabled !== false && rows.some((d) => 'refresh' in d),
     now: time(o.now),
     devices: rows.flatMap((d) => {
       const id = text(d.operatorId);
       if (!id) return [];
       return [{
         id, name: text(d.label) ?? text(d.name) ?? '', online: d.online === true, upload: d.upload !== false,
-        canReport: typeof d.canReport === 'boolean' ? d.canReport : null, refresh: refreshOf(d.refresh),
+        canReport: typeof d.canReport === 'boolean' ? d.canReport : null, refresh: enabled === false ? null : refreshOf(d.refresh),
         pools: objs(d.pools).flatMap((p) => {
           const credentialId = text(p.credentialId);
           const pool = text(p.pool);
@@ -119,6 +123,8 @@ export function parseAllUsage(raw: unknown): AllUsage | null {
 
 /** 겹치면 앞선 것 하나만 적는다: 로그인 풀림 → 다 씀 → 옛 값 → 곧 참 → 여유. */
 export type UsageStatus = 'available' | 'near' | 'full' | 'stale' | 'unknown' | 'signedOut';
+/** 화면에 적는 상태. 「확인 필요」는 이 기기에서 사용량 조회만 거절된 계정이다 — 로그인이 풀렸다고 단정하지 않는다. */
+export type ShownStatus = UsageStatus | 'check';
 export interface Verdict { status: UsageStatus; /** 곧 참·다 씀이 풀리는 때. 하나라도 모르면 null. */ until: number | null }
 
 /** 초기화 시각이 **지났을 때만** 참이다. 시각을 모르는 것은 지난 것이 아니다. */
@@ -137,6 +143,14 @@ export function judge(limits: readonly UsageLimit[], readAt: number | null, sign
   const near = live.filter((l) => l.percent >= USAGE_NEAR);
   if (near.length > 0) return { status: 'near', until: until(near) };
   return { status: 'available', until: null };
+}
+
+/** 이 기기의 실패 낱말 → 서버의 낱말. 오퍼레이터가 올릴 때 바꾸는 규칙(`usage_upload.rs` 의 `failure_word`)과 같다. */
+export function localFailure(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw === 'unauthorized' || raw === 'no-credentials') return 'signed_out';
+  if (raw === 'http-429') return 'rate_limited';
+  return raw === 'timeout' || raw === 'network' ? raw : 'other';
 }
 
 /** 이 기기가 직접 잰 값 → 같은 모양. */
@@ -247,7 +261,7 @@ export interface RefreshBand { device: UsageDevice; kind: 'accounts' | 'all' | '
 export interface RefreshView { total: number; done: number; reading: boolean; bands: RefreshBand[]; outdated: UsageDevice[] }
 
 /** 받을 값이 없는 기기 — 아직 Claude 값만 올린다. 값이 하나라도 오면 저절로 세진다. */
-const nothingToRead = (d: UsageDevice) => d.pools.every((p) => p.harness !== 'claude-code' && p.accounts.length === 0);
+export const nothingToRead = (d: UsageDevice) => d.pools.every((p) => p.harness !== 'claude-code' && p.accounts.length === 0);
 const hasValue = (d: UsageDevice) => d.pools.some((p) => p.accounts.some((a) => a.readAt !== null));
 
 export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
@@ -266,7 +280,9 @@ export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
     if (state === 'reading') { out.reading = true; continue; }
     const all = d.pools.flatMap((p) => p.accounts);
     const count = all.filter((account) => readFailed({ device: d, account }, groups)).length;
-    const kind = state === 'done' ? (count === 0 ? null : count === all.length ? 'all' : 'accounts') : state;
+    // 로그인 풀린 계정은 다시 읽어도 새 값이 없다 — 그것을 뺀 나머지가 모두 실패면 이 기기에서 새로 읽은 것이 없다.
+    const readable = all.filter((a) => a.failure !== 'signed_out').length;
+    const kind = state === 'done' ? (count === 0 ? null : count === readable ? 'all' : 'accounts') : state;
     if (kind === null || kind === 'accounts') out.done += 1;
     // 끊긴 기기는 연결 머리가 「끊김」이라고 이미 적는다.
     if (kind && d.online) out.bands.push({ device: d, kind, count });
@@ -276,10 +292,12 @@ export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
 
 /** 누른 직후의 한 줄. 진행이 보이면 말하지 않는다. */
 export type PressNote = 'noneOnline' | 'noneReadable' | 'justRead' | 'soon';
-export function pressNote(started: number, states: readonly (RefreshState | null)[], localRead: boolean): PressNote | null {
+export interface PressedDevice { state: RefreshState | null; /** 받을 값이 없는 기기 — 진행 수처럼 여기서도 세지 않는다. */ nothing: boolean }
+export function pressNote(started: number, pressed: readonly PressedDevice[], localRead: boolean): PressNote | null {
+  const states = pressed.filter((d) => !d.nothing).map((d) => d.state);
   if (states.some((s) => s === 'reading')) return null;
   const counted = states.filter((s) => s !== null && s !== 'offline' && s !== 'unsupported' && s !== 'off');
-  if (counted.length === 0) return localRead ? null : states.length > 0 && states.every((s) => s === 'offline') ? 'noneOnline' : 'noneReadable';
+  if (counted.length === 0) return localRead ? null : pressed.length > 0 && pressed.every((d) => d.state === 'offline') ? 'noneOnline' : 'noneReadable';
   if (started > 0) return null;
   return counted.every((s) => s === 'done') ? 'justRead' : 'soon';
 }
