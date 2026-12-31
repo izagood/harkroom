@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 51);
+        assert_eq!(REGISTRY.len(), 52);
         assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
         assert_eq!(SETTING_CHANGE.default, "off");
         assert_eq!(SETTING_CHANGE.grade, Grade::Card);
