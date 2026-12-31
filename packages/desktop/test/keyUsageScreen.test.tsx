@@ -1,8 +1,9 @@
 /** 설정 › AI 연결의 「API 키 사용량」 — 꺼짐·옛 서버·읽기 실패를 가르고, 모르는 값을 0 으로 적지 않는다. */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProviderAccountsSettings } from '../src/components/settings/ProviderAccountsSettings';
+import { forgetKeyUsageSeen, useKeyUsage } from '../src/components/settings/useKeyUsage';
 import { ApiError, type ExecKeyRow } from '../src/lib/api';
 import { parseKeyUsage } from '../src/lib/keyUsage';
 import { useActiveStore } from '../src/state/communities';
@@ -29,7 +30,7 @@ const some = [model('m-large', 1_000_000, 200_000, { cacheRead: 213_900_000 }), 
 /** 수 칸이 하나라도 섰는가. */
 const numbers = () => screen.queryAllByTestId(/^key-usage-(input|output|cacheRead|cacheWrite)$/);
 
-beforeEach(() => { localStorage.clear(); usePrefsStore.getState().setLocale('ko'); });
+beforeEach(() => { localStorage.clear(); forgetKeyUsageSeen(); usePrefsStore.getState().setLocale('ko'); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); useActiveStore.getState().reset(); usePrefsStore.getState().setLocale('system'); setController(null as unknown as Controller); });
 
 describe('꺼짐 · 옛 서버 · 읽기 실패', () => {
@@ -69,10 +70,108 @@ describe('꺼짐 · 옛 서버 · 읽기 실패', () => {
     expect(numbers()).toHaveLength(0);
     expect(period()).toBe('');
   });
-  it('읽는 동안에는 키 이름만 서고 수는 비어 있다', async () => {
-    setup(() => new Promise(() => {}));
-    expect(within(await card()).getByRole('status', { name: /읽는 중/ })).toBeTruthy();
+  it('켜진 줄 아는 서버를 읽는 동안에는 키 이름만 서고 수는 비어 있다. 「읽는 중」은 키가 몇이든 하나다', async () => {
+    const keys = [key('k1'), key('k2', 'openai')];
+    setup((d) => keyUsage(d, [usageKey('k1', some)]), keys);
+    await waitFor(() => expect(numbers()).toHaveLength(4));
+    cleanup();
+    setup(() => new Promise(() => {}), keys);
+    await card();
+    expect(within(screen.getByTestId('ai-keys')).getAllByRole('status').map((x) => x.textContent)).toEqual(['API 키 사용량을 읽는 중…']);
     expect(numbers()).toHaveLength(0);
+  });
+  it.each([
+    ['읽기에 실패해도', () => { throw new ApiError(500, 'internal', 'x'); }, '다시 시도'],
+    ['읽는 동안에도', () => new Promise(() => {}), null],
+  ])('%s 펼친 칸은 접히지 않고 쓰는 에이전트가 보인다', async (_n, answer, button) => {
+    setup((d) => (d === 30 ? answer() : keyUsage(d, [usageKey('k1', some)])));
+    await waitFor(() => expect(numbers()).toHaveLength(4));
+    fireEvent.click(within(await card()).getByRole('button', { name: 'Anthropic API 키 펼치기' }));
+    pick(/30일/);
+    if (button) await screen.findByRole('button', { name: button });
+    expect(numbers()).toHaveLength(0);
+    expect(within(await card()).getByRole('button', { name: 'Anthropic API 키 접기' })).toBeTruthy();
+    expect((await card()).textContent).toContain('쓰는 에이전트: writer');
+  });
+});
+
+describe('첫 답 전 — 기능이 켜졌는지 아직 모른다', () => {
+  const plain = async () => within(await card()).queryByRole('button', { name: /쓸 에이전트 고치기/ }) !== null;
+  const fresh = () => screen.queryByText('API 키 사용량') !== null;
+  /** 답을 손으로 놓는다. */
+  const held = () => { const go: ((v: unknown) => void)[] = []; return { answer: () => new Promise((ok) => { go.push(ok); }), go: (v: unknown) => act(async () => { go.forEach((f) => f(v)); await Promise.resolve(); }) }; };
+  const open = async (v: unknown) => { const h = held(); setup(h.answer); const before = { plain: await plain(), fresh: fresh() }; await h.go(v); return before; };
+  const on = () => keyUsage(7, [usageKey('k1', some)]);
+
+  it('앞 모습의 키 줄로 시작하고, 켜졌다는 답이 온 뒤에 새 화면이 선다', async () => {
+    expect(await open(on())).toEqual({ plain: true, fresh: false });
+    expect(fresh()).toBe(true);
+  });
+  it('꺼진 서버에서는 새 화면이 한 번도 서지 않는다', async () => {
+    expect(await open({ enabled: false })).toEqual({ plain: true, fresh: false });
+    expect([await plain(), fresh()]).toEqual([true, false]);
+  });
+  it('켜졌던 서버는 다음부터 새 화면으로 시작한다. 꺼졌다는 답이 오면 잊는다. 디스크에는 적지 않는다', async () => {
+    await open(on()); cleanup();
+    expect(await open({ enabled: false })).toEqual({ plain: false, fresh: true });
+    expect(await plain()).toBe(true);
+    cleanup();
+    expect(await open(on())).toEqual({ plain: true, fresh: false });
+    expect(Object.keys(localStorage).filter((k) => /keyUsage/.test(k))).toEqual([]);
+  });
+  it.each([
+    ['다른 사람', { me: 'u2', baseUrl: 'https://example.com' }],
+    ['다른 서버', { me: 'u1', baseUrl: 'https://other.example.com' }],
+  ])('%s에게는 그 기억을 쓰지 않는다', async (_n, who) => {
+    await open(on()); cleanup();
+    setup(() => new Promise(() => {}), undefined, { baseUrl: who.baseUrl });
+    act(() => useActiveStore.getState().set({ me: acc(who.me, 'x') } as never));
+    expect([await plain(), fresh()]).toEqual([true, false]);
+  });
+  it('첫 읽기에 실패한 뒤 기간을 바꿔도 앞 모습으로 돌아가지 않는다', async () => {
+    setup((d) => { if (d === 7) throw new ApiError(500, 'internal', 'x'); return new Promise(() => {}); });
+    await screen.findByTestId('key-usage-error');
+    pick(/30일/);
+    expect([await plain(), fresh()]).toEqual([false, true]);
+  });
+});
+
+describe('사람이 바뀔 때', () => {
+  /** 그린 것마다 누구의 화면이었는지와 어느 키의 값을 들었는지를 적는다. */
+  function watch(answer: () => unknown) {
+    setController({ api: { baseUrl: 'https://example.com', keyUsage: vi.fn(async () => answer()) } } as unknown as Controller);
+    useActiveStore.getState().set({ me: acc('u1', 'hana') } as never);
+    const seen: { me: string | undefined; key: string | undefined }[] = [];
+    renderHook(() => {
+      const me = useActiveStore((s) => s.me?.id);
+      const state = useKeyUsage('k');
+      seen.push({ me, key: state.usage?.keys[0]?.credentialId });
+      return state;
+    });
+    return seen;
+  }
+  const own = (id: string) => keyUsage(7, [usageKey(id, some)]);
+  const swap = () => act(() => useActiveStore.getState().set({ me: acc('u2', 'duri') } as never));
+
+  it('바뀐 직후의 첫 그리기에도 앞사람의 값을 내지 않는다', async () => {
+    let first = true;
+    const seen = watch(() => { if (first) { first = false; return own('of-u1'); } return new Promise(() => {}); });
+    await waitFor(() => expect(seen.at(-1)).toEqual({ me: 'u1', key: 'of-u1' }));
+    swap();
+    const after = seen.filter((x) => x.me === 'u2');
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.filter((x) => x.key !== undefined)).toEqual([]);
+  });
+  it('늦게 온 앞사람의 답은 버린다', async () => {
+    const go: ((v: unknown) => void)[] = [];
+    const seen = watch(() => new Promise((ok) => { go.push(ok); }));
+    await waitFor(() => expect(go).toHaveLength(1));
+    swap();
+    await waitFor(() => expect(go).toHaveLength(2));
+    await act(async () => { go[1]!(own('of-u2')); await Promise.resolve(); });
+    await act(async () => { go[0]!(own('of-u1')); await Promise.resolve(); });
+    expect(seen.at(-1)).toEqual({ me: 'u2', key: 'of-u2' });
+    expect(seen.some((x) => x.me === 'u2' && x.key === 'of-u1')).toBe(false);
   });
 });
 
@@ -160,6 +259,10 @@ describe('수와 줄', () => {
 
 describe('기간과 문구', () => {
   it('처음은 7일이고, 바꾼 기간을 이 컴퓨터에 기억한다. 늦게 온 앞 기간의 답은 버린다', async () => {
+    // 켜진 줄 아는 서버라야 첫 답 전에 기간을 고를 수 있다.
+    setup((d) => keyUsage(d, [usageKey('k1', some)]));
+    await waitFor(() => expect(period()).toContain('12/25부터'));
+    cleanup();
     const late: (() => void)[] = [];
     const api = setup((d) => (d === 7 ? new Promise((ok) => late.push(() => ok(keyUsage(7, [usageKey('k1', some)])))) : keyUsage(d, [usageKey('k1', [model('m', 5, 5)])])));
     await waitFor(() => expect(api.keyUsage).toHaveBeenCalledWith(7));
@@ -171,7 +274,8 @@ describe('기간과 문구', () => {
   });
   it('머리와 바닥의 말 — 구독과 따로 센다, 90일 뒤에도 서버에 남는다. 백업 이야기는 없다', async () => {
     setup((d) => keyUsage(d, [usageKey('k1', some)]));
-    const box = await screen.findByTestId('ai-keys');
+    await screen.findByTestId('key-usage-foot');
+    const box = screen.getByTestId('ai-keys');
     expect(box.textContent).toContain('구독과 따로 센다. 「사용량 올리기」를 끄거나 안내를 확인하지 않아도 서버에 기록한다.');
     expect(screen.getByTestId('key-usage-foot').textContent).toBe('90일이 지난 사용량은 여기에 보이지 않는다. 서버에는 토큰 기록이 그 뒤에도 남는다.');
     act(() => usePrefsStore.getState().setLocale('en'));
@@ -180,6 +284,7 @@ describe('기간과 문구', () => {
   });
   it('메뉴의 지우기는 확인을 거친다', async () => {
     const api = setup((d) => keyUsage(d, [usageKey('k1', some)]));
+    await screen.findByTestId('key-usage-foot');
     fireEvent.click(within(await card()).getByRole('button', { name: 'Anthropic API 키 동작' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '지우기…' }));
     expect(api.deleteExecKey).not.toHaveBeenCalled();
