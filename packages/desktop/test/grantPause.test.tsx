@@ -155,6 +155,8 @@ describe('정지 알림 카드', () => {
     await screen.findByTestId('secret-reapprove-again');
     expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · …에서만');
     expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(true);
+    // 창이 다시 읽기를 부른 뒤에 답한다 — 먼저 답하면 빈 give 가 불려 영영 잠긴다.
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
     give();
     await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
     expect(screen.getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · old-mbp에서만');
