@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -57,8 +58,10 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.expires_at", "SELECT"),
 ];
 
-/// 한 훑기가 보는 작업 수. 새 것부터 본다.
-pub const MAX_WORKS: i64 = 500;
+/// 한 훑기가 보는 작업 수. 오래된 것부터 본다 — 넘치면 갓 생긴 일이 빠지고 오래 멈춘 일은 남는다.
+pub const MAX_WORKS: i64 = 5_000;
+/// 자리의 사실([`SEATS_SQL`])을 한 문장에 읽는 수 — 일이 많아도 문장 하나가 [`STATEMENT_MS`] 에 걸리지 않게 나눠 읽는다.
+const SEATS_AT_ONCE: usize = 500;
 /// 문장 하나의 시간 상한(밀리초).
 pub const STATEMENT_MS: u32 = 5_000;
 /// 판정을 적을 때 잠금 하나를 기다리는 상한(밀리초). 채널·글 지우기와 겹치면 이쪽이 먼저 물러난다 — DB 의 교착 검사(`deadlock_timeout`,
@@ -235,6 +238,21 @@ struct World {
     seats: HashMap<(String, String), Seat>,
     /// 서버가 세운 멈춤 카드가 열려 있는 스레드.
     carded: HashSet<String>,
+    /// 위의 `works`·`steps` 를 찾는 색인. 처음 쓸 때 짓는다.
+    index: OnceLock<Index>,
+}
+
+/// [`World`] 의 번호 색인 — 일마다 전체를 훑지 않게 한다. 값은 `works` 의 번호이고 오름차순이다.
+#[derive(Debug, Default)]
+struct Index {
+    /// 부모 작업 → 아래 작업.
+    parent: HashMap<String, Vec<usize>>,
+    /// (넘긴 에이전트, 넘긴 스레드나 보고받을 스레드) → 넘긴 일.
+    handed: HashMap<(String, String), Vec<usize>>,
+    /// (스레드, 단계) → 그 단계로 넘긴 일.
+    step: HashMap<(String, String), Vec<usize>>,
+    /// 끝나지 않은 단계가 있는 (스레드, 담당이나 관리자).
+    planned: HashSet<(String, String)>,
 }
 
 /// 적을 것 하나.
@@ -256,15 +274,61 @@ impl World {
         self.seats.get(&(thread.to_owned(), who.to_owned()))
     }
 
-    /// 작업의 바로 아래 작업들 — 부모로 이어졌거나, 이 담당이 이 스레드에서(또는 이 스레드로 보고받기로) 넘긴 것.
-    fn children<'a>(&'a self, w: &'a Work) -> impl Iterator<Item = usize> + 'a {
-        self.works.iter().enumerate().filter_map(move |(n, c)| {
-            let handed = c.lead.is_some()
-                && c.lead == w.who
-                && c.who != w.who
-                && (c.thread == w.thread || c.report_to.as_ref() == Some(&w.thread));
-            (c.id != w.id && (c.parent.as_ref() == Some(&w.id) || handed)).then_some(n)
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| {
+            let mut x = Index::default();
+            for (n, w) in self.works.iter().enumerate() {
+                if let Some(p) = &w.parent {
+                    x.parent.entry(p.clone()).or_default().push(n);
+                }
+                if let Some(lead) = &w.lead {
+                    let threads: BTreeSet<&String> = [Some(&w.thread), w.report_to.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    for t in threads {
+                        x.handed
+                            .entry((lead.clone(), t.clone()))
+                            .or_default()
+                            .push(n);
+                    }
+                }
+                if let Some(s) = &w.step {
+                    x.step
+                        .entry((w.thread.clone(), s.clone()))
+                        .or_default()
+                        .push(n);
+                }
+            }
+            for s in &self.steps {
+                for a in [&s.who, &s.manager].into_iter().flatten() {
+                    x.planned.insert((s.thread.clone(), a.clone()));
+                }
+            }
+            x
         })
+    }
+
+    /// 작업의 바로 아래 작업들 — 부모로 이어졌거나, 이 담당이 이 스레드에서(또는 이 스레드로 보고받기로) 넘긴 것.
+    fn children(&self, w: &Work) -> Vec<usize> {
+        let x = self.index();
+        let handed = w
+            .who
+            .as_ref()
+            .and_then(|a| x.handed.get(&(a.clone(), w.thread.clone())))
+            .into_iter()
+            .flatten()
+            .filter(|&&n| self.works[n].who != w.who);
+        let all: BTreeSet<usize> = x
+            .parent
+            .get(&w.id)
+            .into_iter()
+            .flatten()
+            .chain(handed)
+            .copied()
+            .filter(|&n| self.works[n].id != w.id)
+            .collect();
+        all.into_iter().collect()
     }
 
     /// 아래 일들의 판정을 하나로. 아래 일이 없으면 `None`.
@@ -316,7 +380,7 @@ impl World {
         if let Some(v) = seat.basis(self.now) {
             return v;
         }
-        let kids: Vec<usize> = self.children(w).collect();
+        let kids = self.children(w);
         let below = self.below(&kids, memo, path);
         if below == Some(Verdict::Waiting("child")) {
             return Verdict::Waiting("child");
@@ -340,10 +404,10 @@ impl World {
                 return Verdict::Waiting("human");
             }
             let left = w.delegation.is_some()
-                || self.steps.iter().any(|s| {
-                    s.thread == w.thread
-                        && (s.who.as_deref() == Some(who) || s.manager.as_deref() == Some(who))
-                });
+                || self
+                    .index()
+                    .planned
+                    .contains(&(w.thread.clone(), who.to_owned()));
             return if left {
                 Verdict::Stalled("failed")
             } else {
@@ -359,11 +423,12 @@ impl World {
     fn step(&self, s: &Step, memo: &mut [Option<Verdict>]) -> Option<Verdict> {
         let assignee = s.who.as_deref().and_then(|w| self.seat(&s.thread, w));
         let manager = s.manager.as_deref().and_then(|w| self.seat(&s.thread, w));
-        let kids: Vec<usize> = (0..self.works.len())
-            .filter(|&n| {
-                self.works[n].thread == s.thread && self.works[n].step.as_ref() == Some(&s.id)
-            })
-            .collect();
+        let kids = self
+            .index()
+            .step
+            .get(&(s.thread.clone(), s.id.clone()))
+            .cloned()
+            .unwrap_or_default();
         Some(match s.disposition {
             Disposition::Done | Disposition::Closed => return None,
             Disposition::Moving if kids.is_empty() => {
@@ -470,7 +535,7 @@ fn judge(w: &World) -> Vec<Line> {
 }
 
 /// 닫히지 않은 작업 — `$1` 상한. 받을 사람은 일을 시킨 사람, 없으면 요청한 계정이 사람일 때 그 사람이다. 둘째 칸은 닫히지 않은 작업 전체의 수다.
-const WORKS_SQL: &str = "with w as materialized (select * from work where closed_at is null order by created_at desc, id limit $1) \
+const WORKS_SQL: &str = "with w as materialized (select * from work where closed_at is null order by created_at, id limit $1) \
      select jsonb_build_object('id', w.id, 'thread', w.thread_root_id, 'who', case when a.kind = 'agent' and a.deleted_at is null then a.id end, \
               'parent', w.parent_id, 'delegation', w.delegation_id, 'lead', d.lead_account_id, 'report_to', d.report_to_root_id, \
               'step', d.plan_step_id, 'person', coalesce(p.id, q.id), 'created', extract(epoch from w.created_at)::int8)::text, \
@@ -736,16 +801,21 @@ async fn load(pool: &PgPool) -> sqlx::Result<World> {
         }))
         .collect();
     let (threads, accounts): (Vec<&str>, Vec<&str>) = pairs.into_iter().unzip();
-    let rows: Vec<String> = sqlx::query_scalar(SEATS_SQL)
-        .bind(&threads)
-        .bind(&accounts)
-        .bind(START_SEC as f64)
-        .fetch_all(&mut *tx)
-        .await?;
     let mut seats = HashMap::new();
-    for r in rows {
-        let s: Seat = parse(&r)?;
-        seats.insert((s.thread.clone(), s.who.clone()), s);
+    for (t, a) in threads
+        .chunks(SEATS_AT_ONCE)
+        .zip(accounts.chunks(SEATS_AT_ONCE))
+    {
+        let rows: Vec<String> = sqlx::query_scalar(SEATS_SQL)
+            .bind(t)
+            .bind(a)
+            .bind(START_SEC as f64)
+            .fetch_all(&mut *tx)
+            .await?;
+        for r in rows {
+            let s: Seat = parse(&r)?;
+            seats.insert((s.thread.clone(), s.who.clone()), s);
+        }
     }
     let carded = sqlx::query_scalar(CARDED_SQL)
         .bind(&threads)
@@ -761,6 +831,7 @@ async fn load(pool: &PgPool) -> sqlx::Result<World> {
         steps,
         seats,
         carded,
+        index: OnceLock::new(),
     })
 }
 

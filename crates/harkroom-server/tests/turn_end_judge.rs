@@ -1499,3 +1499,251 @@ async fn posts_by_other_people_during_a_turn_are_counted_once() {
         ("unknown", i64::from(IDS_MAX) + 1, IDS_MAX as usize)
     );
 }
+
+/// 멈춘 턴의 뿌리가 턴 끝에서 못 닫혔으면, 막던 것이 사라진 뒤 `canceled` 로 닫는다. 그 뒤 새 글·새 턴이 있거나 멈춘 턴이 아니면 열어 둔다.
+#[tokio::test]
+async fn roots_of_stopped_turns_are_settled_once_nothing_is_left() {
+    use harkroom_server::core::turn_end_judge::{
+        STOPPED_PRIVILEGES, Skip, TURN_CLOSE_PRIVILEGES, settle_stopped,
+    };
+    use harkroom_server::core::work_route::route_with_mode;
+    use std::time::Duration;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => admin.clone(),
+    };
+    for p in [STOPPED_PRIVILEGES, TURN_CLOSE_PRIVILEGES] {
+        let missing = harkroom_server::write::missing_in(&w, p, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
+    const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let human = one(&admin, HUMAN, &["tejst_rs_human"]).await;
+    let agent = one(&admin, AGENT, &["tejst_rs_agent"]).await;
+    let other = one(&admin, AGENT, &["tejst_rs_other"]).await;
+    let op = one(
+        &admin,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, md5(random()::text)) returning id::text",
+        &[&human, "tejst-rs-op"],
+    )
+    .await;
+    let ch = one(
+        &admin,
+        "insert into channel(name, kind, visibility, created_by) values ($1, 'standard', 'private', $2::uuid) returning id::text",
+        &["tejst-rs", &human],
+    )
+    .await;
+    let e = Env {
+        admin,
+        w,
+        human,
+        agent,
+        op,
+        ch,
+        mode: Mode::On,
+    };
+    let stop = |t: &Turn, extra: &'static str| {
+        let (admin, human, agent) = (e.admin.clone(), e.human.clone(), e.agent.clone());
+        let (ch, thread) = (e.ch.clone(), t.cause.clone());
+        async move {
+            sqlx::query(
+                "insert into audit_log(action, actor_id, actor_handle, target, detail) \
+                 values ('agent.turn.canceled', $1::uuid, 'tejst_rs_human', $2, \
+                         jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text, 'causeMessageId', $4::text) || $5::jsonb)",
+            )
+            .bind(&human)
+            .bind(&agent)
+            .bind(&ch)
+            .bind(&thread)
+            .bind(extra)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+    let settle = || async { settle_stopped(&e.w, Duration::ZERO, 50).await.unwrap() };
+    let open = || (String::from("open"), false);
+    let canceled = || (String::from("canceled"), true);
+    let finish = async |t: &Turn| {
+        assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+    };
+    let child = async |t: &Turn| {
+        harkroom_server::core::work::create(
+            &e.w,
+            &harkroom_server::core::work::NewWork {
+                channel_id: &e.ch,
+                thread_root_id: &t.cause,
+                parent_id: Some(&t.work),
+                assignee_account_id: Some(&other),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("child")
+    };
+
+    // ① 안 끝난 아래 작업이 막았다 → 그것이 닫힌 뒤에 닫는다.
+    let t = e.turn().await;
+    e.read(&e.agent, &t.cause).await;
+    let kid = child(&t).await;
+    stop(&t, "{}").await;
+    let j = e.finish(&t).await;
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::OpenChild)));
+    assert_eq!(settle().await, 0);
+    assert_eq!(st(e.state(&t.work).await), open());
+    sqlx::query("update work set state = 'canceled', closed_at = now() where id = $1::uuid")
+        .bind(&kid)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    // 방금 멈춘 턴은 보통의 판정이 먼저다.
+    assert_eq!(
+        settle_stopped(&e.w, Duration::from_secs(60), 50)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+    let by = one(
+        &e.admin,
+        "select payload->>'by' from work_event where work_id = $1::uuid and kind = 'state' order by id desc limit 1",
+        &[&t.work],
+    )
+    .await;
+    assert_eq!(by, "stopped");
+    assert_eq!(settle().await, 0, "한 번만");
+
+    // ② 부른 글이 아직 안 읽혔다 → 읽힌 뒤에 닫는다.
+    let t = e.turn().await;
+    stop(&t, "{}").await;
+    let j = e.finish(&t).await;
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::PendingMessage)));
+    assert_eq!(settle().await, 0);
+    e.read(&e.agent, &t.cause).await;
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+
+    // ③ 같은 작업의 다른 턴이 돌고 있었다 → 그 턴이 말없이 끝난 뒤에 닫는다.
+    let t = e.turn().await;
+    e.read(&e.agent, &t.cause).await;
+    let next = e.reply(&t.cause, &e.human, "{}", &e.agent).await;
+    let routed = route_with_mode(&e.w, &next, std::slice::from_ref(&e.agent), true)
+        .await
+        .unwrap();
+    assert_eq!(routed[0].0, t.work);
+    let (lease2, token2) = e.lease(&e.agent, &next).await;
+    e.read(&e.agent, &next).await;
+    stop(&t, "{}").await;
+    let j = e.finish(&t).await;
+    assert_eq!((j.closed, j.skip), (false, Some(Skip::LiveTurn)));
+    assert_eq!(settle().await, 0);
+    assert!(end(&e.w, &lease2, &token2, &e.agent).await.unwrap());
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+
+    // ④ 턴 끝 판정이 없었다 — 끝난 턴과 끝내기 없이 만료된 턴. 실패 글은 막지 않는다.
+    let t = e.turn().await;
+    e.read(&e.agent, &t.cause).await;
+    stop(&t, "{}").await;
+    e.says(&t, "user", r#"{"kind":"failure"}"#).await;
+    finish(&t).await;
+    assert!(e.events(&t.work).await.is_empty());
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+    let t = e.turn().await;
+    e.read(&e.agent, &t.cause).await;
+    stop(&t, "{}").await;
+    assert_eq!(settle().await, 0, "아직 돈다");
+    sqlx::query("update secret_turn_lease set expires_at = now() where id = $1::uuid")
+        .bind(&t.lease)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+
+    // ⑤ 닫지 않는 것들.
+    let ready = async |extra: Option<&'static str>| {
+        let t = e.turn().await;
+        e.read(&e.agent, &t.cause).await;
+        if let Some(x) = extra {
+            stop(&t, x).await;
+        }
+        t
+    };
+    let mut kept = Vec::new();
+    // 멈추지 않은 턴 · 에이전트가 멈춘 턴 · 사람이 연 터미널 · 다른 글로 뜬 턴의 멈춤 · 시킨 사람을 모르는 본인 멈춤.
+    for extra in [
+        None,
+        Some(r#"{"via":"delegator"}"#),
+        Some(r#"{"mode":"interactive"}"#),
+        Some(r#"{"causeMessageId":"00000000-0000-4000-8000-000000000001"}"#),
+        Some(r#"{"via":"requester"}"#),
+    ] {
+        let t = ready(extra).await;
+        if extra.is_some_and(|x| x.contains("requester")) {
+            sqlx::query(
+                "update secret_turn_lease set shadow_principal_id = null where id = $1::uuid",
+            )
+            .bind(&t.lease)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        }
+        finish(&t).await;
+        kept.push((t.work, format!("{extra:?}")));
+    }
+    // 멈춘 뒤 사람이 글을 썼다(누구도 안 부른 글).
+    let t = ready(Some("{}")).await;
+    finish(&t).await;
+    one(
+        &e.admin,
+        "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'x', 'user', $3::uuid) returning id::text",
+        &[&e.ch, &e.human, &t.cause],
+    )
+    .await;
+    kept.push((t.work, "human".into()));
+    // 멈춘 뒤 다른 에이전트의 글로 새 턴이 떴다가 말없이 끝났다.
+    let t = ready(Some("{}")).await;
+    finish(&t).await;
+    let more = e.reply(&t.cause, &other, "{}", &e.agent).await;
+    let (l, k) = e.lease(&e.agent, &more).await;
+    e.read(&e.agent, &more).await;
+    assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
+    kept.push((t.work, "turn".into()));
+    // 멈춘 뒤 이 작업으로 온 글이 턴 없이 읽혔다.
+    let t = ready(Some("{}")).await;
+    finish(&t).await;
+    let more = e.reply(&t.cause, &other, "{}", &e.agent).await;
+    let routed = route_with_mode(&e.w, &more, std::slice::from_ref(&e.agent), true)
+        .await
+        .unwrap();
+    assert_eq!(routed[0].0, t.work);
+    e.read(&e.agent, &more).await;
+    kept.push((t.work, "routed".into()));
+    // 그 턴이 보고를 냈다 · 열린 카드가 있다.
+    for meta in [
+        r#"{"kind":"report"}"#,
+        r#"{"kind":"ask","ask":{"options":[]}}"#,
+    ] {
+        let t = ready(None).await;
+        e.says(&t, "user", meta).await;
+        stop(&t, "{}").await;
+        finish(&t).await;
+        kept.push((t.work, meta.into()));
+    }
+    assert_eq!(settle().await, 0);
+    for (work, why) in &kept {
+        assert_eq!(st(e.state(work).await), open(), "{why}");
+    }
+}
