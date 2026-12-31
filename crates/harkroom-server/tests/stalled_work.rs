@@ -273,6 +273,13 @@ async fn a_card_is_a_wait_only_while_someone_can_answer_it() {
     t.run("update message set meta = jsonb_set(meta, '{ask,to}', '{\"kind\":\"human\"}') || '{\"permissionRequest\":{\"expiresAt\":\"2020-01-01T00:00:00Z\"}}' where id = $1::uuid", &[&c]).await;
     assert_eq!(t.why(&s).await, "card_dead");
 
+    // 만료로 닫힌 카드 — 그 뒤에 턴이 돌지 않았을 때만 까닭이다.
+    t.run("update message set meta = jsonb_set(meta, '{ask}', meta->'ask' || jsonb_build_object('closedAt', now(), 'closedReason', 'expired')) where id = $1::uuid", &[&c]).await;
+    assert_eq!(t.why(&s).await, "card_dead");
+    t.run("update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now() - interval '2 hours')) where id = $1::uuid", &[&c]).await;
+    assert_eq!(t.why(&s).await, "");
+    assert!(t.counts().await.contains("work.quiet.answered"));
+
     // 마지막 턴 동안 다른 스레드에 세운 카드. 그 턴 밖의 것은 아니다.
     t.run("delete from message where id = $1::uuid", &[&c])
         .await;
@@ -343,6 +350,26 @@ async fn bookings_calls_limits_and_watches_are_read() {
     t.run("insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)", &[&p, &t.bot, &t.channel, &root]).await;
     t.sweep().await;
     assert_eq!(t.counts().await, r#"{"work.waiting.pr": 1}"#);
+    // 아무도 훑지 않아 열린 채 시한이 지난 감시도, 닫힌 감시도 만료다.
+    t.run(
+        "update pr_watch set expires_at = now() - interval '1 minute'",
+        &[],
+    )
+    .await;
+    assert_eq!(t.why(&s).await, "watch_dead");
+    t.run(
+        "update pr_watch set state = 'expired', ended_at = now()",
+        &[],
+    )
+    .await;
+    assert_eq!(t.why(&s).await, "watch_dead");
+    // 그 뒤에 턴이 돌았으면 만료는 까닭이 아니다.
+    t.run(
+        "update pr_watch set ended_at = now() - interval '2 hours'",
+        &[],
+    )
+    .await;
+    assert_ne!(t.why(&s).await, "watch_dead");
 }
 
 #[tokio::test]
