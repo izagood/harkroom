@@ -1330,6 +1330,11 @@ export class ApiClient {
     return this.req('POST', '/accounts/me/provider-usage/refresh', operatorIds ? { operatorIds } : {});
   }
 
+  /** 내 API 키별·모델별 토큰 사용량(서버 0.5.838~). 길이 없는 서버는 404. 모양은 `parseKeyUsage` 가 본다. */
+  keyUsage(days: 1 | 7 | 30): Promise<unknown> {
+    return this.req('GET', `/accounts/me/key-usage?days=${days}`);
+  }
+
   /** 기기의 「사용량 올리기」. 끄면 서버가 그 기기의 값을 바로 지운다. 기기 주인만. */
   setUsageUpload(id: string, enabled: boolean): Promise<{ operatorId: string; upload: boolean }> {
     return this.req('PUT', `/operators/${id}/usage-upload`, { enabled });

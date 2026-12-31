@@ -37,6 +37,7 @@ import { countedOf, findPool, PoolWhy, RemoteRows, type CountedAccount, type Usa
 import { UsageConfirmed, UsageNotice, UsageProgress } from './UsageNotice';
 import { DeviceChips, PoolAvailable, StatusCounts, UsageColumns } from './UsageRows';
 import { useAllUsage } from './useAllUsage';
+import { useKeyUsage } from './useKeyUsage';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 
 /** 원격 로그인 명령(`account login`)이 다루는 서비스. 명령에 서비스 칸이 없다. */
@@ -101,6 +102,9 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
     return !!pools && !pools.includes(row.poolName);
   });
   const keyRows = keys.kind === 'ready' ? keys.keys : [];
+  const keyUsage = useKeyUsage(keys.kind === 'ready' ? keyRows.map((k) => k.id).join(' ') : null);
+  // 살아 있는 키가 없어도 최근에 쓴 지운 키가 있으면 칸을 세운다.
+  const showKeys = keyRows.length > 0 || (keys.kind === 'ready' && keyUsage.recentDeleted);
   // 회사·개인 표시는 설정 변경 기능이 켜진 서버에서만. 못 읽었으면 내지 않는다.
   const sidesOn = useSettingDelegates(true)?.enabled === true;
   // 다른 기기에서 로그인하거나 앱 밖에서 바뀌면 서버가 표시를 지운다 — 옛 표시를 보고 고르지 않게 다시 읽는다.
@@ -181,6 +185,7 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
   const refreshAll = () => {
     if (hasLocal) { setAsked(true); for (const u of usages) u.refresh(); }
     void all.refresh(hasLocal);
+    keyUsage.reload();
   };
 
   const canKeys = keys.kind === 'ready' || keys.kind === 'old';
@@ -262,7 +267,7 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
           <Mark kind="ok">{t('aiKeys.delete.done', { name: deleted })}</Mark>
         </p>
       )}
-      {keyRows.length > 0 && shows(KEYS) && <KeyLines keys={keyRows} tagOf={tagOf} marked={(id) => !!sides?.find((l) => l.row.id === id)?.row.accountSide} onChanged={reloadKeys} onDeleting={(id, title) => {
+      {showKeys && shows(KEYS) && <KeyLines keys={keyRows} usage={keyUsage.off ? null : keyUsage} tagOf={tagOf} marked={(id) => !!sides?.find((l) => l.row.id === id)?.row.accountSide} onChanged={reloadKeys} onDeleting={(id, title) => {
         if (title === null) { if (deleting.current?.id === id) deleting.current = null; return; }
         setDeleted(null); deleting.current = { id, title };
       }} />}
