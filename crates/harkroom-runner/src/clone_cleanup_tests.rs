@@ -27,6 +27,8 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "protocol.file.allow=always"])
         .args(args)
+        // 기기의 설정(Windows git 의 줄바꿈 바꾸기 등)이 섞이지 않게 한다.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
