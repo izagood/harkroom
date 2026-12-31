@@ -848,3 +848,41 @@ fn a_kind_written_another_way_is_not_none() {
     let right = |n: &Needs| n.reconciler == Reconciler::Unknown;
     assert_eq!(wrong(&lines, right), [""; 0]);
 }
+
+#[test]
+fn reading_a_line_stops_at_its_limits() {
+    let started = std::time::Instant::now();
+    let rest = "find . -exec ".repeat(22);
+    assert!(of(&format!("{rest}ls {{}} \\;")).blind);
+    let many = |n: usize| "ls; ".repeat(n);
+    assert!(of(&many(1_000)).is_empty());
+    assert!(of(&many(1_001)).blind);
+    let wide = |n: usize| format!("find . {}", "-exec ls {} \\; ".repeat(n));
+    assert!(of(&wide(999)).is_empty());
+    assert!(of(&wide(1_000)).blind);
+    for one in ["find . -exec ", "-exec helm a ", "-exec kubectl a "] {
+        let line = format!("find . {}", one.repeat(60_000 / one.len()));
+        assert!(of(&line).blind, "{one}");
+    }
+    // 긴 줄도 끝까지 읽는다.
+    assert!(of(&format!("echo {}", "a ".repeat(32_000))).is_empty());
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_usual_find_reads_as_the_command_it_runs() {
+    for line in [
+        "find . -name '*.rs' -exec grep -l x {} \\;",
+        "find . -type f -exec ls -l {} +",
+        "find . -execdir cat {} \\; -exec wc -l {} +",
+        "find . -exec sh -c 'cat \"$1\" | sort' _ {} \\;",
+        "find . -type d -exec find {} -name x \\;",
+        "bash -c 'find . -exec sh -c \"ls\" \\;'",
+    ] {
+        assert!(of(line).is_empty(), "{line}");
+    }
+    let n = of("find . -exec curl https://a.example.com \\; -exec ./x {} +");
+    assert_eq!((n.hosts.read_known + n.hosts.fresh, n.blind), (1, true));
+    assert_eq!(of("find . -exec git push {} \\;"), of("git push"));
+}
