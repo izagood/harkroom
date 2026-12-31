@@ -10,6 +10,7 @@ import '../time.dart';
 import '../ui/parts.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
+import 'key_usage_section.dart';
 
 /// 사용량 화면의 시각. 20시간 안의 앞날은 시각만, 넘으면 날짜까지. 지난 때는 오늘·어제·날짜로 가른다.
 String usageTimeLabel(DateTime at, DateTime now, Strings t) {
@@ -76,7 +77,8 @@ class _UsageEntryTileState extends State<UsageEntryTile> {
     if (usage == null) {
       subtitle = app.usageLoad == LoadState.failed ? t.usageLoadFailed : t.usageSubtitleLoading;
     } else if (!usage.hasPools) {
-      subtitle = t.usageEmpty;
+      final keys = app.keyUsage;
+      subtitle = keys.visible ? t.keyUsageTitle : (keys.pending ? t.usageSubtitleLoading : t.usageEmpty);
     } else if (usage.needsNotice) {
       subtitle = t.usageSubtitleNotice;
     } else {
@@ -149,12 +151,15 @@ class _UsageScreenState extends State<UsageScreen> {
     return IconButton(
       key: const Key('usage-refresh'),
       tooltip: busy ? t.usageRefreshing : t.usageRefresh,
-      onPressed: busy ? null : app.refreshUsage,
+      onPressed: busy ? null : _refresh,
       icon: busy
           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.refresh),
     );
   }
+
+  /// API 키 사용량은 서버가 센 값이라 기기에 묻지 않고 함께 다시 읽는다.
+  Future<void> _refresh() => Future.wait([_app.refreshUsage(), _app.loadKeyUsage()]);
 
   Widget _body(BuildContext context) {
     final t = context.t;
@@ -166,12 +171,27 @@ class _UsageScreenState extends State<UsageScreen> {
           ? FailedState(
               title: t.usageLoadFailed,
               cause: app.usageFailure ?? LoadFailure.network,
-              onRetry: app.retryProviderUsage,
+              onRetry: () {
+                app.retryProviderUsage();
+                app.loadKeyUsage();
+              },
             )
           : const LoadingSkeleton(rows: 5);
     }
     final Widget child;
-    if (!usage.hasPools) {
+    final keys = app.keyUsage;
+    if (!usage.hasPools && keys.visible) {
+      // 구독 연결이 없으면 있는 칸만 보인다.
+      child = ListView(
+        key: const Key('usage-keys-only'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(bottom: 24),
+        children: const [KeyUsageSection()],
+      );
+    } else if (!usage.hasPools && keys.pending) {
+      // 키가 있는지 아직 모른다 — 「AI 연결이 없다」가 먼저 섰다 바뀌지 않게 한다.
+      child = const LoadingSkeleton(rows: 5);
+    } else if (!usage.hasPools) {
       child = LayoutBuilder(
         builder: (_, box) => SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -191,7 +211,7 @@ class _UsageScreenState extends State<UsageScreen> {
         // 확인을 저장하지 못했으면 안내가 그 까닭을 이미 말한다 — 띠까지 서면 작은 폰에서 확인 단추가 화면 아래로 밀린다.
         if (app.usageFailure != null && !(child is _Notice && app.usageConfirmFailure != null))
           StatusBand(text: t.usageLoadFailed, actionLabel: t.commonRetry, onAction: () => app.loadProviderUsage()),
-        Expanded(child: RefreshIndicator(onRefresh: app.refreshUsage, child: child)),
+        Expanded(child: RefreshIndicator(onRefresh: _refresh, child: child)),
       ],
     );
   }
@@ -308,6 +328,7 @@ class _UsageScreenState extends State<UsageScreen> {
               onTap: () => setState(() => _open.remove(r.key) || _open.add(r.key)),
             ),
         ],
+        const KeyUsageSection(),
       ],
     );
   }
@@ -806,6 +827,32 @@ class _Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      key: const Key('usage-notice'),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(top: 8, bottom: 32),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter),
+            child: _NoticeBody(usage: usage),
+          ),
+          // 구독 안내를 확인하지 않아도 키 사용량은 센다 — 안내 바로 아래에 이어 그 사실을 함께 읽게 한다.
+          const KeyUsageSection(),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoticeBody extends StatelessWidget {
+  const _NoticeBody({required this.usage});
+
+  final ProviderUsage usage;
+
+  @override
+  Widget build(BuildContext context) {
     final t = context.t;
     final k = context.tokens;
     final app = context.app;
@@ -827,11 +874,7 @@ class _Notice extends StatelessWidget {
           ),
         );
 
-    return SingleChildScrollView(
-      key: const Key('usage-notice'),
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 8, HarkroomSize.gutter, 32),
-      child: Column(
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(t.usageNoticeTitle,
@@ -874,7 +917,6 @@ class _Notice extends StatelessWidget {
             child: Text(app.usageConfirming ? t.usageNoticeSaving : t.usageNoticeConfirm),
           ),
         ],
-      ),
     );
   }
 }
