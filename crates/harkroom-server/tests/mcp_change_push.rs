@@ -11,8 +11,10 @@
 //! - 정의 읽기 하나가 멈춰도 다른 보내기는 상한 뒤에 나간다. 차례를 기다리는 사이 빠진 기기에는 아무것도 가지 않는다.
 //! - 멈춘 정의 읽기는 DB 에서도 끊긴다 — 버려진 읽기가 연결을 쥐고 남지 않는다.
 //! - 정의를 보낸 뒤 빠진 기기를 다시 읽지 못하면 조금 뒤 다시 읽어 거둔다.
-//! - 배정을 바꾸거나 지우는 요청이 저장 도중 끊겨도, 저장됐으면 기기에 간다.
 //! - 도는 기기를 줄에서 정하면, 책임자를 바꿀 때 옛 책임자의 기기에서 바로 거두고 중계도 끊는다. 읽지 못하면 그때의 책임자로 다시 판정한다.
+//! - 배정·허용 기기·실행 줄을 바꾸는 요청이 저장 도중 끊겨도, 저장됐으면 기기에 가고 감사가 남는다.
+//! - 저장 뒤의 보내기가 실패해도 답은 성공이고 감사가 남는다. 기기에는 조금 뒤 다시 보낸다.
+//! - 재접속 묶음을 닫는 읽기(`still_on`)도 멈추면 DB 에서 끊긴다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -24,7 +26,10 @@ use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
 use harkroom_server::core::relay::RelayHub;
 use harkroom_server::core::relay_link::{LinkHooks, RelayLink, db_assign_check, set_process_link};
-use harkroom_server::core::{agent_create, agent_disable, gate_shadow, run_device};
+use harkroom_server::core::{
+    agent_create, agent_disable, device_allow, exec_combo_routes::ExecComboState,
+    exec_credential_routes, gate_shadow, run_device,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -246,12 +251,37 @@ async fn world() -> Option<World> {
                 patch_rename: false,
                 patch_disable: true,
                 patch_codex_sandbox: false,
+                trust: trust.clone(),
+            },
+            auth(),
+            cors.clone(),
+        )
+        .router,
+    );
+    let app = app.merge(
+        exec_credential_routes::routes(
+            ExecComboState {
+                write: pool.clone(),
                 trust,
             },
             auth(),
             cors,
+            false,
+            false,
+            false,
         )
         .router,
+    );
+    let app = app.merge(
+        axum::Router::new()
+            .route(
+                "/accounts/agents/{id}/allowed-operators/{operatorId}",
+                axum::routing::put(device_allow::add_route).delete(device_allow::remove_route),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                auth(),
+                harkroom_server::auth::layer,
+            )),
     );
     let base = format!("http://{}", common::serve(app).await);
 
@@ -937,4 +967,209 @@ async fn an_assignment_change_reaches_devices_even_if_the_request_is_dropped() {
     .await
     .unwrap();
     assert_eq!(n, 2);
+}
+
+/// 저장을 커밋에서 세워 두고 요청을 끊은 뒤 놓아준다.
+async fn drop_during_commit(w: &World, m: Method, path: &str, body: &str) {
+    let tx = hold(&w.pool).await;
+    let (base, sess, path, body) = (
+        w.base.clone(),
+        w.sess.clone(),
+        path.to_owned(),
+        body.to_owned(),
+    );
+    let job = tokio::spawn(async move { req(&base, m, &path, &sess, &body).await });
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    job.abort();
+    let _ = job.await;
+    tx.rollback().await.unwrap();
+}
+
+async fn audits(w: &World, action: &str) -> i64 {
+    sqlx::query_scalar("select count(*) from audit_log where target = $1 and action = $2")
+        .bind(&w.bot)
+        .bind(action)
+        .fetch_one(&w.pool)
+        .await
+        .unwrap()
+}
+
+/// 허용 기기를 더하고 뺄 수 있게 켠다 — 주인을 관리자로 두고, 더하기가 보는 실행 줄(둘째 기기의 풀)을 넣는다.
+async fn manage_devices(w: &World) -> String {
+    device_allow::enable(w.pool.clone());
+    device_allow::enable_manage();
+    run(
+        &w.pool,
+        "update account set is_admin = true, role = 'admin' where id = (select owner_account_id from agent_config where account_id = $1::uuid)",
+        &[&w.bot],
+    )
+    .await;
+    run(
+        &w.pool,
+        "with c as (insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+           values ('spare', 'pool', array['claude-code'], $2::uuid, 'claude-code', 'spare') returning id) \
+         insert into agent_exec_credential(agent_id, credential_id, is_default) select $1::uuid, id, true from c",
+        &[&w.bot, &w.ops[1].0],
+    )
+    .await;
+    format!(
+        "/accounts/agents/{}/allowed-operators/{}",
+        w.bot, w.ops[1].0
+    )
+}
+
+/// 첫 기기의 풀 줄 하나 — 이 에이전트의 목록에 넣고 빼는 경로.
+async fn pool_line(w: &World) -> String {
+    device_allow::enable(w.pool.clone());
+    device_allow::enable_lines();
+    let line = id(
+        &w.pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('team', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'team') returning id::text",
+        &[&w.ops[0].0],
+    )
+    .await;
+    format!("/exec/agents/{}/credentials/{line}", w.bot)
+}
+
+#[tokio::test]
+async fn an_allowed_device_change_reaches_it_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let path = manage_devices(&w).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut two).await, [OFF]);
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert or delete on agent_operator_allow \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    drop_during_commit(&w, Method::DELETE, &path, "").await;
+    assert_eq!(
+        moves(&mut two).await,
+        ["unassign"],
+        "뺀 기기에 정의가 남았다"
+    );
+    drop_during_commit(&w, Method::PUT, &path, "").await;
+    assert_eq!(moves(&mut two).await, [OFF], "더한 기기가 모른다");
+}
+
+#[tokio::test]
+async fn a_line_change_is_sent_and_audited_even_if_the_request_is_dropped() {
+    let Some(w) = world().await else { return };
+    let path = pool_line(&w).await;
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert or delete on agent_exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    for (m, action) in [
+        (Method::PUT, "exec.credential.allow_added"),
+        (Method::DELETE, "exec.credential.allow_removed"),
+    ] {
+        drop_during_commit(&w, m, &path, "").await;
+        assert_eq!(moves(&mut one).await, [OFF], "{action}");
+        assert_eq!(audits(&w, action).await, 1, "{action}");
+    }
+}
+
+/// `lock` 을 쥔 채 요청한다 — 저장은 되고 보내기만 시한에 걸린다. 답이 온 뒤 놓는다.
+async fn send_fails_once(w: &World, m: Method, path: &str, body: &str, lock: &'static str) {
+    let tx = lock_table(&w.pool, lock).await;
+    let (s, b) = req(&w.base, m, path, &w.sess, body).await;
+    assert!(s.is_success(), "{s} {b}");
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_assignment_is_audited_and_sent_again_when_the_first_send_fails() {
+    let Some(w) = world().await else { return };
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    say(
+        &mut two,
+        json!({ "type": "hello", "capabilities": { "agentIds": [w.bot] } }),
+    )
+    .await;
+    moves(&mut two).await;
+    let path = format!("/accounts/agents/{}/assignment", w.bot);
+    let body = json!({ "operatorId": w.ops[1].0 }).to_string();
+    let lock = "lock table agent_operator_allow in access exclusive mode";
+    send_fails_once(&w, Method::PUT, &path, &body, lock).await;
+    assert_eq!(audits(&w, "agent.assigned").await, 1);
+    next_assign(&mut two).await;
+}
+
+#[tokio::test]
+async fn an_added_device_is_sent_again_when_the_first_send_fails() {
+    let Some(w) = world().await else { return };
+    let path = manage_devices(&w).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    assert_eq!(moves(&mut two).await, [OFF]);
+    let (s, b) = req(&w.base, Method::DELETE, &path, &w.sess, "").await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(moves(&mut two).await, ["unassign"]);
+    let lock = "lock table agent_mcp_server in access exclusive mode";
+    send_fails_once(&w, Method::PUT, &path, "", lock).await;
+    next_assign(&mut two).await;
+}
+
+#[tokio::test]
+async fn a_line_change_is_sent_again_when_reading_the_line_fails() {
+    let Some(w) = world().await else { return };
+    let path = pool_line(&w).await;
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    assert_eq!(moves(&mut one).await, [OFF]);
+    hold_commits(
+        &w.pool,
+        "create constraint trigger hold_commit after insert on agent_exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+    )
+    .await;
+    let tx = hold(&w.pool).await;
+    let (base, sess) = (w.base.clone(), w.sess.clone());
+    let job = tokio::spawn(async move { req(&base, Method::PUT, &path, &sess, "").await });
+    wait_true(&w.pool, ADVISORY_WAIT).await;
+    // 커밋 바로 뒤에 줄 표가 잠기게 줄을 서 둔다 — 풀 줄인지 읽는 문장이 거기서 멈춘다.
+    let pool = w.pool.clone();
+    let lock = tokio::spawn(async move {
+        lock_table(&pool, "lock table exec_credential in access exclusive mode").await
+    });
+    wait_true(
+        &w.pool,
+        "select exists (select 1 from pg_locks where not granted and mode = 'AccessExclusiveLock' \
+           and relation = 'exec_credential'::regclass)",
+    )
+    .await;
+    tx.rollback().await.unwrap();
+    let lock = lock.await.unwrap();
+    assert_eq!(job.await.unwrap().0, StatusCode::NO_CONTENT);
+    wait_true(
+        &w.pool,
+        "select coalesce(bool_or(pg_cancel_backend(pid)), false) from pg_locks where not granted \
+           and mode = 'AccessShareLock' and relation = 'exec_credential'::regclass",
+    )
+    .await;
+    lock.rollback().await.unwrap();
+    next_assign(&mut one).await;
+}
+
+#[tokio::test]
+async fn the_reads_that_close_a_reconnect_are_ended_in_the_database_too() {
+    let Some(w) = world().await else { return };
+    let bots = [w.bot.clone()];
+    for lock in [
+        "lock table agent_assignment in access exclusive mode",
+        "lock table agent_operator_allow in access exclusive mode",
+    ] {
+        let tx = lock_table(&w.pool, lock).await;
+        let read = gate_shadow::still_on(&w.pool, &w.ops[0].0, &bots);
+        let out = tokio::time::timeout(Duration::from_secs(9), read).await;
+        assert!(out.expect("시한이 없다").is_err(), "{lock}");
+        tx.rollback().await.unwrap();
+    }
+    let now = gate_shadow::still_on(&w.pool, &w.ops[0].0, &bots).await;
+    assert_eq!(now.unwrap(), bots);
 }

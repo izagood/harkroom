@@ -468,6 +468,20 @@ pub async fn put_assignment(
         // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
         super::device_allow::sync(Some(&agent_id));
 
+        // 감사는 보내기보다 먼저 — 배정은 이미 저장됐으니 보내기가 어떻게 끝나든 남는다.
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "agent.assigned",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "operatorId": operator_id, "previous": previous }),
+            },
+        )
+        .await;
+
         // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
         // 도는 기기를 줄에서 정하면 이전 곳도 계속 돌 수 있다 — 셈에서 빠졌을 때만 놓는다.
         let by_lines = super::run_device::on();
@@ -488,24 +502,15 @@ pub async fn put_assignment(
             }
         }
         // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-        db!(super::agent_disable::push_lines(
-            &core.pool,
-            &core.hub,
-            &agent_id,
-            (!by_lines).then_some(operator_id.as_str())
-        )
-        .await);
-        record_audit(
-            &core.write,
-            AuditEntry {
-                action: "agent.assigned",
-                actor_id: Some(&me.id),
-                actor_handle: Some(&me.handle),
-                target: Some(&agent_id),
-                ip: ip.as_deref(),
-                detail: json!({ "operatorId": operator_id, "previous": previous }),
-            },
-        )
+        // 못 보냈으면 뒤에서 다시 해 본다: 배정은 저장됐으니 답은 성공이다.
+        let only = (!by_lines).then(|| operator_id.clone());
+        let (c, agent) = (core.clone(), agent_id.clone());
+        super::agent_disable::now_or_later("assignment push", move || {
+            let (c, agent, only) = (c.clone(), agent.clone(), only.clone());
+            async move {
+                super::agent_disable::push_lines(&c.pool, &c.hub, &agent, only.as_deref()).await
+            }
+        })
         .await;
         core.events.emit(
             json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),

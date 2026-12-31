@@ -405,6 +405,7 @@ pub const ALLOWED_AMONG_SQL: &str = concat!(
 );
 
 /// 이 에이전트들 가운데 아직 이 기기에서 돌 수 있는 것(배정 ∪ 유효한 허용). 쉬는지·꺼졌는지는 보지 않는다.
+/// 정의 보내기 차례 안에서 읽는다 — 읽기마다 시한이 있다([`super::agent_disable::read_tx`]).
 pub async fn still_on(
     pool: &PgPool,
     operator: &str,
@@ -416,17 +417,22 @@ pub async fn still_on(
     if let Some(runs) = super::run_device::agents_now(operator).await? {
         return Ok(runs.into_iter().filter(|a| agents.contains(a)).collect());
     }
+    let mut tx = super::agent_disable::read_tx(pool).await?;
     let mut out: Vec<String> = sqlx::query_scalar(ASSIGNED_AMONG_SQL)
         .bind(operator)
         .bind(agents)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
+    // 다른 풀의 연결을 얻기 전에 이 연결을 돌려준다.
+    tx.commit().await?;
     if let Some(gate) = gate_pool() {
+        let mut tx = super::agent_disable::read_tx(gate).await?;
         let more: Vec<String> = sqlx::query_scalar(ALLOWED_AMONG_SQL)
             .bind(operator)
             .bind(agents)
-            .fetch_all(gate)
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
         out.extend(more);
     }
     Ok(out)

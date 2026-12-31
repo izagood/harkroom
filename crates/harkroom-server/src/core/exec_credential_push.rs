@@ -3,7 +3,7 @@
 //! 기기는 정의의 `linePools`(그 기기에 있는, 이 에이전트의 풀)로 로컬 설정에 없는 에이전트를 받을지 정한다. 정의는 원래 재접속·배정·
 //! [다시 시작] 때만 갔으므로, 풀을 넣어도 셋 중 하나가 있을 때까지 기기는 몰랐다. 여기서는 **이미 배정됐거나 더한 기기에** 지금
 //! 정의를 다시 보낼 뿐이다. 도는 기기를 새로 정하거나 부여를 바꾸지 않는다. 로그에 풀 이름을 적지 않는다.
-use super::agent_disable::spawn_push_lines;
+use super::agent_disable::{spawn_push_lines, with_retry};
 use super::device_allow::line_pools_ready;
 use sqlx::PgPool;
 
@@ -58,11 +58,12 @@ pub(super) fn line_changed(pool: &PgPool, agent: &str, credential: &str) {
     tokio::spawn(crate::db_trace::scope(
         crate::db_trace::work_name(),
         async move {
-            match sqlx::query_scalar::<_, bool>(IS_POOL_SQL)
-                .bind(&credential)
-                .fetch_one(&pool)
-                .await
-            {
+            let is_pool = with_retry(|| {
+                sqlx::query_scalar::<_, bool>(IS_POOL_SQL)
+                    .bind(&credential)
+                    .fetch_one(&pool)
+            });
+            match is_pool.await {
                 Ok(true) => spawn_push_lines(&pool, vec![agent], None),
                 Ok(false) => {}
                 Err(e) => log("read", &e),
