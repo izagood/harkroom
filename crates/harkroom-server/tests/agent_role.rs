@@ -147,7 +147,7 @@ async fn only_the_owner_signed_in_to_the_app_writes_a_role() {
     assert_eq!(b["usedForDecisions"], false);
     // 관리자 역할을 받은 에이전트도 거두거나 고치지 못한다.
     x.run(
-        "update account set role = $2 where id = $1::uuid",
+        "update account set role = $2, is_admin = true where id = $1::uuid",
         &[&x.bot.id, "admin"],
     )
     .await;
