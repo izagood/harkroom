@@ -291,8 +291,9 @@ pub async fn states(
 }
 
 /// 스레드 한 줄의 칸 — `v` 가 거짓이면 null. 별칭 `c`(channel)·`r`(뿌리 글)·`tt`(thread_title)·`root` 를 기대한다.
+/// 뿌리 글이 지워졌으면 제목과 발췌는 null 이다.
 const THREAD_JSON: &str = "json_build_object('channelId', c.id, 'channelName', c.name, 'channelKind', c.kind, \
-     'rootId', r.id, 'title', coalesce(tt.manual_title, tt.agent_title), \
+     'rootId', r.id, 'title', case when r.deleted_at is null then coalesce(tt.manual_title, tt.agent_title) else null end, \
      'excerpt', case when r.deleted_at is null then left(r.body, 120) else null end)";
 
 /// 채널이 보는 사람(`$2`)에게 보이나 — 다른 읽기 길과 같은 술어.
