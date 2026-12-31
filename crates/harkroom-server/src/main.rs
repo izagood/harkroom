@@ -9038,6 +9038,18 @@ async fn spawn_loops(
         Ok(m) => eprintln!("front: loop outbox.prune off — missing privileges {m:?}"),
         Err(e) => eprintln!("front: loop outbox.prune off — privilege check failed: {e}"),
     }
+    // 구독 사용량의 7일 보관 — 스위치 없이 늘 지운다. 문지기 이름 `provider.usage`.
+    {
+        use harkroom_server::loops::provider_usage as pu;
+        match write::missing_in(&pool, pu::PRUNE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                eprintln!("front: loop provider.usage on");
+                pu::spawn(gate.clone(), pool.clone());
+            }
+            Ok(m) => eprintln!("front: loop provider.usage off — missing privileges {m:?}"),
+            Err(e) => eprintln!("front: loop provider.usage off — privilege check failed: {e}"),
+        }
+    }
     // decision 4 — avcs 투영(lease·커서·상태 줄). 문지기 이름 `projection`(줄이 없으면 `rust` — 돈다; 바인딩된 repo 가 없으면 할 일이 없다).
     {
         use harkroom_server::loops::projection as pj;

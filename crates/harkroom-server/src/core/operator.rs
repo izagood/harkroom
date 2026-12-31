@@ -143,13 +143,13 @@ impl OperatorCore {
         super::release_nudge::spawn(core.write.clone(), core.hub.clone());
         // I2b — 잡기 프레임. 스위치가 꺼져 있으면 `work_claim_disabled` 로만 답한다.
         super::work_claim_frames::spawn(core.write.clone(), core.hub.clone());
-        super::operator_frames::spawn(
-            core.clone(),
-            super::operator_frames::machine_id_key_from_env(
-                std::env::var("HARKROOM_MACHINE_ID_KEY").ok().as_deref(),
-            ),
-            timing.status_min,
+        // 서버 키 하나를 둘이 쓴다 — 섞는 글의 머리(용도 이름)가 달라 값이 서로 맞지 않는다.
+        let key = super::operator_frames::machine_id_key_from_env(
+            std::env::var("HARKROOM_MACHINE_ID_KEY").ok().as_deref(),
         );
+        super::operator_frames::spawn(core.clone(), key, timing.status_min);
+        // 구독 사용량 받기. 권한이 없으면 조용히 꺼진다.
+        super::provider_usage::spawn(core.clone(), key);
         core
     }
 
@@ -420,6 +420,11 @@ pub fn routes(
         .get("/operators/{id}/upgrades", rest::upgrades)
         .patch("/operators/{id}", rest::rename)
         .delete("/operators/{id}", rest::revoke)
+        .put(
+            "/operators/{id}/usage-upload",
+            super::provider_usage::set_upload,
+        )
+        .get("/accounts/me/provider-usage", super::provider_usage::mine)
         .put(
             "/accounts/agents/{id}/assignment",
             super::operator_assign::put_assignment,

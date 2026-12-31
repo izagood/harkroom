@@ -581,6 +581,18 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
 - 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
   다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
 
+## 6-4. 내 기기들의 AI 사용량 (`provider_usage`)
+
+기기가 올린 AI 구독 사용량을 기기 주인에게만 보여 주는 기능의 표다. 마이그레이션 340 이 만든다.
+
+- **권한**: 쓰기 역할에 `grant select, insert, update, delete on provider_usage to <쓰기 역할>;`. 없으면 이 기능만 꺼지고
+  서버 로그에 `core: provider usage off` 가 한 줄 남는다. 준 뒤에는 서버를 다시 띄운다. 기기 폐기와 계정 삭제는 권한과 상관없이 된다.
+- **서버 키**: 새로 만들 것이 없다. `HARKROOM_MACHINE_ID_KEY` 가 있으면 그 키로 「같은 구독인가」를 견주는 값을 섞는다. 없으면 같은
+  구독도 기기마다 따로 보이고, 같은 자리에 다른 계정이 로그인한 것을 알아채지 못한다.
+- **보관**: 읽은 때부터 7일. 한 시간마다 늘 지운다(`HARKROOM_RETENTION_DELETE` 와 무관).
+- **백업**: 팀 이름이나 메일이 들어 있고 다시 재면 생기는 값이라 내용을 빼기를 권한다 — `pg_dump --exclude-table-data=provider_usage`.
+  빼지 않으면 화면에서 끄거나 7일이 지난 값도 옛 백업에는 남는다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:
