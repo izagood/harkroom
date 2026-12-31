@@ -161,16 +161,19 @@ pub const CHOSEN_SQL: &str = "update agent_exec_credential set devices_open = fa
       where agent_id = $1::uuid and credential_id = $2::uuid and devices_open";
 
 /// 그 비밀을 이 기기에서 못 쓰나. `$1` 에이전트 · `$2` 비밀 · `$3` 기기 · `$4` 도는 기기를 줄에서 정하는가(그때는 아직 안 고른 옛 줄도
-/// 막는다). 이 에이전트의 키 줄이 있으면 그 줄만 본다. 없으면 그 키를 쓰는 줄 가운데 하나라도 이 기기를 골랐어야 한다. 줄이 아예 없는
+/// 막는다). 이 에이전트의 키 줄이 있으면 그 줄만 본다. 없으면 그 키를 쓰는 줄 가운데 하나라도 이 기기를 골랐어야 한다 — 지금 있는
+/// 에이전트의 줄을 먼저 보고, 그것도 없을 때만 나머지 줄을 본다. 줄이 아예 없는
 /// 「키 넣기」 비밀은 쓸 기기가 없고, 그 밖의 비밀은 걸리지 않는다.
 pub const SECRET_BLOCKED_SQL: &str = "with line as ( \
        select x.agent_id = $1::uuid as mine, \
+              exists (select 1 from account a where a.id = x.agent_id and a.deleted_at is null) as live, \
               coalesce($3::uuid = any (exec_key_devices(x.agent_id, x.credential_id)), not $4::bool) as here \
          from agent_exec_credential x \
          join exec_credential c on c.id = x.credential_id and c.kind = 'key' \
          join exec_key_link k on k.id = c.key_link_id \
         where k.secret_id = $2::uuid) \
      select coalesce((select not bool_or(here) from line where mine), \
+                     (select not bool_or(here) from line where live), \
                      (select not bool_or(here) from line), \
                      (select exec_entered from secret where id = $2::uuid), false)";
 

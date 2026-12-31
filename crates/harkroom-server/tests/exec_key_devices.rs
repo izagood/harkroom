@@ -973,6 +973,41 @@ async fn a_key_shared_by_two_agents_keeps_its_devices() {
     assert_eq!(e.both(&e.bot, "kd-b", &e.b).await, two(OFF, OFF));
 }
 
+/// 자기 줄이 없으면 지금 있는 에이전트의 줄을 먼저 따르고, 그것이 없을 때만 나머지 줄을 따른다.
+#[tokio::test]
+async fn lines_of_present_agents_come_first() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    e.choose(&[&e.a]).await.unwrap();
+    let gone = one(&e.pool, "insert into account(handle, display_name, kind) values ('kd-gone', 'b3', 'agent') returning id::text", &[]).await;
+    run(
+        &e.pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&gone, &e.owner],
+    )
+    .await;
+    run(&e.pool, "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)", &[&gone, &e.key]).await;
+    let b = std::slice::from_ref(&e.b);
+    ld::set(&e.pool, &e.owner, &gone, &e.key, b).await.unwrap();
+    // 둘 다 있으면 어느 줄이든 고른 기기다.
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    let delete = "update account set deleted_at = now() where id = $1::uuid";
+    run(&e.pool, delete, &[&gone]).await;
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK));
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
+    // 안 고른 옛 줄이어도 같다.
+    let open = "update agent_exec_credential set devices_open = $2::bool where agent_id = $1::uuid";
+    run(&e.pool, open, &[&gone, "true"]).await;
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
+    run(&e.pool, open, &[&gone, "false"]).await;
+    // 지금 있는 에이전트의 줄이 없으면 나머지 줄이 고른 기기만 — 줄이 없는 것으로 읽지 않는다.
+    let drop =
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
+    run(&e.pool, drop, &[&e.bot, &e.key]).await;
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OFF, OFF));
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+}
+
 /// 키 넣기로 넣은 비밀 — 이름 길은 지킴이 막고, 줄이 모두 빠지면 쓸 기기가 없다. 키로 이은 적 없는 비밀은 걸리지 않는다.
 #[tokio::test]
 async fn an_entered_key_needs_a_chosen_device() {
