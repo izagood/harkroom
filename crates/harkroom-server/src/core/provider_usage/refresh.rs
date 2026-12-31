@@ -16,6 +16,8 @@ use super::*;
 
 /// 한 기기에 다시 보내는 간격.
 pub const COOLDOWN_MS: i64 = 30 * 1000;
+/// 닿지 않은 기기를 다시 찾는 간격. 그동안의 누름은 앞 결과를 그대로 보여 주고 이벤트를 새로 쓰지 않는다.
+pub const OFFLINE_COOLDOWN_MS: i64 = 5 * 1000;
 /// 기기의 답을 기다리는 시간. 재는 데 45초까지, 앞 보고와의 간격에 10초까지, 다른 커뮤니티의 새로고침을 기다리는 데 30초까지 걸린다.
 pub const WAIT_MS: i64 = 90 * 1000;
 /// 끝난 결과를 보여 주는 시간.
@@ -87,17 +89,22 @@ impl Refreshes {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 시작한다. 재는 중이거나 [`COOLDOWN_MS`] 안에 보낸 기기는 앞 것을 그대로 둔다. 새로 시작한 기기만 돌려준다.
+    /// 시작한다. 재는 중이거나 [`COOLDOWN_MS`] 안에 보낸 기기, [`OFFLINE_COOLDOWN_MS`] 안에 찾아봤고
+    /// 여전히 여기 붙어 있지 않은 기기는 앞 것을 그대로 둔다. 새로 시작한 기기만 돌려준다.
     fn begin(&self, owner: &str, picked: &[(String, Phase)], now: i64) -> Vec<(String, Phase)> {
         let mut m = self.lock();
         m.retain(|_, e| now - e.n < SHOW_MS);
         let mut fresh = vec![];
         for (id, phase) in picked {
             let busy = m.get(id).is_some_and(|e| {
+                let age = now - e.n;
                 e.owner == owner
-                    && e.phase.sent()
-                    && (now - e.n < COOLDOWN_MS
-                        || (e.phase == Phase::Reading && phase.sent() && now - e.n < WAIT_MS))
+                    && if e.phase.sent() {
+                        age < COOLDOWN_MS
+                            || (e.phase == Phase::Reading && phase.sent() && age < WAIT_MS)
+                    } else {
+                        *phase == Phase::Offline && age < OFFLINE_COOLDOWN_MS
+                    }
             });
             if busy {
                 continue;
@@ -452,10 +459,25 @@ mod tests {
             r.begin("me", &one(Phase::Reading), T + COOLDOWN_MS).len(),
             1
         );
-        // 닿지 않았던 기기는 기다리지 않고 다시 해 볼 수 있다.
+        // 닿지 않았던 기기가 붙었으면 기다리지 않고 다시 해 볼 수 있다.
         let r = Refreshes::default();
         r.begin("me", &one(Phase::Offline), T);
         assert_eq!(r.begin("me", &one(Phase::Reading), T + 1).len(), 1);
+    }
+
+    #[test]
+    fn a_device_that_stays_offline_is_looked_for_again_after_a_short_gap() {
+        for was in [Phase::Offline, Phase::Unsupported] {
+            let r = Refreshes::default();
+            let off = one(Phase::Offline);
+            assert_eq!(r.begin("me", &off, T).len(), 1);
+            r.settle("d", T, was);
+            let early = T + OFFLINE_COOLDOWN_MS - 1;
+            assert!(r.begin("me", &off, early).is_empty());
+            assert_eq!(state(&r, false, early), was.word(), "앞 결과를 보여 준다");
+            // 막힌 누름은 간격을 늘리지 않는다.
+            assert_eq!(r.begin("me", &off, T + OFFLINE_COOLDOWN_MS).len(), 1);
+        }
     }
 
     #[test]

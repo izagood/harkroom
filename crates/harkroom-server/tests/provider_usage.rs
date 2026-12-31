@@ -1399,6 +1399,27 @@ async fn a_refresh_reaches_only_my_live_devices() {
     assert_eq!(asked(&mut a, SHORT).await, None);
 }
 
+/// 끊긴 기기를 잇달아 눌러도 이벤트는 하나만 쌓인다. 그 사이 붙으면 곧바로 간다.
+#[tokio::test]
+async fn pressing_for_an_offline_device_again_writes_no_new_event() {
+    let Some(w) = world().await else { return };
+    let me = w.human("ro-me", "member").await;
+    let d = w.device(&me, "ro-d").await;
+    w.pool_on(&d, "team").await;
+    w.listen().await;
+    let before = changes(&w).await;
+    for _ in 0..3 {
+        let (s, v) = w.refresh("s-ro-me", "").await;
+        assert_eq!((s, &v["started"]), (StatusCode::OK, &json!(0)));
+        assert_eq!(state_of(&v, &d), "offline");
+    }
+    assert_eq!(changes(&w).await, before + 1);
+    let mut ws = w.fresh_socket("ro-d").await;
+    assert_eq!(told(&mut ws, LONG).await, Some(true));
+    assert_eq!(w.refresh("s-ro-me", "").await.1["started"], 1);
+    assert!(asked(&mut ws, LONG).await.is_some());
+}
+
 /// 안내를 확인하기 전에는 누를 수 없고, 기기가 번호를 실어 보내도 저장되지 않는다.
 #[tokio::test]
 async fn a_refresh_before_the_notice_uploads_nothing() {
