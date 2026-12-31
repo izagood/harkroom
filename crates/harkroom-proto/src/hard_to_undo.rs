@@ -37,6 +37,8 @@ const MAX_NEST: usize = 256;
 const MANY: &str = "names:many";
 /// 브랜치 이름일 수 없는, 파일이 분명한 인자가 있다.
 const FILES: &str = "names:files";
+/// 줄만 보고는 무엇인지 모르는 인자(변수가 든 주소)가 있다.
+const OPEN: &str = "names:open";
 /// 받는 쪽이 다른 기기다(`scp a 기기:b`).
 const REMOTE: &str = "to:remote";
 
@@ -2624,6 +2626,14 @@ impl<'t> Judge<'t> {
         let has = |want: &str| match want {
             MANY => many,
             FILES => pos.iter().any(|w| names_file(w)),
+            OPEN => {
+                pos.iter().any(|w| w.open)
+                    || args.iter().enumerate().any(|(i, w)| {
+                        w.open
+                            && (w.text.starts_with("--url=")
+                                || (i > 0 && args[i - 1].text == "--url"))
+                    })
+            }
             REMOTE => sends_away(args, &pos),
             _ => args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want),
         };
@@ -3272,3 +3282,7 @@ fn values(args: &[Word], names: &[&str]) -> Vec<String> {
 #[cfg(test)]
 #[path = "hard_to_undo_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hard_to_undo_table_tests.rs"]
+mod table_tests;
