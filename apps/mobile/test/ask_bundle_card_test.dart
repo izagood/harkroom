@@ -134,6 +134,26 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 거절이 몇 곳에 적용되는지 적는다', (tester) async {
+    final reach = find.byKey(const Key('perm-reach-deny'));
+    for (final (also, check, shown) in [
+      (['t2', 't3'], _canDecide, true),
+      (<String>[], _canDecide, false),
+      (['t2'], const DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: 'sec'), false),
+    ]) {
+      app = _FakeApp({'r1': _perm('r1', owner: check.ownerAccountId!, pr: {'alsoThreads': also})}, const [], decide: true, check: check);
+      await pump(tester, ['r1']);
+      await tester.pump();
+      expect(reach, shown ? findsOneWidget : findsNothing);
+      if (shown) {
+        expect(tester.widget<Text>(reach).data, '거절: 스레드 3곳에 모두 적용된다');
+        expect(tester.getBottomLeft(reach).dy <= tester.getTopLeft(find.byKey(const Key('ask-option-r1-approve_new_mandate'))).dy, isTrue);
+      }
+      expect(find.byKey(const Key('perm-also-threads')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('권한 줄: 대상·이유·버튼을 펼쳐 그 자리에서 묶음 길로 정한다. 결정권은 요청 채널로 묻고 일괄에는 안 든다', (tester) async {
     app = _FakeApp({'r1': _perm('r1')}, const [], decide: true, check: _canDecide);
     await pump(tester, ['r1']);

@@ -4,20 +4,21 @@ import '../api/thread_title.dart';
 import '../i18n/i18n.dart';
 import '../mention/render.dart';
 import '../state/app_scope.dart';
+import '../ui/plain_text.dart';
 import '../ui/tokens.dart';
 import 'message_link.dart';
 
 /// 버튼 바로 위 — 이 카드의 답이 어느 스레드까지 적용되나(데스크톱 `AlsoThreads` 와 같은 줄).
 /// 거절은 기다리는 스레드 모두에 적용된다. 이름을 모르는 스레드는 수만 적고, 하나뿐이면 그 수에 링크를 건다.
 class AlsoThreads extends StatelessWidget {
-  const AlsoThreads({super.key, required this.ids, this.wide, this.narrow, this.deny});
+  const AlsoThreads({super.key, required this.ids, required this.allows, this.canDeny = true});
 
   final List<String> ids;
 
-  /// 버튼 이름 — 그 버튼이 카드에 없으면 null 이고 줄도 없다.
-  final String? wide;
-  final String? narrow;
-  final String? deny;
+  /// 허락 버튼의 이름과, 이 스레드에만 적용되는지. 카드의 버튼 순서대로 준다.
+  final List<(String name, bool hereOnly)> allows;
+
+  final bool canDeny;
 
   @override
   Widget build(BuildContext context) {
@@ -48,21 +49,21 @@ class AlsoThreads extends StatelessWidget {
           roots.request(id);
           final row = roots[id];
           final name = row == null
-              ? null
-              : effectiveThreadTitle(
+              ? ''
+              : plainText(effectiveThreadTitle(
                   title: row.threadTitle,
-                  rootBody: displayBody(row, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t),
-                ).text;
-          name == null ? unnamed.add(id) : named.add((id, name));
+                  rootBody: plainText(displayBody(row, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t)),
+                ).text ?? '').trim();
+          name.isEmpty ? unnamed.add(id) : named.add((id, name));
         }
         final rest = named.isEmpty ? t.permAlsoPlaces(unnamed.length) : t.permAlsoUnnamed(unnamed.length);
         return Column(
           key: const Key('perm-also-threads'),
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (wide != null) Text(t.permReachAll(wide!, ids.length + 1), style: style),
-            if (narrow != null) Text(t.permReachHere(narrow!, ids.length), style: style),
-            if (deny != null) Text(t.permReachAll(deny!, ids.length + 1), key: const Key('perm-reach-deny'), style: style),
+            for (final (name, hereOnly) in allows)
+              Text(hereOnly ? t.permReachHere(name, ids.length) : t.permReachAll(name, ids.length + 1), style: style),
+            if (canDeny) DenyReach(others: ids.length),
             Wrap(
               spacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -77,4 +78,19 @@ class AlsoThreads extends StatelessWidget {
       },
     );
   }
+}
+
+/// [거절]이 적용되는 스레드 수. 묶음 카드의 줄에는 이것만 둔다 — 거기서는 「이 스레드」가 묶음이 선 스레드로 읽힌다.
+class DenyReach extends StatelessWidget {
+  const DenyReach({super.key, required this.others});
+
+  /// 이 카드의 스레드 말고 같이 기다리는 스레드 수.
+  final int others;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        context.t.permReachAll(context.t.permDeny, others + 1),
+        key: const Key('perm-reach-deny'),
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: context.tokens.fgMuted),
+      );
 }
