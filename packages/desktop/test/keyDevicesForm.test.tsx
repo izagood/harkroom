@@ -126,6 +126,41 @@ it.each([[['op-3'], true], [['op-1', 'op-3'], true], [['op-1', 'op-3'], false]])
   expect(said).not.toContain('mac-a');
 });
 
+// 키 기기 고르기만 켠 서버는 `keyDevicesRun` 을 싣지 않고, 도는 기기를 줄에서 정하는 서버만 싣는다.
+it.each([
+  ['ko', undefined, '! 기기를 골라 주세요 — 고를 때까지 전처럼 돈다'], ['ko', true, '✕ 기기를 골라 주세요 — 고를 때까지 이 키로는 돌지 않는다'],
+  ['en', undefined, '! Choose devices — until you do, it runs as before'], ['en', true, '✕ Choose devices — until you do, nothing runs on this key'],
+] as const)('아직 안 고른 줄은 도는 기기를 줄에서 정할 때만 돌지 않는다고 적는다(%s, %s)', async (locale, run, said) => {
+  usePrefsStore.getState().setLocale(locale);
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(note().querySelector('[data-kind="pick"]')!.textContent).toBe(said);
+});
+
+it.each([[undefined, true], [false, true], [true, false]] as const)('고르는 것만으로 도는 기기에는 「돌리는 기기가 아님」이라고 적지 않는다(keyDevicesRun %s)', async (run, warns) => {
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await open();
+  expect(screen.getByTestId('exec-key-device-op-3').textContent!.includes('이 에이전트를 돌리는 기기가 아님')).toBe(warns);
+  expect(screen.getByTestId('exec-key-device-op-1').textContent).not.toContain('이 에이전트를 돌리는 기기가 아님');
+});
+
+it.each([[undefined, true], [true, false], [false, false]] as const)('안 고른 줄은 줄에서 도는 기기를 정할 때 기기 칩을 늘어놓지 않는다(keyDevicesRun %s)', async (run, chips) => {
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(screen.queryAllByTestId('device-chip').length > 0).toBe(chips);
+});
+
+// 책임자가 넣은 키인데 못 도는 것은 사용 중지처럼 키 탓이 아닌 때다.
+it.each([
+  [false, 'mac-c: 골랐지만 이 키로는 그 기기에서 돌지 않는다. 에이전트 책임자가 넣은 키가 아니다'],
+  [true, 'mac-c: 골랐지만 지금은 그 기기에서 돌지 않는다'],
+])('줄에서 도는 기기를 정하는 서버면 골랐는데 못 도는 기기에 「기기를 더하라」고 하지 않는다(keyDevicesRun %s)', async (run, want) => {
+  show({ keyDevices: ['op-3'], keyDevicesEnforced: true, keyDevicesRun: run });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  const said = note().querySelector('[data-kind="not-running"]')!.textContent!;
+  expect(said).toBe(`✕ ${want}`);
+});
+
 it.each([[true, '✕'], [false, '!']])('쓸 기기가 없는 줄의 표시는 막는 중일 때만 ✕ 다(막는 중 %s)', async (enforced, mark) => {
   show({ keyDevices: [], keyDevicesEnforced: enforced });
   await screen.findByTestId('exec-key-devices-note-k1');

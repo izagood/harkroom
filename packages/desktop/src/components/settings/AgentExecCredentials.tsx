@@ -899,8 +899,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // 기기 상태를 싣는 서버면 세 종류의 줄을 모두 같은 카드·기기 칩으로 그린다(시안 v1). 「이 기기」 = 에이전트가 도는 기기.
           const cardDevices = cardDevicesOf(row);
-          // 고른 기기가 없는 키 줄은 칩 대신 「정한 기기가 없다」 한 줄이다 — 모든 기기를 못 쓰는 칩으로 늘어놓지 않는다.
-          const noKeyDevice = row.kind === 'key' && status?.keyDevicesEnforced === true && status.keyDevices?.length === 0;
+          // 고른 기기가 없는 키 줄은 칩 대신 「정한 기기가 없다」·「기기를 골라 주세요」 한 줄이다 — 모든 기기를 못 쓰는 칩으로 늘어놓지 않는다.
+          const noKeyDevice = row.kind === 'key' && status?.keyDevicesEnforced === true
+            && (status.keyDevices?.length === 0 || (status.keyDevices === null && status.keyDevicesRun !== undefined));
           // 못 쓰는 까닭을 기기 칩 아래 줄이 이미 말하면 되풀이하지 않는다.
           const chipSaysWhy = !!cardDevices?.some((d) => (!notOnDevice(d) && d.state !== 'present') || (notOnDevice(d) && (d.state !== 'absent' || d.operatorId === runsOnOperatorId)));
           const legacyTag = isLegacyLocal(row) && hasDeviceLogins
@@ -1048,7 +1049,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 <KeyDevicesForm agentId={agentId} credentialId={row.id} name={name} status={status}
                   choices={data.opsState === 'failed' ? null : [...data.ops.values()].filter((o) => data.myOperators.has(o.id) && o.revokedAt == null).map((o) => ({
                     id: o.id, name: data.opNames.get(o.id) ?? noName, live: live(o.id), current: o.id === runsOnOperatorId,
-                    runsAgent: status.devices.some((d) => d.operatorId === o.id),
+                    runsAgent: status.keyDevicesRun === true || status.devices.some((d) => d.operatorId === o.id),
                   }))}
                   onDirty={setKeyFormDirty}
                   onStale={() => void load(true)}
@@ -1349,6 +1350,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 myId={devices.myId}
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
+                lineOf={(id) => { const r = allowedById.get(id); return r && { name: rowName(r), isKey: r.kind === 'key' }; }}
+                canEditLines={canEdit}
                 noLine={noLine}
                 runnerOf={(id) => data.deviceRunners?.get(id)}
                 whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'

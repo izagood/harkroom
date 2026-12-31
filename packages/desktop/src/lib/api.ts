@@ -1330,6 +1330,11 @@ export class ApiClient {
     return this.req('POST', '/accounts/me/provider-usage/refresh', operatorIds ? { operatorIds } : {});
   }
 
+  /** 내 API 키별·모델별 토큰 사용량(서버 0.5.838~). 길이 없는 서버는 404. 모양은 `parseKeyUsage` 가 본다. */
+  keyUsage(days: 1 | 7 | 30): Promise<unknown> {
+    return this.req('GET', `/accounts/me/key-usage?days=${days}`);
+  }
+
   /** 기기의 「사용량 올리기」. 끄면 서버가 그 기기의 값을 바로 지운다. 기기 주인만. */
   setUsageUpload(id: string, enabled: boolean): Promise<{ operatorId: string; upload: boolean }> {
     return this.req('PUT', `/operators/${id}/usage-upload`, { enabled });
@@ -2463,6 +2468,11 @@ export interface ExecLineStatus {
   keyDevices?: string[] | null;
   /** 서버가 고르지 않은 기기를 실제로 막나. 참이 아니면 「고른 기기에서만」이라고 적지 않는다. */
   keyDevicesEnforced?: boolean;
+  /**
+   * 서버가 도는 기기를 「쓰는 차례」의 줄에서 정할 때만 온다. 그때는 아직 안 고른 키(`keyDevices: null`)로는 돌지 않는다.
+   * 참이면 책임자가 자기 기기를 고르는 것만으로 거기서 돈다. 거짓이면 책임자가 넣은 키가 아니라 골라도 돌지 않는다.
+   */
+  keyDevicesRun?: boolean;
   /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
   limit?: { reason: string; until: string };
 }

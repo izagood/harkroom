@@ -299,7 +299,8 @@ struct Assigned {
 
 #[derive(Default)]
 struct State {
-    reclaims: HashMap<String, Cancel>,
+    /// 회수 중인 러너 → (강제 종료 시각, 예약 취소).
+    reclaims: HashMap<String, (u64, Cancel)>,
     assigned: HashMap<String, Assigned>,
     last_spawn_at: HashMap<String, u64>,
     backoff: HashMap<String, u64>,
@@ -333,7 +334,7 @@ pub struct AssignmentReconciler {
     me: Weak<AssignmentReconciler>,
 }
 
-fn take_and_cancel(map: &mut HashMap<String, Cancel>, key: &str) -> Option<Cancel> {
+fn take_and_cancel<T>(map: &mut HashMap<String, T>, key: &str) -> Option<T> {
     map.remove(key)
 }
 
@@ -478,7 +479,7 @@ impl AssignmentReconciler {
         if let Some(c) = old_respawn {
             c();
         }
-        if let Some(c) = old_reclaim {
+        if let Some((_, c)) = old_reclaim {
             c();
         }
 
@@ -733,17 +734,22 @@ impl AssignmentReconciler {
         if !self.deps.is_alive(agent_id) {
             return;
         }
-        let prev = self.st().reclaims.remove(agent_id);
-        if let Some(c) = prev {
-            c();
-        }
-        // SIGTERM 이 1차다 — 러너는 진행 중인 턴을 끝내고 물러난다(drain). 차이는 유예의 길이뿐이다.
-        self.deps.signal(agent_id, Sig::Term);
         let grace = if drain {
             self.opts.drain_timeout_ms
         } else {
             self.opts.kill_grace_ms
         };
+        let now = self.deps.now_ms();
+        // 이미 회수 중이면 처음 시한을 지킨다 — 거듭 온 해제가 강제 종료를 미루지 않는다(당기기만 한다).
+        let prev = self.st().reclaims.remove(agent_id);
+        let mut kill_at = now.saturating_add(grace);
+        if let Some((at, c)) = prev {
+            c();
+            kill_at = kill_at.min(at);
+        }
+        let grace = kill_at.saturating_sub(now);
+        // SIGTERM 이 1차다 — 러너는 진행 중인 턴을 끝내고 물러난다(drain). 차이는 유예의 길이뿐이다.
+        self.deps.signal(agent_id, Sig::Term);
         self.deps.log(&format!(
             "배정 해제: agent={agent_id} — SIGTERM, {}초 뒤 SIGKILL",
             (grace as f64 / 1000.0).round()
@@ -761,7 +767,9 @@ impl AssignmentReconciler {
             }),
             grace,
         );
-        self.st().reclaims.insert(agent_id.to_string(), cancel);
+        self.st()
+            .reclaims
+            .insert(agent_id.to_string(), (kill_at, cancel));
     }
 
     /// 사람의 [재시작] — 배정은 두고 SIGTERM. 배정이 없거나 회수 중이거나 러너가 없으면 false.
@@ -1810,6 +1818,44 @@ mod tests {
         assert_eq!(f.signals.lock().unwrap().len(), 1);
         f.advance(1);
         assert_eq!(f.signals.lock().unwrap()[1], ("a1".into(), Sig::Kill));
+    }
+
+    /// 거듭 온 해제는 강제 종료를 미루지 않고, 더 짧은 유예로 온 것은 당긴다. 다시 배정되면 옛 시한은 남지 않는다.
+    #[test]
+    fn repeated_unassign_keeps_the_first_deadline() {
+        let kills = |f: &Fake| {
+            let s = f.signals.lock().unwrap();
+            s.iter().filter(|(_, s)| *s == Sig::Kill).count()
+        };
+        let (f, r) = setup();
+        let assign = || {
+            r.on_assign("u", def(CredentialScope::Community, None), None)
+                .unwrap();
+        };
+        assign();
+        r.on_unassign("u", "a1", true);
+        f.advance(9 * 60_000);
+        r.on_unassign("u", "a1", true);
+        f.advance(60_000 - 1);
+        assert_eq!(kills(&f), 0);
+        f.advance(1);
+        assert_eq!(kills(&f), 1);
+
+        let (f, r) = setup();
+        let assign = || {
+            r.on_assign("u", def(CredentialScope::Community, None), None)
+                .unwrap();
+        };
+        assign();
+        r.on_unassign("u", "a1", true);
+        f.advance(9 * 60_000);
+        assign();
+        r.on_unassign("u", "a1", true);
+        f.advance(10 * 60_000 - 1);
+        assert_eq!(kills(&f), 0);
+        r.on_unassign("u", "a1", false);
+        f.advance(1);
+        assert_eq!(kills(&f), 1);
     }
 
     #[test]

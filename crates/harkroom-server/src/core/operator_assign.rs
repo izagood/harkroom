@@ -545,21 +545,22 @@ pub async fn delete_assignment(
         // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
         // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
         let by_lines = super::run_device::on();
-        match super::gate_shadow::allowed_devices(&agent_id).await {
-            Ok(mut devices) if by_lines => {
-                // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
-                devices.push(previous.clone());
-                super::agent_disable::withdraw_from_removed(
-                    &core.pool, &core.hub, &agent_id, &devices,
-                )
+        let mut devices = super::gate_shadow::allowed_devices(&agent_id)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("core: allowed-device withdraw read failed");
+                vec![]
+            });
+        if by_lines {
+            // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
+            // 후보를 못 읽었어도 이전 배정 기기는 본다.
+            devices.push(previous.clone());
+            super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &devices)
                 .await;
+        } else {
+            for op in devices.iter().filter(|op| **op != previous) {
+                super::device_allow::withdraw_from(op, &agent_id);
             }
-            Ok(devices) => {
-                for op in devices.iter().filter(|op| **op != previous) {
-                    super::device_allow::withdraw_from(op, &agent_id);
-                }
-            }
-            Err(_) => eprintln!("core: allowed-device withdraw read failed"),
         }
         super::device_allow::sync(Some(&agent_id));
         if !by_lines {

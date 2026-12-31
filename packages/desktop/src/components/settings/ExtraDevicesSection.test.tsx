@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { OperatorView } from '@harkroom/shared';
-import { ExtraDevicesSection, modeOf } from './ExtraDevicesSection';
+import { ExtraDevicesSection, modeOf, removeRefusalText, type HeldLine } from './ExtraDevicesSection';
+import { translator } from '../../i18n';
 import { setController, type Controller } from '../../state/controller';
 import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { usePrefsStore } from '../../state/prefsStore';
@@ -132,6 +133,32 @@ describe('on — device list', () => {
     fireEvent.click(screen.getByText('목록에서 빼기'));
     await waitFor(() => expect(removeAllowedOperator).toHaveBeenCalledWith('ag', B));
     await waitFor(() => expect(listAllowedOperators).toHaveBeenCalledTimes(2));
+  });
+
+  it('a device held by a connection stays, and the notice names the connection', async () => {
+    const held = new ApiError(409, 'device_held_by_lines', 'x', { error: { code: 'device_held_by_lines', credentialIds: ['c1', 'c2'] } });
+    const removeAllowedOperator = vi.fn(async () => { throw held; });
+    mount(ON, { removeAllowedOperator });
+    fireEvent.click(await screen.findByLabelText('linux-b 메뉴'));
+    fireEvent.click(screen.getByText('목록에서 빼기'));
+    const notice = await screen.findByTestId('agent-extra-devices-notice');
+    expect(notice.textContent).toContain('빼지 않았다: 「쓰는 차례」의 연결이 linux-b에 있어');
+    expect(screen.getByLabelText('linux-b 메뉴')).toBeTruthy();
+
+    const lines: Record<string, HeldLine> = { c1: { name: 'work', isKey: false }, c2: { name: 'key-1', isKey: true } };
+    const say = (of: (id: string) => HeldLine | undefined, canEdit = true) => removeRefusalText(held, translator('ko'), 'linux-b', of, canEdit);
+    const first = '빼지 않았다: 「쓰는 차례」의 연결(work, key-1)이 linux-b에 있어, 여기서 빼도 그 기기에서 돌 수 있다.';
+    // 종류마다 멈추는 방법이 다르다 — 키는 그 기기만 뺀다.
+    expect(say((id) => lines[id])).toBe(`${first} work: 「쓰는 차례」에서 뺀다. 다른 기기에서도 쓰지 않게 된다. key-1: 「기기 고르기」에서 linux-b만 뺀다.`);
+    const onlyKeys = say((id) => ({ name: id, isKey: true }));
+    expect(onlyKeys).toContain('c1, c2: 「기기 고르기」에서 linux-b만 뺀다.');
+    expect(onlyKeys).not.toContain('「쓰는 차례」에서 뺀다');
+    // 하나라도 모르는 줄이 있으면 이름을 빼고 말한다.
+    const unnamed = say((id) => (id === 'c1' ? lines.c1 : undefined));
+    expect(unnamed).not.toContain('work');
+    expect(unnamed).toContain('API 키는 「기기 고르기」에서 이 기기만 빼고');
+    // 「쓰는 차례」를 고칠 수 없는 관리자에게는 누가 고치는지 말한다.
+    expect(say((id) => lines[id], false)).toBe(`${first} 이 에이전트의 책임자만 고칠 수 있다.`);
   });
 
   for (const [code, text] of [

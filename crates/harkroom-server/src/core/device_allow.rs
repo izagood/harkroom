@@ -624,19 +624,32 @@ pub async fn remove_with(
     operator: &str,
     lines: bool,
 ) -> Result<Result<(), Refusal>, sqlx::Error> {
-    Ok(remove_by(pool, agent, operator, lines, None)
+    Ok(remove_by(pool, agent, operator, lines, false, None)
         .await?
         .map(|_| ()))
 }
 
-/// [`remove_with`] 와 같고, 이 일로 멈춘 비밀 허락의 id 를 돌려준다. `by` 가 있으면 그 정지의 기록도 같은 tx 로 남긴다.
-async fn remove_by(
+/// 기기 빼기가 한 일.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    /// 뺐다(없던 줄이어도 된다). 이 일로 멈춘 비밀 허락의 id 를 싣는다.
+    Done(Vec<String>),
+    /// 이 줄들이 그 기기에 있어 빼도 거기서 돈다 — 아무것도 바꾸지 않았다.
+    HeldBy(Vec<String>),
+}
+
+/// [`remove_with`] 와 같고, 한 일을 돌려준다. `by` 가 있으면 비밀 허락 정지의 기록도 같은 tx 로 남긴다.
+/// `by_lines` 는 도는 기기를 쓰는 차례의 줄에서 셈하나([`super::run_device::on`])다. 그러면 허용 줄은 도는 기기를 정하지 않는다 —
+/// 줄이 그 기기에 있으면 빼지 않고 그 줄을 돌려주고, 뺄 때도 줄은 건드리지 않는다(다른 기기에서 쓰는 줄일 수 있다).
+/// 비밀 허락은 허용 줄이 없던 기기여도 세운다.
+pub async fn remove_by(
     pool: &PgPool,
     agent: &str,
     operator: &str,
     lines: bool,
+    by_lines: bool,
     by: Option<&crate::auth::Account>,
-) -> Result<Result<Vec<String>, Refusal>, sqlx::Error> {
+) -> Result<Result<Removed, Refusal>, sqlx::Error> {
     let mut stopped = Vec::new();
     let mut tx = pool.begin().await?;
     if lines {
@@ -645,6 +658,8 @@ async fn remove_by(
             .execute(&mut *tx)
             .await?;
     }
+    // 이 기기를 고른 비밀 허락 주기·다시 승인과 줄을 선다 — 그쪽은 이 잠금 안에서 허용 줄을 확인한다.
+    super::grant_keep::lock(&mut tx, agent).await?;
     let done = sqlx::query(
         "delete from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = $2::uuid \
            and not exists (select 1 from agent_assignment a \
@@ -654,7 +669,31 @@ async fn remove_by(
     .bind(operator)
     .execute(&mut *tx)
     .await?;
-    if done.rows_affected() > 0 && SUSPEND.get().is_some() {
+    if by_lines {
+        let held: Vec<String> = sqlx::query_scalar(super::run_device::HOLDS_SQL)
+            .bind(agent)
+            .bind(operator)
+            .fetch_all(&mut *tx)
+            .await?;
+        if !held.is_empty() {
+            tx.rollback().await?;
+            return Ok(Ok(Removed::HeldBy(held)));
+        }
+    }
+    let assigned: bool = done.rows_affected() == 0
+        && sqlx::query_scalar(
+            "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",
+        )
+        .bind(agent)
+        .bind(operator)
+        .fetch_one(&mut *tx)
+        .await?;
+    if assigned {
+        tx.rollback().await?;
+        return Ok(Err(Refusal::AssignedOperator));
+    }
+    // 줄에서 셈하는 서버에는 허용 줄 없이 줄만으로 돌던 기기가 있다 — 그 기기의 허락도 세운다.
+    if (done.rows_affected() > 0 || by_lines) && SUSPEND.get().is_some() {
         // MO4 — 그 기기에 묶인 이 에이전트의 비밀 부여를 같은 트랜잭션에서 세운다(막는 곳은 꺼내기 판정이고, 이것은 화면 위생이다).
         sqlx::query(super::secret_device::SUSPEND_ON_REMOVE_SQL)
             .bind(agent)
@@ -673,7 +712,7 @@ async fn remove_by(
             super::grant_pause::device_audit(&mut tx, who, agent, reason, false).await;
         }
     }
-    if done.rows_affected() > 0 && lines {
+    if done.rows_affected() > 0 && lines && !by_lines {
         let gone = sqlx::query(if super::exec_credential::tier_on() {
             REMOVE_POOL_LINES_TIER_SQL
         } else {
@@ -691,19 +730,26 @@ async fn remove_by(
         }
     }
     tx.commit().await?;
-    if done.rows_affected() == 0 {
-        let assigned: bool = sqlx::query_scalar(
-            "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",
-        )
-        .bind(agent)
-        .bind(operator)
-        .fetch_one(pool)
-        .await?;
-        if assigned {
-            return Ok(Err(Refusal::AssignedOperator));
-        }
-    }
-    Ok(Ok(stopped))
+    Ok(Ok(Removed::Done(stopped)))
+}
+
+/// 줄 때문에 빼지 못했다는 답. 줄은 id 로만 싣는다 — 이름은 그 목록을 읽을 수 있는 화면이 붙인다.
+fn held_answer(credential_ids: &[String]) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let body = serde_json::json!({ "error": {
+        "code": "device_held_by_lines",
+        "message": "the agent still runs on that device because of its connections; remove those connections from the agent instead",
+        "credentialIds": credential_ids,
+    } });
+    (
+        axum::http::StatusCode::CONFLICT,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 type PairPath = axum::extract::Path<(String, String)>;
@@ -850,6 +896,7 @@ async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
 }
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.
+/// 줄에서 도는 기기를 셈하는 서버에서는 빼도 그 기기에서 돌면 409 `device_held_by_lines`(`credentialIds`)이고 아무것도 바꾸지 않는다.
 pub async fn remove_route(
     crate::auth::RequireAdmin(me): crate::auth::RequireAdmin,
     crate::auth::RequireAccount(_, auth): crate::auth::RequireAccount,
@@ -859,14 +906,18 @@ pub async fn remove_route(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let out = remove_by(pool, &agent, &operator, lines_on(), Some(&me)).await;
-    if let Ok(Ok(stopped)) = &out {
+    let by_lines = super::run_device::on();
+    let out = remove_by(pool, &agent, &operator, lines_on(), by_lines, Some(&me)).await;
+    if let Ok(Ok(Removed::HeldBy(ids))) = &out {
+        return held_answer(ids);
+    }
+    if let Ok(Ok(Removed::Done(stopped))) = &out {
         let session = super::decide_routes::human_session(&me, &auth);
         super::grant_pause::notify_device(&me.id, session, stopped.clone());
         // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
         // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
-        if super::run_device::on() {
-            // 허용 줄은 도는 기기를 정하지 않는다 — 함께 빠진 풀 줄까지 셈해 다시 보내고 거둔다.
+        if by_lines {
+            // 허용 줄은 도는 기기를 정하지 않는다 — 줄에서 다시 셈해 보내고 거둔다.
             super::exec_credential_push::agents_changed(pool, vec![agent.clone()]);
         } else {
             withdraw_from(&operator, &agent);
@@ -1076,6 +1127,7 @@ mod tests {
         };
         let line = |kind: &str, op: Option<&str>, owner_added: bool| LineRow {
             key_devices: None,
+            by_owner: None,
             id: format!("l-{kind}"),
             kind: kind.into(),
             position: 0,
@@ -1107,6 +1159,7 @@ mod tests {
             agent_owner: Some("owner".into()),
             devices: vec![dev("base", true), dev("extra", false)],
             lines,
+            own_devices: None,
         };
         // 로컬 줄만으로는 더한 기기가 서지 않는다.
         assert!(!line_on_device(
