@@ -1218,7 +1218,7 @@ class StringsKo implements Strings {
   @override
   String get usageNoticeOff => '끄기';
   @override
-  String get usageNoticeOffBody => '기기마다 끌 수 있다. 끄면 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 한동안 남을 수 있다.';
+  String get usageNoticeOffBody => '기기마다 끌 수 있다. 끄면 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 남을 수 있다.';
   @override
   String get usageNoticeOffWhere => '데스크톱 앱의 설정 › 실행 기기에서 끈다. 확인하기 전에도 끌 수 있다.';
   @override
