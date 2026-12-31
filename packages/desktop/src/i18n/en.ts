@@ -4652,6 +4652,8 @@ export const en = {
   'allUsage.fail.unsupported': "not supported",
   'allUsage.fail.other': "unknown reason",
   'allUsage.onlyOn': "Only on {device}",
+  'allUsage.maybeSame': "{device} · May be the same subscription as on this device",
+  'allUsage.thisDevice': "This device",
   'allUsage.sameAs': "Same subscription as {pool}",
   'allUsage.notUpdated': "Not updated · from {time}",
   'allUsage.signInOn': "Sign in again on {device}",

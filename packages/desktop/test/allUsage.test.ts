@@ -1,6 +1,7 @@
 /** 내 모든 기기의 사용량 — 응답 읽기, 합치기, 상태, 새로고침 셈. 모바일의 `provider_usage_test.dart` 와 같은 규칙을 잰다. */
 import { describe, expect, it } from 'vitest';
 import { boardReadAt, buildPools, judge, parseAllUsage, pressNote, refreshView, type AllUsage } from '../src/lib/allUsage';
+import { findTwins } from '../src/components/settings/usageBoard';
 import { acct, dev, iso, NOW, payload, pool } from './helpers/allUsageData';
 
 const read = (devices: unknown[], extra = {}): AllUsage => parseAllUsage(payload(devices, extra))!;
@@ -55,6 +56,15 @@ describe('합치기', () => {
   it('여러 기기에 있는 연결에서 한 기기에만 있는 계정을 안다', () => {
     const u = read([dev('d1', { pools: [pool('c1', 'work', [acct('a', { group: 1 })])] }), dev('d2', { pools: [pool('c1', 'work', [acct('a', { group: 1 }), acct('b', { group: 2 })])] })]);
     expect(rows(u).map((r) => r.onlyOn?.id ?? null).sort()).toEqual(['d2', null].sort());
+  });
+});
+
+describe('같은 구독일 수 있는 줄', () => {
+  it('이름이 같은 줄에 모두 표시하고, 이 기기 계정의 수만큼만 여유 있는 것부터 셈에서 뺀다', () => {
+    const r = rows(read([dev('d2', { pools: [pool('c1', 'work', [acct('a', { label: 'T', group: 1, session: 100 }), acct('b', { label: 'T', group: 2 }), acct('c', { label: 'U', group: 3 }), acct('d', { label: null, group: 4 })])] })]));
+    const { marked, skipped } = findTwins(['T', null, undefined], r);
+    expect([...marked].map((x) => x.group).sort()).toEqual([1, 2]);
+    expect([...skipped].map((x) => x.group)).toEqual([2]);
   });
 });
 

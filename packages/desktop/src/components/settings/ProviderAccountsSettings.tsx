@@ -168,9 +168,12 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
     ...remote.map((row) => remoteView(row)?.id ?? row.id),
   ];
   const accounts = new Map<string, CountedAccount>();
-  if (board) for (const c of [...harnesses.flatMap((h) => sums[h.harness]?.counted ?? []), ...remote.flatMap((row) => remoteView(row)?.rows.map(countedOf) ?? [])]) if (!accounts.has(c.key)) accounts.set(c.key, c);
+  const seen = board ? [...harnesses.flatMap((h) => sums[h.harness]?.counted ?? []), ...remote.flatMap((row) => remoteView(row)?.rows.map(countedOf) ?? [])] : [];
+  // 이 기기의 계정이 이미 대신 세는 구독은 다른 연결에 있어도 다시 세지 않는다.
+  const twins = new Set(seen.filter((c) => c.twin).map((c) => c.key));
+  for (const c of seen) if (!twins.has(c.key) && !accounts.has(c.key)) accounts.set(c.key, c);
   // 모델이 여럿이면 칸 하나에 이름을 붙일 수 없다 — 이름은 줄의 말풍선에 선다.
-  const models = new Set([...accounts.values()].flatMap((a) => a.models));
+  const models = new Set(seen.flatMap((a) => a.models));
   const gotValue = !!data?.devices.some((d) => d.pools.some((p) => p.accounts.some((a) => a.readAt !== null)));
   // 쓸 수 있는 값이 하나도 없는, 모두 꺼 둔 연결은 맨 아래로.
   const allOff = (row: ExecCredentialRow) => { const v = remoteView(row); return !!v && v.devices.length > 0 && v.devices.every((d) => !d.upload); };

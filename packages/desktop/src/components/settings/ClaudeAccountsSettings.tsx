@@ -65,7 +65,7 @@ import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevi
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
 import { localLimits } from '../../lib/allUsage';
-import { countedOf, findPool, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type UsageBoard } from './usageBoard';
+import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type UsageBoard } from './usageBoard';
 import { DeviceChips, PoolAvailable, UsageLine } from './UsageRows';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
 import { useLocale, useT } from '../../i18n/useT';
@@ -355,10 +355,11 @@ export function HarnessAccountsSection({ spec, page }: {
       return { v, row: at?.row ?? null, group: at?.account.group ?? null };
     });
     const others = found?.rows.filter((x) => !x.sources.some((o) => o.device.id === board.here)) ?? [];
-    return { pool: found, mine, others };
+    const twins = findTwins(pool.accounts.filter((a, j) => mine[j]!.row === null && a.status.loggedIn).map((a) => a.status.orgName ?? a.status.email), others);
+    return { pool: found, mine, others, twins, counts: others.filter((o) => !twins.skipped.has(o)) };
   }) : null;
   const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
-    ...b.mine.map((m, j): CountedAccount => ({ key: m.group === null ? `l${spec.harness}/${i}/${j}` : `g${m.group}`, status: m.v.status, models: modelsOf(m.v.limits) })), ...b.others.map(countedOf),
+    ...b.mine.map((m, j): CountedAccount => ({ key: m.group === null ? `l${spec.harness}/${i}/${j}` : `g${m.group}`, status: m.v.status, models: modelsOf(m.v.limits) })), ...b.others.map((o) => ({ ...countedOf(o), twin: b.twins.skipped.has(o) })),
   ]));
   const usageAt = usageUpdatedAt(providerSnap);
   const usageBusy = usageRefreshing.size > 0;
@@ -562,7 +563,7 @@ export function HarnessAccountsSection({ spec, page }: {
             )}
             note={(
               <span data-testid="connection-summary">
-                {t('aiConn.accounts', { count: pool.accounts.length + (box?.others.length ?? 0) })}
+                {t('aiConn.accounts', { count: pool.accounts.length + (box?.counts.length ?? 0) })}
                 {out > 0 && ` · ${t('aiConn.signedOutCount', { count: out })}`}
                 {!box?.pool && devices && devices.length > 0 && ` · ${t('aiConn.devices', { names: deviceNames(devices, poolDevices.thisDeviceId, t) })}`}
                 {isDefault && ` · ${t('aiConn.defaultNote')}`}
@@ -571,7 +572,7 @@ export function HarnessAccountsSection({ spec, page }: {
             below={errorAt === pool.name && error ? <RowNote testId={`${tid}-error-${pool.name}`}>{error}</RowNote> : undefined}
           >
             <RowActions>
-              {box && box.mine.length + box.others.length > 0 && <PoolAvailable statuses={[...box.mine.map((m) => m.v.status), ...box.others.map((o) => o.status)]} />}
+              {box && box.mine.length + box.others.length > 0 && <PoolAvailable statuses={[...box.mine.map((m) => m.v.status), ...box.counts.map((o) => o.status)]} />}
               {pool.name && !isDefault && (
                 <Button ariaLabel={t('aiConn.makeDefaultAria', { name: pool.name })} onClick={() => void writeConfig({ defaultPool: pool.name }, pool.name)}>
                   {t('claudeAccounts.pool.makeDefault')}
@@ -617,10 +618,12 @@ export function HarnessAccountsSection({ spec, page }: {
             const dup = sameSignInAs(pool.accounts, a.name);
             const who = accountWho(a, pool.accounts);
             const signedOut = isSignedOut(a, pu?.error);
+            // 사용량 판에서는 상태 칸과 막대 자리가 로그인 풀림을 말하므로 표지와 되풀이하는 줄을 뺀다.
+            const onBoard = !!board && !!box;
             const marks = (
               <>
                 {pu && !signedOut && hasThresholds && pool.accounts.length > 1 && <SkippedTag usage={pu} limits={limits} />}
-                {signedOut && (
+                {signedOut && !onBoard && (
                   <Mark kind="attention" testId={`${tid}-account-signed-out-chip`}>
                     {/* 401 만이면 단정하지 않는다 — 이유 줄의 「풀렸을 수 있습니다」와 같은 말(designer q1). */}
                     {a.authFailure ? t('claudeAccounts.signedOut.chip') : t('claudeAccounts.signedOut.chipCheck')}
@@ -701,17 +704,20 @@ export function HarnessAccountsSection({ spec, page }: {
               )}
               </>
             );
+            const signedOutWhy = (
+              <span className="text-fg">
+                {/* 러너 표식이 있을 때만 「에이전트가 건너뛴다」가 사실이다 — 배정기(`readAccountBlocked`)는 사용량
+                    401 만으로는 건너뛰지 않는다(security n1). 401 만이면 사용량 쪽 사실만 말한다. */}
+                {a.authFailure ? t('claudeAccounts.signedOut.notice') : t('claudeAccounts.signedOut.usageNotice')}
+                {a.authFailure && formatAtTime(locale, a.authFailure.atMs)}
+              </span>
+            );
             const signedOutNote = (
                 <div
                   className="flex flex-wrap items-baseline gap-x-2 px-3.5 pb-3 text-meta"
                   data-testid={`${tid}-account-signed-out`}
                 >
-                  <span className="text-fg">
-                    {/* 러너 표식이 있을 때만 「에이전트가 건너뛴다」가 사실이다 — 배정기(`readAccountBlocked`)는 사용량
-                        401 만으로는 건너뛰지 않는다(security n1). 401 만이면 사용량 쪽 사실만 말한다. */}
-                    {a.authFailure ? t('claudeAccounts.signedOut.notice') : t('claudeAccounts.signedOut.usageNotice')}
-                    {a.authFailure && formatAtTime(locale, a.authFailure.atMs)}
-                  </span>
+                  {signedOutWhy}
                   <span className="text-fg-muted">{t('claudeAccounts.signedOut.hint')}</span>
                 </div>
             );
@@ -737,14 +743,14 @@ export function HarnessAccountsSection({ spec, page }: {
                   side={[dup || !a.status.loggedIn || !a.status.email ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t)].filter(Boolean).join(' · ') || null}
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
                   failure={pu?.error ?? null}
-                  why={out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
+                  statusWord={signedOut && !a.authFailure ? t('claudeAccounts.signedOut.chipCheck') : undefined}
+                  why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
                     : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
                   menu={menu}
                   extra={(
                     <>
                       <div className="flex flex-wrap items-center gap-2 px-3.5 pb-2.5 empty:hidden">{marks}</div>
                       {attention}
-                      {signedOut && signedOutNote}
                       {failedNote}
                     </>
                   )} />
@@ -796,7 +802,7 @@ export function HarnessAccountsSection({ spec, page }: {
               </div>
             );
           })}
-          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} />}
+          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} twins={box.twins.marked} />}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
             <div className="flex flex-wrap items-baseline gap-x-2 px-3.5 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
               <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: nameOfOpened(pool.accounts, terminalOpened) })}</span>

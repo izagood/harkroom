@@ -125,6 +125,25 @@ describe('사용량', () => {
     fireEvent.keyDown(line, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
+  it('말풍선은 잠깐 머문 뒤에 뜨고 마우스를 받지 않는다 — 지나가기만 하면 뜨지 않는다', async () => {
+    setup(two);
+    render(<ProviderAccountsSettings />);
+    const line = await screen.findByRole('group', { name: 'Alpha' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(line);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.mouseLeave(line);
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.mouseEnter(line);
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(screen.getByRole('tooltip').className).toContain('pointer-events-none');
+      fireEvent.mouseLeave(line);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
   it('이름은 글자로만 그린다', async () => {
     setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: '<img src=x onerror=alert(1)>' })])] })]));
     render(<ProviderAccountsSettings />);
@@ -183,16 +202,20 @@ describe('사용량', () => {
 
 describe('이 기기의 연결 상자', () => {
   afterEach(() => { delete (globalThis as Record<string, unknown>).__TAURI_INTERNALS__; });
-  it('직접 잰 값이 서버 값보다 나중이면 그것을 쓰고, 다른 기기에만 있는 계정도 같은 상자에 선다. 메일은 말풍선에만 있다', async () => {
-    const w = (usedPercent: number) => ({ usedPercent, resetsAtMs: Date.now() + 3_600_000 });
+  const w = (usedPercent: number) => ({ usedPercent, resetsAtMs: Date.now() + 3_600_000 });
+  const signedIn = (name: string, orgName: string, more: Over = {}) => ({ name, status: { loggedIn: true, email: `${name}@example.com`, orgName }, ...more });
+  const read = (account: string, session: number, weekly = 5) => ({ pool: 'work', account, session: w(session), weekly: w(weekly), fetchedAtMs: Date.now() });
+  const machine = (accounts: unknown[], usage: unknown[]) => {
     (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = {
       transformCallback: () => 1, metadata: { currentWindow: { label: 'main' } },
-      invoke: async (cmd: string) => (cmd === 'claude_accounts_list'
-        ? { root: '/x', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [{ name: 'work', accounts: [{ name: 'a', status: { loggedIn: true, email: 'alpha@example.com', orgName: 'Alpha' } }] }] }
-        : cmd === 'claude_accounts_provider_usage' ? { measuredAtMs: Date.now(), accounts: [{ pool: 'work', account: 'a', session: w(77), weekly: w(5), fetchedAtMs: Date.now() }] }
+      invoke: async (cmd: string) => (cmd === 'claude_accounts_list' ? { root: '/x', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [{ name: 'work', accounts }] }
+        : cmd === 'claude_accounts_provider_usage' ? { measuredAtMs: Date.now(), accounts: usage }
           : cmd === 'operator_agents_list' ? { communities: [{ baseUrl: BASE, registered: true, operatorId: 'd1', agents: {} }] }
             : { root: '', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [] }),
     };
+  };
+  it('직접 잰 값이 서버 값보다 나중이면 그것을 쓰고, 다른 기기에만 있는 계정도 같은 상자에 선다. 메일은 말풍선에만 있다', async () => {
+    machine([{ name: 'a', status: { loggedIn: true, email: 'alpha@example.com', orgName: 'Alpha' } }], [read('a', 77)]);
     setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1, session: 10 })])] }), dev('d2', { pools: [pool('c1', 'work', [acct('b', { label: 'Beta', group: 2, session: 20 })])] })]));
     render(<ProviderAccountsSettings />);
     await screen.findByText('d2에만');
@@ -203,8 +226,48 @@ describe('이 기기의 연결 상자', () => {
     expect(within(box).getByTestId('connection-summary').textContent).toContain('계정 2개');
     expect(document.body.textContent).not.toContain('alpha@example.com');
     fireEvent.mouseEnter(line);
-    expect(screen.getByRole('tooltip').textContent).toContain('alpha@example.com');
+    expect((await screen.findByRole('tooltip')).textContent).toContain('alpha@example.com');
     expect(within(line).getByRole('button')).toBeTruthy();
+  });
+  it('이 기기의 값이 서버에 없으면 이름이 같은 다른 기기의 줄에 표시하고, 그 구독은 한 번만 센다', async () => {
+    machine([signedIn('a', 'Studio-A'), signedIn('b', 'Studio-B')], [read('a', 34), read('b', 62, 93)]);
+    setup(() => payload([
+      dev('d1', { upload: false, pools: [pool('c1', 'work', [], 2)] }),
+      dev('d2', { pools: [
+        pool('c1', 'work', [acct('x', { label: 'Studio-A', group: 1 }), acct('y', { label: 'Studio-C', group: 2, session: 100 })]),
+        pool('c2', 'night', [acct('z', { label: 'Studio-D', group: 3 }), acct('x', { label: 'Studio-A', group: 1 })])] }),
+    ]), {}, [cred('c1', 'work'), cred('c2', 'night')]);
+    render(<ProviderAccountsSettings />);
+    const twin = await screen.findByText('d2 · 이 기기의 계정과 같은 구독일 수 있다');
+    const box = screen.getByTestId('connection-box');
+    await waitFor(() => expect(within(box).getByTestId('usage-available').textContent).toBe('여유 1/3'));
+    expect(within(box).getByTestId('connection-summary').textContent).toContain('계정 3개');
+    expect(within(box).getAllByText('Studio-A')).toHaveLength(2);
+    expect(twin.closest('[data-testid^="usage-remote-"]')!.textContent).toContain('Studio-A');
+    expect(screen.getAllByText(/같은 구독일 수 있다/)).toHaveLength(1);
+    await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe('✓ 여유 2! 곧 참 1✕ 다 씀 1'));
+  });
+  it('이 기기의 값이 서버에 있으면 이름이 같아도 다른 구독이다 — 표시하지 않고 모두 센다', async () => {
+    machine([signedIn('a', 'Studio-A')], [read('a', 34)]);
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Studio-A', group: 1 })])] }), dev('d2', { pools: [pool('c1', 'work', [acct('x', { label: 'Studio-A', group: 2 })])] })]));
+    render(<ProviderAccountsSettings />);
+    await waitFor(() => expect(within(screen.getByTestId('connection-box')).getByTestId('usage-available').textContent).toBe('여유 2/2'));
+    expect(screen.queryByText(/같은 구독일 수 있다/)).toBeNull();
+  });
+  it.each([
+    ['로그인이 풀렸으면', { authFailure: { atMs: Date.now() } }, {}, '⏻ 로그인 풀림', '로그인이 풀렸다. 에이전트가 이 계정을 건너뛴다.'],
+    ['사용량 조회만 거절됐으면', {}, { error: 'unauthorized' }, '⏻ 확인 필요', '사용량 조회가 거절됐습니다'],
+  ])('%s 까닭 한 문장, 상태 하나, [다시 로그인]만 선다', async (_n, account, usage, status, why) => {
+    machine([signedIn('a', 'Alpha', account)], [{ pool: 'work', account: 'a', session: null, weekly: null, fetchedAtMs: Date.now(), ...usage }]);
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1 })])] })]));
+    render(<ProviderAccountsSettings />);
+    const line = await screen.findByRole('group', { name: 'Alpha' });
+    await waitFor(() => expect(line.textContent).toContain(status));
+    expect(line.textContent).toContain(why);
+    expect(line.textContent!.match(/로그인 풀림|확인 필요/g)).toHaveLength(1);
+    expect(line.textContent).not.toMatch(/다시 로그인하면/);
+    expect(within(line).queryByTestId('claude-account-signed-out-chip')).toBeNull();
+    expect(within(line).getByTestId('claude-account-signed-out-reauth').textContent).toBe('다시 로그인');
   });
 });
 

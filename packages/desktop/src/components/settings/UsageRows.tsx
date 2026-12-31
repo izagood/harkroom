@@ -3,7 +3,7 @@
  *
  * 색만으로 가르지 않는다: 상태마다 기호와 글자가 서고, 찬 막대는 빗금, 옛 값은 줄무늬다. 넓으면 한 줄, 좁으면 이름·상태 아래로 막대가 내려간다.
  */
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import type { Translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/useT';
@@ -11,6 +11,9 @@ import { isReset, USAGE_NEAR, type UsageDevice, type UsageLimit, type UsageSourc
 import type { MessageKey } from '../../i18n/en';
 
 const GRID = '@2xl:grid-cols-[minmax(7rem,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_7rem_2.75rem]';
+
+/** 마우스가 줄을 지나가기만 할 때 말풍선이 깜빡이지 않게 이만큼 머문 뒤에 띄운다. */
+const TIP_DELAY_MS = 300;
 
 /** 20시간 안의 앞날은 시각만, 넘으면 날짜까지. 지난 때는 오늘·어제·날짜로 가른다. */
 export function usageTime(at: number, now: number, locale: string, t: Translate): string {
@@ -39,10 +42,10 @@ const STATUS: Record<UsageStatus, { icon: string; key: MessageKey; tone: string 
   unknown: { icon: '?', key: 'allUsage.status.unknown', tone: 'text-fg-muted' },
 };
 
-export function StatusWord({ status, children }: { status: UsageStatus; children?: ReactNode }) {
+export function StatusWord({ status, word, children }: { status: UsageStatus; /** 상태 이름 대신 적을 말. */ word?: string; children?: ReactNode }) {
   const t = useT();
   const s = STATUS[status];
-  return <span className={`whitespace-nowrap text-meta font-semibold ${s.tone}`}><span aria-hidden="true">{s.icon} </span>{t(s.key)}{children}</span>;
+  return <span className={`whitespace-nowrap text-meta font-semibold ${s.tone}`}><span aria-hidden="true">{s.icon} </span>{word ?? t(s.key)}{children}</span>;
 }
 
 /** 맨 위 요약 — 상태마다 몇 개인가. 없는 상태는 적지 않는다. */
@@ -89,6 +92,8 @@ function LimitBar({ limit, now, stale }: { limit: UsageLimit; now: number; stale
 
 export interface UsageLineProps extends Verdict {
   testId?: string;
+  /** 상태 이름 대신 적을 말(「확인 필요」). 기호는 상태의 것이다. */
+  statusWord?: string;
   name: ReactNode;
   /** 읽어 주는 이름이자 말풍선 제목. */
   title: string;
@@ -118,6 +123,13 @@ export function UsageLine(p: UsageLineProps) {
   const locale = useLocale();
   const tip = useId();
   const [open, setOpen] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const show = (on: boolean, wait = 0) => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = wait > 0 ? setTimeout(() => setOpen(on), wait) : null;
+    if (wait === 0) setOpen(on);
+  };
+  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
   const at = (ms: number) => usageTime(ms, p.now, locale, t);
   const main = p.limits.filter((l) => l.kind !== 'model');
   const models = p.limits.filter((l) => l.kind === 'model');
@@ -137,16 +149,16 @@ export function UsageLine(p: UsageLineProps) {
   return (
     <div data-testid={p.testId} data-status={p.status} role="group" aria-label={p.title} aria-describedby={open && hasTip ? tip : undefined} tabIndex={hasTip ? 0 : undefined}
       className="relative outline-offset-[-2px]"
-      onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}
-      onFocus={(e) => { if (e.target === e.currentTarget) setOpen(true); }} onBlur={() => setOpen(false)}
-      onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); } }}>
+      onMouseEnter={() => { if (!open) show(true, TIP_DELAY_MS); }} onMouseLeave={() => show(false)}
+      onFocus={(e) => { if (e.target === e.currentTarget) show(true); }} onBlur={() => show(false)}
+      onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); show(false); } }}>
       <div className={`grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 px-3.5 py-2.5 ${GRID}`}>
         <div className="min-w-0 [overflow-wrap:anywhere]">
           <div className="font-medium text-fg">{p.name}</div>
           {p.side && <div className="break-keep text-meta text-fg-muted">{p.side}</div>}
         </div>
         <div className="flex flex-col items-end @2xl:order-2 @2xl:items-start">
-          {p.busy ? <span className="whitespace-nowrap text-meta font-semibold text-state-active"><span aria-hidden="true">◌ </span>{t('allUsage.reading')}</span> : <StatusWord status={p.status} />}
+          {p.busy ? <span className="whitespace-nowrap text-meta font-semibold text-state-active"><span aria-hidden="true">◌ </span>{t('allUsage.reading')}</span> : <StatusWord status={p.status} word={p.statusWord} />}
           {!p.busy && p.until !== null && <span className="text-meta text-fg-muted">{t('allUsage.until', { time: at(p.until) })}</span>}
           {!p.busy && p.status === 'stale' && p.readAt !== null && <span className="text-meta text-fg-muted">{at(p.readAt)}</span>}
         </div>
@@ -161,8 +173,9 @@ export function UsageLine(p: UsageLineProps) {
           )}
       </div>
       {p.extra}
+      {/* 아래 줄을 덮으므로 마우스를 받지 않는다 — 받으면 덮인 단추를 누를 수 없고, 내려가도 윗줄에 머문 것이 되어 닫히지 않는다. */}
       {open && hasTip && (
-        <div id={tip} role="tooltip" data-testid="usage-tip" className="absolute left-3.5 right-3.5 top-full z-20 -mt-1 max-w-md rounded-card border border-border-strong bg-surface-raised px-3 py-2 text-meta shadow-lg">
+        <div id={tip} role="tooltip" data-testid="usage-tip" className="pointer-events-none absolute left-3.5 right-3.5 top-full z-20 -mt-1 max-w-md rounded-card border border-border-strong bg-surface-raised px-3 py-2 text-meta shadow-lg">
           <div className="font-semibold text-fg">{p.title}</div>
           <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 [overflow-wrap:anywhere]">
             {facts.map((f) => <div key={f.key} className="contents"><dt className="text-fg-muted">{f.label}</dt><dd className="text-fg">{f.value}</dd></div>)}
@@ -188,7 +201,7 @@ export function DeviceChips({ devices, here, now, failed }: { devices: readonly 
         const reads = d.pools.flatMap((p) => p.accounts).map((a) => a.readAt).filter((x) => x !== null);
         if (mine) return (
           <span key={d.id} className="contents">
-            <span className={`${chip} border-state-active font-medium text-state-active`}><span aria-hidden="true">●</span>{name}</span>
+            <span className={`${chip} border-state-active font-medium text-state-active`}><span aria-hidden="true">●</span>{t('allUsage.thisDevice')}</span>
             {off && <span className={`${chip} border-dashed border-border-strong text-fg-muted`}><span aria-hidden="true">○</span>{t('allUsage.offHere')}</span>}
           </span>
         );

@@ -3174,6 +3174,8 @@ export const ko = {
   'allUsage.fail.unsupported': "지원하지 않음",
   'allUsage.fail.other': "알 수 없는 까닭",
   'allUsage.onlyOn': "{device}에만",
+  'allUsage.maybeSame': "{device} · 이 기기의 계정과 같은 구독일 수 있다",
+  'allUsage.thisDevice': "이 기기",
   'allUsage.sameAs': "{pool} 연결과 같은 구독",
   'allUsage.notUpdated': "새로 읽지 못함 · {time} 값",
   'allUsage.signInOn': "{device}에서 다시 로그인하면 풀린다",

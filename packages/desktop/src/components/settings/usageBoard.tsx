@@ -12,7 +12,7 @@ import { serviceName } from './serviceName';
 import { deviceName, failText, UsageLine, usageTime } from './UsageRows';
 
 /** 화면이 가진 계정 하나 — 맨 위 요약과 「새로 읽을 것이 있는가」를 센다. `key` 가 같으면 같은 구독이다. */
-export interface CountedAccount { key: string; status: UsageStatus; /** 모델별 한도의 모델 이름들 — 칸 이름에 쓴다. */ models: string[] }
+export interface CountedAccount { key: string; status: UsageStatus; /** 모델별 한도의 모델 이름들 — 칸 이름에 쓴다. */ models: string[]; /** 이 기기의 계정과 같은 구독일 수 있어 세지 않는 줄. */ twin?: boolean }
 
 export interface UsageBoard {
   usage: AllUsage;
@@ -39,10 +39,11 @@ export function sharedPools(b: UsageBoard, group: number | null, poolId: string,
     .sort((x, y) => at(x.id) - at(y.id)).map((p) => (p.harness === b.pools.find((q) => q.id === poolId)?.harness ? p.name : `${p.name} · ${serviceName(p.harness ?? '')}`));
 }
 
-export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate): string | null {
+export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate, twin = false): string | null {
   if (!row) return null;
   const same = sharedPools(b, row.group, poolId, true)[0];
-  const parts = [row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
+  const names = () => [...new Set(row.sources.map((s) => deviceName(s.device, b.here, t)))].join(', ');
+  const parts = [twin ? t('allUsage.maybeSame', { device: names() }) : row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
   return parts.length ? parts.join(' · ') : null;
 }
 
@@ -63,8 +64,29 @@ export const serverAccount = (b: UsageBoard, poolId: string | null, account: str
   return null;
 };
 
+export interface Twins { /** 「같은 구독일 수 있다」고 적을 줄. */ marked: ReadonlySet<UsageRow>; /** 그 가운데 세지 않을 줄. */ skipped: ReadonlySet<UsageRow> }
+
+/**
+ * 이 기기의 값이 서버에 없으면(올리기를 껐거나 첫 값이 가기 전) 같은 구독인지 견줄 번호가 없어, 다른 기기의 줄이 따로 선다.
+ * 이름만으로는 확실하지 않으니 합치지 않고, 이름이 같은 이 기기 계정의 수만큼만 셈에서 뺀다. 줄은 여유 있는 것부터 서 있어
+ * 앞에서부터 빼면 없는 여유를 있다고 하지 않는다.
+ */
+export function findTwins(unmatched: readonly (string | null | undefined)[], others: readonly UsageRow[]): Twins {
+  const left = new Map<string, number>();
+  for (const n of unmatched) { const name = n?.trim(); if (name) left.set(name, (left.get(name) ?? 0) + 1); }
+  const marked = new Set<UsageRow>();
+  const skipped = new Set<UsageRow>();
+  for (const r of others) {
+    const n = r.label === null ? undefined : left.get(r.label);
+    if (n === undefined) continue;
+    marked.add(r);
+    if (n > 0) { skipped.add(r); left.set(r.label!, n - 1); }
+  }
+  return { marked, skipped };
+}
+
 /** 다른 기기에만 있는 계정의 줄들. */
-export function RemoteRows({ board, pool, rows }: { board: UsageBoard; pool: UsagePoolView; rows: readonly UsageRow[] }) {
+export function RemoteRows({ board, pool, rows, twins }: { board: UsageBoard; pool: UsagePoolView; rows: readonly UsageRow[]; twins?: ReadonlySet<UsageRow> }) {
   const t = useT();
   const locale = useLocale();
   return (
@@ -78,7 +100,7 @@ export function RemoteRows({ board, pool, rows }: { board: UsageBoard; pool: Usa
         return (
           <UsageLine key={r.key} testId={`usage-remote-${r.key}`} name={name} title={name} status={r.status} until={r.until} limits={r.limits} readAt={r.readAt} readers={r.readers} now={board.now} here={board.here} why={why} failure={failure}
             busy={r.sources.some((s) => s.device.refresh?.state === 'reading')} sharedWith={sharedPools(board, r.group, pool.id)}
-            side={[sideOf(board, r, pool.id, t), r.notUpdated && r.readAt !== null && t('allUsage.notUpdated', { time: usageTime(r.readAt, board.now, locale, t) })].filter(Boolean).join(' · ') || null} />
+            side={[sideOf(board, r, pool.id, t, twins?.has(r)), r.notUpdated && r.readAt !== null && t('allUsage.notUpdated', { time: usageTime(r.readAt, board.now, locale, t) })].filter(Boolean).join(' · ') || null} />
         );
       })}
     </>
