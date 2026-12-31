@@ -366,6 +366,35 @@ describe('새로고침', () => {
     await press();
     await waitFor(() => expect(api.refreshProviderUsage).toHaveBeenCalledWith(['d1']));
   });
+  it('누른 직후의 한 줄은 60초 뒤 사라진다. 다시 누르면 그때부터 새로 세고, 시작하지 못했다는 줄은 남는다', async () => {
+    let fail = false;
+    setup(() => board('done'), { refreshProviderUsage: vi.fn(async () => { if (fail) throw new Error('x'); return { started: 0, devices: [{ operatorId: 'd1', state: 'done' }] }; }) });
+    render(<ProviderAccountsSettings />);
+    const control = await screen.findByTestId('ai-usage-refresh');
+    vi.useFakeTimers();
+    try {
+      const press = () => act(async () => { fireEvent.click(within(control).getByRole('button')); await vi.advanceTimersByTimeAsync(0); });
+      const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await press();
+      expect(screen.getByTestId('usage-press-note').textContent).toContain('방금 읽었다');
+      await pass(50_000);
+      await press();
+      await pass(50_000);
+      expect(screen.getByTestId('usage-press-note').textContent).toContain('방금 읽었다');
+      await pass(10_001);
+      expect(screen.queryByTestId('usage-press-note')).toBeNull();
+      fail = true;
+      await press();
+      await pass(120_000);
+      expect(screen.getByTestId('usage-press-note').textContent).toContain('새로고침을 시작하지 못했다');
+    } finally { vi.useRealTimers(); }
+  });
+  it('받을 값이 없는 기기만 답하면 「방금 읽었다」고 하지 않는다', async () => {
+    setup(() => payload([dev('d1', { refresh: ref('done'), pools: [{ ...pool('c1', 'work', [], 1), harness: 'codex' }] })]), { refreshProviderUsage: vi.fn(async () => ({ started: 0, devices: [{ operatorId: 'd1', state: 'done' }] })) });
+    render(<ProviderAccountsSettings />);
+    fireEvent.click(within(await screen.findByTestId('ai-usage-refresh')).getByRole('button'));
+    expect((await screen.findByTestId('usage-press-note')).textContent).toBe('지금 새로 읽을 수 있는 기기가 없다');
+  });
   it('시작하지 못하면 다시 시도할 수 있고, refresh 칸을 모르는 서버에는 보내지 않는다', async () => {
     setup(() => board('done'), { refreshProviderUsage: vi.fn(async () => { throw new Error('x'); }) });
     const { unmount } = render(<ProviderAccountsSettings />);

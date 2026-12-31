@@ -261,7 +261,7 @@ export interface RefreshBand { device: UsageDevice; kind: 'accounts' | 'all' | '
 export interface RefreshView { total: number; done: number; reading: boolean; bands: RefreshBand[]; outdated: UsageDevice[] }
 
 /** 받을 값이 없는 기기 — 아직 Claude 값만 올린다. 값이 하나라도 오면 저절로 세진다. */
-const nothingToRead = (d: UsageDevice) => d.pools.every((p) => p.harness !== 'claude-code' && p.accounts.length === 0);
+export const nothingToRead = (d: UsageDevice) => d.pools.every((p) => p.harness !== 'claude-code' && p.accounts.length === 0);
 const hasValue = (d: UsageDevice) => d.pools.some((p) => p.accounts.some((a) => a.readAt !== null));
 
 export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
@@ -280,7 +280,9 @@ export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
     if (state === 'reading') { out.reading = true; continue; }
     const all = d.pools.flatMap((p) => p.accounts);
     const count = all.filter((account) => readFailed({ device: d, account }, groups)).length;
-    const kind = state === 'done' ? (count === 0 ? null : count === all.length ? 'all' : 'accounts') : state;
+    // 로그인 풀린 계정은 다시 읽어도 새 값이 없다 — 그것을 뺀 나머지가 모두 실패면 이 기기에서 새로 읽은 것이 없다.
+    const readable = all.filter((a) => a.failure !== 'signed_out').length;
+    const kind = state === 'done' ? (count === 0 ? null : count === readable ? 'all' : 'accounts') : state;
     if (kind === null || kind === 'accounts') out.done += 1;
     // 끊긴 기기는 연결 머리가 「끊김」이라고 이미 적는다.
     if (kind && d.online) out.bands.push({ device: d, kind, count });
@@ -290,10 +292,12 @@ export function refreshView(u: AllUsage, local: LocalRead): RefreshView {
 
 /** 누른 직후의 한 줄. 진행이 보이면 말하지 않는다. */
 export type PressNote = 'noneOnline' | 'noneReadable' | 'justRead' | 'soon';
-export function pressNote(started: number, states: readonly (RefreshState | null)[], localRead: boolean): PressNote | null {
+export interface PressedDevice { state: RefreshState | null; /** 받을 값이 없는 기기 — 진행 수처럼 여기서도 세지 않는다. */ nothing: boolean }
+export function pressNote(started: number, pressed: readonly PressedDevice[], localRead: boolean): PressNote | null {
+  const states = pressed.filter((d) => !d.nothing).map((d) => d.state);
   if (states.some((s) => s === 'reading')) return null;
   const counted = states.filter((s) => s !== null && s !== 'offline' && s !== 'unsupported' && s !== 'off');
-  if (counted.length === 0) return localRead ? null : states.length > 0 && states.every((s) => s === 'offline') ? 'noneOnline' : 'noneReadable';
+  if (counted.length === 0) return localRead ? null : pressed.length > 0 && pressed.every((d) => d.state === 'offline') ? 'noneOnline' : 'noneReadable';
   if (started > 0) return null;
   return counted.every((s) => s === 'done') ? 'justRead' : 'soon';
 }

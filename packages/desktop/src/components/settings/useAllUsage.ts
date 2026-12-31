@@ -7,12 +7,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { Translate } from '../../i18n';
-import { parseAllUsage, pressNote, REREAD_GAP_MS, type AllUsage, type PressNote, type RefreshState } from '../../lib/allUsage';
+import { nothingToRead, parseAllUsage, pressNote, REREAD_GAP_MS, type AllUsage, type PressNote, type RefreshState } from '../../lib/allUsage';
 import { ApiError } from '../../lib/api';
 import { errorText } from '../../lib/errorText';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
 
+/** 누른 직후의 한 줄은 이만큼 지나면 맞지 않는 말이 된다. */
+const NOTE_MS = 60_000;
 const COLLAPSED = 'harkroom.usageNotice.collapsed';
 
 export interface AllUsageState {
@@ -48,8 +50,8 @@ export function expandUsageNotice(me: string | undefined): void {
 /** 실패 까닭. 서버가 답하지 않은 것은 「서버에 닿지 못했다」다. */
 export const saveReason = (e: unknown, t: Translate): string => (e instanceof ApiError ? errorText(e, t) : t('allUsage.unreachable'));
 
-const EMPTY = { usage: null, failed: false, confirmed: false, saving: false, saveError: null, note: null } as const;
-type Data = Pick<AllUsageState, 'usage' | 'failed' | 'confirmed' | 'saving' | 'saveError' | 'note'>;
+const EMPTY = { usage: null, failed: false, confirmed: false, saving: false, saveError: null, note: null, noteAt: 0 } as const;
+type Data = Pick<AllUsageState, 'usage' | 'failed' | 'confirmed' | 'saving' | 'saveError' | 'note'> & { /** 그 줄을 세운 때 — 같은 말이 다시 서도 새로 센다. */ noteAt: number };
 
 export function useAllUsage(): AllUsageState {
   const me = useActiveStore((s) => s.me?.id);
@@ -111,6 +113,14 @@ export function useAllUsage(): AllUsageState {
     return () => clearTimeout(id);
   }, [ends, read]);
 
+  // 시작하지 못했다는 줄은 [다시 시도]가 붙어 있으므로 남긴다.
+  const { note, noteAt } = data;
+  useEffect(() => {
+    if (!note || note === 'startFailed') return;
+    const id = setTimeout(() => setData((d) => (d.noteAt === noteAt ? { ...d, note: null } : d)), NOTE_MS);
+    return () => clearTimeout(id);
+  }, [note, noteAt]);
+
   const patch = (mine: object, next: (d: Data) => Data) => { if (mine === scope.current) setData(next); };
 
   const confirm = async () => {
@@ -139,12 +149,18 @@ export function useAllUsage(): AllUsageState {
     if (!target || !usageRef.current?.canRefresh || usageRef.current.needsNotice) return;
     const serverNow = Date.now() + skew.current;
     if (ids && usageRef.current.devices.some((x) => ids.includes(x.id) && x.refresh?.startedAt && serverNow < x.refresh.startedAt + REREAD_GAP_MS)) {
-      setData((d) => ({ ...d, note: 'soon' }));
+      setData((d) => ({ ...d, note: 'soon', noteAt: Date.now() }));
       return;
     }
     try {
       const out = await target.refreshProviderUsage(ids);
-      patch(mine, (d) => ({ ...d, note: pressNote(out.started, out.devices.map((x) => x.state as RefreshState), localRead) }));
+      patch(mine, (d) => ({
+        ...d, noteAt: Date.now(),
+        note: pressNote(out.started, out.devices.map((x) => {
+          const known = d.usage?.devices.find((y) => y.id === x.operatorId);
+          return { state: x.state as RefreshState, nothing: !!known && nothingToRead(known) };
+        }), localRead),
+      }));
       if (mine === scope.current) void read();
     } catch (e) {
       if (mine !== scope.current) return;
