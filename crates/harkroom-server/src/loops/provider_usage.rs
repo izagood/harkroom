@@ -1,7 +1,7 @@
 //! 구독 사용량(`provider_usage`)의 7일 보관 — 읽은 때부터 센다. 한 번도 못 읽은 줄은 처음 받은 때부터다.
 //!
 //! **늘 지운다.** 보존 정리([`super::retention`])는 `HARKROOM_RETENTION_DELETE=1` 이 없으면 세기만 하므로 거기에 넣지 않는다 —
-//! 이 표에는 계정 이름과 메일이 있다. 화면 읽기도 같은 7일을 따로 거른다(`core::provider_usage::MINE_SQL`).
+//! 이 표에는 (암호문으로) 계정 이름과 메일이 있다. 화면 읽기도 같은 7일을 따로 거른다(`core::provider_usage::MINE_SQL`).
 use super::{GateResult, run_gated};
 use sqlx::PgPool;
 use std::time::Duration;
@@ -18,9 +18,9 @@ pub const DELETE_SQL: &str = "delete from provider_usage \
      where read_at <= now() - interval '7 days' \
         or (read_at is null and first_seen_at <= now() - interval '7 days' and reported_at <= now() - interval '7 days')";
 /// 그동안은 이름과 비교용 값만 비운다.
-pub const BLANK_SQL: &str = "update provider_usage set label = null, same_key = null, failure = null, limits = '{}'::jsonb \
+pub const BLANK_SQL: &str = "update provider_usage set label_sealed = null, same_key = null, failure = null, limits = '{}'::jsonb \
      where read_at is null and first_seen_at <= now() - interval '7 days' \
-       and (label is not null or same_key is not null or failure is not null)";
+       and (label_sealed is not null or same_key is not null or failure is not null)";
 
 /// 지우거나 비운 줄 수.
 pub async fn prune(pool: &PgPool) -> Result<u64, sqlx::Error> {

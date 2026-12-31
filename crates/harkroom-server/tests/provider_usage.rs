@@ -1,4 +1,4 @@
-//! 구독 사용량(표 `provider_usage`, 마이그 340)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
+//! 구독 사용량(표 `provider_usage`, 마이그 340·341)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
 //! 도는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 이름·메일은 모두 지어낸 것이다.
 mod common;
 
@@ -57,6 +57,7 @@ async fn world() -> Option<World> {
         OperatorHub::new(),
         OpTiming::default(),
     );
+    core.usage_key.set(KEY).unwrap();
     let app = router(
         core.clone(),
         AuthPools {
@@ -341,6 +342,157 @@ async fn only_the_owner_reads_and_switches() {
     .await
     .unwrap();
     assert_eq!(leaked, 0);
+}
+
+/// 표의 모든 칸을 글로 — bytea 는 바이트 그대로 훑는다.
+async fn whole_table(w: &World) -> String {
+    let rows: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("select to_jsonb(u)::text, label_sealed from provider_usage u")
+            .fetch_all(&w.admin)
+            .await
+            .unwrap();
+    rows.iter()
+        .map(|(t, b)| {
+            format!(
+                "{t} {}",
+                String::from_utf8_lossy(b.as_deref().unwrap_or(&[]))
+            )
+        })
+        .collect()
+}
+
+/// 본인 화면에 보이는 이름들(기기 → 풀 → 계정 차례).
+fn names(v: &Value) -> Vec<Value> {
+    v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|d| d["pools"].as_array().unwrap())
+        .flat_map(|p| p["accounts"].as_array().unwrap())
+        .map(|a| a["label"].clone())
+        .collect()
+}
+
+async fn changes(w: &World) -> i64 {
+    sqlx::query_scalar("select count(*) from event_outbox where event->>'type' = 'usage.changed'")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_table_never_holds_a_plain_name() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pn-me", "member").await;
+    let d = w.device(&me, "pn-d").await;
+    w.pool_on(&d, "team").await;
+    assert!(w.send(&d, "team", json!([acct("a1", now_ms())])).await);
+    let raw = whole_table(&w).await;
+    let hex = hex::encode(LABEL);
+    assert!(raw.contains("label_sealed") && !raw.contains(LABEL) && !raw.contains(&hex));
+    assert_eq!(names(&w.mine("s-pn-me").await.1), [json!(LABEL)]);
+    // 평문을 받는 칸이 남아 있지 않다.
+    let plain: i64 = sqlx::query_scalar(
+        "select count(*) from information_schema.columns where table_name = 'provider_usage' and column_name = 'label'",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(plain, 0);
+}
+
+#[tokio::test]
+async fn without_the_server_key_the_name_is_empty() {
+    let Some(w) = world().await else { return };
+    let me = w.human("px-me", "member").await;
+    let d = w.device(&me, "px-d").await;
+    w.pool_on(&d, "team").await;
+    let now = now_ms();
+    let f = report("team", json!([acct("a1", now)]));
+    let r = parse(f.as_object().unwrap(), now).unwrap();
+    assert!(store(&w.write, &d, &r, None, now).await.unwrap());
+    assert!(!whole_table(&w).await.contains(LABEL));
+    let blank: bool = sqlx::query_scalar("select label_sealed is null from provider_usage")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert!(blank);
+    let (_, v, _) = w.mine("s-px-me").await;
+    assert_eq!(names(&v), [Value::Null]);
+    assert_eq!(
+        v["devices"][0]["pools"][0]["accounts"][0]["limits"]["weekly"]["usedPercent"], 75.0,
+        "이름만 비고 사용률은 남는다"
+    );
+    // 키가 없는 동안의 되풀이도 「바뀜」이 아니다. 키가 생기면 다음 보고에서 이름이 찬다.
+    assert!(!store(&w.write, &d, &r, None, now).await.unwrap());
+    assert!(store(&w.write, &d, &r, Some(&KEY), now).await.unwrap());
+    assert_eq!(names(&w.mine("s-px-me").await.1), [json!(LABEL)]);
+    // 다른 키로 봉한 이름은 오류가 아니라 빈 이름이다.
+    assert!(store(&w.write, &d, &r, Some(&[9; 32]), now).await.unwrap());
+    let (s, v, _) = w.mine("s-px-me").await;
+    assert_eq!((s, names(&v)), (StatusCode::OK, vec![Value::Null]));
+}
+
+#[tokio::test]
+async fn the_same_report_twice_tells_once() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pt-me", "member").await;
+    let d = w.device(&me, "pt-d").await;
+    w.pool_on(&d, "team").await;
+    let sealed = async || -> Vec<u8> {
+        sqlx::query_scalar("select label_sealed from provider_usage")
+            .fetch_one(&w.admin)
+            .await
+            .unwrap()
+    };
+    let mut a = acct("a1", now_ms());
+    assert!(w.send(&d, "team", json!([a])).await);
+    let first = sealed().await;
+    assert!(!w.send(&d, "team", json!([a])).await);
+    assert_ne!(first, sealed().await, "암호문은 달라졌다");
+    assert_eq!(changes(&w).await, 1);
+    // 이름이 정말 바뀌면 알린다.
+    a["label"] = json!("Org-Mint");
+    assert!(w.send(&d, "team", json!([a])).await);
+    assert_eq!(changes(&w).await, 2);
+}
+
+#[tokio::test]
+async fn a_name_moved_to_another_row_does_not_open() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pv-me", "member").await;
+    let (d1, d2) = (w.device(&me, "pv-d1").await, w.device(&me, "pv-d2").await);
+    for (d, p) in [(&d1, "team"), (&d1, "other"), (&d2, "team")] {
+        w.pool_on(d, p).await;
+    }
+    // 차례: (d1, other, a1) · (d1, team, a1) · (d1, team, a2) · (d2, team, a1)
+    w.send(&d1, "other", json!([acct("a1", now_ms())])).await;
+    w.send(
+        &d1,
+        "team",
+        json!([acct("a1", now_ms()), acct("a2", now_ms())]),
+    )
+    .await;
+    w.send(&d2, "team", json!([acct("a1", now_ms())])).await;
+    assert_eq!(names(&w.mine("s-pv-me").await.1), vec![json!(LABEL); 4]);
+    // (d1, team, a1) 의 암호문을 나머지 셋에 옮긴다 — 풀만·계정 자리만·기기만 다른 줄이다.
+    let moved = sqlx::query(
+        "update provider_usage u set label_sealed = s.label_sealed \
+           from provider_usage s join exec_credential c on c.id = s.credential_id and c.pool_name = 'team' \
+          where s.operator_id = $1::uuid and s.account_ref = 'a1' \
+            and (u.credential_id, u.operator_id, u.account_ref) <> (s.credential_id, s.operator_id, s.account_ref)",
+    )
+    .bind(&d1)
+    .execute(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(moved.rows_affected(), 3);
+    let (s, v, _) = w.mine("s-pv-me").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        names(&v),
+        [Value::Null, json!(LABEL), Value::Null, Value::Null]
+    );
 }
 
 #[tokio::test]
@@ -630,8 +782,8 @@ async fn an_old_reading_ends_seven_days_after_it_was_read() {
     // 한 번도 못 읽은 계정은 이름이 비고, 다시 올려도 이름이 돌아오지 않는다.
     w.send(&d, "team", json!([{"account": "never", "label": LABEL}]))
         .await;
-    let rows: Vec<(String, Option<String>)> =
-        sqlx::query_as("select account_ref, label from provider_usage")
+    let rows: Vec<(String, Option<Vec<u8>>)> =
+        sqlx::query_as("select account_ref, label_sealed from provider_usage")
             .fetch_all(&w.admin)
             .await
             .unwrap();
