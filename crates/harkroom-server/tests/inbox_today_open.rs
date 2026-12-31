@@ -534,3 +534,90 @@ async fn a_long_list_keeps_what_i_have_to_decide() {
     assert_eq!((items.len(), &body["truncated"]), (200, &json!(true)));
     assert_eq!(items[199]["kind"], "permission", "순서는 그대로 최신순이다");
 }
+
+/// 물음·실패 글은 부분 색인(349)에서 나이로 출발한다 — 경계의 줄이 빠지거나 더 서지 않는지 하나씩 이름을 붙여 보고, 옛 판정과도 견준다.
+#[tokio::test]
+async fn cards_and_failures_come_from_the_index_without_losing_any() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // 글마다 뿌리가 따로다(실패 글이 이웃 때문에 풀리지 않게). `inb` 는 내 인박스 줄 수, `lag` 은 글보다 늦게 든 시간.
+    exec(&pool, "
+      create table k(name text primary key, id uuid default gen_random_uuid(), root uuid default gen_random_uuid(),
+        ch text default 'c1', age interval, meta jsonb, gone boolean default false, inb int default 1, lag interval default '0', want boolean);
+      insert into k(name, age, meta, want) values
+        ('ask-new', '1 minute', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', true),
+        ('ask-just-in', '6 days 23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', true),
+        ('ask-just-out', '7 days 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-8d-in', '7 days 23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-8d-out', '8 days 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-to-me', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000a1\"}}}', true),
+        ('ask-to-other', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000b2\"}}}', false),
+        ('ask-answered', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"answeredWith\":\"y\"}}', false),
+        ('ask-closed', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"closedAt\":\"2026-01-01T00:00:00Z\"}}', false),
+        ('ask-null-answer', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"answeredWith\":null}}', true),
+        ('merge-in', '23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}},\"mergeDenial\":{}}', true),
+        ('merge-out', '24 hours 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}},\"mergeDenial\":{}}', false),
+        ('fail-in', '6 days 23 hours 50 minutes', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', true),
+        ('fail-out', '7 days 10 minutes', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', false),
+        ('report', '1 day', '{\"kind\":\"report\"}', false);
+      insert into k(name, age, meta, ch, gone, inb, lag, want) values
+        ('ask-deleted', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', true, 1, '0', false),
+        ('fail-deleted', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', true, 1, '0', false),
+        ('ask-hidden', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c2', false, 1, '0', false),
+        ('ask-not-in-my-inbox', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 0, '0', false),
+        ('fail-not-in-my-inbox', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', false, 0, '0', false),
+        ('ask-twice', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 2, '0', true),
+        ('fail-twice', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', false, 3, '0', true),
+        ('ask-late-inbox', '6 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 1, '5 days', true);
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select root, ('00000000-0000-0000-0000-0000000000' || ch)::uuid, '00000000-0000-0000-0000-0000000000a1', 'root', 'user', now() - age - interval '1 hour' from k;
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at, deleted_at)
+        select id, ('00000000-0000-0000-0000-0000000000' || ch)::uuid, root, '00000000-0000-0000-0000-0000000000b1', name, 'user', meta, now() - age, case when gone then now() end from k;
+      insert into inbox(account_id, message_id, reason, created_at, read_at)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention', now() - age + lag, now() from k, generate_series(1, inb);
+      insert into inbox(account_id, message_id, reason) select '00000000-0000-0000-0000-0000000000b2', id, 'mention' from k where inb = 0;").await;
+    let body = open_body(&pool, ME, true, true).await.unwrap();
+    let mut got: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["messageId"].as_str().unwrap())
+        .collect();
+    got.sort_unstable();
+    let want: Vec<(String, String)> =
+        sqlx::query_as("select id::text, name from k where want order by id::text")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let ids: Vec<&str> = want.iter().map(|w| w.0.as_str()).collect();
+    assert_eq!(got, ids, "{want:?}");
+    assert_eq!(reduced(&body), sorted(reference(&pool, ME, true).await));
+
+    // 보통 글이 많이 쌓이면 일반 계획에서도 부분 색인에서 출발한다(인박스의 글을 하나씩 읽지 않는다).
+    exec(&pool, "
+      insert into message(channel_id, thread_root_id, author_id, body, kind, created_at)
+        select '00000000-0000-0000-0000-0000000000c1', root, '00000000-0000-0000-0000-0000000000b1', 'x', 'user', now() - random() * interval '6 days'
+          from k, generate_series(1, 300);
+      insert into inbox(account_id, message_id, reason, created_at) select '00000000-0000-0000-0000-0000000000a1', id, 'mention', created_at from message where body = 'x';
+      analyze;").await;
+    let mut c = pool.acquire().await.unwrap();
+    for counts in [true, false] {
+        let name = format!("open_{counts}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "set plan_cache_mode = force_generic_plan; prepare {name} as {}",
+            harkroom_server::inbox_today::open_rows_sql(counts)
+        )))
+        .execute(&mut *c)
+        .await
+        .unwrap();
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "explain execute {name}('{ME}', true)"
+        )))
+        .persistent(false)
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("message_ask_failure_created_idx"), "{plan}");
+    }
+}

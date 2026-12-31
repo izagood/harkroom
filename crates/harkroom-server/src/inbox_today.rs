@@ -144,9 +144,9 @@ pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE
 /// 열린 것의 재료 — `$1` 계정(uuid), `$2` 사람인가. `counts` 면 진행·대기 스레드 수를 세는 줄까지 낸다.
 ///
 /// 계정의 인박스를 `message` 와 **통째로 잇지 않는다**(글이 쌓일수록 느려지고, 앱이 30초마다 부른다). 필요한 것만 짚는다:
-/// - `recent`: 물음·실패 글은 어차피 [`BLOCKED_STALE_AFTER`]·`ASK_STALE_AFTER` 안의 것만 목록에 선다. 인박스 줄은 글이 선 뒤에
-///   생기므로(`created_at` 은 둘 다 넣을 때의 `now()`) 인박스 시각으로 먼저 거르고, 하루를 더 봐 긴 트랜잭션의 어긋남을 덮는다.
-///   마지막 판정은 여전히 글의 `created_at` 이다.
+/// - `r`: 물음·실패 글은 어차피 [`BLOCKED_STALE_AFTER`]·`ASK_STALE_AFTER` 안의 것만 목록에 선다. 그래서 인박스가 아니라 **그 두 kind 만 담은
+///   부분 색인**(`message_ask_failure_created_idx`)에서 나이로 출발하고, 내 인박스에 든 글인지는 뒤에 본다 — 인박스에서 출발하면 최근 글을
+///   전부 하나씩 읽고 거의 다 버린다. kind 목록과 `deleted_at is null` 은 색인의 술어와 같아야 플래너가 고른다(두 자리를 함께 고친다).
 /// - `cand`: 인박스가 아니라 `thread_status` 에서 출발한다 — 막힌 스레드, 목록에 선 줄의 끝난 스레드(`staleHint`), (`counts` 면)
 ///   진행·대기 스레드. 그중 이 계정이 볼 수 있는 인박스 글이 든 것만 `st` 다
 ///   (`known` 은 목록에 선 물음·실패 글의 스레드라 이미 그렇다 — 다시 뒤지지 않는다).
@@ -162,15 +162,15 @@ fn open_ctes(counts: bool) -> String {
     };
     format!(
         "with mine as materialized (
-    select i.message_id, i.created_at from inbox i where i.account_id = $1::uuid
-  ), recent as materialized (
-    select distinct message_id from mine
-     where created_at > now() - greatest(interval '{ask_age}', interval '{denial_age}', interval '{blocked_age}') - interval '1 day'
+    select i.message_id from inbox i where i.account_id = $1::uuid
   ), r as materialized (
     select m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
            m.created_at, m.seq, m.meta
-      from recent join message m on m.id = recent.message_id join channel c on c.id = m.channel_id
-     where m.deleted_at is null and m.meta->>'kind' in ('ask', 'failure') and {vis}
+      from message m join channel c on c.id = m.channel_id
+     where m.deleted_at is null and (m.meta->>'kind') in ('ask', 'failure')
+       and m.created_at > now() - greatest(interval '{ask_age}', interval '{denial_age}', interval '{blocked_age}')
+       and exists (select 1 from inbox i where i.message_id = m.id and i.account_id = $1::uuid)
+       and {vis}
   ),
   asks as (
     select r.* from r
@@ -268,7 +268,8 @@ const DENIED_AT: &str = concat!(
 );
 
 /// 행마다 JS 가 `Date` 로 읽어 쓰는 값(밀리초로 버림)을 SQL 에서 미리 낸다: ISO 글자·epoch 밀리초·UTC 날짜 차.
-fn open_rows_sql(counts: bool) -> &'static str {
+/// 시험이 실행 계획을 보려고 `pub`.
+pub fn open_rows_sql(counts: bool) -> &'static str {
     static ITEMS: OnceLock<String> = OnceLock::new();
     static WITH_COUNTS: OnceLock<String> = OnceLock::new();
     let cell = if counts { &WITH_COUNTS } else { &ITEMS };
