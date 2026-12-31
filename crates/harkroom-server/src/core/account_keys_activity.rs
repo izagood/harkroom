@@ -106,8 +106,20 @@ const TOUCH: &str = concat!(
     crate::iso!("last_turn_at")
 );
 
+/// 턴 끝 보고의 상한. JSON 을 풀기 전에 본다. 모델 16줄을 다 채워도 몇 KB 다.
+pub const ACTIVITY_MAX_BYTES: usize = 64 * 1024;
+
 /// `POST /agent/activity`.
 pub async fn post_activity(State(st): State<Arc<KeysActivityState>>, req: Request) -> Response {
+    let (head, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, ACTIVITY_MAX_BYTES).await else {
+        return json_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "fst_err_ctp_body_too_large",
+            "Request body is too large",
+        );
+    };
+    let req = Request::from_parts(head, bytes.into());
     let (body, RequireAccount(me, _), _parts) =
         match crate::writes_settings::body_then::<RequireAccount>(req).await {
             Ok(v) => v,

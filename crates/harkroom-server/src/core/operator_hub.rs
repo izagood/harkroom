@@ -73,6 +73,7 @@ const SERVER_TYPES: &[&str] = &[
     "work.pulled",
     "work.nudge",
     "usage.upload",
+    "usage.refresh",
 ];
 const NO_RUNNER_ID: &[&str] = &[
     "hello",
@@ -96,6 +97,7 @@ const NO_RUNNER_ID: &[&str] = &[
     "account.pools",
     "usage.report",
     "usage.upload",
+    "usage.refresh",
     "assign",
     "unassign",
     "assign.synced",
@@ -627,6 +629,8 @@ struct LiveOperator {
     work_nudge: bool,
     /// hello 에 `usageReport: true` 가 있었는가 — 구독 사용량을 올릴 줄 알고 `usage.upload` 를 받는다. 새 연결은 hello 전까지 false.
     usage_report: bool,
+    /// hello 에 `usageRefresh: true` 가 있었는가 — 새로고침(`usage.refresh`)을 받을 줄 안다.
+    usage_refresh: bool,
     /// 이 연결이 「깨움으로 러너를 빌려 띄운다」고 알린 풀 에이전트(hello 의 `poolAgents` · `runner.parked`). 연결이 바뀌면 비운다.
     /// 알림일 뿐이다 — 그 에이전트가 이 오퍼레이터에 배정됐는지는 읽는 쪽이 `agent_assignment` 로 따로 본다.
     pool_agents: HashSet<String>,
@@ -879,6 +883,7 @@ impl OperatorHub {
                     wake_frames: false,
                     work_nudge: false,
                     usage_report: false,
+                    usage_refresh: false,
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
                     status: None,
@@ -1024,6 +1029,7 @@ impl OperatorHub {
                     entry.wake_frames = frame.get("wakeFrames") == Some(&Value::Bool(true));
                     entry.work_nudge = frame.get("workNudge") == Some(&Value::Bool(true));
                     entry.usage_report = frame.get("usageReport") == Some(&Value::Bool(true));
+                    entry.usage_refresh = frame.get("usageRefresh") == Some(&Value::Bool(true));
                     entry.pool_agents = frame
                         .get("poolAgents")
                         .and_then(Value::as_array)
@@ -1221,6 +1227,26 @@ impl OperatorHub {
             .get(operator_id)
             .filter(|e| e.hello_at.is_some())
             .map(|e| e.usage_report)
+    }
+
+    /// 새로고침을 받을 줄 아는 기기인가. 붙어 있지 않거나 아직 hello 가 없으면 모른다(`None`).
+    pub fn refreshes_usage(&self, operator_id: &str) -> Option<bool> {
+        self.lock()
+            .live
+            .get(operator_id)
+            .filter(|e| e.hello_at.is_some())
+            .map(|e| e.usage_report && e.usage_refresh)
+    }
+
+    /// 다시 재 달라고 보낸다 — hello 에 `usageRefresh: true` 를 밝힌 연결에만. 번호만 싣는다. 아니면 false.
+    pub fn send_usage_refresh(&self, operator_id: &str, n: i64) -> bool {
+        let frame = json!({ "type": "usage.refresh", "n": n });
+        match self.lock().live.get(operator_id) {
+            Some(e) if e.usage_report && e.usage_refresh => {
+                e.tx.send(OpOut::Text(frame.to_string())).is_ok()
+            }
+            _ => false,
+        }
     }
 
     /// 「사용량 올리기」 스위치 값을 보낸다 — hello 에 `usageReport: true` 를 밝힌 연결에만. 아니면 false.

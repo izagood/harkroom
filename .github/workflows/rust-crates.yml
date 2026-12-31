@@ -37,7 +37,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # 상자(샌드박스) 시험은 진짜 `bwrap` 으로 돈다. 우분투는 관리자가 아닌 프로그램의 이름공간을 막아 두므로 이 잡에서만 푼다.
+      - name: bubblewrap 설치
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: cargo fmt · clippy · test (crate 마다)
+        env:
+          # 상자가 안 뜨면 건너뛰지 않고 실패한다.
+          HARKROOM_BOX_TESTS: must
         run: |
           set -euo pipefail
           for m in crates/*/Cargo.toml; do

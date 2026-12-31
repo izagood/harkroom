@@ -12,27 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// 다음 턴을 바꾸는 이름(소문자). 대소문자를 가리지 않고 맞춘다.
-const PROTECTED_NAMES: &[&str] = &[
-    // `.codex`: codex 프로젝트 설정 폴더(security F1). 러너는 여기 아무것도 깔지 않는다.
-    ".claude",
-    ".opencode",
-    ".agents",
-    ".codex",
-    "claude.md",
-    "claude.local.md",
-    "agents.md",
-    "context.md",
-    ".mcp.json",
-    "opencode.json",
-    "opencode.jsonc",
-    // kilo 프로젝트 설정·지시 이름(7.8.17 실측 — 이 이름들이 읽혔다).
-    "kilo.json",
-    "kilo.jsonc",
-    ".kilo",
-    ".kilocode",
-    ".kilocoderules",
-];
+use harkroom_proto::protected_names::PROTECTED_NAMES;
 
 /// 러너가 스스로 까는 자리(`sync_skills`): `<이름>/skills/<slug>` 링크만 들어 있으면 우리 것이다. 이름은 글자 그대로 맞춘다.
 const RUNNER_SKILL_DIRS: &[&str] = &[".claude", ".agents"];

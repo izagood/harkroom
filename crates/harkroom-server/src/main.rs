@@ -3134,6 +3134,27 @@ async fn main() {
         }
         _ => None,
     };
+    // 에이전트의 역할(342) — 적기만 한다. 표·권한이 없으면 줄을 붙이지 않는다.
+    let agent_role_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::agent_role;
+            match write::missing_in(w, agent_role::PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: agent roles off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: agent roles off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // 이미 적힌 값을 사람이 가리는 길 — 권한이 없으면 기록은 읽히고 가리기만 `withhold_unavailable` 이다.
     if let Some(w) = &setting_delegate_write {
         use harkroom_server::core::setting_log;
@@ -6737,6 +6758,20 @@ async fn main() {
             core_routes.http.extend(sd.http);
             core_routes.sockets.extend(sd.sockets);
         }
+        // 에이전트의 역할 3줄(342).
+        if let Some(write) = agent_role_write {
+            let ar = harkroom_server::core::agent_role::routes(
+                harkroom_server::core::setting_delegate::DelegateState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(ar.router);
+            core_routes.http.extend(ar.http);
+            core_routes.sockets.extend(ar.sockets);
+        }
         // S5.4 — 역할 바꾸기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_role_write {
             let ar = harkroom_server::core::account_role::routes(
@@ -9062,6 +9097,21 @@ async fn spawn_loops(
             }
             Ok(m) => eprintln!("front: loop provider.usage off — missing privileges {m:?}"),
             Err(e) => eprintln!("front: loop provider.usage off — privilege check failed: {e}"),
+        }
+    }
+    // API 키 사용량 모으기와 90일 보관 — 스위치 없이 늘 돈다. 문지기 이름 `key.usage`.
+    {
+        use harkroom_server::{core::key_usage::PRIVILEGES, loops::key_usage};
+        match write::missing_in(&pool, PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                eprintln!("front: loop key.usage on");
+                key_usage::spawn(gate.clone(), pool.clone());
+            }
+            Ok(m) => eprintln!("front: loop key.usage off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: loop key.usage off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
         }
     }
     // decision 4 — avcs 투영(lease·커서·상태 줄). 문지기 이름 `projection`(줄이 없으면 `rust` — 돈다; 바인딩된 repo 가 없으면 할 일이 없다).

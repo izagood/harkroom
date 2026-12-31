@@ -97,6 +97,8 @@ pub struct OperatorCore {
     pub timing: OpTiming,
     /// 구독 사용량의 서버 키(`HARKROOM_MACHINE_ID_KEY`). 비어 있으면 계정 이름과 비교용 값을 저장하지 않는다.
     pub usage_key: std::sync::OnceLock<[u8; 32]>,
+    /// 지금 도는 사용량 새로고침(메모리에만).
+    pub usage_refresh: super::provider_usage::refresh::Refreshes,
     workers: Arc<AtomicUsize>,
 }
 
@@ -120,6 +122,7 @@ impl OperatorCore {
             hub,
             timing,
             usage_key: std::sync::OnceLock::new(),
+            usage_refresh: Default::default(),
             workers: Arc::new(AtomicUsize::new(0)),
         });
         spawn_version_writer(core.clone());
@@ -431,6 +434,10 @@ pub fn routes(
             super::provider_usage::set_upload,
         )
         .get("/accounts/me/provider-usage", super::provider_usage::mine)
+        .post(
+            "/accounts/me/provider-usage/refresh",
+            super::provider_usage::refresh::start,
+        )
         .put(
             "/accounts/me/provider-usage/notice",
             super::provider_usage::confirm_notice,
@@ -444,6 +451,7 @@ pub fn routes(
             super::operator_assign::delete_assignment,
         )
         .get("/accounts/agents", super::operator_stop::list_agents)
+        .get("/accounts/me/key-usage", super::key_usage::mine)
         .get("/accounts/agent-states", super::agent_activity::states)
         .get(
             "/accounts/agents/{id}/activity",

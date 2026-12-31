@@ -616,7 +616,7 @@ fn start_usage_poller(
     let poller = ClaudeUsagePoller::new(PollerOpts {
         root,
         pools_path,
-        measure: Box::new(move |dir| m.poller_measure(dir)),
+        measure: Box::new(move |dir, fresh| m.poller_measure(dir, fresh)),
         read_sign_in: Box::new(read_sign_in),
         now: Box::new(|| {
             std::time::SystemTime::now()
@@ -1355,10 +1355,12 @@ pub fn spawn_server_link(
             account_pools_removed,
             pool_harnesses,
             usage_report,
+            usage_refresh,
             ..
         } = &mut hello
         {
             *usage_report = can_report_usage.then_some(true);
+            *usage_refresh = can_report_usage.then_some(true);
             *pool_harnesses = Some(
                 crate::hello::pool_turn_harnesses(extra_on)
                     .map(str::to_string)
@@ -1512,6 +1514,11 @@ pub fn spawn_server_link(
         // 이 커뮤니티의 「사용량 올리기」 스위치. 꺼짐이면 이 줄을 지난 뒤로는 아무것도 올리지 않는다.
         if let harkroom_proto::p2::ServerToOperatorFrame::UsageUpload { enabled } = &frame {
             frame_usage.switched(*enabled);
+            return;
+        }
+        // 주인이 새로고침을 눌렀다. 번호만 온다 — 무엇을 재는지는 이 기기가 정한다.
+        if let harkroom_proto::p2::ServerToOperatorFrame::UsageRefresh { n } = &frame {
+            frame_usage.refresh(*n);
             return;
         }
         // X4b — 반납 알림: 그 에이전트의 자격 줄이 풀렸다. 풀 에이전트면 pull 주기를 기다리지 않고 곧 묻는다(잡을지는 서버가 다시 판정).

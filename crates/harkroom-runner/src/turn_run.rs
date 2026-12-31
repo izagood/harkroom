@@ -111,13 +111,14 @@ pub fn run_attempt<'a, L: RunnerLink>(
         }
         let s = src.build(true);
         let (transcript, _) = transcript_record_paths(harness, scrub.session_id, scrub.homes);
+        let mut records = Vec::new();
         let t = if late_records::handles(harness) {
             let window = TurnWindow {
                 session_id: scrub.session_id,
                 cwd: scrub.cwd,
                 since_ms: started_at_ms.unwrap_or(i64::MAX),
             };
-            let records = late_records::find(scrub.key, harness, scrub.homes, window);
+            records = late_records::find(scrub.key, harness, scrub.homes, window);
             late_records::scrub(scrub.key, &records, s.needles())
         } else {
             scrub_after_run(
@@ -143,7 +144,12 @@ pub fn run_attempt<'a, L: RunnerLink>(
         // PX0 — 이 시도의 토큰 합계를 같은 보고에 싣는다(측정만). 읽지 못하면 본문 없이 — 예전과 같은 요청이다.
         let tokens = started_at_ms
             .and_then(|since| {
-                crate::turn_tokens::read_turn_tokens(harness, transcript.as_deref(), since)
+                crate::turn_tokens::read_turn_tokens(
+                    harness,
+                    transcript.as_deref(),
+                    &records,
+                    since,
+                )
             })
             .map(|t| {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

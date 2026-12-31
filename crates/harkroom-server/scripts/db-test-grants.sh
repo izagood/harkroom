@@ -34,6 +34,14 @@ PROVIDER_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on provider_usage'
   'select, insert on provider_usage_notice'
 )
+# API 키 사용량(345) — `key_usage::PRIVILEGES`. 측정 줄은 읽는 칸만 준다(적기는 시험이 서버의 길로 한다).
+KEY_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on key_usage, key_usage_day'
+  'select, insert, delete on key_usage_seen'
+  'select, update on key_usage_cursor'
+  'select (id, kind, account_id, detail, created_at), insert on measure_event'
+  'update (deleted_at) on account'
+)
 # 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
 SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"
   'select, insert, update, delete on session_device_key'
@@ -292,6 +300,12 @@ SETTING_DELEGATE_GRANTS=(
   'insert on audit_log'
 )
 
+# 에이전트의 역할(342, `agent_role::PRIVILEGES`).
+AGENT_ROLE_GRANTS=(
+  'select, insert, update (closed_at, closed_by, close_reason) on agent_role'
+  'insert on audit_log'
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
@@ -301,6 +315,7 @@ grants_for() {
     account_side) echo ACCOUNT_SIDE_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     provider_usage) echo PROVIDER_USAGE_GRANTS ;;
+    key_usage) echo KEY_USAGE_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
@@ -357,6 +372,7 @@ grants_for() {
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
+    agent_role) echo AGENT_ROLE_GRANTS ;;
     setting_delegate) echo SETTING_DELEGATE_GRANTS ;;
     *) echo '' ;;
   esac
@@ -374,6 +390,7 @@ TESTS=(
   operator
   operator_device_key
   provider_usage
+  key_usage
   session_device_key
   direct_entrance
   loops
@@ -465,6 +482,7 @@ TESTS=(
   failure_repeat
   setting_automation
   setting_card
+  agent_role
   setting_delegate
   setting_log
   setting_pool
