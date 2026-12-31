@@ -704,7 +704,7 @@ fn now_ms() -> i64 {
 
 /// 사람이 로그인한 세션만. 익명은 401, 에이전트·기기 토큰은 403.
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다.
-fn person(auth: &Auth) -> Result<Account, Response> {
+pub(super) fn person(auth: &Auth) -> Result<Account, Response> {
     if auth.account.is_none() && auth.operator.is_none() {
         return Err(json_err(
             StatusCode::UNAUTHORIZED,
@@ -722,7 +722,7 @@ fn person(auth: &Auth) -> Result<Account, Response> {
     }
 }
 
-fn no_store(mut r: Response) -> Response {
+pub(super) fn no_store(mut r: Response) -> Response {
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r

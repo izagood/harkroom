@@ -13,6 +13,7 @@ pub mod bg_produce;
 pub mod delegation_deadline;
 pub mod delegation_stuck;
 pub mod failure_repeat;
+pub mod key_usage;
 pub mod mandate_idle;
 pub mod memory_daily;
 pub mod memory_embed;
@@ -40,7 +41,7 @@ use std::future::Future;
 pub const LOOP_LOCK_CLASS: i32 = 0x4c4f_4f50;
 
 /// 루프 이름 — advisory lock 의 키(`hashtext(name)`).
-pub const LOOP_NAMES: [&str; 19] = [
+pub const LOOP_NAMES: [&str; 20] = [
     "wake",
     "delegation.deadline",
     "automation",
@@ -64,6 +65,8 @@ pub const LOOP_NAMES: [&str; 19] = [
     "memory.embed",
     // 스위치 시험 판정(SW3, `loops::switch_trial`) — 장치 스위치가 켜져 있을 때만 뜬다.
     "switch.trial",
+    // API 키 사용량 모으기와 90일 보관(`loops::key_usage`).
+    "key.usage",
     // 구독 사용량의 7일 보관(`loops::provider_usage`).
     "provider.usage",
 ];

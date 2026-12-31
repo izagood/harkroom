@@ -171,6 +171,7 @@ pub mod invoke_gate;
 pub mod join_page;
 pub mod judge;
 pub mod judge_shadow;
+pub mod key_usage;
 pub mod late_report;
 pub mod leak_guard;
 pub mod lease_handed;

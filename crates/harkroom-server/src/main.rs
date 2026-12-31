@@ -9050,6 +9050,21 @@ async fn spawn_loops(
             Err(e) => eprintln!("front: loop provider.usage off — privilege check failed: {e}"),
         }
     }
+    // API 키 사용량 모으기와 90일 보관 — 스위치 없이 늘 돈다. 문지기 이름 `key.usage`.
+    {
+        use harkroom_server::{core::key_usage::PRIVILEGES, loops::key_usage};
+        match write::missing_in(&pool, PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => {
+                eprintln!("front: loop key.usage on");
+                key_usage::spawn(gate.clone(), pool.clone());
+            }
+            Ok(m) => eprintln!("front: loop key.usage off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: loop key.usage off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // decision 4 — avcs 투영(lease·커서·상태 줄). 문지기 이름 `projection`(줄이 없으면 `rust` — 돈다; 바인딩된 repo 가 없으면 할 일이 없다).
     {
         use harkroom_server::loops::projection as pj;

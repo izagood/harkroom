@@ -634,6 +634,32 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
   `pg_dump` 로 뜨는 곳이면 `--exclude-table-data=public.provider_usage` 로 내용을 뺄 수 있다. 다시 재면 생기는 값이다.
 - **복구**: 옛 시점으로 되돌렸으면 §3-D 를 따른다.
 
+## 6-5. API 키별·모델별 토큰 사용량 (`key_usage`)
+
+에이전트가 API 키로 쓴 토큰을 키 연결 × 모델 × 날(한국 시간)로 모아 **키 주인에게만** 보여 주는 기능이다. 마이그레이션 345 가 표를,
+346 이 임대 색인을 만든다. 하크룸에서 쓴 양만 세고, 「사용량 올리기」 스위치와 안내 확인과는 상관없이 센다.
+
+- **권한**: 쓰기 역할에 아래를 준다. 하나라도 없으면 이 기능만 꺼지고 서버 로그에 `front: loop key.usage off` 와 모자란 권한이 남는다.
+  준 뒤에는 서버를 다시 띄운다. 꺼져 있던 동안의 기록은 켠 뒤에 채워진다. 계정 삭제는 권한과 상관없이 된다.
+
+  ```sql
+  begin;
+  grant select, insert, update, delete on key_usage, key_usage_day to <쓰기 역할>;
+  grant select, insert, delete on key_usage_seen to <쓰기 역할>;
+  grant select, update on key_usage_cursor to <쓰기 역할>;
+  grant select (id, kind, account_id, detail, created_at) on measure_event to <쓰기 역할>;
+  commit;
+  ```
+
+  마지막 줄은 표 단위 SELECT 나 `pg_read_all_data` 가 이미 있으면 필요 없다. 화면은 읽기 역할로 읽으므로 읽기 역할에도 네 표의
+  SELECT 가 있어야 한다.
+- **채우기**: 턴 끝 토큰 기록(`measure_event`)을 30초마다 접어 넣는다. 화면에는 1~2분 늦게 보인다. 처음 켜지면 90일 전부터 여섯 시간씩
+  나눠 채운다. 그때 이미 지워진 키 연결의 기록은 주인을 확인할 수 없어 채우지 않는다. 어디까지 왔는지는 `select upto from key_usage_cursor;`.
+- **보관**: 90일. 한 시간마다 늘 지운다(`HARKROOM_RETENTION_DELETE` 와 무관). 지운 키의 기록도 같다. 계정을 지우면 바로 지운다.
+- **백업**: 물리 백업과 WAL 보관은 표 하나를 빼지 못하므로, 지운 기록도 그 백업이 지워질 때까지 남는다. 표에는 키 값도 키 연결 이름도
+  없고, 키 연결과 주인의 id·모델 이름·날짜·수만 있다.
+- **복구**: 옛 시점으로 되돌리면 그 뒤에 지운 계정의 줄이 계정과 함께 돌아온다. 90일이 지난 줄은 서버가 뜨면 다시 지워진다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:
