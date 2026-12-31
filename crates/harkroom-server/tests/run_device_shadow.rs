@@ -1,8 +1,14 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+mod common;
+
+use axum::http::Method;
+use harkroom_server::auth::AuthPools;
+use harkroom_server::core::events::Hub;
 use harkroom_server::core::mcp::msg_post::answer_call;
 use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
 use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
@@ -14,6 +20,7 @@ use harkroom_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::sync::Arc;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
     let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
@@ -212,7 +219,7 @@ async fn each_line_kind_names_its_devices() {
     let all = [a.as_str(), b.as_str(), theirs.as_str()];
     use Verdict::*;
 
-    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 어디서도 돈 적이 없으면 배정 기기, 돈 적이 있으면 거기서 돈 기록이 있어야 한다.
+    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 어디서 돌았든 배정 기기다.
     let fresh = agent(&pool, "rds-fresh", &me).await;
     assert_eq!(got(&pool, &fresh, false, &all).await, [None, None, None]);
     assign(&pool, &fresh, &a, &me).await;
@@ -221,11 +228,6 @@ async fn each_line_kind_names_its_devices() {
         [Some(Same), None, None]
     );
     ran(&pool, &fresh, &b, &me, "rds-ran-fresh-b").await;
-    assert_eq!(
-        got(&pool, &fresh, false, &all).await,
-        [Some(Unknown), None, None]
-    );
-    ran(&pool, &fresh, &a, &me, "rds-ran-fresh").await;
     assert_eq!(
         got(&pool, &fresh, false, &all).await,
         [Some(Same), None, None]
@@ -360,10 +362,8 @@ async fn each_line_kind_names_its_devices() {
         got(&pool, &ag, false, &all).await,
         [None, None, Some(WouldStopForeign)]
     );
-    // 기기 없는 옛 로그인 줄: 배정 기기에서 돈 기록이 있어야 그 기기로 본다.
+    // 기기 없는 옛 로그인 줄: 거기서 돈 기록이 없어도 배정 기기다.
     assign(&pool, &ag, &a, &me).await;
-    assert_eq!(got(&pool, &ag, false, &[&a]).await, [Some(Unknown)]);
-    ran(&pool, &ag, &a, &me, "rds-ran-a").await;
     assert_eq!(got(&pool, &ag, false, &all).await, [Some(Same), None, None]);
     added_by(&pool, &ag, &local, None).await;
     assert_eq!(
@@ -372,10 +372,15 @@ async fn each_line_kind_names_its_devices() {
     );
     drop_line(&pool, &ag, &local).await;
 
-    // codex 의 `default` 는 두 기기에 있어도 돌던 배정 기기 하나다.
+    // codex 의 `default` 는 두 기기에 있어도 돌던 배정 기기 하나다. 다른 기기에서만 돌았으면 모름이다.
     let d = pool_line(&pool, &a, "codex", "default").await;
     present(&pool, &d, &b, "1").await;
     put_line(&pool, &ag, &d, &me).await;
+    assert_eq!(
+        got(&pool, &ag, false, &all).await,
+        [Some(Unknown), None, None]
+    );
+    ran(&pool, &ag, &a, &me, "rds-ran-a").await;
     assert_eq!(got(&pool, &ag, false, &all).await, [Some(Same), None, None]);
 
     // 끈 에이전트는 나오지 않는다.
@@ -500,6 +505,134 @@ async fn turned_on_a_new_agent_claims_its_first_work() {
     assert!(claim(&b).await.is_none());
     assert!(claim(&a).await.is_some(), "the first of two new agents");
     assert!(claim(&a).await.is_some(), "the second of two new agents");
+}
+
+/// 기기 `old` 를 실제 등록 길(등록 코드 → claim 의 `replaces`)로 다시 등록한다. 새 기기 id. `tag` 는 `owner` 의 로그인 토큰으로 쓴다.
+async fn register_again(pool: &PgPool, owner: &str, old: &str, tag: &str) -> String {
+    run(
+        pool,
+        "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+        &[&hash_token(tag), owner],
+    )
+    .await;
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
+    let core = OperatorCore::new(
+        pool.clone(),
+        write.clone(),
+        Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
+        Hub::new(),
+        OperatorHub::new(),
+        OpTiming::default(),
+    );
+    let auth = AuthPools {
+        read: pool.clone(),
+        write: Some(write),
+    };
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let base = format!("http://{}", common::serve(router(core, auth, cors)).await);
+    let bearer = format!("Bearer {tag}");
+    let post = async |path: &str, body: Value| {
+        let head = [
+            ("content-type", "application/json"),
+            ("authorization", bearer.as_str()),
+        ];
+        let (s, _, b) = common::send(&base, Method::POST, path, &head, &body.to_string()).await;
+        assert!(s.is_success(), "{path}: {s} {b}");
+        serde_json::from_str::<Value>(&b).unwrap()
+    };
+    let code = post("/operators/register-codes", json!({})).await["code"].clone();
+    let body = json!({ "code": code, "name": tag, "replaces": old });
+    let made = post("/operators/claim", body).await;
+    assert_eq!(made["replaced"]["operatorId"], old);
+    made["operator"]["id"].as_str().unwrap().to_owned()
+}
+
+/// 돈 기록은 옛 기기에만 있다 — 배정을 옮기거나 기기를 다시 등록해도 에이전트는 새 기기에서 시작해야 한다.
+/// 이름이 `default` 인 codex 풀만 다르다: 옮긴 기기에서는 닫혀 있고, 다시 등록한 같은 기기에서는 이어진다.
+#[tokio::test]
+async fn an_agent_follows_its_assignment_to_a_new_or_registered_again_device() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdm-me").await;
+    let other = human(&pool, "rdm-other").await;
+    let (a, b) = (
+        device(&pool, &me, "rdm-a").await,
+        device(&pool, &me, "rdm-b").await,
+    );
+    let theirs = device(&pool, &other, "rdm-theirs").await;
+    // 줄을 정하지 않은 에이전트 · 기기가 안 적힌 로그인 줄 · codex `default` 풀.
+    let bare = agent(&pool, "rdm-bare", &me).await;
+    let login = agent(&pool, "rdm-login", &me).await;
+    let codex = agent(&pool, "rdm-codex", &me).await;
+    let local = one(
+        &pool,
+        "select id::text from exec_credential where kind = 'local' and operator_id is null",
+        &[],
+    )
+    .await;
+    let d = pool_line(&pool, &a, "codex", "default").await;
+    present(&pool, &d, &b, "1").await;
+    present(&pool, &d, &theirs, "1").await;
+    for (ag, line) in [(&login, &local), (&codex, &d)] {
+        let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+        run(&pool, set, &[ag]).await;
+        put_line(&pool, ag, line, &me).await;
+    }
+    let agents = [&bare, &login, &codex];
+    let runs = async |d: &str| {
+        let mut out = vec![];
+        for ag in agents {
+            // 견주는 기록과 켰을 때의 판정이 같은 답을 내는지도 `got` 이 본다.
+            got(&pool, ag, false, &[d]).await;
+            out.push(run_device::admits(&pool, ag, d).await.unwrap());
+        }
+        (out[0], out[1], out[2])
+    };
+    for (i, ag) in agents.into_iter().enumerate() {
+        assign(&pool, ag, &a, &me).await;
+        ran(&pool, ag, &a, &me, &format!("rdm-ran-{i}")).await;
+    }
+    assert_eq!(runs(&a).await, (true, true, true));
+    assert_eq!(runs(&b).await, (false, false, false));
+
+    // 배정을 다른 내 기기로 옮긴다.
+    for ag in agents {
+        assign(&pool, ag, &b, &me).await;
+    }
+    assert_eq!(runs(&a).await, (false, false, false));
+    assert_eq!(runs(&b).await, (true, true, false), "moved");
+    // 남의 기기로 옮기면 어느 것도 서지 않는다.
+    for ag in agents {
+        assign(&pool, ag, &theirs, &me).await;
+    }
+    assert_eq!(runs(&theirs).await, (false, false, false));
+
+    // 돌던 기기를 두 번 잇달아 다시 등록한다 — 사이에 돈 기록은 없다.
+    for ag in agents {
+        assign(&pool, ag, &a, &me).await;
+    }
+    let a2 = register_again(&pool, &me, &a, "rdm-again-1").await;
+    let a3 = register_again(&pool, &me, &a2, "rdm-again-2").await;
+    // 다시 등록한 기기가 그 풀을 알리기 전에는 근거가 없다.
+    assert_eq!(runs(&a3).await, (true, true, false));
+    present(&pool, &d, &a3, "1").await;
+    assert_eq!(runs(&a3).await, (true, true, true), "registered again");
+    assert_eq!(runs(&a2).await, (false, false, false));
+    assert_eq!(runs(&a).await, (false, false, false));
+
+    // 돈 적 없는 기기를 다시 등록해도 `default` 풀은 열리지 않는다.
+    for ag in agents {
+        assign(&pool, ag, &b, &me).await;
+    }
+    let b2 = register_again(&pool, &me, &b, "rdm-again-3").await;
+    present(&pool, &d, &b2, "1").await;
+    assert_eq!(runs(&b2).await, (true, true, false));
 }
 
 /// 그 기기에 갈 깨움이 있나.
