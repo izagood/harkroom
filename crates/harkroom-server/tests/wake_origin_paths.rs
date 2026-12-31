@@ -302,7 +302,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
         // (`CLEAR_WAIT_SQL`) 하나. 감시로 깨우기 직전에 몫이 남았는지 보는 읽기(`WATCH_SHARE_SQL`) 넷. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
-        ("src/core/wake_origin.rs", 40, 3, 2),
+        ("src/core/wake_origin.rs", 43, 3, 2),
         // 계획 단계 담당의 빈 턴을 채운다 — 임대(`FILL_LEASE_SQL`) 하나, 깨움(`FILL_WAKE_SQL`) 하나. 나머지는 읽기와 권한 목록.
         ("src/core/step_work.rs", 8, 2, 0),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
