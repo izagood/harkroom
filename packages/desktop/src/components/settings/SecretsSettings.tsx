@@ -588,6 +588,7 @@ function useExplain() {
         case 'not_own_agent': return t('secrets.errNotOwnAgent');
         case 'secret_expired': return t('secrets.errExpired');
         case 'not_assigned': return t('secrets.errNotAssigned');
+        case 'operator_not_allowed': return t('secrets.errDevice');
         default: break;
       }
       if (err.status === 403) return t('secrets.errForbidden');
@@ -828,9 +829,9 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   }, [secret.id]);
   useEffect(() => { void load(); }, [load]);
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, why?: (e: unknown) => string | null) => {
     setBusy(true); setError(null);
-    try { await fn(); await load(); await onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+    try { await fn(); await load(); await onChanged(); } catch (e) { setError(why?.(e) ?? explain(e)); } finally { setBusy(false); }
   };
   const handle = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
   const nameOf = useNames();
@@ -965,7 +966,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
               onGive={() => void run(async () => {
                 await getController().putSecretGrant(secret.id, { agentId, channelId: null, operator });
                 setAgentId('');
-              })}
+              }, (e) => (accounts[agentId]?.disabled && e instanceof ApiError && e.code === 'operator_not_allowed' ? t('secrets.errDeviceAgentOff') : null))}
             />
           )}
         </div>
@@ -1095,6 +1096,7 @@ function accessText(t: ReturnType<typeof useT>, r: SecretAccessView): string {
     grant_suspended: t('secrets.why.suspended'), secret_expired: t('secrets.why.expired'), rate_limited: t('secrets.why.rateLimited'),
     lease_invalid: t('secrets.why.lease'), not_own_agent: t('secrets.why.notOwnAgent'), owner_inactive: t('secrets.why.ownerInactive'),
     step_up_required: t('secrets.why.stepUp'),
+    operator_not_allowed: t('secrets.why.deviceNotRunning'), device_check_failed: t('secrets.why.deviceUnchecked'), key_device: t('secrets.why.keyDevice'),
   };
   return t('secrets.accessDenied', { why: (r.reason && known[r.reason]) ?? r.reason ?? '?' });
 }

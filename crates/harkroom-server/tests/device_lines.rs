@@ -384,6 +384,152 @@ async fn refusal(
         .unwrap()
 }
 
+/// 도는 기기를 줄에서 정하면 책임자의 어느 기기에 있는 풀이든 넣어지고, 목록·[추가] 근거도 그 셈을 따른다.
+#[tokio::test]
+async fn turned_on_a_pool_on_any_device_of_the_owner_can_join() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write_url =
+        std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL").unwrap_or_else(|_| url.clone());
+    let admin = PgPool::connect(&url).await.unwrap();
+    let w = PgPool::connect(&write_url).await.unwrap();
+
+    let owner = human(&admin, "ol-owner").await;
+    let other = human(&admin, "ol-other").await;
+    let base = operator(&admin, &owner, "ol-base").await;
+    let spare = operator(&admin, &owner, "ol-spare").await;
+    let gone = operator(&admin, &owner, "ol-gone").await;
+    let foreign = operator(&admin, &other, "ol-foreign").await;
+    let bot = agent(&admin, "ol-bot", &owner, &base).await;
+    let on_spare = pool_line_own(&admin, &spare, "ol-spare-pool", "claude-code").await;
+    present(&admin, &on_spare, &spare).await;
+    let on_gone = pool_line_own(&admin, &gone, "ol-gone-pool", "claude-code").await;
+    present(&admin, &on_gone, &gone).await;
+    run(
+        &admin,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&gone],
+    )
+    .await;
+    // 내 풀이지만 남의 기기에만 있다고 적힌 것, 남의 풀.
+    let strayed = pool_line_own(&admin, &spare, "ol-strayed", "claude-code").await;
+    present(&admin, &strayed, &foreign).await;
+    let foreign_pool = pool_line_own(&admin, &foreign, "ol-foreign-pool", "claude-code").await;
+    present(&admin, &foreign_pool, &foreign).await;
+    let codex = pool_line_own(&admin, &spare, "default", "codex").await;
+    present(&admin, &codex, &spare).await;
+
+    let usable = async || -> bool {
+        let text: String = sqlx::query_scalar(ec::allow_list_sql(true, true))
+            .bind(&owner)
+            .bind(false)
+            .bind(&bot)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let rows = v.as_array().unwrap();
+        rows.iter().find(|r| r["id"] == on_spare.as_str()).unwrap()["usable"] == true
+    };
+    let places = async |viewer: &str, manage: bool| {
+        let m = harkroom_server::core::exec_line_status::material(&admin, &bot, viewer, manage)
+            .await
+            .unwrap()
+            .unwrap();
+        harkroom_server::core::exec_line_status::pool_devices(&m, true)
+    };
+    let not_here = "pool_not_on_device";
+
+    // ── 꺼짐: 배정·허용 밖 기기의 풀은 넣지 못한다.
+    assert!(!add_hits(&w, &owner, &bot, &on_spare, true).await);
+    assert_eq!(
+        refusal(&w, &owner, &bot, &on_spare, true, true).await,
+        not_here
+    );
+    assert_eq!(places(&owner, false).await, serde_json::json!([base]));
+    run(
+        &admin,
+        "insert into agent_exec_credential (agent_id, credential_id, added_by, position) values ($1::uuid, $2::uuid, $3::uuid, 0)",
+        &[&bot, &on_spare, &owner],
+    )
+    .await;
+    assert!(!usable().await);
+
+    // ── 켬.
+    harkroom_server::core::run_device::enable(admin.clone());
+    assert!(usable().await);
+    run(
+        &admin,
+        "delete from credential_presence where credential_id = $1::uuid",
+        &[&on_spare],
+    )
+    .await;
+    assert!(!usable().await);
+    present(&admin, &on_spare, &spare).await;
+    run(
+        &admin,
+        "delete from agent_exec_credential where agent_id = $1::uuid",
+        &[&bot],
+    )
+    .await;
+    assert!(add_hits(&w, &owner, &bot, &on_spare, true).await);
+    // 폐기된 기기·남의 기기에만 있는 풀, 배정 기기에 없는 codex 기본 풀은 그대로 거절한다.
+    for cred in [&on_gone, &strayed, &codex] {
+        assert!(!add_hits(&w, &owner, &bot, cred, true).await);
+        assert_eq!(refusal(&w, &owner, &bot, cred, true, true).await, not_here);
+    }
+    present(&admin, &codex, &base).await;
+    assert!(add_hits(&w, &owner, &bot, &codex, true).await);
+    // 주인 조건은 그대로다.
+    for (actor, cred, want) in [
+        (&owner, &foreign_pool, "not_credential_owner"),
+        (&other, &on_spare, "not_agent_owner"),
+        (&other, &foreign_pool, "not_agent_owner"),
+    ] {
+        assert!(!add_hits(&w, actor, &bot, cred, true).await);
+        assert_eq!(refusal(&w, actor, &bot, cred, true, true).await, want);
+    }
+    // [추가] 근거 — 책임자에게는 폐기 안 된 자기 기기 전부, 관리자에게는 전처럼 배정 ∪ 더한 기기만.
+    let mine = sorted(vec![base.clone(), spare.clone()]);
+    assert_eq!(places(&owner, false).await, serde_json::json!(mine));
+    assert_eq!(places(&other, true).await, serde_json::json!([base]));
+}
+
+/// 기기 빼기는 비밀 허락 주기·다시 승인과 줄을 선다 — 그쪽이 허용 줄을 확인하고 커밋하기 전에는 줄이 빠지지 않는다.
+#[tokio::test]
+async fn removing_a_device_waits_for_a_grant_being_given() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let owner = human(&admin, "rl-owner").await;
+    let base = operator(&admin, &owner, "rl-base").await;
+    let extra = operator(&admin, &owner, "rl-extra").await;
+    let bot = agent(&admin, "rl-bot", &owner, &base).await;
+    for lines in [false, true] {
+        run(
+            &admin,
+            "insert into agent_operator_allow (agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[&bot, &extra, &owner],
+        )
+        .await;
+        let mut giving = admin.begin().await.unwrap();
+        harkroom_server::core::grant_keep::lock(&mut giving, &bot)
+            .await
+            .unwrap();
+        let mut removing = Box::pin(remove_with(&admin, &bot, &extra, lines));
+        let wait = std::time::Duration::from_millis(300);
+        assert!(tokio::time::timeout(wait, &mut removing).await.is_err());
+        assert_eq!(devices(&admin, &bot).await.len(), 2);
+        giving.commit().await.unwrap();
+        assert_eq!(removing.await.unwrap(), Ok(()));
+        assert_eq!(devices(&admin, &bot).await, vec![base.clone()]);
+    }
+}
+
 /// X6a — 단계 고르기 판(`tier`)은 풀 줄의 기기를 「첫 기기」(`operator_id`)가 아니라 「있음」 줄로, 주인을 줄의 주인으로 본다.
 /// 꺼짐 판은 그대로다. 문장을 직접 고르므로 스위치(프로세스 전역)를 켜지 않는다.
 #[tokio::test]

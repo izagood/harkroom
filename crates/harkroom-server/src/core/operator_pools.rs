@@ -13,6 +13,7 @@
 //! - 오퍼레이터는 **제 줄만** 세운다: 줄의 `operator_id` 는 인증된 연결의 오퍼레이터 id 이고, 폐기된 오퍼레이터에는 세우지 않는다.
 //!   만든 사람은 그 오퍼레이터의 주인으로 적는다. 한 오퍼레이터의 풀 줄은 [`MAX_OPERATOR_POOL_ROWS`] 개까지다.
 //! - **목록에서 빠진 것만으로는 지우지 않는다.** 잠시 못 읽은 것일 수 있고, 지우면 허용 목록에서도 같이 빠져 에이전트가 막힌다.
+//!   도는 기기를 줄에서 정하면 끝까지 읽은 목록에서 빠진 풀을 「지금 없음」으로 적고, 다시 올라오면 되살린다([`PRESENCE_ABSENT_SQL`]).
 //!   기기에 없는 풀은 턴 길에서 오퍼레이터가 받지 않는다(`combo_pool_unknown`).
 //! - **사람이 기기에서 지운 풀**은 오퍼레이터가 `accountPoolsRemoved` 에 따로 싣는다([`forget_removed`]). 그 기기의 있음 줄을 거두고,
 //!   폐기되지 않은 다른 기기에 하나도 남지 않을 때만 풀 줄을 지운다(에이전트 할당이 같이 빠진다). 꺼져 있는 기기도 있는 것으로 센다.
@@ -24,7 +25,7 @@
 //! - 로그에 풀 이름을 적지 않는다.
 use super::agent_exec_credential::POOL_ANSWER_HARNESSES;
 use super::exec_credential::pool_name_ok;
-use super::operator_hub::OperatorHub;
+use super::operator_hub::{Frame, OperatorHub};
 use crate::write::{AuditEntry, record_audit};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -499,6 +500,84 @@ async fn forget_and_tell(write: &PgPool, operator_id: &str, removed: &[(String, 
     }
 }
 
+/// 끝까지 읽은 목록에 없는 풀(`$2` = 하네스, `$3` = 그 하네스의 이름들)을 이 기기(`$1`)에 「지금 없음」으로 — 쓸 수 있는 계정도 용량도 0.
+/// 줄은 지우지 않는다: 다시 보고되면 [`PRESENCE_UPSERT_SQL`] 이 되살리고, 사람이 정한 쓰는 차례도 그대로다. `seen_at` 은 마지막으로 본 때로 둔다.
+pub const PRESENCE_ABSENT_SQL: &str = "update credential_presence p set usable = 0, capacity = 0 \
+       from exec_credential c \
+      where c.id = p.credential_id and c.kind = 'pool' and p.operator_id = $1::uuid \
+        and c.pool_harness = $2::text and not (c.pool_name = any($3::text[])) \
+        and (p.usable is distinct from 0 or p.capacity is distinct from 0)";
+
+/// 보고에서 빠진 풀을 「지금 없음」으로 적는다. 끝까지 읽지 못한 하네스는 건드리지 않는다([`super::pool_shadow::known_pools`]).
+async fn mark_absent(
+    write: &PgPool,
+    operator_id: &str,
+    known: &super::pool_shadow::Known,
+) -> Result<(), sqlx::Error> {
+    for (harness, names) in known {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        sqlx::query(PRESENCE_ABSENT_SQL)
+            .bind(operator_id)
+            .bind(harness)
+            .bind(names)
+            .execute(write)
+            .await?;
+    }
+    Ok(())
+}
+
+/// 보고 하나를 적는다 — 사람이 지운 풀을 거두고, 빠진 풀은 「지금 없음」으로, 올라온 풀은 「있음」으로.
+/// 「지금 없음」은 도는 기기를 줄에서 정할 때만 적는다.
+async fn take_report(
+    write: &PgPool,
+    forget: bool,
+    harnesses: &[&'static str],
+    operator_id: &str,
+    frame: &Map<String, Value>,
+) {
+    if forget {
+        let removed = removed_pools_for(frame, harnesses);
+        forget_and_tell(write, operator_id, &removed).await;
+    }
+    let pools = reported_pools_for(frame, harnesses);
+    let known = if super::run_device::on() && super::msg_read::is_uuid(operator_id) {
+        super::pool_shadow::known_pools(frame, harnesses)
+    } else {
+        Default::default()
+    };
+    if pools.is_empty() && known.is_empty() {
+        return;
+    }
+    let sizes = |h: &str, n: &str| reported_presence(frame, h, n);
+    let before = super::exec_credential_push::present(write, operator_id).await;
+    if let Err(e) = mark_absent(write, operator_id, &known).await {
+        presence_failed(&e);
+    }
+    let made = record_sized(write, operator_id, &pools, &sizes, MAX_OPERATOR_POOL_ROWS).await;
+    // 줄 세우기가 실패했어도 앞에서 「지금 없음」이 된 것은 알린다.
+    if made.is_ok() || !known.is_empty() {
+        super::exec_credential_push::appeared(write, operator_id, before).await;
+    }
+    let Ok(made) = made else {
+        eprintln!("core: operator pool report write failed");
+        return;
+    };
+    for id in made {
+        record_audit(
+            write,
+            AuditEntry {
+                action: "exec.credential.reported",
+                actor_id: None,
+                actor_handle: None,
+                target: Some(&id),
+                ip: None,
+                detail: json!({ "kind": "pool", "operatorId": operator_id }),
+            },
+        )
+        .await;
+    }
+}
+
 /// 일꾼을 띄운다 — 허브의 hello·`account.pools` 프레임을 받아 적는다. 권한이 없으면 이 기능만 끈다.
 pub fn spawn(write: PgPool, hub: OperatorHub) {
     let mut frames = hub.subscribe_frames();
@@ -528,11 +607,32 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
         let mut seen: HashMap<String, Instant> = HashMap::new();
         // 연결마다 마지막 hello 의 `poolHarnesses`(C2) — `account.pools` 다시 올림에는 그 칸이 없다. 없으면 옛 기본만.
         let mut caps: HashMap<String, Vec<&'static str>> = HashMap::new();
+        // 간격 안에 온 다시 올림의 마지막 것. 도는 기기를 줄에서 정하면 버리지 않고 간격이 지난 뒤 본다 — 버리면 빠졌다가 곧
+        // 돌아온 풀이 다음 hello 까지 「지금 없음」으로 남는다.
+        let mut late: HashMap<String, (Instant, Frame)> = HashMap::new();
         loop {
-            let (operator_id, frame) = match frames.recv().await {
-                Ok(f) => f,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+            let due = late.values().map(|(at, _)| *at).min();
+            let wait = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into());
+            let (operator_id, frame) = tokio::select! {
+                got = frames.recv() => match got {
+                    Ok(f) => f,
+                    // 놓친 프레임이 들고 있던 것보다 새것일 수 있다.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        late.clear();
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                () = wait, if due.is_some() => {
+                    let now = Instant::now();
+                    let Some(id) = late.iter().find(|(_, (at, _))| *at <= now).map(|(id, _)| id.clone()) else {
+                        continue;
+                    };
+                    let Some((_, frame)) = late.remove(&id) else {
+                        continue;
+                    };
+                    (id, frame)
+                }
             };
             if !is_pool_report(&frame) {
                 continue;
@@ -540,8 +640,14 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             if frame.get("type").and_then(Value::as_str) != Some("hello")
                 && !rereport_due(&mut seen, &operator_id, Instant::now())
             {
+                if super::run_device::on()
+                    && let Some(last) = seen.get(&operator_id)
+                {
+                    late.insert(operator_id, (*last + REREPORT_MIN_GAP, frame));
+                }
                 continue;
             }
+            late.remove(&operator_id);
             let is_hello = frame.get("type").and_then(Value::as_str) == Some("hello");
             let harnesses = if is_hello {
                 let reported = reported_pool_harnesses(&frame);
@@ -550,36 +656,7 @@ pub fn spawn(write: PgPool, hub: OperatorHub) {
             } else {
                 turn_pool_harnesses(caps.get(&operator_id).map(Vec::as_slice))
             };
-            if forget {
-                let removed = removed_pools_for(&frame, &harnesses);
-                forget_and_tell(&write, &operator_id, &removed).await;
-            }
-            let pools = reported_pools_for(&frame, &harnesses);
-            if pools.is_empty() {
-                continue;
-            }
-            let sizes = |h: &str, n: &str| reported_presence(&frame, h, n);
-            let before = super::exec_credential_push::present(&write, &operator_id).await;
-            match record_sized(&write, &operator_id, &pools, &sizes, MAX_OPERATOR_POOL_ROWS).await {
-                Ok(made) => {
-                    super::exec_credential_push::appeared(&write, &operator_id, before).await;
-                    for id in made {
-                        record_audit(
-                            &write,
-                            AuditEntry {
-                                action: "exec.credential.reported",
-                                actor_id: None,
-                                actor_handle: None,
-                                target: Some(&id),
-                                ip: None,
-                                detail: json!({ "kind": "pool", "operatorId": operator_id }),
-                            },
-                        )
-                        .await;
-                    }
-                }
-                Err(_) => eprintln!("core: operator pool report write failed"),
-            }
+            take_report(&write, forget, &harnesses, &operator_id, &frame).await;
         }
     });
 }

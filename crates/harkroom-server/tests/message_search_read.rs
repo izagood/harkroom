@@ -9,6 +9,8 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 use std::time::Duration;
 
+mod common;
+
 const NOW: Duration = Duration::ZERO;
 const LONG: Duration = Duration::from_secs(60);
 
@@ -45,6 +47,7 @@ async fn db() -> Option<Db> {
         return None;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    common::old_search::restore(&pool).await;
     let account = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     let outsider = text(&pool, account, &["sr_out"]).await;
     let insider = text(&pool, account, &["sr_in"]).await;
@@ -359,7 +362,7 @@ async fn the_switch_moves_search_and_moves_it_back() {
     let b = binds("compass", &db.outsider);
     assert_eq!(source(), Source::Message);
     assert_eq!(fetch_rows(&db.pool, &b).await.unwrap().len(), 1);
-    enable(&db.pool, Some("table"), true).await;
+    enable(&db.pool, Some("table"), true, false).await;
     assert_eq!(source(), Source::Table);
     assert_eq!(fetch_rows(&db.pool, &b).await.unwrap().len(), 0);
     use_source(Source::Message);
@@ -413,7 +416,7 @@ async fn an_unready_table_keeps_the_old_search() {
         async move {
             let reasons = not_ready(&db.pool).await.unwrap().join("; ");
             assert!(reasons.contains(why), "{why}: {reasons}");
-            enable(&db.pool, Some("table"), true).await;
+            enable(&db.pool, Some("table"), true, false).await;
             assert_eq!(source(), Source::Message, "{why}");
             let b = binds("harbor", &db.outsider);
             assert_eq!(fetch_rows(&db.pool, &b).await.unwrap().len(), 1);
@@ -437,8 +440,9 @@ async fn an_unready_table_keeps_the_old_search() {
         (Some("on"), true),
         (None, true),
         (Some(""), true),
+        (Some("message"), true),
     ] {
-        enable(&db.pool, switch, worker).await;
+        enable(&db.pool, switch, worker, false).await;
         assert_eq!(source(), Source::Message, "{switch:?} {worker}");
     }
 
@@ -475,7 +479,7 @@ async fn an_unready_table_keeps_the_old_search() {
         .await
         .unwrap();
     let b = binds("harbor", &db.outsider);
-    enable(&reader, Some("table"), true).await;
+    enable(&reader, Some("table"), true, false).await;
     assert_eq!(source(), Source::Message);
     assert!(not_ready(&reader).await.unwrap()[0].contains("missing privileges"));
     assert_eq!(fetch_rows(&reader, &b).await.unwrap().len(), 1);
@@ -484,7 +488,7 @@ async fn an_unready_table_keeps_the_old_search() {
     let grant = "grant select on message_search, message_search_queue, message_search_copy to";
     assert!(doc.contains(grant));
     run(format!("{grant} \"{role}\"")).await;
-    enable(&reader, Some("table"), true).await;
+    enable(&reader, Some("table"), true, false).await;
     assert_eq!(source(), Source::Table);
     assert_eq!(fetch_rows(&reader, &b).await.unwrap().len(), 1);
     reader.close().await;

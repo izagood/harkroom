@@ -324,7 +324,7 @@ impl TurnSecrets {
 }
 
 /// 실제 `after_run` — 이 턴의 **모든** 기록 경로([`turn_record_paths`](crate::turn_launch::turn_record_paths): 기록 파일과
-/// `<sessionId>/`)를 [`TurnSecrets`] 의 바늘(결과 접기·턴 뒤 글과 같은 목록)과, 기록 안에 이름표와 함께 적힌 러너 링크 비밀
+/// 옆 폴더)를 [`TurnSecrets`] 의 바늘(결과 접기·턴 뒤 글과 같은 목록)과, 기록 안에 이름표와 함께 적힌 러너 링크 비밀
 /// ([`labeled_needles`](crate::link_secrets::labeled_needles))로 가린다. 임대가 끝나기 전에 불려야 한다
 /// (`attempt_once` 가 그 순서를 지킨다).
 pub fn scrub_after_run(

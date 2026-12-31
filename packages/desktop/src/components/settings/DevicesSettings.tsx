@@ -23,6 +23,8 @@ import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
 import { useMcpLogins } from './McpServerLogin';
+import { UploadSwitch } from './UploadSwitch';
+import { expandUsageNotice, useAllUsage } from './useAllUsage';
 import { DeviceWaitNote } from './DeviceWaitNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
@@ -101,6 +103,12 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const startupIssue = useActiveStore((s) => s.operatorStartupIssue);
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
   const localAvailable = hasOperatorLocalSurface();
+  const all = useAllUsage();
+  /**
+   * 등록 전의 두 줄. 안내를 아직 확인하지 않은 사람에게만 낸다 — 서버는 「기능이 꺼짐」과 「이미 확인함」을 같은 값(거짓)으로 답해
+   * 등록 전에는 둘을 가를 수 없고, 꺼진 서버에서 올린다고 말하면 거짓말이 된다.
+   */
+  const uploadsAfterRegister = all.usage?.needsNotice === true;
   /** 모든 기기를 보는 사람인가 — 목록은 서버가 이미 걸렀고, 여기서는 제목과 안내만 가른다. */
   const seesAll = hasCapability(me, 'operator.manage');
 
@@ -273,6 +281,14 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     siblings: list ?? [], onRenamed: (u: OperatorView) => renamed(op.id, u), onOpenSection,
     lines: lines && deviceLines(lines, op.id),
     onRemoveLine: (line: ExecCredentialRow) => askRemove({ line }),
+    upload: (() => {
+      // 관리자가 보는 남의 기기에는 스위치가 없다.
+      const device = op.ownerAccountId === me?.id ? all.usage?.devices.find((d) => d.id === op.id) : undefined;
+      return device && all.usage ? (
+        <UploadSwitch device={device} needsNotice={all.usage.needsNotice} onChange={(on) => all.setUpload(op.id, on)}
+          onShowNotice={onOpenSection && (() => { expandUsageNotice(me?.id); onOpenSection('claude-accounts'); })} />
+      ) : null;
+    })(),
   });
   const againItem: MenuItem = { label: t('devices.again.open'), detail: t('devices.again.detail'), onSelect: () => setConfirmingAgain(true) };
 
@@ -295,7 +311,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       )}
       {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
 
-      {adding && <AddDevicePanel onClose={onCloseAdd} />}
+      {adding && <AddDevicePanel onClose={onCloseAdd} uploads={uploadsAfterRegister} />}
 
       <SettingBox title={t('devices.here')}>
         <div data-testid="this-device" data-state={!localAvailable ? 'unavailable' : local.kind}>
@@ -311,10 +327,14 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
               : (
                 <SettingRow
                   label={t(local.kind === 'none' ? 'devices.notRegistered' : 'devices.unknown')}
-                  note={[
+                  note={(() => {
+                    const lead = [
                     local.kind === 'unknown' ? local.reason : null,
                     canRegister ? (startFailed || registerFailed || local.kind !== 'none' ? null : t('devices.notRegisteredNote')) : me?.role === 'guest' ? t('devices.guestNote') : t('devices.noCapNote'),
-                  ].filter(Boolean).join(' · ') || undefined}
+                  ].filter(Boolean).join(' · ') || undefined;
+                    return canRegister && uploadsAfterRegister && local.kind === 'none'
+                      ? <>{lead}<span data-testid="usage-before-here" className="mt-1 block">{t('usageUpload.registerHere')}</span></> : lead;
+                  })()}
                 >
                   {/* 시작·등록이 실패했으면 위 띠의 단추만 둔다 — 같은 일을 하는 단추가 둘이 되지 않게. */}
                   {canRegister && !startFailed && !registerFailed && (
@@ -404,7 +424,7 @@ function ErrorBand({ title, note, testId, children }: { title: string; note: str
  * 다른 컴퓨터를 등록하는 칸. 코드는 서버가 메모리에만 5분 들고 있고 한 번 쓰면 사라진다 — 그래서 지금만 보인다고 적는다.
  * 명령도 글자로 보인다: 복사가 막힌 곳에서도 옮겨 적을 수 있어야 한다.
  */
-function AddDevicePanel({ onClose }: { onClose(): void }) {
+function AddDevicePanel({ onClose, uploads }: { onClose(): void; /** 등록하면 사용량을 올리게 되는가. */ uploads: boolean }) {
   const t = useT();
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -429,7 +449,7 @@ function AddDevicePanel({ onClose }: { onClose(): void }) {
       <SettingRow
         testId="device-add-panel"
         label={t('devices.otherComputer')}
-        note={t('devices.otherComputerNote')}
+        note={uploads ? <>{t('devices.otherComputerNote')}<span data-testid="usage-before-other" className="mt-1 block">{t('usageUpload.registerOther')}</span></> : t('devices.otherComputerNote')}
         below={(code || error) ? (
           <div className="space-y-2">
             {error && <p role="alert" className="text-danger">{error}</p>}
@@ -464,7 +484,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
 }
 
 /** 기기 한 줄 — 이름·배정된 에이전트 수·디스크·연결, ⋯ 메뉴, 펼친 칸. */
-function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines, extraItems = [], onRenamed, onRemove, onRemoveLine, onOpenSection }: {
+function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines, upload, extraItems = [], onRenamed, onRemove, onRemoveLine, onOpenSection }: {
   op: OperatorView;
   caps: OperatorCapabilities | null;
   /** 여기에 배정된 에이전트. 못 읽었으면 null — 수를 적지 않는다. */
@@ -473,6 +493,8 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
   siblings: OperatorView[];
   isHere?: boolean;
   lines: ExecCredentialRow[] | null;
+  /** 「사용량 올리기」 칸. 내 기기에만 있다. */
+  upload?: ReactNode;
   extraItems?: MenuItem[];
   onRenamed(updated: OperatorView): void;
   onRemove?(): void;
@@ -556,7 +578,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
         </div>
         {draft !== null && <RenameForm op={op} siblings={siblings} draft={draft} onDraft={setDraft} onRenamed={onRenamed} onClose={() => setDraft(null)} />}
         {open && (
-          <DeviceDetail op={op} caps={caps} agents={agents} seesAll={seesAll} isHere={isHere} lines={lines} onRemoveLine={onRemoveLine} onOpenSection={onOpenSection} />
+          <DeviceDetail op={op} caps={caps} agents={agents} seesAll={seesAll} isHere={isHere} lines={lines} upload={upload} onRemoveLine={onRemoveLine} onOpenSection={onOpenSection} />
         )}
       </div>
     </div>
@@ -624,9 +646,10 @@ function RenameForm({ op, siblings, draft, onDraft, onRenamed, onClose }: {
 
 const NAMES_SHOWN = 3;
 
-function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, onRemoveLine, onOpenSection }: {
+function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, upload, onRemoveLine, onOpenSection }: {
   op: OperatorView; caps: OperatorCapabilities | null; agents: AgentView[] | null; seesAll: boolean; isHere: boolean;
   lines: ExecCredentialRow[] | null;
+  upload?: ReactNode;
   onRemoveLine(row: ExecCredentialRow): void;
   onOpenSection?: (id: SectionId) => void;
 }) {
@@ -640,6 +663,7 @@ function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, onRemoveLine, 
   const agentName = (a: AgentView) => a.displayName || a.handle;
   return (
     <div className="min-w-0 basis-full break-keep border-t border-border pt-3 [overflow-wrap:anywhere]" data-testid={`device-detail-${op.id}`}>
+      {upload}
       <h4 className={head}>{t('devices.services')}</h4>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid={`operator-caps-${op.id}`}>
         {services === null ? <span className="text-meta text-fg-muted">{t(op.online ? 'devices.servicesUnknown' : 'devices.servicesOffline')}</span>

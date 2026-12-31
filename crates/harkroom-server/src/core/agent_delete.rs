@@ -230,6 +230,7 @@ pub(super) async fn delete_in(
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
     super::use_grant_revoke::revoke_agent(&mut *tx, id, by_id).await?;
+    super::agent_role::close_on_delete(&mut *tx, id, by_id).await?;
     // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
     let keys_deleted = super::exec_key_remove::drop_for_agent(&mut *tx, id).await?;
     let (a, s) = pics.unwrap_or((None, None));

@@ -96,17 +96,19 @@ pub const HUMAN_CARD_KEYS: [&str; 6] = [
 /// - `chatApproval`: 사람이 글로 쓴 「승인」에 대한 결과·거절·안내(그 사람이 링크를 붙여 다시 쓴다).
 /// - `permissionUserDecision`: 소유자 아닌 사람이 권한을 승인했음을 소유자에게 알림(소유자가 거둘 수 있다).
 /// - `operatorOutdated`: 오퍼레이터 판이 낮음(사람이 앱을 올린다).
+/// - `runDevice`: 에이전트가 새 기기에서 돌 수 있게 됐음(사람이 원하지 않으면 줄을 뺀다).
 /// - `failureAlert`: 되풀이된 실패로 에이전트를 부르지 못했음(사람이 살핀다 — `core/failure_call.rs`).
 ///
 /// 머지 결과 줄(`merge`)·PR 감시(`prWatch`)·자격 넘김·모델/자격 설정·누름 기록 같은 알림 줄은 누를 것이 없어 `work` 다.
 /// 머지 **거절**은 카드(`mergeDenial`·`ask`)라 카드 규칙으로 `human` 이다.
-pub const ACTIONABLE_SYSTEM_KEYS: [&str; 7] = [
+pub const ACTIONABLE_SYSTEM_KEYS: [&str; 8] = [
     "secretNotice",
     "planStall",
     "skillSlug",
     "chatApproval",
     "permissionUserDecision",
     "operatorOutdated",
+    "runDevice",
     "failureAlert",
 ];
 

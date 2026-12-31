@@ -12,31 +12,29 @@ import { join } from 'node:path';
 const src = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'settings', 'AgentsSettings.tsx'), 'utf8');
 
 describe('에이전트 상세 묶음 (UX ⑨b)', () => {
-  it('Model·Effort 칸은 실행 묶음 안에 있다', () => {
-    // 실행 탭은 두 절이다(재설계 AG7) — 모델·Effort 는 그 가운데 「모델」 절에 선다.
-    const run = src.indexOf("title={t('agents.run.modelSection.title')}");
-    const perm = src.indexOf("title={t('agents.permissions.title')}");
-    const model = src.indexOf('<ModelPicker');
-    const effort = src.indexOf("aria-label={t('agents.run.effort')}");
-    expect(run).toBeGreaterThan(0);
-    expect(perm).toBeGreaterThan(run);
-    for (const at of [model, effort]) {
-      expect(at).toBeGreaterThan(run);
-      expect(at).toBeLessThan(perm);
+  it('Model·Effort 칸은 한 벌이고, 모델 절과 연결 목록 아래의 접힌 칸이 같이 쓴다', () => {
+    const fields = src.indexOf('const modelFields = (');
+    const group = src.indexOf('const modelGroup = (');
+    expect(fields).toBeGreaterThan(0);
+    for (const at of [src.indexOf('<ModelPicker'), src.indexOf("aria-label={t('agents.run.effort')}")]) {
+      expect(at).toBeGreaterThan(fields);
+      expect(at).toBeLessThan(group);
     }
+    expect(src.indexOf('defaultModel={modelFields}')).toBeGreaterThan(group);
+    // 연결마다 모델을 고르는 서버에서는 맨 위 모델 절을 그리지 않는다.
+    expect(src).toContain('(!selected || !lineModels) && modelGroup');
   });
 
   it('모델 절은 하네스가 맨 위다 — 하네스 → 모델 → effort', () => {
     const head = src.indexOf("title={t('agents.run.modelSection.title')}");
     const harness = src.indexOf("aria-label={t('agents.run.harness')}", head);
-    const model = src.indexOf('<ModelPicker', head);
-    const effort = src.indexOf("aria-label={t('agents.run.effort')}", head);
+    const fields = src.indexOf('{modelFields}', head);
     const lines = src.indexOf("title={t('agents.run.title')}");
     expect(head).toBeGreaterThan(0);
     expect(harness).toBeGreaterThan(head);
-    expect(model).toBeGreaterThan(harness);
-    expect(effort).toBeGreaterThan(model);
-    // 자격 목록 절은 따로 선다 — 모델 절의 세 칸이 그 절 안으로 들어가지 않는다.
-    expect(lines).toBeGreaterThan(effort);
+    expect(fields).toBeGreaterThan(harness);
+    expect(src.indexOf("aria-label={t('agents.run.effort')}")).toBeGreaterThan(src.indexOf('<ModelPicker'));
+    // 자격 목록 절은 따로 선다.
+    expect(lines).toBeGreaterThan(fields);
   });
 });

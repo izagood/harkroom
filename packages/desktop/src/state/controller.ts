@@ -1409,6 +1409,10 @@ export class Controller {
       case 'operator.changed':
         store.set({ operatorsRevision: store.operatorsRevision + 1 });
         break;
+      /** 내 기기의 사용량·「사용량 올리기」·안내 확인·새로고침이 바뀌었다. 무엇이 바뀌었는지 보지 않고 다시 읽게만 한다(기기 id 가 없을 수도 있다). */
+      case 'usage.changed':
+        store.set({ usageRevision: store.usageRevision + 1 });
+        break;
     }
   }
 
@@ -3670,9 +3674,11 @@ export class Controller {
    */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
-    harness?: string | null,
+    harness?: string | null, credentialId?: string | null,
   ): Promise<void> {
-    const row = await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
+    const row = credentialId
+      ? await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, null, credentialId)
+      : await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
     this.applyThreadAgentModel(rootId, agentId, row);
   }
 
@@ -4195,6 +4201,9 @@ export class Controller {
     return this.api.deleteGrant(accountId, capability, scope);
   }
   deleteGrantById(accountId: string, grantId: string): Promise<void> { return this.api.deleteGrantById(accountId, grantId); }
+  agentRole(agentId: string) { return this.api.agentRole(agentId); }
+  putAgentRole(agentId: string, body: Parameters<ApiClient['putAgentRole']>[1]) { return this.api.putAgentRole(agentId, body); }
+  revokeAgentRole(agentId: string) { return this.api.revokeAgentRole(agentId); }
   listUseGrants(agentId: string) { return this.api.listUseGrants(agentId); }
   previewUseGrant(agentId: string, body: Parameters<ApiClient['previewUseGrant']>[1]) { return this.api.previewUseGrant(agentId, body); }
   createUseGrant(agentId: string, body: Parameters<ApiClient['createUseGrant']>[1]) { return this.api.createUseGrant(agentId, body); }

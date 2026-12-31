@@ -1926,9 +1926,10 @@ export interface FailureMeta {
     credentialId?: string;
     /**
      * 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳.
+     * `missing` 은 그 연결의 모델을 아직 고르지 않은 것이고 `model` 이 없다.
      * `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지 않은 것일 때만 있다.
      */
-    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent'; holdsTier?: true };
+    modelMismatch?: { connection: string; model?: string; from: 'key' | 'thread' | 'agent' | 'missing'; holdsTier?: true };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -2096,6 +2097,8 @@ export interface ThreadAgentModelView {
   stale: boolean;
   /** 에이전트의 **지금** 하네스. `stale` 일 때 "하네스가 X 로 바뀌어…" 를 말하는 재료다. */
   currentHarness: AgentHarness;
+  /** 이 모델을 쓸 연결. null 이면 연결을 정하지 않은 모델이고, 칸이 없으면 옛 서버다. */
+  credentialId?: string | null;
 }
 
 /**
@@ -2326,7 +2329,13 @@ export interface InboxTodayOpenItem {
   permissionOptions?: { id: string; label: string; recommended?: true }[];
   /** blocked 가운데 실패 글일 때만. `code` 는 러너가 붙인 표지, `retryable` 은 다시 부르면 풀릴 수 있나. 적히지 않았으면 null. */
   failure?: { code: string | null; retryable: boolean | null };
-  /** 실패 글일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
+  /** permission 일 때만 — 이 카드의 스레드나 같이 기다리는 스레드 가운데 다른 일이 없어 멈춘 곳이 있나. 칸이 없으면 모른다(옛 서버·못 읽음). */
+  stopped?: boolean;
+  /** permission 일 때만 — 같은 요청으로 이 카드를 같이 기다리는 다른 스레드(카드와 같은 채널). 제목도 첫 글도 없으면 수만 센다. */
+  alsoThreads?: { threadRootId: string; threadTitle?: { agent: string | null; manual: string | null }; threadExcerpt?: string }[];
+  /** blocked 가운데 시간이 지나 닫힌 허락일 때만. `createdAt` 은 닫힌 때, `question` 은 청한 것이다. */
+  lapsedPermission?: { kind: string; reason: string | null };
+  /** 실패 글이나 닫힌 허락일 때만 — 내가 지금 이 스레드에서 이 에이전트를 부를 수 있나. 까닭은 싣지 않는다. */
   canInvoke?: boolean;
   /** 실패 글일 때만 — 그 뒤 내가 이 에이전트를 불렀다가 호출 범위에 막힌 마지막 때. 막힌 적이 없으면 칸이 없다. */
   callDeniedAt?: string;
@@ -3485,6 +3494,16 @@ export type WsServerEvent =
   | { type: 'saved.changed'; messageId: string; state: 'open' | 'done' | null; accountId: string }
   /** 오퍼레이터가 등록·폐기·접속·단절됐다(스펙 2026-09-20 §4). 목록을 다시 읽으라는 신호다. */
   | { type: 'operator.changed'; operatorId: string; audience: 'all' | string[] }
+  /**
+   * 내 기기의 구독 사용량이나 「사용량 올리기」가 바뀌었다. **신호뿐이다** — 값과 이름은 싣지 않고 기기 주인에게만 간다.
+   * 화면은 `GET /accounts/me/provider-usage` 를 다시 부른다. 올리기 전 안내를 확인했을 때(`noticeConfirmed`)는 기기 하나의 일이
+   * 아니라서 `operatorId` 가 없다.
+   */
+  | { type: 'usage.changed'; operatorId: string; uploadSwitched?: true; audience: string[] }
+  | { type: 'usage.changed'; operatorId?: undefined; noticeConfirmed: true; audience: string[] }
+  /** 새로고침이 시작됐다(`asked`·`offline`)거나 기기 하나의 새로고침이 바뀌었다(`state`). 화면은 다시 부르기만 하면 된다. */
+  | { type: 'usage.changed'; operatorId?: undefined; refresh: { n: number; asked: string[]; offline: string[] }; audience: string[] }
+  | { type: 'usage.changed'; operatorId: string; refresh: { n: number; state: string }; audience: string[] }
   /** 에이전트의 배정이 바뀌었다(§3). 화면은 그 에이전트 하나만 다시 읽는다. */
   | { type: 'agent_assignment.changed'; agentId: string; audience: 'all' }
   /** grant 나 역할이 바뀌었다(§6). 그 계정의 화면 게이트가 다시 서야 한다. */
@@ -4754,6 +4773,7 @@ export const MEMORY_ITEMS_WARN_COUNT = 180;
 export const JOURNAL_EXPIRING_WINDOW = 5;
 
 export * from './permissions.js';
+export * from './agentRole.js';
 export * from './useGrants.js';
 export * from './passwordRule.js';
 export * from './toolRules.js';

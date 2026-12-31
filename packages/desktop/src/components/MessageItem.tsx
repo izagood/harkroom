@@ -30,6 +30,7 @@ import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
+import { sameRequestOf } from './SameRequest';
 import { A2uiView } from './A2uiView';
 import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
 import { useElsewhereState } from '../lib/elsewhereStates';
@@ -53,7 +54,7 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { credRouteBody, systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -230,7 +231,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const grantPause = isSystem ? readGrantPause(message.meta) : null;
   const pauseCard = grantPause !== null && grantPause.ownerId === myId;
   // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
-  const shownBody = ownerAsk || settingAsk || pauseCard || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  const shownBody = ownerAsk || settingAsk || pauseCard || bodyRepeatsHarnessError(message) ? ''
+    : credRouteBody(message, bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t));
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -1321,7 +1323,8 @@ function AudienceBadge({ message }: { message: MessageRow }) {
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const ask = readAskMeta(message.meta);
   const toHandle = useActiveStore((s) => (ask?.to.kind === 'account' ? s.accounts[ask.to.accountId]?.handle ?? null : null));
-  if (!ask || !isAskOpen(ask)) return null;
+  // 다른 스레드의 카드를 기다리는 줄은 여기서 정할 수 없다.
+  if (!ask || !isAskOpen(ask) || sameRequestOf(message.meta)) return null;
 
   const forMe = ask.to.kind === 'human' ? myId != null : ask.to.accountId === myId;
   // 화살표는 문구가 진다 — **방향을 말하는 기호**라 이름과 떨어지면 뜻을 잃는다.

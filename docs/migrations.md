@@ -79,8 +79,8 @@ create index concurrently if not exists t_x_idx on t (x);
 
 ### GIN 인덱스·생성 칼럼이 있는 표
 
-`message` 는 `search`(본문에서 만드는 `generated … stored` 칼럼)와 GIN 인덱스 두 개(`message_search_idx`·
-`message_body_trgm_idx`)를 가진다. 이런 표의 줄을 고치면:
+`message` 는 `search`(본문에서 만드는 `generated … stored` 칼럼)를 가진다. GIN 인덱스 두 개(`message_search_idx`·
+`message_body_trgm_idx`)는 옛 검색으로 찾는 DB 에만 있다(새 DB 는 312 가 지우고, 옮긴 DB 는 `operations.md` 14-6 에서 지운다). 이런 표의 줄을 고치면:
 
 - 줄마다 GIN 항목을 다시 쓸 수 있고, HOT 갱신(인덱스를 건드리지 않는 갱신)이 잘 일어나지 않아 디스크 쓰기가 크게 늘어난다.
   같은 줄 수라도 GIN 이 없는 표보다 훨씬 느리다.

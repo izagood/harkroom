@@ -8,7 +8,7 @@ import type {
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
-import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen, type UseGrantList, type UseGrantPreview, type UseGrantWrite, type UseGrantWriteResult, type UseRevokeResult, type UseSeen } from '@harkroom/shared';
+import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen, type RoleAnswer, type RoleWrite, type UseGrantList, type UseGrantPreview, type UseGrantWrite, type UseGrantWriteResult, type UseRevokeResult, type UseSeen } from '@harkroom/shared';
 import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
@@ -222,6 +222,15 @@ export interface ThreadContinuationView {
   to: string[];
 }
 
+/** `retry-after` 값(초 또는 날짜) → 기다릴 ms. 못 읽는 값이면 `null`. */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  const v = value?.trim();
+  if (!v) return null;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
 export class ApiError extends Error {
   /**
    * 서버가 오류와 **함께 보낸 것**. 응답 본문을 그대로 들고 온다.
@@ -233,6 +242,8 @@ export class ApiError extends Error {
   constructor(
     public status: number, public code: string, message: string,
     public payload: unknown = null,
+    /** 서버가 `retry-after` 로 말한 기다릴 시간(ms). 안 말했으면 `null`. */
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -429,7 +440,7 @@ export class ApiClient {
       });
       if (!res.ok) {
         const err = (json as { error?: Partial<ApiErrorDetail> } | null)?.error;
-        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json);
+        throw new ApiError(res.status, err?.code ?? 'unknown', err?.message ?? `HTTP ${res.status}`, json, parseRetryAfter(res.headers?.get('retry-after') ?? null));
       }
       return { body: json as T, headers: res.headers, status: res.status };
     } catch (e) {
@@ -1317,6 +1328,31 @@ export class ApiClient {
     return this.req('PATCH', `/operators/${id}`, { label });
   }
 
+  /** 내 모든 기기의 구독 사용량. 모양은 `parseAllUsage` 가 본다. */
+  providerUsage(): Promise<unknown> {
+    return this.req('GET', '/accounts/me/provider-usage');
+  }
+
+  /** 올리기 전 안내를 확인했다 — 이때부터 켜 둔 내 기기들이 올린다. 되돌리는 길은 없고 기기마다 끈다. */
+  confirmUsageNotice(): Promise<{ needsNotice: boolean }> {
+    return this.req('PUT', '/accounts/me/provider-usage/notice', { confirmed: true });
+  }
+
+  /** 붙어 있는 내 기기들도 사용량을 다시 재게 한다. `operatorIds` 를 주면 그 기기만. */
+  refreshProviderUsage(operatorIds?: string[]): Promise<{ started: number; devices: { operatorId: string; state: string }[] }> {
+    return this.req('POST', '/accounts/me/provider-usage/refresh', operatorIds ? { operatorIds } : {});
+  }
+
+  /** 내 API 키별·모델별 토큰 사용량(서버 0.5.838~). 길이 없는 서버는 404. 모양은 `parseKeyUsage` 가 본다. */
+  keyUsage(days: 1 | 7 | 30): Promise<unknown> {
+    return this.req('GET', `/accounts/me/key-usage?days=${days}`);
+  }
+
+  /** 기기의 「사용량 올리기」. 끄면 서버가 그 기기의 값을 바로 지운다. 기기 주인만. */
+  setUsageUpload(id: string, enabled: boolean): Promise<{ operatorId: string; upload: boolean }> {
+    return this.req('PUT', `/operators/${id}/usage-upload`, { enabled });
+  }
+
   /** 에이전트를 오퍼레이터에 배정한다. 능력에 없으면 409 `not_capable`. */
   assignAgent(agentId: string, operatorId: string): Promise<AgentAssignmentView> {
     return this.req('PUT', `/accounts/agents/${agentId}/assignment`, { operatorId });
@@ -1425,6 +1461,17 @@ export class ApiClient {
   /** 명령 글자 없이 줄 id 로 거둔다 — 새 서버만 싣는 칸(`hidden`·`principal`)이 있는 줄에서만 부른다. */
   deleteGrantById(accountId: string, grantId: string): Promise<void> {
     return this.req('DELETE', `/accounts/${encodeURIComponent(accountId)}/grants/by-id/${encodeURIComponent(grantId)}`);
+  }
+
+  /** 에이전트의 역할(적어 두기만 한다). 길이 없는 서버는 404 — 그때 절을 그리지 않는다. 나머지 둘은 이 읽기가 답한 뒤에만 부른다. */
+  agentRole(agentId: string): Promise<RoleAnswer> {
+    return this.req('GET', `/agent-roles/${encodeURIComponent(agentId)}`);
+  }
+  putAgentRole(agentId: string, body: RoleWrite): Promise<RoleAnswer> {
+    return this.req('PUT', `/agent-roles/${encodeURIComponent(agentId)}`, body);
+  }
+  revokeAgentRole(agentId: string): Promise<RoleAnswer> {
+    return this.req('DELETE', `/agent-roles/${encodeURIComponent(agentId)}`);
   }
 
   /** 「사용 허용」. 길이 없거나 꺼진 서버는 404 — 그때 화면은 옛 「누가 부를 수 있나」로 선다. 나머지는 이 읽기가 답한 뒤에만 부른다. */
@@ -1867,13 +1914,17 @@ export class ApiClient {
   /** 정한다. 두 축이 다 비면 서버가 풀고 `null` 을 준다. 사람만 된다. */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
-    harness?: string | null,
+    harness?: string | null, credentialId?: string | null,
   ): Promise<ThreadAgentModelView | null> {
     // H8b — 하네스는 골랐을 때만 싣는다(옛 서버는 모르는 칸을 버린다 — 기본 하네스로 정해진다).
-    const body = harness ? { model, effort, harness } : { model, effort };
-    return (await this.req<{ row: ThreadAgentModelView | null }>(
+    // 연결까지 고르면 하네스는 그 연결이 정한다(서버는 둘을 같이 받지 않는다).
+    const body = credentialId ? { model, effort, credentialId } : harness ? { model, effort, harness } : { model, effort };
+    const { row } = await this.req<{ row: ThreadAgentModelView | null }>(
       'PUT', `/channels/${channelId}/threads/${rootId}/agent-models/${agentId}`, body,
-    )).row;
+    );
+    // 옛 서버는 모르는 칸을 버리고 모델만 적는다 — 저장된 것처럼 보이지 않게 실패로 알린다.
+    if (credentialId && row?.credentialId !== credentialId) throw new ApiError(409, 'line_not_saved', 'line_not_saved');
+    return row;
   }
   /** 실행 자격 줄(CR1) — 워크스페이스 표 전체. 사람만 읽는다. */
   async execCredentials(): Promise<ExecCredentialRow[]> {
@@ -1969,6 +2020,19 @@ export class ApiClient {
   editExecKey(credentialId: string, edit: ExecKeyEdit): Promise<{ id: string }> {
     return this.req('PUT', `/exec/keys/${encodeURIComponent(credentialId)}/settings`, edit);
   }
+  /** 연결 줄의 모델을 적는다. 그 에이전트의 주인만. `null` 은 에이전트 기본으로 비우기다(직접 정한 주소의 키는 비울 수 없다). */
+  async setLineModel(agentId: string, credentialId: string, model: string | null, effort: string | null): Promise<void> {
+    await this.req('PUT', `/exec/agents/${encodeURIComponent(agentId)}/credentials/${encodeURIComponent(credentialId)}/model`, { model, effort });
+  }
+  /** 그 키에 저장된 모델 이름 목록 — 키 주인만. 제공사를 부르지 않는다. 길이 없는 서버(404)는 null 이다. */
+  async execKeyModels(credentialId: string): Promise<ExecKeyModels | null> {
+    try {
+      return await this.req<ExecKeyModels>('GET', `/exec/keys/${encodeURIComponent(credentialId)}/models`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
   /**
    * 등록하며 받은 모델 이름 목록을 그 키에 적는다(`fetchKeyModels`). `baseUrl` 은 목록을 받은 주소다 — 저장된 주소와 다르면 서버가 버린다.
    * 이 길이 없는 서버(404)면 `false` 이고, 목록은 다음 턴을 기다린다.
@@ -2003,8 +2067,8 @@ export class ApiClient {
     return (await this.req<{ keyLinks: ExecKeyLinkRow[] }>('GET', '/exec/key-links')).keyLinks;
   }
   /** 한 에이전트의 허용 목록. `configured` = 한 번이라도 설정했나(설정했는데 비면 막힌다). */
-  /** `lineHarness` — H7: 서버가 줄마다 하네스로 고르나(참이면 줄의 하네스가 기본 하네스와 달라도 그 줄은 산다). 없으면 옛 서버. */
-  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[]; lineHarness?: boolean }> {
+  /** `lineModels` — 연결마다 모델을 고르는 서버인가. 없으면 옛 서버이고 그 칸을 그리지 않는다. `lineHarness` — H7: 서버가 줄마다 하네스로 고르나(참이면 줄의 하네스가 기본 하네스와 달라도 그 줄은 산다). 없으면 옛 서버. */
+  agentExecCredentials(agentId: string): Promise<{ configured: boolean; credentials: ExecCredentialRow[]; lineHarness?: boolean; lineModels?: boolean }> {
     return this.req('GET', `/exec/agents/${agentId}/credentials`);
   }
   /**
@@ -2407,6 +2471,11 @@ export interface ExecCredentialRow {
   presence?: { operatorId: string; usable: number | null }[] | null;
   /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
   harness?: string;
+  /** 이 에이전트가 이 연결로 일할 때 쓸 모델·effort — 허용 목록에만. null 이면 에이전트 기본, 칸이 없으면 옛 서버다. */
+  model?: string | null;
+  effort?: string | null;
+  /** 직접 정한 주소의 키인데 모델을 아직 고르지 않았다 — 고르기 전에는 건너뛴다. */
+  needsModel?: boolean;
 }
 
 /** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */
@@ -2442,6 +2511,11 @@ export interface ExecLineStatus {
   keyDevices?: string[] | null;
   /** 서버가 고르지 않은 기기를 실제로 막나. 참이 아니면 「고른 기기에서만」이라고 적지 않는다. */
   keyDevicesEnforced?: boolean;
+  /**
+   * 서버가 도는 기기를 「쓰는 차례」의 줄에서 정할 때만 온다. 그때는 아직 안 고른 키(`keyDevices: null`)로는 돌지 않는다.
+   * 참이면 책임자가 자기 기기를 고르는 것만으로 거기서 돈다. 거짓이면 책임자가 넣은 키가 아니라 골라도 돌지 않는다.
+   */
+  keyDevicesRun?: boolean;
   /** 살아 있는 한도 표지(서버 0.5.348~) — `reason` 은 `quota` | `key_cap`(모르는 값은 화면이 뭉뚱그린다), `until` 은 UTC ISO. */
   limit?: { reason: string; until: string };
 }
@@ -2463,7 +2537,16 @@ export interface ThreadAgentCredentialRow {
   threadRootId: string; agentId: string; credentialId: string | null; name: string | null; kind: string | null;
   setBy: string | null; setByKind: string; setAt: string;
 }
-export interface ThreadCredentialOption { id: string; name: string; kind: string; isDefault: boolean }
+export interface ThreadCredentialOption {
+  id: string; name: string; kind: string; isDefault: boolean;
+  harness?: string;
+  /** 단계(1부터)와 이 사람이 고를 수 있나. 없으면 연결의 모델을 고를 수 없는 옛 서버다. */
+  tier?: number; pickable?: boolean;
+  /** 고를 수 있는 연결에만 온다. `custom` = 직접 정한 주소라 모델을 비울 수 없다. */
+  model?: string | null; effort?: string | null; needsModel?: boolean; custom?: boolean;
+}
+/** `GET /exec/keys/{id}/models`. */
+export interface ExecKeyModels { custom: boolean; models: string[]; fetchedAt: string | null; failed: string | null; failedAt: string | null }
 
 /** MO6 — `GET /accounts/agents/{id}/allowed-operators` 한 줄. `effective` 가 false 면 줄은 있지만 지금 돌 수 없다(회수·남의 기기 개인 자격). */
 export interface AllowedOperatorRow {
@@ -2487,14 +2570,18 @@ export interface ExecKeyRow {
   kept: boolean;
   secretId: string; agentIds: string[];
 }
-export interface ExecKeyImpact { agentId: string; has: boolean; newHarness: string | null; grantsToSuspend: number; secretsToSuspend: number }
+export interface ExecKeyImpact { agentId: string; has: boolean; newHarness: string | null; grantsToSuspend: number; secretsToSuspend: number;
+  /** 연결마다 모델을 고르는 서버인가 — 없으면 키에 모델을 적는 옛 서버다. */
+  lineModels?: boolean }
 export interface ExecKeyGiven {
   agentId: string; already: boolean; newHarness: string | null; grantsSuspended: number;
   /** 보낸 기기가 그 줄에 적혀 있나(서버 0.5.710~). 200·201 만으로는 모른다 — 없거나 거짓이면 적혔다고 말하지 않는다. */
   deviceRecorded?: boolean;
 }
 /** `GET /exec/keys/{id}/settings`. `custom` 이 거짓이면(회사 키) 고칠 것은 키 값뿐이다. */
-export interface ExecKeySettings { provider: string; custom: boolean; baseUrl: string; model: string | null; envNames: string[] }
+export interface ExecKeySettings { provider: string; custom: boolean; baseUrl: string; model: string | null; envNames: string[];
+  /** 연결마다 모델을 고르는 서버인가 — 그러면 키에는 모델 칸이 없다. */
+  lineModels?: boolean }
 /** 빠진 칸은 그대로 둔다. `model: null` = 비운다 · `env` 는 통째로 바꾸되 값이 null 인 이름은 저장된 값 그대로 · 주소를 바꾸면 `value` 가 있어야 한다. */
 export interface ExecKeyEdit { baseUrl?: string; model?: string | null; env?: Record<string, string | null>; value?: string }
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }

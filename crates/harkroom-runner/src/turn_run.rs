@@ -37,6 +37,8 @@ pub struct RecordScrub<'a> {
     pub homes: TranscriptHomes<'a>,
     /// 이 턴의 임대 id — 활동 보고의 토큰 줄에 꼬리표로 싣는다(F1c-5).
     pub lease_id: Option<&'a str>,
+    /// 이 시도의 턴 id(시도마다 새 v4) — 토큰 보고가 두 번 가도 서버가 한 번만 적게 하는 표지다(K2).
+    pub attempt_id: Option<&'a str>,
 }
 
 /// 가림 목록을 지을 재료. 목록([`TurnSecrets`])은 **마운트 뒤·임대 끝 전**에 짓는다 — 하네스가 돈 뒤 정리 가드가
@@ -109,13 +111,14 @@ pub fn run_attempt<'a, L: RunnerLink>(
         }
         let s = src.build(true);
         let (transcript, _) = transcript_record_paths(harness, scrub.session_id, scrub.homes);
+        let mut records = Vec::new();
         let t = if late_records::handles(harness) {
             let window = TurnWindow {
                 session_id: scrub.session_id,
                 cwd: scrub.cwd,
                 since_ms: started_at_ms.unwrap_or(i64::MAX),
             };
-            let records = late_records::find(scrub.key, harness, scrub.homes, window);
+            records = late_records::find(scrub.key, harness, scrub.homes, window);
             late_records::scrub(scrub.key, &records, s.needles())
         } else {
             scrub_after_run(
@@ -141,11 +144,16 @@ pub fn run_attempt<'a, L: RunnerLink>(
         // PX0 — 이 시도의 토큰 합계를 같은 보고에 싣는다(측정만). 읽지 못하면 본문 없이 — 예전과 같은 요청이다.
         let tokens = started_at_ms
             .and_then(|since| {
-                crate::turn_tokens::read_turn_tokens(harness, transcript.as_deref(), since)
+                crate::turn_tokens::read_turn_tokens(
+                    harness,
+                    transcript.as_deref(),
+                    &records,
+                    since,
+                )
             })
             .map(|t| {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                crate::turn_tokens::activity_body(harness, &t, ms, scrub.lease_id)
+                crate::turn_tokens::activity_body(harness, &t, ms, scrub.lease_id, scrub.attempt_id)
             });
         if let Err(e) = client.report_activity_with(tokens.as_ref()) {
             eprintln!(

@@ -4,11 +4,14 @@
 //!   줄은 여기서도 거절이다.
 //! - 「키 넣기」로 만든 줄은 넣지도 빼지도 않는다: 넣으면 비밀 허락이 서고, 마지막 목록에서 빼면 키가 지워진다. 순서만 바꾼다.
 //! - 회사·개인을 넘나드는지([`super::account_side::crosses`])는 부르는 쪽이 같은 트랜잭션에서 먼저 묻는다.
+//! - 새 하네스가 들면 비밀 허락의 정지 기록(`secret.grant.suspended`, 칸 `harnesses`)을 같은 트랜잭션에 남긴다.
 //! - 풀 이름과 회사/개인 표시는 지정한 사람이 주인인 줄에만 싣는다. 이 값은 그 사람의 요청으로 도는 턴과 그 사람의 카드로만 나간다.
 use super::account_side::crosses;
 use super::exec_combo::ComboError;
 use super::exec_credential as xc;
 use super::exec_key_central::KeyGrant;
+use super::shared_instructions_apply::{Actor, suspended_audit};
+use crate::auth::Account;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -188,10 +191,11 @@ pub(super) struct Written {
     pub stopped: Vec<String>,
 }
 
-/// 차례를 `ids`(와 같은 자리의 묶음 번호 `tiers`)로 바꾼다. `person` 은 에이전트의 소유자다. 오류 코드면 부르는 쪽이 트랜잭션을 되돌린다.
+/// 차례를 `ids`(와 같은 자리의 묶음 번호 `tiers`)로 바꾼다. `person` 은 에이전트의 소유자, `me` 는 바꾸는 이다. 오류 코드면 부르는 쪽이 트랜잭션을 되돌린다.
 /// 이미 그 차례면 `None`.
 pub(super) async fn write(
     conn: &mut PgConnection,
+    me: &Account,
     person: &str,
     agent: &str,
     now: &Chain,
@@ -274,6 +278,11 @@ pub(super) async fn write(
         .execute(&mut *conn)
         .await?;
     out.paused = u64::try_from(before - live(conn).await?).unwrap_or(0);
+    // 새 하네스가 들었거나 이번에 멈춘 허락이 있으면 적는다.
+    if !out.harnesses.is_empty() || out.paused > 0 {
+        let who = Actor { me, ip: None };
+        suspended_audit(conn, who, agent, None, &["harnesses"], out.paused).await?;
+    }
     out.moved = moved;
     Ok(Ok(Some(out)))
 }

@@ -36,10 +36,11 @@
  *   (`lib/poolPlace.ts`). 기기 목록을 다시 읽지 못하면 전에 읽은 이름은 두고 켜짐 여부만 모르는 것으로 돌린다.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import type { OperatorView } from '@harkroom/shared';
+import type { AgentModelOptions, OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
 import { ReasonNote, type ReasonAction } from './ReasonNote';
 import { EditExecKeyForm } from './EditExecKeyForm';
+import { LineModelRow } from './LineModel';
 import { AddExecKeyForm, harnessName } from './ExecKeyForms';
 import { boundElsewhere, KeyDevicesForm, KeyDevicesNote } from './KeyDevicesForm';
 import { clock } from './AgentPoolChain';
@@ -185,6 +186,8 @@ type Loaded = {
   groups: string[][] | null;
   /** H7 — 서버가 줄마다 그 줄의 하네스로 고른다(`lineHarness`). 참이면 줄이 기본 하네스와 달라도 흐리지 않는다. */
   lineHarness: boolean;
+  /** 연결마다 모델을 고르는 서버인가. 거짓이면 모델 칸을 그리지 않는다. */
+  lineModels: boolean;
 };
 
 type OpsPart = Pick<Loaded, 'ops' | 'opNames' | 'myOperators' | 'opsState' | 'opsAt'>;
@@ -411,7 +414,7 @@ function TierUseNotice({ use, name, now }: { use: TierUse; name: string | null; 
   );
 }
 
-export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null, localUsage }: {
+export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = false, onHead, stdioServers = [], onOpenPermissions, localExtra, devices, runsOnOperatorId = null, localUsage, defaultModel, agentDefault = null, onLineModels }: {
   agentId: string; harness: string; canEdit: boolean;
   /** 이 에이전트가 도는 기기(배정 기기) — 맨 위 띠와 풀 카드의 「이 기기」 테가 이것이다. 없으면 띠는 「배정된 기기가 없다」. */
   runsOnOperatorId?: string | null;
@@ -435,6 +438,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
    * 풀 순서는 그 줄로 돌 때만 쓰이므로 줄과 한 자리에서 읽힌다.
    */
   localExtra?: ReactNode;
+  /** 모델을 비운 연결이 쓸 에이전트 기본 모델 칸 — 연결마다 모델을 고르는 서버에서만 목록 아래에 접혀 선다. */
+  defaultModel?: ReactNode;
+  /** 저장된 에이전트 기본 모델. 정하지 않았으면 null. */
+  agentDefault?: string | null;
+  /** 연결마다 모델을 고르는 서버인가 — 부모가 맨 위 모델 칸을 내릴지 정한다. */
+  onLineModels?: (on: boolean) => void;
   /** 주면 목록 아래에 「도는 기기」 칸이 선다(관리자 + 서버 문지기 켬일 때만 실제로 그려진다). */
   devices?: ExecDevicesProps;
 }) {
@@ -451,11 +460,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [addingKey, setAddingKey] = useState(0);
   const [freshId, setFreshId] = useState<string | null>(null);
   const freshRef = useRef<HTMLLIElement | null>(null);
-  const [keyNote, setKeyNote] = useState<'added' | 'replaced' | null>(null);
-  const [replacing, setReplacing] = useState<string | null>(null);
+  const [keyNote, setKeyNote] = useState<'added' | 'replaced' | 'modelMissed' | null>(null);
+  /** 열린 키 줄 폼(「설정 고치기」·「기기 고르기」) — 목록 전체에서 하나다. */
+  const [keyForm, setKeyForm] = useState<{ kind: 'edit' | 'devices'; id: string } | null>(null);
+  /** 그 폼에 저장하지 않은 내용이 있나 · 그래서 다른 폼을 열지 못한 줄. */
+  const [keyFormDirty, setKeyFormDirty] = useState(false);
+  const [keyFormHeld, setKeyFormHeld] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  /** 「기기 고르기」가 열린 키 줄 · 방금 저장한 키 줄. */
-  const [pickingDevices, setPickingDevices] = useState<string | null>(null);
+  /** 방금 쓸 기기를 저장한 키 줄. */
   const [devicesSaved, setDevicesSaved] = useState<string | null>(null);
   /** 화면에만 있는 빈 단계 수(D2) — 맨 뒤에 붙는다. 다시 읽으면 0 이다(저장하면 서버가 빈 단계를 뺀다). */
   const [emptyTiers, setEmptyTiers] = useState(0);
@@ -471,6 +483,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   const [addDevices, setAddDevices] = useState<AddDevicesMode>('unknown');
   const [deviceRequest, setDeviceRequest] = useState<{ operatorId: string; seq: number } | null>(null);
   const reasonId = useId();
+  /** 폼을 열거나(열려 있으면) 닫는다. 적던 내용이 있으면 버리지 않고, 저장하거나 취소하라고 누른 줄에 적는다. */
+  const toggleKeyForm = (kind: 'edit' | 'devices', id: string) => {
+    if (keyForm && keyFormDirty) { setKeyFormHeld(id); return; }
+    setKeyFormHeld(null);
+    if (kind === 'edit') { setKeyNote(null); setFreshId(null); } else setDevicesSaved(null);
+    setKeyForm(keyForm?.kind === kind && keyForm.id === id ? null : { kind, id });
+  };
+  const closeKeyForm = () => { setKeyFormHeld(null); setKeyForm(null); };
 
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const loadSeq = useRef(0);
@@ -492,7 +512,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       ]);
       const lines = status ? new Map(status.lines.map((l) => [l.id, l])) : null;
       const keyLines = await readKeyLines(mine.credentials);
-      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true }));
+      setData((d) => ({ ...opsPart(ops, d === 'error' ? null : d, myId), all, allowed: mine.credentials, configured: mine.configured, lines, poolDevices: status?.poolDevices ?? null, limitsKnown: status?.limits === true, deviceBlocked: blockedOf(status), deviceRunners: runnersOf(status), keyLines, groups, lineHarness: mine.lineHarness === true, lineModels: mine.lineModels === true }));
       setEmptyTiers(0);
       // 됐는지 몰랐던 저장을 새 목록으로 다시 본다 — 됐으면 지우고, 서버 오류였으면 이제 「안 됐다」가 확실하다.
       const now = { allowed: mine.credentials, groups };
@@ -504,7 +524,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       return null;
     }
   }, [agentId, myId]);
-  useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setReplacing(null); setRemoving(null); setPickingDevices(null); setDevicesSaved(null); void load(); }, [load]);
+  useEffect(() => { setData(null); setFailed(null); setAddingKey(0); setFreshId(null); setKeyNote(null); setKeyForm(null); setRemoving(null); setKeyFormHeld(null); setDevicesSaved(null); void load(); }, [load]);
   // 줄 상태·기기 상태만 조용히 다시 읽는다. 목록·단계·고치던 것은 건드리지 않는다. 그 사이 목록을 새로 읽었으면 버린다.
   const unsure = failed !== null && (failed.why === 'unknown' || failed.why === 'unknownServer');
   const operatorsRevision = useActiveStore((s) => s.operatorsRevision);
@@ -584,6 +604,20 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, harness]);
 
+  const lineModels = data !== null && data !== 'error' && data.lineModels;
+  useEffect(() => {
+    if (data !== null) onLineModels?.(lineModels);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data === null, lineModels]);
+  const [modelOptions, setModelOptions] = useState<AgentModelOptions | null | 'unknown'>(null);
+  useEffect(() => {
+    if (!lineModels || !canEdit) return;
+    let live = true;
+    Promise.resolve().then(() => getController().agentModelOptions(agentId)).then(
+      (o) => { if (live) setModelOptions(o); }, () => { if (live) setModelOptions('unknown'); });
+    return () => { live = false; };
+  }, [agentId, lineModels, canEdit]);
+
   const run = async (saving: Saving, fn: (api: ReturnType<typeof getController>['api']) => Promise<void>) => {
     setBusy(true);
     setFailed(null);
@@ -640,7 +674,12 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
       )}
       <p className="text-meta text-fg-subtle">{t(data !== null && data !== 'error' && data.groups ? 'execCred.tier.desc' : 'execCred.desc')}</p>
       {!canEdit && <p className="text-meta text-fg-subtle">{t('execCred.readOnly')}</p>}
-      {keyNote && <p role="status" data-testid="exec-key-note" className="text-meta text-success">{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
+      {keyNote === 'modelMissed' && <p role="status" data-testid="exec-key-note" className="text-meta text-warning"><span aria-hidden>! </span>{t('lineModel.addedNoModel')}</p>}
+      {keyNote && keyNote !== 'modelMissed' && <p role="status" data-testid="exec-key-note" className="text-meta text-state-active"><span aria-hidden>✓ </span>{t(keyNote === 'added' ? 'execKey.add.done' : 'execKey.replace.done')}</p>}
+      {/* 기기 id 가 없는 곳(브라우저·폰)에서 넣은 줄 — 기기를 고르면 사라진다. */}
+      {(keyNote === 'added' || keyNote === 'modelMissed') && freshId !== null && loaded?.lines?.get(freshId)?.keyDevices?.length === 0 && (
+        <p role="status" data-testid="exec-key-no-device" className="text-meta text-warning"><span aria-hidden>! </span>{t('execKey.add.noDevice')}</p>
+      )}
       {data === null && <p className="text-meta text-fg-muted">{t('execCred.loading')}</p>}
       {data === 'error' && <p role="note" data-testid="exec-credentials-error" className="text-meta text-fg-muted">{t('execCred.loadFailed')}</p>}
       {/* 목록을 읽는 중·못 읽었을 때도 풀 순서 칸은 선다 — 감추면 「이 앱에 그런 기능이 없다」로 읽힌다. */}
@@ -884,8 +923,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             ? <span data-testid={`exec-credential-in-use-${row.id}`} className={inUse}>{t('execCred.using.row')}</span> : null;
           // 기기 상태를 싣는 서버면 세 종류의 줄을 모두 같은 카드·기기 칩으로 그린다(시안 v1). 「이 기기」 = 에이전트가 도는 기기.
           const cardDevices = cardDevicesOf(row);
-          // 고른 기기가 없는 키 줄은 칩 대신 「정한 기기가 없다」 한 줄이다 — 모든 기기를 못 쓰는 칩으로 늘어놓지 않는다.
-          const noKeyDevice = row.kind === 'key' && status?.keyDevicesEnforced === true && status.keyDevices?.length === 0;
+          // 고른 기기가 없는 키 줄은 칩 대신 「정한 기기가 없다」·「기기를 골라 주세요」 한 줄이다 — 모든 기기를 못 쓰는 칩으로 늘어놓지 않는다.
+          const noKeyDevice = row.kind === 'key' && status?.keyDevicesEnforced === true
+            && (status.keyDevices?.length === 0 || (status.keyDevices === null && status.keyDevicesRun !== undefined));
           // 못 쓰는 까닭을 기기 칩 아래 줄이 이미 말하면 되풀이하지 않는다.
           const chipSaysWhy = !!cardDevices?.some((d) => (!notOnDevice(d) && d.state !== 'present') || (notOnDevice(d) && (d.state !== 'absent' || d.operatorId === runsOnOperatorId)));
           const legacyTag = isLegacyLocal(row) && hasDeviceLogins
@@ -944,13 +984,14 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   ))}
                   {canReplace && (
                     <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-replace-open-${row.id}`}
-                      aria-label={t('execKey.edit.title', { name })} onClick={() => { setKeyNote(null); setFreshId(null); setReplacing(replacing === row.id ? null : row.id); }}>
+                      aria-expanded={keyForm?.kind === 'edit' && keyForm.id === row.id}
+                      aria-label={t('execKey.edit.title', { name })} onClick={() => toggleKeyForm('edit', row.id)}>
                       {t('execKey.edit.open')}
                     </button>
                   )}
                   {row.kind === 'key' && status?.keyDevices !== undefined && (
-                    <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-devices-open-${row.id}`} aria-expanded={pickingDevices === row.id}
-                      aria-label={t('execKey.devices.aria', { name })} onClick={() => { setDevicesSaved(null); setPickingDevices(pickingDevices === row.id ? null : row.id); }}>
+                    <button type="button" disabled={busy} className={linkBtn} data-testid={`exec-key-devices-open-${row.id}`} aria-expanded={keyForm?.kind === 'devices' && keyForm.id === row.id}
+                      aria-label={t('execKey.devices.aria', { name })} onClick={() => toggleKeyForm('devices', row.id)}>
                       {t('execKey.devices.open')}
                     </button>
                   )}
@@ -1020,19 +1061,27 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
               )}
               {!cardDevices && rowActions}
-              {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
-              {replacing === row.id && (
-                <EditExecKeyForm credentialId={row.id} title={name} replaceOnly={(v) => getController().api.replaceAgentExecKey(agentId, row.id, v)}
-                  onClose={() => setReplacing(null)} onSaved={() => { setReplacing(null); setKeyNote('replaced'); void load(); }} />
+              {data.lineModels && row.model !== undefined && (
+                <LineModelRow agentId={agentId} row={row} name={name} harness={rowHarness(row) ?? harness} options={modelOptions}
+                  agentDefault={agentDefault} canEdit={canEdit} onSaved={() => load(true)} />
               )}
-              {canEdit && pickingDevices === row.id && status?.keyDevices !== undefined && (
+              {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
+              {keyFormHeld === row.id && keyFormDirty && (
+                <p role="alert" data-testid="exec-key-form-held" className="basis-full text-meta text-warning"><span aria-hidden>! </span>{t('execKey.formHeld')}</p>
+              )}
+              {keyForm?.kind === 'edit' && keyForm.id === row.id && (
+                <EditExecKeyForm credentialId={row.id} title={name} replaceOnly={(v) => getController().api.replaceAgentExecKey(agentId, row.id, v)}
+                  onDirty={setKeyFormDirty} onClose={closeKeyForm} onSaved={() => { closeKeyForm(); setKeyNote('replaced'); void load(); }} />
+              )}
+              {canEdit && keyForm?.kind === 'devices' && keyForm.id === row.id && status?.keyDevices !== undefined && (
                 <KeyDevicesForm agentId={agentId} credentialId={row.id} name={name} status={status}
                   choices={data.opsState === 'failed' ? null : [...data.ops.values()].filter((o) => data.myOperators.has(o.id) && o.revokedAt == null).map((o) => ({
                     id: o.id, name: data.opNames.get(o.id) ?? noName, live: live(o.id), current: o.id === runsOnOperatorId,
-                    runsAgent: status.devices.some((d) => d.operatorId === o.id),
+                    runsAgent: status.keyDevicesRun === true || status.devices.some((d) => d.operatorId === o.id),
                   }))}
+                  onDirty={setKeyFormDirty}
                   onStale={() => void load(true)}
-                  onDone={(saved) => { setPickingDevices(null); if (saved) { setDevicesSaved(row.id); void load(true); } }} />
+                  onDone={(saved) => { closeKeyForm(); if (saved) { setDevicesSaved(row.id); void load(true); } }} />
               )}
               {devicesSaved === row.id && <p role="status" data-testid="exec-key-devices-saved" className="basis-full text-meta text-link"><span aria-hidden>✓ </span>{t('execKey.devices.done')}</p>}
               {failedAt(row.id)}
@@ -1158,9 +1207,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
             )}
             {addingKey > 0 && (
-              <AddExecKeyForm agentId={agentId} harness={harness} anyHarness={data.lineHarness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
+              <AddExecKeyForm agentId={agentId} harness={harness} lineModels={data.lineModels} anyHarness={data.lineHarness} lineNumber={ordered.length + 1} unset={!data.configured} again={addingKey}
                 canCustomAddress={devices?.isAdmin ?? false}
-                onDone={(made, id) => { setAddingKey(0); if (made) { setKeyNote('added'); setFreshId(id ?? null); void load(); } }} />
+                onDone={(made, id, missed) => { setAddingKey(0); if (made) { setKeyNote(missed ? 'modelMissed' : 'added'); setFreshId(id ?? null); void load(); } }} />
             )}
             {groups && ordered.length > 0 && (
               <div data-testid="exec-credentials-tiers" className="space-y-2">
@@ -1168,7 +1217,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                   <TierUseNotice use={using} now={now}
                     name={using.kind === 'over' && using.only !== null ? rowName(allowedById.get(using.only)!) : null} />
                 )}
-                {groups.map((g, k) => tierBox(g, k))}
+                {groups.flatMap((g, k) => [
+                  ...(data.lineModels && k > 0 ? [<p key={`next-${k}`} className="text-center text-meta text-fg-muted"><span aria-hidden>↓ </span>{t('lineModel.nextTier')}</p>] : []),
+                  tierBox(g, k),
+                ])}
                 {Array.from({ length: emptyTiers }, (_, m) => tierBox([], groups.length + m))}
                 {canEdit && (
                   <button type="button" data-testid="exec-tier-new" disabled={busy}
@@ -1183,6 +1235,15 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               <ol data-testid="exec-credentials-order" aria-label={t('execCred.title')} className="space-y-1.5">
                 {ordered.map((row, i) => rowItem(row, i + 1, null))}
               </ol>
+            )}
+            {data.lineModels && ordered.length > 0 && (
+              <p data-testid="line-model-cost" className="text-meta text-fg-muted">{t('lineModel.costNote')}</p>
+            )}
+            {data.lineModels && defaultModel && (
+              <details data-testid="line-model-default" className="rounded-row border border-border px-3 py-2">
+                <summary className="cursor-pointer text-meta text-fg">{t('lineModel.defaultFold', { model: agentDefault ?? t('threadModel.picker.harnessDefault') })}</summary>
+                <div className="mt-2 space-y-3">{defaultModel}</div>
+              </details>
             )}
             {!hasLocalRow && localExtra}
             {/* 빈 묶음은 그리지 않는다(designer s415 B) — 「0 · 모두 넣었다」·「키 줄이 없다」 같은 줄은 할 일이 없는 개발 낱말이다.
@@ -1329,6 +1390,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 myId={devices.myId}
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
+                lineOf={(id) => { const r = allowedById.get(id); return r && { name: rowName(r), isKey: r.kind === 'key' }; }}
+                canEditLines={canEdit}
                 noLine={noLine}
                 runnerOf={(id) => data.deviceRunners?.get(id)}
                 whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'

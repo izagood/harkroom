@@ -128,11 +128,40 @@ async fn audit(
     .await;
 }
 
+/// 문을 지난 계정과, 그것이 로그인한 사람인지.
+struct Editor {
+    me: Account,
+    human: bool,
+}
+
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy 1.99).
-async fn gate(st: &AppState, req: Request) -> Result<(Body, Account, Parts), Response> {
+async fn gate(st: &AppState, req: Request) -> Result<(Body, Editor, Parts), Response> {
     let (body, RequireAccount(_, auth), parts) = body_then::<RequireAccount>(req).await?;
     let me = require_cap(&st.pool, &auth, "channel.manage", None).await?;
-    Ok((body, me, parts))
+    let human = crate::core::decide_routes::human_session(&me, &auth);
+    Ok((body, Editor { me, human }, parts))
+}
+
+/// 살아 있는 역할이 팀으로 쓰는 묶음은 로그인한 사람만 고친다 — `channel.manage` 를 받은 에이전트와 토큰은 403. 바꾸는 트랜잭션의 첫
+/// 일로 부른다: 역할을 맡기는 쪽과 같은 잠금을 잡은 뒤에 본다.
+#[allow(clippy::result_large_err)]
+async fn role_guard(
+    tx: &mut PgConnection,
+    who: &Editor,
+    group: &str,
+) -> Result<Option<Response>, sqlx::Error> {
+    if who.human {
+        return Ok(None);
+    }
+    crate::core::use_grant_revoke::lock(&mut *tx).await?;
+    let used = crate::core::agent_role::group_in_use(tx, group).await?;
+    Ok(used.then(|| {
+        json_err(
+            StatusCode::FORBIDDEN,
+            "human_session_required",
+            "an agent's role uses this group, so only a signed-in human can change it",
+        )
+    }))
 }
 
 async fn group_handle(pool: &PgPool, id: &str) -> Result<Option<String>, sqlx::Error> {
@@ -144,7 +173,7 @@ async fn group_handle(pool: &PgPool, id: &str) -> Result<Option<String>, sqlx::E
 
 /// `POST /handle-groups` — 집합과 겹치면 400 `handle_taken`(집합), 계정과 겹쳐도 400 `handle_taken`. 201.
 pub async fn create_group(State(st): State<AppState>, req: Request) -> Response {
-    let (body, me, parts) = tri!(gate(&st, req).await);
+    let (body, who, parts) = tri!(gate(&st, req).await);
     let (handle, name) = tri!(parse_create(&body).map_err(bad));
     let pool = tri!(write_pool(&st));
     let taken: Option<i32> = db!(sqlx::query_scalar(GROUP_BY_HANDLE)
@@ -181,7 +210,7 @@ pub async fn create_group(State(st): State<AppState>, req: Request) -> Response 
         &st,
         pool,
         &parts,
-        &me,
+        &who.me,
         "handle_group.created",
         &id,
         json!({ "handle": handle }),
@@ -198,7 +227,7 @@ pub async fn rename_group(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    let (body, me, parts) = tri!(gate(&st, req).await);
+    let (body, who, parts) = tri!(gate(&st, req).await);
     if !is_zod_uuid(&id) {
         return bad("id");
     }
@@ -210,6 +239,9 @@ pub async fn rename_group(
     );
     let pool = tri!(write_pool(&st));
     let mut tx = db!(pool.begin().await);
+    if let Some(r) = db!(role_guard(&mut tx, &who, &id).await) {
+        return r;
+    }
     let row: Option<String> = db!(sqlx::query_scalar(RENAME_GROUP)
         .bind(&id)
         .bind(&name)
@@ -224,7 +256,7 @@ pub async fn rename_group(
         &st,
         pool,
         &parts,
-        &me,
+        &who.me,
         "handle_group.updated",
         &id,
         json!({ "displayName": name }),
@@ -239,12 +271,15 @@ pub async fn delete_group(
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
-    let (_, me, parts) = tri!(gate(&st, req).await);
+    let (_, who, parts) = tri!(gate(&st, req).await);
     if !is_zod_uuid(&id) {
         return bad("id");
     }
     let pool = tri!(write_pool(&st));
     let mut tx = db!(pool.begin().await);
+    if let Some(r) = db!(role_guard(&mut tx, &who, &id).await) {
+        return r;
+    }
     // 묶음을 지우면 든 사람도 모두 빠진다 — 사람을 빼는 쪽과 같은 잠금.
     db!(crate::core::use_grant_revoke::lock(&mut tx).await);
     let n = db!(sqlx::query("delete from handle_group where id = $1::uuid")
@@ -261,7 +296,7 @@ pub async fn delete_group(
         &st,
         pool,
         &parts,
-        &me,
+        &who.me,
         "handle_group.deleted",
         &id,
         json!({}),
@@ -289,7 +324,7 @@ pub async fn remove_members(
 }
 
 async fn members(st: AppState, id: String, req: Request, add: bool) -> Response {
-    let (body, me, parts) = tri!(gate(&st, req).await);
+    let (body, who, parts) = tri!(gate(&st, req).await);
     if !is_zod_uuid(&id) {
         return bad("id");
     }
@@ -315,6 +350,9 @@ async fn members(st: AppState, id: String, req: Request, add: bool) -> Response 
         }
     }
     let mut tx = db!(pool.begin().await);
+    if let Some(r) = db!(role_guard(&mut tx, &who, &id).await) {
+        return r;
+    }
     // 묶음에서 빠지면 그 묶음으로 받은 단계도 같이 없어진다 — 카드를 정하는 중이면 끝나기를 기다린다(허용 줄을 고치는 쪽과 같은 잠금).
     if !add {
         db!(crate::core::use_grant_revoke::lock(&mut tx).await);
@@ -340,7 +378,7 @@ async fn members(st: AppState, id: String, req: Request, add: bool) -> Response 
     };
     let mut detail = json!({ "handle": handle, "requested": ids.len() });
     detail[key] = json!(n);
-    audit(&st, pool, &parts, &me, action, &id, detail).await;
+    audit(&st, pool, &parts, &who.me, action, &id, detail).await;
     json_ok(db!(sqlx::query_scalar::<_, String>(MEMBERS)
         .bind(&id)
         .fetch_one(pool)
