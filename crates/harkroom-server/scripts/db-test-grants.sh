@@ -291,6 +291,12 @@ SETTING_DELEGATE_GRANTS=(
   'insert on audit_log'
 )
 
+# 에이전트의 역할(342, `agent_role::PRIVILEGES`).
+AGENT_ROLE_GRANTS=(
+  'select, insert, update (closed_at, closed_by, close_reason) on agent_role'
+  'insert on audit_log'
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
@@ -356,6 +362,7 @@ grants_for() {
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
+    agent_role) echo AGENT_ROLE_GRANTS ;;
     setting_delegate) echo SETTING_DELEGATE_GRANTS ;;
     *) echo '' ;;
   esac
@@ -463,6 +470,7 @@ TESTS=(
   failure_repeat
   setting_automation
   setting_card
+  agent_role
   setting_delegate
   setting_log
   setting_pool
