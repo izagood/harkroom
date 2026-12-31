@@ -108,6 +108,10 @@ function RoleRows({ role, connectors }: { role: RoleView; connectors: RoleAnswer
     ...role.channelIds.map((id) => { const c = channels.find((x) => x.id === id); return c ? `#${c.name}` : t('role.channel.unknown'); }),
     ...(role.hiddenChannels > 0 ? [t('role.channel.hiddenRead', { n: role.hiddenChannels })] : []),
   ];
+  const services = [
+    ...role.connectorIds.map((id) => connectors.find((c) => c.id === id)?.name ?? t('role.connector.gone')),
+    ...(role.hiddenConnectors > 0 ? [t('role.connectors.hiddenRead', { n: role.hiddenConnectors })] : []),
+  ];
   const row = (label: string, body: ReactNode, id: string) => (
     <div key={id} data-testid={`role-row-${id}`} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2 border-t border-border px-2.5 py-1.5 first:border-t-0">
       <dt className="text-fg-muted">{label}</dt><dd className="min-w-0 text-fg [overflow-wrap:anywhere]">{body}</dd>
@@ -120,7 +124,7 @@ function RoleRows({ role, connectors }: { role: RoleView; connectors: RoleAnswer
         : `${t('role.kind.team')} · ${group ? t('role.group.of', { group: group.handle, n: group.memberCount }) : t('role.group.gone')}`, 'kind')}
       {row(t('role.channels'), places.length > 0 ? places.join(', ') : none, 'channels')}
       {row(t('role.repos'), role.repos.length > 0 ? role.repos.join(', ') : none, 'repos')}
-      {row(t('role.connectors'), role.connectorIds.length > 0 ? role.connectorIds.map((id) => connectors.find((c) => c.id === id)?.name ?? t('role.connector.gone')).join(', ') : none, 'connectors')}
+      {row(t('role.connectors'), services.length > 0 ? services.join(', ') : none, 'connectors')}
       {row(t('role.starts'), (['schedule', 'automation'] as const).map((s) => (
         <span key={s} className={`mr-3 ${role.starts.includes(s) ? '' : 'text-fg-muted'}`}>{role.starts.includes(s) ? '✓' : '✗'} {t(START_NAME[s])}</span>
       )), 'starts')}

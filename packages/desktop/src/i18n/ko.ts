@@ -4850,6 +4850,8 @@ export const ko = {
   'role.repo.add': '+ 저장소',
   'role.connectors': '접속할 곳',
   'role.connectors.none': '아직 등록된 곳이 없다.',
+  'role.connectors.hidden': '내가 볼 수 없는 연결 {n}곳은 이름을 보이지 않고 고를 수도 없다.',
+  'role.connectors.hiddenRead': '볼 수 없는 연결 {n}곳',
   'role.connector.gone': '지금은 쓸 수 없는 곳',
   'role.empty': '고른 것 없음. 이대로 맡기면 「없음」으로 적힌다.',
   'role.nothing': '없음',

@@ -6592,6 +6592,8 @@ export const en = {
   'role.repo.add': '+ Repository',
   'role.connectors': 'Services',
   'role.connectors.none': 'None registered yet.',
+  'role.connectors.hidden': '{n} service(s) you can’t see aren’t named here and can’t be chosen.',
+  'role.connectors.hiddenRead': '{n} service(s) you can’t see',
   'role.connector.gone': 'no longer available',
   'role.empty': 'Nothing chosen. It will be saved as “None”.',
   'role.nothing': 'None',

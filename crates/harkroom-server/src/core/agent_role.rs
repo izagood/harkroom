@@ -241,10 +241,14 @@ const ROLE_SQL: &str = "select r.version, r.accept_from, jsonb_build_object( \
        left join account g on g.id = r.granted_by \
       where r.agent_id = $1::uuid and r.closed_at is null";
 
-/// 이 에이전트가 지금 부를 수 있는 API 연결 — 「접속할 곳」에서 고를 수 있는 것.
-const CONNECTORS_SQL: &str = "select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name) order by x.name, x.id), '[]') \
-       from api_connector x where exists (select 1 from account_grant g \
-         where g.account_id = $1::uuid and g.capability = 'api.call' and g.scope = 'connector:' || x.id::text)";
+/// 이 에이전트가 허락받은 API 연결. 이름은 그 연결을 볼 수 있는 사람(연결의 주인과 관리자 — 연결 목록과 같은 규칙)에게만 준다.
+const CONNECTORS_SQL: &str = "select x.id::text, x.name, x.owner_account_id = $2::uuid or $3 from api_connector x \
+      where exists (select 1 from account_grant g where g.account_id = $1::uuid and g.capability = 'api.call' \
+        and g.scope = 'connector:' || x.id::text and g.suspended_at is null and (g.expires_at is null or g.expires_at > now())) \
+      order by x.name, x.id";
+/// 역할에 적힌 연결 가운데 이 사람이 볼 수 없는 것.
+const CONNECTORS_HIDDEN_SQL: &str = "select id::text from api_connector \
+      where id = any($1::text[]::uuid[]) and owner_account_id <> $2::uuid and not $3";
 
 /// 살아 있는 역할이 없을 때 — 마지막 역할이 언제 누구 손에 닫혔나.
 const LAST_SQL: &str = "select jsonb_build_object('closedBy', closed_by, 'reason', close_reason, \
@@ -275,9 +279,6 @@ const INSERT_SQL: &str = "insert into agent_role (agent_id, version, granted_by,
 const GROUP_SQL: &str = "select exists (select 1 from handle_group where id = $1::uuid)";
 const CHANNELS_SQL: &str = "select count(*) = cardinality($1::text[]) from channel \
       where id = any($1::text[]::uuid[]) and kind = 'standard'";
-const CONNECTORS_HELD_SQL: &str = "select count(distinct x.id) = cardinality($2::text[]) from api_connector x \
-       join account_grant g on g.account_id = $1::uuid and g.capability = 'api.call' and g.scope = 'connector:' || x.id::text \
-      where x.id = any($2::text[]::uuid[])";
 const AGENTS_SQL: &str = "select count(*) = cardinality($2::text[]) from account \
       where id = any($2::text[]::uuid[]) and id <> $1::uuid and kind = 'agent' and deleted_at is null";
 
@@ -322,6 +323,25 @@ async fn draft(
     }
     let duty = first_paragraph(instructions.unwrap_or_default());
     Ok(json!({ "duty": duty, "channelIds": channels, "hiddenChannels": hidden, "repos": repos }))
+}
+
+/// 이 에이전트가 허락받은 연결 가운데 이 사람이 볼 수 있는 것과, 볼 수 없는 것의 수.
+async fn connectors(
+    conn: &mut PgConnection,
+    agent: &str,
+    me: &Account,
+) -> sqlx::Result<(Vec<(String, String)>, usize)> {
+    let all: Vec<(String, String, bool)> = sqlx::query_as(CONNECTORS_SQL)
+        .bind(agent)
+        .bind(&me.id)
+        .bind(admin(me))
+        .fetch_all(conn)
+        .await?;
+    let (seen, hidden): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| c.2);
+    Ok((
+        seen.into_iter().map(|(id, name, _)| (id, name)).collect(),
+        hidden.len(),
+    ))
 }
 
 /// 이 사람이 볼 수 있는 채널과, 볼 수 없는 채널의 수.
@@ -382,6 +402,17 @@ async fn view(pool: &PgPool, agent: &str, me: &Account) -> sqlx::Result<Result<V
             let (channels, hidden) = seen_by(&mut conn, ids, &me.id).await?;
             v["channelIds"] = json!(channels);
             v["hiddenChannels"] = json!(hidden);
+            let mut ids: Vec<String> =
+                serde_json::from_value(v["connectorIds"].take()).unwrap_or_default();
+            let hidden: Vec<String> = sqlx::query_scalar(CONNECTORS_HIDDEN_SQL)
+                .bind(&ids)
+                .bind(&me.id)
+                .bind(admin(me))
+                .fetch_all(&mut *conn)
+                .await?;
+            ids.retain(|c| !hidden.contains(c));
+            v["connectorIds"] = json!(ids);
+            v["hiddenConnectors"] = json!(hidden.len());
             Some(v)
         }
     };
@@ -395,10 +426,11 @@ async fn view(pool: &PgPool, agent: &str, me: &Account) -> sqlx::Result<Result<V
         }
     };
     let can_edit = mine && me.role != "guest";
-    let connectors: Value = sqlx::query_scalar(CONNECTORS_SQL)
-        .bind(agent)
-        .fetch_one(&mut *conn)
-        .await?;
+    let (connectors, hidden_connectors) = connectors(&mut conn, agent, me).await?;
+    let connectors: Vec<Value> = connectors
+        .into_iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
     let draft = if can_edit && role.is_none() {
         draft(&mut conn, agent, &me.id, instructions.as_deref()).await?
     } else {
@@ -412,6 +444,7 @@ async fn view(pool: &PgPool, agent: &str, me: &Account) -> sqlx::Result<Result<V
         "canEdit": can_edit,
         "canRevoke": mine || admin(me),
         "connectors": connectors,
+        "hiddenConnectors": hidden_connectors,
         "draft": draft,
     })))
 }
@@ -420,7 +453,7 @@ async fn view(pool: &PgPool, agent: &str, me: &Account) -> sqlx::Result<Result<V
 async fn unavailable(
     conn: &mut PgConnection,
     agent: &str,
-    me: &str,
+    me: &Account,
     w: &Wanted,
 ) -> sqlx::Result<Option<&'static str>> {
     if let Some(g) = &w.group
@@ -439,22 +472,25 @@ async fn unavailable(
         return Ok(Some("channelIds"));
     }
     for c in &w.channels {
-        if !super::decide_core::channel_visible_conn(&mut *conn, c, me).await? {
+        if !super::decide_core::channel_visible_conn(&mut *conn, c, &me.id).await? {
             return Ok(Some("channelIds"));
         }
     }
-    for (sql, ids, key) in [
-        (CONNECTORS_HELD_SQL, &w.connectors, "connectorIds"),
-        (AGENTS_SQL, &w.accept_agents, "acceptAgentIds"),
-    ] {
-        if !sqlx::query_scalar::<_, bool>(sql)
-            .bind(agent)
-            .bind(ids)
-            .fetch_one(&mut *conn)
-            .await?
-        {
-            return Ok(Some(key));
-        }
+    let (connectors, _) = connectors(&mut *conn, agent, me).await?;
+    if !w
+        .connectors
+        .iter()
+        .all(|c| connectors.iter().any(|(id, _)| id.eq_ignore_ascii_case(c)))
+    {
+        return Ok(Some("connectorIds"));
+    }
+    if !sqlx::query_scalar::<_, bool>(AGENTS_SQL)
+        .bind(agent)
+        .bind(&w.accept_agents)
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        return Ok(Some("acceptAgentIds"));
     }
     Ok(None)
 }
@@ -494,7 +530,7 @@ async fn put_tx(
             "the role changed since this screen was opened",
         )));
     }
-    if let Some(key) = unavailable(&mut tx, agent, &me.id, w).await? {
+    if let Some(key) = unavailable(&mut tx, agent, me, w).await? {
         return Ok(Err(gone(key)));
     }
     sqlx::query(CLOSE_SQL)

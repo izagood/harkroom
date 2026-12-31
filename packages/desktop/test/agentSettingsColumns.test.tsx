@@ -90,7 +90,7 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     setController({
       listAgents: vi.fn(async () => [agent('rusalka', { ownerAccountId: 'u1' })]),
       listPats: vi.fn(async () => []), listGrants: vi.fn(async () => []),
-      agentRole: vi.fn(async () => ({ role: null, last: null, usedForDecisions: false, canEdit: true, canRevoke: true, connectors: [], draft: null })),
+      agentRole: vi.fn(async () => ({ role: null, last: null, usedForDecisions: false, canEdit: true, canRevoke: true, connectors: [], hiddenConnectors: 0, draft: null })),
       agentDefaults: vi.fn(async (): Promise<AgentDefaults> => ({ harness: 'claude-code', model: null, effort: null })),
       agentMemory: vi.fn(async () => []), refreshAccounts: vi.fn(async () => undefined),
     } as unknown as Controller);

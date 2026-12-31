@@ -84,6 +84,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
   const channels = useActiveStore((s) => s.channels);
   // 폼은 열 때의 답으로 시작한다 — 그 뒤 다시 읽어도 쓰던 것을 바꾸지 않는다. 그사이 바뀐 역할은 서버가 `seen` 으로 막는다.
   const [{ role, draft, connectors }] = useState(answer);
+  const hiddenConnectors = answer.hiddenConnectors;
   const agents = Object.values(accounts).filter((a) => a.kind === 'agent' && !a.deleted && a.id !== agent.id)
     .sort((a, b) => a.handle.localeCompare(b.handle)).map((a) => ({ id: a.id, name: `@${a.handle}` }));
   const keep = mode === 'edit' ? role : null;
@@ -187,7 +188,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
           {repos.length === 0 && <p className={hint}>{t('role.empty')}</p>}
         </Line>
         <Line label={t('role.connectors')} from={connectors.length > 0 ? t('role.from.you') : undefined}>
-          {connectors.length === 0 ? <p className={hint}>{t('role.connectors.none')}</p> : (
+          {connectors.length === 0 ? hiddenConnectors === 0 && <p className={hint}>{t('role.connectors.none')}</p> : (
             <>
               <div className="flex min-w-0 flex-wrap gap-1.5">
                 {connectors.map((c) => check(c.name, connectorIds.includes(c.id), () => setConnectorIds(flip(connectorIds, c.id)), c.id))}
@@ -195,6 +196,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
               {connectorIds.length === 0 && <p className={hint}>{t('role.empty')}</p>}
             </>
           )}
+          {hiddenConnectors > 0 && <p data-testid="role-hidden-connectors" className={hint}>{t('role.connectors.hidden', { n: hiddenConnectors })}</p>}
           {mode === 'again' && role && role.connectorIds.length > 0 && (
             <p data-testid="role-old-connectors" className={hint}>{t('role.before', { what: role.connectorIds.map((id) => connectors.find((c) => c.id === id)?.name ?? t('role.connector.gone')).join(', ') })}</p>
           )}

@@ -145,6 +145,16 @@ async fn only_the_owner_signed_in_to_the_app_writes_a_role() {
     assert_eq!(s, 200, "{b}");
     assert_eq!(b["role"]["grantedBy"], json!(x.a.0.id));
     assert_eq!(b["usedForDecisions"], false);
+    // 관리자 역할을 받은 에이전트도 거두거나 고치지 못한다.
+    x.run(
+        "update account set role = $2 where id = $1::uuid",
+        &[&x.bot.id, "admin"],
+    )
+    .await;
+    for m in [Method::PUT, Method::DELETE] {
+        let (s, b) = h.role(m, AGENT_PAT, role(json!({ "seen": 1 }))).await;
+        assert_eq!((s, code(&b)), (403, "human_session_required"), "{b}");
+    }
     // 관리자는 보고 거둘 수 있지만 고치지 못한다.
     let (s, b) = h.role(Method::GET, &x.admin.1, Value::Null).await;
     assert_eq!(
@@ -296,6 +306,33 @@ async fn only_what_the_person_can_choose_is_stored() {
         (200, &json!([connector])),
         "{b}"
     );
+    // 다른 사람의 연결이 되면 이름도 id 도 주지 않고 수만 준다. 고르지도 못한다. 관리자는 본다.
+    x.run(
+        "update api_connector set owner_account_id = $2::uuid where id = $1::uuid",
+        &[&connector, &x.b.0.id],
+    )
+    .await;
+    let (_, b) = h.role(Method::GET, &x.a.1, Value::Null).await;
+    assert_eq!(
+        (
+            &b["connectors"],
+            &b["hiddenConnectors"],
+            &b["role"]["connectorIds"],
+            &b["role"]["hiddenConnectors"]
+        ),
+        (&json!([]), &json!(1), &json!([]), &json!(1)),
+        "{b}"
+    );
+    assert!(!b.to_string().contains(&connector), "{b}");
+    let seen = b["role"]["version"].clone();
+    let again = json!({ "seen": seen, "connectorIds": [connector] });
+    let (s, b) = h.role(Method::PUT, &x.a.1, role(again)).await;
+    assert_eq!((s, code(&b)), (400, "not_available"), "{b}");
+    let (_, b) = h.role(Method::GET, &x.admin.1, Value::Null).await;
+    assert_eq!(
+        (&b["role"]["connectorIds"], &b["role"]["hiddenConnectors"]),
+        (&json!([connector]), &json!(0))
+    );
 }
 
 #[tokio::test]
@@ -365,7 +402,10 @@ async fn a_group_used_by_a_role_is_changed_only_by_a_signed_in_person() {
     let members = format!("{path}/members");
     let who = json!({ "accountIds": [x.b.0.id] });
     // 이 스위치가 켜져 있으면 에이전트는 묶음에 아예 닿지 못한다. 꺼진 서버에서도 막히는지 본다.
-    unsafe { std::env::set_var("HARKROOM_SETTING_CHANGE", "off") };
+    x.run("insert into switch_value (key, scope, value) values ('HARKROOM_SETTING_CHANGE', 'all', $1)", &["off"]).await;
+    harkroom_server::core::switches::reload(&x.pool)
+        .await
+        .unwrap();
     // 역할이 쓰지 않는 묶음은 지금처럼 권한을 받은 에이전트도 고친다.
     let (st, b) = h.http(Method::POST, &members, AGENT_PAT, who.clone()).await;
     assert_eq!(st, 200, "{b}");

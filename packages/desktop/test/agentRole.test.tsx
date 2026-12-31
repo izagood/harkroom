@@ -16,11 +16,11 @@ import { acc } from './helpers/fakeApi';
 const OWNER = 'owner-1';
 const agent = acc('agent-1', 'writer', 'agent', false, { ownerAccountId: OWNER }) as unknown as AgentView;
 const role = (over: Partial<RoleView> = {}): RoleView => ({
-  version: 3, grantedBy: OWNER, grantedAt: '2026-01-05T00:00:00Z', kind: 'team', groupId: 'grp-1', duty: 'Keep the build green', channelIds: ['c-1'], hiddenChannels: 0,
+  version: 3, grantedBy: OWNER, grantedAt: '2026-01-05T00:00:00Z', kind: 'team', groupId: 'grp-1', duty: 'Keep the build green', channelIds: ['c-1'], hiddenChannels: 0, hiddenConnectors: 0,
   repos: ['acme/app'], connectorIds: ['k-1'], starts: ['schedule'], acceptFrom: 'team_members', acceptAgentIds: [], accepts: 'team_members', instructionsChanged: false, stopped: null, ...over,
 });
 const answer = (over: Partial<RoleAnswer> = {}): RoleAnswer => ({
-  role: null, last: null, usedForDecisions: false, canEdit: true, canRevoke: true, connectors: [{ id: 'k-1', name: 'Logs' }, { id: 'k-2', name: 'Notes' }],
+  role: null, last: null, usedForDecisions: false, canEdit: true, canRevoke: true, connectors: [{ id: 'k-1', name: 'Logs' }, { id: 'k-2', name: 'Notes' }], hiddenConnectors: 0,
   draft: { duty: 'From instructions', channelIds: ['c-1'], hiddenChannels: 1, repos: ['acme/app'] }, ...over,
 });
 const put = vi.fn(async (_id: string, _body: unknown) => answer({ role: role(), draft: null }));
@@ -149,6 +149,11 @@ describe('맡기기', () => {
     open();
     expect(screen.getByTestId('role-hidden').textContent).toContain('1곳');
     expect(screen.getByTestId('role-form').textContent).toContain('아직 등록된 곳이 없다');
+    cleanup();
+    ready({ connectors: [], hiddenConnectors: 2 });
+    open();
+    expect(screen.getByTestId('role-hidden-connectors').textContent).toContain('2곳');
+    expect(screen.getByTestId('role-form').textContent).not.toContain('아직 등록된 곳이 없다');
   });
   it('적던 저장소와 고르지 않은 에이전트는 저장을 막는다', () => {
     ready();

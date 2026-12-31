@@ -33,6 +33,8 @@ export interface RoleView extends RoleFields {
   accepts: RoleAccept;
   /** 보는 사람이 볼 수 없는 채널의 수. */
   hiddenChannels: number;
+  /** 보는 사람이 볼 수 없는 연결의 수. */
+  hiddenConnectors: number;
   /** 맡긴 뒤 지시문이 바뀌었다. 역할은 그대로다. */
   instructionsChanged: boolean;
   stopped: RoleStopped | null;
@@ -50,6 +52,8 @@ export interface RoleAnswer {
   canRevoke: boolean;
   /** 이 에이전트가 허락받은 API 연결 — 「접속할 곳」에서 고를 수 있는 것. */
   connectors: { id: string; name: string }[];
+  /** 허락받았지만 보는 사람이 볼 수 없는 연결의 수. 고를 수 없다. */
+  hiddenConnectors: number;
   draft: RoleDraft | null;
 }
 
