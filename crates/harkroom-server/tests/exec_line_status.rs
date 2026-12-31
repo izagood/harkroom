@@ -513,7 +513,9 @@ async fn presence_status_judges_pool_by_reporting_devices() {
     let first = operator(&pool, &owner, "lp-op-first").await;
     let second = operator(&pool, &owner, "lp-op-second").await;
     let third = operator(&pool, &owner, "lp-op-third").await;
-    for d in [&first, &second, &third] {
+    // 보고했다가 다음 보고에서 풀이 빠진 기기.
+    let away = operator(&pool, &owner, "lp-op-away").await;
+    for d in [&first, &second, &third, &away] {
         run(
             &pool,
             "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
@@ -536,6 +538,20 @@ async fn presence_status_judges_pool_by_reporting_devices() {
         &[&pool_line, &first, &second],
     )
     .await;
+    run(
+        &pool,
+        "insert into credential_presence (credential_id, operator_id, usable, capacity) values ($1::uuid, $2::uuid, 2, 2)",
+        &[&pool_line, &away],
+    )
+    .await;
+    let still_there: Vec<String> = vec![];
+    sqlx::query(harkroom_server::core::operator_pools::PRESENCE_ABSENT_SQL)
+        .bind(&away)
+        .bind("claude-code")
+        .bind(&still_there)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let text = one(
         &pool,
@@ -564,6 +580,9 @@ async fn presence_status_judges_pool_by_reporting_devices() {
     assert_eq!(on(&v, &pool_line, &second), "ok");
     assert_eq!(state(&third), "absent");
     assert_eq!(on(&v, &pool_line, &third), "no_pool");
+    // 보고에서 빠진 풀은 로그아웃이 아니라 없음이다.
+    assert_eq!(state(&away), "absent");
+    assert_eq!(on(&v, &pool_line, &away), "no_pool");
 
     // 줄 주인이 아닌 사람이 넣은 줄은 있음 보고가 있어도 못 쓴다(고르기 `cred_tier` 의 `allowed` 와 같다).
     let other = human(&pool, "lp-other").await;
