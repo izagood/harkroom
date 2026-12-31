@@ -195,6 +195,20 @@ pub fn check(tool: &str, args: &Value) -> Verdict {
     ))
 }
 
+/// 거절될 인자 가운데 뜻이 하나뿐인 꼴을 스키마의 꼴로 고친다 — 고친 것이 [`check`] 를 통과할 때만 돌려준다.
+///
+/// - 배열·객체 자리에 그 배열·객체를 JSON 문자열로 싸서 보낸 것(`"[\"s1\"]"`)
+/// - 객체 자리에 그 객체 하나만 든 배열을 보낸 것(`[{…}]`)
+///
+/// 값을 지어내거나 버리지 않는다. 부르는 쪽은 고친 인자를 처음부터 다시 검사한다.
+pub fn repair(tool: &str, args: &Value) -> Option<Value> {
+    let schema = schemas().get(tool)?;
+    let cx = Cx::new(schema, tool);
+    let mut fixed = args.clone();
+    cx.repair_node(schema, &mut fixed);
+    (fixed != *args && check(tool, &fixed) == Verdict::Pass).then_some(fixed)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Seg {
     Key(String),
@@ -329,6 +343,52 @@ impl<'a> Cx<'a> {
             s = cur;
         }
         None
+    }
+
+    /// [`repair`] 의 한 칸. 갈래가 여럿인 칸(`null` 을 뺀 `anyOf` 가 둘 이상)은 뜻이 하나가 아니라 두고 간다.
+    fn repair_node(&self, s: &'a Oj, v: &mut Value) {
+        let Some(mut s) = self.resolve(s) else { return };
+        if let Some(opts) = s.get("anyOf") {
+            let mut real = opts
+                .arr()
+                .iter()
+                .filter_map(|o| self.resolve(o))
+                .filter(|o| o.get("type").and_then(Oj::str) != Some("null"));
+            let (Some(one), None) = (real.next(), real.next()) else {
+                return;
+            };
+            s = one;
+        }
+        let want = s.get("type").and_then(Oj::str);
+        if let (Some("array" | "object"), Value::String(x)) = (want, &*v)
+            && let Ok(inner) = serde_json::from_str::<Value>(x)
+            && (inner.is_array() || inner.is_object())
+        {
+            *v = inner;
+        }
+        if want == Some("object")
+            && let Value::Array(a) = v
+            && let [Value::Object(_)] = a.as_slice()
+        {
+            *v = a.remove(0);
+        }
+        match (want, v) {
+            (Some("array"), Value::Array(a)) => {
+                if let Some(item) = s.get("items") {
+                    a.iter_mut().for_each(|x| self.repair_node(item, x));
+                }
+            }
+            (Some("object"), Value::Object(o)) => {
+                if let Some(Oj::Obj(props)) = s.get("properties") {
+                    for (k, ps) in props {
+                        if let Some(x) = o.get_mut(k) {
+                            self.repair_node(ps, x);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn issue(&mut self, path: &[Seg], msg: impl Into<String>) {
@@ -776,6 +836,43 @@ fn discriminator<'a>(opts: &[&'a Oj]) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repairs_only_shapes_with_one_meaning() {
+        use serde_json::json;
+        let id = "11111111-1111-4111-8111-111111111111";
+        let line = json!({"kind": "decision", "label": "x", "sourceMessageId": id});
+        let add = |v: Value| json!({"threadRootId": id, "add": v});
+        let deps = |v: Value| json!({"threadRootId": id, "addDependsOn": v});
+        for (tool, sent, want) in [
+            (
+                "thread.plan.item",
+                deps(json!("[\"s29\"]")),
+                deps(json!(["s29"])),
+            ),
+            ("thread.decision", add(json!([line])), add(line.clone())),
+            (
+                "thread.decision",
+                add(json!(line.to_string())),
+                add(line.clone()),
+            ),
+        ] {
+            assert!(matches!(check(tool, &sent), Verdict::Reject(_)), "{sent}");
+            assert_eq!(repair(tool, &sent), Some(want), "{sent}");
+        }
+        // 둘이면 어느 것인지 모르고, 낱말 하나·깨진 JSON·고쳐도 틀린 값·이미 맞는 값은 그대로 둔다.
+        for (tool, sent) in [
+            ("thread.decision", add(json!([line, line]))),
+            ("thread.plan.item", deps(json!("s29"))),
+            ("thread.plan.item", deps(json!("[\"s29\""))),
+            ("thread.plan.item", deps(json!("[1]"))),
+            ("thread.plan.item", deps(json!(["s29"]))),
+            // 글을 받는 칸은 JSON 처럼 보여도 글이다.
+            ("message.post", json!({"channelId": id, "body": ["a"]})),
+        ] {
+            assert_eq!(repair(tool, &sent), None, "{sent}");
+        }
+    }
 
     /// TS(실제 zod 스키마 + SDK 함수)가 구운 꼴마다 Rust 가 같은 글자를 내거나(Reject) 모른다고(Unsure) 하는지 본다.
     /// 다른 글자로 거절하거나, TS 가 받는 것을 거절하면 실패다. 남는 꼴(TS 로 가는 것)의 수를 찍는다.
