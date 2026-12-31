@@ -32,6 +32,7 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
 # 구독 사용량(340) — `provider_usage::PRIVILEGES`. 폐기 길 셋(기기 삭제·교체·계정 삭제)도 이 역할로 돈다.
 PROVIDER_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on provider_usage'
+  'select, insert on provider_usage_notice'
 )
 # 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
 SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"

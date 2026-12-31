@@ -432,6 +432,10 @@ pub fn routes(
         )
         .get("/accounts/me/provider-usage", super::provider_usage::mine)
         .put(
+            "/accounts/me/provider-usage/notice",
+            super::provider_usage::confirm_notice,
+        )
+        .put(
             "/accounts/agents/{id}/assignment",
             super::operator_assign::put_assignment,
         )
