@@ -30,10 +30,10 @@ export function SameRequestLine({ message, mirror }: { message: MessageRow; mirr
 }
 
 /**
- * 버튼 바로 위 — 이 허락이 어느 스레드까지 미치나. 「이번 실행만」은 이 스레드의 턴에만 통한다(`narrow`).
+ * 버튼 바로 위 — 이 허락이 어느 스레드까지 미치나. 좁은 허락은 이 스레드의 턴에만 통한다. `narrow`·`wide` 는 그 카드에 있는 버튼의 이름이다.
  * 거절은 기다리는 스레드 모두에 미친다. 이름을 모르는 스레드는 수만 적고, 하나뿐이면 그 수에 링크를 건다.
  */
-export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<InboxTodayOpenItem['alsoThreads']>; narrow?: boolean; wide?: string | null }) {
+export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<InboxTodayOpenItem['alsoThreads']>; narrow?: string | null; wide?: string | null }) {
   const t = useT();
   const accounts = useActiveStore((s) => s.accounts);
   const groups = useActiveStore((s) => s.groups);
@@ -52,7 +52,7 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
   return (
     <div data-testid="also-threads" className="mt-2 text-sub text-fg-muted">
       {wide && <p>{t('sameRequest.reachAll', { name: wide, count: threads.length + 1 })}</p>}
-      {narrow && <p>{wide && `${t('mandateCard.turn')}: `}{t('sameRequest.reachHere', { count: threads.length })}</p>}
+      {narrow && <p data-testid="reach-here">{t('sameRequest.reachHere', { name: narrow, count: threads.length })}</p>}
       <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: threads.length + 1 })}</p>
       <p>{t('sameRequest.alsoWaiting')}{' '}
         {named.map((x, i) => <span key={x.id}>{i > 0 && ', '}<CardMessageLink messageId={x.id} className="text-link underline">{x.name}</CardMessageLink></span>)}
@@ -63,7 +63,7 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
 }
 
 /** 스레드의 권한 카드 — 카드에는 스레드 id 만 있어 이름은 받아 둔 첫 글에서 찾는다. */
-export function CardAlsoThreads({ ids, channelId, narrow, wide }: { ids: unknown; channelId: string; narrow: boolean; wide: string | null }) {
+export function CardAlsoThreads({ ids, channelId, narrow, wide }: { ids: unknown; channelId: string; narrow: string | null; wide: string | null }) {
   const messages = useActiveStore((s) => s.messages[channelId]);
   const threads = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string').map((id) => {
     const root = messages?.find((m) => m.id === id && !m.deletedAt);

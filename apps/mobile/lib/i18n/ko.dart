@@ -371,6 +371,17 @@ class StringsKo implements Strings {
   String get permDeny => '거절';
 
   @override
+  String permReachAll(String button, int count) => '$button: 스레드 $count곳에 모두 적용된다';
+  @override
+  String permReachHere(String button, int others) => '$button: 이 스레드에만 적용된다. 다른 $others곳은 다시 묻는다';
+  @override
+  String get permAlsoWaiting => '같이 기다리는 스레드:';
+  @override
+  String permAlsoUnnamed(int count) => '그 밖의 $count곳';
+  @override
+  String permAlsoPlaces(int count) => '$count곳';
+
+  @override
   String get permOnceOperatorPicks => '계정은 실행 기기가 고름';
 
   @override
