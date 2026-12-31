@@ -9,10 +9,12 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::filter;
 use super::guard::{self, Guard, GuardError, Pin};
+use super::place::Place;
 use super::plan::{HOME, Plan, PlanError};
 
 /// `bwrap` 을 찾는 자리. `PATH` 는 보지 않는다 — 턴이 바꿀 수 있는 값이다.
@@ -116,10 +118,23 @@ const ENTER: &str = r#"for f in $1; do eval "exec $f<&-"; done; shift; exec "$@"
 /// **부른 스레드가 끝나면 상자도 죽는다**(`--die-with-parent` 는 띄운 스레드를 본다). 같은 스레드에서 [`Running::wait`] 까지 부른다.
 pub fn start(
     plan: &Plan,
-    state: &Path,
+    place: &Arc<Place>,
     cwd: &Path,
     what: What<'_>,
     release: &[String],
+) -> Result<Running, BoxError> {
+    if place.workspace() != plan.workspace {
+        return Err(PlanError::Workspace.into());
+    }
+    begin(plan, cwd, what, Some((place, release)))
+}
+
+/// `keep` 이 없으면 읽기 전용 상자만 띄운다.
+fn begin(
+    plan: &Plan,
+    cwd: &Path,
+    what: What<'_>,
+    keep: Option<(&Arc<Place>, &[String])>,
 ) -> Result<Running, BoxError> {
     plan.check_cwd(cwd)?;
     let bwrap = find_bwrap().ok_or(BoxError::NoBwrap)?;
@@ -127,7 +142,8 @@ pub fn start(
     let (guard, pins, hidden) = if plan.read_only {
         (None, Vec::new(), Vec::new())
     } else {
-        let (g, p, h) = guard::prepare(&plan.workspace, state, release)?;
+        let (place, release) = keep.ok_or(PlanError::Workspace)?;
+        let (g, p, h) = guard::prepare(place, release)?;
         (Some(g), p, h)
     };
     let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden);
@@ -351,7 +367,7 @@ impl Running {
 }
 
 /// 이 기기에서 상자가 실제로 뜨는가. `bwrap` 이 있어도 배포판 설정이 막으면 안 뜬다.
-pub fn probe(state: &Path) -> Result<(), BoxError> {
+pub fn probe() -> Result<(), BoxError> {
     let mut raw = [0u8; 8];
     harkroom_os::rand::fill(&mut raw)?;
     let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -360,7 +376,7 @@ pub fn probe(state: &Path) -> Result<(), BoxError> {
     let run = || {
         // 도구를 열지 않으므로 홈은 이 폴더를 품지 않는 아무 곳이면 된다.
         let plan = Plan::new(&dir, Path::new("/usr"), true, &[], &[])?;
-        let mut r = start(&plan, state, &dir, What::Fixed(&["/bin/true"]), &[])?;
+        let mut r = begin(&plan, &dir, What::Fixed(&["/bin/true"]), None)?;
         drop((r.child.stdout.take(), r.child.stderr.take()));
         match r.wait()? {
             0 => Ok(()),
@@ -376,7 +392,7 @@ pub fn probe(state: &Path) -> Result<(), BoxError> {
 /// `stop` 이 서면 남은 것은 두고 돌아온다.
 pub fn move_case_variants(
     plan: &Plan,
-    state: &Path,
+    place: &Arc<Place>,
     known: &std::collections::BTreeSet<String>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<String>, BoxError> {
@@ -399,7 +415,7 @@ pub fn move_case_variants(
                 n => format!("./{name}.moved-by-harkroom-{n}"),
             };
             let argv = ["/usr/bin/mv", "-nT", "--", from.as_str(), to.as_str()];
-            let mut r = start(plan, state, &plan.workspace, What::Fixed(&argv), &fresh)?;
+            let mut r = start(plan, place, &plan.workspace, What::Fixed(&argv), &fresh)?;
             drop((r.child.stdout.take(), r.child.stderr.take()));
             r.wait()?;
             if !guard::case_variants(&plan.workspace)?.contains(name) {

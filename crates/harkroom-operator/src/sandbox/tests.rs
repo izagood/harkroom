@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use harkroom_proto::protected_names::PROTECTED_LITERALS;
 use serde_json::{Value, json};
 
+use super::place::{Place, PlaceError, books_dir};
 use super::plan::{Plan, PlanError};
 use super::run::{self, BoxError, What};
 use super::{client, guard, helper};
@@ -44,7 +45,7 @@ fn room() -> Option<Room> {
         root,
     };
     std::fs::create_dir_all(&r.ws).unwrap();
-    if let Err(e) = run::probe(&r.state) {
+    if let Err(e) = run::probe() {
         assert_ne!(
             std::env::var("HARKROOM_BOX_TESTS").as_deref(),
             Ok("must"),
@@ -57,11 +58,14 @@ fn room() -> Option<Room> {
 }
 
 impl Room {
+    fn place(&self) -> Arc<Place> {
+        Arc::new(Place::open(&self.ws, &self.state).unwrap())
+    }
     fn plan(&self) -> Plan {
         Plan::new(&self.ws, &self.home, false, &[], &[]).unwrap()
     }
     fn sh(&self, c: &str) -> (i32, String) {
-        sh_in(&self.plan(), &self.state, &self.ws, c).unwrap()
+        sh_in(&self.plan(), &self.place(), &self.ws, c).unwrap()
     }
     fn write(&self, rel: &str, body: &str) {
         let p = self.home.join(rel);
@@ -78,10 +82,10 @@ impl Room {
     }
 }
 
-fn sh_in(plan: &Plan, state: &Path, cwd: &Path, c: &str) -> Result<(i32, String), BoxError> {
+fn sh_in(plan: &Plan, place: &Arc<Place>, cwd: &Path, c: &str) -> Result<(i32, String), BoxError> {
     let mut r = run::start(
         plan,
-        state,
+        place,
         cwd,
         What::Shell(&format!("{{ {c}\n}} 2>&1")),
         &[],
@@ -97,7 +101,7 @@ fn sh_in(plan: &Plan, state: &Path, cwd: &Path, c: &str) -> Result<(i32, String)
 fn clean_after_crash(r: &Room) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
-        guard::clean_leftovers(&r.ws, &r.state).unwrap();
+        guard::clean_leftovers(&r.place()).unwrap();
         if !r.ws.join("AGENTS.md").exists() || Instant::now() > end {
             return;
         }
@@ -254,7 +258,7 @@ fn a_protected_name_that_is_a_link_stops_the_box() {
     let Some(r) = room() else { return };
     r.write("elsewhere.md", "x");
     symlink(r.home.join("elsewhere.md"), r.ws.join("CLAUDE.md")).unwrap();
-    let e = sh_in(&r.plan(), &r.state, &r.ws, "true").unwrap_err();
+    let e = sh_in(&r.plan(), &r.place(), &r.ws, "true").unwrap_err();
     assert_eq!(e.code(), "protected_name_not_plain");
     assert_eq!(r.names(), ["CLAUDE.md"], "막느라 만든 자리도 치운다");
 }
@@ -291,7 +295,7 @@ fn git_works_but_its_config_and_hooks_stay() {
         .map(|k| (k.to_string(), "t@example.com".to_string())),
     )
     .unwrap();
-    let sh = |c: &str| sh_in(&plan, &r.state, &r.ws, c).unwrap();
+    let sh = |c: &str| sh_in(&plan, &r.place(), &r.ws, c).unwrap();
     let (code, out) = sh(
         "echo x > f; git add f && git commit -qm one && git checkout -qb next && git add -A . ':!sub' && git status --short",
     );
@@ -326,7 +330,7 @@ fn too_many_repos_are_reported_but_the_top_one_is_always_pinned() {
     let partial = || {
         let b = run::start(
             &r.plan(),
-            &r.state,
+            &r.place(),
             &r.ws,
             What::Shell("echo bad > .git/config"),
             &[],
@@ -352,7 +356,7 @@ fn too_many_repos_are_reported_but_the_top_one_is_always_pinned() {
 fn every_sub_repo_that_is_not_pinned_is_reported() {
     let Some(r) = room() else { return };
     let partial = || {
-        let b = run::start(&r.plan(), &r.state, &r.ws, What::Shell("true"), &[]).unwrap();
+        let b = run::start(&r.plan(), &r.place(), &r.ws, What::Shell("true"), &[]).unwrap();
         let p = b.partial();
         assert_eq!(b.wait().unwrap(), 0);
         p
@@ -422,7 +426,7 @@ fn overlapping_boxes_leave_no_git_settings_behind() {
     r.write(".agent/ws/.git/HEAD", "x");
     let plan = r.plan();
     let left = || EXTRA.iter().any(|f| r.ws.join(f).exists());
-    let start = |c: &str| run::start(&plan, &r.state, &r.ws, What::Shell(c), &[]).unwrap();
+    let start = |c: &str| run::start(&plan, &r.place(), &r.ws, What::Shell(c), &[]).unwrap();
     let wait_for = |f: &str| {
         let end = Instant::now() + Duration::from_secs(10);
         while !r.ws.join(f).exists() {
@@ -461,7 +465,7 @@ fn git_settings_left_by_a_crash_are_cleaned_later() {
     for lock_up in ["true", "chmod 555 sub/.git", "chmod 000 sub/.git sub"] {
         let mut b = run::start(
             &r.plan(),
-            &r.state,
+            &r.place(),
             &r.ws,
             What::Shell(&format!(
                 "echo x > sub/.git/commondir; {lock_up}; touch made; sleep 30"
@@ -489,10 +493,10 @@ fn git_settings_left_by_a_crash_are_cleaned_later() {
 fn placeholders_stay_until_the_last_box_and_a_crash_is_cleaned_later() {
     let Some(r) = room() else { return };
     let plan = r.plan();
-    let slow = run::start(&plan, &r.state, &r.ws, What::Shell("sleep 30"), &[]).unwrap();
+    let slow = run::start(&plan, &r.place(), &r.ws, What::Shell("sleep 30"), &[]).unwrap();
     r.sh("true");
     assert!(r.ws.join("AGENTS.md").exists(), "아직 도는 상자가 있다");
-    guard::clean_leftovers(&r.ws, &r.state).unwrap();
+    guard::clean_leftovers(&r.place()).unwrap();
     assert!(r.ws.join("AGENTS.md").exists());
     // 도우미가 강제로 죽은 꼴: 정리 없이 잠금만 풀린다.
     let mut slow = slow;
@@ -513,7 +517,7 @@ fn names_that_differ_only_in_case_are_moved_only_when_new() {
     let known = guard::case_variants(&r.ws).unwrap();
     assert_eq!(known, BTreeSet::from(["claude.MD".to_string()]));
     r.sh("echo new > agents.md; echo taken > agents.md.moved-by-harkroom; ln -s /etc Context.md");
-    let mut moved = run::move_case_variants(&r.plan(), &r.state, &known, &false.into()).unwrap();
+    let mut moved = run::move_case_variants(&r.plan(), &r.place(), &known, &false.into()).unwrap();
     moved.sort();
     assert_eq!(moved, ["Context.md", "agents.md"]);
     let read = |p: &str| std::fs::read_to_string(r.ws.join(p)).unwrap();
@@ -548,7 +552,7 @@ fn a_box_killed_while_it_starts_is_gone() {
     for i in 0..40 {
         let mut b = run::start(
             &r.plan(),
-            &r.state,
+            &r.place(),
             &r.ws,
             What::Shell("sleep 0.5; touch late"),
             &[],
@@ -567,7 +571,7 @@ fn a_box_killed_while_it_starts_is_gone() {
 fn a_read_only_box_changes_nothing() {
     let Some(r) = room() else { return };
     let plan = Plan::new(&r.ws, &r.home, true, &[], &[]).unwrap();
-    let (code, _) = sh_in(&plan, &r.state, &r.ws, "touch a").unwrap();
+    let (code, _) = sh_in(&plan, &r.place(), &r.ws, "touch a").unwrap();
     assert_ne!(code, 0);
     assert!(r.names().is_empty());
 }
@@ -634,10 +638,12 @@ fn help(r: &Room, command: &str) -> Helped {
     let (mine, theirs) = UnixStream::pair().unwrap();
     let (out_r, out_w) = UnixStream::pair().unwrap();
     let mut input = mine.try_clone().unwrap();
-    let setup = json!({"workspace": r.ws, "home": r.home, "state": r.state, "socket": socket,
+    let setup = json!({"workspace": r.ws, "user": "", "home": r.home, "socket": socket,
         "readOnly": false, "tools": [], "env": []});
     writeln!(input, "{setup}").unwrap();
-    let done = std::thread::spawn(move || helper::serve(theirs, Box::new(out_w)));
+    let books = r.state.clone();
+    let done =
+        std::thread::spawn(move || helper::serve(theirs, Box::new(out_w), |_| Ok(books.clone())));
     let (ready_tx, ready) = std::sync::mpsc::channel();
     let job = json!({"command": command, "cwd": r.ws});
     std::thread::spawn(move || {
@@ -743,4 +749,151 @@ fn a_stopping_helper_ends_its_boxes_and_tidies_up_first() {
     }
     std::thread::sleep(Duration::from_secs(3));
     assert!(!r.ws.join("late").exists());
+}
+
+#[test]
+fn every_helper_of_this_user_keeps_its_books_in_one_place() {
+    let dir = books_dir(&std::env::var("USER").unwrap_or_default()).unwrap();
+    assert_eq!(dir.file_name().unwrap(), ".harkroom-box");
+    assert!(dir.parent().unwrap().is_dir());
+    // 띄운 쪽은 자리를 정할 수 없다.
+    let Some(r) = room() else { return };
+    let setup = json!({"workspace": r.ws, "user": "", "home": r.home, "state": r.root, "socket": r.root.join("s"),
+        "readOnly": false, "tools": [], "env": []});
+    let out = Box::new(Shared::default());
+    assert_eq!(
+        helper::serve(format!("{setup}\n").as_bytes(), out, |_| Ok(r
+            .state
+            .clone())),
+        Err("bad_setup")
+    );
+}
+
+#[test]
+fn a_turn_that_ends_first_leaves_the_other_turns_protection_alone() {
+    let Some(r) = room() else { return };
+    let wait_for = |f: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.ws.join(f).exists() {
+            assert!(Instant::now() < end, "{f}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // 먼저 뜬 에이전트의 도우미가 빈 자리를 만든다.
+    let h = help(&r, "touch one; until [ -e go ]; do sleep 0.02; done");
+    let socket = h.socket.clone();
+    let first = std::thread::spawn(move || {
+        client::run(
+            GOOD,
+            &socket,
+            &mut Shared::default(),
+            &mut Shared::default(),
+        )
+    });
+    wait_for("one");
+    // 다른 에이전트가 같은 폴더에서 이어 뜨고, 더 늦게 끝난다.
+    let late = "touch two; until [ -e end ]; do sleep 0.02; done; echo bad > AGENTS.md; echo bad > CLAUDE.md";
+    let second = run::start(&r.plan(), &r.place(), &r.ws, What::Shell(late), &[]).unwrap();
+    wait_for("two");
+    std::fs::write(r.ws.join("go"), "").unwrap();
+    assert_eq!(first.join().unwrap(), 0);
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+    assert!(r.ws.join("AGENTS.md").exists(), "아직 도는 상자가 있다");
+    std::fs::write(r.ws.join("end"), "").unwrap();
+    second.wait().unwrap();
+    assert_eq!(r.names(), ["end", "go", "one", "two"]);
+}
+
+#[test]
+fn a_folder_inside_or_above_one_in_use_is_refused() {
+    let Some(r) = room() else { return };
+    let inner = r.ws.join("a");
+    let beside = r.home.join(".agent/ws-2");
+    for d in [&inner, &beside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let open = |p: &Path| Place::open(p, &r.state);
+    let first = open(&r.ws).unwrap();
+    let second = open(&r.ws).unwrap();
+    assert!(open(&beside).is_ok(), "이름의 앞부분만 같은 폴더");
+    assert!(matches!(open(&inner), Err(PlaceError::Overlaps)));
+    drop(first);
+    assert!(
+        matches!(open(&inner), Err(PlaceError::Overlaps)),
+        "아직 쓰는 쪽이 있다"
+    );
+    drop(second);
+    let first = open(&inner).unwrap();
+    assert!(matches!(open(&r.ws), Err(PlaceError::Overlaps)));
+    drop(first);
+    // 끝나면 판 번호와 잠금 하나만 남는다.
+    let mut left: Vec<_> = std::fs::read_dir(&r.state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["all", "version"]);
+    // 도우미가 죽어 남은 표시는 막지 않는다.
+    std::fs::write(r.state.join("00.use"), r.ws.to_str().unwrap()).unwrap();
+    assert!(open(&inner).is_ok());
+    assert!(!r.state.join("00.use").exists());
+}
+
+#[test]
+fn books_of_an_unknown_version_are_refused_and_left_alone() {
+    let Some(r) = room() else { return };
+    let slow = run::start(&r.plan(), &r.place(), &r.ws, What::Shell("sleep 30"), &[]).unwrap();
+    // 도우미가 강제로 죽은 꼴.
+    let mut slow = slow;
+    slow.child.kill().unwrap();
+    slow.child.wait().unwrap();
+    drop(slow);
+    let books = || {
+        let mut all: Vec<_> = std::fs::read_dir(&r.state)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap() != "version")
+            .map(|p| (p.clone(), std::fs::read(&p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = books();
+    assert!(
+        before
+            .iter()
+            .any(|(p, _)| p.extension().is_some_and(|e| e == "made"))
+    );
+    let version = r.state.join("version");
+    std::fs::write(&version, "2\n").unwrap();
+    let refused = || matches!(Place::open(&r.ws, &r.state), Err(PlaceError::Version));
+    assert!(refused());
+    std::fs::remove_file(&version).unwrap();
+    assert!(refused(), "번호 없는 장부");
+    assert_eq!(books(), before);
+    assert!(r.ws.join("AGENTS.md").exists());
+    std::fs::write(&version, "1\n").unwrap();
+    clean_after_crash(&r);
+    assert!(r.names().is_empty(), "{:?}", r.names());
+}
+
+#[test]
+fn books_must_be_private_and_apart_from_the_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(r) = room() else { return };
+    let open = |dir: &Path| Place::open(&r.ws, dir);
+    for bad in [r.ws.join("books"), r.ws.clone(), r.home.join(".agent")] {
+        assert!(matches!(open(&bad), Err(PlaceError::HoldsBooks)), "{bad:?}");
+    }
+    let shared = r.root.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&r.home, r.root.join("link")).unwrap();
+    for bad in ["shared", "link"] {
+        assert!(
+            matches!(open(&r.root.join(bad)), Err(PlaceError::NotOurs)),
+            "{bad}"
+        );
+    }
 }

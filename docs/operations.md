@@ -1063,6 +1063,11 @@ PAT 절에서 폐기한다.
 3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
 4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
 
+셸 명령을 가두는 상자(`box-helper`, **아직 어느 턴도 쓰지 않는다**)의 장부는 OS 사용자마다 한 곳, 계정 홈의 `~/.harkroom-box` 다.
+도우미가 `books_version` 이나 `books_not_private` 로 안 뜨면 그 폴더의 판이나 권한이 맞지 않는 것이다. `books_version` 이면 먼저
+오퍼레이터를 새 판으로 올려 본다. 그래도 안 되면 이 사용자의 오퍼레이터를 모두 멈춘 뒤 폴더를 다른 이름으로 옮기고 다시 띄운다.
+옮기기 전에 도우미가 강제로 죽은 적이 있으면 작업 폴더에 빈 `AGENTS.md`·`CLAUDE.md` 같은 것이 남을 수 있다 — 비어 있는지 보고 지운다.
+
 판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
 목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
 오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
