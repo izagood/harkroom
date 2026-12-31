@@ -789,6 +789,8 @@ fn omp_side_records_are_masked_before_the_report() {
     let mut i = input(&client, &w, &ops, 0);
     i.harness = AgentHarness::Omp;
     i.spawn = Box::new(|_| {
+        // 리눅스는 파일 시각을 몇 ms 이르게 찍기도 한다 — 턴 시작보다 앞서면 하위 기록을 세지 않으니 띄워 둔다.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();

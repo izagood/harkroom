@@ -1214,7 +1214,7 @@ class StringsEn implements Strings {
   @override
   String get usageNoticeOff => 'Turning off';
   @override
-  String get usageNoticeOffBody => 'You can turn it off for each device. That deletes its data from the server right away. Backups may keep the encrypted names and the usage numbers for a while.';
+  String get usageNoticeOffBody => 'You can turn it off for each device. That deletes its data from the server right away. Backups may keep the encrypted names and the usage numbers.';
   @override
   String get usageNoticeOffWhere => 'Turn it off in the desktop app: Settings › Devices. You can do this before confirming.';
   @override

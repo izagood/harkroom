@@ -9,6 +9,7 @@
 //! - 주인은 접는 때의 비밀 주인이다. 지금 있는 연결의 줄만 센다 — 이미 지운 연결의 옛 기록은 주인을 확인할 수 없어 넣지 않는다.
 //! - 같은 시도(에이전트, `attemptId`)는 한 번만 센다. `attemptId` 가 없는 옛 러너의 줄은 줄마다 센다: 한 임대에 줄이 여럿이면
 //!   다시 시도한 것이라, 임대 id 로 거르면 쓴 양이 빠진다.
+//! - 임대가 끝나고 하루 안에 온 보고만 센다([`ROWS_SQL`]).
 //!
 //! 보기([`mine`])
 //! - 사람이 로그인한 세션만. 에이전트·기기 토큰은 403 이고 MCP 도구는 없다. 관리자 예외도 없다 — SQL 이 매번 주인 = 나를 본다.
@@ -33,8 +34,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const MAX_MODELS: usize = 16;
 /// 한 연결의 하루에 따로 두는 모델 수. 넘는 이름은 「이름 모름」에 더한다 — 이름을 지어 보내도 줄이 끝없이 늘지 않는다.
 pub const MAX_MODELS_PER_DAY: i64 = 64;
-/// 한 번에 접어 넣는 줄 수의 어림 상한.
-const MAX_ROWS: i64 = 5_000;
+/// 한 번에 접어 넣는 줄 수의 상한(같은 시각의 줄은 나누지 않아 조금 넘을 수 있다). 접는 동안 키 주인의 계정 줄을 `for share` 로 잡으므로
+/// 짧게 끊는다. 30초마다 스무 번 도니(`loops::key_usage`) 한 회차에 6,000줄까지 따라간다.
+const MAX_ROWS: i64 = 300;
 /// 합계 한 칸의 상한(`bigint` 를 넘지 않게).
 const SUM_MAX: i64 = 1_000_000_000_000_000;
 
@@ -61,6 +63,8 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.id", "SELECT"),
     ("secret_turn_lease.agent_id", "SELECT"),
     ("secret_turn_lease.created_at", "SELECT"),
+    ("secret_turn_lease.ended_at", "SELECT"),
+    ("secret_turn_lease.expires_at", "SELECT"),
     ("exec_credential", "SELECT"),
     ("exec_key_link", "SELECT"),
     ("secret.id", "SELECT"),
@@ -129,6 +133,9 @@ const NEXT_SQL: &str = "with e as (select least($1::timestamptz + interval '6 ho
                        order by m.created_at offset $2 limit 1), e.at)::text \
        from e where e.at > $1::timestamptz + interval '10 seconds'";
 /// 접어 넣을 줄. 날은 임대가 난 때로 센다 — 「토큰 기록이 없는 턴」을 셀 때와 같은 기준이다.
+///
+/// 임대가 끝나고 하루 안에 온 보고만 센다. 끝은 끝낸 때와 만료 중 이른 쪽이다(`least` 는 빈 `ended_at` 을 건너뛴다). 러너는 시도가 끝나면
+/// 바로 한 번 보내고 임대는 길어야 70분이라 하루면 넉넉하다. 지금 시각이 아니라 보고가 온 때와 견주므로 지난 값을 채울 때도 같다.
 pub const ROWS_SQL: &str = "select m.account_id::text, l.id::text, m.detail->>'attemptId', m.detail::text, \
        (extract(epoch from m.created_at) * 1000)::bigint, (l.created_at at time zone 'Asia/Seoul')::date::text, \
        c.id::text, s.owner_account_id::text \
@@ -138,6 +145,7 @@ pub const ROWS_SQL: &str = "select m.account_id::text, l.id::text, m.detail->>'a
      join secret s on s.id = k.secret_id \
      join secret_turn_lease l on l.id = (m.detail->>'turnLeaseId')::uuid and l.agent_id = m.account_id \
     where m.kind = 'turn.tokens' and m.detail->>'credentialKind' = 'key' \
+      and m.created_at <= least(l.ended_at, l.expires_at) + interval '1 day' \
       and m.created_at > $1::timestamptz and m.created_at <= $2::timestamptz \
     order by m.created_at, m.id";
 type Row = (
@@ -191,7 +199,7 @@ pub async fn fold(pool: &PgPool) -> sqlx::Result<bool> {
     let from: String = sqlx::query_scalar(CURSOR_SQL).fetch_one(&mut *tx).await?;
     let Some(to) = sqlx::query_scalar::<_, String>(NEXT_SQL)
         .bind(&from)
-        .bind(MAX_ROWS)
+        .bind(MAX_ROWS - 1)
         .fetch_optional(&mut *tx)
         .await?
     else {
