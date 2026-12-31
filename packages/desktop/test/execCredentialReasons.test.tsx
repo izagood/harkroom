@@ -440,6 +440,13 @@ describe('기기를 더할 때 고르는 연결 목록', () => {
     expect(el.textContent).toContain('쓸 수 있는 연결이 없다');
   });
 
+  it('고른 기기에서 사라진 구독은 「로그인 필요」로 남기지 않고 뺀다', async () => {
+    await open([auto('p1', 'aaaaaa', 'work', { presence: [{ operatorId: 'op-b', usable: 0, accounts: 0 }] })]);
+    const el = await box();
+    expect(el.textContent).not.toContain('로그인 필요');
+    expect(el.textContent).not.toContain('work');
+  });
+
   it('고른 기기가 끊겨 있으면 구독을 거르지 않는다 — 어느 풀이 있는지 모른다', async () => {
     await open([auto('p2', 'bbbbbb', 'elsewhere', { presence: [{ operatorId: 'op-a', usable: 1 }] })],
       OPS.map((o) => (o.id === 'op-b' ? { ...o, online: false } : o)));

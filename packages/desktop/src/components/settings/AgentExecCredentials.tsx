@@ -49,7 +49,7 @@ import { deviceWhyKey, hasRunnerNote, notOnDevice, type PoolDevice } from './Dev
 import { Menu } from '../Menu';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, canRenamePool, poolMaybeOn, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
+import { ApiError, canRenamePool, poolHolderCount, poolHolders, poolMaybeOn, type ExecCredentialRow, type ExecLinesView, type ExecLineStatus } from '../../lib/api';
 import type { DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf } from '../../lib/operatorName';
 import { useLocale, useT } from '../../i18n/useT';
@@ -137,18 +137,18 @@ export function mergeIntoAbove(groups: readonly (readonly string[])[], i: number
   return next;
 }
 
-/** 줄 상태 배지 갈래 — 한도·로그인 끊김·비밀 부여 없음·쓸 수 없음·쓸 수 있음. */
-export type RowState = 'ok' | 'limit' | 'loggedOut' | 'noGrant' | 'notInstalled' | 'unusable';
+/** 줄 상태 배지 갈래 — 한도·가진 기기 없음·비밀 부여 없음·쓸 수 없음·쓸 수 있음. */
+export type RowState = 'ok' | 'limit' | 'noDevice' | 'noGrant' | 'notInstalled' | 'unusable';
 
 /**
  * 줄 상태 배지. 판정은 서버가 한 것을 옮길 뿐이다.
  * - 한도 표지가 서 있으면 한도(풀리는 때까지 그 단계에서 빠진다).
- * - 풀 줄이 「있다」고 보고한 살아 있는 기기가 없으면(`presenceDevices === 0`, 단계 고르기 서버만) 로그인 끊김.
+ * - 풀이 지금 있는 기기가 없으면(`poolHolderCount`, 단계 고르기 서버만) 가진 기기 없음.
  * - 줄 자체가 못 쓰이거나 이 하네스에 안 맞거나 어느 기기에서도 못 쓰이면 쓸 수 없음 — 까닭이 「부여 없음」이면 그것을 적는다.
  */
 export function rowState(row: ExecCredentialRow, status: ExecLineStatus | undefined, limited: boolean, fits: boolean): RowState {
   if (limited) return 'limit';
-  if (row.kind === 'pool' && row.presenceDevices === 0) return 'loggedOut';
+  if (row.kind === 'pool' && poolHolderCount(row) === 0) return 'noDevice';
   const allOff = !!status && status.devices.length > 0 && status.devices.every((d) => !d.usable);
   if (allOff && status.devices.some((d) => d.why === 'not_granted') && status.devices.every((d) => d.why === 'not_granted' || d.why === 'other_device')) return 'noGrant';
   // H7 — 줄 자체는 멀쩡한데 그 하네스가 깔린 기기가 없다(줄 하네스 서버만 이 까닭을 낸다). 기기에 하네스를 깔면 풀린다.
@@ -720,8 +720,8 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               // 제목이 이미 풀 이름이면 되풀이하지 않는다.
               ? lineNames.get(row.id)?.base !== row.poolName && <span>{t('execCred.poolMeta', { pool: row.poolName })}</span>
               : <span>{t('execCred.poolHidden')}</span>)}
-            {row.kind === 'pool' && typeof row.presenceDevices === 'number' && (
-              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { count: row.presenceDevices })}</span>
+            {row.kind === 'pool' && poolHolderCount(row) !== null && (
+              <span data-testid={`exec-credential-presence-${row.id}`}>{t('execCred.presenceDevices', { count: poolHolderCount(row)! })}</span>
             )}
             {!row.usable && <span>{row.kind === 'key' ? t('execCred.unusable.key') : t('execCred.unusable.pool')}</span>}
           </>
@@ -736,9 +736,9 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         const hasLocalRow = ordered.some((r) => isLegacyLocal(r));
         // 기기를 더할 때 함께 넣을 수 있는 줄: 아직 목록에 없고, 쓸 수 있고, 이 하네스에 맞는 것. 풀 줄은 그 기기의 풀만.
         // 최종 판정은 서버다(`usable_on`) — 여기는 고를 거리를 좁힐 뿐이다.
-        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 켜져 있는 그 기기가 보고하지 않은 풀.
+        // 그 기기에서 못 쓰는 것이 확실한 줄만 뺀다: 다른 기기의 로그인, 켜져 있는 그 기기에 지금 없는 풀.
         // `presence` 에는 살아 있는 기기만 있다 — 끊긴 기기나 켜졌는지 모르는 기기면 풀을 거르지 않고 서버 판정에 맡긴다.
-        const presenceOn = (r: ExecCredentialRow, operatorId: string) => (r.kind === 'pool' && data.opsState === 'ok' && data.ops.get(operatorId)?.online === true ? r.presence ?? null : null);
+        const presenceOn = (r: ExecCredentialRow, operatorId: string) => (r.kind === 'pool' && data.opsState === 'ok' && data.ops.get(operatorId)?.online === true ? poolHolders(r) : null);
         const maybeOn = (r: ExecCredentialRow, operatorId: string): boolean => {
           if (r.kind === 'local') return isLegacyLocal(r) || r.operatorId === operatorId;
           if (r.kind !== 'pool') return true;
@@ -891,7 +891,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                     ? { state, look: 'good' as const, text: t('execCred.state.okLeft', { pct }) }
                     : data.limitsKnown ? { state, look: 'good' as const, text: t('execCred.state.ok') }
                       : { state: 'limitUnknown', look: 'unknown' as const, text: t('execCred.state.limitUnknown') })
-                    : state === 'loggedOut' ? { state, look: 'warn' as const, text: t('execCred.state.loggedOut') }
+                    : state === 'noDevice' ? { state, look: 'warn' as const, text: t('execCred.state.noDevice') }
                       : state === 'notInstalled' ? { state, look: 'warn' as const, text: t('execCred.state.notInstalled') }
                         : { state, look: 'bad' as const, text: t(state === 'noGrant' ? 'execCred.state.noGrant' : 'execCred.unusable') }
           )} />;

@@ -2226,7 +2226,7 @@ export const ko = {
   'execCred.using.noneCheck': "아래에서 연결의 상태를 확인한다.",
   'execCred.using.unknownTitle': "지금 몇 단계를 쓰는지 모름",
   'execCred.using.unknownBody': "일부 연결을 지금 쓸 수 있는지 확인할 수 없다. 다음 단계로 넘어가 있을 수도 있다.",
-  'execCred.state.loggedOut': "로그인 끊김",
+  'execCred.state.noDevice': "가진 기기 없음",
   'execCred.state.notInstalled': "깔린 기기 없음",
   'execCred.why.harnessNotInstalled': '이 연결에 필요한 AI 도구가 깔려 있지 않다',
   'execKey.runHarness': '일할 AI 도구',

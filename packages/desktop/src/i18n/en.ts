@@ -3156,7 +3156,7 @@ export const en = {
   'execCred.using.noneCheck': "Check each connection’s status below.",
   'execCred.using.unknownTitle': "Tier in use: unknown",
   'execCred.using.unknownBody': "Can’t tell whether some connections can be used right now. A later tier may be in use.",
-  'execCred.state.loggedOut': "Logged out",
+  'execCred.state.noDevice': "Not on any device",
   'execCred.state.notInstalled': "Not installed on any device",
   'execCred.why.harnessNotInstalled': 'The AI tool this connection needs is not installed',
   'execKey.runHarness': 'AI tool to use',
