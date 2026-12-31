@@ -6887,7 +6887,15 @@ async fn a_command_look_is_placed_by_its_live_lease() {
         let look = parse_body(Some(&sent)).unwrap();
         place(&x.pool, &who.id, &x.operator, &look).await.unwrap()
     };
-    assert_eq!(seen(&x.bot, TOKEN).await.map(|p| p.1), Some(head));
+    let on = async || seen(&x.bot, TOKEN).await.map(|p| (p.1, p.2));
+    assert_eq!(on().await, Some((head.clone(), true)));
+    // 일이 안 적힌 임대는 누가 시켰는지 모르는 턴이다.
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(on().await, Some((head, false)));
     assert_eq!(seen(&x.bot, "wrong").await, None);
     assert_eq!(seen(&second, TOKEN).await, None);
     x.run(

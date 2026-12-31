@@ -79,6 +79,14 @@ pub struct Reach {
 }
 
 impl Reach {
+    /// 문도 고정도 없는 상자. 근거가 없는 명령이 도는 곳이다.
+    pub(super) fn closed() -> Self {
+        Self {
+            doors: Doors::none(),
+            pin: Pin::None,
+        }
+    }
+
     pub fn doors(&self) -> &Doors {
         &self.doors
     }
@@ -151,10 +159,7 @@ impl Allow {
     fn closed_box(basis: Basis) -> Self {
         Self {
             basis,
-            reach: Reach {
-                doors: Doors::none(),
-                pin: Pin::None,
-            },
+            reach: Reach::closed(),
         }
     }
 
@@ -382,6 +387,21 @@ pub enum CardWhy {
     Secret,
     NewHostWithOutside,
     Connection,
+}
+
+impl CardWhy {
+    /// 기록에 쓰는 이름.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Irreversible => "irreversible",
+            Self::SendsOut => "sends_out",
+            Self::WidensPower => "widens_power",
+            Self::NotAsked => "not_asked",
+            Self::Secret => "secret",
+            Self::NewHostWithOutside => "new_host_with_outside",
+            Self::Connection => "connection",
+        }
+    }
 }
 
 impl From<NeedsCard> for CardWhy {

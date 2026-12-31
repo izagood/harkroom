@@ -1,6 +1,7 @@
 //! 공통 권한 판정기의 타입. 어떤 하네스로 돌든 같은 물음에 같은 답을 내려고, 물음·근거·답의 모양을 한 곳에 둔다.
 //!
-//! **아직 아무 데도 연결하지 않는다.** 지금 도는 판정은 이 모듈을 읽지 않는다.
+//! **기록에만 연결돼 있다.** 명령 기록(`command.look`)이 [`needs`]·[`sketch`] 로 「새 판정이면 어땠을까」를 센다. 지금 도는 판정과 카드는 이
+//! 모듈을 읽지 않는다.
 //!
 //! | 무엇 | 어디 | 누가 채우나 |
 //! |---|---|---|
@@ -8,6 +9,8 @@
 //! | 근거 [`Basis`] | `basis.rs` | 서버가 준 사실([`RootFacts`]·[`ApprovalFacts`]) |
 //! | 상자에서 여는 문 [`Door`] | `door.rs` | 판정기 |
 //! | 답 [`Verdict`] | `verdict.rs` | 판정기 |
+//! | 할 일 [`Do`] | `settle.rs` | [`settle`] |
+//! | 명령에 필요한 것 [`Needs`] | `needs.rs` | [`needs`]. **세는 데만** 쓴다 |
 //!
 //! 「상자」는 하크룸이 만드는 샌드박스, 「문」은 그 상자에서 하나씩 여는 것(목적지·연결·파일·비밀)이다.
 //!
@@ -26,6 +29,8 @@ mod ask;
 mod basis;
 mod door;
 mod id;
+mod needs;
+mod settle;
 mod verdict;
 
 pub use ask::{Act, Ask, Backstop, Can, Credential, Lane, Mode, ShellAct, WrapperAct};
@@ -40,6 +45,10 @@ pub use door::{
 pub use id::{
     AccountId, ApprovalId, BadId, ConnectionId, MandateLineId, RoleId, RootId, SecretId, WorkId,
 };
+pub use needs::{
+    Footing, Hosts, Link, Needs, Reads, Reconciler, SentFile, Sketch, card_why, needs, sketch,
+};
+pub use settle::{Do, NoAnswer, settle};
 pub use verdict::{
     Allow, CardDraft, CardWhy, Digest, FileKind, LoginFile, LoginSpec, NeedsCard, Pin, PinRefused,
     PinSpec, Pinned, Reach, Unsure, Verdict,
@@ -71,5 +80,7 @@ macro_rules! state {
 }
 use state;
 
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod tests;
