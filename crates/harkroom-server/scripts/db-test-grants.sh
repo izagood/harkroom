@@ -383,6 +383,7 @@ TESTS=(
   outbox_prune
   memory_embed
   message_search
+  message_search_alert
   message_search_fresh
   message_search_read
   memory_redup

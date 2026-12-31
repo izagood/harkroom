@@ -9,6 +9,7 @@
 //!   편집은 새 줄로 남아 다음에 처리된다. `message` 줄은 잠그지 않는다 — 편집이 기다리지 않는다.
 //! - 한 글이 [`MAX_ATTEMPTS`] 번 실패하면 건너뛰고 로그에 `ALERT` 를 남긴다. 로그에는 글 번호와 SQLSTATE 만 싣는다(본문 없음).
 //! - 운영 절차: `docs/operations.md` 14절.
+use crate::core::mcp::search::Source;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 
@@ -77,6 +78,17 @@ pub fn worker_enabled(v: Option<&str>, by_default: bool) -> bool {
     match v.map(str::trim) {
         None | Some("") => by_default,
         Some(v) => v == "on",
+    }
+}
+
+/// 켜야 할 작업을 못 띄웠을 때의 기동 로그 한 줄. 검색이 새 표를 읽고 있으면 `ALERT` 다 — 대기줄을 줄일 작업이 없어 검색이 점점
+/// 느려진다. 옛 검색이면 대기줄만 쌓이므로 알리기만 한다.
+pub fn off_line(source: Source, why: &str) -> String {
+    match source {
+        Source::Table => format!(
+            "front: ALERT loop message.search off — {why}; search reads message_search, so it slows down as the queue grows (docs/operations.md 14-1)"
+        ),
+        Source::Message => format!("front: loop message.search off — {why}"),
     }
 }
 

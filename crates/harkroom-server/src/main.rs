@@ -8833,34 +8833,32 @@ async fn spawn_message_search(url: &str, on: bool) {
         eprintln!("front: loop message.search off");
         return;
     }
-    let pool = match db_trace::options(url, "hk-search") {
-        Ok(o) => {
-            db_trace::with_work(loop_pool_options(1), "hk-search")
-                .connect_with(o)
-                .await
-        }
-        Err(e) => Err(e),
-    };
-    let pool = match pool {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "front: loop message.search off — connect failed ({})",
-                db_trace::kind(&e)
-            );
-            return;
-        }
-    };
-    match write::missing_in(&pool, ms::PRIVILEGES, &[]).await {
-        Ok(m) if m.is_empty() => {
+    match open_message_search(url).await {
+        Ok(pool) => {
             eprintln!("front: loop message.search on");
             ms::spawn(pool);
         }
-        Ok(m) => eprintln!("front: loop message.search off — missing privileges {m:?}"),
-        Err(e) => eprintln!(
-            "front: loop message.search off — privilege check failed ({})",
-            db_trace::kind(&e)
-        ),
+        Err(why) => {
+            let source = harkroom_server::core::search_table::source();
+            eprintln!("{}", ms::off_line(source, &why));
+        }
+    }
+}
+
+/// 검색 표의 뒤쪽 작업이 쓸 풀 — 연결과 권한을 확인한다. 안 되면 까닭을 돌려준다.
+async fn open_message_search(url: &str) -> Result<sqlx::PgPool, String> {
+    use harkroom_server::loops::message_search as ms;
+    let pool = async {
+        db_trace::with_work(loop_pool_options(1), "hk-search")
+            .connect_with(db_trace::options(url, "hk-search")?)
+            .await
+    }
+    .await
+    .map_err(|e| format!("connect failed ({})", db_trace::kind(&e)))?;
+    match write::missing_in(&pool, ms::PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => Ok(pool),
+        Ok(m) => Err(format!("missing privileges {m:?}")),
+        Err(e) => Err(format!("privilege check failed ({})", db_trace::kind(&e))),
     }
 }
 
