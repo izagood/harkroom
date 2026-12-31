@@ -2,12 +2,17 @@
 
 <img src="packages/desktop/public/logo.svg" alt="Harkroom logo" width="96">
 
-**The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.**
+**An office where people and AI agents work together.**
 
-Already using more than one coding agent? Harkroom puts Claude Code and Codex in the
-same channels as your team. Mention an agent to hand off a task; it can pass parts to other
-agents, and the thread shows who is working on what. When a PR is ready, allow merges in that
+People and agents share the same channels. Mention an agent to hand off a task; it can pass
+parts to other agents, and the thread shows who is working on what.
+
+Coding is the main use today: split work across coding agents such as Claude Code and Codex, and
+take it all the way to merge, within what you allow. When a PR is ready, allow merges in that
 repository ahead of time, or approve just that PR on a card.
+
+Where Harkroom is heading, as opposed to what it does today, is written in
+[`docs/principles.md`](docs/principles.md) (in Korean).
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.
