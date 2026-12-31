@@ -348,10 +348,16 @@ pub(super) fn fetched<'a>(
         .collect();
     let named = words.iter().filter(|w| {
         a.names.contains(&w.text.as_str())
-            && ((helm && w.text.contains("://")) || (kustomize && is_remote(&w.text)))
+            && ((helm && is_url(&w.text)) || (kustomize && is_remote(&w.text)))
     });
     from.extend(named.map(|w| (w.text.as_str(), w.open)));
     (from, runs)
+}
+
+/// 낱말 전체가 주소인가. `이름=https://…` 는 넣는 값이다.
+fn is_url(word: &str) -> bool {
+    word.split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains('='))
 }
 
 /// kustomize 가 원격으로 읽는 주소인가. `https://` 없이 저장소 이름만 적어도 된다.

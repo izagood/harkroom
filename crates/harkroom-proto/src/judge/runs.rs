@@ -201,9 +201,11 @@ fn filled(text: &str, open: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(&x) = c.get(at) {
+        // 닫히지 않으면 끝까지 셸이 채우는 자리로 본다.
+        let closed = |open, close| Some(closes(&c, at + 1, open, close).unwrap_or(c.len()));
         let end = match (x, c.get(at + 1)) {
-            ('$', Some('(')) => closes(&c, at + 1, '(', ')'),
-            ('$', Some('{')) => closes(&c, at + 1, '{', '}'),
+            ('$', Some('(')) => closed('(', ')'),
+            ('$', Some('{')) => closed('{', '}'),
             ('`', _) => c[at + 1..]
                 .iter()
                 .position(|x| *x == '`')
