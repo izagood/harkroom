@@ -49,8 +49,9 @@ export function useMcpLogins(): McpLogins {
     );
   }, []);
   useEffect(() => { setView(null); setStale(false); if (meId) reload(); return () => { seq.current += 1; }; }, [meId, activeKey, reload]);
-  // 켜 둔 화면에서 기기 정리·취소가 끝나는 것이 보이게 한다. 서버 로그인이 없는 서버에는 다시 묻지 않는다.
-  const on = view !== null;
+  // 켜 둔 화면에서 기기 정리·취소가 끝나는 것이 보이게 한다. 처음부터 못 읽었으면 읽힐 때까지 다시 묻는다.
+  // 서버 로그인이 없는 서버에는 다시 묻지 않는다.
+  const on = view !== null || stale;
   useEffect(() => {
     if (!on) return;
     const timer = setInterval(reload, POLL_MS);

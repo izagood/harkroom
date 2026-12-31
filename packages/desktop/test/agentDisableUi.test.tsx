@@ -8,7 +8,7 @@ import { AgentsSettings } from '../src/components/settings/AgentsSettings';
 import { DISABLE_STOPS_SINCE } from '../src/lib/agentStates';
 import { Composer } from '../src/components/Composer';
 import { AccountRow } from '../src/components/AccountRow';
-import type { ApiClient } from '../src/lib/api';
+import { ApiError, type ApiClient } from '../src/lib/api';
 import { acc, fakeApi } from './helpers/fakeApi';
 
 /**
@@ -36,6 +36,7 @@ const fakeController = (agents: AgentView[], pats: PatView[] = []) => {
       { harness: 'claude-code', model: null, effort: null }
     )),
     agentMemory: vi.fn(async (): Promise<{ slug: string; value: string; updatedAt: string }[]> => []),
+    agentRole: vi.fn(async () => { throw new ApiError(404, 'not_found', ''); }),
     // 스토어 갱신은 **컨트롤러의 책임**이다(controller.ts::setAgentDisabled). 여기서는
     // 그 책임을 흉내 내지 않고, 배선을 보는 테스트만 진짜 컨트롤러를 쓴다.
     setAgentDisabled: vi.fn(async (id: string, disabled: boolean): Promise<AgentView> => (

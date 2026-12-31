@@ -8,6 +8,8 @@
 //!   열리지 않는다(남의 기기에서 쓰려면 소유자가 그 기기를 콕 집어 부여한다).
 //! - 둘 다 기기가 회수되지 않았고, 개인 자격증명 에이전트면 기기 소유자가 에이전트 소유자와 같아야 한다(MO1 `effective` 와 같은 조건).
 //! - 판정은 「허용 표 ∪ 지금 배정」으로 읽는다 — 허용 표는 배정을 커밋 뒤에 맞추므로(`device_allow::sync`) 잠깐 비어 있을 수 있다.
+//! - 도는 기기를 「쓰는 차례」의 줄에서 정하면([`super::run_device::on`]) 배정·허용 표 대신 그 셈을 읽는다([`LINES_DEVICE_SQL`]).
+//!   그때 기기를 고르지 않은 부여는 **비밀 소유자의 기기이면서 에이전트가 돌 수 있는 기기**에서만 열린다. 배정 기기라는 것은 근거가 아니다.
 //!
 //! 스위치 [`SWITCH_ENV`]: 없음·`off` = 지금 그대로 · `shadow` = 판정만 해 측정 줄([`KIND_SECRET_DEVICE`])을 남기고 꺼내기는 그대로 ·
 //! `on` = 막는다(에이전트 응답은 `wrong_operator`, 접근 기록의 사유는 [`DENY_REASON`]). `on` 에서 읽기가 실패하면 꺼내기를 막는다.
@@ -94,6 +96,19 @@ pub const DEVICE_SQL: &str = "select \
      from operator o left join agent_config c on c.account_id = $1::uuid \
     where o.id = $2::uuid";
 
+/// [`DEVICE_SQL`] 의 줄 판 — 「허용」이 줄에서 셈한 「돌 수 있다」이고 「배정」은 늘 거짓이다. 바인드·칸은 같다.
+pub const LINES_DEVICE_SQL: &str = concat!(
+    "select \
+       (o.revoked_at is null and (coalesce(c.credential_scope, 'none') <> 'personal' \
+                                  or c.owner_account_id = o.owner_account_id)) as usable, \
+       false as assigned, ",
+    super::run_device::runs_on_sql!("a.id = $1::uuid", "o.id"),
+    " as allowed, \
+       coalesce(o.owner_account_id = (select x.owner_account_id from secret x where x.id = $3::uuid), false) as own_device \
+     from operator o left join agent_config c on c.account_id = $1::uuid \
+    where o.id = $2::uuid"
+);
+
 /// [`DEVICE_SQL`] 한 줄.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Device {
@@ -157,12 +172,16 @@ pub async fn read(
     operator: &str,
     secret: &str,
 ) -> sqlx::Result<Device> {
-    let row: Option<(bool, bool, bool, bool)> = sqlx::query_as(DEVICE_SQL)
-        .bind(agent)
-        .bind(operator)
-        .bind(secret)
-        .fetch_optional(pool)
-        .await?;
+    let row: Option<(bool, bool, bool, bool)> = sqlx::query_as(if super::run_device::on() {
+        LINES_DEVICE_SQL
+    } else {
+        DEVICE_SQL
+    })
+    .bind(agent)
+    .bind(operator)
+    .bind(secret)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map_or_else(
         Device::default,
         |(usable, assigned, allowed, own_device)| Device {
@@ -221,17 +240,64 @@ macro_rules! bound_ok_sql {
 
 pub(crate) use bound_ok_sql;
 
-/// 기기를 골라 주는 부여 쓰기 — 그 기기가 [`bound_ok`] 일 때만 넣는다(아니면 0줄). 인자는 `secret_grant_give::UPSERT_SQL` 과 같다.
-pub const GIVE_ON_DEVICE_SQL: &str = concat!(
-    "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
+macro_rules! give_on_device_sql {
+    ($ok:expr) => {
+        concat!(
+            "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
        select $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid where ",
-    bound_ok_sql!("$2::uuid", "$4::uuid"),
-    " on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
+            $ok,
+            " on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
        do update set operator_id = excluded.operator_id, granted_by = excluded.granted_by, \
                      granted_at = now() \
        where secret_grant.suspended_at is null \
        returning id::text"
+        )
+    };
+}
+
+/// 기기를 골라 주는 부여 쓰기 — 그 기기가 [`bound_ok`] 일 때만 넣는다(아니면 0줄). 인자는 `secret_grant_give::UPSERT_SQL` 과 같다.
+pub const GIVE_ON_DEVICE_SQL: &str = give_on_device_sql!(bound_ok_sql!("$2::uuid", "$4::uuid"));
+/// [`GIVE_ON_DEVICE_SQL`] 의 줄 판.
+pub const GIVE_ON_DEVICE_LINES_SQL: &str = give_on_device_sql!(super::run_device::runs_on_sql!(
+    "a.id = $2::uuid",
+    "$4::uuid"
+));
+
+macro_rules! suspend_on_move_sql {
+    () => {
+        "update secret_grant set suspended_at = now(), suspend_reason = 'assignment_changed' \
+          where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $2::uuid"
+    };
+}
+
+/// 배정 기기가 `$2` 로 바뀔 때 — 다른 기기에 묶인 이 에이전트(`$1`)의 부여를 세운다. 비밀 소유자가 믿은 것은 그 기기였다.
+const SUSPEND_ON_MOVE_SQL: &str = suspend_on_move_sql!();
+/// [`SUSPEND_ON_MOVE_SQL`] 의 줄 판 — 배정이 바뀌어도 줄에 근거가 남은 기기의 부여는 그대로 둔다. 로그인이 풀린 기기도 근거는 있다.
+const SUSPEND_ON_MOVE_LINES_SQL: &str = concat!(
+    suspend_on_move_sql!(),
+    " and operator_id not in (",
+    super::run_device::run_device_ctes!("a.id = $1::uuid"),
+    " select b.operator_id from basis b)"
 );
+
+/// 배정이 바뀐 에이전트의 부여를 세운다 — 배정을 쓴 트랜잭션 안에서, 쓴 뒤에 부른다.
+pub async fn suspend_on_move(
+    tx: &mut sqlx::PgConnection,
+    agent: &str,
+    device: &str,
+) -> sqlx::Result<()> {
+    let sql = if super::run_device::on() {
+        SUSPEND_ON_MOVE_LINES_SQL
+    } else {
+        SUSPEND_ON_MOVE_SQL
+    };
+    sqlx::query(sql)
+        .bind(agent)
+        .bind(device)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
 
 /// 허용 표에서 기기를 뺄 때 — 그 기기에 묶인 이 에이전트의 부여를 세운다(화면 위생: 막는 곳은 꺼내기 판정이다).
 pub const SUSPEND_ON_REMOVE_SQL: &str = "update secret_grant set suspended_at = now(), suspend_reason = 'allow_removed' \
@@ -335,6 +401,23 @@ mod tests {
         assert!(GIVE_ON_DEVICE_SQL.contains("so.revoked_at is null"));
         assert!(SUSPEND_ON_REMOVE_SQL.contains("'allow_removed'"));
         assert!(SECRET_DEVICE_PRIVILEGES.iter().all(|(_, p)| *p == "SELECT"));
+    }
+
+    #[test]
+    fn the_line_statements_never_read_the_device_tables() {
+        for sql in [
+            LINES_DEVICE_SQL,
+            GIVE_ON_DEVICE_LINES_SQL,
+            SUSPEND_ON_MOVE_LINES_SQL,
+        ] {
+            assert!(!sql.contains("agent_operator_allow"), "{sql}");
+            // 남은 배정 읽기는 옛 줄 조건뿐이다.
+            assert_eq!(sql.matches("agent_assignment").count(), 1, "{sql}");
+        }
+        // 쓰기의 나머지는 끈 판과 같다.
+        let tail = |q: &'static str| &q[q.find(" on conflict").unwrap()..];
+        assert_eq!(tail(GIVE_ON_DEVICE_LINES_SQL), tail(GIVE_ON_DEVICE_SQL));
+        assert!(SUSPEND_ON_MOVE_LINES_SQL.starts_with(SUSPEND_ON_MOVE_SQL));
     }
 
     #[test]

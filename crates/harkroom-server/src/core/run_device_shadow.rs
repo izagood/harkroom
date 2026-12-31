@@ -16,7 +16,11 @@
 //! 기기가 꺼져 있는 것은 보지 않는다 — 꺼져도 자리는 남는다. 로그인이 모두 풀린 기기(`usable` = 0)는 쉰다.
 //!
 //! # 옛 줄
-//! 지금 배정된 기기이고 그 에이전트가 거기서 턴을 돈 기록(`secret_turn_lease`)이 있을 때만 그 기기로 본다. 아니면 모름이다.
+//! - 로그인 줄과 자격을 설정하지 않은 에이전트: 지금 배정된 기기. 배정을 옮기거나 기기를 다시 등록하면 새 기기를 따라간다.
+//! - 이름이 `default` 인 codex 풀: 지금 배정된 기기에 그 풀이 있고, 그 에이전트가 그 기기에서 턴을 돈 기록(`secret_turn_lease`)이 있을 때만.
+//!   다시 등록한 기기는 같은 기기로 본다(`operator.first_operator_id` — 등록이 바뀌어도 그 기기의 로그인은 그대로다). 다른 기기로 배정을 옮기면
+//!   계정이 다를 수 있어 모름이다. 기록이 어느 기기에도 없는 새 에이전트는 배정된 기기로 본다 — 돌아야 기록이 서므로, 기록을 요구하면
+//!   첫 턴을 영영 시작하지 못한다.
 //!
 //! 줄에서 기기를 셈하는 조각은 켰을 때의 판정과 같은 것이다([`super::run_device`]).
 //!
@@ -50,6 +54,7 @@ pub const RUN_SHADOW_PRIVILEGES: &[(&str, &str)] = &[
     ("exec_credential", "SELECT"),
     ("credential_presence", "SELECT"),
     ("operator.id", "SELECT"),
+    ("operator.first_operator_id", "SELECT"),
     ("operator.owner_account_id", "SELECT"),
     ("operator.revoked_at", "SELECT"),
     ("secret_turn_lease.agent_id", "SELECT"),

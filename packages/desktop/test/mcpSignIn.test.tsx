@@ -16,6 +16,8 @@ const def = (name: string, target: string, over: Record<string, unknown> = {}) =
   name, source: 'operator', transport: 'http', target, args: [], envKeys: [], headerKeys: [], oauth: false, auth: { state: 'none' }, ...over,
 });
 const JIRA = def('jira', 'https://mcp.atlassian.com/v2/mcp');
+const SLACK = def('slack', 'https://mcp.slack.com/mcp', { oauth: true });
+const DOCS = def('docs', 'https://docs.example.com/mcp', { oauth: true });
 const op = (id: string, name: string, mcp?: OperatorMcpStatusEntry[]) => ({
   id, ownerAccountId: 'me', name, createdAt: '', lastSeenAt: '2026-10-21T03:30:00Z', revokedAt: null, online: true, version: '0.5.0',
   ...(mcp ? { status: { turns: { running: 0, max: null }, mcp, receivedAt: '' } } : {}),
@@ -26,8 +28,8 @@ const agentAt = (operatorId: string, mcpServers: string[]) => ({
 }) as unknown as AgentView;
 
 let auths: unknown[];
-/** `serverLogin` — 서버가 로그인을 맡는 기능이 켜졌나. 꺼진 서버는 길이 없어 404 다. */
-function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpStatusEntry[]; serverLogin?: boolean } = {}) {
+/** `serverLogin` — 서버가 로그인을 맡는 기능이 켜졌나. 꺼진 서버는 길이 없어 404 다. `down` 이면 상태를 읽지 못한다. */
+function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpStatusEntry[]; serverLogin?: boolean | 'down'; uses?: string[] } = {}) {
   auths = [];
   (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
@@ -42,7 +44,8 @@ function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpSt
       baseUrl: BASE,
       mcpLogins: async () => {
         if (!over.serverLogin) throw new ApiError(404, 'unknown', 'HTTP 404');
-        return { logins: [], uses: [], cleared: [], revokes: [] };
+        if (over.serverLogin === 'down') throw new ApiError(500, 'internal', 'HTTP 500');
+        return { logins: [], uses: over.uses ?? [], cleared: [], revokes: [] };
       },
     },
     mcpServers: async () => names.map((name) => ({ name, credentialKind: 'personal', createdBy: null, createdAt: '' })),
@@ -57,6 +60,7 @@ beforeEach(() => {
   setExternalOpener({ open: async () => {} });
 });
 afterEach(() => {
+  vi.useRealTimers();
   usePrefsStore.getState().setLocale('system'); cleanup(); setExternalOpener(null);
   delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 });
@@ -86,12 +90,13 @@ describe('외부 도구 — 이 맥 칸', () => {
   it.each([
     ['로그인을 요구하는지 모르는 도구', def('docs', 'https://docs.example.com/mcp')],
     ['이름만 jira 이고 주소가 다른 것', def('jira', 'https://jira.example.com/mcp')],
+    ['암호화하지 않는 주소의 jira', def('jira', JIRA.target.replace('https:', 'http:'))],
     ['헤더로 인증하는 jira', def('jira', JIRA.target, { headerKeys: ['Authorization'] })],
     ['로컬 명령', def('jira', '/opt/jira-mcp', { transport: 'stdio', auth: undefined })],
   ])('%s 에는 말하지 않는다', async (_, entry) => {
     setup([entry.name], [entry]);
     render(<McpServersSection />);
-    await waitFor(() => expect(screen.getByTestId(`mcp-server-local-${entry.name}`).textContent).toContain(entry.target.replace('https://', '')));
+    await waitFor(() => expect(screen.getByTestId(`mcp-server-local-${entry.name}`).textContent).toContain(entry.target.replace(/^https?:\/\//, '')));
     expect(screen.queryByTestId(`agent-mcp-auth-${entry.name}`)).toBeNull();
     expect(screen.queryByTestId(`agent-mcp-auth-start-${entry.name}`)).toBeNull();
   });
@@ -124,5 +129,73 @@ describe('다른 기기와 에이전트 화면도 같은 판정이다', () => {
     render(<AgentMcpSection agent={agentAt(where, ['jira', 'docs'])} onUpdated={vi.fn()} />);
     expect((await screen.findByTestId('agent-mcp-auth-jira')).textContent).toContain('로그인 필요');
     expect(screen.getByTestId('agent-mcp-configured-docs').textContent).toBe('설정됨');
+  });
+});
+
+describe('서버 로그인 상태를 처음부터 못 읽었다', () => {
+  const at = (name: string, over: Partial<OperatorMcpStatusEntry> = {}): OperatorMcpStatusEntry =>
+    ({ name, defined: true, source: 'operator', transport: 'http', oauth: true, auth: 'none', ...over });
+
+  it.each([['none', { state: 'none' }], ['expired', { state: 'expired' }]])('이 맥 칸(%s): slack·jira 는 「상태 모름」이고 [로그인] 이 어디에도 없다', async (_, auth) => {
+    setup(['slack', 'jira'], [{ ...SLACK, auth }, { ...JIRA, auth }], { serverLogin: 'down' });
+    render(<McpServersSection />);
+    for (const name of ['slack', 'jira']) {
+      await waitFor(() => expect(screen.getByTestId(`agent-mcp-auth-${name}`).textContent).toContain('?상태 모름'));
+      expect(screen.queryByTestId(`agent-mcp-auth-start-${name}`)).toBeNull();
+      fireEvent.click(screen.getByTestId(`mcp-cell-menu-${name}`));
+      expect((await screen.findAllByRole('menuitem')).map((x) => x.textContent).filter((x) => x?.includes('로그인'))).toEqual([]);
+      fireEvent.click(screen.getByTestId(`mcp-cell-menu-${name}`));
+    }
+  });
+
+  it('서버가 로그인을 맡지 않는 도구와 이미 로그인된 칸은 그대로다', async () => {
+    setup(['docs', 'jira'], [DOCS, { ...JIRA, auth: { state: 'ok' } }], { serverLogin: 'down' });
+    render(<McpServersSection />);
+    expect(await screen.findByTestId('agent-mcp-auth-start-docs')).toBeTruthy();
+    expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('로그인됨');
+  });
+
+  it('다른 기기 칸도 「상태 모름」이고 접힌 줄에 손볼 기기로 적지 않는다', async () => {
+    setup(['slack'], [], { remote: [at('slack')], serverLogin: 'down' });
+    render(<McpServersSection />);
+    fireEvent.click(await screen.findByTestId('mcp-others-slack'));
+    await waitFor(() => expect(screen.getByTestId('mcp-remote-auth-slack').textContent).toContain('?상태 모름'));
+    expect(screen.queryByTestId('mcp-others-trouble-slack')).toBeNull();
+  });
+
+  it.each(['op-mac', 'op-vm'])('에이전트 화면(%s)도 「상태 모름」이다', async (where) => {
+    setup(['slack'], [SLACK], { remote: [at('slack')], serverLogin: 'down' });
+    render(<AgentMcpSection agent={agentAt(where, ['slack'])} onUpdated={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('agent-mcp-unknown-slack').textContent).toBe('? 상태 모름'));
+    expect(screen.queryByTestId('agent-mcp-auth-slack')).toBeNull();
+  });
+
+  it('다시 읽히면 스스로 풀린다 — 화면을 다시 열지 않아도 된다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const over: { serverLogin: boolean | 'down'; uses: string[] } = { serverLogin: 'down', uses: ['jira'] };
+    setup(['jira'], [JIRA], over);
+    render(<McpServersSection />);
+    await waitFor(() => expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('상태 모름'));
+    over.serverLogin = true;
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect((await screen.findByTestId('mcp-login-jira')).dataset.state).toBe('none');
+    expect(screen.queryByTestId('mcp-server-local-jira')).toBeNull();
+  });
+});
+
+describe('표지는 두 화면이 같고 색을 가려도 갈린다', () => {
+  it.each([
+    ['none', '!', '로그인 필요', '로그인 필요', 'text-warning'],
+    ['expired', '✕', '만료 — 다시 로그인해야 한다', '로그인 만료', 'text-danger'],
+  ])('%s 는 「%s」', async (state, mark, cellWord, word, tone) => {
+    setup(['docs'], [{ ...DOCS, auth: { state } }]);
+    render(<McpServersSection />);
+    const cell = await screen.findByTestId('agent-mcp-auth-docs');
+    expect(cell.querySelector(`.${tone}`)!.textContent).toBe(`${mark}${cellWord}`);
+    cleanup();
+    render(<AgentMcpSection agent={agentAt('op-mac', ['docs'])} onUpdated={vi.fn()} />);
+    const line = await screen.findByTestId('agent-mcp-auth-docs');
+    expect(line.textContent).toBe(`${mark} ${word}`);
+    expect(line.className).toBe(tone);
   });
 });

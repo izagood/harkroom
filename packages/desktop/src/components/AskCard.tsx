@@ -22,6 +22,7 @@ import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
+import { SameRequestLine, sameRequestOf } from './SameRequest';
 
 /**
  * 선택 요청 카드 — 이 디자인 언어에서 **대화 안의 유일한 "상자"**다(상자 예산 1개).
@@ -43,6 +44,11 @@ import type { SectionId } from './settings/sections';
  * 평문으로 읽는다. **빈 상자는 "여기 뭔가 있다"는 거짓 신호다.**
  */
 export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
+  const same = sameRequestOf(message.meta);
+  return same ? <SameRequestLine message={message} mirror={same} /> : <ChoiceCard message={message} {...(onOpenSettings ? { onOpenSettings } : {})} />;
+}
+
+function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
   const t = useT();
   // 백스톱 카드(147)는 서버가 세운다 — 머리·선택지를 서버의 한국어 고정 문구 대신 앱 언어로 그린다. 모르는 선택지는 그대로.
   const backstop = message.meta?.chainBackstop !== undefined;

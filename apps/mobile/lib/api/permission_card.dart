@@ -178,6 +178,7 @@ class PermissionCardInfo {
     this.workEveryone = false,
     this.decidedBy,
     this.lineRevoked = false,
+    this.alsoThreads = const [],
     this.place,
     this.toolNoWeek,
   });
@@ -259,6 +260,9 @@ class PermissionCardInfo {
   /// 이 카드로 더한 줄을 주인이 뺐나.
   final bool lineRevoked;
 
+  /// 같은 요청이 이 카드의 답을 함께 기다리는 다른 스레드들(원본만) — 허락과 거절이 거기까지 미친다.
+  final List<String> alsoThreads;
+
   bool get isMirror => mirrorRootId != null;
 
   /// 카드에 그릴 경고. 일부 파일만 묶인 카드에서는 「파일을 읽는다」를 뺀다 — 「파일이 바뀌면 다시 묻는다」가 맞지 않다.
@@ -307,6 +311,7 @@ class PermissionCardInfo {
         workEveryone: pr['work'] is Map && (pr['work'] as Map)['everyone'] == true,
         decidedBy: pr['decidedBy'] is String ? pr['decidedBy'] as String : null,
         lineRevoked: pr['lineRevokedAt'] is String,
+        alsoThreads: [if (pr['alsoThreads'] case final List<Object?> ids) ...ids.whereType<String>()],
         place: GrantPlace.read(pr['place']),
         toolNoWeek: pr['kind'] == 'tool' ? _noWeek(pr['noWeek']) : null,
       );

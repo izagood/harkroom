@@ -303,7 +303,7 @@ pub const IMPACT_SQL: &str = "with mine as ( \
                 and coalesce((select max(x.position) from agent_harness x where x.agent_id = m.id), 1) < 16) as fresh \
            from mine m) \
      select coalesce(json_agg(json_build_object('agentId', j.id, 'has', j.has, \
-              'newHarness', case when j.fresh then j.h end, \
+              'lineModels', true, 'newHarness', case when j.fresh then j.h end, \
               'grantsToSuspend', case when j.fresh then (select count(*) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end, \
               'secretsToSuspend', case when j.fresh then (select count(distinct g.secret_id) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end) \
               order by j.id), '[]'::json)::text from judged j";
@@ -1105,6 +1105,7 @@ pub async fn devices_route(
     match out {
         Ok(c) => {
             if !c.added.is_empty() || !c.removed.is_empty() {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
                 let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
                 let action = "exec.credential.devices_changed";
                 audit(&st, &parts, &me, action, &agent_id, detail).await;

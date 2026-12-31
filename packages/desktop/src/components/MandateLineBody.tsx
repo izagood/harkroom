@@ -12,6 +12,7 @@ import { standingLabel, untilText } from '../lib/mandateLabels';
 import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText';
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
+import { CardAlsoThreads } from './SameRequest';
 import { DecideWaiting, NoWeekLine, RefusedLine, useCardDecision } from './useCardDecision';
 import type { CardWorkState } from './useCardWork';
 import type { DecideCheck } from '../lib/api';
@@ -73,6 +74,8 @@ export function bodyForLineCard(body: string, meta: Record<string, unknown> | un
 
 function withoutBoxLines(body: string, meta: Record<string, unknown>): string {
   const src = readCardSource(meta);
+  // 같은 요청 줄은 카드 자리에 한 줄로 그린다 — 본문은 이 줄을 모르는 앱의 것이다.
+  if (src?.mirror?.sameRequest) return '';
   // 중립 거울의 본문은 「원래 카드에서 확인」 안내와 링크뿐이다 — 카드 몸이 말하고, 볼 수 있는 사람에게는 원본 내용이 선다.
   if (src?.mirror?.neutral) return '';
   if (!src?.line) return body;
@@ -175,7 +178,7 @@ function untilChips(id: string, l: PermissionCardLineLimits | undefined, cap: st
 }
 
 const WORK = 'approve_work';
-const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
+export const STANDING = ['approve_mandate', 'approve_new_mandate', 'approve', WORK];
 const MANDATE_STANDING = ['approve_mandate', 'approve_new_mandate'];
 
 const CAP_LABEL = { tool: 'mandateCard.cap.tool', merge: 'mandateCard.cap.merge', command: 'mandateCard.cap.command', bypass: 'mandateCard.cap.bypass' } as const;
@@ -578,6 +581,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {pending && !canDecide && (card || d.hold) && decideHere?.trailing && <div className="mt-1 flex justify-end">{decideHere.trailing}</div>}
       {pending && !canDecide && !denyOnly && !card && !d.hold && (
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
+      )}
+      {pending && canChoose && canDecide && !src.mirror && !decideHere && src.request?.kind === 'tool' && (
+        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingName : null} />
       )}
       {pending && canChoose && canDecide && (
         // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.

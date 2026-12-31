@@ -32,11 +32,16 @@ const TABLE: &[Moved] = &[
 ];
 
 async fn front(table: &'static [Moved]) -> String {
+    front_with(table, None).await
+}
+
+/// `origins` 는 env `CORS_ORIGINS` 값.
+async fn front_with(table: &'static [Moved], origins: Option<&str>) -> String {
     let state = AppState {
         pool: lazy_pool(),
         write: None,
         trust: Default::default(),
-        cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        cors: std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(origins)),
         metrics_token: Default::default(),
     };
     let app = routes::router(state, table);
@@ -139,10 +144,9 @@ async fn contrast_harness_catches_status_media_and_body_drift() {
     assert!(diff[1].starts_with("body"));
 }
 
-/// 11-14 「Load failed」 장애 재발 막기 — 앞단이 직접 답하는 응답에 CORS 머리가 있어야 한다. 넘기는 응답은 TS 가 붙이므로 앞단은
-/// 손대지 않는다(이 시험의 상류는 머리를 안 붙이니 넘긴 응답엔 없어야 한다). CI 의 `rustFrontDb.test.ts` 가 실제 TS 와 값을 견준다.
+/// 11-14 「Load failed」 장애 재발 막기 — 앞단이 직접 답하는 응답에 CORS 머리가 있어야 한다.
 #[tokio::test]
-async fn moved_responses_carry_cors_and_proxied_ones_are_untouched() {
+async fn moved_responses_carry_cors() {
     let f = front(TABLE).await;
     let o = [("origin", "tauri://localhost")];
     let (s, h, _) = send(&f, Method::GET, "/moved", &o, "").await;
@@ -160,13 +164,117 @@ async fn moved_responses_carry_cors_and_proxied_ones_are_untouched() {
             .contains("x-harkroom-notified")
     );
     assert!(h.get("access-control-allow-credentials").is_none());
-    let (_, h, _) = send(&f, Method::GET, "/other", &o, "").await;
-    assert!(
-        h.get("access-control-allow-origin").is_none(),
-        "넘긴 응답은 앞단이 안 붙인다(TS 몫)"
-    );
     // 출처가 없으면 Allow-Origin 은 없고 Vary·Expose 는 있다(@fastify/cors 와 같음).
     let (_, h, _) = send(&f, Method::GET, "/moved", &[], "").await;
     assert!(h.get("access-control-allow-origin").is_none());
     assert_eq!(h.get("vary").unwrap(), "Origin");
+}
+
+/// 답하는 줄의 응답과 견줄 CORS 머리 — 이름마다 값 전부(두 번 붙었으면 둘이 나온다).
+fn cors_heads(h: &axum::http::HeaderMap) -> Vec<(&'static str, Vec<String>)> {
+    [
+        "access-control-allow-origin",
+        "access-control-expose-headers",
+        "access-control-allow-credentials",
+        "vary",
+    ]
+    .into_iter()
+    .map(|n| {
+        let all = h.get_all(n).iter();
+        (n, all.map(|v| v.to_str().unwrap().to_owned()).collect())
+    })
+    .collect()
+}
+
+/// 없는 경로·없는 메서드의 404 도 답하는 줄과 **같은** CORS 머리를 한 번만 싣는다. 머리가 없으면 새 데스크톱이 옛 서버의
+/// 404(그런 기능 없음)를 읽지 못하고 `Failed to fetch` 로 끝난다. 상태·본문은 그대로다.
+#[tokio::test]
+async fn closed_404_carries_the_same_cors_as_served_rows() {
+    const APP: &str = "tauri://localhost";
+    let closed_body = harkroom_server::proxy::closed();
+    let closed_body = http_body_util::BodyExt::collect(closed_body.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    // (CORS_ORIGINS, 요청 출처, 기대하는 Allow-Origin)
+    for (origins, origin, allow) in [
+        (Some(APP), Some(APP), Some(APP)),
+        (Some(APP), Some("https://other.example"), None),
+        (Some(APP), None, None),
+        (None, Some(APP), Some(APP)),
+        (Some("*"), Some(APP), Some("*")),
+    ] {
+        let f = front_with(TABLE, origins).await;
+        let o: Vec<(&str, &str)> = origin.map(|o| ("origin", o)).into_iter().collect();
+        let (s, served, _) = send(&f, Method::GET, "/moved", &o, "").await;
+        assert_eq!(s, StatusCode::OK);
+        let want: Vec<String> = allow.iter().map(|s| s.to_string()).collect();
+        assert_eq!(cors_heads(&served)[0].1, want, "{origins:?} {origin:?}");
+        for (m, path) in [
+            (Method::GET, "/other"),
+            (Method::POST, "/other"),
+            (Method::POST, "/moved"),
+        ] {
+            let (s, h, t) = send(&f, m.clone(), path, &o, "").await;
+            let at = format!("{origins:?} {origin:?} {m} {path}");
+            assert_eq!(s, StatusCode::NOT_FOUND, "{at}");
+            assert_eq!(t.as_bytes(), &closed_body[..], "{at}");
+            assert_eq!(h.get("content-type").unwrap(), "application/json", "{at}");
+            assert_eq!(cors_heads(&h), cors_heads(&served), "{at}");
+        }
+    }
+}
+
+/// `main.rs` 가 합치는 꼴(코어 줄 + 앞단 라우터 + 전체 프리플라이트 층)에서도 같다: 코어 줄 옆의 없는 메서드, 어디에도 없는 경로,
+/// 그리고 인증 머리를 실은 사전 요청.
+#[tokio::test]
+async fn closed_404_carries_cors_in_the_assembled_front() {
+    use harkroom_server::cors::{Cors, layer, preflight_layer};
+    use harkroom_server::route_table::{Table, ts_fallback};
+    const APP: &str = "tauri://localhost";
+    let cors = std::sync::Arc::new(Cors::from_env_value(Some(APP)));
+    let core = Table::<()>::new()
+        .get("/core/{id}", || async { "core" })
+        .map(|r| r.layer(axum::middleware::from_fn_with_state(cors.clone(), layer)))
+        .finish()
+        .router;
+    let state = AppState {
+        pool: lazy_pool(),
+        write: None,
+        trust: Default::default(),
+        cors: cors.clone(),
+        metrics_token: Default::default(),
+    };
+    let app = ts_fallback(core, cors.clone())
+        .merge(routes::router(state, TABLE))
+        .layer(axum::middleware::from_fn_with_state(cors, preflight_layer));
+    let f = format!("http://{}", serve(app).await);
+
+    for (origin, allow) in [
+        (APP, vec![APP.to_owned()]),
+        ("https://other.example", vec![]),
+    ] {
+        let o = [("origin", origin)];
+        let (s, served, t) = send(&f, Method::GET, "/core/1", &o, "").await;
+        assert_eq!((s, t.as_str()), (StatusCode::OK, "core"));
+        assert_eq!(cors_heads(&served)[0].1, allow);
+        for (m, path) in [(Method::POST, "/core/1"), (Method::GET, "/other")] {
+            let (s, h, t) = send(&f, m.clone(), path, &o, "").await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{m} {path}");
+            assert!(t.contains("\"not_found\""), "{t}");
+            assert_eq!(cors_heads(&h), cors_heads(&served), "{origin} {m} {path}");
+        }
+        let pre = [
+            ("origin", origin),
+            ("access-control-request-method", "GET"),
+            ("access-control-request-headers", "authorization"),
+        ];
+        for path in ["/core/1", "/other"] {
+            let (s, h, _) = send(&f, Method::OPTIONS, path, &pre, "").await;
+            assert_eq!(s, StatusCode::NO_CONTENT, "{path}");
+            assert_eq!(cors_heads(&h)[0].1, allow, "{origin} {path}");
+            let allowed = h.get("access-control-allow-headers").unwrap();
+            assert!(allowed.to_str().unwrap().contains("authorization"));
+        }
+    }
 }

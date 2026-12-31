@@ -6,6 +6,8 @@
 //! - 종료 요청(`agent_config.stop_requested_at`)이 걸린 에이전트는 밀지 않는다 — 밀면 붙을 때마다 멈춘 러너가 살아난다.
 //! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
 //!   않던 기기에 러너가 남아 있으면 여기서 거둔다. 지운 에이전트도 같다(기기가 hello 에 알린 것으로 가린다).
+//! - 도는 기기를 줄에서 정하면, 기기가 알린 것 가운데 책임자가 그 기기의 주인이 아닌 에이전트도 바로 거둔다
+//!   (`agent_disable::withdraw_foreign`).
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보냈고 아직 이 기기에서 도는 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
 //!   조회가 실패하면 몇 번 다시 해 보고, 끝내 안 되면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
@@ -198,6 +200,9 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
     let Some(conn) = core.hub.conn_of(&operator_id) else {
         return;
     };
+    // 정의를 못 읽어도 거두기는 한다 — 따로 돈다.
+    let (hub, op) = (core.hub.clone(), operator_id.clone());
+    tokio::spawn(async move { super::agent_disable::withdraw_foreign(&hub, &op, conn).await });
     let sent = match with_retry(|| send_definitions(&core, &operator_id)).await {
         Ok(sent) => sent,
         Err(e) => {
@@ -443,16 +448,7 @@ pub async fn put_assignment(
         .await
     );
     // 다른 오퍼레이터에 묶인 비밀 grant 는 세운다 — 비밀 소유자가 믿은 것은 그 머신이었다.
-    db!(
-        sqlx::query(
-            "update secret_grant set suspended_at = now(), suspend_reason = 'assignment_changed' \
-             where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $2::uuid"
-        )
-        .bind(&agent_id)
-        .bind(&operator_id)
-        .execute(&mut *tx)
-        .await
-    );
+    db!(super::secret_device::suspend_on_move(&mut tx, &agent_id, &operator_id).await);
     use super::grant_pause as pause;
     let reason = "assignment_changed";
     let stopped = pause::stopped_in(&mut tx, &agent_id, reason).await;
@@ -471,6 +467,20 @@ pub async fn put_assignment(
         pause::notify_device(&me.id, session, stopped);
         // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
         super::device_allow::sync(Some(&agent_id));
+
+        // 감사는 보내기보다 먼저 — 배정은 이미 저장됐으니 보내기가 어떻게 끝나든 남는다.
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "agent.assigned",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "operatorId": operator_id, "previous": previous }),
+            },
+        )
+        .await;
 
         // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
         // 도는 기기를 줄에서 정하면 이전 곳도 계속 돌 수 있다 — 셈에서 빠졌을 때만 놓는다.
@@ -492,24 +502,15 @@ pub async fn put_assignment(
             }
         }
         // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
-        db!(super::agent_disable::push_lines(
-            &core.pool,
-            &core.hub,
-            &agent_id,
-            (!by_lines).then_some(operator_id.as_str())
-        )
-        .await);
-        record_audit(
-            &core.write,
-            AuditEntry {
-                action: "agent.assigned",
-                actor_id: Some(&me.id),
-                actor_handle: Some(&me.handle),
-                target: Some(&agent_id),
-                ip: ip.as_deref(),
-                detail: json!({ "operatorId": operator_id, "previous": previous }),
-            },
-        )
+        // 못 보냈으면 뒤에서 다시 해 본다: 배정은 저장됐으니 답은 성공이다.
+        let only = (!by_lines).then(|| operator_id.clone());
+        let (c, agent) = (core.clone(), agent_id.clone());
+        super::agent_disable::now_or_later("assignment push", move || {
+            let (c, agent, only) = (c.clone(), agent.clone(), only.clone());
+            async move {
+                super::agent_disable::push_lines(&c.pool, &c.hub, &agent, only.as_deref()).await
+            }
+        })
         .await;
         core.events.emit(
             json!({ "type": "agent_assignment.changed", "agentId": agent_id, "audience": "all" }),
@@ -554,21 +555,22 @@ pub async fn delete_assignment(
         // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
         // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
         let by_lines = super::run_device::on();
-        match super::gate_shadow::allowed_devices(&agent_id).await {
-            Ok(mut devices) if by_lines => {
-                // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
-                devices.push(previous.clone());
-                super::agent_disable::withdraw_from_removed(
-                    &core.pool, &core.hub, &agent_id, &devices,
-                )
+        let mut devices = super::gate_shadow::allowed_devices(&agent_id)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("core: allowed-device withdraw read failed");
+                vec![]
+            });
+        if by_lines {
+            // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
+            // 후보를 못 읽었어도 이전 배정 기기는 본다.
+            devices.push(previous.clone());
+            super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &devices)
                 .await;
+        } else {
+            for op in devices.iter().filter(|op| **op != previous) {
+                super::device_allow::withdraw_from(op, &agent_id);
             }
-            Ok(devices) => {
-                for op in devices.iter().filter(|op| **op != previous) {
-                    super::device_allow::withdraw_from(op, &agent_id);
-                }
-            }
-            Err(_) => eprintln!("core: allowed-device withdraw read failed"),
         }
         super::device_allow::sync(Some(&agent_id));
         if !by_lines {

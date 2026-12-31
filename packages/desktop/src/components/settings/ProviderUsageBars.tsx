@@ -131,7 +131,7 @@ export function UsageRefreshControl({ refreshing, updatedAtMs, error, onRefresh,
   const locale = useLocale();
   const time = updatedAtMs === null
     ? null
-    : new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(updatedAtMs));
+    : new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(updatedAtMs));
   return (
     <div className="flex flex-col items-end gap-1" data-testid={testId}>
       <div className="flex items-center gap-3">

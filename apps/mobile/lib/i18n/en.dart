@@ -187,6 +187,48 @@ class StringsEn implements Strings {
   String get modelCostNote => 'Stronger models use weekly limits faster; switching mid-thread misses the cache once; a smaller model may not fit a long thread.';
 
   @override
+  String get modelLineLabel => 'Connection';
+
+  @override
+  String get modelLineAny => 'No specific connection';
+
+  @override
+  String get modelLineNow => 'Current connection';
+
+  @override
+  String get modelLineAnyNote => 'Used only by connections without a model. If a connection has its own model, that one comes first.';
+
+  @override
+  String get modelLineKeeps => '{name} is still used first.';
+
+  @override
+  String get modelLineResetOnly => 'Reset model only';
+
+  @override
+  String get modelLineResetKeeps => 'Resetting the model keeps {name} as the connection used first.';
+
+  @override
+  String get modelLineTier => 'Tier {n}';
+
+  @override
+  String get modelLinePick => 'Choose a model';
+
+  @override
+  String get modelLineFirst => 'This connection is used first. If it\'s blocked, the next one takes over and a ↪ line is left in the thread.';
+
+  @override
+  String get modelLineOwnerOnly => 'Only the agent\'s owner can choose models for connections in other tiers.';
+
+  @override
+  String get modelLineCost => 'The owner of that connection\'s key pays for it.';
+
+  @override
+  String get modelLineFailed => 'Couldn\'t change the model. The connection is unchanged.';
+
+  @override
+  String get modelLineLocal => 'Device login';
+
+  @override
   String get modelNextTurn => 'Preferred from the next turn. If that AI tool can\'t be used in the current tier, it runs on a usable one and leaves a ↪ line in the thread.';
 
   @override
@@ -365,6 +407,18 @@ class StringsEn implements Strings {
 
   @override
   String get permDeny => 'Deny';
+
+  @override
+  String permReachAll(String button, int count) => '$button: applies to all $count threads';
+  @override
+  String permReachHere(String button, int others) =>
+      '$button: applies to this thread only. The other ${others == 1 ? 'thread' : '$others threads'} will ask again';
+  @override
+  String get permAlsoWaiting => 'Also waiting:';
+  @override
+  String permAlsoUnnamed(int count) => '$count more';
+  @override
+  String permAlsoPlaces(int count) => count == 1 ? '1 thread' : '$count threads';
 
   @override
   String get permOnceOperatorPicks => 'The running device picks the account';
@@ -916,23 +970,35 @@ class StringsEn implements Strings {
   @override
   String get agentsRunning => 'Working now';
   @override
-  String agentsRunningCount(int agents, int turns) => 'Agents: $agents · Tasks: $turns';
+  String agentsRunningCount(int agents, int turns, int threads) => 'Agents: $agents · Tasks: $turns · Threads: $threads';
   @override
   String tabAgentsWorking(int count) => count == 1 ? 'Agents — 1 task running' : 'Agents — $count tasks running';
   @override
   String get tabAgentsUnknown => 'Agents — number working unknown';
   @override
-  String get agentsWaiting => 'Scheduled';
+  String get agentsWaiting => 'Scheduled check-ins';
+  @override
+  String agentsWaitingCount(int count) => '$agentsWaiting $count';
+  @override
+  String get agentsWakeSoon => 'any moment';
+  @override
+  String get agentsUnderMinute => '<1m';
+  @override
+  String get agentsTitleLoading => 'Loading the thread title…';
+  @override
+  String get agentsTitleMissing => 'Thread title not loaded';
+  @override
+  String get agentsTitleNone => 'Untitled thread';
+  @override
+  String get agentsNoThread => 'Thread unknown';
   @override
   String get agentsAll => 'All agents';
   @override
   String get agentsNoneRunning => 'No agents are working right now.';
   @override
-  String get agentsRunningUnknown => "Couldn't check which agents are working right now.";
+  String get agentsLoadFailed => "Couldn't load";
   @override
-  String get agentsLoadFailed => "Couldn't load what agents are doing.";
-  @override
-  String get agentsMine => 'Mine';
+  String get agentsStale => "Couldn't refresh";
   @override
   String get elsewhereWorking => 'Working in another thread';
   @override
@@ -1081,6 +1147,182 @@ class StringsEn implements Strings {
   String get savedSaveFailed => 'Couldn’t save this message';
   @override
   String get savedActionFailed => 'Couldn’t update the saved list';
+  @override
+  String get usageTitle => 'AI usage';
+  @override
+  String usageSubtitle(int n, int m) => '$m of $n accounts available';
+  @override
+  String get usageSubtitleLoading => 'Loading usage…';
+  @override
+  String get usageSubtitleNotice => 'Appears after you confirm the notice';
+  @override
+  String usageReadAt(String time) => 'Read at $time';
+  @override
+  String get usageRefresh => 'Refresh usage';
+  @override
+  String get usageRefreshing => 'Refreshing…';
+  @override
+  String usageProgress(int done, int total) => '$done of $total devices read · Reading';
+  @override
+  String usageDeviceReading(String device) => '$device reading';
+  @override
+  String usageSomeUpdated(int done, int total) => '$done of $total devices updated';
+  @override
+  String get usageNoneUpdated => 'No devices updated';
+  @override
+  String usageBandAccounts(int n) => '$n ${n == 1 ? 'account' : 'accounts'} not updated';
+  @override
+  String usageBandAll(String device) => 'Couldn’t read usage on $device';
+  @override
+  String usageBandFailed(String device) => 'Couldn’t save the reading from $device';
+  @override
+  String usageBandNoResponse(String device) => '$device didn’t respond';
+  @override
+  String usageBandFrom(String device, String time) => '$device: from $time';
+  @override
+  String get usageReread => 'Read again';
+  @override
+  String usageNotUpdated(String time) => 'Not updated · from $time';
+  @override
+  String usageOutdated(String device) => 'Update Harkroom on $device to refresh it from here';
+  @override
+  String usageFileOff(String device) => '$device: upload is turned off in its settings file';
+  @override
+  String get usagePressNoneOnline => 'No devices are connected, so nothing was read';
+  @override
+  String get usagePressNoneReadable => 'No devices can be refreshed right now';
+  @override
+  String get usagePressJustRead => 'Just read. Try again in a moment';
+  @override
+  String get usagePressSoon => 'Try again in a moment';
+  @override
+  String get usagePressFailed => 'Couldn’t start refreshing';
+  @override
+  String get usageStatusAvailable => 'Available';
+  @override
+  String get usageStatusNear => 'Almost full';
+  @override
+  String get usageStatusFull => 'Used up';
+  @override
+  String get usageStatusSignedOut => 'Signed out';
+  @override
+  String get usageStatusStale => 'Old reading';
+  @override
+  String get usageStatusUnknown => 'Unknown';
+  @override
+  String get usageUploadOff => 'Upload off';
+  @override
+  String usageUntil(String time) => 'until $time';
+  @override
+  String usagePoolAvailable(int m, int n) => '$m of $n available';
+  @override
+  String usageDeviceOffline(String device) => '$device disconnected';
+  @override
+  String usageOfflineBand(String device, String time) => '$device disconnected · showing $time';
+  @override
+  String usageOnlyOn(String device) => 'Only on $device';
+  @override
+  String usageSameAs(String pool) => 'Same subscription as $pool';
+  @override
+  String usageDeviceOff(String device) => '$device · upload off';
+  @override
+  String get usageLimitSession => '5-hour';
+  @override
+  String get usageLimitWeekly => 'Weekly';
+  @override
+  String usageLimitModel(String model) => '$model weekly';
+  @override
+  String get usageReset => 'Reset';
+  @override
+  String get usageResetWaiting => 'Reset. Waiting for a new reading';
+  @override
+  String usageResetsAt(String time) => 'Resets $time';
+  @override
+  String get usageResetUnknown => 'Reset time unknown';
+  @override
+  String usageSignInAgain(String device) => 'Sign in again on $device';
+  @override
+  String get usageNoReading => 'No reading yet';
+  @override
+  String usageUpdateDevice(String device) => 'Update Harkroom on $device to see usage';
+  @override
+  String usageUploadsOnReconnect(String device) => '$device: uploads when it reconnects';
+  @override
+  String usageReadFailed(String reason) => 'Couldn’t read usage ($reason)';
+  @override
+  String usageLastReadFailed(String reason) => 'Last read failed: $reason';
+  @override
+  String usageReadBy(String list) => 'Read: $list';
+  @override
+  String usageAccountCount(int n) => '$n ${n == 1 ? 'account' : 'accounts'}';
+  @override
+  String get usageTurnOnHint => 'Turn it on in the desktop app: Settings › Devices';
+  @override
+  String get usageUnnamed => 'Unnamed account';
+  @override
+  String usageYesterday(String time) => 'yesterday $time';
+  @override
+  String usageExpand(String name) => 'Expand $name';
+  @override
+  String usageCollapse(String name) => 'Collapse $name';
+  @override
+  String get usageEmpty => 'No subscriptions connected';
+  @override
+  String get usageEmptyHint => 'Add one in the desktop app under Settings › AI connections and it appears here.';
+  @override
+  String get usageLoadFailed => 'Couldn’t load usage';
+  @override
+  String get usageUnsupported => 'This server doesn’t show usage yet';
+  @override
+  String get usageFailSignedOut => 'signed out';
+  @override
+  String get usageFailRateLimited => 'too many requests';
+  @override
+  String get usageFailTimeout => 'timed out';
+  @override
+  String get usageFailNetwork => 'network error';
+  @override
+  String get usageFailUnsupported => 'not supported';
+  @override
+  String get usageFailOther => 'unknown reason';
+  @override
+  String get usageNoticeTitle => 'See AI usage from all your devices in one place';
+  @override
+  String get usageNoticeLead => 'To show usage on your other devices and phone, your devices upload it to the server. Nothing is uploaded until you confirm.';
+  @override
+  String get usageNoticeWhat => 'What';
+  @override
+  String get usageNoticeWhatBody => 'AI subscription usage and account names (team name, or email if there is none), uploaded to this community’s server.';
+  @override
+  String get usageNoticeWho => 'Who sees it';
+  @override
+  String get usageNoticeWhoBody => 'In the app, only you. Whoever runs the server can see it too.';
+  @override
+  String get usageNoticeDevices => 'Devices';
+  @override
+  String get usageNoticeDevicesBody => 'All your devices in this community. Devices you register later also start on.';
+  @override
+  String usageNoticeDevicesOn(String devices) => 'Now: $devices';
+  @override
+  String usageNoticeDevicesOff(String devices) => 'Turned off: $devices';
+  @override
+  String get usageNoticeOff => 'Turning off';
+  @override
+  String get usageNoticeOffBody => 'You can turn it off for each device. That deletes its data from the server right away. Backups may keep the encrypted names and the usage numbers.';
+  @override
+  String get usageNoticeOffWhere => 'Turn it off in the desktop app: Settings › Devices. You can do this before confirming.';
+  @override
+  String get usageNoticeConfirm => 'Confirm and start uploading';
+  @override
+  String get usageNoticeSaving => 'Saving…';
+  @override
+  String usageNoticeFailed(String reason) => 'Couldn’t save your confirmation: $reason';
+  @override
+  String get usageNoticeFailNetwork => 'couldn’t reach the server';
+  @override
+  String get usageNoticeFailServer => 'the server didn’t accept it';
+  @override
+  String get usageNoticeDone => 'Confirmed. Usage appears here as your devices upload it.';
   @override
   String get savedTitle => 'Saved messages';
   @override
@@ -2456,6 +2698,10 @@ class StringsEn implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
         'system.operator.outdated': "⬆️ Harkroom on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
         'system.operator.outdatedUnknown': "⬆️ Harkroom on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.runDevice.added': "{agentId} can now also run on “{operatorName}” · No secrets open there · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
+        'system.runDevice.addedSecrets': "{agentId} can now also run on “{operatorName}” · Secrets that open there: {secrets} · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
+        'system.runDevice.addedOthers': "{agentId} can now also run on “{operatorName}” · Secrets that open there: {others} granted by other people · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
+        'system.runDevice.addedSecretsOthers': "{agentId} can now also run on “{operatorName}” · Secrets that open there: {secrets}, plus {others} granted by other people · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
         'system.sharedInstructions.saved': '{actorId} changed the shared instructions (revision {revision}) · your agents whose text changed: {agents} · secret grants suspended: {suspended} · read the text or stop receiving it in the desktop app: Settings › Agents › Shared instructions',
         'system.sharedInstructions.receiveOff': '{actorId} turned off shared instructions for your agents ({agents}) · secret grants suspended: {suspended} · you can turn shared instructions back on in the desktop app: Settings › Agents › Shared instructions',
         'system.credFailover.quota': '{agentId}: “{from}” hit its usage limit → this turn runs on “{to}”',
@@ -2464,6 +2710,8 @@ class StringsEn implements Strings {
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
+        'system.credRoute.turnMiss': '{agentId}: runs on “{to}” instead of {from} chosen for this turn — because {why}',
+        'system.credRoute.kindMiss': '{agentId}: runs on “{to}” instead of the preferred kind ({kind}) — because {why}',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
@@ -2510,6 +2758,23 @@ class StringsEn implements Strings {
   String get credRoutePrefUnnamed => 'the chosen model';
 
   @override
+  String credRoutePickNamed(String name) => '“$name”';
+
+  @override
+  String get credRoutePickUnnamed => 'the connection (deleted)';
+
+  @override
+  String credRouteStop(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — it had to run on “$name” only, and that can\'t be used because $why. Call again to run in the usual order';
+
+  @override
+  String get prefKindSubscription => 'Subscription';
+
+  @override
+  String get prefKindApiKey => 'API key';
+
+  @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
@@ -2517,10 +2782,22 @@ class StringsEn implements Strings {
         'miss.not_here': "it can't be used on this device",
         'miss.busy': 'the preferred connection is busy',
         'miss.model': 'the preferred connection can\'t use the model {model}',
-        'reason.quota': 'every Tier {fromTier} line is out of quota or logged out',
+        'miss.modelUnset': 'no model has been chosen for the preferred connection yet',
+        'reason.quota': 'no Tier {fromTier} connection is available right now (out of quota or logged out)',
         'reason.key_cap': 'every Tier {fromTier} line hit its key budget cap',
-        'reason.unreachable': 'every Tier {fromTier} line couldn\'t reach the model server',
+        'reason.unreachable': 'no Tier {fromTier} connection is available right now (couldn\'t reach the model server)',
         'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
+        'reason.modelUnset': 'no Tier {fromTier} connection is available right now (a connection has no model chosen yet)',
+        'pick.not_listed': 'it is not on the allowed list',
+        'pick.kindNotListed': 'no connection of that kind ({kind}) is allowed',
+        'pick.no_harness': 'this agent\'s AI tool can\'t use it',
+        'pick.limited': 'it is out of quota, logged out, or couldn\'t reach the model server',
+        'pick.not_here': 'no device that is on right now can use it',
+        'pick.busy': 'other turns are using all of it',
+        'pick.model': 'it can\'t use the model {model}',
+        'pick.modelAny': 'it can\'t use the chosen model',
+        'pick.modelUnset': 'no model has been chosen for it yet',
+        'pick.notReceived': 'the connection didn\'t arrive in time',
       };
 
   @override

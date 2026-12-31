@@ -22,7 +22,8 @@ export type SystemLineShape = 'record' | 'response';
 // credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
 // sharedInstructions: 공통 지시문 주인 알림 — 남이 내 에이전트에 실리는 글을 바꿨다는 기록이다(에이전트의 요청이 아니다).
 // setting: 맡은 에이전트가 설정을 바꾸거나 사람이 되돌린 줄 — 바뀐 것의 기록이고, 옆의 「기록」이 그 내용을 연다.
-const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions|setting)\./;
+// runDevice: 에이전트가 새 기기에서 돌 수 있게 된 줄 — 줄·풀·키가 바뀐 결과의 기록이다(에이전트의 요청이 아니다).
+const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions|setting|runDevice)\./;
 
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
@@ -34,7 +35,7 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
   return RECORD_KEY.test(parsed.key) ? 'record' : 'response';
 }
 
-const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴' } as const;
+const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴', turn_miss: '↪', kind_miss: '↪' } as const;
 
 /**
  * 기록 줄의 색 — 경고색(warning)은 사람이 알아차려야 할 단계 넘어감(⤵)에만 `tier` 로 입힌다.
@@ -64,6 +65,7 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pic
   if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';
   if (key.startsWith('system.sharedInstructions.')) return '📌';
+  if (key.startsWith('system.runDevice.')) return '🖥️';
   return '•';
 }
 

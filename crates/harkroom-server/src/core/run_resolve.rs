@@ -469,6 +469,7 @@ mod tests {
 
     fn dev(id: &str) -> DeviceRow {
         DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some(OWNER.into()),
             usable: true,
@@ -481,6 +482,7 @@ mod tests {
     fn line(id: &str, kind: &str, default: bool) -> LineRow {
         LineRow {
             key_devices: None,
+            by_owner: None,
             id: id.into(),
             kind: kind.into(),
             position: 0,
@@ -546,6 +548,7 @@ mod tests {
             agent_owner: Some(OWNER.into()),
             devices: vec![dev("op-1"), dev("op-2")],
             lines,
+            own_devices: None,
         }
     }
 

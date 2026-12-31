@@ -679,6 +679,14 @@ async fn stall_card_lookup_reads_only_the_cards() {
             &[&ch, &agent, &root],
         )
         .await;
+        // 보통 카드도 섞는다 — 카드 전부를 담는 색인(347)보다 멈춤 카드만 담는 색인(271)이 싸다는 것이 자료에 드러나야 한다.
+        run(
+            &admin,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+             select $1::uuid, $2::uuid, 'x', 'user', $3::uuid, '{\"ask\": {}}'::jsonb from generate_series(1, 40)",
+            &[&ch, &agent, &root],
+        )
+        .await;
         roots.push(root);
     }
     run(&admin, "analyze message", &[]).await;

@@ -133,6 +133,7 @@ pub async fn sync_ask_bundles(conn: &mut PgConnection, root_id: &str) -> Result<
 }
 
 /// TS `syncAskMirrors` — 원본이 정해졌으면(답 또는 닫힘) 아직 열린 거울을 같은 결과로 닫고, 거울을 낸 쪽을 깨우고, 알린다. 멱등.
+/// 답 없이 지워진 원본이면 같은 요청 줄(`sameRequest`)만 닫는다.
 /// 묶음 맞추기 실패는 TS 처럼 기록만 하고 이어 간다.
 pub async fn sync_ask_mirrors(
     conn: &mut PgConnection,
@@ -149,10 +150,10 @@ pub async fn sync_ask_mirrors(
     if let Err(e) = bundles {
         eprintln!("{label}: bundle sync failed: {e}");
     }
-    // TS `readAskRow` — 지운 글·물음이 아닌 글은 건너뛴다.
-    let Some(ask): Option<Value> = sqlx::query_scalar(
-        "select meta->'ask' from message where id = $1::uuid and deleted_at is null \
-            and jsonb_typeof(meta->'ask') = 'object'",
+    // TS `readAskRow` — 물음이 아닌 글은 건너뛴다.
+    let Some((mut ask, deleted)): Option<(Value, Option<String>)> = sqlx::query_as(
+        "select meta->'ask', to_char(deleted_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+           from message where id = $1::uuid and jsonb_typeof(meta->'ask') = 'object'",
     )
     .bind(root_id)
     .fetch_optional(&mut *conn)
@@ -160,6 +161,18 @@ pub async fn sync_ask_mirrors(
     else {
         return Ok(());
     };
+    // 지운 원본은 더는 답할 수 없다 — 같은 요청으로 묶인 다른 스레드의 줄만 답 없이 닫힌 것으로 닫는다. 다른 거울은 그대로 둔다.
+    let gone = deleted.is_some();
+    if let Some(at) = deleted {
+        let done = |k: &str| ask.get(k).is_some_and(|v| !v.is_null());
+        if done("answeredWith") {
+            return Ok(());
+        }
+        if !done("closedAt") {
+            ask["closedAt"] = Value::from(at);
+            ask["closedReason"] = Value::from("declined");
+        }
+    }
     let s = |k: &str| ask.get(k).and_then(Value::as_str).map(str::to_owned);
     let (rows, reason, actor): (Vec<(String, Option<String>)>, AskWake, String) =
         if let Some(with) = ask.get("answeredWith").filter(|v| !v.is_null()) {
@@ -196,6 +209,7 @@ pub async fn sync_ask_mirrors(
                        || jsonb_build_object('closedReason', $4::text, 'repliedBy', $5::text)) end \
               where meta->'ask'->>'mirrorOf' = $1 and deleted_at is null \
                 and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
+                and (not $6 or meta->'permissionMirror'->>'sameRequest' = 'true') \
               returning id::text, author_id::text",
             )
             .bind(root_id)
@@ -203,6 +217,7 @@ pub async fn sync_ask_mirrors(
             .bind(s("closedBy"))
             .bind(s("closedReason").unwrap_or_else(|| "declined".to_owned()))
             .bind(s("repliedBy"))
+            .bind(gone)
             .fetch_all(&mut *conn)
             .await?;
             (rows, AskWake::Closed, s("closedBy").unwrap_or_default())
@@ -210,8 +225,64 @@ pub async fn sync_ask_mirrors(
             return Ok(());
         };
     for (id, author) in rows {
+        restate_same_request(conn, label, &id, root_id, &ask).await;
         wake_asker(conn, label, author.as_deref(), &actor, &id, reason).await;
         announce_updated(conn, &id).await?;
     }
     Ok(())
+}
+
+/// 같은 요청이 다른 스레드의 카드에서 기다린다는 줄(`permissionMirror.sameRequest`)의 본문. 이 줄을 따로 그리지 않는 앱(폰·옛 데스크톱)은 본문을
+/// 그대로 보이므로 결과가 나면 본문도 바꾼다. 채널 전체에 통하는 승인만 「허락됨」이다 — 한 턴짜리는 이 스레드에 통하지 않는다.
+pub fn same_request_line(
+    root: &str,
+    target: &str,
+    answered: Option<&str>,
+    closed: Option<&str>,
+) -> String {
+    use super::permission_card::STANDING_OPTION_IDS;
+    let state = match (answered, closed) {
+        (Some(o), _) if STANDING_OPTION_IDS.contains(&o) => format!("✓ 허락됨 · `{target}`"),
+        (Some("deny"), _) => format!("✗ 거절됨 · `{target}`"),
+        (Some(_), _) => format!("다른 스레드에만 허락됨. 여기서는 다시 묻는다 · `{target}`"),
+        (None, Some("expired")) => format!("시간이 지나 닫힘 · `{target}`"),
+        (None, Some(_)) => format!("카드가 닫힘 · `{target}`"),
+        (None, None) => format!("`{target}` 허락을 다른 스레드의 카드에서 기다린다"),
+    };
+    format!("{state}\nharkroom://message/{root}")
+}
+
+/// [`same_request_line`] 으로 본문을 맞춘다. 본문을 고칠 권한이 없는 역할이거나 실패하면 기록만 한다 — 답과 깨움은 그대로다.
+async fn restate_same_request(
+    conn: &mut PgConnection,
+    label: &str,
+    id: &str,
+    root: &str,
+    ask: &Value,
+) {
+    let r: Result<(), sqlx::Error> = async {
+        let target: Option<Option<String>> = sqlx::query_scalar(
+            "select meta->'permissionMirror'->>'target' from message \
+              where id = $1::uuid and meta->'permissionMirror'->>'sameRequest' = 'true'",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(target) = target.flatten() else {
+            return Ok(());
+        };
+        let s = |k: &str| ask.get(k).and_then(Value::as_str);
+        let body = same_request_line(root, &target, s("answeredWith"), s("closedReason"));
+        let mut sp = conn.begin().await?;
+        sqlx::query("update message set body = $2 where id = $1::uuid")
+            .bind(id)
+            .bind(body)
+            .execute(&mut *sp)
+            .await?;
+        sp.commit().await
+    }
+    .await;
+    if let Err(e) = r {
+        eprintln!("{label}: same-request line {id} not restated: {e}");
+    }
 }
