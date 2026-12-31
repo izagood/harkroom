@@ -348,10 +348,10 @@ impl KeepError {
     pub fn notice(&self) -> &'static str {
         match self {
             Self::Read(..) => {
-                "작업 폴더의 .claude 설정 파일을 읽지 못해 띄우지 않았다. 이 기기에서 settings.json 과 settings.local.json 의 권한을 확인해 주세요"
+                "작업 폴더의 .claude 설정 파일을 읽지 못해 띄우지 않았다. 이 기기에서 settings.json 과 settings.local.json 의 권한과 크기(16MB 이하)를 확인한 뒤 다시 시도해 주세요"
             }
             Self::Write(..) => {
-                "작업 폴더 설정의 사본을 이 기기에 저장하지 못해 띄우지 않았다. 하크룸 상태 폴더의 권한을 확인해 주세요"
+                "작업 폴더 설정의 사본을 이 기기에 저장하지 못해 띄우지 않았다. 디스크 여유와 하크룸 상태 폴더의 권한을 확인한 뒤 다시 시도해 주세요"
             }
         }
     }
