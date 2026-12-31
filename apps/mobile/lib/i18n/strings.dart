@@ -24,6 +24,75 @@ abstract class Strings {
   /// 앱 이름. **번역하지 않는다** — 고유명사다([i18nAllowSameAsEnglish] 참고).
   String get appName;
 
+  // ── AI 사용량(designer 시안 v6 ⑦ 문구 표) ──────────────────────────────
+  String get usageTitle;
+  String usageSubtitle(int n, int m);
+  String get usageSubtitleLoading;
+  String get usageSubtitleNotice;
+  String usageReadAt(String time);
+  String get usageStatusAvailable;
+  String get usageStatusNear;
+  String get usageStatusFull;
+  String get usageStatusSignedOut;
+  String get usageStatusStale;
+  String get usageStatusUnknown;
+  String get usageUploadOff;
+  String usageUntil(String time);
+  String usagePoolAvailable(int m, int n);
+  String usageDeviceOffline(String device);
+  String usageOfflineBand(String device, String time);
+  String usageOnlyOn(String device);
+  String usageSameAs(String pool);
+  String usageDeviceOff(String device);
+  String get usageLimitSession;
+  String get usageLimitWeekly;
+  String usageLimitModel(String model);
+  String get usageReset;
+  String get usageResetWaiting;
+  String usageResetsAt(String time);
+  String usageSignInAgain(String device);
+  String get usageNoReading;
+  String usageUpdateDevice(String device);
+  String usageUploadsOnReconnect(String device);
+  String usageReadFailed(String reason);
+  String usageLastReadFailed(String reason);
+  String usageReadBy(String list);
+  String usageAccountCount(int n);
+  String get usageTurnOnHint;
+  String get usageUnnamed;
+  String usageYesterday(String time);
+  String usageExpand(String name);
+  String usageCollapse(String name);
+  String get usageEmpty;
+  String get usageEmptyHint;
+  String get usageLoadFailed;
+  String get usageUnsupported;
+  String get usageFailSignedOut;
+  String get usageFailRateLimited;
+  String get usageFailTimeout;
+  String get usageFailNetwork;
+  String get usageFailUnsupported;
+  String get usageFailOther;
+  String get usageNoticeTitle;
+  String get usageNoticeLead;
+  String get usageNoticeWhat;
+  String get usageNoticeWhatBody;
+  String get usageNoticeWho;
+  String get usageNoticeWhoBody;
+  String get usageNoticeDevices;
+  String get usageNoticeDevicesBody;
+  String usageNoticeDevicesOn(String devices);
+  String usageNoticeDevicesOff(String devices);
+  String get usageNoticeOff;
+  String get usageNoticeOffBody;
+  String get usageNoticeOffWhere;
+  String get usageNoticeConfirm;
+  String get usageNoticeSaving;
+  String usageNoticeFailed(String reason);
+  String get usageNoticeFailNetwork;
+  String get usageNoticeFailServer;
+  String get usageNoticeDone;
+
   // ── 연결 화면 ────────────────────────────────────────────────────────
   /// 서버 주소를 받는 화면의 제목.
   String get connectTitle;
@@ -2657,6 +2726,73 @@ Map<String, String> stringsToMap(Strings s) => {
       'savedUndo': s.savedUndo,
       'savedSaveFailed': s.savedSaveFailed,
       'savedActionFailed': s.savedActionFailed,
+      'usageTitle': s.usageTitle,
+      'usageSubtitle': s.usageSubtitle(2, 1),
+      'usageSubtitleLoading': s.usageSubtitleLoading,
+      'usageSubtitleNotice': s.usageSubtitleNotice,
+      'usageReadAt': s.usageReadAt('x'),
+      'usageStatusAvailable': s.usageStatusAvailable,
+      'usageStatusNear': s.usageStatusNear,
+      'usageStatusFull': s.usageStatusFull,
+      'usageStatusSignedOut': s.usageStatusSignedOut,
+      'usageStatusStale': s.usageStatusStale,
+      'usageStatusUnknown': s.usageStatusUnknown,
+      'usageUploadOff': s.usageUploadOff,
+      'usageUntil': s.usageUntil('x'),
+      'usagePoolAvailable': s.usagePoolAvailable(1, 2),
+      'usageDeviceOffline': s.usageDeviceOffline('x'),
+      'usageOfflineBand': s.usageOfflineBand('d', 't'),
+      'usageOnlyOn': s.usageOnlyOn('x'),
+      'usageSameAs': s.usageSameAs('x'),
+      'usageDeviceOff': s.usageDeviceOff('x'),
+      'usageLimitSession': s.usageLimitSession,
+      'usageLimitWeekly': s.usageLimitWeekly,
+      'usageLimitModel': s.usageLimitModel('x'),
+      'usageReset': s.usageReset,
+      'usageResetWaiting': s.usageResetWaiting,
+      'usageResetsAt': s.usageResetsAt('x'),
+      'usageSignInAgain': s.usageSignInAgain('x'),
+      'usageNoReading': s.usageNoReading,
+      'usageUpdateDevice': s.usageUpdateDevice('x'),
+      'usageUploadsOnReconnect': s.usageUploadsOnReconnect('x'),
+      'usageReadFailed': s.usageReadFailed('x'),
+      'usageLastReadFailed': s.usageLastReadFailed('x'),
+      'usageReadBy': s.usageReadBy('x'),
+      'usageAccountCount': s.usageAccountCount(2),
+      'usageTurnOnHint': s.usageTurnOnHint,
+      'usageUnnamed': s.usageUnnamed,
+      'usageYesterday': s.usageYesterday('x'),
+      'usageExpand': s.usageExpand('x'),
+      'usageCollapse': s.usageCollapse('x'),
+      'usageEmpty': s.usageEmpty,
+      'usageEmptyHint': s.usageEmptyHint,
+      'usageLoadFailed': s.usageLoadFailed,
+      'usageUnsupported': s.usageUnsupported,
+      'usageFailSignedOut': s.usageFailSignedOut,
+      'usageFailRateLimited': s.usageFailRateLimited,
+      'usageFailTimeout': s.usageFailTimeout,
+      'usageFailNetwork': s.usageFailNetwork,
+      'usageFailUnsupported': s.usageFailUnsupported,
+      'usageFailOther': s.usageFailOther,
+      'usageNoticeTitle': s.usageNoticeTitle,
+      'usageNoticeLead': s.usageNoticeLead,
+      'usageNoticeWhat': s.usageNoticeWhat,
+      'usageNoticeWhatBody': s.usageNoticeWhatBody,
+      'usageNoticeWho': s.usageNoticeWho,
+      'usageNoticeWhoBody': s.usageNoticeWhoBody,
+      'usageNoticeDevices': s.usageNoticeDevices,
+      'usageNoticeDevicesBody': s.usageNoticeDevicesBody,
+      'usageNoticeDevicesOn': s.usageNoticeDevicesOn('x'),
+      'usageNoticeDevicesOff': s.usageNoticeDevicesOff('x'),
+      'usageNoticeOff': s.usageNoticeOff,
+      'usageNoticeOffBody': s.usageNoticeOffBody,
+      'usageNoticeOffWhere': s.usageNoticeOffWhere,
+      'usageNoticeConfirm': s.usageNoticeConfirm,
+      'usageNoticeSaving': s.usageNoticeSaving,
+      'usageNoticeFailed': s.usageNoticeFailed('x'),
+      'usageNoticeFailNetwork': s.usageNoticeFailNetwork,
+      'usageNoticeFailServer': s.usageNoticeFailServer,
+      'usageNoticeDone': s.usageNoticeDone,
       'savedTitle': s.savedTitle,
       'savedTabOpen': s.savedTabOpen,
       'savedTabDone': s.savedTabDone,

@@ -1094,6 +1094,140 @@ class StringsEn implements Strings {
   @override
   String get savedActionFailed => 'Couldn’t update the saved list';
   @override
+  String get usageTitle => 'AI usage';
+  @override
+  String usageSubtitle(int n, int m) => '$m of $n accounts available';
+  @override
+  String get usageSubtitleLoading => 'Loading usage…';
+  @override
+  String get usageSubtitleNotice => 'Appears after you confirm the notice';
+  @override
+  String usageReadAt(String time) => 'Read at $time';
+  @override
+  String get usageStatusAvailable => 'Available';
+  @override
+  String get usageStatusNear => 'Almost full';
+  @override
+  String get usageStatusFull => 'Used up';
+  @override
+  String get usageStatusSignedOut => 'Signed out';
+  @override
+  String get usageStatusStale => 'Old reading';
+  @override
+  String get usageStatusUnknown => 'Unknown';
+  @override
+  String get usageUploadOff => 'Upload off';
+  @override
+  String usageUntil(String time) => 'until $time';
+  @override
+  String usagePoolAvailable(int m, int n) => '$m of $n available';
+  @override
+  String usageDeviceOffline(String device) => '$device disconnected';
+  @override
+  String usageOfflineBand(String device, String time) => '$device disconnected · showing $time';
+  @override
+  String usageOnlyOn(String device) => 'Only on $device';
+  @override
+  String usageSameAs(String pool) => 'Same subscription as $pool';
+  @override
+  String usageDeviceOff(String device) => '$device · upload off';
+  @override
+  String get usageLimitSession => '5-hour';
+  @override
+  String get usageLimitWeekly => 'Weekly';
+  @override
+  String usageLimitModel(String model) => '$model weekly';
+  @override
+  String get usageReset => 'Reset';
+  @override
+  String get usageResetWaiting => 'Reset. Waiting for a new reading';
+  @override
+  String usageResetsAt(String time) => 'Resets $time';
+  @override
+  String usageSignInAgain(String device) => 'Sign in again on $device';
+  @override
+  String get usageNoReading => 'No reading yet';
+  @override
+  String usageUpdateDevice(String device) => 'Update Harkroom on $device to see usage';
+  @override
+  String usageUploadsOnReconnect(String device) => '$device: uploads when it reconnects';
+  @override
+  String usageReadFailed(String reason) => 'Couldn’t read usage ($reason)';
+  @override
+  String usageLastReadFailed(String reason) => 'Last read failed: $reason';
+  @override
+  String usageReadBy(String list) => 'Read: $list';
+  @override
+  String usageAccountCount(int n) => '$n ${n == 1 ? 'account' : 'accounts'}';
+  @override
+  String get usageTurnOnHint => 'Turn it on in the desktop app: Settings › Devices';
+  @override
+  String get usageUnnamed => 'Unnamed account';
+  @override
+  String usageYesterday(String time) => 'yesterday $time';
+  @override
+  String usageExpand(String name) => 'Expand $name';
+  @override
+  String usageCollapse(String name) => 'Collapse $name';
+  @override
+  String get usageEmpty => 'No subscriptions connected';
+  @override
+  String get usageEmptyHint => 'Add one in the desktop app under Settings › AI connections and it appears here.';
+  @override
+  String get usageLoadFailed => 'Couldn’t load usage';
+  @override
+  String get usageUnsupported => 'This server doesn’t show usage yet';
+  @override
+  String get usageFailSignedOut => 'signed out';
+  @override
+  String get usageFailRateLimited => 'too many requests';
+  @override
+  String get usageFailTimeout => 'timed out';
+  @override
+  String get usageFailNetwork => 'network error';
+  @override
+  String get usageFailUnsupported => 'not supported';
+  @override
+  String get usageFailOther => 'unknown reason';
+  @override
+  String get usageNoticeTitle => 'See AI usage from all your devices in one place';
+  @override
+  String get usageNoticeLead => 'To show usage on your other devices and phone, your devices upload it to the server. Nothing is uploaded until you confirm.';
+  @override
+  String get usageNoticeWhat => 'What';
+  @override
+  String get usageNoticeWhatBody => 'AI subscription usage and account names (team name, or email if there is none), uploaded to this community’s server.';
+  @override
+  String get usageNoticeWho => 'Who sees it';
+  @override
+  String get usageNoticeWhoBody => 'In the app, only you. Whoever runs the server can see it too.';
+  @override
+  String get usageNoticeDevices => 'Devices';
+  @override
+  String get usageNoticeDevicesBody => 'All your devices in this community. Devices you register later also start on.';
+  @override
+  String usageNoticeDevicesOn(String devices) => 'Now: $devices';
+  @override
+  String usageNoticeDevicesOff(String devices) => 'Turned off: $devices';
+  @override
+  String get usageNoticeOff => 'Turning off';
+  @override
+  String get usageNoticeOffBody => 'You can turn it off for each device. That deletes its data from the server right away. Backups may keep the encrypted names and the usage numbers for a while.';
+  @override
+  String get usageNoticeOffWhere => 'Turn it off in the desktop app: Settings › Devices. You can do this before confirming.';
+  @override
+  String get usageNoticeConfirm => 'Confirm and start uploading';
+  @override
+  String get usageNoticeSaving => 'Saving…';
+  @override
+  String usageNoticeFailed(String reason) => 'Couldn’t save your confirmation: $reason';
+  @override
+  String get usageNoticeFailNetwork => 'couldn’t reach the server';
+  @override
+  String get usageNoticeFailServer => 'the server didn’t accept it';
+  @override
+  String get usageNoticeDone => 'Confirmed. Usage appears here as your devices upload it.';
+  @override
   String get savedTitle => 'Saved messages';
   @override
   String get savedTabOpen => 'To do';
