@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/models.dart';
@@ -59,11 +62,17 @@ class _World {
   /// 첫 글. 값이 int 면 그 상태 코드로 실패한다. 없는 id 는 404.
   final roots = <String, Object>{};
   final asked = <String>[];
+
+  /// 있으면 목록·첫 글의 답을 이것이 끝날 때까지 붙잡는다. 답의 내용은 놓아 준 때의 것이다.
+  Completer<void>? hold;
   late final AppState app;
 
   Future<void> open(WidgetTester tester, {Size size = const Size(375, 1600), double scale = 1, Locale locale = const Locale('ko')}) async {
-    await tester.binding.setSurfaceSize(size);
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    // `setSurfaceSize` 는 MediaQuery 의 폭을 바꾸지 않는다 — 채널 폭 상한이 화면 폭을 보므로 view 를 바꾼다.
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = size;
+    addTearDown(tester.view.reset);
     final d = tester.platformDispatcher
       ..accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true)
       ..localesTestValue = [locale]
@@ -94,11 +103,13 @@ class _World {
           return _json({'accounts': [
             {'id': 'x', 'handle': 'alpha', 'displayName': '', 'kind': 'agent'},
             {'id': 'y', 'handle': 'customer-support-triage-assistant', 'displayName': '', 'kind': 'agent'},
+            {'id': 'z', 'handle': 'task_manager', 'displayName': '', 'kind': 'agent'},
           ]});
         }
         if (path == '/reads') return _json({'reads': <Object?>[]});
         if (path == '/ws-ticket') return _json({'ticket': 'tk'});
         if (path.startsWith('/inbox')) return _json({'entries': <Object?>[]});
+        await hold?.future;
         if (path == '/agent-wakes') return wakes == null ? _error(500) : _json({'wakes': wakes});
         if (path == '/agent-sessions') return turns == null ? _error(500) : _json({'sessions': turns});
         final m = RegExp(r'^/messages/([^/]+)$').firstMatch(path);
@@ -127,6 +138,20 @@ Finder _group(String root) => find.byKey(Key('agent-group-c1-$root'));
 Finder _wakeRow(String id) => find.byKey(Key('agent-wake-$id'));
 Finder _in(Finder row, String text) => find.descendant(of: row, matching: find.text(text));
 
+/// 시험의 기본 글꼴은 모든 글자가 정사각형이라 실제 폭을 못 잰다 — 폭을 재는 시험은 SDK 에 든 Roboto 로 그린다.
+Future<void> _loadRoboto(WidgetTester tester) => tester.runAsync(() async {
+      final dir = '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+      final loader = FontLoader('Roboto');
+      for (final f in ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf']) {
+        loader.addFont(File('$dir/$f').readAsBytes().then(ByteData.sublistView));
+      }
+      await loader.load();
+    });
+
+/// 줄임표로 잘렸는가.
+bool _cut(WidgetTester tester, Finder text) =>
+    tester.renderObject<RenderParagraph>(find.descendant(of: text, matching: find.byType(RichText))).didExceedMaxLines;
+
 void main() {
   test('묶음은 오래된 일이 있는 스레드가 먼저이고, 같은 id 라도 채널이 다르면 가른다', () {
     AgentActivity at(String agent, String channel, String? root, int? minute) => AgentActivity(
@@ -154,7 +179,9 @@ void main() {
       expect(_in(_group('r1'), time), findsOneWidget);
     }
     expect(_in(_group('r2'), '첫 글에서 온 이름'), findsOneWidget);
-    expect(_in(_group('r2'), 'alpha · ${_ko.requestedTag}'), findsOneWidget);
+    expect(_in(_group('r2'), 'alpha'), findsOneWidget);
+    expect(_in(_group('r2'), ' · ${_ko.requestedTag}'), findsOneWidget);
+    expect(find.textContaining(_ko.requestedTag), findsOneWidget);
     await tester.tap(_group('r2'));
     await tester.pumpAndSettle();
     expect(tester.widget<ThreadScreen>(find.byType(ThreadScreen)).rootId, 'r2');
@@ -295,9 +322,132 @@ void main() {
     expect(find.text(_ko.agentsNoneRunning), findsOneWidget);
   });
 
+  testWidgets('한 번 읽은 뒤 다시 못 읽으면 줄은 두고 머리 옆에 세모와 글자가 선다. 다시 읽히면 사라진다', (tester) async {
+    final w = _World()
+      ..turns = [_turn('x', 'r1', 6)]
+      ..wakes = [_wake('w1', 'r1', title: '예약 제목')]
+      ..roots['r1'] = _root('r1', body: '이름');
+    await w.open(tester);
+    await w.tab(tester);
+    final heads = [find.byKey(const Key('agents-running')), find.byKey(const Key('agents-waiting'))];
+    void stale(List<bool> want) {
+      for (final (i, head) in heads.indexed) {
+        expect(_in(head, _ko.agentsStale), want[i] ? findsOneWidget : findsNothing);
+        expect(find.descendant(of: head, matching: find.byIcon(Icons.warning_amber)), want[i] ? findsOneWidget : findsNothing);
+      }
+    }
+
+    Future<void> reload() async {
+      await w.app.loadAgents();
+      await tester.pumpAndSettle();
+    }
+
+    stale([false, false]);
+    final (turns, wakes) = (w.turns, w.wakes);
+    w.wakes = null;
+    await reload();
+    stale([false, true]);
+    expect(_in(_wakeRow('w1'), '예약 제목'), findsOneWidget);
+    w
+      ..turns = null
+      ..wakes = wakes;
+    await reload();
+    stale([true, false]);
+    expect(_in(_group('r1'), '이름'), findsOneWidget);
+    w.turns = turns;
+    await reload();
+    stale([false, false]);
+  });
+
+  testWidgets('예약이 없다고 읽은 뒤 다시 못 읽으면 「없다」로 두지 않는다', (tester) async {
+    final w = _World();
+    await w.open(tester);
+    await w.tab(tester);
+    w.wakes = null;
+    await w.app.loadAgents();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agents-waiting-failed')), findsOneWidget);
+  });
+
+  testWidgets('볼 수 없게 된 채널의 일·예약·제목은 바로 사라지고, 다시 읽어도 서지 않는다. 돌아오면 새로 묻는다', (tester) async {
+    final w = _World()
+      ..turns = [_turn('x', 'r1', 6), _turn('x', 'r2', 5, channel: 'c2')]
+      ..wakes = [_wake('w1', 'r1', title: '예약 제목'), {..._wake('w2', 'r2', title: '남는 예약'), 'channelId': 'c2'}]
+      ..roots['r1'] = _root('r1', body: '사라질 이름')
+      ..roots['r2'] = {..._root('r2', body: '남는 이름'), 'channelId': 'c2'};
+    await w.open(tester);
+    await w.tab(tester);
+    expect(find.text('사라질 이름'), findsOneWidget);
+    void gone() {
+      expect(_group('r1'), findsNothing);
+      expect(_wakeRow('w1'), findsNothing);
+      expect(find.text('남는 이름'), findsOneWidget);
+      expect(find.text('남는 예약'), findsOneWidget);
+    }
+
+    // 사라지기 전에 물은 목록의 답이 늦게 온다.
+    w.hold = Completer();
+    final late = w.app.loadAgents();
+    await tester.pump();
+    w.app.applyEvent({'type': 'channel.deleted', 'channelId': 'c1'});
+    await tester.pumpAndSettle();
+    gone();
+    expect(w.app.agentThreadRoots['r1'], isNull);
+    expect(w.app.agentThreadRoots['r2'], isNotNull);
+    w.hold!.complete();
+    await late;
+    await tester.pumpAndSettle();
+    gone();
+    expect(w.app.workingTaskCount, 1);
+    w.app.applyEvent({'type': 'channel.updated', 'channel': {'id': 'c1', 'name': 'task', 'kind': 'standard'}});
+    await w.app.loadAgents();
+    await tester.pumpAndSettle();
+    expect(find.text('사라질 이름'), findsOneWidget);
+    expect(find.text('예약 제목'), findsOneWidget);
+    expect(w.asked.where((x) => x == 'r1'), hasLength(2));
+  });
+
+  testWidgets('폭 375 · 영어 — 짧은 채널 옆에서 이름이 잘리지 않는다', (tester) async {
+    await _loadRoboto(tester);
+    final w = _World()
+      ..wakes = [
+        {..._wake('w1', 'r1', title: 'a', after: const Duration(seconds: 20)), 'agentAccountId': 'z'},
+        {..._wake('w2', 'r1', title: 'a', after: const Duration(hours: 30)), 'agentAccountId': 'z'},
+      ];
+    await w.open(tester, locale: const Locale('en'));
+    await w.tab(tester);
+    expect(_in(_wakeRow('w1'), 'any moment'), findsOneWidget);
+    for (final id in ['w1', 'w2']) {
+      expect(_cut(tester, _in(_wakeRow(id), 'task_manager')), isFalse);
+      expect(_cut(tester, _in(_wakeRow(id), '#task')), isFalse);
+    }
+  });
+
+  for (final locale in const [Locale('ko'), Locale('en')]) {
+    for (final scale in [1.0, 1.5, 2.0]) {
+      testWidgets('이름이 길면 이름만 줄고 「내가 시킴」은 다 보인다 — $locale · ×$scale', (tester) async {
+        await _loadRoboto(tester);
+        final w = _World()
+          ..turns = [_turn('y', 'r1', 72, requested: true)]
+          ..roots['r1'] = _root('r1', title: 'a');
+        await w.open(tester, size: const Size(320, 1600), scale: scale, locale: locale);
+        await w.tab(tester);
+        expect(tester.takeException(), isNull);
+        final tag = find.descendant(
+            of: _group('r1'), matching: find.textContaining(locale.languageCode == 'ko' ? '내가 시킴' : 'You asked'));
+        expect(tag, findsOneWidget);
+        expect(tester.getSize(tag).width, greaterThan(0));
+        expect(_cut(tester, tag), isFalse);
+        expect(tester.getRect(_group('r1')).contains(tester.getRect(tag).bottomRight), isTrue);
+        expect(_cut(tester, _in(_group('r1'), 'customer-support-triage-assistant')), isTrue);
+      });
+    }
+  }
+
   for (final width in [375.0, 320.0]) {
-    for (final scale in [1.0, 2.0]) {
+    for (final scale in [1.0, 1.5, 2.0]) {
       testWidgets('긴 이름·제목·채널도 넘치지 않고 누를 자리는 44 이상 — 폭 $width · ×$scale', (tester) async {
+        await _loadRoboto(tester);
         final long = ('실제 앱에서 하루 동안 끊기지 않는지 확인하기 ' * 3).trim();
         final w = _World()
           ..turns = [_turn('y', 'r1', 72, channel: 'c2', requested: true)]
@@ -312,6 +462,8 @@ void main() {
           expect(tester.getSize(row).height, greaterThanOrEqualTo(HarkroomSize.row));
           expect(tester.getSize(row).width, lessThanOrEqualTo(width));
         }
+        final channel = _in(_wakeRow('w1'), '#a-very-long-channel-name-for-release');
+        expect(tester.getSize(channel).width, lessThanOrEqualTo(width * 0.22));
       });
     }
   }
