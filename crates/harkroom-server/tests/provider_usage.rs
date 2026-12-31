@@ -384,11 +384,11 @@ async fn a_device_writes_only_its_owners_pools_that_it_has() {
         .await
         .unwrap();
     assert_eq!(kinds, 2);
-    let f = report("team", json!([acct("b1", now_ms())]));
+    let f = report("team", json!([acct("b2", now_ms())]));
     let r = parse(f.as_object().unwrap(), now_ms()).unwrap();
     store(&w.write, &db, &r, None, now_ms()).await.unwrap();
     let empty: bool = sqlx::query_scalar(
-        "select same_key is null from provider_usage where operator_id = $1::uuid",
+        "select same_key is null from provider_usage where operator_id = $1::uuid and account_ref = 'b2'",
     )
     .bind(&db)
     .fetch_one(&w.admin)
@@ -427,6 +427,111 @@ async fn a_device_writes_only_its_owners_pools_that_it_has() {
             .unwrap()
     );
     assert_eq!(w.rows(&db).await, 0);
+}
+
+#[tokio::test]
+async fn a_pool_on_a_device_keeps_at_most_32_accounts() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pc-me", "member").await;
+    let d = w.device(&me, "pc-d").await;
+    w.pool_on(&d, "team").await;
+    let batch = |from: usize, n: usize, complete: bool| {
+        let list: Vec<Value> = (from..from + n)
+            .map(|i| acct(&format!("a{i}"), now_ms()))
+            .collect();
+        let mut f = report("team", json!(list));
+        f["pools"][0]["complete"] = json!(complete);
+        parse(f.as_object().unwrap(), now_ms()).unwrap()
+    };
+    let put = async |r: Report| store(&w.write, &d, &r, Some(&KEY), now_ms()).await.unwrap();
+    for i in 0..4 {
+        put(batch(i * 20, 20, false)).await;
+        assert!(w.rows(&d).await <= 32);
+    }
+    assert_eq!(w.rows(&d).await, 32);
+    assert!(!put(batch(200, 1, false)).await, "새 계정은 받지 않는다");
+    // 꽉 차도 있던 계정의 갱신은 받는다.
+    let mut a = acct("a0", now_ms());
+    a["session"]["usedPercent"] = json!(61);
+    let mut f = report("team", json!([a]));
+    f["pools"][0]["complete"] = json!(false);
+    assert!(put(parse(f.as_object().unwrap(), now_ms()).unwrap()).await);
+    let pct: f64 = sqlx::query_scalar(
+        "select (limits->'session'->>'usedPercent')::float8 from provider_usage where account_ref = 'a0'",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(pct, 61.0);
+    // 끝까지 읽은 목록이면 빠진 계정의 자리에 새 계정이 모두 들어간다.
+    put(batch(100, 32, true)).await;
+    let (n, new): (i64, i64) = sqlx::query_as(
+        "select count(*), count(*) filter (where substr(account_ref, 2)::int between 100 and 131) from provider_usage",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!((n, new), (32, 32));
+    // 동시에 와도 넘지 않는다.
+    put(batch(100, 20, true)).await;
+    let more: Vec<Report> = (0..4).map(|i| batch(300 + i * 12, 12, false)).collect();
+    let now = now_ms();
+    let all = futures_util::future::join_all(
+        more.iter().map(|r| store(&w.write, &d, r, Some(&KEY), now)),
+    )
+    .await;
+    assert!(all.iter().all(Result::is_ok));
+    assert_eq!(w.rows(&d).await, 32);
+}
+
+#[tokio::test]
+async fn replacing_a_device_keeps_its_upload_switch() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pr-me", "member").await;
+    let (off, on) = (w.device(&me, "pr-off").await, w.device(&me, "pr-on").await);
+    let (s, _, _) = w
+        .call(
+            Method::PUT,
+            &format!("/operators/{off}/usage-upload"),
+            "s-pr-me",
+            &[],
+            r#"{"enabled":false}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    for (old, want) in [(&off, false), (&on, true)] {
+        let (_, c, _) = w
+            .call(
+                Method::POST,
+                "/operators/register-codes",
+                "s-pr-me",
+                &[],
+                "{}",
+            )
+            .await;
+        let body = json!({"code": c["code"], "name": "pr-new", "replaces": old}).to_string();
+        let (s, v, _) = w
+            .call(Method::POST, "/operators/claim", "", &[], &body)
+            .await;
+        assert_eq!(
+            (s, &v["replaced"]["operatorId"]),
+            (StatusCode::OK, &json!(old))
+        );
+        let new = v["operator"]["id"].as_str().unwrap();
+        let upload: bool =
+            sqlx::query_scalar("select usage_upload from operator where id = $1::uuid")
+                .bind(new)
+                .fetch_one(&w.admin)
+                .await
+                .unwrap();
+        assert_eq!(upload, want);
+        w.pool_on(new, "team").await;
+        assert_eq!(
+            w.send(new, "team", json!([acct("a1", now_ms())])).await,
+            want,
+            "꺼진 채면 올라온 값을 받지 않는다"
+        );
+    }
 }
 
 #[tokio::test]

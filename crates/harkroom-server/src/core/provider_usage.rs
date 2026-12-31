@@ -35,6 +35,7 @@ use tokio::sync::broadcast;
 /// 프레임 하나의 상한. JSON 을 풀기 전에 본다.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_POOLS: usize = 16;
+/// 보고 하나의 상한이자, 한 기기의 풀 하나에 저장해 두는 계정 수의 상한([`store`]).
 pub const MAX_ACCOUNTS: usize = 32;
 pub const MAX_MODELS: usize = 8;
 pub const MAX_LABEL_CHARS: usize = 120;
@@ -341,6 +342,8 @@ fn next_row(
     now_ms: i64,
 ) -> Option<Row> {
     let mut ignore = old.and_then(|o| o.ignore_until_ms);
+    // 비교용 값이 비어 오면 앞의 값을 남긴다 — 비우면 그다음에 온 다른 계정을 알아채지 못한다.
+    let same = same.or_else(|| old.and_then(|o| o.same_key.clone()));
     // 같은 자리에 다른 계정이 로그인했다 — 앞 계정에서 읽은 값까지는 새 계정 값으로 받지 않는다.
     let switched =
         old.is_some_and(|o| o.same_key.is_some() && same.is_some() && o.same_key != same);
@@ -389,10 +392,10 @@ macro_rules! ms_of {
     };
 }
 
-/// 폐기·끄기와 겹치지 않게 기기 줄을 잡는다. `for share` 는 `operator` 줄의 고침과 서로 기다린다 — 먼저 끄면 여기서 걸리고, 먼저
-/// 적으면 뒤에 오는 끄기의 트리거가 그 줄까지 지운다.
+/// 폐기·끄기와 겹치지 않게 기기 줄을 잡는다. `operator` 줄의 고침과 서로 기다린다 — 먼저 끄면 여기서 걸리고, 먼저 적으면 뒤에 오는
+/// 끄기의 트리거가 그 줄까지 지운다. 같은 기기의 저장끼리도 기다려야(`for share` 로는 안 된다) 계정 수를 세고 적는 사이가 비지 않는다.
 const DEVICE_SQL: &str = "select owner_account_id::text from operator \
-     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null for share";
+     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null for no key update";
 
 /// 그 기기 주인의 풀이고 그 기기에 있다고 적힌 풀만.
 const POOL_SQL: &str = "select c.id::text from exec_credential c \
@@ -491,6 +494,27 @@ pub async fn store(
                         (r.0, row)
                     })
                     .collect();
+                // 끝까지 읽은 목록에 없는 계정만 지운다 — 잠시 못 읽은 것을 빠진 것으로 보지 않는다. 새 계정의 자리가 나도록 먼저 지운다.
+                if p.complete {
+                    let listed: HashSet<&str> =
+                        p.accounts.iter().map(|a| a.account.as_str()).collect();
+                    let gone: Vec<String> = old
+                        .keys()
+                        .filter(|k| !listed.contains(k.as_str()))
+                        .cloned()
+                        .collect();
+                    for g in gone {
+                        old.remove(&g);
+                        changed = true;
+                        sqlx::query(DROP_ONE_SQL)
+                            .bind(&id)
+                            .bind(operator_id)
+                            .bind(&g)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+                let mut held = old.len();
                 for a in &p.accounts {
                     let same = a
                         .same_as
@@ -500,6 +524,7 @@ pub async fn store(
                     let Some(row) = next_row(before.as_ref(), a, same, now_ms) else {
                         if before.is_some() {
                             changed = true;
+                            held -= 1;
                             sqlx::query(DROP_ONE_SQL)
                                 .bind(&id)
                                 .bind(operator_id)
@@ -509,6 +534,13 @@ pub async fn store(
                         }
                         continue;
                     };
+                    if before.is_none() {
+                        // 상한은 이미 저장된 줄까지 센다. 있던 계정의 갱신은 언제나 받는다.
+                        if held >= MAX_ACCOUNTS {
+                            continue;
+                        }
+                        held += 1;
+                    }
                     changed |= before.as_ref() != Some(&row);
                     sqlx::query(PUT_SQL)
                         .bind(&id)
@@ -523,18 +555,6 @@ pub async fn store(
                         .bind(row.first_seen_ms)
                         .execute(&mut *tx)
                         .await?;
-                }
-                // 끝까지 읽은 목록에 없는 계정만 지운다 — 잠시 못 읽은 것을 빠진 것으로 보지 않는다.
-                if p.complete {
-                    for gone in old.keys() {
-                        changed = true;
-                        sqlx::query(DROP_ONE_SQL)
-                            .bind(&id)
-                            .bind(operator_id)
-                            .bind(gone)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
                 }
             }
         }
@@ -1044,6 +1064,29 @@ mod tests {
         assert_eq!(again.read_at_ms, None);
         let fresh = next_row(Some(&again), &read(NOW - 500), b, NOW + 60_000).unwrap();
         assert_eq!(fresh.read_at_ms, Some(NOW - 500));
+    }
+
+    #[test]
+    fn a_missing_key_between_two_sign_ins_does_not_hide_the_switch() {
+        let read =
+            |at: i64| one(json!({"account": "a", "readAtMs": at, "session": {"usedPercent": 90}}));
+        let (a, b) = (Some("aa".to_owned()), Some("bb".to_owned()));
+        let first = next_row(None, &read(NOW - 1000), a.clone(), NOW).unwrap();
+        let blank = next_row(Some(&first), &read(NOW - 1000), None, NOW).unwrap();
+        assert_eq!(blank.same_key, a, "앞의 값을 남긴다");
+        assert_eq!(blank.read_at_ms, Some(NOW - 1000));
+        let sw = next_row(Some(&blank), &read(NOW - 1000), b.clone(), NOW).unwrap();
+        assert_eq!(
+            (sw.read_at_ms, &sw.limits, &sw.same_key),
+            (None, &json!({}), &b)
+        );
+        let fresh = next_row(Some(&sw), &read(NOW - 500), b, NOW).unwrap();
+        assert_eq!(fresh.read_at_ms, Some(NOW - 500));
+        // 처음부터 비어 있으면 빈 채로 둔다.
+        assert_eq!(
+            next_row(None, &read(NOW), None, NOW).unwrap().same_key,
+            None
+        );
     }
 
     #[test]
