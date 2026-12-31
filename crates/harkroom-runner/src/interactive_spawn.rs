@@ -297,6 +297,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         }
         let c = &self.cfg;
         let key = crate::mention_ledger::thread_key(&req.channel_id, Some(&req.thread_root_id));
+        // 터미널이 사는 동안 청소기가 이 스레드의 폴더를 지우지 않는다.
+        let hold = crate::cleanup_report::hold_open(&key);
 
         // 정의는 매번 새로 읽는다(하네스·모델이 UI 에서 바뀐다).
         let def = self
@@ -359,6 +361,12 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 }
             }
         };
+        // 세션 기록의 폴더를 그대로 쓰는 길은 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
+        crate::clone_cleanup::note_use(&c.workspace_base_dir, Path::new(&rec.workspace_dir))
+            .map_err(|e| {
+                eprintln!("[interactive] {e}");
+                "작업 폴더를 준비하지 못했다".to_string()
+            })?;
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
@@ -663,6 +671,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let spawned = std::thread::Builder::new()
             .name("interactive-turn".into())
             .spawn(move || {
+                let _hold = hold;
                 let mut sink = Sink {
                     session: Arc::clone(&spawn_session),
                     live: Arc::clone(&live),

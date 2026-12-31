@@ -19,6 +19,11 @@ use crate::workdir_mark::{SAFE_GIT_ARGS, git_env};
 /// 만들기는 한 번에 하나 — 같은 스레드의 두 턴(멘션·터미널)이 겹쳐 반쯤 꺼낸 폴더를 집지 않는다.
 static MAKING: Mutex<()> = Mutex::new(());
 
+/// 만들기 잠금 — 폴더를 턴에 내주거나 지우는 쪽이 쥔다.
+pub(crate) fn making() -> std::sync::MutexGuard<'static, ()> {
+    MAKING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Made {
     /// 이 폴더에서 돈다(지정한 폴더가 저장소의 하위 폴더면 worktree 안의 같은 하위 폴더).
@@ -138,7 +143,8 @@ fn remove_dir(dir: &Path) -> Result<(), String> {
 
 /// `repo`(지정한 폴더)의 스레드용 worktree 를 `dir` 에 준비한다. 이미 있으면 그것을 쓴다.
 pub fn thread_worktree(repo: &Path, dir: &Path) -> Result<Made, String> {
-    let _one = MAKING.lock().unwrap_or_else(|p| p.into_inner());
+    let _one = making();
+    crate::clone_cleanup::note_use_locked(dir)?;
     // 만드는 동안만 있는 표 — 도중에 러너가 죽으면 남아서, 다음 턴이 만들다 만 폴더를 완성된 것으로 집지 않는다.
     let mut making = dir.as_os_str().to_owned();
     making.push(".making");

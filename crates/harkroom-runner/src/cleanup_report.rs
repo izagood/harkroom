@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -26,6 +26,8 @@ use crate::session_store::SessionStore;
 pub const CLEANUP_BACKFILL_MARKER: &str = "cleanup-backfill-v2.json";
 /// 한가한 러너도 지우기 요청을 받게 — 오퍼레이터 청소기 주기(1시간)의 절반.
 pub const CLEANUP_TICK: Duration = Duration::from_secs(30 * 60);
+/// 남긴 복제 폴더를 다시 살피는 간격 — 오퍼레이터는 지울 때까지 박동마다 다시 청한다.
+const KEPT_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
 
 // ── 경로 도움 ────────────────────────────────────────────────────────────────
 
@@ -366,27 +368,58 @@ pub enum DeleteOutcome {
     Deleted,
     Absent,
     Refused,
+    /// 복제 폴더에 남길 것이 있거나 확인하지 못했다(까닭) — 아무것도 지우지 않았다.
+    Kept(crate::clone_cleanup::Why),
 }
 
 /// 한 스레드를 지운다: 작업 폴더 + 그 작업 폴더의 Claude 세션 기록(`projects/<인코딩>/` 안의 `memory/` 밖 전부) + 세션 레코드.
 /// 세션 레코드가 없으면(이 러너의 스레드가 아니다) `Absent`, 작업 폴더가 뿌리 밖·심링크면 아무것도 지우지 않고 `Refused`.
+/// 스레드별 복제 폴더는 [`crate::clone_cleanup`] 이 살핀 뒤 통째로 지우고, 남길 것이 있으면 레코드·세션 기록까지 그대로 둔다
+/// (`Kept`). `busy` = 지금 그 스레드의 턴이 도는가.
 pub fn delete_thread(
     store: &SessionStore,
     workspace_base_dir: &Path,
     claude_project_roots: &[PathBuf],
     key: &str,
+    busy: &dyn Fn() -> bool,
 ) -> DeleteOutcome {
+    use crate::clone_cleanup::{Kind, delete_clone, kind_of, thread_root};
     let Some(rec) = store.get(key) else {
         return DeleteOutcome::Absent;
     };
     let ws = Path::new(&rec.workspace_dir);
+    if let Some(root) = thread_root(workspace_base_dir, ws) {
+        match kind_of(&root) {
+            Kind::Other => {}
+            Kind::Unknown => return DeleteOutcome::Kept("시작 목록이 없는 저장소다"),
+            Kind::Clone if !is_inside_root(workspace_base_dir, &root) => {
+                return DeleteOutcome::Refused;
+            }
+            Kind::Clone => {
+                let forget = || {
+                    let _ = store.delete(key);
+                };
+                if let Err(why) = delete_clone(&root, busy, &forget) {
+                    return DeleteOutcome::Kept(why);
+                }
+                delete_transcripts(claude_project_roots, &rec.workspace_dir);
+                return DeleteOutcome::Deleted;
+            }
+        }
+    }
     if !is_inside_root(workspace_base_dir, ws) {
         return DeleteOutcome::Refused;
     }
     // 레코드를 먼저 뺀다 — 지우다 죽어도 다음 턴이 지운 세션을 이어받으려 하지 않는다.
     let _ = store.delete(key);
     let _ = std::fs::remove_dir_all(ws);
-    let name = claude_project_dir_name(&rec.workspace_dir);
+    delete_transcripts(claude_project_roots, &rec.workspace_dir);
+    DeleteOutcome::Deleted
+}
+
+/// 그 작업 폴더의 Claude 세션 기록을 지운다(`memory/` 는 남긴다).
+fn delete_transcripts(claude_project_roots: &[PathBuf], workspace_dir: &str) {
+    let name = claude_project_dir_name(workspace_dir);
     for root in claude_project_roots {
         let dir = root.join(&name);
         if !is_inside_root(root, &dir) {
@@ -407,7 +440,6 @@ pub fn delete_thread(
             }
         }
     }
-    DeleteOutcome::Deleted
 }
 
 /// `claude-accounts` 아래 `projects/` 뿌리들 — `<계정>/projects` 와 `<풀>/<계정>/projects` 두 깊이.
@@ -460,7 +492,7 @@ fn thread_report(
 type SendFn = Box<dyn Fn(&Value) -> Option<Vec<Value>> + Send + Sync>;
 type ListFn = Box<dyn Fn(&Path) -> Vec<String> + Send + Sync>;
 type WsFn = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
-type DeleteFn = Box<dyn Fn(&str) -> DeleteOutcome + Send + Sync>;
+type DeleteFn = Box<dyn Fn(&str, &dyn Fn() -> bool) -> DeleteOutcome + Send + Sync>;
 
 /// 리포터의 바깥 길.
 pub struct CleanupDeps {
@@ -470,7 +502,7 @@ pub struct CleanupDeps {
     pub home: String,
     /// 그 스레드의 지금 작업 폴더(세션 레코드).
     pub workspace_dir_of: WsFn,
-    /// 답의 `deleteThreads` 를 지운다(스레드 열쇠). 없으면 지우지 않는다.
+    /// 답의 `deleteThreads` 를 지운다(스레드 열쇠, 지금 그 스레드의 턴이 도는가). 없으면 지우지 않는다.
     pub delete_thread: Option<DeleteFn>,
     pub now_iso: Box<dyn Fn() -> String + Send + Sync>,
 }
@@ -482,6 +514,8 @@ struct State {
     pending_deleted: Vec<Value>,
     /// 멘션 id → 그 턴의 기록 파일(정본 `turnTranscripts`).
     transcripts: HashMap<String, BTreeSet<PathBuf>>,
+    /// 남긴 복제 폴더(스레드 열쇠 → 살핀 때) — [`KEPT_RECHECK`] 동안 다시 살피지 않는다.
+    kept: HashMap<String, Instant>,
 }
 
 /// 정본 `createCleanupReporter`. 메서드는 동기로 보낸다 — 실물은 [`spawn_worker`] 의 일꾼이 부른다.
@@ -513,8 +547,12 @@ impl CleanupReporter {
             }
         }
     }
+    /// 그 스레드의 턴이 도는가(턴 열쇠 `…#작업` 도 그 스레드의 턴이다).
     pub fn is_open(&self, key: &str) -> bool {
-        self.st().open.contains_key(key)
+        self.st()
+            .open
+            .keys()
+            .any(|k| crate::mention_ledger::thread_of_turn_key(k) == key)
     }
     /// 이 멘션의 턴이 쓴 기록 파일(정본 `noteTranscript`) — jsonl 만.
     pub fn note_transcript(&self, mention_id: &str, path: PathBuf) {
@@ -573,7 +611,19 @@ impl CleanupReporter {
             if ref_of(&key).is_none() || self.is_open(&key) {
                 continue; // 도는 턴은 건드리지 않는다
             }
-            match del(&key) {
+            if self
+                .st()
+                .kept
+                .get(&key)
+                .is_some_and(|at| at.elapsed() < KEPT_RECHECK)
+            {
+                continue;
+            }
+            match del(&key, &|| self.is_open(&key)) {
+                DeleteOutcome::Kept(why) => {
+                    eprintln!("[cleanup] {t} 복제 폴더를 남긴다 — {why}");
+                    self.st().kept.insert(key, Instant::now());
+                }
                 DeleteOutcome::Deleted => self
                     .st()
                     .pending_deleted
@@ -763,6 +813,24 @@ pub fn on_turn_started(key: &str) {
         h.reporter.mark_open(key);
         enqueue(Job::Started(key.to_string()));
     }
+}
+
+/// 터미널 턴이 사는 동안 그 스레드를 「도는 중」으로 둔다 — 놓으면(Drop) 뺀다.
+pub struct OpenHold(Option<(Arc<CleanupReporter>, String)>);
+
+impl Drop for OpenHold {
+    fn drop(&mut self) {
+        if let Some((r, key)) = &self.0 {
+            r.close(key);
+        }
+    }
+}
+
+pub fn hold_open(key: &str) -> OpenHold {
+    OpenHold(HANDLE.get().map(|h| {
+        h.reporter.mark_open(key);
+        (Arc::clone(&h.reporter), key.to_string())
+    }))
 }
 
 /// 지금 한 번 훑는다(I1b) — 「작업 하나」 러너는 30분 박동까지 살지 않으므로 뜰 때마다 한 번 돈다.

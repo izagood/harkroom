@@ -114,7 +114,7 @@ fn reporter(
         list_worktrees: Box::new(|_| Vec::new()),
         home: HOME.into(),
         workspace_dir_of: Box::new(|_| Some("/ws".into())),
-        delete_thread: Some(Box::new(move |k| {
+        delete_thread: Some(Box::new(move |k, _| {
             deleted.lock().unwrap().push(k.to_string());
             DeleteOutcome::Deleted
         })),
@@ -203,20 +203,36 @@ fn delete_thread_refuses_outside_root_and_symlink() {
     store.put("c/link", rec(&base.join("link"))).unwrap();
 
     assert_eq!(
-        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/none"),
+        delete_thread(
+            &store,
+            &base,
+            std::slice::from_ref(&proj),
+            "c/none",
+            &|| false
+        ),
         DeleteOutcome::Absent
     );
     assert_eq!(
-        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/out"),
+        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/out", &|| {
+            false
+        }),
         DeleteOutcome::Refused
     );
     assert_eq!(
-        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/link"),
+        delete_thread(
+            &store,
+            &base,
+            std::slice::from_ref(&proj),
+            "c/link",
+            &|| false
+        ),
         DeleteOutcome::Refused
     );
     assert!(outside.exists());
     assert_eq!(
-        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/in"),
+        delete_thread(&store, &base, std::slice::from_ref(&proj), "c/in", &|| {
+            false
+        }),
         DeleteOutcome::Deleted
     );
     assert!(!ws.exists());
@@ -230,4 +246,39 @@ fn delete_thread_refuses_outside_root_and_symlink() {
 fn ref_of_strips_work_suffix() {
     assert_eq!(ref_of("c/r#w1"), Some(("c".to_string(), "r".to_string())));
     assert_eq!(ref_of("c/r"), Some(("c".to_string(), "r".to_string())));
+}
+
+#[test]
+fn a_work_turn_counts_as_its_threads_turn() {
+    let r = reporter(Arc::default(), vec![], Arc::default());
+    r.mark_open("c/t#w1");
+    assert!(r.is_open("c/t"));
+    assert!(!r.is_open("c/other"));
+}
+
+#[test]
+fn a_kept_folder_is_not_looked_at_every_tick() {
+    let asked = Arc::new(Mutex::new(0));
+    let n = Arc::clone(&asked);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let out = Arc::clone(&sent);
+    let r = CleanupReporter::new(CleanupDeps {
+        send: Box::new(move |v| {
+            out.lock().unwrap().push(v.clone());
+            Some(vec![json!({"channelId":"c","threadRootId":"t"})])
+        }),
+        list_worktrees: Box::new(|_| Vec::new()),
+        home: HOME.into(),
+        workspace_dir_of: Box::new(|_| None),
+        delete_thread: Some(Box::new(move |_, _| {
+            *n.lock().unwrap() += 1;
+            DeleteOutcome::Kept("x")
+        })),
+        now_iso: Box::new(String::new),
+    });
+    r.tick();
+    r.tick();
+    assert_eq!(*asked.lock().unwrap(), 1);
+    // 남긴 것을 지웠다고 알리지 않는다.
+    assert!(sent.lock().unwrap()[1].get("deleted").is_none());
 }
