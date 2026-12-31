@@ -306,6 +306,8 @@ mod tests {
         (
             "로그인한 사람만 받는 허락·승인. 에이전트는 핸들러가 거절한다.",
             &[
+                "DELETE /agent-roles/{id}",
+                "PUT /agent-roles/{id}",
                 "DELETE /accounts/{id}/setting-delegate",
                 "PUT /accounts/{id}/setting-delegate",
                 "PUT /agents/{id}/merge-accounts/lines",
@@ -358,6 +360,7 @@ mod tests {
                 "DELETE /accounts/me",
                 "PUT /accounts/me/provider-usage/notice",
                 "PUT /auth/device-key",
+                "POST /accounts/me/provider-usage/refresh",
                 "POST /auth/device-key/challenge",
                 "DELETE /auth/devices/{id}",
                 "POST /auth/login",

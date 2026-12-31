@@ -665,6 +665,7 @@ fn live_turn_reaped_excludes_cancel_and_fence_loss() {
 }
 
 /// 세션 id 를 모르는 codex 첫 턴·opencode 턴 — 하네스가 도는 동안 생긴 기록도 임대가 끝나기 전에 가려진다.
+/// 그 기록에서 읽은 토큰은 활동 보고에 실린다.
 #[test]
 #[allow(clippy::result_large_err)]
 fn records_of_a_session_known_only_after_the_turn_are_masked() {
@@ -704,21 +705,32 @@ fn records_of_a_session_known_only_after_the_turn_are_masked() {
                 let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SID, "timestamp": at, "cwd": work}});
                 std::fs::write(
                     &rollout,
-                    format!("{meta}\n{}\n", serde_json::json!({"o": said})),
+                    format!(
+                        "{meta}\n{}\n{}\n",
+                        serde_json::json!({"o": said}),
+                        serde_json::json!({"type": "token_usage_record", "timestamp": at, "payload": {
+                            "thread_id": SID, "usage": {"input_tokens": 9, "cached_input_tokens": 4, "output_tokens": 2}}})
+                    ),
                 )
                 .unwrap();
             } else {
                 std::fs::create_dir_all(db.parent().unwrap()).unwrap();
                 let c = rusqlite::Connection::open(&db).unwrap();
-                c.execute_batch("CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text, time_created integer); CREATE TABLE part (id text PRIMARY KEY, session_id text, data text);").unwrap();
+                c.execute_batch("CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text, time_created integer); CREATE TABLE message (id text PRIMARY KEY, session_id text, data text); CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, time_created integer, data text); INSERT INTO message VALUES ('m', 'ses_1', '{}');").unwrap();
                 let at = i64::try_from(now.as_millis()).unwrap();
                 c.execute(
                     "INSERT INTO session VALUES ('ses_1', NULL, ?1, ?2)",
                     rusqlite::params![work.to_str().unwrap(), at],
                 )
                 .unwrap();
-                c.execute("INSERT INTO part VALUES ('p', 'ses_1', ?1)", [said])
+                let step = r#"{"type":"step-finish","tokens":{"input":5,"output":2,"reasoning":0,"cache":{"read":4,"write":0}}}"#;
+                for (id, data) in [("p1", said.as_str()), ("p2", step)] {
+                    c.execute(
+                        "INSERT INTO part VALUES (?1, 'm', 'ses_1', ?2, ?3)",
+                        rusqlite::params![id, at, data],
+                    )
                     .unwrap();
+                }
             }
             Ok(TurnResult {
                 exit_code: 0,
@@ -731,6 +743,13 @@ fn records_of_a_session_known_only_after_the_turn_are_masked() {
         let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
         assert!(r.is_ok());
         assert!(!w.lease.exists());
+        let body = link.activity_bodies.lock().unwrap()[0].clone();
+        let body: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+        assert_eq!(body["tokens"]["harness"], harness.as_str());
+        assert_eq!(
+            body["tokens"]["models"],
+            serde_json::json!([{ "input": 5, "output": 2, "cacheRead": 4, "cacheWrite": 0, "messages": 1 }])
+        );
         let file = if harness == AgentHarness::Codex {
             &rollout
         } else {
@@ -745,4 +764,69 @@ fn records_of_a_session_known_only_after_the_turn_are_masked() {
             );
         }
     }
+}
+
+/// omp 하위 기록도 본 기록처럼 가린 뒤에 읽는다 — 파일에도 보고 본문에도 턴의 값이 없다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn omp_side_records_are_masked_before_the_report() {
+    let w = world("omp-side");
+    let link = link();
+    let client = HarkroomRestClient::new(&link);
+    let ops = Ops {
+        log: RefCell::default(),
+        lease: w.lease.clone(),
+    };
+    let omp = w.root.join("omp");
+    let sessions = crate::omp_home::omp_dirs(&omp).sessions_dir;
+    let main = sessions.join(format!("2026-11-15T00-00-00-000Z_{SID}.jsonl"));
+    let side = main.with_extension("").join("in").join("A1.jsonl");
+    let mut s = setup(&w);
+    s.scrub.homes = TranscriptHomes {
+        omp_home: Some(&omp),
+        ..TranscriptHomes::default()
+    };
+    let mut i = input(&client, &w, &ops, 0);
+    i.harness = AgentHarness::Omp;
+    i.spawn = Box::new(|_| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let at = crate::pty_record::iso_utc(now.as_millis() + 1);
+        let reply = |model: &str, id: &str| {
+            serde_json::json!({"type": "message", "timestamp": at, "message": {
+                "role": "assistant", "model": model, "responseId": id, "timestamp": 1,
+                "usage": {"input": 5, "output": 2, "cacheRead": 0, "cacheWrite": 0}}})
+        };
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&main, format!("{}\n", reply("model-a", "r1"))).unwrap();
+        std::fs::write(
+            &side,
+            format!(
+                "{}\n{}\n",
+                reply(&format!("m-{}", w.key), "r2"),
+                reply(&format!("m-{}", w.secret), "r3")
+            ),
+        )
+        .unwrap();
+        Ok(TurnResult {
+            exit_code: 0,
+            timed_out: false,
+            tail: String::new(),
+            injected: true,
+        })
+    });
+    let live = LiveTurn::default();
+    let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
+    assert!(r.is_ok());
+    let body = link.activity_bodies.lock().unwrap()[0].clone().unwrap();
+    let kept = std::fs::read_to_string(&side).unwrap();
+    for v in [&w.key, &w.secret] {
+        assert!(!kept.contains(v.as_str()), "기록에 값이 남았다");
+        assert!(!body.contains(v.as_str()), "보고에 값이 실렸다");
+    }
+    // 가린 하위 기록도 토큰은 센다.
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["tokens"]["messages"], 3);
+    assert_eq!(body["tokens"]["input"], 15);
 }

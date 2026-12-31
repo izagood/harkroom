@@ -3134,6 +3134,27 @@ async fn main() {
         }
         _ => None,
     };
+    // 에이전트의 역할(342) — 적기만 한다. 표·권한이 없으면 줄을 붙이지 않는다.
+    let agent_role_write = match &state.write {
+        Some(w) => {
+            use harkroom_server::core::agent_role;
+            match write::missing_in(w, agent_role::PRIVILEGES, &[]).await {
+                Ok(m) if m.is_empty() => Some(w.clone()),
+                Ok(m) => {
+                    eprintln!("front: agent roles off — missing privileges {m:?}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "front: agent roles off — privilege check failed ({})",
+                        db_trace::kind(&e)
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     // 이미 적힌 값을 사람이 가리는 길 — 권한이 없으면 기록은 읽히고 가리기만 `withhold_unavailable` 이다.
     if let Some(w) = &setting_delegate_write {
         use harkroom_server::core::setting_log;
@@ -6736,6 +6757,20 @@ async fn main() {
             core_routes.router = core_routes.router.merge(sd.router);
             core_routes.http.extend(sd.http);
             core_routes.sockets.extend(sd.sockets);
+        }
+        // 에이전트의 역할 3줄(342).
+        if let Some(write) = agent_role_write {
+            let ar = harkroom_server::core::agent_role::routes(
+                harkroom_server::core::setting_delegate::DelegateState {
+                    write,
+                    trust: state.trust.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(ar.router);
+            core_routes.http.extend(ar.http);
+            core_routes.sockets.extend(ar.sockets);
         }
         // S5.4 — 역할 바꾸기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_role_write {

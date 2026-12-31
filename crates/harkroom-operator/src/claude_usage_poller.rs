@@ -37,7 +37,14 @@ pub const USAGE_POLL_TICK: Duration = Duration::from_secs(60);
 /// 기동 직후 첫 조회까지의 유예 — 기동 순간은 러너 입양·서버 연결로 바쁘다.
 pub const USAGE_POLL_FIRST_DELAY: Duration = Duration::from_secs(15);
 
-type MeasureFn = Box<dyn Fn(&Path) -> Measured + Send + Sync>;
+/// 둘째 인자는 사람이 누른 새로고침인가 — 참이면 평소의 캐시보다 새 값을 원한다.
+type MeasureFn = Box<dyn Fn(&Path, bool) -> Measured + Send + Sync>;
+/// 새로고침 — 이 안에 잰 계정은 다시 재지 않는다.
+pub const REFRESH_SKIP_MS: f64 = 60.0 * 1000.0;
+/// 새로고침으로 재기를 시작하는 간격. 이 기기의 **모든 커뮤니티**를 합쳐 센다(계정 뿌리의 파일로 — 커뮤니티마다 프로세스가 다르다).
+pub const REFRESH_GAP_MS: f64 = 30.0 * 1000.0;
+const REFRESH_STAMP_FILE: &str = "usage-refresh.stamp";
+
 type SignInFn = Box<dyn Fn(&Path) -> SignIn + Send + Sync>;
 type NowFn = Box<dyn Fn() -> f64 + Send + Sync>;
 type LogFn = Box<dyn Fn(&str) + Send + Sync>;
@@ -166,6 +173,11 @@ fn due(s: Option<&AccountState>, at: f64) -> bool {
     }
 }
 
+/// 새로고침이 다시 잴 계정인가 — 부른 때에서 [`REFRESH_SKIP_MS`] 안에(또는 그 뒤에) 재 보았으면 아니다. 실패한 시도도 친다.
+fn refresh_due(s: Option<&AccountState>, asked: f64) -> bool {
+    s.is_none_or(|s| asked - s.tried_at_ms >= REFRESH_SKIP_MS)
+}
+
 /// 초기화 시각은 분 단위로 비교한다 — 재는 방식(CLI 글자·API)에 따라 초 단위가 흔들릴 수 있다.
 fn minute(ms: Option<f64>) -> Option<i64> {
     ms.map(|m| (m / 60_000.0).round() as i64)
@@ -284,6 +296,8 @@ struct PollState {
     states: Vec<(PathBuf, AccountState)>,
     /// 이번 주기에 디스크에서 사라진 것을 본 계정(풀·이름 키).
     removed_keys: HashSet<String>,
+    /// 이 프로세스가 마지막으로 새로고침 재기를 시작한 때.
+    refreshed_at_ms: Option<f64>,
 }
 
 impl PollState {
@@ -353,8 +367,8 @@ impl ClaudeUsagePoller {
     /// (CLI 는 45초까지 걸린다).
     pub fn tick(&self) {
         match self.0.run.try_lock() {
-            Ok(mut st) => self.run_logged(&mut st),
-            Err(std::sync::TryLockError::Poisoned(p)) => self.run_logged(&mut p.into_inner()),
+            Ok(mut st) => self.run_logged(&mut st, None),
+            Err(std::sync::TryLockError::Poisoned(p)) => self.run_logged(&mut p.into_inner(), None),
             Err(std::sync::TryLockError::WouldBlock) => {
                 drop(self.0.run.lock().unwrap_or_else(|e| e.into_inner()));
             }
@@ -366,7 +380,60 @@ impl ClaudeUsagePoller {
     pub fn forget(&self, config_dir: &Path) {
         let mut st = self.0.run.lock().unwrap_or_else(|e| e.into_inner());
         st.remove(config_dir);
-        self.run_logged(&mut st);
+        self.run_logged(&mut st, None);
+    }
+
+    /// 사람이 누른 새로고침 — 기한을 기다리지 않고 잰다. 돌던 회차가 있으면 그것이 끝나기를 기다려 그 값을 쓰고, 부른 때에서
+    /// [`REFRESH_SKIP_MS`] 안에 잰 계정은 건너뛴다. [`REFRESH_GAP_MS`] 안에 다른 새로고침이 재기 시작했으면 재지 않고
+    /// 기다릴 시간을 돌려준다.
+    pub fn refresh(&self) -> Result<(), Duration> {
+        let o = &self.0.opts;
+        let asked = (o.now)();
+        let mut st = self.0.run.lock().unwrap_or_else(|e| e.into_inner());
+        let layout = read_layout(&o.root, &o.pools_path);
+        let stale = layout
+            .pools
+            .iter()
+            .flat_map(|(_, accts)| accts)
+            .any(|a| refresh_due(st.get(&a.dir), asked));
+        if stale {
+            self.claim_refresh(&mut st)?;
+        }
+        self.run_logged(&mut st, Some(asked));
+        Ok(())
+    }
+
+    /// 새로고침 차례를 잡는다. 파일을 못 쓰면 이 프로세스가 기억하는 때로만 막는다.
+    fn claim_refresh(&self, st: &mut PollState) -> Result<(), Duration> {
+        let o = &self.0.opts;
+        let now = (o.now)();
+        // 앞날의 때는 시계가 되돌아간 것이다 — 막지 않는다.
+        let left = |last: Option<f64>| {
+            last.filter(|t| *t <= now && now - *t < REFRESH_GAP_MS)
+                .map(|t| Duration::from_millis((REFRESH_GAP_MS - (now - t)).ceil() as u64))
+        };
+        if let Some(w) = left(st.refreshed_at_ms) {
+            return Err(w);
+        }
+        let path = o.root.join(REFRESH_STAMP_FILE);
+        let lock = o.root.join(format!("{REFRESH_STAMP_FILE}.lock"));
+        let seen = with_file_lock(&lock, &FileLockOptions::default(), || {
+            let last = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| s.trim().parse::<f64>().ok());
+            if let Some(w) = left(last) {
+                return Some(w);
+            }
+            if let Ok(mut f) = harkroom_os::privfs::open_truncate_private(&path) {
+                let _ = write!(f, "{}", now as i64);
+            }
+            None
+        });
+        if let Ok(Some(w)) = seen {
+            return Err(w);
+        }
+        st.refreshed_at_ms = Some(now);
+        Ok(())
     }
 
     /// 뒤 스레드를 띄운다. 첫 조회는 [`USAGE_POLL_FIRST_DELAY`] 뒤, 그다음은 [`USAGE_POLL_TICK`] 마다.
@@ -407,8 +474,8 @@ impl ClaudeUsagePoller {
         self.0.wake.notify_all();
     }
 
-    fn run_logged(&self, st: &mut PollState) {
-        if let Err(e) = self.tick_once(st)
+    fn run_logged(&self, st: &mut PollState, asked: Option<f64>) {
+        if let Err(e) = self.tick_once(st, asked)
             && let Some(log) = &self.0.opts.log
         {
             log(&format!("claude usage poll failed: {e}"));
@@ -422,13 +489,15 @@ impl ClaudeUsagePoller {
         account: &str,
         dir: &Path,
         at: f64,
+        fresh: bool,
     ) -> AccountState {
         let o = &self.0.opts;
         // 재기 앞뒤로 로그인을 읽는다 — 재는 사이 다른 계정이 로그인했으면 이 값이 누구 것인지 모른다.
         let before = (o.read_sign_in)(dir);
         // 잼 함수가 panic 하면 TS 의 catch 처럼 `network` 실패로 본다.
-        let mut m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (o.measure)(dir)))
-            .unwrap_or_else(|_| Measured::failed(at, "network"));
+        let mut m =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (o.measure)(dir, fresh)))
+                .unwrap_or_else(|_| Measured::failed(at, "network"));
         let mut now = (o.read_sign_in)(dir);
         let mid_switch = before.key != now.key;
         if mid_switch {
@@ -503,7 +572,8 @@ impl ClaudeUsagePoller {
         }
     }
 
-    fn tick_once(&self, st: &mut PollState) -> std::io::Result<()> {
+    /// `asked` 는 새로고침을 부른 때 — 기한이 안 된 계정도 [`refresh_due`] 면 잰다.
+    fn tick_once(&self, st: &mut PollState, asked: Option<f64>) -> std::io::Result<()> {
         let o = &self.0.opts;
         let at = (o.now)();
         let layout = read_layout(&o.root, &o.pools_path);
@@ -532,8 +602,13 @@ impl ClaudeUsagePoller {
             }
             changed = true;
         }
-        let due_now: Vec<&(String, String, PathBuf)> =
-            targets.iter().filter(|t| due(st.get(&t.2), at)).collect();
+        let due_now: Vec<&(String, String, PathBuf)> = targets
+            .iter()
+            .filter(|t| {
+                let s = st.get(&t.2);
+                due(s, at) || asked.is_some_and(|r| refresh_due(s, r))
+            })
+            .collect();
         if !due_now.is_empty() {
             // 동시에 재는 계정은 `MAX_PARALLEL`(4) 개까지 — 계정이 많아도 CLI 를 한꺼번에 띄우지 않는다(security c3d-4 메모).
             let mut measured: Vec<(PathBuf, AccountState)> = Vec::with_capacity(due_now.len());
@@ -545,7 +620,10 @@ impl ClaudeUsagePoller {
                         .map(|(pool, name, dir)| {
                             let prev = st.get(dir);
                             s.spawn(move || {
-                                (dir.clone(), self.measure_one(prev, pool, name, dir, at))
+                                (
+                                    dir.clone(),
+                                    self.measure_one(prev, pool, name, dir, at, asked.is_some()),
+                                )
                             })
                         })
                         .collect();

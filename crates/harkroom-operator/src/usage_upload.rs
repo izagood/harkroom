@@ -8,6 +8,10 @@
 //!   읽지 못하면 켜짐인지 꺼짐인지 모르므로 아무것도 보내지 않는다.
 //! - 두 스위치 모두 커뮤니티마다 따로다(오퍼레이터 프로세스 하나가 커뮤니티 하나를 맡는다).
 //!
+//! 새로고침(`usage.refresh`)
+//! - 주인이 누르면 번호 하나가 온다. 두 스위치가 모두 켜져 있을 때만 다시 재고([`ClaudeUsagePoller::refresh`]), 값이 앞과 같아도
+//!   그 번호를 실어 한 번 올린다. 기기에서 껐으면 재지 않고 「꺼짐」으로 답한다. 연결이 바뀌면 앞 연결의 번호에는 답하지 않는다.
+//!
 //! 무엇을 올리나
 //! - 풀 안의 계정만. 토큰·원래 계정 id·경로·실패 원문은 싣지 않는다. 이름과 메일은 이 프레임에만 있고 로그에 적지 않는다.
 //! - 초기화 시각을 모르면 빈 채로 올린다.
@@ -31,6 +35,9 @@ use crate::server_link::ServerLink;
 pub const USAGE_UPLOAD_KEY: &str = "usageUpload";
 /// 바뀐 것이 있는지 보는 주기. 서버는 한 기기의 보고를 10초에 하나만 처리한다 — 그보다 길게 잡는다.
 const BEAT_EVERY: Duration = Duration::from_secs(15);
+
+/// 다른 새로고침 때문에 기다려 주는 가장 긴 시간. 서버는 90초까지 기다린다 — 재는 시간을 남긴다.
+const REFRESH_PATIENCE: Duration = Duration::from_secs(35);
 
 /// 서버의 상한과 같다(`harkroom-server` `core/provider_usage.rs`).
 const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -123,6 +130,7 @@ pub fn report(usage: &[PoolUsage]) -> OperatorToServerFrame {
         let frame = OperatorToServerFrame::UsageReport {
             enabled: true,
             pools: pools.clone(),
+            refreshed: None,
         };
         let fits = serde_json::to_string(&frame).is_ok_and(|s| s.len() <= MAX_FRAME_BYTES);
         if fits || pools.pop().is_none() {
@@ -135,7 +143,15 @@ fn off() -> OperatorToServerFrame {
     OperatorToServerFrame::UsageReport {
         enabled: false,
         pools: vec![],
+        refreshed: None,
     }
+}
+
+fn with_number(mut frame: OperatorToServerFrame, n: Option<i64>) -> OperatorToServerFrame {
+    if let OperatorToServerFrame::UsageReport { refreshed, .. } = &mut frame {
+        *refreshed = n;
+    }
+    frame
 }
 
 /// 바깥과 닿는 자리.
@@ -144,6 +160,8 @@ pub trait Ports {
     /// 아직 한 번도 재지 않았으면 `None`.
     fn usage(&self) -> Option<Vec<PoolUsage>>;
     fn send(&self, frame: &OperatorToServerFrame) -> bool;
+    /// 다시 잰다. 지금은 차례가 아니면 기다릴 시간.
+    fn refresh(&self) -> Result<(), Duration>;
 }
 
 #[derive(Default)]
@@ -153,18 +171,72 @@ struct State {
     server_on: bool,
     /// 이 연결에서 마지막으로 보낸 것.
     sent: Option<OperatorToServerFrame>,
+    /// 다 쟀고 아직 답하지 않은 새로고침 번호.
+    answer: Option<i64>,
+}
+
+/// 받은 새로고침 하나 — 어느 연결에서 왔는지 함께 든다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Asked {
+    epoch: u64,
+    n: i64,
 }
 
 /// 연결 하나의 올리기 상태. 보내기와 스위치 바꾸기가 한 잠금을 쓴다 — 꺼짐을 받은 뒤에 나가는 값이 없다.
 #[derive(Default)]
-pub struct Uploader(Mutex<State>);
+pub struct Uploader(Mutex<State>, std::sync::atomic::AtomicU64);
 
 impl Uploader {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn epoch(&self) -> u64 {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 번호를 받았다. 서버가 켜짐을 알리지 않은 연결이면 듣지 않는다.
+    pub fn asked(&self, n: i64) -> Option<Asked> {
+        let s = self.state();
+        (s.up && s.server_on).then(|| Asked {
+            epoch: self.epoch(),
+            n,
+        })
+    }
+
+    /// 다시 재고 답할 준비를 한다. 답할 것이 생겼으면 참 — 보내는 것은 [`Uploader::beat`] 다. 재는 동안 상태 잠금을 쥐지 않는다.
+    pub fn refresh(&self, asked: Asked, ports: &dyn Ports, sleep: &dyn Fn(Duration)) -> bool {
+        let mut patience = REFRESH_PATIENCE;
+        loop {
+            {
+                let s = self.state();
+                if !s.up || !s.server_on || self.epoch() != asked.epoch {
+                    return false;
+                }
+            }
+            match ports.device_switch() {
+                DeviceSwitch::Unknown => return false,
+                DeviceSwitch::Off => break,
+                DeviceSwitch::On => match ports.refresh() {
+                    Ok(()) => break,
+                    Err(w) if w <= patience => {
+                        patience -= w;
+                        sleep(w);
+                    }
+                    Err(_) => return false,
+                },
+            }
+        }
+        let mut s = self.state();
+        if self.epoch() != asked.epoch {
+            return false;
+        }
+        s.answer = Some(asked.n);
+        true
+    }
+
     pub fn opened(&self) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.state() = State {
             up: true,
             ..State::default()
@@ -196,8 +268,12 @@ impl Uploader {
                 None => return,
             },
         };
-        if s.sent.as_ref() != Some(&frame) && ports.send(&frame) {
+        if s.answer.is_none() && s.sent.as_ref() == Some(&frame) {
+            return;
+        }
+        if ports.send(&with_number(frame.clone(), s.answer)) {
             s.sent = Some(frame);
+            s.answer = None;
         }
     }
 }
@@ -207,9 +283,16 @@ impl Uploader {
 pub struct Handle {
     up: Arc<Uploader>,
     kick: Sender<()>,
+    ask: Sender<Asked>,
 }
 
 impl Handle {
+    /// 새로고침을 맡긴다 — 재는 일은 따로 도는 스레드가 한다. 그동안에도 꺼짐은 곧바로 듣는다.
+    pub fn refresh(&self, n: i64) {
+        if let Some(a) = self.up.asked(n) {
+            let _ = self.ask.send(a);
+        }
+    }
     pub fn opened(&self) {
         self.up.opened();
         let _ = self.kick.send(());
@@ -239,26 +322,44 @@ impl Ports for Wired {
     fn send(&self, frame: &OperatorToServerFrame) -> bool {
         self.link.send(frame)
     }
+    fn refresh(&self) -> Result<(), Duration> {
+        self.poller.as_ref().map_or(Ok(()), |p| p.refresh())
+    }
 }
 
 /// 올리는 스레드를 띄운다. 손잡이가 모두 사라지면 끝난다.
 pub fn spawn(link: ServerLink, config: LocalAgents, poller: Option<ClaudeUsagePoller>) -> Handle {
     let up = Arc::new(Uploader::default());
     let (kick, rx): (Sender<()>, Receiver<()>) = channel();
-    let ports = Wired {
+    let ports = Arc::new(Wired {
         link,
         config,
         poller,
-    };
+    });
+    let (ask, asks) = channel::<Asked>();
+    let (r_up, r_ports, r_kick) = (Arc::clone(&up), Arc::clone(&ports), kick.clone());
+    let _ = std::thread::Builder::new()
+        .name("usage-refresh".into())
+        .spawn(move || {
+            while let Ok(mut a) = asks.recv() {
+                // 재는 사이 쌓인 것은 마지막 하나만 — 서버도 마지막 번호만 기다린다.
+                while let Ok(next) = asks.try_recv() {
+                    a = next;
+                }
+                if r_up.refresh(a, &*r_ports, &std::thread::sleep) {
+                    let _ = r_kick.send(());
+                }
+            }
+        });
     let worker = Arc::clone(&up);
     let _ = std::thread::Builder::new()
         .name("usage-upload".into())
         .spawn(move || {
             while let Ok(()) | Err(RecvTimeoutError::Timeout) = rx.recv_timeout(BEAT_EVERY) {
-                worker.beat(&ports);
+                worker.beat(&*ports);
             }
         });
-    Handle { up, kick }
+    Handle { up, kick, ask }
 }
 
 #[cfg(test)]
