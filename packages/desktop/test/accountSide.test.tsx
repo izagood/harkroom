@@ -35,15 +35,22 @@ function setup({ enabled = true, rows = base(), set = async () => undefined }: {
   setController({ api, operators: vi.fn(async () => [{ id: 'o1', name: 'home-mac' }]), listAgents: vi.fn(async () => []),
     settingDelegates: vi.fn(async () => ({ enabled, delegates: [] })) } as unknown as Controller);
   useActiveStore.getState().set({ me: { ...acc('u1', 'hana'), isAdmin: true }, accounts: { u1: acc('u1', 'hana') } } as never);
+  listens = vi.spyOn(window, 'addEventListener').mockClear();
   render(<ProviderAccountsSettings />);
   return api;
 }
+let listens: { mock: { calls: unknown[][] } };
+/** 창이 다시 앞에 온다. 화면은 표시를 그린 뒤에 포커스 듣기를 붙인다 — 붙기 전에 보낸 포커스는 사라지니 붙은 것을 보고 보낸다. */
+const focusWindow = async () => {
+  await waitFor(() => expect(listens.mock.calls.map(([type]) => type)).toContain('focus'));
+  fireEvent.focus(window);
+};
 const id = (x: string) => screen.getByTestId(x);
 const choose = (line: string, name: string) => fireEvent.click(within(id(`ai-side-row-${line}`)).getByRole('radio', { name }));
 const openPanel = async () => { fireEvent.click(await screen.findByTestId('ai-side-open')); return id('ai-side-panel'); };
 
 beforeEach(() => usePrefsStore.getState().setLocale('ko'));
-afterEach(() => { cleanup(); useActiveStore.getState().reset(); usePrefsStore.getState().setLocale('system'); setController(null as unknown as Controller); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); useActiveStore.getState().reset(); usePrefsStore.getState().setLocale('system'); setController(null as unknown as Controller); });
 
 describe('회사·개인 표시', () => {
   it('내 줄에만 서고, 표시 없는 수를 말한다', async () => {
@@ -87,7 +94,8 @@ describe('회사·개인 표시', () => {
     expect(id('ai-side-counts').textContent).toBe('■ 회사 1 · ◆ 개인 2 · ? 표시 없음 1');
     fireEvent.click(id('ai-side-save'));
     await screen.findByTestId('ai-side-saved');
-    expect(document.activeElement).toBe(id('ai-side-saved'));
+    // 초점은 알림이 그려진 뒤에 옮겨 간다.
+    await waitFor(() => expect(document.activeElement).toBe(id('ai-side-saved')));
     expect(api.setAccountSide.mock.calls).toEqual([['p1', 'personal'], ['k1', 'company']]);
     expect(screen.queryByTestId('ai-side-panel')).toBeNull();
     expect(id('ai-side-band').textContent).toContain('연결 1개에');
@@ -136,7 +144,7 @@ describe('회사·개인 표시', () => {
       if (how === 'close') fireEvent.click(within(id('ai-remote-p1')).getByRole('button', { name: /다른 기기/ }));
       api.execCredentials.mockResolvedValue(base());
       if (how === 'close') fireEvent.click(within(id('ai-other-device')).getByRole('button', { name: '닫기' }));
-      else fireEvent.focus(window);
+      else await focusWindow();
       expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('work');
       expect(id('ai-side-p1').textContent).toContain('표시 없음');
       if (how === 'close') expect(document.activeElement).toBe(id('ai-add'));
@@ -159,7 +167,7 @@ describe('회사·개인 표시', () => {
     // 알고 다시 고른 것은 또 읽어도 남는다.
     choose('p1', '회사');
     const calls = api.execCredentials.mock.calls.length;
-    fireEvent.focus(window);
+    await focusWindow();
     await waitFor(() => expect(api.execCredentials.mock.calls.length).toBe(calls + 1));
     answer(base());
     await new Promise((ok) => setTimeout(ok, 20));
@@ -173,7 +181,7 @@ describe('회사·개인 표시', () => {
     await waitFor(() => expect(id('ai-side-p1').textContent).toContain('■회사'));
     let answer!: (r: ExecCredentialRow[]) => void;
     api.execCredentials.mockImplementationOnce(() => new Promise((ok) => { answer = ok; }));
-    fireEvent.focus(window);
+    await focusWindow();
     await waitFor(() => expect(answer).toBeTruthy());
     const after = base().map((r) => (r.id === 'p2' ? { ...r, accountSide: 'company' as const } : r));
     api.execCredentials.mockResolvedValue(after);
@@ -190,11 +198,11 @@ describe('회사·개인 표시', () => {
     await waitFor(() => expect(id('ai-side-k1').textContent).toContain('■회사'));
     api.execCredentials.mockResolvedValue(base());
     api.execKeys.mockResolvedValue([{ ...KEY, baseUrl: 'https://other.example.com' }]);
-    fireEvent.focus(window);
+    await focusWindow();
     await waitFor(() => expect(screen.queryByTestId('ai-side-lost')?.textContent).toContain('other.example.com'));
     api.execKeys.mockRejectedValue(new Error('x'));
     const calls = api.execKeys.mock.calls.length;
-    fireEvent.focus(window);
+    await focusWindow();
     await waitFor(() => expect(api.execKeys.mock.calls.length).toBe(calls + 1));
     await new Promise((ok) => setTimeout(ok, 20));
     expect(id('ai-key-k1').textContent).toContain('other.example.com');
@@ -208,7 +216,7 @@ describe('회사·개인 표시', () => {
     const api = setup({ rows: twin('company'), set: async () => { throw new Error('x'); } });
     await waitFor(() => expect(id('ai-side-m1').textContent).toContain('■회사'));
     api.execCredentials.mockResolvedValue(twin(null));
-    fireEvent.focus(window);
+    await focusWindow();
     expect((await screen.findByTestId('ai-side-lost')).textContent).toContain('main(Claude), main(ChatGPT), work, night, day');
     await openPanel();
     fireEvent.click(id('ai-side-all-company'));
