@@ -30,6 +30,26 @@ abstract class Strings {
   String get usageSubtitleLoading;
   String get usageSubtitleNotice;
   String usageReadAt(String time);
+  String get usageRefresh;
+  String get usageRefreshing;
+  String usageProgress(int done, int total);
+  String usageDeviceReading(String device);
+  String usageSomeUpdated(int done, int total);
+  String get usageNoneUpdated;
+  String usageBandAccounts(int n);
+  String usageBandAll(String device);
+  String usageBandFailed(String device);
+  String usageBandNoResponse(String device);
+  String usageBandFrom(String device, String time);
+  String get usageReread;
+  String usageNotUpdated(String time);
+  String usageOutdated(String device);
+  String usageFileOff(String device);
+  String get usagePressNoneOnline;
+  String get usagePressNoneReadable;
+  String get usagePressJustRead;
+  String get usagePressSoon;
+  String get usagePressFailed;
   String get usageStatusAvailable;
   String get usageStatusNear;
   String get usageStatusFull;
@@ -1921,6 +1941,17 @@ abstract class Strings {
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
 
+  /// 턴에 지정한 연결의 이름(따옴표째) · 지정한 뒤 지워진 연결. 데스크톱 `credRoute.pickNamed`·`credRoute.pickUnnamed` 와 같다.
+  String credRoutePickNamed(String name);
+  String get credRoutePickUnnamed;
+
+  /// 「꼭 이 연결로」 때문에 시작하지 않은 턴. [name] 이 없으면 지워진 연결이다. 데스크톱 `credRoute.stop` 과 같다.
+  String credRouteStop(String agent, String? name, String why);
+
+  /// 선호 연결의 종류. 데스크톱 `prefKind.*` 와 같다.
+  String get prefKindSubscription;
+  String get prefKindApiKey;
+
   /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
   String get threadModelHarnessDefault;
   String get threadModelSettingsModel;
@@ -2760,6 +2791,26 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageSubtitleLoading': s.usageSubtitleLoading,
       'usageSubtitleNotice': s.usageSubtitleNotice,
       'usageReadAt': s.usageReadAt('x'),
+      'usageRefresh': s.usageRefresh,
+      'usageRefreshing': s.usageRefreshing,
+      'usageProgress': s.usageProgress(2, 2),
+      'usageDeviceReading': s.usageDeviceReading('x'),
+      'usageSomeUpdated': s.usageSomeUpdated(2, 2),
+      'usageNoneUpdated': s.usageNoneUpdated,
+      'usageBandAccounts': s.usageBandAccounts(2),
+      'usageBandAll': s.usageBandAll('x'),
+      'usageBandFailed': s.usageBandFailed('x'),
+      'usageBandNoResponse': s.usageBandNoResponse('x'),
+      'usageBandFrom': s.usageBandFrom('x', 'x'),
+      'usageReread': s.usageReread,
+      'usageNotUpdated': s.usageNotUpdated('x'),
+      'usageOutdated': s.usageOutdated('x'),
+      'usageFileOff': s.usageFileOff('x'),
+      'usagePressNoneOnline': s.usagePressNoneOnline,
+      'usagePressNoneReadable': s.usagePressNoneReadable,
+      'usagePressJustRead': s.usagePressJustRead,
+      'usagePressSoon': s.usagePressSoon,
+      'usagePressFailed': s.usagePressFailed,
       'usageStatusAvailable': s.usageStatusAvailable,
       'usageStatusNear': s.usageStatusNear,
       'usageStatusFull': s.usageStatusFull,

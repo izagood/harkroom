@@ -1161,6 +1161,46 @@ class StringsKo implements Strings {
   @override
   String usageReadAt(String time) => '$time에 읽음';
   @override
+  String get usageRefresh => '사용량 새로고침';
+  @override
+  String get usageRefreshing => '새로고침 중…';
+  @override
+  String usageProgress(int done, int total) => '$done/$total대 읽음 · 읽는 중';
+  @override
+  String usageDeviceReading(String device) => '$device 읽는 중';
+  @override
+  String usageSomeUpdated(int done, int total) => '$total대 중 $done대 새로 읽음';
+  @override
+  String get usageNoneUpdated => '새로 읽은 기기가 없다';
+  @override
+  String usageBandAccounts(int n) => '계정 $n개를 새로 읽지 못함';
+  @override
+  String usageBandAll(String device) => '$device 사용량을 읽지 못함';
+  @override
+  String usageBandFailed(String device) => '$device 값을 저장하지 못함';
+  @override
+  String usageBandNoResponse(String device) => '$device 응답 없음';
+  @override
+  String usageBandFrom(String device, String time) => '$device: $time 값';
+  @override
+  String get usageReread => '다시 읽기';
+  @override
+  String usageNotUpdated(String time) => '새로 읽지 못함 · $time 값';
+  @override
+  String usageOutdated(String device) => '$device의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다';
+  @override
+  String usageFileOff(String device) => '$device: 그 기기의 설정 파일에서 올리기를 껐다';
+  @override
+  String get usagePressNoneOnline => '연결된 기기가 없어 새로 읽지 못했다';
+  @override
+  String get usagePressNoneReadable => '지금 새로 읽을 수 있는 기기가 없다';
+  @override
+  String get usagePressJustRead => '방금 읽었다. 잠시 뒤 다시 누른다';
+  @override
+  String get usagePressSoon => '잠시 뒤 다시 누른다';
+  @override
+  String get usagePressFailed => '새로고침을 시작하지 못했다';
+  @override
   String get usageStatusAvailable => '여유';
   @override
   String get usageStatusNear => '곧 참';
@@ -2673,6 +2713,8 @@ class StringsKo implements Strings {
         'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
         'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {why}',
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
+        'system.credRoute.turnMiss': '{agentId}: 이번 턴에 고른 {from} 대신 「{to}」(으)로 돎 — 까닭: {why}',
+        'system.credRoute.kindMiss': '{agentId}: 선호하는 {kind} 대신 「{to}」(으)로 돎 — 까닭: {why}',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
         'system.setting.automationDeleted': '{agentId}: 자동화를 지웠다 — {names}',
@@ -2719,6 +2761,23 @@ class StringsKo implements Strings {
   String get credRoutePrefUnnamed => '고른 모델';
 
   @override
+  String credRoutePickNamed(String name) => '「$name」';
+
+  @override
+  String get credRoutePickUnnamed => '연결(지워짐)';
+
+  @override
+  String credRouteStop(String agent, String? name, String why) => name == null
+      ? '$agent: 이번 턴을 시작하지 않음 — 꼭 정한 연결로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎'
+      : '$agent: 이번 턴을 시작하지 않음 — 꼭 「$name」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎';
+
+  @override
+  String get prefKindSubscription => '구독';
+
+  @override
+  String get prefKindApiKey => 'API 키';
+
+  @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': '선호한 연결이 목록에 없음',
         'miss.no_harness': '선호한 AI 도구를 쓸 수 없음',
@@ -2732,6 +2791,16 @@ class StringsKo implements Strings {
         'reason.unreachable': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)',
         'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
         'reason.modelUnset': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)',
+        'pick.not_listed': '허용된 연결 목록에 없음',
+        'pick.kindNotListed': '허용된 {kind} 없음',
+        'pick.no_harness': '이 에이전트의 AI 도구로 쓸 수 없음',
+        'pick.limited': '한도·로그인·모델 서버 연결 중 하나가 막힘',
+        'pick.not_here': '지금 켜진 기기에서 쓸 수 없음',
+        'pick.busy': '다른 턴이 모두 쓰고 있음',
+        'pick.model': '{model} 모델을 쓸 수 없음',
+        'pick.modelAny': '고른 모델을 쓸 수 없음',
+        'pick.modelUnset': '쓸 모델을 아직 고르지 않음',
+        'pick.notReceived': '그 연결을 제때 받지 못함',
       };
 
   @override
