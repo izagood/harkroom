@@ -122,6 +122,27 @@ describe('AskBundleCard', () => {
     expect(openMessage).toHaveBeenCalledWith('r1');
   });
 
+  it('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 거절이 몇 곳에 적용되는지 적는다', async () => {
+    newServer();
+    roots = { r1: permRoot('r1', { alsoThreads: ['t2', 't3'] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('ask-option-deny');
+    expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    expect(screen.queryByTestId('also-threads')).toBeNull();
+    // 혼자 기다리는 카드와, 거절할 수 없는 사람에게는 없다.
+    cleanup();
+    roots = { r1: permRoot('r1', { requestId: 'q2', alsoThreads: [] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('ask-option-deny');
+    expect(screen.queryByTestId('reach-deny')).toBeNull();
+    cleanup();
+    decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: SEC });
+    roots = { r1: permRoot('r1', { requestId: 'q3', ownerAccountId: SEC, alsoThreads: ['t2'] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('mandate-owner-only');
+    expect(screen.queryByTestId('reach-deny')).toBeNull();
+  });
+
   it('권한 줄: 결정권이 없으면 버튼·링크 없이 기다리는 줄만 선다', async () => {
     newServer();
     decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: SEC });

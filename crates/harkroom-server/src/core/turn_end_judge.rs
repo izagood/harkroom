@@ -33,6 +33,8 @@
 //!   일을 끝내는 것은 턴의 결말과 사람뿐이다(소유자 결정 2026-12-31). 사람에게 보이는 일은 멈춘 일 기록([`super::stalled_work`])의 몫이다.
 //!   열린 PR 감시가 붙은 뿌리는 적지 않는다(PR 감시 표를 읽을 수 있을 때). 마지막 턴이 `waiting` 을 선언했거나, 라우팅된 글이 아직 안 읽힌
 //!   뿌리는 [`SWEEP_WAITING_AGE`] 를 넘겨야 적고 까닭을 `waiting`·`unread` 로 적는다.
+//! - 멈춘 턴의 뿌리([`settle_stopped`]): `on` 이면 위임 기한 루프가 [`STOPPED_EVERY`] 에 한 번, 사람이 멈춘 턴이 남긴 열린 뿌리를
+//!   움직일 것이 없을 때 `canceled` 로 닫는다. 사람의 멈춤을 마저 적용하는 것이라 [`sweep`] 과 어긋나지 않는다.
 use super::work;
 pub use super::work_shadow::{Facts, Verdict, judge};
 use serde_json::{Value, json};
@@ -76,6 +78,18 @@ pub const TURN_CLOSE_PRIVILEGES: &[(&str, &str)] = &[
     ("inbox.read_at", "SELECT"),
 ];
 
+/// 멈춘 턴의 뿌리 마저 닫기([`settle_stopped`])에 더 드는 읽기. 없으면 그것만 돌지 않는다.
+pub const STOPPED_PRIVILEGES: &[(&str, &str)] = &[
+    ("account.id", "SELECT"),
+    ("account.kind", "SELECT"),
+    ("pr_watch", "SELECT"),
+    ("pr_watch_subscriber", "SELECT"),
+    ("audit_log.actor_id", "SELECT"),
+    ("wake.account_id", "SELECT"),
+    ("wake.message_id", "SELECT"),
+    ("wake.state", "SELECT"),
+];
+
 /// 턴 끝 판정을 남기는 사건 종류.
 pub const EVENT_TURN_JUDGED: &str = "turn.judged";
 /// 임대가 끝난 뒤 사실을 읽기까지 기다리는 시간 — 취소의 감사 줄·정리가 임대 끝보다 늦게 적힐 수 있다.
@@ -106,6 +120,17 @@ pub const LATE_MAX_AGE_SEC: i32 = 24 * 60 * 60;
 /// 한 번 훑을 때 판정하는 임대 수 상한.
 pub const LATE_BATCH: i64 = 20;
 
+/// 멈춘 턴의 뿌리를 마저 닫으려고 훑는 간격.
+pub const STOPPED_EVERY: Duration = Duration::from_secs(60);
+/// 멈춘 때와 마지막 턴의 끝에서 이만큼 지나야 닫는다 — 보통의 판정이 먼저다.
+pub const STOPPED_QUIET: Duration = Duration::from_secs(60);
+/// 한 번에 닫는 뿌리 수 상한.
+pub const STOPPED_BATCH: i64 = 50;
+/// 닫을 뿌리를 찾는 문장의 시간 상한(밀리초). 넘으면 그 회차는 건너뛴다 — 같은 루프의 위임 기한을 늦추지 않는다.
+const STOPPED_FIND_MS: u32 = 5_000;
+/// 이 훑기가 닫을 때 사건에 적는 까닭([`Close::by`]).
+const BY_STOPPED: &str = "stopped";
+
 /// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드·막혀서 서버가 세운 카드(`stuck_card`)는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
     ($agent:literal, $thread:literal) => {
@@ -132,6 +157,17 @@ macro_rules! pending_wake {
             $thread,
             "::text))"
         )
+    };
+}
+
+/// 아직 턴이 되지 않은 깨움의 (담당, 스레드) — 그 스레드의 글로 깼거나, 울린 예약이 그 스레드로 보고하기로 한 것([`pending_wake`] 과
+/// 같은 규칙). 라우팅 사건이 없는 깨움(카드 답·울린 예약·PR 감시·위임 소식)도 여기에는 있다. 스레드는 글자다.
+macro_rules! open_wakes {
+    () => {
+        "(select ow.account_id as agent, v.thread from wake ow join message om on om.id = ow.message_id \
+           cross join lateral (values (coalesce(om.thread_root_id, om.id)::text), \
+                                      (lower(om.meta->'wake'->'reportTo'->>'threadRootId'))) v(thread) \
+          where ow.state in ('pending', 'delivered') and v.thread is not null)"
     };
 }
 
@@ -482,7 +518,90 @@ pub const SWEEP_WATCH_SQL: &str = sweep_sql!(
                          and ps.thread_root_id = w.thread_root_id)"
 );
 
+/// 사람이 멈춘 턴의 열린 뿌리 — `$1` 기다린 초, `$2` 줄 수. 돌려주는 칸: 작업, 담당, 스레드, 임대.
+/// - 멈춤은 사람의 것만 읽는다(`person_stop`). 스레드가 안 적힌 옛 감사 줄은 읽지 않는다.
+/// - 시킨 본인의 멈춤은 그 작업이 온전히 그 사람 것일 때만 닿는다: 작업이 선 뒤 멈출 때까지 그 자리에서 돈 턴이 전부 그 사람이 시킨
+///   것이고(시킨 사람을 모르는 턴이 하나라도 있으면 아니다), 그 작업으로 온 다른 사람의 글이 없다.
+/// - 그 턴이 맡았던 작업([`WORK_SQL`])만이다.
+/// - 멈춘 뒤 새 턴·이 작업으로 온 글·사람의 글이 있으면 뺀다. 그 턴이 보고를 냈으면 보고가 정한다([`Skip::OpenUnder`]).
+/// - 아직 움직일 것(도는 턴·안 끝난 아래 작업·열린 깨움(안 읽힌 글도 깨움이다)·열린 카드·예약·넘긴 위임·PR 감시)이 있으면 뺀다.
+///
+/// 돌릴 때는 [`stopped_sql_run`] 을 쓴다.
+const STOPPED_SQL: &str = concat!(
+    "with stop as materialized ( \
+       select a.at, a.target, a.actor_id, a.detail from audit_log a where ",
+    super::wake_origin::person_stop!(),
+    " and a.at <= now() - make_interval(secs => $1::int) \
+     ), hit as materialized ( \
+       select distinct on (k.id) k.id, k.thread_root_id as thread, k.assignee_account_id as agent, l.id as lease, l.cause_message_id as cause, l.created_at as began, a.at \
+         from stop a join work k on k.assignee_account_id::text = a.target and k.thread_root_id::text = a.detail->>'threadRootId' \
+              and k.channel_id::text = a.detail->>'channelId' and k.created_at <= a.at \
+         join secret_turn_lease l on l.agent_id = k.assignee_account_id and l.thread_root_id = k.thread_root_id \
+              and l.created_at <= a.at and coalesce(l.ended_at, l.expires_at) >= a.at - interval '10 seconds' \
+              and coalesce(nullif(a.detail->>'causeMessageId', '') = l.cause_message_id::text, true) \
+        where k.parent_id is null and k.delegation_id is null and k.closed_at is null and (",
+    super::cancel_requester::not_by_requester!(),
+    " or (",
+    super::cancel_requester::asked_by!("a.actor_id", "l."),
+    " and not exists (select 1 from secret_turn_lease o where o.agent_id = k.assignee_account_id and o.thread_root_id = k.thread_root_id \
+                         and o.created_at <= a.at and coalesce(o.ended_at, o.expires_at) >= k.created_at and ",
+    super::cancel_requester::asked_by!("a.actor_id", "o."),
+    " is not true) \
+      and not exists (select 1 from work_event re join account ra on ra.id = re.actor_account_id and ra.kind = 'human' \
+                       where re.work_id = k.id and re.kind = 'message.routed' and ra.id is distinct from a.actor_id) \
+    )) order by k.id, a.at desc, l.created_at desc, l.id desc \
+     ), waking as materialized ( \
+       select o.agent, o.thread from ",
+    open_wakes!(),
+    " o where o.agent in (select h.agent from hit h) \
+     ) \
+     select w.id::text, w.assignee_account_id::text, w.thread_root_id::text, h.lease::text \
+       from hit h join work w on w.id = h.id \
+      where not exists (select 1 from secret_turn_lease n where n.agent_id = w.assignee_account_id and n.thread_root_id = w.thread_root_id \
+                          and (n.created_at > h.at or coalesce(n.ended_at, n.expires_at) > now() - make_interval(secs => $1::int))) \
+        and not exists (select 1 from waking o where o.agent = w.assignee_account_id and o.thread = w.thread_root_id::text) \
+        and not exists (select 1 from work c where c.root_id = w.id and c.id <> w.id and c.closed_at is null) \
+        and not exists (select 1 from work_event r where r.work_id = w.id and r.kind = 'message.routed' and r.created_at > h.at) \
+        and not exists (select 1 from message y join account ya on ya.id = y.author_id and ya.kind = 'human' \
+                         where y.thread_root_id = w.thread_root_id and y.kind = 'user' and y.deleted_at is null and y.created_at > h.at) \
+        and not exists (select 1 from message p where p.thread_root_id = w.thread_root_id and p.author_id = w.assignee_account_id \
+                         and p.kind = 'user' and p.deleted_at is null and p.meta->>'kind' = 'report' and p.created_at >= h.began) \
+        and not exists (select 1 from pr_watch_subscriber ps join pr_watch pw on pw.id = ps.watch_id \
+                         where pw.state = 'open' and ps.account_id = w.assignee_account_id and ps.thread_root_id = w.thread_root_id) \
+        and not ",
+    open_ask!("w.assignee_account_id", "w.thread_root_id"),
+    " and not ",
+    pending_wake!("w.assignee_account_id", "w.thread_root_id"),
+    " and not ",
+    open_sub_delegation!("w.assignee_account_id", "w.thread_root_id"),
+    " and w.id::text = (select t.id from (/*target*/) as t(id, root, via)) \
+      order by h.at, w.id limit $2"
+);
+
+/// 닫기 직전에 잠금 아래에서 다시 보는 열린 깨움 — `$1` 담당, `$2` 스레드.
+const OPEN_WAKE_SQL: &str = concat!(
+    "select exists (select 1 from ",
+    open_wakes!(),
+    " o where o.agent = $1::uuid and o.thread = lower($2))"
+);
+
+/// [`STOPPED_SQL`] 의 돌릴 문장 — 맡았던 작업은 [`WORK_SQL`] 그대로 찾는다.
+fn stopped_sql_run() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        let target = WORK_SQL
+            .replace("$1::uuid", "h.thread")
+            .replace("$2::uuid", "h.agent")
+            .replace("$3::uuid", "h.cause");
+        STOPPED_SQL.replace("/*target*/", &target)
+    })
+}
+
 static POOL: OnceLock<PgPool> = OnceLock::new();
+/// 멈춘 턴의 뿌리를 마저 닫는가. [`enable_stopped`] 가 정한다.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// 멈춘 턴의 뿌리를 마지막으로 훑은 때.
+static STOPPED_SWEPT: Mutex<Option<Instant>> = Mutex::new(None);
 /// 닫는가([`Mode::On`]). [`enable`] 이 정한다.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 /// 늦은 판정 스위치 — 0 꺼짐 · 1 `shadow` · 2 `on`. [`enable_late`] 가 정한다.
@@ -603,6 +722,7 @@ fn mode() -> Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Close {
     /// `report` | `fail` | `canceled` | `answered` | `declared`(목적 루프가 켜졌을 때의 `done` 선언) |
+    /// `stopped`(멈춘 턴의 뿌리를 나중에 마저 닫았다 — [`settle_stopped`]) |
     /// `light`(얇은 작업 행이 기다릴 것 없이 끝났다 — [`super::light_work`]).
     pub by: &'static str,
     /// `work.state` 의 끝난 값.
@@ -870,10 +990,15 @@ pub fn late_case(raw: &str) -> Option<&'static str> {
 
 /// 지금 훑을 차례인가 — [`LATE_EVERY`] 에 한 번만 참이다(참이면 때를 적는다).
 fn late_due(now: Instant) -> bool {
-    let Ok(mut at) = LATE_SWEPT.lock() else {
+    due(&LATE_SWEPT, LATE_EVERY, now)
+}
+
+/// 마지막으로 돈 때(`swept`)에서 `every` 가 지났는가 — 지났으면 때를 적는다.
+fn due(swept: &Mutex<Option<Instant>>, every: Duration, now: Instant) -> bool {
+    let Ok(mut at) = swept.lock() else {
         return false;
     };
-    if at.is_some_and(|t| now.duration_since(t) < LATE_EVERY) {
+    if at.is_some_and(|t| now.duration_since(t) < every) {
         return false;
     }
     *at = Some(now);
@@ -1015,6 +1140,16 @@ pub async fn close_root(
     if let Some(skip) = close_guard(closed, open_child, live_turn, pending) {
         return Ok(Some(skip));
     }
+    // 후보를 고른 뒤에 선 깨움.
+    if close.by == BY_STOPPED
+        && sqlx::query_scalar::<_, bool>(OPEN_WAKE_SQL)
+            .bind(agent_id)
+            .bind(thread_root_id)
+            .fetch_one(&mut *tx)
+            .await?
+    {
+        return Ok(Some(Skip::PendingMessage));
+    }
     let done = sqlx::query(CLOSE_SQL)
         .bind(work_id)
         .bind(close.state)
@@ -1032,6 +1167,60 @@ pub async fn close_root(
         .await?;
     tx.commit().await?;
     Ok(None)
+}
+
+/// 멈춘 턴의 뿌리 마저 닫기를 켠다 — [`STOPPED_PRIVILEGES`] 가 있을 때 부른다. 판정이 닫지 않는 모드면 켜도 돌지 않는다.
+pub fn enable_stopped() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+/// 사람이 턴을 멈췄는데 턴 끝에서 닫히지 못한 뿌리를 막던 것이 사라진 뒤 `canceled` 로 닫는다([`STOPPED_SQL`]). 막는 것은 닫을 때
+/// 잠금 아래에서 다시 본다([`close_root`]). `quiet` 는 멈춘 때와 마지막 턴의 끝에서 지나야 하는 시간. 닫은 수를 돌려준다.
+pub async fn settle_stopped(pool: &PgPool, quiet: Duration, max: i64) -> sqlx::Result<usize> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("select set_config('statement_timeout', $1, true)")
+        .bind(STOPPED_FIND_MS.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(stopped_sql_run())
+        .bind(i32::try_from(quiet.as_secs()).unwrap_or(i32::MAX))
+        .bind(max)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let close = Close {
+        by: BY_STOPPED,
+        state: "canceled",
+    };
+    let mut n = 0;
+    for (work, agent, thread, lease) in rows {
+        if close_root(pool, &work, &agent, &thread, &lease, close)
+            .await?
+            .is_none()
+        {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// [`settle_stopped`] 한 번 — 위임 기한 루프가 문지기 아래에서 부른다. [`STOPPED_EVERY`] 에 한 번만 돌고 실패는 로그 한 줄로 삼킨다.
+pub async fn stopped_sweep() {
+    let Some(pool) = POOL.get() else { return };
+    if mode() != Mode::On
+        || !STOPPED.load(Ordering::Relaxed)
+        || !due(&STOPPED_SWEPT, STOPPED_EVERY, Instant::now())
+    {
+        return;
+    }
+    match settle_stopped(pool, STOPPED_QUIET, STOPPED_BATCH).await {
+        Ok(0) => {}
+        Ok(n) => eprintln!("turn end judge: {n} root works of stopped turns closed"),
+        Err(e) => eprintln!(
+            "turn end judge: stopped turn sweep failed ({})",
+            kind_of(&e)
+        ),
+    }
 }
 
 /// [`turn_ended`] 의 몸통. 임대가 없거나 남의 것이거나 아직 안 끝났으면 `None`. 작업을 찾았으면 그 작업에 사건 한 줄을 남긴다.
