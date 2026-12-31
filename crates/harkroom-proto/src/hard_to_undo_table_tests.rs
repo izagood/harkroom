@@ -126,6 +126,7 @@ fn deploys_are_told_apart() {
         "kubectl patch deployment a -p '{}'",
         "kubectl -n a patch deploy/a -p '{}'",
         "kubectl patch deployments.apps a -p '{}'",
+        "kubectl patch deployment.v1.apps/a -p '{}'",
     ] {
         has(line, Answer::Clear, "deploy_kube_patch");
     }
@@ -182,6 +183,8 @@ fn a_change_to_access_or_a_secret_asks_however_it_is_written() {
         "kubectl patch scc a -p '{}'",
         "kubectl patch crd a -p '{}'",
         "kubectl patch deployment/a crd/b -p '{}'",
+        "kubectl patch deployments.apps,scc a -p '{}'",
+        "kubectl patch deployment,scc a -p '{}'",
         "kubectl patch \"$X\" a -p '{}'",
     ] {
         assert_ne!(verdict(line, &[]).answer, Answer::Clear, "{line}");
