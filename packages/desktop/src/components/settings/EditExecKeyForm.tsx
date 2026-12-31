@@ -78,9 +78,11 @@ export function EditExecKeyForm({ credentialId, title, marked = false, replaceOn
   const env = Object.fromEntries(Object.entries(typed).map(([n, v]) => [n, v === ENV_MASK ? null : v]));
   const envChanged = Object.keys(env).length !== stored.length || Object.values(env).some((v) => v !== null);
   const urlChanged = custom && baseUrl.trim() !== now.baseUrl;
-  const modelChanged = custom && model.trim() !== (now.model ?? '');
+  // 새 서버에서는 모델을 에이전트의 연결 줄에서 고른다 — 키에는 모델 칸이 없다.
+  const keyModel = custom && now.lineModels !== true;
+  const modelChanged = keyModel && model.trim() !== (now.model ?? '');
   const urlBad = custom && !customUrlOk(baseUrl);
-  const modelBad = custom && !modelOk(model);
+  const modelBad = keyModel && !modelOk(model);
   const free = (n: string) => !KEYLESS_ENV.includes(n);
   const stale = urlChanged ? Object.keys(env).find((n) => env[n] === null && free(n)) : undefined;
   const envNeedsKey = Object.keys(env).find((n) => env[n] !== null && free(n));
@@ -155,12 +157,12 @@ export function EditExecKeyForm({ credentialId, title, marked = false, replaceOn
                 <p id={id('url-note')} className={note(urlBad)}>{urlBad && <BadMark />}{t(urlBad ? 'execKey.custom.baseUrlBad' : 'execKey.edit.urlNote')}</p>
                 {marked && urlChanged && <p role="status" data-testid="key-edit-side" className="mt-1 break-keep text-meta text-fg"><span aria-hidden="true">! </span>{t('aiSide.urlClears')}</p>}
               </div>
-              <div>
+              {keyModel && <div>
                 <label htmlFor={id('model')} className={label}>{t('execKey.custom.model')}</label>
                 <input id={id('model')} className={`mt-1 ${field}`} value={model} disabled={busy} autoComplete="off" spellCheck={false}
                   aria-invalid={modelBad} aria-describedby={id('model-note')} onChange={(e) => setModel(e.target.value)} />
                 <p id={id('model-note')} className={note(modelBad)}>{modelBad && <BadMark />}{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.edit.modelNote')}</p>
-              </div>
+              </div>}
               <div>
                 <label htmlFor={id('env')} className={label}>{t('execKey.custom.env')}</label>
                 <textarea id={id('env')} rows={Math.min(8, Math.max(3, stored.length + 1))} className={`mt-1 font-mono ${field}`} value={envText} disabled={busy} placeholder={t('aiKeys.envPlaceholder')} spellCheck={false}

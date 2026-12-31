@@ -297,6 +297,7 @@ function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: 
     <div className="mb-4 space-y-1.5">
     <p role="status" data-testid="ai-key-added" className="flex flex-wrap items-center gap-2">
       <Mark kind="ok">{done.agents > 0 ? t('aiKeys.added.given', { name: done.title, count: done.agents }) : t('aiKeys.added.only', { name: done.title })}</Mark>
+      {done.modelMissed && <Mark kind="attention">{t('lineModel.addPartial', { names: done.modelMissed })}</Mark>}
       {done.suspended > 0 && <Mark kind="attention">{t('aiKeys.added.stopped', { count: done.suspended })}</Mark>}
       {onOpenAgent && links.map((id) => (
         <button key={id} type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${id}#run`)}>{t('aiKeys.added.open', { name: nameOf(id) })}</button>

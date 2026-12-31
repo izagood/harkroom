@@ -1197,7 +1197,8 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     assert_eq!(
         ed::read(&st, &me, &s, id).await.unwrap(),
         json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
-               "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"]})
+               "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"],
+               "lineModels": true})
     );
 
     // 모델과 아는 이름만 — 키를 안 보내면 지금 키 그대로다. null 은 저장된 값을 지킨다. 다음 턴이 새 값을 받는다.

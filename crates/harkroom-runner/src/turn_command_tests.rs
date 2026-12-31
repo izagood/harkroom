@@ -74,7 +74,7 @@ fn claude_resume_and_interactive_has_no_permission() {
         !a.iter()
             .any(|x| x == "--permission-mode" || x == "--disallowedTools")
     );
-    assert!(!a.iter().any(|x| x == "--setting-sources"));
+    assert_eq!(a[pos(&a, "--setting-sources") + 1], "user,project");
 }
 
 /// 멘션 턴의 argv 에서 만든 백그라운드 회차와 리뷰 포크도 같은 자리의 설정만 읽는다.

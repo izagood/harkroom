@@ -618,6 +618,13 @@ abstract class Strings {
   /// 권한 카드(W4 위임장).
   String get permDeny;
 
+  /// 같은 요청이 여러 스레드에서 기다릴 때 — 버튼마다 어디까지 적용되나(데스크톱 `sameRequest.*`). [button] 은 그 카드의 버튼 이름.
+  String permReachAll(String button, int count);
+  String permReachHere(String button, int others);
+  String get permAlsoWaiting;
+  String permAlsoUnnamed(int count);
+  String permAlsoPlaces(int count);
+
   /// 권한 카드(W4 위임장).
   String get permOnceOperatorPicks;
 
@@ -2050,6 +2057,22 @@ abstract class Strings {
   /// 모델 지정(서버 079): 스레드 지정은 다음 턴부터다.
   String get modelNextTurn;
 
+  /// 스레드에서 연결의 모델 고르기 — 데스크톱 `lineModel.thread.*` 와 같은 말이다.
+  String get modelLineLabel;
+  String get modelLineAny;
+  String get modelLineNow;
+  String get modelLineAnyNote;
+  String get modelLineKeeps;
+  String get modelLineResetOnly;
+  String get modelLineResetKeeps;
+  String get modelLineTier;
+  String get modelLinePick;
+  String get modelLineFirst;
+  String get modelLineOwnerOnly;
+  String get modelLineCost;
+  String get modelLineFailed;
+  String get modelLineLocal;
+
   /// 모델 지정(서버 079): 지정을 푼다.
   String get modelReset;
 
@@ -2439,6 +2462,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideByListUnnamed': s.permDecideByListUnnamed,
       'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
       'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permReachAll': s.permReachAll('x', 2),
+      'permReachHere': s.permReachHere('x', 2),
+      'permAlsoWaiting': s.permAlsoWaiting,
+      'permAlsoUnnamed': s.permAlsoUnnamed(2),
+      'permAlsoPlaces': s.permAlsoPlaces(2),
       'permWorkRow': s.permWorkRow,
       'permWorkApplies': s.permWorkApplies,
       'permWorkUntilRow': s.permWorkUntilRow,
@@ -2991,6 +3019,20 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelHarnessDefault': s.modelHarnessDefault,
       'modelCostNote': s.modelCostNote,
       'modelNextTurn': s.modelNextTurn,
+      'modelLineLabel': s.modelLineLabel,
+      'modelLineAny': s.modelLineAny,
+      'modelLineNow': s.modelLineNow,
+      'modelLineAnyNote': s.modelLineAnyNote,
+      'modelLineKeeps': s.modelLineKeeps,
+      'modelLineResetOnly': s.modelLineResetOnly,
+      'modelLineResetKeeps': s.modelLineResetKeeps,
+      'modelLineTier': s.modelLineTier,
+      'modelLinePick': s.modelLinePick,
+      'modelLineFirst': s.modelLineFirst,
+      'modelLineOwnerOnly': s.modelLineOwnerOnly,
+      'modelLineCost': s.modelLineCost,
+      'modelLineFailed': s.modelLineFailed,
+      'modelLineLocal': s.modelLineLocal,
       'modelReset': s.modelReset,
       'modelApply': s.modelApply,
       'modelCustom': s.modelCustom,

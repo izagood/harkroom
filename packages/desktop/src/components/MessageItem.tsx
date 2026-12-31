@@ -52,7 +52,7 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { credRouteBody, systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -226,7 +226,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const settingAsk = readSettingAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
   // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
-  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? ''
+    : credRouteBody(message, bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t));
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.

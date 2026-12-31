@@ -8,6 +8,8 @@
 //! - 막는 hook(`hook look --guard`)에는 판정까지 마쳤을 때만 [`Pass`] 를 더해 준다. 없으면 hook 이 막는다. 허락하는 값은 없다.
 //! - 적은 줄은 세는 데만 쓴다. **허락하거나 묻지 않을 근거로 쓰지 않는다**.
 //! - **명령의 글자·폴더·이름은 이 프로세스 밖으로 나가지 않는다.** 서버로 가는 것은 [`body`] 의 칸뿐이고, 로그에도 싣지 않는다.
+//! - 새 판정기가 볼 것(어디에 닿나, 얼마나 보내나)은 [`needs_of`] 가 갈래와 수로만 읽어 같은 본문에 싣는다. 답을 돌려준 뒤에 읽으므로 지금 판정과
+//!   명령을 늦추지 않고, 읽다가 멈추면 그 칸만 빈다.
 //! - 표를 받기 전(오퍼레이터가 막 떴을 때)의 명령은 적지 않는다 — 명령이 네트워크를 기다리지 않게, 표는 뒤에서 받는다.
 //! - [`Scene`] 에는 이 프로세스가 파일 시스템에서 본 것만 넣는다. 만든 폴더는 [`born_in_turn`] 이 가린다. 시험용 DB·컨테이너(`trial`)는
 //!   확인할 길이 아직 없어 비워 둔다 — 그래서 그 대상의 줄은 실제보다 많이 걸린다.
@@ -15,6 +17,7 @@ use crate::turn_leases::TurnLease;
 use crate::turn_peek::{tool_call, tool_result};
 use crate::turn_uploads::is_agent_turn_workspace;
 use harkroom_proto::hard_to_undo::{Answer, Repo, Scene, Table, Verdict, Why, judge};
+use harkroom_proto::judge::{Needs, needs};
 use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -42,6 +45,8 @@ const WALK_TIME: Duration = Duration::from_millis(300);
 const SENDING_MAX: usize = 16;
 /// 한 명령에서 싣는 줄 이름의 상한(서버와 같은 값).
 const RULES_MAX: usize = 16;
+/// 한 명령에서 크기를 보는, 보낼 파일의 상한. 넘으면 양을 모르는 것으로 적는다.
+const FILES_MAX: usize = 16;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -174,7 +179,7 @@ impl Drop for Sending {
 }
 
 /// 뒤에서 보낸다. 실패한 줄은 버린다.
-fn post(looks: &Arc<Looks>, send: &Send1, body: String) -> bool {
+fn post(looks: &Arc<Looks>, send: &Send1, body: impl FnOnce() -> String + Send + 'static) -> bool {
     let before = looks.sending.fetch_add(1, Ordering::Relaxed);
     let seat = Sending(Arc::clone(looks));
     if before >= SENDING_MAX {
@@ -185,7 +190,9 @@ fn post(looks: &Arc<Looks>, send: &Send1, body: String) -> bool {
         .name("command-look".into())
         .spawn(move || {
             let _seat = seat;
-            let _ = send("POST", LOOKS_PATH, Some(body));
+            if let Some(body) = quietly(body) {
+                let _ = send("POST", LOOKS_PATH, Some(body));
+            }
         })
         .is_ok()
 }
@@ -436,6 +443,20 @@ fn body(lease: &TurnLease, l: &Look, took: Duration) -> Value {
     })
 }
 
+/// 명령에 필요한 것 — 갈래와 수뿐이다. 보낼 파일은 크기만 보고 이름은 버린다.
+fn needs_of(line: &str, cwd: Option<&str>) -> Needs {
+    let (mut n, files) = needs(line);
+    n.send_open |= files.len() > FILES_MAX;
+    for f in files.iter().take(FILES_MAX) {
+        let path = cwd.map_or_else(|| PathBuf::from(&f.0), |d| Path::new(d).join(&f.0));
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() && path.is_absolute() => n.add_sent(m.len()),
+            _ => n.send_open = true,
+        }
+    }
+    n.capped()
+}
+
 /// 막는 hook 이 읽는 답.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
@@ -474,14 +495,13 @@ fn quietly<T>(f: impl FnOnce() -> T) -> Option<T> {
             }
         }));
     });
-    struct Reset;
+    struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            JUDGING.set(false);
+            JUDGING.set(self.0);
         }
     }
-    JUDGING.set(true);
-    let _reset = Reset;
+    let _reset = Reset(JUDGING.replace(true));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }
 
@@ -588,7 +608,13 @@ fn run(
         // 못 읽은 것도 허락이 아니라 「여기서는 묻지 않는다」이다.
         Answer::Clear | Answer::Unread => Pass::None,
     };
-    let sent = post(looks, send, body(lease, &l, t.elapsed()).to_string());
+    let mut out = body(lease, &l, t.elapsed());
+    let (line, cwd) = (line.to_owned(), arg("cwd").map(str::to_owned));
+    let sent = post(looks, send, move || {
+        let n = quietly(|| needs_of(&line, cwd.as_deref()));
+        out["needs"] = n.map_or(Value::Null, |n| json!(n));
+        out.to_string()
+    });
     (sent, Some(pass))
 }
 
@@ -759,6 +785,11 @@ mod tests {
         let r = quietly(|| -> u8 { panic!("{SECRET}") });
         assert_eq!(r, None);
         assert!(!JUDGING.get());
+        // 안쪽이 끝나도 바깥은 아직 판정하는 중이다.
+        assert_eq!(
+            quietly(|| quietly(|| 1).map(|_| JUDGING.get())),
+            Some(Some(true))
+        );
         let line = panic_line(Some(std::panic::Location::caller()));
         assert!(line.contains("turn_command_look.rs:"), "{line}");
     }
@@ -1033,11 +1064,37 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "answer", "leaseId", "micros", "rules", "spared", "token", "why"
+                "answer", "leaseId", "micros", "needs", "rules", "spared", "token", "why"
             ]
         );
         assert_eq!(v["answer"], "ask");
         assert_eq!(v["rules"], json!(["sql_change"]));
+        assert_eq!(v["needs"]["links"], json!(["login"]));
+    }
+
+    #[test]
+    fn files_to_send_leave_only_their_size() {
+        let ws = workspace("sent");
+        std::fs::write(ws.join(SECRET), vec![0; 3000]).unwrap();
+        let cwd = ws.to_str();
+        let url = "https://a.example.com";
+        let n = needs_of(&format!("curl -T {SECRET} {url}"), cwd);
+        assert_eq!((n.send_kib, n.send_open), (3, false));
+        assert!(!json!(n).to_string().contains(SECRET));
+        // 없는 파일·폴더·어디인지 모르는 파일은 양을 모른다.
+        for (line, cwd) in [
+            (format!("curl -T none {url}"), cwd),
+            (format!("curl -T . {url}"), cwd),
+            (format!("curl -T {SECRET} {url}"), None),
+            (
+                format!("curl {} {url}", "-T none ".repeat(FILES_MAX + 1)),
+                cwd,
+            ),
+        ] {
+            let n = needs_of(&line, cwd);
+            assert_eq!((n.send_kib, n.send_open), (0, true), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(ws);
     }
 
     #[test]

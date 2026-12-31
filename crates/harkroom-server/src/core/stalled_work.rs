@@ -12,11 +12,13 @@
 //! - 답은 했는데 끝났다고 적지 않은 일은 멈춤이 아니라 [`Verdict::Quiet`] 다. 근거를 찾지 못한 일은 [`Verdict::Unknown`] 이다.
 //! - 아래 일은 맨 아래까지 따라간다. 하나라도 움직이거나 기다리면 기다림이고, 모두 멈췄으면 멈춤(`child`)이다.
 //!
-//! 상한: 문장마다 [`STATEMENT_MS`], 훑기마다 [`SWEEP_MAX`], 작업 [`MAX_WORKS`] 개. 시간에 걸린 훑기는 판정을 버리고 `cut` 으로만 적는다.
+//! 상한: 문장마다 [`STATEMENT_MS`], 적을 때의 잠금 대기 [`LOCK_MS`], 훑기마다 [`SWEEP_MAX`], 작업 [`MAX_WORKS`] 개. 상한에 걸린 훑기는 판정을
+//! 버리고 `cut` 으로만 적는다. 닫힌 지 90일이 지난 멈춤과 90일이 지난 훑기 줄은 지운다.
 use super::plan_dispose::{self, Disposition, Facts, Shape};
 use super::plan_dispose_snapshot::Snapshot;
 use super::plan_progress::{self, Card};
 use super::wake_deliver::is_uuid_shaped;
+use crate::directory::is_lock_timeout;
 use crate::loops::plan_dispose::{STEP_DELEGATIONS_SQL, WATCHED_SQL, account_ids};
 use crate::loops::plan_progress::{AGENTS_SQL, CARDS_SQL, LEASES_SQL, PLANS_SQL};
 use serde::Deserialize;
@@ -59,6 +61,9 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
 pub const MAX_WORKS: i64 = 500;
 /// 문장 하나의 시간 상한(밀리초).
 pub const STATEMENT_MS: u32 = 5_000;
+/// 판정을 적을 때 잠금 하나를 기다리는 상한(밀리초). 채널·글 지우기와 겹치면 이쪽이 먼저 물러난다 — DB 의 교착 검사(`deadlock_timeout`,
+/// 기본 1초)보다 짧아야 한다.
+pub const LOCK_MS: u32 = 300;
 /// 훑기 하나의 시간 상한.
 pub const SWEEP_MAX: Duration = Duration::from_secs(20);
 /// 사용 한도를 기다림으로 보는 시간(초). 넘으면 멈춤이다.
@@ -132,6 +137,8 @@ struct Seat {
     card_elsewhere: bool,
     /// 답할 사람이 없는 열린 카드, 또는 마지막 턴 뒤로 답 없이 만료된 카드.
     card_dead: bool,
+    /// 마지막 턴 뒤로 결과 없이 만료된 PR 감시.
+    watch_dead: bool,
     /// 마지막 턴이 끝난 때.
     turn_end: Option<i64>,
     /// 마지막 턴에서 글을 냈다 · 그 마지막 글이 실패다.
@@ -176,6 +183,8 @@ impl Seat {
             Some("not_started")
         } else if self.card_dead {
             Some("card_dead")
+        } else if self.watch_dead {
+            Some("watch_dead")
         } else {
             None
         }
@@ -510,8 +519,14 @@ const SEATS_SQL: &str = concat!(
         'quota_since', case when b.quota_until is not null then extract(epoch from least(b.quota_at, h.at))::int8 end, \
         'quota_until', extract(epoch from b.quota_until)::int8, \
         'watch', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
-                          where pw.state = 'open' and u.account_id = s.a and u.thread_root_id = s.t), \
-        'card', coalesce(k.good, false), 'card_dead', coalesce(k.bad, false) and not coalesce(k.good, false), \
+                          where pw.state = 'open' and pw.expires_at > now() and u.account_id = s.a and u.thread_root_id = s.t), \
+        'watch_dead', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
+                          where (pw.state = 'expired' or (pw.state = 'open' and pw.expires_at <= now())) and u.account_id = s.a \
+                            and u.thread_root_id = s.t and coalesce(pw.ended_at, pw.expires_at) > coalesce(l.over, '-infinity')), \
+        'card', coalesce(k.good, false), 'card_dead', not coalesce(k.good, false) and (coalesce(k.bad, false) \
+          or exists (select 1 from message q where q.thread_root_id = s.t and q.author_id = s.a and q.deleted_at is null \
+                       and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedReason' = 'expired' \
+                       and (q.meta->'ask'->>'closedAt')::timestamptz > coalesce(l.over, '-infinity'))), \
         'card_elsewhere', l.id is not null and exists (select 1 from message q where q.author_id = s.a and ",
     open_card!(),
     " and q.created_at between l.created_at and l.over and coalesce(q.thread_root_id, q.id) <> s.t and ",
@@ -794,10 +809,13 @@ async fn write(pool: &PgPool, w: &World, lines: &[Line]) -> sqlx::Result<()> {
     }
     let seen: Vec<&str> = lines.iter().map(|l| l.subject.as_str()).collect();
     let mut tx = pool.begin().await?;
-    sqlx::query("select set_config('statement_timeout', $1, true)")
-        .bind(STATEMENT_MS.to_string())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "select set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+    )
+    .bind(STATEMENT_MS.to_string())
+    .bind(LOCK_MS.to_string())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(CLEAR_SQL)
         .bind(&cleared)
         .bind(&hows)
@@ -826,7 +844,7 @@ async fn write(pool: &PgPool, w: &World, lines: &[Line]) -> sqlx::Result<()> {
 pub enum Swept {
     Off,
     Done,
-    /// 시간 상한에 걸렸다 — 아무 판정도 적지 않았다.
+    /// 시간이나 잠금 대기의 상한에 걸렸다 — 아무 판정도 적지 않았다.
     Cut,
 }
 
@@ -852,6 +870,10 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<Swept> {
     .await;
     let (cut, missed, counts) = match run {
         Ok(Ok((missed, counts))) => (false, missed, counts),
+        Ok(Err(e)) if is_lock_timeout(&e) => {
+            eprintln!("loop stalled.work: lock wait over {LOCK_MS}ms, nothing recorded");
+            (true, 0, BTreeMap::new())
+        }
         Ok(Err(e)) if !canceled(&e) => return Err(e),
         _ => (true, 0, BTreeMap::new()),
     };
