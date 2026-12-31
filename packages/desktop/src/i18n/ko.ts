@@ -3260,6 +3260,7 @@ export const ko = {
   'aiConn.makeDefaultAria': "{name} — 기본으로 쓰기",
   'aiConn.accounts': { other: "계정 {count}개" },
   'aiConn.signedOutCount': { other: "{count}개는 로그인이 풀림" },
+  'aiConn.checkCount': { other: "{count}개는 확인 필요" },
   'aiConn.devices': "쓰는 기기: {names}",
   'aiConn.thisDevice': "이 기기",
   'aiConn.unnamedDevice': "이름 모르는 기기",

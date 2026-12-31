@@ -105,10 +105,10 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const localAvailable = hasOperatorLocalSurface();
   const all = useAllUsage();
   /**
-   * 등록 전의 두 줄. 안내를 아직 확인하지 않은 사람에게만 낸다 — 서버는 「기능이 꺼짐」과 「이미 확인함」을 같은 값(거짓)으로 답해
-   * 등록 전에는 둘을 가를 수 없고, 꺼진 서버에서 올린다고 말하면 거짓말이 된다.
+   * 등록 전의 두 줄. 기능이 켜진 서버에서만 낸다 — 꺼진 서버에서 올린다고 말하면 거짓말이 된다. 켜졌는지 알려 주지 않는 옛 서버에서는
+   * 안내를 확인하지 않은 사람에게만 낸다(안내가 필요하다는 답은 켜진 서버만 한다).
    */
-  const uploadsAfterRegister = all.usage?.needsNotice === true;
+  const uploadsAfterRegister = all.usage?.enabled === true || all.usage?.needsNotice === true;
   /** 모든 기기를 보는 사람인가 — 목록은 서버가 이미 걸렀고, 여기서는 제목과 안내만 가른다. */
   const seesAll = hasCapability(me, 'operator.manage');
 
@@ -284,7 +284,8 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     upload: (() => {
       // 관리자가 보는 남의 기기에는 스위치가 없다.
       const device = op.ownerAccountId === me?.id ? all.usage?.devices.find((d) => d.id === op.id) : undefined;
-      return device && all.usage ? (
+      // 꺼진 서버의 기기는 스위치가 켜져 있어도 올리지 않는다 — 「켜짐」이라고 하지 않게 스위치를 세우지 않는다.
+      return device && all.usage && all.usage.enabled !== false ? (
         <UploadSwitch device={device} needsNotice={all.usage.needsNotice} onChange={(on) => all.setUpload(op.id, on)}
           onShowNotice={onOpenSection && (() => { expandUsageNotice(me?.id); onOpenSection('claude-accounts'); })} />
       ) : null;

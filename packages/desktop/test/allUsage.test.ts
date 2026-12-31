@@ -1,6 +1,6 @@
 /** 내 모든 기기의 사용량 — 응답 읽기, 합치기, 상태, 새로고침 셈. 모바일의 `provider_usage_test.dart` 와 같은 규칙을 잰다. */
 import { describe, expect, it } from 'vitest';
-import { boardReadAt, buildPools, judge, parseAllUsage, pressNote, refreshView, type AllUsage } from '../src/lib/allUsage';
+import { boardReadAt, buildPools, judge, localFailure, parseAllUsage, pressNote, refreshView, type AllUsage } from '../src/lib/allUsage';
 import { findTwins } from '../src/components/settings/usageBoard';
 import { acct, dev, iso, NOW, payload, pool } from './helpers/allUsageData';
 
@@ -13,6 +13,14 @@ describe('응답 읽기', () => {
     expect(parseAllUsage({ devices: [], now: iso(0) })).toBeNull();
     expect(parseAllUsage(null)).toBeNull();
     expect(parseAllUsage({ devices: 'x', needsNotice: true })).toBeNull();
+  });
+  it('enabled 를 그대로 읽고, 없으면 모름이다. 꺼진 서버에서는 새로고침이 없다', () => {
+    const d = [dev('d1', { refresh: { state: 'done', startedAt: null, endsAt: null } })];
+    const { enabled: _, ...old } = payload(d);
+    expect([read(d), read(d, { enabled: false }), parseAllUsage(old)!].map((u) => [u.enabled, u.canRefresh, u.devices[0]!.refresh?.state ?? null])).toEqual([[true, true, 'done'], [false, false, null], [null, true, 'done']]);
+  });
+  it('이 기기의 실패 낱말을 서버의 낱말로 바꾼다', () => {
+    expect(['unauthorized', 'no-credentials', 'http-429', 'timeout', 'network', 'cli-error', 'http-500', null].map(localFailure)).toEqual(['signed_out', 'signed_out', 'rate_limited', 'timeout', 'network', 'other', 'other', null]);
   });
   it('이상한 칸은 버리고 나머지를 읽는다 — %는 0~100 으로 자른다', () => {
     const u = read([{ nope: 1 }, dev('d1', { pools: [pool('c1', 'work', [acct('a', { session: 250 }), { label: 'x' }])] })]);

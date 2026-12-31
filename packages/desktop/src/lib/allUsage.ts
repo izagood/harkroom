@@ -47,6 +47,8 @@ export interface UsageDevice {
   pools: UsagePool[];
 }
 export interface AllUsage {
+  /** 이 서버에서 기능이 켜졌는가. `null` = 이 칸을 모르는 옛 서버라 알 수 없다. */
+  enabled: boolean | null;
   devices: UsageDevice[];
   /** 올리기 전 안내를 아직 확인하지 않았다. 기능이 꺼진 서버는 언제나 거짓이다. */
   needsNotice: boolean;
@@ -84,16 +86,18 @@ export function parseAllUsage(raw: unknown): AllUsage | null {
   const o = obj(raw);
   if (!o || !Array.isArray(o.devices) || typeof o.needsNotice !== 'boolean') return null;
   const rows = objs(o.devices);
+  const enabled = typeof o.enabled === 'boolean' ? o.enabled : null;
   return {
+    enabled,
     needsNotice: o.needsNotice,
-    canRefresh: rows.some((d) => 'refresh' in d),
+    canRefresh: enabled !== false && rows.some((d) => 'refresh' in d),
     now: time(o.now),
     devices: rows.flatMap((d) => {
       const id = text(d.operatorId);
       if (!id) return [];
       return [{
         id, name: text(d.label) ?? text(d.name) ?? '', online: d.online === true, upload: d.upload !== false,
-        canReport: typeof d.canReport === 'boolean' ? d.canReport : null, refresh: refreshOf(d.refresh),
+        canReport: typeof d.canReport === 'boolean' ? d.canReport : null, refresh: enabled === false ? null : refreshOf(d.refresh),
         pools: objs(d.pools).flatMap((p) => {
           const credentialId = text(p.credentialId);
           const pool = text(p.pool);
@@ -119,6 +123,8 @@ export function parseAllUsage(raw: unknown): AllUsage | null {
 
 /** 겹치면 앞선 것 하나만 적는다: 로그인 풀림 → 다 씀 → 옛 값 → 곧 참 → 여유. */
 export type UsageStatus = 'available' | 'near' | 'full' | 'stale' | 'unknown' | 'signedOut';
+/** 화면에 적는 상태. 「확인 필요」는 이 기기에서 사용량 조회만 거절된 계정이다 — 로그인이 풀렸다고 단정하지 않는다. */
+export type ShownStatus = UsageStatus | 'check';
 export interface Verdict { status: UsageStatus; /** 곧 참·다 씀이 풀리는 때. 하나라도 모르면 null. */ until: number | null }
 
 /** 초기화 시각이 **지났을 때만** 참이다. 시각을 모르는 것은 지난 것이 아니다. */
@@ -137,6 +143,14 @@ export function judge(limits: readonly UsageLimit[], readAt: number | null, sign
   const near = live.filter((l) => l.percent >= USAGE_NEAR);
   if (near.length > 0) return { status: 'near', until: until(near) };
   return { status: 'available', until: null };
+}
+
+/** 이 기기의 실패 낱말 → 서버의 낱말. 오퍼레이터가 올릴 때 바꾸는 규칙(`usage_upload.rs` 의 `failure_word`)과 같다. */
+export function localFailure(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw === 'unauthorized' || raw === 'no-credentials') return 'signed_out';
+  if (raw === 'http-429') return 'rate_limited';
+  return raw === 'timeout' || raw === 'network' ? raw : 'other';
 }
 
 /** 이 기기가 직접 잰 값 → 같은 모양. */

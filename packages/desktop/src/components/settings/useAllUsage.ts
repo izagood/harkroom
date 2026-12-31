@@ -156,7 +156,15 @@ export function useAllUsage(): AllUsageState {
 
   const setUpload = async (id: string, on: boolean) => {
     const mine = scope.current;
-    await apiOf()!.setUsageUpload(id, on);
+    try {
+      await apiOf()!.setUsageUpload(id, on);
+    } catch (e) {
+      if (mine !== scope.current) return;
+      // 서버는 바꿨는데 답만 끊겼을 수 있다 — 한 번 다시 읽고 판단한다.
+      const after = await read();
+      if (mine === scope.current && after?.devices.find((x) => x.id === id)?.upload !== on) throw e;
+      return;
+    }
     patch(mine, (d) => ({ ...d, usage: d.usage && { ...d.usage, devices: d.usage.devices.map((x) => (x.id === id ? { ...x, upload: on } : x)) } }));
     if (mine === scope.current) void read();
   };

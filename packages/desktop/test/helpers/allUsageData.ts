@@ -15,4 +15,4 @@ export const pool = (credentialId: string, name: string, accounts: unknown[], ac
 export const dev = (operatorId: string, o: Record<string, unknown> = {}) => ({
   operatorId, name: operatorId, label: null, lastSeenAt: iso(-1), online: true, upload: true, canReport: true, refresh: null, pools: [], ...o,
 });
-export const payload = (devices: unknown[], o: Record<string, unknown> = {}) => ({ devices, needsNotice: false, now: iso(0), ...o });
+export const payload = (devices: unknown[], o: Record<string, unknown> = {}) => ({ devices, enabled: true, needsNotice: false, now: iso(0), ...o });

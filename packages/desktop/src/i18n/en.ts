@@ -4738,6 +4738,7 @@ export const en = {
   'aiConn.makeDefaultAria': "{name} — Make default",
   'aiConn.accounts': { one: "{count} account", other: "{count} accounts" },
   'aiConn.signedOutCount': { one: "{count} signed out", other: "{count} signed out" },
+  'aiConn.checkCount': { one: "{count} to check", other: "{count} to check" },
   'aiConn.devices': "Devices: {names}",
   'aiConn.thisDevice': "this device",
   'aiConn.unnamedDevice': "unnamed device",

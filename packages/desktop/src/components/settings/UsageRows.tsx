@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import type { Translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/useT';
-import { isReset, USAGE_NEAR, type UsageDevice, type UsageLimit, type UsageSource, type UsageStatus, type Verdict } from '../../lib/allUsage';
+import { isReset, USAGE_NEAR, type UsageDevice, type UsageLimit, type UsageSource, type ShownStatus, type UsageStatus, type Verdict } from '../../lib/allUsage';
 import type { MessageKey } from '../../i18n/en';
 
 const GRID = '@2xl:grid-cols-[minmax(7rem,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_7rem_2.75rem]';
@@ -33,24 +33,25 @@ const FAIL: Record<string, MessageKey> = {
 };
 export const failText = (word: string, t: Translate): string => t(Object.hasOwn(FAIL, word) ? FAIL[word]! : 'allUsage.fail.other');
 
-const STATUS: Record<UsageStatus, { icon: string; key: MessageKey; tone: string }> = {
+const STATUS: Record<ShownStatus, { icon: string; key: MessageKey; tone: string }> = {
   available: { icon: '✓', key: 'allUsage.status.available', tone: 'text-state-active' },
   near: { icon: '!', key: 'allUsage.status.near', tone: 'text-warning' },
   full: { icon: '✕', key: 'allUsage.status.full', tone: 'text-warning' },
   signedOut: { icon: '⏻', key: 'allUsage.status.signedOut', tone: 'text-warning' },
+  check: { icon: '⏻', key: 'claudeAccounts.signedOut.chipCheck', tone: 'text-warning' },
   stale: { icon: '◷', key: 'allUsage.status.stale', tone: 'text-fg-muted' },
   unknown: { icon: '?', key: 'allUsage.status.unknown', tone: 'text-fg-muted' },
 };
 
-export function StatusWord({ status, word, children }: { status: UsageStatus; /** 상태 이름 대신 적을 말. */ word?: string; children?: ReactNode }) {
+export function StatusWord({ status, children }: { status: ShownStatus; children?: ReactNode }) {
   const t = useT();
   const s = STATUS[status];
-  return <span className={`whitespace-nowrap text-meta font-semibold ${s.tone}`}><span aria-hidden="true">{s.icon} </span>{word ?? t(s.key)}{children}</span>;
+  return <span className={`whitespace-nowrap text-meta font-semibold ${s.tone}`}><span aria-hidden="true">{s.icon} </span>{t(s.key)}{children}</span>;
 }
 
 /** 맨 위 요약 — 상태마다 몇 개인가. 없는 상태는 적지 않는다. */
-export function StatusCounts({ statuses }: { statuses: readonly UsageStatus[] }) {
-  const shown = (['available', 'near', 'full', 'signedOut'] as const).map((s) => ({ s, n: statuses.filter((x) => x === s).length })).filter((x) => x.n > 0);
+export function StatusCounts({ statuses }: { statuses: readonly ShownStatus[] }) {
+  const shown = (['available', 'near', 'full', 'signedOut', 'check'] as const).map((s) => ({ s, n: statuses.filter((x) => x === s).length })).filter((x) => x.n > 0);
   if (shown.length === 0) return null;
   return <p data-testid="usage-counts" className="mb-3 flex flex-wrap gap-x-4 gap-y-1">{shown.map(({ s, n }) => <StatusWord key={s} status={s}> {n}</StatusWord>)}</p>;
 }
@@ -90,10 +91,9 @@ function LimitBar({ limit, now, stale }: { limit: UsageLimit; now: number; stale
   );
 }
 
-export interface UsageLineProps extends Verdict {
+export interface UsageLineProps extends Omit<Verdict, 'status'> {
   testId?: string;
-  /** 상태 이름 대신 적을 말(「확인 필요」). 기호는 상태의 것이다. */
-  statusWord?: string;
+  status: ShownStatus;
   name: ReactNode;
   /** 읽어 주는 이름이자 말풍선 제목. */
   title: string;
@@ -158,7 +158,7 @@ export function UsageLine(p: UsageLineProps) {
           {p.side && <div className="break-keep text-meta text-fg-muted">{p.side}</div>}
         </div>
         <div className="flex flex-col items-end @2xl:order-2 @2xl:items-start">
-          {p.busy ? <span className="whitespace-nowrap text-meta font-semibold text-state-active"><span aria-hidden="true">◌ </span>{t('allUsage.reading')}</span> : <StatusWord status={p.status} word={p.statusWord} />}
+          {p.busy ? <span className="whitespace-nowrap text-meta font-semibold text-state-active"><span aria-hidden="true">◌ </span>{t('allUsage.reading')}</span> : <StatusWord status={p.status} />}
           {!p.busy && p.until !== null && <span className="text-meta text-fg-muted">{t('allUsage.until', { time: at(p.until) })}</span>}
           {!p.busy && p.status === 'stale' && p.readAt !== null && <span className="text-meta text-fg-muted">{at(p.readAt)}</span>}
         </div>
@@ -188,7 +188,7 @@ export function UsageLine(p: UsageLineProps) {
 }
 
 /** 연결 머리의 기기들 — 이 기기 ●, 올리는 기기 ▭, 끊김·올리기 꺼짐 ○(점선), 새로고침 중 ◌, 새로 못 읽음 ✕. */
-export function DeviceChips({ devices, here, now, failed }: { devices: readonly UsageDevice[]; here: string | null; now: number; failed: ReadonlySet<string> }) {
+export function DeviceChips({ devices, here, now, failed, uploads }: { devices: readonly UsageDevice[]; here: string | null; now: number; failed: ReadonlySet<string>; /** 올리는 기능이 켜진 서버인가. 꺼졌으면 스위치도 없으므로 「올리기 꺼짐」을 말하지 않는다. */ uploads: boolean }) {
   const t = useT();
   const locale = useLocale();
   const chip = 'inline-flex max-w-full items-center gap-1 rounded-row border px-1.5 text-meta [overflow-wrap:anywhere]';
@@ -197,7 +197,7 @@ export function DeviceChips({ devices, here, now, failed }: { devices: readonly 
       {devices.map((d) => {
         const mine = d.id === here;
         const name = deviceName(d, here, t);
-        const off = !d.upload || d.refresh?.state === 'off';
+        const off = uploads && (!d.upload || d.refresh?.state === 'off');
         const reads = d.pools.flatMap((p) => p.accounts).map((a) => a.readAt).filter((x) => x !== null);
         if (mine) return (
           <span key={d.id} className="contents">
@@ -216,7 +216,7 @@ export function DeviceChips({ devices, here, now, failed }: { devices: readonly 
 }
 
 /** 「여유 1/3」. 값을 아는 계정이 하나도 없으면 다 쓴 것처럼 읽히므로 적지 않는다. */
-export function PoolAvailable({ statuses }: { statuses: readonly UsageStatus[] }) {
+export function PoolAvailable({ statuses }: { statuses: readonly ShownStatus[] }) {
   const t = useT();
   if (statuses.every((s) => s === 'unknown')) return null;
   return <span data-testid="usage-available" className="whitespace-nowrap text-meta text-fg-muted">{t('allUsage.available', { m: statuses.filter((s) => s === 'available').length, n: statuses.length })}</span>;
