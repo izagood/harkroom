@@ -144,6 +144,7 @@ async fn gate(st: &AppState, req: Request) -> Result<(Body, Editor, Parts), Resp
 
 /// 살아 있는 역할이 팀으로 쓰는 묶음은 로그인한 사람만 고친다 — `channel.manage` 를 받은 에이전트와 토큰은 403. 바꾸는 트랜잭션의 첫
 /// 일로 부른다: 역할을 맡기는 쪽과 같은 잠금을 잡은 뒤에 본다.
+#[allow(clippy::result_large_err)]
 async fn role_guard(
     tx: &mut PgConnection,
     who: &Editor,

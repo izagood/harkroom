@@ -3,7 +3,7 @@
  *
  * 고치고 거두는 버튼은 서버가 준 값(`canEdit`·`canRevoke`)으로만 선다. 못 읽은 것을 「역할이 없다」로 그리지 않는다.
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { AgentView, RoleAnswer, RoleView } from '@harkroom/shared';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
@@ -31,6 +31,9 @@ export function RoleSection({ agent, state, reload, onAnswer, onDirty, disabled 
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<RoleFailure | null>(null);
+  // 폼을 연 채 다시 읽기가 실패해도 앞의 답으로 폼과 쓰던 글을 둔다. 저장이 어긋나는 것은 서버가 `seen` 으로 막는다.
+  const [last, setLast] = useState<RoleAnswer | null>(null);
+  useEffect(() => { if (state.kind === 'ready') setLast(state.answer); }, [state]);
   // 처음 읽는 동안은 그리지 않는다 — 길이 없는 서버인지 아직 모른다.
   if (state.kind === 'off' || state.kind === 'checking') return null;
 
@@ -38,6 +41,7 @@ export function RoleSection({ agent, state, reload, onAnswer, onDirty, disabled 
   const day = (iso: string) => new Date(iso).toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' });
   const answer = state.kind === 'ready' ? state.answer : null;
   const role = answer?.role ?? null;
+  const shown = answer ?? last;
   const open = (mode: RoleFormMode) => { setFailure(null); setForm(mode); };
   const revoke = async () => {
     setBusy(true); setFailure(null);
@@ -71,22 +75,22 @@ export function RoleSection({ agent, state, reload, onAnswer, onDirty, disabled 
       {answer && !role && !form && (
         <div data-testid="role-none" className="mt-2">
           <p className="text-sub font-semibold text-fg">{t('role.none')}</p>
-          <p className="text-meta text-fg-muted">{t('role.noneHint')}</p>
+          <p className="text-meta text-fg-muted">{t('role.noneHint')}{!answer.canEdit && ` ${t('role.noneOwnerOnly')}`}</p>
           {answer.last && <p data-testid="role-last" className="mt-1 text-meta text-fg-muted">{t(answer.last.reason === 'owner_changed' ? 'role.last.owner' : 'role.last.revoked', { who: who(answer.last.closedBy), day: day(answer.last.closedAt) })}</p>}
         </div>
       )}
       {role && !form && (
         <div className="mt-2 flex flex-col gap-2">
           {role.stopped && <Note tone="warn" testId="role-stopped"><b>{t('role.stopped')}</b> {t(STOPPED_TEXT[role.stopped], { who: who(role.grantedBy) })}</Note>}
-          {role.instructionsChanged && !role.stopped && <Note tone="warn" testId="role-instructions-changed"><b>{t('role.instructionsChanged')}</b> {t('role.instructionsChangedHint')}</Note>}
+          {role.instructionsChanged && !role.stopped && <Note tone="warn" testId="role-instructions-changed"><b>{t('role.instructionsChanged')}</b> {t('role.instructionsChangedHint')}{answer!.canEdit && ` ${t('role.instructionsChangedClear')}`}</Note>}
           {role.stopped ? (
             <details><summary className="cursor-pointer text-meta text-fg-muted">{t('role.stopped.show')}</summary><div className="mt-2"><RoleRows role={role} connectors={answer!.connectors} /></div></details>
           ) : <RoleRows role={role} connectors={answer!.connectors} />}
           <p data-testid="role-by" className="text-meta text-fg-muted">{t('role.by', { who: who(role.grantedBy), day: day(role.grantedAt) })}</p>
         </div>
       )}
-      {answer && form && (
-        <RoleForm agent={agent} answer={answer} mode={form} onDirty={onDirty} onCancel={() => setForm(null)}
+      {shown && form && (
+        <RoleForm agent={agent} answer={shown} mode={form} onDirty={onDirty} onCancel={() => setForm(null)}
           onReload={() => { setForm(null); void reload(); }} onSaved={(a) => { setForm(null); onAnswer(a); }} />
       )}
       {asking && (

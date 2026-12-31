@@ -85,6 +85,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
   // 폼은 열 때의 답으로 시작한다 — 그 뒤 다시 읽어도 쓰던 것을 바꾸지 않는다. 그사이 바뀐 역할은 서버가 `seen` 으로 막는다.
   const [{ role, draft, connectors }] = useState(answer);
   const hiddenConnectors = answer.hiddenConnectors;
+  const emptyText = t(mode === 'edit' ? 'role.emptyEdit' : 'role.empty');
   const agents = Object.values(accounts).filter((a) => a.kind === 'agent' && !a.deleted && a.id !== agent.id)
     .sort((a, b) => a.handle.localeCompare(b.handle)).map((a) => ({ id: a.id, name: `@${a.handle}` }));
   const keep = mode === 'edit' ? role : null;
@@ -99,6 +100,9 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
   const [starts, setStarts] = useState<RoleStart[]>(role?.starts ?? []);
   const [accept, setAccept] = useState<RoleAccept | null>(keep?.acceptFrom ?? null);
   const [acceptAgentIds, setAcceptAgentIds] = useState(keep ? keep.acceptAgentIds.filter((id) => agents.some((a) => a.id === id)) : []);
+  // 저장된 것 가운데 이 폼이 보낼 수 없는 것 — 말없이 빼지 않고 수를 적는다. 열 때의 답으로 센다(고치기에서만).
+  const droppedConnectors = keep ? keep.hiddenConnectors + keep.connectorIds.filter((id) => !connectors.some((c) => c.id === id)).length : 0;
+  const [droppedAgents] = useState(keep ? keep.acceptAgentIds.filter((id) => !agents.some((a) => a.id === id)).length : 0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<RoleFailure | null>(null);
 
@@ -176,7 +180,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
           <Chosen ids={channelIds} nameOf={channelName} busy={busy} add={t('role.channel.add')} label={t('role.channel.add')} onChange={setChannelIds}
             options={channels.filter((c) => c.kind === 'standard' && !c.archivedAt).map((c) => ({ id: c.id, name: `#${c.name}` }))} />
           {hidden > 0 && <p data-testid="role-hidden" className={hint}>{t(role ? 'role.channel.hiddenEdit' : 'role.channel.hiddenDraft', { n: hidden })}</p>}
-          {channelIds.length === 0 && <p className={hint}>{t('role.empty')}</p>}
+          {channelIds.length === 0 && <p className={hint}>{emptyText}</p>}
         </Line>
         <Line label={t('role.repos')} from={!role && draft && draft.repos.length > 0 ? t('role.from.recent') : undefined}>
           <Chosen ids={repos} nameOf={(r) => r} busy={busy} add="" label="" options={[]} onChange={setRepos} />
@@ -185,7 +189,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addRepo(); } }} />
             <ActionButton size="sm" disabled={busy || !isRepoName(typed)} onClick={addRepo}>{t('role.repo.add')}</ActionButton>
           </div>
-          {repos.length === 0 && <p className={hint}>{t('role.empty')}</p>}
+          {repos.length === 0 && <p className={hint}>{emptyText}</p>}
         </Line>
         <Line label={t('role.connectors')} from={connectors.length > 0 ? t('role.from.you') : undefined}>
           {connectors.length === 0 ? hiddenConnectors === 0 && <p className={hint}>{t('role.connectors.none')}</p> : (
@@ -193,12 +197,16 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
               <div className="flex min-w-0 flex-wrap gap-1.5">
                 {connectors.map((c) => check(c.name, connectorIds.includes(c.id), () => setConnectorIds(flip(connectorIds, c.id)), c.id))}
               </div>
-              {connectorIds.length === 0 && <p className={hint}>{t('role.empty')}</p>}
+              {connectorIds.length === 0 && <p className={hint}>{emptyText}</p>}
             </>
           )}
           {hiddenConnectors > 0 && <p data-testid="role-hidden-connectors" className={hint}>{t('role.connectors.hidden', { n: hiddenConnectors })}</p>}
-          {mode === 'again' && role && role.connectorIds.length > 0 && (
-            <p data-testid="role-old-connectors" className={hint}>{t('role.before', { what: role.connectorIds.map((id) => connectors.find((c) => c.id === id)?.name ?? t('role.connector.gone')).join(', ') })}</p>
+          {droppedConnectors > 0 && <p data-testid="role-dropped-connectors" className={hint}>{t('role.connectors.dropped', { n: droppedConnectors })}</p>}
+          {mode === 'again' && role && role.connectorIds.length + role.hiddenConnectors > 0 && (
+            <p data-testid="role-old-connectors" className={hint}>{t('role.before', { what: [
+              ...role.connectorIds.map((id) => connectors.find((c) => c.id === id)?.name ?? t('role.connector.gone')),
+              ...(role.hiddenConnectors > 0 ? [t('role.connectors.hiddenRead', { n: role.hiddenConnectors })] : []),
+            ].join(', ') })}</p>
           )}
         </Line>
       </Part>
@@ -226,6 +234,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
             <Chosen ids={acceptAgentIds} nameOf={(id) => agents.find((a) => a.id === id)?.name ?? t('role.agent.gone')} options={agents} busy={busy}
               add={t('role.agent.add')} label={t('role.agent.add')} onChange={setAcceptAgentIds} />
           )}
+          {accept === 'listed' && droppedAgents > 0 && <p data-testid="role-dropped-agents" className={hint}>{t('role.agent.dropped', { n: droppedAgents })}</p>}
           {mode === 'again' && role && <p data-testid="role-old-accept" className={hint}>{t('role.before', { what: acceptText(role) })}</p>}
         </Line>
       </Part>
@@ -238,7 +247,7 @@ export function RoleForm({ agent, answer, mode, onSaved, onReload, onCancel, onD
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3">
         <p data-testid="role-form-sum" className="min-w-0 flex-1 basis-52 text-meta text-fg-muted">
-          {missing ? t(missing) : accept === null && <><b className="text-warning">! {t('role.accept.unset')}</b> {t('role.accept.unsetSave')}</>}
+          {missing ? t(missing) : accept === null && <><b className="text-warning">! {t('role.accept.unset')}</b> {t(mode === 'edit' ? 'role.accept.unsetSaveEdit' : 'role.accept.unsetSave')}</>}
         </p>
         <ActionButton disabled={busy} onClick={onCancel}>{t('role.cancel')}</ActionButton>
         <ActionButton variant="primary" data-testid="role-form-save" busy={busy} disabled={missing !== null} onClick={() => { void submit(); }}>

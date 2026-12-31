@@ -90,7 +90,13 @@ describe('읽기', () => {
     expect(screen.getByTestId('role-open').textContent).toBe('다시 맡기기');
     cleanup();
     ready({ role: role({ instructionsChanged: true }) });
-    expect(screen.getByTestId('role-instructions-changed')).toBeTruthy();
+    expect(screen.getByTestId('role-instructions-changed').textContent).toContain('그대로 맞으면 [고치기]를 열어 저장한다.');
+    cleanup();
+    ready({ role: role({ instructionsChanged: true }), canEdit: false });
+    expect(screen.getByTestId('role-instructions-changed').textContent).not.toContain('[고치기]');
+    cleanup();
+    ready({ canEdit: false });
+    expect(screen.getByTestId('role-none').textContent).toContain('맡기는 것은 책임자만 한다.');
     cleanup();
     ready({ last: { closedBy: OWNER, closedAt: '2026-01-06T00:00:00Z', reason: 'revoked' } });
     expect(screen.getByTestId('role-last').textContent).toContain('@alice');
@@ -198,6 +204,36 @@ describe('고치기와 다시 맡기기', () => {
     fireEvent.click(save());
     await waitFor(() => expect(put).toHaveBeenCalled());
     expect(sent()).toMatchObject({ seen: 3, groupId: 'grp-1', connectorIds: ['k-1'], starts: ['schedule'], acceptFrom: 'team_members' });
+  });
+  it('저장하면 빠지는 연결과 지워진 에이전트를 수로 말한다', async () => {
+    ready({ role: role({ connectorIds: ['k-1', 'k-gone'], hiddenConnectors: 2, acceptFrom: 'listed', acceptAgentIds: ['agent-2', 'agent-gone'] }), draft: null, hiddenConnectors: 2 });
+    open();
+    expect(screen.getByTestId('role-dropped-connectors').textContent).toBe('지금 쓸 수 없거나 볼 수 없는 연결 3곳은 저장하면 빠진다.');
+    expect(screen.getByTestId('role-dropped-agents').textContent).toBe('지워진 에이전트 1개는 저장하면 빠진다.');
+    fireEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(sent()).toMatchObject({ connectorIds: ['k-1'], acceptAgentIds: ['agent-2'] });
+    cleanup();
+    ready({ role: role(), draft: null, hiddenConnectors: 1 });
+    open();
+    expect(screen.queryByTestId('role-dropped-connectors')).toBeNull();
+    expect(screen.queryByTestId('role-dropped-agents')).toBeNull();
+  });
+  it('폼을 연 채 다시 읽기가 실패해도 폼과 쓰던 글이 남는다', async () => {
+    const view = ready({ role: role(), draft: null });
+    const again = (state: RoleState) => view.rerender(<RoleSection agent={agent} state={state} reload={reload} onAnswer={onAnswer} onDirty={onDirty} />);
+    open();
+    fireEvent.change(screen.getByLabelText('맡은 일'), { target: { value: 'New job' } });
+    again({ kind: 'error' });
+    expect((screen.getByLabelText('맡은 일') as HTMLTextAreaElement).value).toBe('New job');
+    again({ kind: 'ready', answer: answer({ role: role({ version: 4 }), draft: null }) });
+    expect((screen.getByLabelText('맡은 일') as HTMLTextAreaElement).value).toBe('New job');
+    fireEvent.click(save());
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(sent()).toMatchObject({ seen: 3, duty: 'New job' });
+    cleanup();
+    show({ kind: 'error' });
+    expect(screen.getByTestId('role-error')).toBeTruthy();
   });
   it('다시 맡길 때 접속할 곳과 넘긴 일은 참고로만 보이고 새로 고르게 한다', async () => {
     ready({ role: role({ stopped: 'granter_guest' }), draft: null });
