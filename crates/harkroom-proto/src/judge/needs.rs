@@ -23,7 +23,14 @@ use std::num::NonZeroU64;
 
 /// 이보다 긴 줄은 읽지 않고 모르는 것으로 센다.
 const MAX_LINE: usize = 64 * 1024;
+/// 명령 안의 명령을 읽는 깊이.
 const MAX_DEPTH: usize = 4;
+/// 줄 하나에서 읽는 명령의 수. 넘으면 나머지는 읽지 않고 모르는 것으로 센다.
+const MAX_COMMANDS: usize = 1_000;
+/// 그 명령들의 낱말을 더한 수. 보통의 줄은 [`MAX_LINE`] 안에서 이 수에 닿지 않는다.
+const MAX_WORDS: usize = 40_000;
+/// 줄 하나를 읽으며 훑는 글의 바이트를 더한 값. 보통의 줄은 이 값에 닿지 않는다.
+const MAX_READ: usize = 1024 * 1024;
 /// 목적지의 수와 KiB 의 상한 — 넘으면 이 값으로 적는다.
 const MAX_HOSTS: u32 = 1_000;
 const MAX_KIB: u64 = 1 << 30;
@@ -245,6 +252,9 @@ pub fn needs(line: &str) -> (Needs, Vec<SentFile>) {
     let mut r = Reader {
         n: Needs::default(),
         files: Vec::new(),
+        commands: 0,
+        words: 0,
+        read: 0,
     };
     if line.len() > MAX_LINE {
         r.n.blind = true;
@@ -258,12 +268,28 @@ pub fn needs(line: &str) -> (Needs, Vec<SentFile>) {
 struct Reader {
     n: Needs,
     files: Vec<SentFile>,
+    /// 지금까지 읽은 명령의 수.
+    commands: usize,
+    /// 그 명령들의 낱말을 더한 수.
+    words: usize,
+    /// 지금까지 훑은 글의 바이트.
+    read: usize,
 }
 
 impl Reader {
+    /// 이 글을 훑어도 되나. 안 되면 모르는 것으로 적는다.
+    fn may_read(&mut self, text: &str) -> bool {
+        self.read = self.read.saturating_add(text.len());
+        self.n.blind |= self.spent();
+        !self.spent()
+    }
+
     fn line(&mut self, line: &str, depth: usize) {
         if depth > MAX_DEPTH {
             self.n.blind = true;
+            return;
+        }
+        if !self.may_read(line) {
             return;
         }
         let s = scan(line);
@@ -344,7 +370,19 @@ impl Reader {
         self.command(&p.words, p, depth);
     }
 
+    /// 줄 하나에서 읽을 만큼 읽었다.
+    fn spent(&self) -> bool {
+        self.commands > MAX_COMMANDS || self.words > MAX_WORDS || self.read > MAX_READ
+    }
+
     fn command(&mut self, mut words: &[Word], p: &Piece, depth: usize) {
+        self.commands += 1;
+        self.words += words.len();
+        self.read += words.iter().map(|w| w.text.len()).sum::<usize>();
+        if depth > MAX_DEPTH || self.spent() {
+            self.n.blind = true;
+            return;
+        }
         // 셸의 예약어·변수 앞붙임·감싸는 프로그램을 벗긴다.
         // 줄에 없는 낱말이 뒤에 더 붙는다.
         let mut more = false;
@@ -424,11 +462,14 @@ impl Reader {
             "find" => {
                 let runs = |a: &&str| matches!(*a, "-exec" | "-execdir" | "-ok" | "-okdir");
                 for (at, _) in args.iter().enumerate().filter(|(_, a)| runs(a)) {
+                    if self.spent() {
+                        break;
+                    }
                     let inner = &words[at + 1..];
                     let end = inner
                         .iter()
                         .position(|w| matches!(w.text.as_str(), ";" | "+"));
-                    self.command(&inner[..end.unwrap_or(inner.len())], p, depth);
+                    self.command(&inner[..end.unwrap_or(inner.len())], p, depth + 1);
                 }
             }
             "npx" | "uvx" | "bunx" => {
@@ -455,7 +496,7 @@ impl Reader {
                 self.n.links.insert(Link::Signed);
             }
             "kubectl" | "oc" | "helm" => {
-                let (link, reconciler) = cluster(base, words, p, more);
+                let (link, reconciler) = cluster(base, words, p, more, &mut |t| self.may_read(t));
                 self.n.links.extend(link);
                 let (from, runs) = fetched(base, words, more);
                 self.n.blind |= runs;
