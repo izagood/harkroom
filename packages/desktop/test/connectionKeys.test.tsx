@@ -435,6 +435,18 @@ describe('서버와 사람에 따라', () => {
     expect(half.textContent).toContain('이름 모르는 기기 (로그인 필요), 이름 모르는 기기');
   });
 
+  it('가진 기기에서 모두 사라진 연결은 「로그인 필요」가 아니라 가진 기기가 없다고 한다', async () => {
+    const row = (id: string, presence: NonNullable<ExecCredentialRow['presence']>): ExecCredentialRow => ({ id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'op-1', poolName: id, usable: true, mine: true, presence });
+    const gone = { operatorId: 'op-1', usable: 0, accounts: 0 };
+    setup({ execCredentials: vi.fn(async () => [row('away', [gone]), row('mixed', [gone, { operatorId: 'op-2', usable: 0, accounts: 1 }])]) });
+    const away = await screen.findByTestId('ai-remote-away');
+    expect(away.textContent).not.toContain('로그인 필요');
+    expect(away.textContent).toContain('지금 이 연결을 가진 기기가 없다');
+    expect(away.textContent).not.toContain('다른 기기에 있는 연결이다');
+    // 남은 기기가 모두 로그아웃이면 로그인이 필요하다 — 사라진 기기가 그것을 가리지 않는다.
+    expect(within(screen.getByTestId('ai-remote-mixed')).getByText('로그인 필요')).toBeTruthy();
+  });
+
   it('다른 기기에만 있는 연결은 내 것만 서고, 그 기기에서 실행할 명령을 준다', async () => {
     const row = (id: string, mine: boolean): ExecCredentialRow => ({ id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: 'op-1', poolName: id, usable: true, mine, presence: [] });
     const api = setup({ execCredentials: vi.fn(async () => [row('studio', true), row('theirs', false)]) });
