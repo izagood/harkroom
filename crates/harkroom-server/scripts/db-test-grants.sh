@@ -32,6 +32,7 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
 # 구독 사용량(340) — `provider_usage::PRIVILEGES`. 폐기 길 셋(기기 삭제·교체·계정 삭제)도 이 역할로 돈다.
 PROVIDER_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on provider_usage'
+  'select, insert on provider_usage_notice'
 )
 # API 키 사용량(345) — `key_usage::PRIVILEGES`. 측정 줄은 읽는 칸만 준다(적기는 시험이 서버의 길로 한다).
 KEY_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
@@ -469,6 +470,7 @@ TESTS=(
   pr_link
   pr_usable
   delegation_stuck
+  stalled_work
   failure_call
   failure_repeat
   setting_automation

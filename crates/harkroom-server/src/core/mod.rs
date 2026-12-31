@@ -4,6 +4,7 @@
 //! `credentials.ts`·`typing.ts`) · 이벤트 공급(outbox LISTEN → 프로세스 안 팬아웃, TS `eventBus.ts` 와 같은 순서·모양 검사).
 //! 에이전트 presence 는 TS `presence.ts` 가 폴마다 묶어 쓰는 `agent_presence`(C6c-1)를 읽어 스냅샷에 합친다.
 pub mod a2ui_check;
+pub mod a2ui_hint;
 pub mod account_delete;
 pub mod account_grant_give;
 pub mod account_grant_revoke;
@@ -316,6 +317,7 @@ pub mod settings_rest;
 pub mod shared_instructions;
 pub mod shared_instructions_apply;
 pub mod split_collect;
+pub mod stalled_work;
 pub mod step_up_end;
 pub mod step_up_open;
 pub mod step_work;

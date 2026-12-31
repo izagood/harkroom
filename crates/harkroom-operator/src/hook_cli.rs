@@ -222,51 +222,111 @@ pub fn guard_look(
     }
 }
 
-/// 쿠버네티스의 비밀(Secret)을 읽을 수 있는 명령인가. 확실하지 않으면 그렇다고 본다.
+/// 글자에서 `kubectl`·`oc` 뒤의 낱말들. 다른 프로그램의 하위 명령으로 불러도(`k3s kubectl …`) 찾는다.
+fn cluster_args<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let at = words.iter().position(|w| {
+        let program = w.rsplit(['/', '.']).next().unwrap_or("");
+        matches!(program, "kubectl" | "oc")
+    })?;
+    Some(&words[at + 1..])
+}
+
+/// `secrets` · `pods,secrets` · `secret/<이름>` · `secrets.v1.` — 종류 자리에 쓰는 꼴 전부.
+fn is_secret_kind(word: &str) -> bool {
+    word.split(',').any(|part| {
+        let kind = part.split(['/', '.']).next().unwrap_or("");
+        matches!(kind, "secret" | "secrets")
+    })
+}
+
+fn has_glob(s: &str) -> bool {
+    s.contains(['*', '?', '['])
+}
+
+/// 짧은 옵션 묶음(`-Rf`)에 `wanted` 가 있는가. 값을 받는 옵션 뒤는 그 값이라 보지 않는다(`-ojson`).
+fn short_has(word: &str, wanted: &[char]) -> bool {
+    let Some(short) = word.strip_prefix('-').filter(|s| !s.starts_with('-')) else {
+        return false;
+    };
+    for c in short.chars() {
+        if wanted.contains(&c) {
+            return true;
+        }
+        if matches!(c, 'n' | 'o' | 'l' | 's' | 'v') {
+            return false;
+        }
+    }
+    false
+}
+
+fn long_is(word: &str, names: &[&str]) -> bool {
+    word.strip_prefix("--")
+        .is_some_and(|l| names.contains(&l.split('=').next().unwrap_or("")))
+}
+
+/// 쿠버네티스의 비밀(Secret)이나 접속 정보를 낼 수 있는 명령인가. 확실하지 않으면 그렇다고 본다.
 ///
 /// 셸이 지우는 따옴표를 먼저 걷고 낱말로 나눈다(`"sec"rets` 도 `secrets` 다). 따옴표 안의 공백에서도 나뉘므로 더 넓게 걸린다.
-/// 파일로 고르기(`-f`·`-k`)와 와일드카드는 무엇을 읽는지 글자만으로 알 수 없어 막는다.
+/// 와일드카드는 셸이 파일 이름으로 펼쳐 어떤 낱말로도 바뀔 수 있어 막는다. `=` 뒤에만 있으면 앞 글자가 정해져 있어 둔다.
 fn reads_cluster_secret(cmd: &str) -> bool {
     let plain = cmd.replace(['"', '\''], "").to_lowercase();
     let words = js_words(&plain);
-    let Some((program, args)) = words.split_first() else {
+    let Some(args) = cluster_args(&words) else {
         return false;
     };
-    let program = program.rsplit('/').next().unwrap_or("");
-    if !matches!(program, "kubectl" | "oc") {
-        return false;
-    }
-    if !args
+    if args
         .iter()
-        .any(|w| matches!(*w, "get" | "view-last-applied"))
+        .any(|w| is_secret_kind(w) || has_glob(w.split('=').next().unwrap_or("")))
     {
-        return false;
+        return true;
     }
+    if args.contains(&"config")
+        && args.contains(&"view")
+        && args.iter().any(|w| long_is(w, &["raw"]))
+    {
+        return true;
+    }
+    // 객체를 내는 명령이 파일로 대상을 고르면 무엇을 읽는지 글자만으로 알 수 없다.
+    let prints_objects = args.iter().any(|w| {
+        matches!(*w, "get" | "view-last-applied" | "extract")
+            || short_has(w, &['o'])
+            || long_is(w, &["output", "template"])
+    });
     args.iter().enumerate().any(|(i, w)| {
-        if let Some(rest) = w.strip_prefix("--raw") {
-            let path = rest
-                .strip_prefix('=')
+        if long_is(w, &["raw"]) {
+            let path = w
+                .split_once('=')
+                .map(|(_, v)| v)
                 .or(args.get(i + 1).copied())
                 .unwrap_or("");
-            return path.contains("secret") || path.contains(['%', '*', '?', '[']);
+            return path.contains("secret") || path.contains('%') || has_glob(path);
         }
-        if let Some(long) = w.strip_prefix("--") {
-            let name = long.split('=').next().unwrap_or("");
-            return matches!(name, "filename" | "kustomize");
-        }
-        if let Some(short) = w.strip_prefix('-') {
-            // 값을 받는 짧은 옵션 뒤는 그 값이다(`-ojson`).
-            return short
-                .chars()
-                .take_while(|c| !matches!(c, 'n' | 'o' | 'l' | 's' | 'v'))
-                .any(|c| matches!(c, 'f' | 'k'));
-        }
-        // `pods,secrets` · `secret/<이름>` · `secrets.v1.` — 종류 자리의 꼴 전부.
-        w.split(',').any(|part| {
-            let kind = part.split(['/', '.']).next().unwrap_or("");
-            matches!(kind, "secret" | "secrets")
-        }) || (w.contains(['*', '?', '[']) && !w.contains('='))
+        prints_objects && (short_has(w, &['f', 'k']) || long_is(w, &["filename", "kustomize"]))
     })
+}
+
+/// 규칙의 앞부분이 비밀을 **종류 자리에** 적었는가. 네임스페이스 같은 옵션 값이 `secret` 인 것은 아니다.
+/// 여기서는 확실할 때만 참이다 — 모르는 옵션은 값을 받는 것으로 보고 다음 낱말을 건너뛴다.
+fn prefix_names_secret(prefix: &str) -> bool {
+    let plain = prefix.to_lowercase();
+    let words = js_words(&plain);
+    let Some(args) = cluster_args(&words) else {
+        return false;
+    };
+    let mut places = Vec::new();
+    let mut rest = args.iter();
+    while let Some(w) = rest.next() {
+        if !w.starts_with('-') {
+            places.push(*w);
+        } else if !w.contains('=') && !matches!(*w, "-a" | "--all-namespaces" | "--raw") {
+            rest.next();
+        }
+    }
+    match places.as_slice() {
+        ["config", "view", ..] => args.iter().any(|w| long_is(w, &["raw"])),
+        ["apply", "view-last-applied", kind, ..] | [_, kind, ..] => is_secret_kind(kind),
+        _ => false,
+    }
 }
 
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.
@@ -274,7 +334,7 @@ pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
     lane_bash_covered(rules, command, true)
 }
 
-/// `guard_secrets` 가 참이면 앞부분 규칙(`:*`)은 비밀을 읽는 명령을 열지 않는다. 규칙의 앞부분에 비밀이 이미 적혀 있거나 명령 전체를
+/// `guard_secrets` 가 참이면 앞부분 규칙(`:*`)은 비밀을 읽는 명령을 열지 않는다. 규칙의 앞부분이 비밀을 종류로 적었거나 명령 전체를
 /// 적은 규칙이면 소유자가 그것을 보고 승인한 것이라 그대로 연다.
 fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: bool) -> bool {
     let cmd = command.map(js_trim).unwrap_or("");
@@ -294,7 +354,7 @@ fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: boo
                     || cmd
                         .strip_prefix(prefix)
                         .is_some_and(|rest| rest.starts_with(' ')))
-                && (!reads_secret || reads_cluster_secret(prefix))
+                && (!reads_secret || prefix_names_secret(prefix))
             {
                 return true;
             }
@@ -711,6 +771,81 @@ mod tests {
             &named,
             Some("kubectl get secret -n demo one")
         ));
+    }
+
+    #[test]
+    fn cluster_secrets_stay_closed_under_wider_rules() {
+        let allowed = |rule: &str, cmd: &str| lane_bash_allowed(&rules(&[rule]), Some(cmd));
+        for (rule, cmd) in [
+            ("Bash(kubectl get:*)", "kubectl get -*"),
+            ("Bash(kubectl get:*)", "kubectl get --file*"),
+            ("Bash(kubectl get:*)", "kubectl get *=x.yaml"),
+            (
+                "Bash(kubectl -n secret get:*)",
+                "kubectl -n secret get secrets",
+            ),
+            (
+                "Bash(kubectl get -n secret:*)",
+                "kubectl get -n secret secrets",
+            ),
+            (
+                "Bash(kubectl get -f a.yaml:*)",
+                "kubectl get -f a.yaml -o yaml",
+            ),
+            ("Bash(k3s kubectl get:*)", "k3s kubectl get secrets"),
+            (
+                "Bash(/opt/bin/kubectl get:*)",
+                "/opt/bin/kubectl get secrets",
+            ),
+            ("Bash(oc extract:*)", "oc extract secret/one --to=-"),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label secret one a=b --dry-run=client -o yaml",
+            ),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label -f x.yaml a=b --dry-run=client -oyaml",
+            ),
+            ("Bash(kubectl --context c:*)", "kubectl --context c *"),
+            ("Bash(kubectl config view:*)", "kubectl config view --raw"),
+            (
+                "Bash(kubectl config view:*)",
+                "kubectl config view --minify --raw=true",
+            ),
+        ] {
+            assert!(!allowed(rule, cmd), "{rule} / {cmd}");
+        }
+        for (rule, cmd) in [
+            ("Bash(k3s kubectl get:*)", "k3s kubectl get pods -A"),
+            (
+                "Bash(kubectl config view:*)",
+                "kubectl config view --minify",
+            ),
+            (
+                "Bash(kubectl config view --raw:*)",
+                "kubectl config view --raw --minify",
+            ),
+            ("Bash(kubectl apply:*)", "kubectl apply -f x.yaml"),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label pods one a=b -o yaml",
+            ),
+            (
+                "Bash(kubectl -n demo get secret:*)",
+                "kubectl -n demo get secret one -o yaml",
+            ),
+            (
+                "Bash(kubectl get -A secrets:*)",
+                "kubectl get -A secrets -o name",
+            ),
+            (
+                "Bash(kubectl get -f a.yaml -o yaml)",
+                "kubectl get -f a.yaml -o yaml",
+            ),
+            ("Bash(ls:*)", "ls secrets *"),
+        ] {
+            assert!(allowed(rule, cmd), "{rule} / {cmd}");
+        }
     }
 
     #[test]

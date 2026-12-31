@@ -28,6 +28,7 @@ pub mod push;
 pub mod retention;
 pub mod scheduled;
 pub mod stale;
+pub mod stalled_work;
 pub mod switch_trial;
 pub mod thread_plan;
 pub mod thread_plan_auto;

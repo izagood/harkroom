@@ -4719,6 +4719,18 @@ async fn main() {
             ),
         }
     }
+    // 멈춘 일(344) — 표·권한이 없으면 스위치 `HARKROOM_STALLED_WORK` 를 켜도 적지 않는다.
+    if let Some(w) = &state.write {
+        use harkroom_server::core::stalled_work;
+        match write::missing_in(w, stalled_work::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => stalled_work::enable(),
+            Ok(m) => eprintln!("front: stalled work not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: stalled work not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 되풀이 실패 세기(315) — 표·권한이 없으면 스위치 `HARKROOM_FAILURE_REPEAT` 를 켜도 세지 않는다.
     if let Some(w) = &state.write {
         use harkroom_server::core::failure_repeat;
@@ -9027,6 +9039,8 @@ async fn spawn_loops(
     }
     // 막힘 훑기 — 권한과 스위치는 돌 때마다 `core::delegation_stuck::on` 이 본다. 꺼져 있으면 아무 문장도 돌지 않는다.
     delegation_stuck::spawn(gate.clone(), pool.clone());
+    // 멈춘 일 훑기 — 권한과 스위치는 돌 때마다 `core::stalled_work::on` 이 본다.
+    harkroom_server::loops::stalled_work::spawn(gate.clone(), pool.clone());
     // 되풀이 실패 훑기 — 권한과 스위치는 돌 때마다 `core::failure_repeat::on` 이 본다.
     harkroom_server::loops::failure_repeat::spawn(gate.clone(), pool.clone());
     // C5c-4 — event_outbox 정리(보존 5분이 지난 줄, 1분마다). 문지기 이름 `outbox.prune`.
@@ -9409,6 +9423,7 @@ mod loop_pool_tests {
             permission_expire::PERMISSION_EXPIRE_SWEEP_INTERVAL,
             delegation_deadline::DELEGATION_SWEEP_INTERVAL,
             delegation_stuck::DELEGATION_STUCK_INTERVAL,
+            stalled_work::STALLED_WORK_INTERVAL,
             failure_repeat::FAILURE_REPEAT_INTERVAL,
             outbox_prune::OUTBOX_PRUNE_INTERVAL,
             projection::POLL,
