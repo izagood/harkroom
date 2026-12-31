@@ -419,6 +419,85 @@ async fn old_runner_rows_are_filled_in_without_the_attempt_id() {
     assert!(v["keys"][0]["lastUsedAt"].is_string());
 }
 
+/// 보고는 임대가 끝나고 하루 안에 온 것만 센다. 끝은 끝낸 때와 만료 중 이른 쪽이고, 지난 기록을 채울 때도 같다.
+#[tokio::test]
+async fn reports_count_until_a_day_after_the_lease_ends() {
+    let Some(w) = world().await else { return };
+    let me = w.human("kl-me", "member").await;
+    let key = w.key(&me, "kl-key").await;
+    // (끝낸 때, 만료, 보고가 온 때, 세는가) — 모두 「몇 시간 전」이고 음수는 앞으로다.
+    let cases: [(Option<i32>, i32, i32, bool); 9] = [
+        (Some(50), 49, 50, true),    // 끝나자마자
+        (Some(50), 49, 51, true),    // 끝나기 전(다시 시도하기 전의 보고)
+        (Some(50), 49, 27, true),    // 23시간 뒤
+        (Some(50), 49, 25, false),   // 25시간 뒤
+        (None, -1, 1, true),         // 아직 도는 임대
+        (None, 50, 27, true),        // 끝냄 없이 만료되고 23시간 뒤
+        (None, 50, 25, false),       // 끝냄 없이 만료되고 25시간 뒤
+        (Some(26), 50, 25, false),   // 만료된 뒤에 끝낸 것은 만료부터 센다
+        (Some(480), 479, 480, true), // 스무 날 전 — 채우기
+    ];
+    let mut want = 0;
+    for (i, (ended, expires, at, counts)) in cases.into_iter().enumerate() {
+        let b = w.bot(&me, &format!("kl-bot{i}")).await;
+        let l = w.lease(&b, Some(&key), "20 days").await;
+        w.run(
+            "update secret_turn_lease set created_at = now() - interval '481 hours', \
+               ended_at = now() - nullif($2, '')::interval, expires_at = now() - $3::interval where id = $1::uuid",
+            &[
+                &l,
+                &ended.map(|h| format!("{h} hours")).unwrap_or_default(),
+                &format!("{expires} hours"),
+            ],
+        )
+        .await;
+        let n = 1i64 << i;
+        want += if counts { n } else { 0 };
+        w.report(
+            &b,
+            json!({ "model": "m", "input": n, "turnLeaseId": l, "attemptId": attempt(i as u32) }),
+            &format!("{at} hours"),
+        )
+        .await;
+    }
+    w.fold_all().await;
+    let v = w.mine("kl-me").await;
+    // 자리마다 다른 2의 거듭제곱이라 합만 봐도 무엇이 빠지고 더해졌는지 안다.
+    assert_eq!(v["keys"][0]["models"][0]["input"], json!(want), "{v}");
+}
+
+/// 한 번에 300줄까지만 접고, 나눠 접어도 한 줄도 빠지거나 겹치지 않는다.
+#[tokio::test]
+async fn a_long_backlog_is_folded_in_small_steps() {
+    let Some(w) = world().await else { return };
+    let me = w.human("ks-me", "member").await;
+    let b = w.bot(&me, "ks-bot").await;
+    let key = w.key(&me, "ks-key").await;
+    let l = w.lease(&b, Some(&key), "3 hours").await;
+    w.run(
+        "insert into measure_event (kind, account_id, value, detail, created_at) \
+         select 'turn.tokens', $1::uuid, 1, jsonb_build_object('model', 'm', 'input', 1, 'turnLeaseId', $2::text, \
+             'attemptId', gen_random_uuid()::text, 'credentialId', $3::text, 'credentialKind', 'key'), \
+           now() - interval '2 hours' + make_interval(secs => i) from generate_series(1, 700) i",
+        &[&b.id, &l, &key],
+    )
+    .await;
+    let mut steps = vec![];
+    let mut before = 0;
+    while fold(&w.write).await.unwrap() {
+        let sum: i64 = sqlx::query_scalar("select coalesce(sum(input), 0)::int8 from key_usage")
+            .fetch_one(&w.admin)
+            .await
+            .unwrap();
+        if sum > before {
+            steps.push(sum - before);
+        }
+        before = sum;
+    }
+    assert_eq!(before, 700, "{steps:?}");
+    assert!(steps.iter().all(|n| *n <= 300), "{steps:?}");
+}
+
 #[tokio::test]
 async fn made_up_model_names_do_not_grow_the_table() {
     let Some(w) = world().await else { return };
