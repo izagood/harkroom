@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::merge::ToolReply;
-use crate::tool_rules::{ExactCommandVerdict, validate_exact_command};
+use crate::tool_rules::{ExactCommandVerdict, trim_command, validate_exact_command};
 use crate::turn_command::COMMAND_CHECK_TOOL;
 use crate::turn_command_look::COMMAND_LOOK_TOOL;
 
@@ -337,7 +337,7 @@ pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
 /// `guard_secrets` 가 참이면 앞부분 규칙(`:*`)은 비밀을 읽는 명령을 열지 않는다. 규칙의 앞부분이 비밀을 종류로 적었거나 명령 전체를
 /// 적은 규칙이면 소유자가 그것을 보고 승인한 것이라 그대로 연다.
 fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: bool) -> bool {
-    let cmd = command.map(js_trim).unwrap_or("");
+    let cmd = command.map(trim_command).unwrap_or("");
     if cmd.is_empty() || has_shell_meta(cmd) {
         return false;
     }
@@ -346,9 +346,9 @@ fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: boo
         let Some(inner) = bash_inner(rule) else {
             continue;
         };
-        let inner = js_trim(inner);
+        let inner = trim_command(inner);
         if let Some(prefix) = inner.strip_suffix(":*") {
-            let prefix = js_trim(prefix);
+            let prefix = trim_command(prefix);
             if !prefix.is_empty()
                 && (cmd == prefix
                     || cmd
@@ -394,7 +394,7 @@ fn shell_or(rules: &[String], command: Option<&str>, otherwise: &'static str) ->
     if lane_bash_covered(rules, command, false) {
         // 규칙에는 맞는데 막혔다 — 까닭은 비밀뿐이다.
         LANE_HOOK_SECRET_REASON
-    } else if command.is_some_and(|c| has_shell_meta(js_trim(c))) {
+    } else if command.is_some_and(|c| has_shell_meta(trim_command(c))) {
         LANE_HOOK_SHELL_REASON
     } else {
         otherwise
@@ -617,6 +617,23 @@ mod tests {
         v["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .unwrap()
+    }
+
+    #[test]
+    fn only_what_a_shell_drops_is_trimmed_from_a_command() {
+        for r in [rules(&["Bash(make test)"]), rules(&["Bash(make test:*)"])] {
+            for same in ["make test", " \tmake test \n"] {
+                assert!(lane_bash_allowed(&r, Some(same)), "{same:?}");
+            }
+            for other in [
+                "make test\u{2028}",
+                "make test\u{a0}",
+                "make test\r",
+                "\u{feff}make test",
+            ] {
+                assert!(!lane_bash_allowed(&r, Some(other)), "{other:?}");
+            }
+        }
     }
 
     #[test]
