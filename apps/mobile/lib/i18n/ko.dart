@@ -920,23 +920,33 @@ class StringsKo implements Strings {
   @override
   String get agentsRunning => '지금 일하는 중';
   @override
-  String agentsRunningCount(int agents, int turns) => '에이전트 $agents개 · $turns건';
+  String agentsRunningCount(int agents, int turns, int threads) => '에이전트 $agents개 · $turns건 · 스레드 $threads개';
   @override
   String tabAgentsWorking(int count) => '에이전트 — $count건 일하는 중';
   @override
   String get tabAgentsUnknown => '에이전트 — 일하는 수 확인 안 됨';
   @override
-  String get agentsWaiting => '예약';
+  String get agentsWaiting => '기다리는 예약';
+  @override
+  String agentsWaitingCount(int count) => '$agentsWaiting $count';
+  @override
+  String get agentsWakeSoon => '곧';
+  @override
+  String get agentsUnderMinute => '1분 미만';
+  @override
+  String get agentsTitleLoading => '스레드 제목을 불러오는 중…';
+  @override
+  String get agentsTitleMissing => '제목을 불러오지 못한 스레드';
+  @override
+  String get agentsTitleNone => '제목 없는 스레드';
+  @override
+  String get agentsNoThread => '어느 스레드의 일인지 모른다';
   @override
   String get agentsAll => '에이전트 전체';
   @override
   String get agentsNoneRunning => '지금 일하는 에이전트가 없다.';
   @override
-  String get agentsRunningUnknown => '지금 일하는 에이전트를 확인하지 못했다.';
-  @override
-  String get agentsLoadFailed => '에이전트 상태를 읽지 못했다.';
-  @override
-  String get agentsMine => '내 것';
+  String get agentsLoadFailed => '불러오지 못했다';
   @override
   String get elsewhereWorking => '다른 스레드에서 일하는 중';
   @override
