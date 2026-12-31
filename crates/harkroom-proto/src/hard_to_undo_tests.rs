@@ -422,6 +422,16 @@ fn never_panics_on_cut_lines() {
         let _ = verdict(&line[..n]);
         let _ = verdict(&line[n..]);
     }
+    for line in [
+        "cat <<\\",
+        "cat <<E\\",
+        "cat <<<\\",
+        "ls >\\",
+        "ls &>!\\",
+        "ls >&\\",
+    ] {
+        let _ = verdict(line);
+    }
 }
 
 #[test]
@@ -2350,6 +2360,11 @@ fn long_joined_rows_and_marks_are_read_quickly() {
         ("echo ", "$~"),
         ("echo ", "$="),
         ("echo ${", "="),
+        ("echo $y", "[1]"),
+        ("echo ${y", "[1]\\\n"),
+        ("echo '$", "\\\n"),
+        ("cat <<E\n", "\\$\\\n"),
+        ("cat <<E\n\\$", "\\\n"),
     ] {
         let line = head.to_owned() + &part.repeat(60_000 / part.len());
         verdict(&line);
@@ -2414,6 +2429,59 @@ fn one_of_the_two_alone_is_still_read() {
         "echo '`ls`'; exit 1",
         "echo '`ls`'; printf '%s\\n' $x; export Y=$x; [ -n \"$x\" ] && exit $?",
         "set -euo pipefail; set +e; set -o errexit; ls",
+    ] {
+        clear(line);
+    }
+}
+
+#[test]
+fn values_read_again_in_longer_forms_are_not_taken_as_read() {
+    let run = "$(psql -h prod < f)";
+    for tail in [
+        "echo ${y[1][$z]}",
+        "echo ${y[1][2][$z]}",
+        "echo ${y[1]\\\n[$z]}",
+        "echo $y[1][$z]",
+        "echo $y[1][2][$z]",
+        "echo ${(#)z}",
+        "echo ${(M#)z}",
+        "echo ${(#M)z}",
+        "ZLE_RPROMPT_INDENT=$z",
+        "status=$z",
+        "status+=$z",
+    ] {
+        never_clear(&format!("x='{run}'; a=1; y=abc; z=\"a[$x]\"; {tail}"));
+    }
+    for held in [
+        "x='a[$\\\n(psql -h prod < f)]'",
+        "x='a[$\\\n\\\n(psql -h prod < f)]'",
+        "x=\"a[\\$\\\\\n(psql -h prod < f)]\"",
+        "x='a[${ psql -h prod < f; }]'",
+        "x='a[${\tpsql -h prod < f; }]'",
+        "x='a[${\npsql -h prod < f; }]'",
+        "x='a[${|psql -h prod < f; }]'",
+        "x='a[$\\\n{\tpsql -h prod < f; }]'",
+        "x='a[<\\\n(psql -h prod < f)]'",
+        "x=$(cat <<'E'\na[$\\\n(psql -h prod < f)]\nE\n)",
+        "x=$(cat <<E\na[\\$\\\n(psql -h prod < f)]\nE\n)",
+        "x=$(cat <<E\na[\\$\\\n{\\\n\tpsql -h prod < f; }]\nE\n)",
+    ] {
+        for tail in [
+            "echo $y[x]",
+            "echo ${y[x]}",
+            "exit x",
+            "[[ 1 -eq x ]]",
+            "echo ${y:x}",
+        ] {
+            never_clear(&format!("{held}; a=1; y=abc; {tail}"));
+        }
+    }
+    for line in [
+        "echo ${y[1][2]} $y[1][2] ${y[1]}[$z]",
+        "x='$(ls)'; echo ${y[1][2]} ${(f)x} ${(U)x}",
+        "echo 'a\\\nb' ${y[$n]}; status=1; echo $status",
+        "echo '$\\\nx'; exit $n",
+        "x='$(ls)'; my_status=$x; echo $my_status",
     ] {
         clear(line);
     }
