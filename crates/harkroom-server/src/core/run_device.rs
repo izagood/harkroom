@@ -114,6 +114,16 @@ pub const REACH_SQL: &str = "select o.id::text from operator o \
              or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
       order by 1";
 
+/// 책임자가 `$2` 였을 때 에이전트(`$1`)의 정의를 받았을 만한 기기와, 그것이 지금 책임자의 기기인가 — [`REACH_SQL`] 은 지금 책임자의 기기만 찾는다.
+pub const FORMER_SQL: &str = "select o.id::text, \
+             exists (select 1 from agent_config g where g.account_id = $1::uuid and g.owner_account_id = o.owner_account_id) \
+       from operator o \
+      where o.revoked_at is null \
+        and (o.owner_account_id = $2::uuid \
+             or exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = o.id) \
+             or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
+      order by 1";
+
 /// 허용 표(`agent_operator_allow al`) 자리에 끼우는 하위 질의 — 칸 이름이 같다(`agent_id`·`operator_id`).
 macro_rules! runs {
     ($which:literal) => {

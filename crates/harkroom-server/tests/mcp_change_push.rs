@@ -12,6 +12,7 @@
 //! - 멈춘 정의 읽기는 DB 에서도 끊긴다 — 버려진 읽기가 연결을 쥐고 남지 않는다.
 //! - 정의를 보낸 뒤 빠진 기기를 다시 읽지 못하면 조금 뒤 다시 읽어 거둔다.
 //! - 배정을 바꾸거나 지우는 요청이 저장 도중 끊겨도, 저장됐으면 기기에 간다.
+//! - 도는 기기를 줄에서 정하면, 책임자를 바꿀 때 옛 책임자의 기기에서 바로 거두고 중계도 끊는다. 읽지 못하면 그때의 책임자로 다시 판정한다.
 //! - 잇단 켬·끔에서 마지막에 받은 정의가 DB 와 같다.
 mod common;
 
@@ -21,7 +22,9 @@ use harkroom_server::auth::{AuthPools, hash_token};
 use harkroom_server::core::events::Hub;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
-use harkroom_server::core::{agent_create, agent_disable, gate_shadow};
+use harkroom_server::core::relay::RelayHub;
+use harkroom_server::core::relay_link::{LinkHooks, RelayLink, db_assign_check, set_process_link};
+use harkroom_server::core::{agent_create, agent_disable, gate_shadow, run_device};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -348,6 +351,142 @@ async fn devices_learn_mcp_toggles_without_a_restart() {
     w.patch(json!({ "mcpServers": [] })).await;
     assert!(moves(&mut one).await.is_empty());
     assert!(moves(&mut two).await.is_empty());
+}
+
+/// 허용 표를 잠시 치운다 — 옛 책임자의 기기를 찾는 읽기가 바로 실패한다.
+struct Hidden(PgPool);
+
+async fn hide_allow(pool: &PgPool) -> Hidden {
+    let sql = "alter table agent_operator_allow rename to agent_operator_allow_away";
+    run(pool, sql, &[]).await;
+    Hidden(pool.clone())
+}
+
+impl Hidden {
+    async fn back(self) {
+        let sql = "alter table agent_operator_allow_away rename to agent_operator_allow";
+        run(&self.0, sql, &[]).await;
+    }
+}
+
+/// 2.5초 조용해질 때까지 온 `unassign` 의 `drain` — 첫 다시 하기(2초)를 넘겨 기다린다.
+async fn drains(ws: &mut Ws) -> Vec<Value> {
+    let mut seen = Vec::new();
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(2500), ws.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+        if v["type"] == "unassign" {
+            seen.push(v["drain"].clone());
+        }
+    }
+    seen
+}
+
+/// 줄에서 정하면: 책임자가 바뀌면 옛 책임자의 기기에서 거두고, 이미 붙은 중계도 끊는다.
+#[tokio::test]
+async fn a_new_owner_takes_the_agent_off_the_former_devices() {
+    let Some(w) = world().await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let relay = RelayHub::new(None);
+    let link = RelayLink::spawn(
+        relay.clone(),
+        process_hub().unwrap(),
+        db_assign_check(w.pool.clone()),
+        LinkHooks::default(),
+    );
+    set_process_link(link);
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let started = json!({ "type": "runner.started", "runnerId": "r1", "agentId": w.bot, "pid": 1 });
+    let session = |sid: &str| {
+        json!({ "type": "session.started", "runnerId": "r1", "session": {
+            "sessionId": sid, "agentAccountId": w.bot, "channelId": "c1", "threadRootId": "t1",
+            "harness": "claude", "startedAt": "2026-12-31T00:00:00Z", "acceptsInput": true } })
+    };
+    say(&mut one, started.clone()).await;
+    say(&mut one, session("s1")).await;
+    // 중계가 러너에게 보내는 프레임은 뺀다.
+    let defs = |seen: Vec<String>| -> Vec<String> {
+        let mine = |f: &String| f.starts_with("assign") || f == "unassign";
+        seen.into_iter().filter(mine).collect()
+    };
+    assert_eq!(defs(moves(&mut one).await), [OFF]);
+    assert!(relay.get_session("s1").is_some());
+
+    let next = id(
+        &w.pool,
+        "insert into account(handle, display_name, kind, login_id) values ('next-owner', 'n', 'human', 'next-owner') returning id::text",
+        &[],
+    )
+    .await;
+    // 책임자는 관리자만 바꾼다.
+    run(
+        &w.pool,
+        "update account set role = 'admin', is_admin = true where id = (select owner_account_id from agent_config where account_id = $1::uuid)",
+        &[&w.bot],
+    )
+    .await;
+    // 첫 읽기가 실패해도 다시 해서 거둔다.
+    let away = hide_allow(&w.pool).await;
+    w.patch(json!({ "ownerAccountId": next })).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    away.back().await;
+    // 도는 턴을 기다리지 않는다. 뒤이은 정의 보내기가 한 번 더 거둘 수 있다.
+    let seen = drains(&mut one).await;
+    assert_eq!(seen.first(), Some(&json!(false)), "{seen:?}");
+    // 끊긴 러너의 프레임도, 다시 알려 온 러너의 프레임도 받지 않는다.
+    say(&mut one, session("s2")).await;
+    say(&mut one, started).await;
+    say(&mut one, session("s3")).await;
+    moves(&mut one).await;
+    assert!(relay.get_session("s2").is_none());
+    assert!(relay.get_session("s3").is_none());
+}
+
+/// 다시 해 보는 사이 책임자가 되돌아오면 그때의 책임자로 판정한다 — 도는 기기는 그대로 두고, 바로 내리지 않는다.
+#[tokio::test]
+async fn an_owner_who_comes_back_keeps_the_running_device() {
+    let Some(w) = world().await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let first = id(
+        &w.pool,
+        "select owner_account_id::text from agent_config where account_id = $1::uuid",
+        &[&w.bot],
+    )
+    .await;
+    let next = id(
+        &w.pool,
+        "insert into account(handle, display_name, kind, login_id) values ('next-owner', 'n', 'human', 'next-owner') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &w.pool,
+        "update account set role = 'admin', is_admin = true where id = $1::uuid",
+        &[&first],
+    )
+    .await;
+    let mut one = hello(&w.base, &w.ops[0].1).await;
+    let mut two = hello(&w.base, &w.ops[1].1).await;
+    moves(&mut one).await;
+    moves(&mut two).await;
+    let away = hide_allow(&w.pool).await;
+    w.patch(json!({ "ownerAccountId": next })).await;
+    run(
+        &w.pool,
+        "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid",
+        &[&w.bot, &first],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    away.back().await;
+    let (a, b) = tokio::join!(drains(&mut one), drains(&mut two));
+    assert!(a.is_empty(), "도는 기기: {a:?}");
+    // 거둘 것이 있어도 같은 책임자의 기기라 도는 턴을 마친다.
+    assert!(!b.is_empty() && b.iter().all(|d| d == true), "{b:?}");
 }
 
 #[tokio::test]
