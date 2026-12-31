@@ -135,7 +135,7 @@ async fn main() {
     let embedder = spawn_embed();
     enable_memory_hybrid(&pool, embedder.as_ref()).await;
     harkroom_server::core::search_rest::warn_if_c_ctype(&pool).await;
-    enable_search_table(&pool).await;
+    let search_worker = enable_search_table(&pool).await;
     // 감사 `ip` 규칙 — TS `TRUST_PROXY` 와 같은 꼴. 모르는 값이면 기동하지 않는다(TS 와 같다).
     let trust =
         match harkroom_server::trust_proxy::parse(std::env::var("TRUST_PROXY").ok().as_deref()) {
@@ -7384,7 +7384,7 @@ async fn main() {
     // C5b — 서버 루프(예약 깨움 등). 여러 벌이 떠도 advisory lock 으로 한 tick 만 돈다(`loops.rs`).
     // 스위치와 프로세스 허브를 모두 맞춘 뒤, 요청을 받기 전에 띄운다. 위에서 새로 켜는 것은 이 줄보다 앞에 둔다(`startup_order_tests`).
     if has_write {
-        spawn_loops(embedder).await;
+        spawn_loops(embedder, search_worker).await;
     }
     if let Some((gate, post)) = switch_trial_loop {
         harkroom_server::loops::switch_trial::spawn(gate, post);
@@ -8814,22 +8814,22 @@ async fn run_message_search_tool() {
     std::process::exit(code);
 }
 
-/// 검색이 새 표를 읽게 한다 — 스위치가 켜져 있고 준비가 됐을 때만. 아니면 옛 검색에 남는다(기동은 막지 않는다).
-async fn enable_search_table(pool: &sqlx::PgPool) {
+/// 검색이 새 표를 읽게 한다 — 스위치(없으면 DB 의 기본값)가 새 표를 가리키고 준비가 됐을 때만. 아니면 옛 검색에 남는다(기동은 막지
+/// 않는다). 검색 표의 뒤쪽 작업을 띄울지를 돌려준다.
+async fn enable_search_table(pool: &sqlx::PgPool) -> bool {
     use harkroom_server::core::search_table as st;
     use harkroom_server::loops::message_search as ms;
-    st::enable(
-        pool,
-        std::env::var(st::READ_ENV).ok().as_deref(),
-        ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()),
-    )
-    .await;
+    let by_default = st::table_by_default(pool).await;
+    let worker = ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref(), by_default);
+    let switch = std::env::var(st::READ_ENV).ok();
+    st::enable(pool, switch.as_deref(), worker, by_default).await;
+    worker
 }
 
-/// 검색 표의 뒤쪽 작업 — 스위치가 켜져 있을 때만. 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
-async fn spawn_message_search(url: &str) {
+/// 검색 표의 뒤쪽 작업 — `on` 일 때만([`enable_search_table`]). 긴 색인이 다른 루프의 연결을 쥐지 않게 연결 하나짜리 풀을 따로 연다.
+async fn spawn_message_search(url: &str, on: bool) {
     use harkroom_server::loops::message_search as ms;
-    if !ms::worker_enabled(std::env::var(ms::WORKER_ENV).ok().as_deref()) {
+    if !on {
         eprintln!("front: loop message.search off");
         return;
     }
@@ -8866,7 +8866,10 @@ async fn spawn_message_search(url: &str) {
 
 /// 서버 루프 전용 풀(문지기·sweep)을 따로 연다 — 루프 tick 은 문지기 연결 1 + sweep 연결 1 + 이벤트 연결 1 을 쓰는데 쓰기 풀은
 /// 요청과 나눠 쓴다. 이 풀이 막혀도 요청은 막히지 않는다. 권한([`loops::wake::WAKE_PRIVILEGES`])이 모자라면 띄우지 않는다(TS 에 남는다).
-async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>) {
+async fn spawn_loops(
+    embedder: Option<std::sync::Arc<harkroom_server::embed::Embedder>>,
+    search_worker: bool,
+) {
     use harkroom_server::loops::{
         bg, bg_produce, delegation_deadline, delegation_stuck, mandate_idle, memory_embed,
         outbox_prune, permission_expire, plan_dispose, plan_progress, retention, scheduled, wake,
@@ -8877,7 +8880,7 @@ async fn spawn_loops(embedder: Option<std::sync::Arc<harkroom_server::embed::Emb
     else {
         return;
     };
-    spawn_message_search(&url).await;
+    spawn_message_search(&url, search_worker).await;
     // 풀 둘 — 문지기(잠금) 연결 전용 `gate` 와 sweep 이 쓰는 `pool`. 잠금 연결을 쥔 채 같은 풀에서 sweep 연결을 빌리면 루프가 겹칠 때
     // 풀이 바닥나 sweep 이 acquire 시한에 걸린다. gate 는 루프 수만큼(한 루프는 tick 하나에 잠금 연결 하나), pool 은 sweep 몫(wake 는
     // 한 건 트랜잭션 + 커밋 뒤 이벤트 = 2).
@@ -9315,7 +9318,7 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
 /// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
-/// | 쓰기, 검색 표 작업을 켰을 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on`) | 위에 1 더 | 27 | 54 |
+/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 27 | 54 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·
