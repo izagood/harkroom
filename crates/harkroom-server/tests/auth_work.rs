@@ -6352,17 +6352,21 @@ async fn a_goal_the_agent_wrote_follows_the_ended_turn() {
             }
             "stopped here" => x.stop_line(&x.bot, here, "0 seconds").await,
             "stopped here, place unknown" => {
-                let mut tx = x.pool.begin().await.unwrap();
-                sqlx::query("insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, '{}')")
-                    .bind(&x.bot.id)
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-                let by = Reminder::TurnEnd(&lease);
-                let got =
-                    wake_origin::recalled(&mut tx, &x.bot.id, &thread, by, Some(&goal), None).await;
-                assert_eq!(got, None, "{name}");
-                tx.rollback().await.unwrap();
+                for detail in ["{}", r#"{"via":"delegator"}"#] {
+                    let mut tx = x.pool.begin().await.unwrap();
+                    sqlx::query("insert into audit_log (action, target, detail) values ('agent.turn.canceled', $1, $2::jsonb)")
+                        .bind(&x.bot.id)
+                        .bind(detail)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    let by = Reminder::TurnEnd(&lease);
+                    let got =
+                        wake_origin::recalled(&mut tx, &x.bot.id, &thread, by, Some(&goal), None)
+                            .await;
+                    assert_eq!(got, None, "{name}, {detail}");
+                    tx.rollback().await.unwrap();
+                }
                 continue;
             }
             "another agent stopped here" => x.stop_line(&second, here, "0 seconds").await,
