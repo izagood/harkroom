@@ -459,6 +459,7 @@ TESTS=(
   pr_link
   pr_usable
   delegation_stuck
+  stalled_work
   failure_call
   failure_repeat
   setting_automation
