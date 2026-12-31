@@ -8192,6 +8192,16 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             }
             if on {
                 turn_end_judge::spawn_sweep(pool.clone());
+                match write::missing_in(pool, turn_end_judge::STOPPED_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => turn_end_judge::enable_stopped(),
+                    Ok(m) => {
+                        eprintln!("front: stopped turn sweep off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: stopped turn sweep off — privilege check failed ({})",
+                        db(&e)
+                    ),
+                }
             }
         }
         Ok(m) => eprintln!("front: turn end judge off — missing privileges {m:?}"),

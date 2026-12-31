@@ -98,8 +98,17 @@ describe('꺼짐 · 옛 서버 · 읽기 실패', () => {
 describe('첫 답 전 — 기능이 켜졌는지 아직 모른다', () => {
   const plain = async () => within(await card()).queryByRole('button', { name: /쓸 에이전트 고치기/ }) !== null;
   const fresh = () => screen.queryByText('API 키 사용량') !== null;
-  /** 답을 손으로 놓는다. */
-  const held = () => { const go: ((v: unknown) => void)[] = []; return { answer: () => new Promise((ok) => { go.push(ok); }), go: (v: unknown) => act(async () => { go.forEach((f) => f(v)); await Promise.resolve(); }) }; };
+  /** 답을 손으로 놓는다. 키 줄이 선 뒤에도 요청은 아직 안 나갔을 수 있다 — 나간 다음에 놓는다. 먼저 놓으면 그 답은 영영 오지 않는다. */
+  const held = () => {
+    const waiting: ((v: unknown) => void)[] = [];
+    return {
+      answer: () => new Promise((ok) => { waiting.push(ok); }),
+      go: async (v: unknown) => {
+        await waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+        await act(async () => { waiting.forEach((f) => f(v)); await Promise.resolve(); });
+      },
+    };
+  };
   const open = async (v: unknown) => { const h = held(); setup(h.answer); const before = { plain: await plain(), fresh: fresh() }; await h.go(v); return before; };
   const on = () => keyUsage(7, [usageKey('k1', some)]);
 
