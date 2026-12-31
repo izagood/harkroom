@@ -1716,6 +1716,8 @@ async fn roots_of_stopped_turns_are_settled_once_nothing_is_left() {
     // 멈춘 뒤 다른 에이전트의 글로 새 턴이 떴다가 말없이 끝났다.
     let t = ready(Some("{}")).await;
     finish(&t).await;
+    // 임대의 시작 시각은 밀리초까지, 멈춤 시각은 마이크로초까지 남는다 — 같은 밀리초에 뜨면 앞뒤가 뒤집힌다.
+    tokio::time::sleep(Duration::from_millis(3)).await;
     let more = e.reply(&t.cause, &other, "{}", &e.agent).await;
     let (l, k) = e.lease(&e.agent, &more).await;
     e.read(&e.agent, &more).await;
