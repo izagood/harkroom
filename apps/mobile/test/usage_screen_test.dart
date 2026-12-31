@@ -21,6 +21,11 @@ import 'provider_usage_fixture.dart';
 http.Response _json(Object body, [int status = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(body)), status, headers: {'content-type': 'application/json'});
 
+http.Response _pressed(Map<String, String> states, {int? started}) => _json({
+      'started': started ?? states.values.where((s) => s == 'reading').length,
+      'devices': [for (final e in states.entries) {'operatorId': e.key, 'state': e.value}],
+    });
+
 class UsageServer {
   UsageServer(this.devices, {this.needsNotice, this.status = 200});
 
@@ -29,6 +34,9 @@ class UsageServer {
   /// null 이면 칸을 아예 싣지 않는다(안내가 없는 서버).
   bool? needsNotice;
   int status;
+
+  /// 서버 시각. 비면 칸을 싣지 않는다.
+  DateTime? now;
   int confirmStatus = 200;
   bool offline = false;
 
@@ -38,6 +46,11 @@ class UsageServer {
   String accountId = 'me-1';
   Completer<void>? holdRead;
   int reads = 0;
+
+  /// 새로고침을 받은 본문들과, 받은 뒤 서버가 할 일. 기본은 모든 기기가 읽기 시작한 답이다.
+  final presses = <Object?>[];
+  http.Response Function()? onPress;
+  Completer<void>? holdPress;
   final confirms = <Object?>[];
 
   MockClient get client => MockClient((req) async {
@@ -46,10 +59,17 @@ class UsageServer {
           reads++;
           final hold = holdRead;
           // 답은 요청을 받은 때의 것이다 — 붙잡힌 사이 바뀐 값을 싣지 않는다.
-          final body = {'devices': devices, 'needsNotice': ?needsNotice};
+          final body = {'devices': devices, 'needsNotice': ?needsNotice, 'now': ?now?.toUtc().toIso8601String()};
           if (hold != null) await hold.future;
           if (offline) throw http.ClientException('down');
           return status == 200 ? _json(body) : _json({'error': {'code': 'x', 'message': 'x'}}, status);
+        }
+        if (path == '/accounts/me/provider-usage/refresh' && req.method == 'POST') {
+          presses.add(req.body.isEmpty ? null : jsonDecode(req.body));
+          if (offline) throw http.ClientException('down');
+          final out = onPress?.call() ?? _pressed({for (final d in devices.cast<Map<String, Object?>>()) '${d['operatorId']}': 'reading'});
+          if (holdPress case final hold?) await hold.future;
+          return out;
         }
         if (path == '/accounts/me/provider-usage/notice' && req.method == 'PUT') {
           confirms.add(jsonDecode(req.body));
@@ -308,6 +328,228 @@ void main() {
     expect(_says('아직 받은 값이 없다'), findsOneWidget);
   });
 
+  group('새로고침', () {
+    final button = find.byKey(const Key('usage-refresh'));
+    Finder inBand(String id, String text) =>
+        find.descendant(of: find.byKey(Key('usage-band-$id')), matching: _says(text));
+    Map<String, Object?> dev(String name, {String? state, int ago = 70, String? failure, double weekly = 20, bool online = true}) =>
+        device(name,
+            online: online,
+            refresh: state == null ? null : refreshed(state, ago: ago),
+            pools: [pool('p-$name', [account('a', label: 'Acc-$name', weekly: weekly, readAgo: 9, failure: failure)])]);
+
+    testWidgets('↻ 를 누르면 기기들에 보내고, 읽는 동안 진행이 보이고 단추가 잠긴다', (tester) async {
+      final server = UsageServer([dev('mac'), dev('linux')], needsNotice: false);
+      await _show(tester, server);
+      expect(find.byTooltip('사용량 새로고침'), findsOneWidget);
+      server.onPress = () {
+        server.devices = [dev('mac', state: 'done'), dev('linux', state: 'reading', ago: 0)];
+        return _pressed({'mac': 'reading', 'linux': 'reading'});
+      };
+      await tester.tap(button);
+      await _settle(tester);
+      expect(server.presses, [null], reason: '모두 고를 때는 본문이 없다');
+      expect(_says('1/2대 읽음 · 읽는 중'), findsOneWidget);
+      expect(_says('✓ mac'), findsOneWidget);
+      expect(_says('◌ linux 읽는 중'), findsOneWidget);
+      expect(find.byKey(const Key('usage-read-at')), findsNothing);
+      expect(tester.widget<IconButton>(button).onPressed, isNull);
+      expect(find.byTooltip('새로고침 중…'), findsOneWidget);
+    });
+
+    testWidgets('당겨도 기기들에 보낸다', (tester) async {
+      final server = UsageServer([dev('mac')], needsNotice: false);
+      await _show(tester, server);
+      await tester.fling(find.byKey(const Key('usage-list')), const Offset(0, 400), 1000);
+      await tester.pump(const Duration(seconds: 1));
+      await _settle(tester);
+      expect(server.presses, hasLength(1));
+    });
+
+    testWidgets('옛 서버면 ↻ 가 없고, 당기면 서버의 값만 다시 읽는다', (tester) async {
+      final server = UsageServer([{...dev('mac')}..remove('refresh')], needsNotice: false);
+      await _show(tester, server);
+      expect(button, findsNothing);
+      final before = server.reads;
+      await tester.fling(find.byKey(const Key('usage-list')), const Offset(0, 400), 1000);
+      await tester.pump(const Duration(seconds: 1));
+      await _settle(tester);
+      expect(server.presses, isEmpty);
+      expect(server.reads, greaterThan(before));
+    });
+
+    testWidgets('안내를 확인하기 전에는 ↻ 가 없고 당겨도 보내지 않는다', (tester) async {
+      final server = UsageServer([dev('mac')], needsNotice: true);
+      await _show(tester, server);
+      expect(button, findsNothing);
+      await tester.fling(find.byKey(const Key('usage-notice')), const Offset(0, 400), 1000);
+      await tester.pump(const Duration(seconds: 1));
+      await _settle(tester);
+      expect(server.presses, isEmpty);
+    });
+
+    testWidgets('응답 없음·저장 실패·모두 실패·일부 계정 실패가 띠로 갈리고, 몇 대를 읽었는지는 한 번만 적는다', (tester) async {
+      await _show(tester, UsageServer([
+        dev('mac', state: 'done'),
+        dev('quiet', state: 'no_response'),
+        dev('unsaved', state: 'failed'),
+        dev('blind', state: 'done', failure: 'network'),
+        device('part', refresh: refreshed('done'), pools: [
+          pool('part', [
+            account('a', label: 'Fresh', group: 1, weekly: 5),
+            account('b', label: 'Behind', group: 2, weekly: 6, readAgo: 160, failure: 'timeout'),
+          ]),
+        ]),
+      ], needsNotice: false));
+      expect(inBand('quiet', 'quiet 응답 없음'), findsOneWidget);
+      expect(inBand('quiet', '5대 중 2대 새로 읽음 · quiet: 13:51 값'), findsOneWidget);
+      expect(inBand('unsaved', 'unsaved 값을 저장하지 못함'), findsOneWidget);
+      expect(inBand('blind', 'blind 사용량을 읽지 못함'), findsOneWidget);
+      expect(inBand('part', '계정 1개를 새로 읽지 못함'), findsOneWidget);
+      expect(_says('5대 중 2대'), findsOneWidget);
+      expect(_says('새로 읽지 못함 · 11:20 값'), findsOneWidget);
+      expect(_says('✕ quiet'), findsOneWidget);
+      expect(_says('✕ part'), findsNothing, reason: '일부만 못 읽은 기기의 연결 머리에는 표시하지 않는다');
+      expect(find.byKey(const Key('usage-band-mac')), findsNothing);
+    });
+
+    testWidgets('[다시 읽기]는 그 기기만 보낸다. 시작한 지 60초가 안 됐으면 보내지 않는다', (tester) async {
+      final server = UsageServer([dev('mac', state: 'done', ago: 20), dev('quiet', state: 'no_response', ago: 20)], needsNotice: false)
+        ..now = usageNow;
+      final app = await _show(tester, server);
+      await tester.tap(inBand('quiet', '다시 읽기'));
+      await _settle(tester);
+      expect(server.presses, isEmpty);
+      expect(_says('잠시 뒤 다시 누른다'), findsOneWidget);
+      // 폰의 시계가 아니라 서버 시계로 잰다.
+      server.now = usageNow.add(const Duration(seconds: 41));
+      await tester.runAsync(app.loadProviderUsage);
+      await tester.tap(inBand('quiet', '다시 읽기'));
+      await _settle(tester);
+      expect(server.presses, [
+        {'operatorIds': ['quiet']},
+      ]);
+      expect(_says('잠시 뒤 다시 누른다'), findsNothing);
+    });
+
+    testWidgets('설정 파일에서 끈 기기는 막대 대신 까닭을 적고, 켜는 곳을 가리키지 않는다', (tester) async {
+      await _show(tester, UsageServer([
+        device('linux', refresh: refreshed('off'), pools: [pool('p', [], count: 2)]),
+      ], needsNotice: false));
+      expect(_says('linux: 그 기기의 설정 파일에서 올리기를 껐다'), findsOneWidget);
+      expect(_says('linux · 올리기 꺼짐'), findsOneWidget);
+      expect(_says('에서 켠다'), findsNothing);
+      expect(_says('다시 읽기'), findsNothing);
+    });
+
+    testWidgets('값이 있는 옛 판 기기는 회색 한 줄', (tester) async {
+      await _show(tester, UsageServer([dev('old', state: 'unsupported')], needsNotice: false));
+      expect(_says('old의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다'), findsOneWidget);
+      expect(_says('20%'), findsOneWidget);
+    });
+
+    testWidgets('읽을 기기가 없으면 까닭을 적는다', (tester) async {
+      final server = UsageServer([dev('mac', online: false)], needsNotice: false)
+        ..onPress = () => _pressed({'mac': 'offline'});
+      await _show(tester, server);
+      await tester.tap(button);
+      await _settle(tester);
+      expect(_says('연결된 기기가 없어 새로 읽지 못했다'), findsOneWidget);
+    });
+
+    testWidgets('서버에 닿지 못하면 [다시 시도]. 다시 누르면 문구가 걷힌다', (tester) async {
+      final server = UsageServer([dev('mac')], needsNotice: false);
+      await _show(tester, server);
+      server.offline = true;
+      await tester.tap(button);
+      await _settle(tester);
+      expect(_says('새로고침을 시작하지 못했다'), findsOneWidget);
+      server.offline = false;
+      await tester.tap(find.descendant(of: find.byKey(const Key('usage-note')), matching: find.text('다시 시도')));
+      await _settle(tester);
+      expect(server.presses, hasLength(2));
+      expect(find.byKey(const Key('usage-note')), findsNothing);
+    });
+
+    testWidgets('409 면 실패라고 하지 않고 다시 읽어 안내를 띄운다', (tester) async {
+      final server = UsageServer([dev('mac')], needsNotice: false);
+      server.onPress = () {
+        server.needsNotice = true;
+        return _json({'error': {'code': 'notice_required', 'message': 'x'}}, 409);
+      };
+      await _show(tester, server);
+      await tester.tap(button);
+      await _settle(tester);
+      expect(find.byKey(const Key('usage-notice')), findsOneWidget);
+      expect(find.byKey(const Key('usage-note')), findsNothing);
+    });
+
+    testWidgets('읽는 동안 줄 순서를 지키고, 끝나면 한 번 바꾼다', (tester) async {
+      List<Object?> two(double a, double b, String s1, String s2) => [
+            device('d1', refresh: refreshed(s1, ago: 0), pools: [pool('p', [account('a', label: 'First', group: 1, weekly: a)])]),
+            device('d2', refresh: refreshed(s2, ago: 0), pools: [pool('p', [account('b', label: 'Second', group: 2, weekly: b)])]),
+          ];
+      final server = UsageServer(two(10, 20, 'done', 'done'), needsNotice: false);
+      final app = await _show(tester, server);
+      bool firstOnTop() => tester.getTopLeft(_says('First')).dy < tester.getTopLeft(_says('Second')).dy;
+      expect(firstOnTop(), isTrue);
+      server.devices = two(80, 20, 'done', 'reading');
+      await tester.runAsync(app.loadProviderUsage);
+      await tester.pump();
+      expect(firstOnTop(), isTrue);
+      server.devices = two(80, 20, 'done', 'done');
+      await tester.runAsync(app.loadProviderUsage);
+      await tester.pump();
+      expect(firstOnTop(), isFalse);
+    });
+
+    testWidgets('답이 없는 기기는 기다림이 끝나는 때 한 번 다시 읽고, 화면을 떠나면 읽지 않는다', (tester) async {
+      final server = UsageServer([dev('mac', state: 'reading', ago: 80)], needsNotice: false)..now = usageNow;
+      final app = await _show(tester, server);
+      final before = server.reads;
+      await tester.pump(const Duration(seconds: 5));
+      expect(server.reads, before);
+      server.devices = [dev('mac', state: 'no_response', ago: 91)];
+      await tester.pump(const Duration(seconds: 7));
+      await _settle(tester);
+      expect(server.reads, before + 1);
+      expect(_says('mac 응답 없음'), findsOneWidget);
+      server.devices = [dev('mac', state: 'reading', ago: 80)];
+      await tester.runAsync(app.loadProviderUsage);
+      await tester.pumpWidget(_host(app, const SizedBox()));
+      final left = server.reads;
+      await tester.pump(const Duration(seconds: 30));
+      expect(server.reads, left);
+    });
+
+    test('다른 커뮤니티로 옮긴 뒤 늦게 온 새로고침 답은 버린다', () async {
+      final first = UsageServer([dev('box')], needsNotice: false)
+        ..holdPress = Completer<void>()
+        ..onPress = () => _pressed({'box': 'offline'});
+      final second = UsageServer([dev('other')], needsNotice: false);
+      final app = await _open(first, second: second);
+      final late_ = app.refreshUsage();
+      await app.switchTo(app.communities.last.key);
+      await app.loadProviderUsage();
+      expect(app.usageRefreshing, isFalse, reason: '앞 커뮤니티의 누름이 새 커뮤니티의 단추를 잠그지 않는다');
+      first.holdPress!.complete();
+      await late_;
+      expect(app.usageNote, isNull);
+      expect(second.presses, isEmpty);
+    });
+
+    testWidgets('좁은 화면·긴 영어 문구에서도 넘치지 않는다', (tester) async {
+      await _show(
+          tester,
+          UsageServer([
+            for (final s in ['no_response', 'failed', 'unsupported', 'off', 'reading']) dev('a-device-with-a-rather-long-name-$s', state: s),
+          ], needsNotice: false),
+          locale: 'en',
+          width: 320);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('올리기 전 안내', () {
     List<Object?> devices() => [
           device('macbook', pools: [pool('work', [])]),
@@ -381,6 +623,18 @@ void main() {
       await tester.tap(find.byKey(const Key('usage-notice-confirm')));
       await _settle(tester);
       expect(find.byKey(const Key('usage-notice')), findsNothing);
+    });
+
+    testWidgets('서버에 닿지 못해 확인에 실패하면 까닭은 안내에만 선다', (tester) async {
+      final server = UsageServer(devices(), needsNotice: true);
+      await _show(tester, server);
+      server
+        ..confirmStatus = 500
+        ..offline = true;
+      await tester.tap(find.byKey(const Key('usage-notice-confirm')));
+      await _settle(tester);
+      expect(find.byKey(const Key('usage-notice-failed')), findsOneWidget);
+      expect(_says('사용량을 불러오지 못했다'), findsNothing);
     });
 
     testWidgets('구독 연결이 하나도 없으면 안내 대신 빈 화면', (tester) async {
