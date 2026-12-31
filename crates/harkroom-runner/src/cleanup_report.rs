@@ -311,14 +311,7 @@ pub fn worktree_add_paths(text: &str, home: &str) -> Vec<String> {
 
 /// `git -C <경로> worktree list --porcelain` 의 경로들(정규화). 실패하면 빈 목록.
 pub fn git_worktree_paths(repo: &Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["worktree", "list", "--porcelain"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
+    let out = crate::workdir_mark::git_cmd(repo, &["worktree", "list", "--porcelain"]).output();
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()

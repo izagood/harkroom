@@ -186,6 +186,48 @@ class StringsKo implements Strings {
   String get modelCostNote => '고급 모델은 주간 한도를 빨리 쓴다. 도중에 바꾸면 캐시가 한 번 빗나가고, 작은 모델은 긴 스레드를 다 못 담을 수 있다.';
 
   @override
+  String get modelLineLabel => '연결';
+
+  @override
+  String get modelLineAny => '연결을 정하지 않음';
+
+  @override
+  String get modelLineNow => '지금 연결';
+
+  @override
+  String get modelLineAnyNote => '모델을 비운 연결에만 쓴다. 연결에 모델이 있으면 그 모델이 먼저다.';
+
+  @override
+  String get modelLineKeeps => '먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
+  String get modelLineResetOnly => '모델만 되돌리기';
+
+  @override
+  String get modelLineResetKeeps => '모델을 되돌려도 먼저 쓰는 연결은 {name} 그대로다.';
+
+  @override
+  String get modelLineTier => '{n}단계';
+
+  @override
+  String get modelLinePick => '모델을 고른다';
+
+  @override
+  String get modelLineFirst => '이 연결을 먼저 쓴다. 막히면 다음 연결로 넘어가고 스레드에 ↪ 줄이 남는다.';
+
+  @override
+  String get modelLineOwnerOnly => '다른 단계 연결의 모델은 에이전트 책임자만 고른다.';
+
+  @override
+  String get modelLineCost => '비용은 그 연결의 키 주인이 낸다.';
+
+  @override
+  String get modelLineFailed => '모델을 바꾸지 못했다. 연결은 그대로다.';
+
+  @override
+  String get modelLineLocal => '기기 로그인';
+
+  @override
   String get modelNextTurn => '다음 턴부터 선호한다. 그 AI 도구를 지금 단계에서 쓸 수 없으면 쓸 수 있는 도구로 일하고 스레드에 ↪ 줄이 남는다.';
 
   @override
@@ -369,6 +411,17 @@ class StringsKo implements Strings {
 
   @override
   String get permDeny => '거절';
+
+  @override
+  String permReachAll(String button, int count) => '$button: 스레드 $count곳에 모두 적용된다';
+  @override
+  String permReachHere(String button, int others) => '$button: 이 스레드에만 적용된다. 다른 $others곳은 다시 묻는다';
+  @override
+  String get permAlsoWaiting => '같이 기다리는 스레드:';
+  @override
+  String permAlsoUnnamed(int count) => '그 밖의 $count곳';
+  @override
+  String permAlsoPlaces(int count) => '$count곳';
 
   @override
   String get permOnceOperatorPicks => '계정은 실행 기기가 고름';
@@ -1108,6 +1161,46 @@ class StringsKo implements Strings {
   @override
   String usageReadAt(String time) => '$time에 읽음';
   @override
+  String get usageRefresh => '사용량 새로고침';
+  @override
+  String get usageRefreshing => '새로고침 중…';
+  @override
+  String usageProgress(int done, int total) => '$done/$total대 읽음 · 읽는 중';
+  @override
+  String usageDeviceReading(String device) => '$device 읽는 중';
+  @override
+  String usageSomeUpdated(int done, int total) => '$total대 중 $done대 새로 읽음';
+  @override
+  String get usageNoneUpdated => '새로 읽은 기기가 없다';
+  @override
+  String usageBandAccounts(int n) => '계정 $n개를 새로 읽지 못함';
+  @override
+  String usageBandAll(String device) => '$device 사용량을 읽지 못함';
+  @override
+  String usageBandFailed(String device) => '$device 값을 저장하지 못함';
+  @override
+  String usageBandNoResponse(String device) => '$device 응답 없음';
+  @override
+  String usageBandFrom(String device, String time) => '$device: $time 값';
+  @override
+  String get usageReread => '다시 읽기';
+  @override
+  String usageNotUpdated(String time) => '새로 읽지 못함 · $time 값';
+  @override
+  String usageOutdated(String device) => '$device의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다';
+  @override
+  String usageFileOff(String device) => '$device: 그 기기의 설정 파일에서 올리기를 껐다';
+  @override
+  String get usagePressNoneOnline => '연결된 기기가 없어 새로 읽지 못했다';
+  @override
+  String get usagePressNoneReadable => '지금 새로 읽을 수 있는 기기가 없다';
+  @override
+  String get usagePressJustRead => '방금 읽었다. 잠시 뒤 다시 누른다';
+  @override
+  String get usagePressSoon => '잠시 뒤 다시 누른다';
+  @override
+  String get usagePressFailed => '새로고침을 시작하지 못했다';
+  @override
   String get usageStatusAvailable => '여유';
   @override
   String get usageStatusNear => '곧 참';
@@ -1218,7 +1311,7 @@ class StringsKo implements Strings {
   @override
   String get usageNoticeOff => '끄기';
   @override
-  String get usageNoticeOffBody => '기기마다 끌 수 있다. 끄면 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 한동안 남을 수 있다.';
+  String get usageNoticeOffBody => '기기마다 끌 수 있다. 끄면 서버에서 바로 지워진다. 백업에는 암호화된 이름과 사용량 숫자가 남을 수 있다.';
   @override
   String get usageNoticeOffWhere => '데스크톱 앱의 설정 › 실행 기기에서 끈다. 확인하기 전에도 끌 수 있다.';
   @override
@@ -2608,6 +2701,10 @@ class StringsKo implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(책임자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 하크룸({version})이 이 서버의 최소 버전({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.runDevice.added': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀은 없다 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedSecrets': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: {secrets} · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedSecretsOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: {secrets}, 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
         'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다',
         'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
@@ -2616,6 +2713,8 @@ class StringsKo implements Strings {
         'system.credRoute.prefBack': '{agentId}: 선호한 「{to}」(으)로 돌아옴',
         'system.credRoute.tierDown': '{agentId}: {fromTier}단계 대신 {toTier}단계 · 「{to}」(으)로 돎 — 까닭: {why}',
         'system.credRoute.tierUp': '{agentId}: 다시 {toTier}단계 · 「{to}」(으)로 돎',
+        'system.credRoute.turnMiss': '{agentId}: 이번 턴에 고른 {from} 대신 「{to}」(으)로 돎 — 까닭: {why}',
+        'system.credRoute.kindMiss': '{agentId}: 선호하는 {kind} 대신 「{to}」(으)로 돎 — 까닭: {why}',
         'system.setting.changed': '{agentId}: 설정 {n}건을 바꿨다 — {names}',
         'system.setting.deleted': '{agentId}: 에이전트를 지웠다 — {names}',
         'system.setting.automationDeleted': '{agentId}: 자동화를 지웠다 — {names}',
@@ -2662,6 +2761,23 @@ class StringsKo implements Strings {
   String get credRoutePrefUnnamed => '고른 모델';
 
   @override
+  String credRoutePickNamed(String name) => '「$name」';
+
+  @override
+  String get credRoutePickUnnamed => '연결(지워짐)';
+
+  @override
+  String credRouteStop(String agent, String? name, String why) => name == null
+      ? '$agent: 이번 턴을 시작하지 않음 — 꼭 정한 연결로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎'
+      : '$agent: 이번 턴을 시작하지 않음 — 꼭 「$name」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎';
+
+  @override
+  String get prefKindSubscription => '구독';
+
+  @override
+  String get prefKindApiKey => 'API 키';
+
+  @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': '선호한 연결이 목록에 없음',
         'miss.no_harness': '선호한 AI 도구를 쓸 수 없음',
@@ -2669,10 +2785,22 @@ class StringsKo implements Strings {
         'miss.not_here': '이 기기에서 쓸 수 없음',
         'miss.busy': '선호한 연결이 바쁨',
         'miss.model': '선호한 연결은 {model} 모델을 쓸 수 없음',
-        'reason.quota': '{fromTier}단계 모두 사용 한도 소진·로그인 끊김',
+        'miss.modelUnset': '선호한 연결의 모델을 아직 고르지 않음',
+        'reason.quota': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)',
         'reason.key_cap': '{fromTier}단계 모두 키 예산 상한 도달',
-        'reason.unreachable': '{fromTier}단계 모두 모델 서버에 닿지 못함',
+        'reason.unreachable': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)',
         'reason.model': '{fromTier}단계에 지금 {model} 모델로 돌 수 있는 연결이 없음',
+        'reason.modelUnset': '{fromTier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)',
+        'pick.not_listed': '허용된 연결 목록에 없음',
+        'pick.kindNotListed': '허용된 {kind} 없음',
+        'pick.no_harness': '이 에이전트의 AI 도구로 쓸 수 없음',
+        'pick.limited': '한도·로그인·모델 서버 연결 중 하나가 막힘',
+        'pick.not_here': '지금 켜진 기기에서 쓸 수 없음',
+        'pick.busy': '다른 턴이 모두 쓰고 있음',
+        'pick.model': '{model} 모델을 쓸 수 없음',
+        'pick.modelAny': '고른 모델을 쓸 수 없음',
+        'pick.modelUnset': '쓸 모델을 아직 고르지 않음',
+        'pick.notReceived': '그 연결을 제때 받지 못함',
       };
 
   @override

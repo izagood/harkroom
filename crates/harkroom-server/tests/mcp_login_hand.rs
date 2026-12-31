@@ -974,6 +974,56 @@ async fn a_dropped_revoke_request_still_stops_the_turns() {
     );
 }
 
+/// 도는 기기를 「쓰는 차례」의 줄에서 정하면 배정·허용이 아니라 그 셈이 토큰을 주는 기기를 정한다.
+#[tokio::test]
+async fn turned_on_the_lines_decide_the_device() {
+    let Some(w) = world(false).await else { return };
+    let pool = &w.ctx.pool;
+    run(
+        pool,
+        &format!(
+            "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+               values ('mh', 'pool', '{{claude-code}}', '{DEVICE}', 'claude-code', 'mh'); \
+             insert into credential_presence(credential_id, operator_id, usable, capacity) \
+               select id, '{DEVICE}', 1, 1 from exec_credential where name = 'mh'; \
+             insert into agent_exec_credential_set(agent_id, set_by) values ('{AGENT}', '{OWNER}') on conflict do nothing"
+        ),
+    )
+    .await;
+    let line = format!(
+        "insert into agent_exec_credential(agent_id, credential_id, added_by) \
+           select '{AGENT}', id, '{OWNER}' from exec_credential where name = 'mh'"
+    );
+    // 꺼짐 — 배정 기기면 줄이 없어도 준다.
+    assert!(w.give().await.is_ok());
+    harkroom_server::core::run_device::enable(pool.clone());
+    assert_eq!(w.give().await.unwrap_err(), Denial::Device);
+    run(pool, &line).await;
+    run(
+        pool,
+        "delete from agent_assignment; delete from agent_operator_allow",
+    )
+    .await;
+    assert!(w.give().await.is_ok());
+    // 줄에 맞아도 회수된 기기와 남의 기기는 닫힌다.
+    for (off, on) in [
+        (
+            "update operator set revoked_at = now()".to_owned(),
+            "update operator set revoked_at = null".to_owned(),
+        ),
+        (
+            format!("update operator set owner_account_id = '{ADMIN}'"),
+            format!("update operator set owner_account_id = '{OWNER}'"),
+        ),
+    ] {
+        run(pool, &off).await;
+        assert_eq!(w.give().await.unwrap_err(), Denial::Device);
+        run(pool, &on).await;
+    }
+    run(pool, "update credential_presence set usable = 0").await;
+    assert_eq!(w.give().await.unwrap_err(), Denial::Device);
+}
+
 #[tokio::test]
 async fn changing_the_owner_stops_the_old_turns_and_not_one_started_after() {
     let Some(w) = world(false).await else { return };

@@ -280,8 +280,8 @@ fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// `$'…'` 의 `\\` 뒤가, 셸이 다시 읽을 수 있는 글자(`$`·백틱·`[`)를 숫자로 적은 것인가.
-fn coded(c: &[char]) -> bool {
+/// `$'…'` 의 `\\` 뒤가 `wanted` 의 글자를 숫자로 적은 것인가.
+fn coded(c: &[char], wanted: &[u32]) -> bool {
     let (skip, most, radix) = match c.first() {
         Some('x') => (1, 2, 16),
         Some('u') => (1, 4, 16),
@@ -295,7 +295,7 @@ fn coded(c: &[char]) -> bool {
         };
         n = n * radix + digit;
         // 몇 자리까지 읽는지는 셸마다 다르다.
-        if [0x24, 0x5b, 0x60].contains(&n) {
+        if wanted.contains(&n) {
             return true;
         }
     }
@@ -338,21 +338,29 @@ fn dollar(c: &[char], i: usize, quoted: bool, w: &mut Word, out: &mut Scan) -> u
             w.open = true;
             w.text.push_str("$'");
             let mut j = i + 2;
+            // 푼 글이 무엇이 되는지는 셸마다 달라, 풀 자리와 치환을 여는 글자가 함께 있으면 치환이 든 글로 본다.
+            let (mut escaped, mut opens) = (false, false);
             loop {
                 match c.get(j) {
                     None => {
                         out.broken = true;
                         return j;
                     }
-                    Some('\'') => return j + 1,
+                    Some('\'') => {
+                        out.held |= escaped && opens;
+                        return j + 1;
+                    }
                     Some('\\') => {
                         w.inert = true;
-                        out.broken |= coded(&c[j + 1..]);
+                        escaped = true;
+                        out.broken |= coded(&c[j + 1..], &[0x24, 0x5b, 0x60]);
+                        opens |= c.get(j + 1) == Some(&'`') || coded(&c[j + 1..], &[0x3c, 0x3e]);
                         w.text.extend(c.get(j + 1));
                         j += 2;
                     }
                     Some(x) => {
                         w.inert |= "$`<>".contains(*x);
+                        opens |= "$`<>".contains(*x);
                         w.text.push(*x);
                         j += 1;
                     }

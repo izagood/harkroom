@@ -145,7 +145,7 @@ describe('내 차례 — 묶음', () => {
     const { serve } = show([going({ alsoThreads: [{ threadRootId: 'r2' }] }), item({})]);
     fireEvent.click(await screen.findByTestId('my-turn-permits-toggle'));
     fireEvent.click(screen.getByTestId('my-turn-expand'));
-    expect(screen.getByTestId('also-threads').textContent).toContain('이 스레드에만 적용된다. 다른 1곳은 다시 묻는다');
+    expect(screen.getByTestId('also-threads').textContent).toContain('이번 실행만 허락: 이 스레드에만 적용된다. 다른 1곳은 다시 묻는다');
     await serve([going({ stopped: true, alsoThreads: [{ threadRootId: 'r2' }] }), item({})]);
     const inPermits = () => within(screen.getByTestId('my-turn-section-permits')).queryAllByTestId('my-turn-card-permission').length;
     expect(inPermits()).toBe(1);
@@ -202,7 +202,7 @@ describe('같은 요청으로 묶인 카드 — 스레드에서', () => {
 
   const also = (ids: string[], roots: MessageRow[] = []) => {
     useAppStore.getState().set({ messages: { c1: roots } });
-    render(<CardAlsoThreads ids={ids} channelId="c1" narrow wide="7일 허락" />);
+    render(<CardAlsoThreads ids={ids} channelId="c1" narrow="이번 실행만 허락" wide="7일 허락" />);
     return screen.getByTestId('also-threads');
   };
   const other = '00000000-0000-4000-8000-000000000002';
@@ -468,13 +468,13 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     await waitFor(() => expect(screen.queryByTestId('my-turn-permit')).toBeNull());
   });
 
-  it('마지막 허락에 답하면 0건이 아니라 모두 답했다고 적는다', async () => {
+  it('마지막 허락에 답하면 0건이 아니라 기다리는 것이 없다고 적는다', async () => {
     await mount([ask(), { ...tool(), stopped: false }]);
     fireEvent.click(screen.getByTestId('my-turn-permits-toggle'));
     fireEvent.click(screen.getByTestId('my-turn-expand'));
     fireEvent.click(await screen.findByTestId('my-turn-allow'));
     await pass(6_000);
-    expect(screen.getByTestId('my-turn-permits-toggle').textContent).toBe('▾허락· 모두 답함');
+    expect(screen.getByTestId('my-turn-permits-toggle').textContent).toBe('▾허락· 기다리는 것 없음');
   });
 
   it('허락은 펼친 뒤에만, 좁은 것만 보인다. 펼친 동안 새 카드는 끼지 않는다', async () => {

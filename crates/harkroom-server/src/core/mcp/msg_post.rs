@@ -742,15 +742,18 @@ fn put_model_mismatch(
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         let mut v = serde_json::json!({
             "connection": plain_label(connection),
-            "model": plain_label(&m.model),
             "from": match m.from {
                 // 앱이 아는 말은 `key` 다.
                 From::Line => "key",
                 From::Thread => "thread",
                 From::Agent => "agent",
-                From::Missing => return,
+                From::Missing => "missing",
             },
         });
+        // 고르지 않은 연결에는 적을 모델 이름이 없다.
+        if m.from != From::Missing {
+            v["model"] = Value::String(plain_label(&m.model));
+        }
         if m.holds_tier {
             v["holdsTier"] = Value::Bool(true);
         }
@@ -2626,7 +2629,10 @@ pub async fn answer_call(
         // 러너를 반납한 풀 에이전트는 접속 줄이 없어도 부를 수 있다(부름 → 깨움 → 러너 빌림). 못 읽으면 예전처럼 접속한 대상만 부른다.
         let offline = super::delegate_gate::offline_of(&all, &online);
         if !offline.is_empty() {
-            let rows = super::delegate_gate::wake_devices(&mut *conn, &offline).await;
+            // 쥔 읽기 연결을 놓고 읽는다 — 기기 셈은 다른 연결을 빌리므로, 쥔 채로 기다리면 읽기 연결이 묶이고 닿는 대상도 거절된다.
+            drop(conn);
+            let rows = super::delegate_gate::wake_devices(&st.read, &offline).await;
+            conn = st.read.acquire().await.ok()?;
             let hub = crate::core::operator_hub::process_hub();
             online.extend(super::delegate_gate::pool_wakeable(hub.as_ref(), rows));
         }

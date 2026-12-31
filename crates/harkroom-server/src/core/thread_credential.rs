@@ -186,21 +186,92 @@ pub async fn options(pool: &sqlx::PgPool, agent_id: &str) -> sqlx::Result<Vec<Cr
         .await
 }
 
-/// `[{"id","name","kind","isDefault","harness"}]`.
-pub fn options_text(opts: &[CredentialOption]) -> String {
-    let items: Vec<String> = opts
+/// 스레드에서 연결의 모델을 고를 재료 — 연결마다 (id, 단계(1부터), 모델, effort, 모델을 골라야 하나, 주소). `$1` 에이전트.
+const LINE_MODELS_SQL: &str = "select x.credential_id::text, dense_rank() over (order by x.tier), x.model, x.effort, \
+            x.needs_model and x.model is null, k.base_url \
+       from agent_exec_credential x join exec_credential c on c.id = x.credential_id \
+       left join exec_key_link k on k.id = c.key_link_id and c.kind = 'key' \
+      where x.agent_id = $1::uuid";
+const OWNER_SQL: &str =
+    "select owner_account_id::text from agent_config where account_id = $1::uuid";
+
+/// 연결 하나의 모델 재료.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineModel {
+    pub tier: i64,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub needs_model: bool,
+    /// 직접 정한 주소의 키인가 — 모델을 비울 수 없다.
+    pub custom: bool,
+    /// 이 사람이 이 스레드에서 고를 수 있나([`tier_pick_allowed`]).
+    pub pickable: bool,
+}
+
+type LineModelRow = (
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    bool,
+    Option<String>,
+);
+
+/// 연결마다의 모델 재료. `me` 는 보는 사람이다.
+pub async fn line_models(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    me: &str,
+) -> sqlx::Result<std::collections::HashMap<String, LineModel>> {
+    let rows: Vec<LineModelRow> = sqlx::query_as(LINE_MODELS_SQL)
+        .bind(agent_id)
+        .fetch_all(pool)
+        .await?;
+    let owner: Option<Option<String>> = sqlx::query_scalar(OWNER_SQL)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?;
+    let owner = owner.flatten();
+    Ok(rows
+        .into_iter()
+        .map(|(id, tier, model, effort, needs_model, url)| {
+            let line = LineModel {
+                tier,
+                model,
+                effort,
+                needs_model,
+                custom: url.is_some_and(|u| super::exec_key_central::provider_of(&u) == "custom"),
+                pickable: tier_pick_allowed(tier > 1, owner.as_deref(), me),
+            };
+            (id, line)
+        })
+        .collect())
+}
+
+/// `[{"id","name","kind","isDefault","harness"}]`. 모델 재료를 읽었으면 `tier`·`pickable` 과, 고를 수 있는 연결에만 `model`·`effort`·
+/// `needsModel`·`custom` 을 더 싣는다. 앱은 `pickable` 이 있을 때만 연결의 모델 고르기를 연다.
+pub fn options_text(
+    opts: &[CredentialOption],
+    models: Option<&std::collections::HashMap<String, LineModel>>,
+) -> String {
+    let items: Vec<Value> = opts
         .iter()
         .map(|(id, name, kind, is_default, harness)| {
-            format!(
-                "{{\"id\":{},\"name\":{},\"kind\":{},\"isDefault\":{is_default},\"harness\":{}}}",
-                Value::from(id.as_str()),
-                Value::from(name.as_str()),
-                Value::from(kind.as_str()),
-                Value::from(harness.as_str()),
-            )
+            let mut v = json!({ "id": id, "name": name, "kind": kind, "isDefault": is_default, "harness": harness });
+            if let Some(l) = models.and_then(|m| m.get(id)) {
+                v["tier"] = json!(l.tier);
+                v["pickable"] = json!(l.pickable);
+                if l.pickable {
+                    v["model"] = json!(l.model);
+                    v["effort"] = json!(l.effort);
+                    v["needsModel"] = json!(l.needs_model);
+                    v["custom"] = json!(l.custom);
+                }
+            }
+            v
         })
         .collect();
-    format!("[{}]", items.join(","))
+    Value::from(items).to_string()
 }
 
 /// 본문 `{ "credentialId": uuid }` — 그 밖의 꼴은 받지 않는다(null 로 풀 수 없다).
@@ -365,7 +436,22 @@ pub async fn list_options(
         return r;
     }
     match options(&st.post.write, &agent).await {
-        Ok(o) => json_ok(format!("{{\"credentials\":{}}}", options_text(&o))),
+        Ok(o) => {
+            // 모델 재료는 곁들이다 — 못 읽으면 앱이 연결의 모델 고르기를 열지 않는다.
+            let models = line_models(&st.post.write, &agent, &me.id)
+                .await
+                .inspect_err(|e| {
+                    eprintln!(
+                        "thread credential options: line models read failed ({})",
+                        crate::db_trace::kind(e)
+                    );
+                })
+                .ok();
+            json_ok(format!(
+                "{{\"credentials\":{}}}",
+                options_text(&o, models.as_ref())
+            ))
+        }
         Err(e) => internal(e),
     }
 }
@@ -904,26 +990,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["thread_agent_credential"]
         );
-        assert_eq!(
-            options_text(&[
-                (
-                    A.into(),
-                    "a \"b\"".into(),
-                    "key".into(),
-                    true,
-                    "claude-code".into()
-                ),
-                (
-                    B.into(),
-                    "codex pool".into(),
-                    "pool".into(),
-                    false,
-                    "codex".into()
-                ),
-            ]),
-            format!(
-                "[{{\"id\":\"{A}\",\"name\":\"a \\\"b\\\"\",\"kind\":\"key\",\"isDefault\":true,\"harness\":\"claude-code\"}},{{\"id\":\"{B}\",\"name\":\"codex pool\",\"kind\":\"pool\",\"isDefault\":false,\"harness\":\"codex\"}}]"
-            )
+        let opts = [
+            (
+                A.into(),
+                "a \"b\"".into(),
+                "key".into(),
+                true,
+                "claude-code".into(),
+            ),
+            (
+                B.into(),
+                "codex pool".into(),
+                "pool".into(),
+                false,
+                "codex".into(),
+            ),
+        ];
+        let read = |m| serde_json::from_str::<Value>(&options_text(&opts, m)).unwrap();
+        let bare = json!([
+            { "id": A, "name": "a \"b\"", "kind": "key", "isDefault": true, "harness": "claude-code" },
+            { "id": B, "name": "codex pool", "kind": "pool", "isDefault": false, "harness": "codex" },
+        ]);
+        assert_eq!(read(None), bare, "모델 재료를 못 읽었다");
+        let line = |tier: i64, pickable| LineModel {
+            tier,
+            model: Some("m-1".into()),
+            effort: None,
+            needs_model: false,
+            custom: tier == 1,
+            pickable,
+        };
+        let models = std::collections::HashMap::from([
+            (A.to_owned(), line(1, true)),
+            (B.to_owned(), line(2, false)),
+        ]);
+        let got = read(Some(&models));
+        assert_eq!(got[0]["model"], "m-1");
+        assert_eq!(got[0]["custom"], true);
+        assert_eq!(got[1]["tier"], 2);
+        assert_eq!(got[1]["pickable"], false);
+        assert!(
+            got[1].get("model").is_none(),
+            "고를 수 없는 연결의 모델은 싣지 않는다"
         );
     }
 }

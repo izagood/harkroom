@@ -1107,10 +1107,15 @@ async fn save_definition(
     };
     // 커밋과 뒷일은 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 옛 책임자의 턴을 멈추고 켬·끔이 다시 시작 없이 기기에 닿는다.
     let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
+    let owner_moved = fields.contains(&"ownerAccountId") && super::run_device::on();
+    let former = owner.map(str::to_owned);
     super::agent_disable::detached(async move {
         tx.commit().await?;
         hand::stop(&old_turns, &by);
-        if mcp_changed {
+        if owner_moved {
+            // 정의도 이 길이 다시 보낸다.
+            super::agent_disable::spawn_owner_changed(&pool, agent, former);
+        } else if mcp_changed {
             super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
         }
         Ok(())

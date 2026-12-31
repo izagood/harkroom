@@ -6,6 +6,8 @@
 //! - 종료 요청(`agent_config.stop_requested_at`)이 걸린 에이전트는 밀지 않는다 — 밀면 붙을 때마다 멈춘 러너가 살아난다.
 //! - 사용 중지된 에이전트(`account.disabled_at`)도 밀지 않고, 묶음마다 `unassign{drain:false}` 를 함께 보낸다 — 끌 때 붙어 있지
 //!   않던 기기에 러너가 남아 있으면 여기서 거둔다. 지운 에이전트도 같다(기기가 hello 에 알린 것으로 가린다).
+//! - 도는 기기를 줄에서 정하면, 기기가 알린 것 가운데 책임자가 그 기기의 주인이 아닌 에이전트도 바로 거둔다
+//!   (`agent_disable::withdraw_foreign`).
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보냈고 아직 이 기기에서 도는 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
 //!   조회가 실패하면 몇 번 다시 해 보고, 끝내 안 되면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
@@ -198,6 +200,9 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
     let Some(conn) = core.hub.conn_of(&operator_id) else {
         return;
     };
+    // 정의를 못 읽어도 거두기는 한다 — 따로 돈다.
+    let (hub, op) = (core.hub.clone(), operator_id.clone());
+    tokio::spawn(async move { super::agent_disable::withdraw_foreign(&hub, &op, conn).await });
     let sent = match with_retry(|| send_definitions(&core, &operator_id)).await {
         Ok(sent) => sent,
         Err(e) => {
@@ -545,21 +550,22 @@ pub async fn delete_assignment(
         // MO5(security m2): 문지기 켬이면 허용으로만 정의를 받은 기기에서도 거둔다 — 허용 줄 정리(`sync`)보다 먼저 읽는다.
         // 못 읽어도 막지 않는다: 배정이 없으니 인증·깨움은 이미 닫혔다(m1), 남은 정의는 다음 hello 가 뺀다.
         let by_lines = super::run_device::on();
-        match super::gate_shadow::allowed_devices(&agent_id).await {
-            Ok(mut devices) if by_lines => {
-                // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
-                devices.push(previous.clone());
-                super::agent_disable::withdraw_from_removed(
-                    &core.pool, &core.hub, &agent_id, &devices,
-                )
+        let mut devices = super::gate_shadow::allowed_devices(&agent_id)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("core: allowed-device withdraw read failed");
+                vec![]
+            });
+        if by_lines {
+            // 배정을 빼도 줄이 가리키는 기기에서는 그대로 돈다 — 셈에서 빠진 기기만 거둔다.
+            // 후보를 못 읽었어도 이전 배정 기기는 본다.
+            devices.push(previous.clone());
+            super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &devices)
                 .await;
+        } else {
+            for op in devices.iter().filter(|op| **op != previous) {
+                super::device_allow::withdraw_from(op, &agent_id);
             }
-            Ok(devices) => {
-                for op in devices.iter().filter(|op| **op != previous) {
-                    super::device_allow::withdraw_from(op, &agent_id);
-                }
-            }
-            Err(_) => eprintln!("core: allowed-device withdraw read failed"),
         }
         super::device_allow::sync(Some(&agent_id));
         if !by_lines {

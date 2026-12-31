@@ -1926,9 +1926,15 @@ export interface FailureMeta {
     credentialId?: string;
     /**
      * 모델과 맞는 연결이 없어 띄우지 않은 턴(`combo_unusable`)일 때만 서버가 붙인다: 안 맞는 연결 이름·모델·그 모델을 정한 곳.
+     * `missing` 은 그 연결의 모델을 아직 고르지 않은 것이고 `model` 이 없다.
      * `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지 않은 것일 때만 있다.
      */
-    modelMismatch?: { connection: string; model: string; from: 'key' | 'thread' | 'agent'; holdsTier?: true };
+    modelMismatch?: { connection: string; model?: string; from: 'key' | 'thread' | 'agent' | 'missing'; holdsTier?: true };
+    /**
+     * 「꼭 이 연결로」 지정한 연결을 못 써서 턴을 시작하지 않았다(서버가 적는다). 앱은 실패 카드 대신 한 줄로 그린다.
+     * `name` 은 연결 이름(지워졌으면 null), `miss` 는 못 쓴 까닭의 꼬리표(모르면 null).
+     */
+    turnPick?: { name: string | null; miss: string | null };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -2096,6 +2102,8 @@ export interface ThreadAgentModelView {
   stale: boolean;
   /** 에이전트의 **지금** 하네스. `stale` 일 때 "하네스가 X 로 바뀌어…" 를 말하는 재료다. */
   currentHarness: AgentHarness;
+  /** 이 모델을 쓸 연결. null 이면 연결을 정하지 않은 모델이고, 칸이 없으면 옛 서버다. */
+  credentialId?: string | null;
 }
 
 /**

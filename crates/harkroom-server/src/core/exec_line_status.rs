@@ -225,6 +225,9 @@ pub struct LineRow {
     /// 키 줄을 쓸 기기로 고른 것(`exec_key_devices`). `None` = 아직 안 고른 옛 줄 — 고를 때까지 전처럼 돈다.
     #[serde(default)]
     pub key_devices: Option<Vec<String>>,
+    /// 줄 판([`lines_sql`])만 — 에이전트 책임자가 넣은 줄인가. 도는 기기 셈은 책임자가 넣은 줄만 근거로 삼는다.
+    #[serde(default)]
+    pub by_owner: Option<bool>,
     /// 있음 판([`presence_sql`])만 — 줄의 주인(`exec_credential.owner_account_id`).
     #[serde(default)]
     pub cred_owner: Option<String>,
@@ -236,12 +239,16 @@ pub struct LineRow {
     pub presence: Option<Vec<PresenceRow>>,
 }
 
-/// 있음 한 줄 — (그 줄, 그 기기). `usable` = 그 기기에서 쓸 수 있는 계정 수(보고 전이면 `None`, 0 이면 로그아웃).
+/// 있음 한 줄 — (그 줄, 그 기기). `usable` = 그 기기에서 쓸 수 있는 계정 수(보고 전이면 `None`, 0 이면 로그아웃) ·
+/// `capacity` = 전체 계정 수. 기기는 계정이 0개인 풀을 보고하지 않으므로 `capacity` 0 은 보고에서 빠졌다는 표지다
+/// ([`super::operator_pools::PRESENCE_ABSENT_SQL`]) — 로그아웃이 아니라 그 기기에 없는 것이다.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PresenceRow {
     pub operator_id: String,
     pub usable: Option<i32>,
+    #[serde(default)]
+    pub capacity: Option<i32>,
 }
 
 /// [`STATUS_SQL`] 한 덩이.
@@ -259,6 +266,9 @@ pub struct Material {
     pub agent_owner: Option<String>,
     pub devices: Vec<DeviceRow>,
     pub lines: Vec<LineRow>,
+    /// 줄 판([`lines_sql`])만 — 책임자가 볼 때 그 책임자의 폐기 안 된 기기 전부. 풀이 이 가운데 하나에 있으면 넣어진다.
+    #[serde(default)]
+    pub own_devices: Option<Vec<String>>,
 }
 
 /// 그 줄을 그 기기에서 못 쓰는 까닭. 화면이 문구를 고르는 코드다.
@@ -357,7 +367,15 @@ pub fn status_sql() -> &'static str {
 pub fn lines_sql(base: &str) -> String {
     let device = "'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), ";
     let tail = "or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), ";
-    assert!(base.starts_with("select ") && base.contains(device) && base.contains(tail));
+    let key = "'keyDevices', case ";
+    assert!(
+        base.starts_with("select ")
+            && base.contains(device)
+            && base.contains(tail)
+            && base.contains(key)
+    );
+    let owner = "'agentOwner', g.owner_account_id, ";
+    assert!(base.contains(owner));
     format!(
         "{} {}",
         super::run_device::run_device_ctes!("a.id = $1::uuid"),
@@ -371,6 +389,20 @@ pub fn lines_sql(base: &str) -> String {
         .replacen(
             tail,
             &format!("or exists (select 1 from basis b where b.operator_id = o.id) {tail}"),
+            1,
+        )
+        .replacen(
+            key,
+            &format!("'byOwner', coalesce(a.added_by = g.owner_account_id, false), {key}"),
+            1,
+        )
+        .replacen(
+            owner,
+            &format!(
+                "{owner}'ownDevices', case when g.owner_account_id = $2::uuid then \
+                 (select coalesce(json_agg(po.id order by po.id), '[]'::json) from operator po \
+                   where po.owner_account_id = g.owner_account_id and po.revoked_at is null) end, "
+            ),
             1,
         )
     )
@@ -403,7 +435,7 @@ pub fn presence_sql(base: &str) -> String {
                 "{op}'credOwner', c.owner_account_id, \
           'credOwnerAdded', coalesce(c.owner_account_id is not null and a.added_by = c.owner_account_id, false), \
           'presence', case when c.kind = 'pool' then coalesce((select json_agg(json_build_object(\
-               'operatorId', p.operator_id, 'usable', p.usable) order by p.operator_id) \
+               'operatorId', p.operator_id, 'usable', p.usable, 'capacity', p.capacity) order by p.operator_id) \
              from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null \
             where p.credential_id = c.id), '[]'::json) end, "
             ),
@@ -497,6 +529,7 @@ pub fn usable_on(
                 .presence
                 .as_deref()
                 .and_then(|ps| ps.iter().find(|p| p.operator_id == d.id))
+                .filter(|p| p.capacity != Some(0))
             else {
                 return Err(Why::NoPool);
             };
@@ -698,6 +731,10 @@ pub fn answer(m: &Material, device_gate: bool) -> Value {
                 v["keyDevices"] = json!(l.key_devices);
                 // 거짓이면 아직 막지 않는다 — 화면은 「고른 기기에서만 씀」이라고 쓰지 않는다.
                 v["keyDevicesEnforced"] = json!(super::exec_line_device::enforced());
+                // 도는 기기를 줄에서 정할 때만 싣는다. 참이면 책임자의 기기를 고르는 것만으로 거기서 돈다.
+                if let Some(by_owner) = l.by_owner {
+                    v["keyDevicesRun"] = json!(by_owner);
+                }
             }
             v
         })
@@ -736,8 +773,12 @@ pub fn with_runners(mut answer: Value, runner_on: impl Fn(&str) -> Value) -> Val
 }
 
 /// 계정 풀을 목록에 넣을 때 서버가 견주는 기기 id — 풀이 이 가운데 하나에 있어야 넣어진다(`exec_credential` 의 넣기 조건과 같다).
-/// `wide`(기기 더하기 켜짐)면 배정 ∪ 더한 기기, 아니면 배정 기기만. 화면이 [추가]를 미리 끄는 데 쓴다 — 최종 판정은 넣기다.
+/// 도는 기기를 줄에서 정하면 책임자의 기기 전부다. 그 밖에는 `wide`(기기 더하기 켜짐)면 배정 ∪ 더한 기기, 아니면 배정 기기만.
+/// 화면이 [추가]를 미리 끄는 데 쓴다 — 최종 판정은 넣기다.
 pub fn pool_devices(m: &Material, wide: bool) -> Value {
+    if let Some(own) = &m.own_devices {
+        return json!(own);
+    }
     m.devices
         .iter()
         .filter(|d| d.assigned || (wide && d.allowed))
@@ -904,6 +945,7 @@ mod tests {
             grants: vec![],
             human_pins: 0,
             key_devices: None,
+            by_owner: None,
             cred_owner: None,
             cred_owner_added: false,
             presence: None,
@@ -939,6 +981,7 @@ mod tests {
             agent_owner: Some(OWNER.into()),
             devices: vec![dev(D1, OWNER, true), dev(D2, OTHER, false)],
             lines,
+            own_devices: None,
         }
     }
 
@@ -953,6 +996,9 @@ mod tests {
         m.devices = vec![dev(D1, OWNER, true), dev(D2, OWNER, false)];
         assert_eq!(pool_devices(&m, false), json!([D1]));
         assert_eq!(pool_devices(&m, true), json!([D1, D2]));
+        // 도는 기기를 줄에서 정하면 책임자의 기기 전부 — 배정·허용은 세지 않는다.
+        m.own_devices = Some(vec![D2.into()]);
+        assert_eq!(pool_devices(&m, false), json!([D2]));
     }
 
     #[test]
@@ -1087,6 +1133,7 @@ mod tests {
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(2),
+                capacity: None,
             }]),
             ..line("pool")
         };
@@ -1104,15 +1151,26 @@ mod tests {
         unknown.presence = Some(vec![PresenceRow {
             operator_id: D1.into(),
             usable: None,
+            capacity: None,
         }]);
         assert_eq!(usable_on(&m, &unknown, &mine, true), Ok(()));
         let mut out = p.clone();
         out.presence = Some(vec![PresenceRow {
             operator_id: D1.into(),
             usable: Some(0),
+            capacity: None,
         }]);
         assert_eq!(usable_on(&m, &out, &mine, true), Err(Why::LoggedOut));
         assert_eq!(state_of(usable_on(&m, &out, &mine, true)), "loggedOut");
+        // 보고에서 빠진 풀(계정 0개)은 로그아웃이 아니라 없음이다.
+        let mut away = p.clone();
+        away.presence = Some(vec![PresenceRow {
+            operator_id: D1.into(),
+            usable: Some(0),
+            capacity: Some(0),
+        }]);
+        assert_eq!(usable_on(&m, &away, &mine, true), Err(Why::NoPool));
+        assert_eq!(state_of(usable_on(&m, &away, &mine, true)), "absent");
         // 기기 주인 ≠ 줄 주인이면 있음 보고가 있어도 못 쓴다.
         let foreign = DeviceRow {
             owner: Some(OTHER.into()),
@@ -1157,6 +1215,7 @@ mod tests {
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(1),
+                capacity: None,
             }]),
             ..line("pool")
         };
@@ -1179,9 +1238,31 @@ mod tests {
                 let t = lines_sql(base);
                 assert!(t.starts_with("with ag as ("), "{t}");
                 assert_eq!(t.matches("'runs', exists").count(), 1);
+                assert_eq!(t.matches("'byOwner', ").count(), 1);
+                assert!(!base.contains("'byOwner'"));
+                assert_eq!(t.matches("'ownDevices', case").count(), 1);
                 assert_eq!(t.matches("from basis b where").count(), 2);
                 assert!(t.contains("$3::boolean or g.owner_account_id = $2::uuid"));
             }
+        }
+    }
+
+    #[test]
+    fn key_devices_run_is_there_only_when_lines_decide() {
+        for (by_owner, want) in [
+            (None, None),
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+        ] {
+            let k = LineRow {
+                by_owner,
+                ..key(vec![grant(None, false)])
+            };
+            let v = answer(&mat(vec![k]), true);
+            assert_eq!(
+                v["lines"][0].get("keyDevicesRun"),
+                want.map(Value::from).as_ref()
+            );
         }
     }
 
@@ -1321,6 +1402,7 @@ mod tests {
                     .map(|d| PresenceRow {
                         operator_id: (*d).into(),
                         usable: Some(1),
+                        capacity: None,
                     })
                     .collect(),
             ),

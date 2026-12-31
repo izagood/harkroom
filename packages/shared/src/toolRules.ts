@@ -346,6 +346,11 @@ function hits(table: Record<string, readonly string[]>, head: string, sub: strin
   return subs.includes('*') || (sub !== null && subs.includes(sub));
 }
 
+/** 명령의 앞뒤에서 셸도 버리는 글자만 뗀다. 다른 공백류는 셸이 인자에 넣는다. */
+function trimCommand(s: string): string {
+  return s.replace(/^[ \t\n]+/, '').replace(/[ \t\n]+$/, '');
+}
+
 export function validateToolRule(input: string): ToolRuleVerdict {
   const rule = input.trim();
   if (!rule) return { ok: false, code: 'empty' };
@@ -360,9 +365,9 @@ export function validateToolRule(input: string): ToolRuleVerdict {
 
   const m = /^Bash\((.*)\)$/s.exec(rule);
   if (!m) return { ok: false, code: 'unsupported_tool' };
-  let body = m[1]!.trim();
+  let body = trimCommand(m[1]!);
   const prefix = body.endsWith(':*');
-  if (prefix) body = body.slice(0, -2).trim();
+  if (prefix) body = trimCommand(body.slice(0, -2));
   if (!body || body === '*') return { ok: false, code: 'too_broad' };
   if (body.includes('*')) return { ok: false, code: 'wildcard' };
   if (SHELL_SYNTAX.test(body)) return { ok: false, code: 'shell_syntax' };
@@ -457,7 +462,7 @@ export type ExactCommandVerdict =
  *     `KUBECONFIG` 를 몰래 읽어 해시 묶기를 피한다 → `needs_kubeconfig`.
  */
 export function validateExactCommand(input: string): ExactCommandVerdict {
-  const command = input.trim();
+  const command = trimCommand(input);
   if (!command) return { ok: false, code: 'empty' };
   if (command.endsWith(':*')) return { ok: false, code: 'wildcard' };
   const v = validateToolRule(`Bash(${command})`);

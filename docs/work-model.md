@@ -190,6 +190,21 @@ head 만의 1회 승인은 따로 남는다. 판정과 줄 쓰기는 위임장�
 - 측정 `command.look`: 묻거나 줄에 걸린 명령 한 건. `detail.branch` 는 `ask_listed`(표에 걸림)·`ask_undecided`(물을지 안 정한 줄)·`ask_danger_word`(다 못 읽었고
   위험한 낱말이 보임)·`ask_too_much`·`ask_no_table`·`clear`·`unread`, `detail.rules` 는 걸린 줄, `detail.kinds` 는 그 갈래다. `value` 는 판정에 걸린 µs 다.
 - 측정 `command.look_rest`: 걸린 것 없는 명령을 50건씩 모은 것. 건수는 줄 수가 아니라 `value` 의 합이다.
+- 측정 `command.judge`: 새 권한 판정기라면 무엇을 했을지의 어림. 묻는 명령이거나, 밖에 닿는 것·안을 모르는 프로그램이 든 명령 한 건마다 위의 줄에 **더해** 적는다.
+  지금 판정과 카드는 그대로다. `ref_id` 는 임대(턴 하나)다.
+  - `detail.root`: `person`(사람이 시킨 일이 임대에 적힘)·`unknown`(자동화·웹훅으로 깬 턴과 일을 잃은 턴 — 새 판정기는 바깥 글이 든 것으로 본다).
+  - `detail.branch`: `<root>_<할 일>`. 할 일은 `box`(상자)·`refuse`(이 기기·내부망 주소)·`card_<까닭>` 이다. 까닭은 `irreversible`·`sends_out`·`widens_power`(세 가지),
+    `connection`(로그인이 명령과 같은 곳에 있어야 하는 연결), `new_host_with_outside`(바깥 글 때문에 느는 카드)·`not_asked` 다. 뿌리를 모르면 `branch` 는 역할이
+    있을 때이고 `detail.noRole` 이 역할이 없을 때다.
+  - `detail.look`: 지금 표의 답(`command.look` 의 `branch`).
+  - `detail.needs`: `hosts`(`registry` 패키지 저장소·`readKnown` 읽어서 아는 주소·`fresh` 처음 보는 곳·`closed`), `blind`(안을 모르는 프로그램), `links`(`requests` kubectl·helm ·
+    `stream` exec·port-forward · `login` PostgreSQL·Redis · `signed` 클라우드 CLI·MySQL·MongoDB · `gateway` GitHub·git·docker), `reconciler`(Argo CD 처럼 대신 배포하거나
+    권한·비밀을 다루게 하는 자원을 바꿈 — `named`·`file` 은 파일로 주어 종류를 모름), `reads`(`web`·`forum` GitHub 이슈·PR), `sendKib`(= `value`)·`sendOpen`(양을 모름).
+  - 턴마다 보낸 양: `select ref_id, sum(value), bool_or((detail->'needs'->>'sendOpen')::bool) from measure_event where kind = 'command.judge' group by 1 order by 2 desc`.
+  - 대신 배포하는 것 때문에 느는 카드: `reconciler` 가 `named` 이고 `look` 이 `ask` 로 시작하지 않는 줄. `file` 인 줄은 그보다 더 늘 수 있는 수다.
+  - 사람이 시킨 턴에서 이슈·PR 을 읽은 뒤 느는 카드는 `branch` 에 없다. 같은 `ref_id` 에서 `reads` 가 `forum` 인 줄보다 뒤의, `fresh` 가 0 보다 큰 줄을 센다.
+  - 명령 글자만 본 어림이다. 스크립트 안에서 닿는 곳과 실제로 보낸 양은 모르고, 시켜도 되는 사람인지와 연결을 맡겼는지는 확인하지 않는다(맡긴 것으로 본다).
+    필요한 것도 묻는 것도 없는 명령은 적지 않는다 — `command.look_rest` 의 수에 든다. 옛 오퍼레이터의 명령에는 이 줄이 없다.
 - 갈래별 수는 `GET /measure/summary` 로 본다. 줄마다의 수는 표에서 센다:
   `select r, count(*) from measure_event, jsonb_array_elements_text(detail->'rules') r where kind = 'command.look' and detail->>'branch' like 'ask%' group by 1 order by 2 desc`.
 - 실제 카드 수보다 많게 나오는 쪽: 시험용 DB·컨테이너를 확인하지 않아 모두 걸리고, 앞 턴이 만든 폴더도 걸린다. 적게 나오는 쪽: 오퍼레이터가 막 떠 표를 받기 전의

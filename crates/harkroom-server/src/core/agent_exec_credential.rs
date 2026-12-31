@@ -673,6 +673,13 @@ pub const PICK_ALLOWED_SQL: &str = "select (cardinality(c.harnesses) = 0 \
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_unchosen_key_default_is_rewritten_in_every_resolve() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+        }
+    }
+
     const OP: &str = "op-1";
 
     fn key() -> Row {
@@ -730,6 +737,15 @@ mod tests {
             key_device: true,
             key_env: None,
             ..key()
+        }
+    }
+
+    /// 바꿀 글자가 없으면 [`on_lines`] 는 조용히 옛 문장을 쓴다 — 세 문장 모두 정확히 한 번 있어야 한다.
+    #[test]
+    fn unchosen_key_lines_close_in_every_statement() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+            assert!(!sql.contains(KEY_CHOSEN), "{sql}");
         }
     }
 
