@@ -214,7 +214,7 @@ fn fail(key: &str, p: &Path, why: &str, total: &mut ScrubTally) {
 }
 
 /// 오류의 종류만 — SQLite 오류 글에는 문장·값이 섞일 수 있다.
-fn kind(e: &rusqlite::Error) -> String {
+pub(crate) fn kind(e: &rusqlite::Error) -> String {
     match e.sqlite_error_code() {
         Some(c) => format!("{c:?}"),
         None => "sqlite".to_string(),
@@ -387,7 +387,7 @@ fn opencode_sessions(db: &Path, turn: TurnWindow<'_>) -> rusqlite::Result<BTreeS
 
 // ───────────────────────── SQLite ─────────────────────────
 
-fn open(db: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn open(db: &Path) -> rusqlite::Result<Connection> {
     // 없는 파일을 만들지 않는다(CREATE 없음). 링크는 찾을 때 걸렀고 여기서도 따라가지 않는다.
     // NOFOLLOW 는 위쪽 폴더의 링크도 거절한다(macOS 의 `/tmp`·`/var`) — 폴더는 실경로로 푼다.
     #[cfg(unix)]

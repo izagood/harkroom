@@ -23,7 +23,7 @@ fn sum_claude_usage<S: AsRef<str>>(
     since_ms: i64,
 ) -> Option<TurnTokens> {
     let mut t = Tally::new(since_ms);
-    let model = t.read(lines);
+    let model = t.read_claude(lines);
     t.finish(model)
 }
 
@@ -69,6 +69,7 @@ impl Dir {
         read_turn_tokens(
             AgentHarness::ClaudeCode,
             Some(&self.0.join("s.jsonl")),
+            &[],
             SINCE,
         )
     }
@@ -200,23 +201,24 @@ fn reads_a_file_and_refuses_other_harnesses_and_missing_files() {
         ),
     )
     .unwrap();
-    let t = read_turn_tokens(AgentHarness::ClaudeCode, Some(&path), SINCE).unwrap();
+    let t = read_turn_tokens(AgentHarness::ClaudeCode, Some(&path), &[], SINCE).unwrap();
     assert_eq!(
         (t.total.input, t.total.output, t.total.messages),
         (7, 10, 2)
     );
     assert_eq!(
-        read_turn_tokens(AgentHarness::Codex, Some(&path), SINCE),
+        read_turn_tokens(AgentHarness::Codex, Some(&path), &[], SINCE),
         None
     );
     assert_eq!(
-        read_turn_tokens(AgentHarness::ClaudeCode, None, SINCE),
+        read_turn_tokens(AgentHarness::ClaudeCode, None, &[], SINCE),
         None
     );
     assert_eq!(
         read_turn_tokens(
             AgentHarness::ClaudeCode,
             Some(&dir.join("none.jsonl")),
+            &[],
             SINCE
         ),
         None
@@ -424,4 +426,360 @@ fn activity_body_keeps_the_old_fields_and_adds_only_two() {
         assert!(bare["tokens"].get(k).is_none(), "{k}");
     }
     assert_eq!(bare["tokens"]["models"], json!([]));
+}
+
+fn counts(input: u64, output: u64, cache_read: u64, cache_write: u64, messages: u64) -> Counts {
+    Counts {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        messages,
+    }
+}
+
+fn named(m: &str) -> Option<String> {
+    Some(m.to_owned())
+}
+
+/// claude 가 대화를 줄이려고 부른 호출 하나 — 실측 꼴(`sent` → 사람 줄 → `came`).
+fn model_call(n: &str, model: &str, request: &str, ts: &str, input: u64) -> Vec<String> {
+    vec![
+        format!(
+            r#"{{"type":"attachment","uuid":"{n}-1","parentUuid":null,"timestamp":"{ts}","attachment":{{"type":"model_call","source":"compact","sent":{{"model":"{model}","max_tokens":1}}}}}}"#
+        ),
+        format!(
+            r#"{{"type":"user","uuid":"{n}-2","parentUuid":"{n}-1","timestamp":"{ts}","message":{{"role":"user","content":"x"}}}}"#
+        ),
+        format!(
+            r#"{{"type":"attachment","uuid":"{n}-3","parentUuid":"{n}-2","timestamp":"{ts}","attachment":{{"type":"model_call","source":"compact","came":{{"requestId":"{request}","isAborted":false,"usage":{{"input_tokens":{input},"output_tokens":2,"cache_read_input_tokens":30,"cache_creation_input_tokens":4}}}}}}}}"#
+        ),
+    ]
+}
+
+const CALLS: &str = "s/subagents/model-calls/calls.jsonl.record";
+
+/// 대화를 줄이는 호출을 보낸 줄의 모델로 센다. 섞여 적혀도 제 모델을 찾고, 지난 턴 것과 답이 없는 것은 세지 않는다.
+#[test]
+fn claude_compaction_calls_are_counted_under_their_model() {
+    let d = Dir::new("calls");
+    d.write("s.jsonl", &[rec_of("model-a", "m1", &at(1), 10, 1)]);
+    let (a, b) = (
+        model_call("a", "model-a", "r1", &at(2), 100),
+        model_call("b", "model-b", "r2", &at(3), 200),
+    );
+    let mut lines = vec![a[0].clone(), b[0].clone(), b[1].clone(), a[1].clone()];
+    lines.extend([b[2].clone(), a[2].clone()]);
+    lines.extend(model_call(
+        "old",
+        "model-a",
+        "r0",
+        "2027-01-15T07:00:00.000Z",
+        999,
+    ));
+    // 답을 받지 못한 호출 — 보낸 줄만 있다.
+    lines.push(model_call("c", "model-a", "r3", &at(4), 999)[0].clone());
+    d.write(CALLS, &lines);
+    let t = d.read().unwrap();
+    assert_eq!(
+        t.models,
+        [
+            (named("model-b"), counts(200, 2, 30, 4, 1)),
+            (named("model-a"), counts(110, 3, 30, 4, 2)),
+        ]
+    );
+}
+
+/// 본 기록이나 하위 에이전트 기록에 이미 있는 응답(같은 요청 id)이면 다시 세지 않는다. 경로 순서와 무관하다.
+#[test]
+fn claude_compaction_calls_already_in_another_record_count_once() {
+    let d = Dir::new("callsdup");
+    let with_request = |id: &str, r: &str| {
+        rec_of("model-a", id, &at(1), 10, 1).replace(
+            r#"{"type":"assistant","#,
+            &format!(r#"{{"type":"assistant","requestId":"{r}","#),
+        )
+    };
+    d.write("s.jsonl", &[with_request("m1", "r1")]);
+    // 이름이 `model-calls` 보다 뒤다.
+    d.write("s/subagents/z.jsonl", &[with_request("m2", "r2")]);
+    let mut lines = model_call("a", "model-a", "r1", &at(2), 100);
+    lines.extend(model_call("b", "model-a", "r2", &at(2), 100));
+    d.write(CALLS, &lines);
+    assert_eq!(d.read().unwrap().total, counts(20, 2, 0, 0, 2));
+}
+
+/// 폴더가 심링크면 그 아래를 읽지 않는다 — 세션 폴더든 `subagents` 든, 그 안의 폴더든.
+#[cfg(unix)]
+#[test]
+fn linked_folders_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let d = Dir::new("linkdir");
+    d.write("s.jsonl", &[rec_of("model-a", "m1", &at(1), 10, 1)]);
+    let other = [rec_of("model-a", "e1", &at(2), 500, 1)];
+    d.write("other/subagents/agent-1.jsonl", &other);
+    let (session, sub) = (d.0.join("s"), d.0.join("s/subagents"));
+
+    symlink(d.0.join("other/subagents"), sub.join("in")).unwrap();
+    assert_eq!(d.read().unwrap().total.input, 10, "안쪽 폴더");
+    std::fs::remove_dir_all(&session).unwrap();
+    std::fs::create_dir(&session).unwrap();
+    symlink(d.0.join("other/subagents"), &sub).unwrap();
+    assert_eq!(d.read().unwrap().total.input, 10, "subagents");
+    std::fs::remove_dir_all(&session).unwrap();
+    symlink(d.0.join("other"), &session).unwrap();
+    assert_eq!(d.read().unwrap().total.input, 10, "세션 폴더");
+    // 같은 내용이 진짜 폴더면 센다.
+    std::fs::remove_file(&session).unwrap();
+    d.write("s/subagents/agent-1.jsonl", &other);
+    assert_eq!(d.read().unwrap().total.input, 510);
+}
+
+/// 너무 긴 줄과 UTF-8 이 아닌 줄만 건너뛰고 나머지는 센다.
+#[test]
+fn oversized_and_broken_lines_are_skipped_one_by_one() {
+    let max = usize::try_from(MAX_LINE_BYTES).unwrap();
+    let (a, b) = (
+        rec_of("model-a", "m1", &at(1), 10, 1),
+        rec_of("model-a", "m2", &at(1), 20, 1),
+    );
+    let padded = |len: usize| {
+        let l = rec_of("model-a", "big", &at(1), 500, 1);
+        format!("{l}{}", " ".repeat(len - l.len()))
+    };
+    let read = |bytes: &[u8]| {
+        let mut t = Tally::new(SINCE);
+        let m = t.read_claude(Lines(BufReader::new(bytes)));
+        t.finish(m).unwrap().total.input
+    };
+    let mut bytes = format!("{a}\n{}\n", padded(max)).into_bytes();
+    bytes.extend(b"\"usage\" \xff\n");
+    bytes.extend(b.as_bytes());
+    assert_eq!(read(&bytes), 30);
+    // 줄바꿈까지 상한에 꼭 맞으면 읽는다. 끝에 줄바꿈이 없어도 마지막 줄은 읽는다.
+    assert_eq!(read(format!("{}\n{b}", padded(max - 1)).as_bytes()), 520);
+    // 상한을 넘는 줄로 끝나도 멈추지 않는다.
+    assert_eq!(read(format!("{a}\n{}", padded(max * 2)).as_bytes()), 10);
+}
+
+/// 연 뒤에 덧붙은 줄은 읽지 않는다.
+#[test]
+fn only_the_size_seen_at_open_is_read() {
+    use std::io::Write;
+    let d = Dir::new("grow");
+    d.write("s.jsonl", &[rec_of("model-a", "m1", &at(1), 10, 1)]);
+    let path = d.0.join("s.jsonl");
+    let len = std::fs::metadata(&path).unwrap().len();
+    let mut budget = Budget(len + 1);
+    let lines = budget.open(&path).unwrap();
+    let mut f = std::fs::File::options().append(true).open(&path).unwrap();
+    writeln!(f, "{}", rec_of("model-a", "m2", &at(1), 500, 1)).unwrap();
+    assert_eq!(lines.count(), 1);
+    assert_eq!(budget.0, 1);
+    assert!(
+        budget.open(&path).is_none(),
+        "남은 상한보다 크면 열지 않는다"
+    );
+}
+
+const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+
+fn codex_context(model: &str, ts: &str) -> String {
+    format!(r#"{{"timestamp":"{ts}","type":"turn_context","payload":{{"model":"{model}"}}}}"#)
+}
+
+/// 실측 꼴 — 입력에 캐시 읽기·쓰기가 들어 있고 출력에 추론이 들어 있다.
+fn codex_usage(thread: &str, ts: &str, input: u64, cached: u64, written: u64) -> String {
+    format!(
+        r#"{{"timestamp":"{ts}","type":"token_usage_record","payload":{{"thread_id":"{thread}","response_id":"r","usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"cache_write_input_tokens":{written},"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":{}}},"thread_token_usage":{{"input_tokens":99999}}}}}}"#,
+        input + 7
+    )
+}
+
+/// codex: 응답마다 한 줄을 바로 앞 `turn_context` 의 모델로 센다. 캐시 몫은 입력에서 빼고, 하위 세션을 더하고, 옮겨 적은
+/// 줄·지난 턴 줄·누적 줄(`token_count`)은 세지 않는다.
+#[test]
+fn codex_rollouts_are_summed_by_model() {
+    let d = Dir::new("codex");
+    let (root, child) = (
+        format!("rollout-2027-01-15T07-00-00-{ROOT}.jsonl"),
+        format!("rollout-2027-01-15T08-00-02-{CHILD}.jsonl"),
+    );
+    let old = "2027-01-15T07:00:00.000Z";
+    d.write(
+        &root,
+        &[
+            codex_context("model-a", old),
+            codex_usage(ROOT, old, 999, 0, 0),
+            // 이 턴의 첫 호출(대화 줄이기)은 이 턴의 `turn_context` 보다 앞에 적힌다.
+            codex_usage(ROOT, &at(1), 100, 40, 10),
+            codex_context("model-b", &at(2)),
+            codex_usage(ROOT, &at(3), 1000, 400, 0),
+            format!(
+                r#"{{"timestamp":"{}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":5000}}}}}}}}"#,
+                at(3)
+            ),
+        ],
+    );
+    d.write(
+        &child,
+        &[
+            codex_context("model-a", &at(4)),
+            codex_usage(ROOT, &at(4), 1000, 400, 0),
+            codex_usage(CHILD, &at(5), 20, 5, 0),
+        ],
+    );
+    d.write("codex-tui.log", &[codex_usage(ROOT, &at(5), 7777, 0, 0)]);
+    let records = [root.as_str(), &child, "codex-tui.log"].map(|n| LateRecord::File(d.0.join(n)));
+    let t = read_turn_tokens(AgentHarness::Codex, None, &records, SINCE).unwrap();
+    assert_eq!(
+        t.models,
+        [
+            (named("model-b"), counts(600, 7, 400, 0, 1)),
+            (named("model-a"), counts(65, 14, 45, 10, 2)),
+        ]
+    );
+    assert_eq!(t.model, named("model-b"), "맨 위 세션의 마지막 모델");
+    assert_eq!(
+        read_turn_tokens(AgentHarness::Codex, None, &[], SINCE),
+        None
+    );
+}
+
+fn pi_message(model: &str, id: &str, ts: &str, input: u64) -> String {
+    format!(
+        r#"{{"type":"message","id":"e","timestamp":"{ts}","message":{{"role":"assistant","model":"{model}","usage":{{"input":{input},"output":5,"cacheRead":40,"cacheWrite":3,"reasoning":2,"totalTokens":1}},"timestamp":17,"responseId":"{id}"}}}}"#
+    )
+}
+
+/// pi: 응답과 요약 호출을 센다. 요약 줄에는 모델이 없어 그때 쓰던 모델로, 모델이 적힌 `usage` 줄은 그 모델로 센다.
+#[test]
+fn pi_sessions_count_replies_and_summaries() {
+    let d = Dir::new("pi");
+    let extra = |kind: &str, more: &str| {
+        format!(
+            r#"{{"type":"{kind}","timestamp":"{}",{more}"usage":{{"input":100,"output":1,"cacheRead":0,"cacheWrite":0}}}}"#,
+            at(5)
+        )
+    };
+    d.write(
+        "s.jsonl",
+        &[
+            pi_message("model-a", "r0", "2027-01-15T07:00:00.000Z", 999),
+            extra("compaction", ""),
+            pi_message("model-a", "r1", &at(2), 10),
+            r#"{"type":"message","timestamp":"2027-01-15T08:00:03.000Z","message":{"role":"toolResult","usage":{"input":999}}}"#.to_owned(),
+            r#"{"type":"model_change","timestamp":"2027-01-15T08:00:03.000Z","modelId":"model-b"}"#.to_owned(),
+            extra("branch_summary", ""),
+            extra("usage", r#""kind":"cache_warm","model":"model-c","#),
+            // 요약이 토큰을 적지 않은 줄(omp)은 세지 않는다.
+            format!(r#"{{"type":"compaction","timestamp":"{}","summary":"\"usage\""}}"#, at(6)),
+        ],
+    );
+    let t = read_turn_tokens(AgentHarness::Pi, Some(&d.0.join("s.jsonl")), &[], SINCE).unwrap();
+    assert_eq!(
+        t.models,
+        [
+            (named("model-a"), counts(110, 6, 40, 3, 2)),
+            (named("model-b"), counts(100, 1, 0, 0, 1)),
+            (named("model-c"), counts(100, 1, 0, 0, 1)),
+        ]
+    );
+}
+
+/// omp: 하위 에이전트 기록은 `<기록 이름>/` 바로 아래에 있다. 본 기록에서 옮겨 적은 응답은 다시 세지 않는다.
+#[test]
+fn omp_subagent_sessions_count_once() {
+    let d = Dir::new("omp");
+    d.write("s.jsonl", &[pi_message("model-a", "r1", &at(1), 10)]);
+    d.write(
+        "s/A1.jsonl",
+        &[
+            pi_message("model-a", "r1", &at(2), 10),
+            pi_message("model-b", "r2", &at(2), 20),
+        ],
+    );
+    let t = read_turn_tokens(AgentHarness::Omp, Some(&d.0.join("s.jsonl")), &[], SINCE).unwrap();
+    assert_eq!(t.total, counts(30, 10, 80, 6, 2));
+    assert_eq!(t.model, named("model-a"));
+}
+
+/// 한 기록 안에서 응답 id 가 늘 같은 제공자도 응답마다 센다.
+#[test]
+fn pi_replies_with_a_repeated_response_id_are_all_counted() {
+    let second = pi_message("model-a", "same", &at(2), 20).replace(":17,", ":18,");
+    let mut t = Tally::new(SINCE);
+    let m = t.read_pi([pi_message("model-a", "same", &at(1), 10), second]);
+    assert_eq!(t.finish(m).unwrap().total.input, 30);
+}
+
+/// opencode·kilo: 이 턴 세션들의 `step-finish` 조각만 센다. 추론 토큰은 출력에 더한다.
+#[test]
+fn opencode_steps_are_summed_by_model() {
+    let d = Dir::new("oc");
+    let db = d.0.join("opencode.db");
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE session (id text PRIMARY KEY, parent_id text);
+         CREATE TABLE message (id text PRIMARY KEY, session_id text, data text);
+         CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, time_created integer, data text);
+         INSERT INTO session VALUES ('ses_a', NULL), ('ses_b', 'ses_a'), ('ses_x', NULL);
+         INSERT INTO message VALUES
+           ('m1', 'ses_a', '{\"role\":\"assistant\",\"modelID\":\"model-a\"}'),
+           ('m2', 'ses_b', '{\"role\":\"assistant\",\"modelID\":\"model-b\"}'),
+           ('m3', 'ses_x', '{\"role\":\"assistant\",\"modelID\":\"model-x\"}');",
+    )
+    .unwrap();
+    let mut n = 0;
+    let mut part = |msg: &str, ses: &str, at: i64, data: &str| {
+        n += 1;
+        c.execute(
+            "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![format!("p{n}"), msg, ses, at, data],
+        )
+        .unwrap();
+    };
+    let step = |input: u64| {
+        format!(
+            r#"{{"type":"step-finish","tokens":{{"total":1,"input":{input},"output":10,"reasoning":3,"cache":{{"read":40,"write":2}}}}}}"#
+        )
+    };
+    part("m1", "ses_a", SINCE - 1, &step(999));
+    part("m1", "ses_a", SINCE, &step(10));
+    // 한 메시지에 호출이 둘일 수 있다.
+    part("m1", "ses_a", SINCE + 1, &step(20));
+    part("m2", "ses_b", SINCE + 2, &step(5));
+    part("m3", "ses_x", SINCE + 2, &step(999));
+    part(
+        "m1",
+        "ses_a",
+        SINCE + 3,
+        r#"{"type":"text","tokens":{"input":999}}"#,
+    );
+    part("m1", "ses_a", SINCE + 3, "not json");
+    let long = " ".repeat(usize::try_from(MAX_LINE_BYTES).unwrap());
+    part("m1", "ses_a", SINCE + 3, &format!("{}{long}", step(999)));
+    let records = [LateRecord::Store {
+        db: db.clone(),
+        sessions: ["ses_a", "ses_b"].map(String::from).into(),
+        tool_output: None,
+    }];
+    for h in [AgentHarness::Opencode, AgentHarness::Kilo] {
+        let t = read_turn_tokens(h, None, &records, SINCE).unwrap();
+        assert_eq!(
+            t.models,
+            [
+                (named("model-a"), counts(30, 26, 80, 4, 2)),
+                (named("model-b"), counts(5, 13, 40, 2, 1)),
+            ]
+        );
+        assert_eq!(t.model, named("model-a"), "맨 위 세션의 모델");
+    }
+    // 표가 다른 판이면 「모름」이다.
+    c.execute_batch("DROP TABLE part").unwrap();
+    assert_eq!(
+        read_turn_tokens(AgentHarness::Opencode, None, &records, SINCE),
+        None
+    );
 }
