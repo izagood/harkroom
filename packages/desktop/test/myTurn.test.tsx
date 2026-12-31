@@ -10,6 +10,8 @@ import { callState, canAnswerInline, permitOf, sectionOf, shownItems } from '../
 import { refreshMyTurn } from '../src/lib/myTurn';
 import { MyTurnPane } from '../src/components/MyTurnPane';
 import { AskCard } from '../src/components/AskCard';
+import { MessageItem } from '../src/components/MessageItem';
+import { CardAlsoThreads } from '../src/components/SameRequest';
 import { bodyForLineCard } from '../src/components/MandateLineBody';
 import { acc, chan, fakeApi } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -175,6 +177,50 @@ describe('다른 스레드의 같은 요청 줄', () => {
     expect(within(line).getByText('카드 보기')).toBeTruthy();
     expect(screen.queryAllByRole('button')).toEqual([]);
     expect(bodyForLineCard('x', message.meta)).toBe('');
+  });
+});
+
+describe('같은 요청으로 묶인 카드 — 스레드에서', () => {
+  // 서버가 내는 꼴: 권한 층 표지는 있고 `cardUi` 는 비어 있다(`card_ui.rs` cards_shared_by_threads_are_drawn_by_the_app).
+  const row = (over: Record<string, unknown>) => ({
+    id: 'm1', seq: 1, channelId: 'c1', threadRootId: 'r1', authorId: 'bot', kind: 'user', body: '`Bash(git log:*)` 허락을 다른 스레드의 카드에서 기다린다',
+    createdAt: '2026-12-30T00:00:00.000Z', editedAt: null, reactions: [], attachments: [], ui: null, uiOrigin: 'server_grant', cardUi: null,
+    replyCount: 0, participantIds: [], openAskHumanCount: 0, openAskAccountIds: [], ...over,
+  }) as unknown as MessageRow;
+
+  it('다른 스레드에는 한 줄과 [카드 보기]만 서고, 여기서 정할 것이 없어 「→ 나」가 없다', () => {
+    useAppStore.getState().set({ me: acc('u1', 'me'), accounts: { bot: acc('bot', 'reviewer', 'agent') } });
+    const ask = { to: { kind: 'human' }, prompt: 'p', options: [{ id: 'approve_mandate', label: 'a' }, { id: 'deny', label: 'b' }] };
+    render(<MessageItem message={row({ meta: { kind: 'ask', ask: { ...ask, mirrorOf: ROOT }, permissionMirror: { rootId: ROOT, neutral: true, sameRequest: true, target: 'Bash(git log:*)' } } })} />);
+    expect(screen.getByTestId('same-request').dataset.state).toBe('waiting');
+    expect(screen.getByTestId('same-request-open').textContent).toBe('카드 보기');
+    expect(screen.queryByTestId('audience-badge')).toBeNull();
+    cleanup();
+    render(<MessageItem message={row({ meta: { kind: 'ask', ask } })} />);
+    expect(screen.getByTestId('audience-badge').textContent).toBe('→ 나');
+  });
+
+  const also = (ids: string[], roots: MessageRow[] = []) => {
+    useAppStore.getState().set({ messages: { c1: roots } });
+    render(<CardAlsoThreads ids={ids} channelId="c1" narrow wide="7일 허락" />);
+    return screen.getByTestId('also-threads');
+  };
+  const other = '00000000-0000-4000-8000-000000000002';
+
+  it('스레드에 단 제목을 쓰고, 허락과 거절이 미치는 곳을 함께 적는다', () => {
+    const box = also([ROOT, other], [row({ id: ROOT, body: '어제 배포한 것 이상 없는지 봐 줄래?', threadTitle: { agent: '배포 뒤 점검', manual: null } })]);
+    expect(box.textContent).toContain('같이 기다리는 스레드: 배포 뒤 점검, 그 밖의 1곳');
+    expect(box.textContent).not.toContain('어제 배포한');
+    expect(box.textContent).toContain('7일 허락: 스레드 3곳에 모두 적용된다');
+    expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+  });
+
+  it('이름을 모르는 스레드가 하나면 「1곳」에 링크를 걸고, 여럿이면 수만 적는다', () => {
+    expect(within(also([ROOT])).getByRole('link').textContent).toBe('1곳');
+    cleanup();
+    const two = also([ROOT, other]);
+    expect(two.textContent).toContain('같이 기다리는 스레드: 2곳');
+    expect(within(two).queryByRole('link')).toBeNull();
   });
 });
 
@@ -420,6 +466,15 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     expect(screen.getAllByTestId('my-turn-permit')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '접기' }));
     await waitFor(() => expect(screen.queryByTestId('my-turn-permit')).toBeNull());
+  });
+
+  it('마지막 허락에 답하면 0건이 아니라 모두 답했다고 적는다', async () => {
+    await mount([ask(), { ...tool(), stopped: false }]);
+    fireEvent.click(screen.getByTestId('my-turn-permits-toggle'));
+    fireEvent.click(screen.getByTestId('my-turn-expand'));
+    fireEvent.click(await screen.findByTestId('my-turn-allow'));
+    await pass(6_000);
+    expect(screen.getByTestId('my-turn-permits-toggle').textContent).toBe('▾허락· 모두 답함');
   });
 
   it('허락은 펼친 뒤에만, 좁은 것만 보인다. 펼친 동안 새 카드는 끼지 않는다', async () => {

@@ -31,7 +31,7 @@ export function SameRequestLine({ message, mirror }: { message: MessageRow; mirr
 
 /**
  * 버튼 바로 위 — 이 허락이 어느 스레드까지 미치나. 「이번 실행만」은 이 스레드의 턴에만 통한다(`narrow`).
- * 이름을 모르는 스레드는 수만 적는다.
+ * 거절은 기다리는 스레드 모두에 미친다. 이름을 모르는 스레드는 수만 적고, 하나뿐이면 그 수에 링크를 건다.
  */
 export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<InboxTodayOpenItem['alsoThreads']>; narrow?: boolean; wide?: string | null }) {
   const t = useT();
@@ -46,14 +46,17 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
     })?.text;
     return name ? [{ id: x.threadRootId, name: plainText(name) }] : [];
   });
-  const rest = threads.length - named.length;
+  const unnamed = threads.filter((x) => !named.some((n) => n.id === x.threadRootId));
+  const rest = t(named.length > 0 ? 'sameRequest.unnamed' : 'sameRequest.places', { count: unnamed.length });
+  const only = unnamed.length === 1 ? unnamed[0] : undefined;
   return (
     <div data-testid="also-threads" className="mt-2 text-sub text-fg-muted">
       {wide && <p>{t('sameRequest.reachAll', { name: wide, count: threads.length + 1 })}</p>}
       {narrow && <p>{wide && `${t('mandateCard.turn')}: `}{t('sameRequest.reachHere', { count: threads.length })}</p>}
+      <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: threads.length + 1 })}</p>
       <p>{t('sameRequest.alsoWaiting')}{' '}
         {named.map((x, i) => <span key={x.id}>{i > 0 && ', '}<CardMessageLink messageId={x.id} className="text-link underline">{x.name}</CardMessageLink></span>)}
-        {rest > 0 && <span>{named.length > 0 && ', '}{t('sameRequest.unnamed', { count: rest })}</span>}
+        {unnamed.length > 0 && <span>{named.length > 0 && ', '}{only ? <CardMessageLink messageId={only.threadRootId} className="text-link underline">{rest}</CardMessageLink> : rest}</span>}
       </p>
     </div>
   );
@@ -64,7 +67,7 @@ export function CardAlsoThreads({ ids, channelId, narrow, wide }: { ids: unknown
   const messages = useActiveStore((s) => s.messages[channelId]);
   const threads = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string').map((id) => {
     const root = messages?.find((m) => m.id === id && !m.deletedAt);
-    return { threadRootId: id, ...(root ? { threadExcerpt: root.body } : {}) };
+    return { threadRootId: id, ...(root ? { threadExcerpt: root.body } : {}), ...(root?.threadTitle ? { threadTitle: root.threadTitle } : {}) };
   });
   return <AlsoThreads threads={threads} narrow={narrow} wide={wide} />;
 }

@@ -14862,3 +14862,98 @@ async fn racing_requests_and_answers_lose_no_thread() {
         }
     }
 }
+
+/// 카드를 답 없이 닫는 순간에 온 같은 요청은 닫힌 카드를 기다리지 않고 제 카드를 세운다.
+#[tokio::test]
+async fn a_request_that_meets_a_closing_card_gets_its_own() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    for how in [
+        "update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now())) where id = $1::uuid",
+        "update message set deleted_at = now() where id = $1::uuid",
+    ] {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let first = x.asks_for(&head, &head, "tool", RULE).await;
+        x.end(&l).await;
+        let card = first["cardMessageId"].as_str().unwrap().to_owned();
+        let (head, _, l) = x.started(&x.a, None).await;
+        // 닫기를 커밋하지 않은 채 붙잡아, 청하는 쪽이 열린 카드를 읽고 난 뒤에 닫히게 한다.
+        let mut tx = x.pool.begin().await.unwrap();
+        sqlx::query(how)
+            .bind(&card)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (out, ()) = tokio::join!(x.asks_for(&head, &head, "tool", RULE), async {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            tx.commit().await.unwrap();
+        });
+        x.end(&l).await;
+        assert!(out.get("mirrorMessageId").is_none(), "{out}");
+        assert_ne!(out["cardMessageId"], json!(card), "{out}");
+        let left: i64 = sqlx::query_scalar(
+            "select count(*) from message where meta->'ask'->>'mirrorOf' = $1 and deleted_at is null",
+        )
+        .bind(&card)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+        x.run(
+            "update permission_request set status = 'denied' where status = 'pending'",
+            &[],
+        )
+        .await;
+    }
+}
+
+/// 카드 글을 지우면 다른 스레드의 줄도 닫히고 그 스레드의 턴이 깬다 — 시한을 기다리지 않고, 두 번 깨우지 않는다.
+#[tokio::test]
+async fn deleting_the_card_wakes_the_threads_that_wait_on_it() {
+    use harkroom_server::loops::permission_expire::{
+        close_lines_of_deleted_cards, expire_permission_requests,
+    };
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    let (card, mirrors) = x.one_card_three_threads().await;
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 0);
+    x.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 1);
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 0);
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 minute' where status = 'pending'",
+        &[],
+    )
+    .await;
+    expire_permission_requests(&x.pool, None).await.unwrap();
+    for m in &mirrors {
+        assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
+        assert!(x.meta(m).await["ask"]["closedAt"].is_string());
+        assert!(x.body(m).await.starts_with("카드가 닫힘"));
+    }
+
+    // 루프보다 시한이 먼저 와도 같다.
+    let (card, mirrors) = x.one_card_three_threads().await;
+    x.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 minute' where status = 'pending'",
+        &[],
+    )
+    .await;
+    expire_permission_requests(&x.pool, None).await.unwrap();
+    for m in &mirrors {
+        assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
+    }
+}

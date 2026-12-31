@@ -133,6 +133,7 @@ pub async fn sync_ask_bundles(conn: &mut PgConnection, root_id: &str) -> Result<
 }
 
 /// TS `syncAskMirrors` — 원본이 정해졌으면(답 또는 닫힘) 아직 열린 거울을 같은 결과로 닫고, 거울을 낸 쪽을 깨우고, 알린다. 멱등.
+/// 답 없이 지워진 원본이면 같은 요청 줄(`sameRequest`)만 닫는다.
 /// 묶음 맞추기 실패는 TS 처럼 기록만 하고 이어 간다.
 pub async fn sync_ask_mirrors(
     conn: &mut PgConnection,
@@ -149,10 +150,10 @@ pub async fn sync_ask_mirrors(
     if let Err(e) = bundles {
         eprintln!("{label}: bundle sync failed: {e}");
     }
-    // TS `readAskRow` — 지운 글·물음이 아닌 글은 건너뛴다.
-    let Some(ask): Option<Value> = sqlx::query_scalar(
-        "select meta->'ask' from message where id = $1::uuid and deleted_at is null \
-            and jsonb_typeof(meta->'ask') = 'object'",
+    // TS `readAskRow` — 물음이 아닌 글은 건너뛴다.
+    let Some((mut ask, deleted)): Option<(Value, Option<String>)> = sqlx::query_as(
+        "select meta->'ask', to_char(deleted_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+           from message where id = $1::uuid and jsonb_typeof(meta->'ask') = 'object'",
     )
     .bind(root_id)
     .fetch_optional(&mut *conn)
@@ -160,6 +161,18 @@ pub async fn sync_ask_mirrors(
     else {
         return Ok(());
     };
+    // 지운 원본은 더는 답할 수 없다 — 같은 요청으로 묶인 다른 스레드의 줄만 답 없이 닫힌 것으로 닫는다. 다른 거울은 그대로 둔다.
+    let gone = deleted.is_some();
+    if let Some(at) = deleted {
+        let done = |k: &str| ask.get(k).is_some_and(|v| !v.is_null());
+        if done("answeredWith") {
+            return Ok(());
+        }
+        if !done("closedAt") {
+            ask["closedAt"] = Value::from(at);
+            ask["closedReason"] = Value::from("declined");
+        }
+    }
     let s = |k: &str| ask.get(k).and_then(Value::as_str).map(str::to_owned);
     let (rows, reason, actor): (Vec<(String, Option<String>)>, AskWake, String) =
         if let Some(with) = ask.get("answeredWith").filter(|v| !v.is_null()) {
@@ -196,6 +209,7 @@ pub async fn sync_ask_mirrors(
                        || jsonb_build_object('closedReason', $4::text, 'repliedBy', $5::text)) end \
               where meta->'ask'->>'mirrorOf' = $1 and deleted_at is null \
                 and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
+                and (not $6 or meta->'permissionMirror'->>'sameRequest' = 'true') \
               returning id::text, author_id::text",
             )
             .bind(root_id)
@@ -203,6 +217,7 @@ pub async fn sync_ask_mirrors(
             .bind(s("closedBy"))
             .bind(s("closedReason").unwrap_or_else(|| "declined".to_owned()))
             .bind(s("repliedBy"))
+            .bind(gone)
             .fetch_all(&mut *conn)
             .await?;
             (rows, AskWake::Closed, s("closedBy").unwrap_or_default())

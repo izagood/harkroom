@@ -151,9 +151,9 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
                 onClick={() => { if (permitsOpen && permits.some((i) => itemKey(i) === openKey)) setOpenKey(null); setPermitsOpen(!permitsOpen); }}
                 className="flex w-full flex-wrap items-baseline gap-x-1.5 rounded-row border border-border px-3 py-2 text-left text-sub text-fg-muted hover:bg-surface-hover">
                 <span aria-hidden="true">{permitsOpen ? '▾' : '▸'}</span>
-                <span className="font-semibold text-fg">{t('myTurn.permits.count', { count: waitingPermits.length })}</span>
+                <span className="font-semibold text-fg">{waitingPermits.length > 0 ? t('myTurn.permits.count', { count: waitingPermits.length }) : t('myTurn.kind.permission')}</span>
                 {waitingPermits.some((i) => i.isNew) && <span className="font-semibold text-accent-text">· {t('myTurn.permits.fresh', { count: waitingPermits.filter((i) => i.isNew).length })}</span>}
-                <span>· {t('myTurn.permits.goingOn')}</span>
+                <span>· {t(waitingPermits.length > 0 ? 'myTurn.permits.goingOn' : 'myTurn.permits.allAnswered')}</span>
               </button>
               <ul className="flex flex-col gap-2.5 [&:not(:empty)]:mt-2.5">
                 {/* 접어도 보내는 중이거나 보내지 못한 카드는 남긴다 — 되돌리기와 까닭이 거기에 있다. */}

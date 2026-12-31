@@ -226,22 +226,31 @@ impl BeforeCommit for MirrorHook<'_> {
                 return Ok(Some(self.raced.reject()));
             }
             // 카드가 어느 스레드들에서 기다리는지 — 고르는 사람이 허락이 미치는 곳을 버튼 옆에서 본다.
-            sqlx::query(ALSO_THREAD_SQL)
+            // 이 쓰기가 카드 줄을 잠근다: 그 사이 사람이 답 없이 닫았거나 지운 카드면 한 줄도 안 잡히고, 닫는 쪽은 이 거울을 못 봤으므로 다시 본다.
+            let marked = sqlx::query(ALSO_THREAD_SQL)
                 .bind(self.card)
                 .bind(self.same.thread)
                 .execute(&mut **tx)
                 .await?;
+            if marked.rows_affected() == 0 {
+                return Ok(Some(self.raced.reject()));
+            }
             crate::core::ask_sync::announce_updated(tx, self.card).await?;
             Ok(None)
         })
     }
 }
 
-/// 원래 카드의 `permissionRequest.alsoThreads` 에 이 스레드를 더한다. 거울은 카드와 같은 채널에만 서므로 카드를 보는 사람은 이 스레드도 본다.
-const ALSO_THREAD_SQL: &str = "update message set meta = jsonb_set(meta, '{permissionRequest,alsoThreads}', \
-       coalesce(meta->'permissionRequest'->'alsoThreads', '[]'::jsonb) || to_jsonb($2::text)) \
-     where id = $1::uuid and jsonb_typeof(meta->'permissionRequest') = 'object' \
-       and not coalesce(meta->'permissionRequest'->'alsoThreads', '[]'::jsonb) ? $2::text";
+/// 아직 열린 원래 카드의 `permissionRequest.alsoThreads` 에 이 스레드를 더한다(이미 있으면 그대로). 닫혔거나 지운 카드면 0줄이다.
+/// 거울은 카드와 같은 채널에만 서므로 카드를 보는 사람은 이 스레드도 본다.
+const ALSO_THREAD_SQL: &str = "update message set meta = case \
+       when jsonb_typeof(meta->'permissionRequest') = 'object' \
+            and not coalesce(meta->'permissionRequest'->'alsoThreads', '[]'::jsonb) ? $2::text \
+       then jsonb_set(meta, '{permissionRequest,alsoThreads}', \
+              coalesce(meta->'permissionRequest'->'alsoThreads', '[]'::jsonb) || to_jsonb($2::text)) \
+       else meta end \
+     where id = $1::uuid and deleted_at is null \
+       and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null";
 
 fn result(root: &Root, mirror: &str) -> String {
     super::respond::text_result(
