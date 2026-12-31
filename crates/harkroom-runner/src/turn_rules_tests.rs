@@ -106,6 +106,28 @@ fn lane_hook_settings_matches_ts() {
 }
 
 #[test]
+fn secret_hook_only_with_prefix_shell_rules() {
+    let none: Option<String> = None;
+    assert_eq!(
+        secret_hook_settings(OP, &["Bash(git status)", "WebFetch"], true).unwrap(),
+        none
+    );
+    let allows = ["Bash(git log:*)", "mcp__a", "Bash(git status)"];
+    let enc = encode_lane_hook_rules(&["Bash(git log:*)", "Bash(git status)"]);
+    for (exact, tail) in [(false, ""), (true, " --exact")] {
+        let v: serde_json::Value =
+            serde_json::from_str(&secret_hook_settings(OP, &allows, exact).unwrap().unwrap())
+                .unwrap();
+        let hook = &v["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "Bash|Monitor");
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            format!("\"{OP}\" hook pretool --secrets {enc}{tail} || exit 2")
+        );
+    }
+}
+
+#[test]
 fn unsafe_operator_path_refused_without_value() {
     for bad in [
         "",

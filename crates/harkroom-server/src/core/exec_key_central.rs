@@ -1105,6 +1105,7 @@ pub async fn devices_route(
     match out {
         Ok(c) => {
             if !c.added.is_empty() || !c.removed.is_empty() {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
                 let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
                 let action = "exec.credential.devices_changed";
                 audit(&st, &parts, &me, action, &agent_id, detail).await;

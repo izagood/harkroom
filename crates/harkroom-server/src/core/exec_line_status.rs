@@ -178,6 +178,9 @@ pub struct DeviceRow {
     pub usable: bool,
     pub assigned: bool,
     pub allowed: bool,
+    /// 줄 판([`lines_sql`])만 — 「쓰는 차례」의 줄로 셈해 이 기기에서 돌 수 있나. 있으면 `assigned`·`allowed` 대신 이것으로 판정한다.
+    #[serde(default)]
+    pub runs: Option<bool>,
     /// H7 — 그 기기가 hello 로 「깔림」이라 보고한 하네스(줄 하네스 판만). `None` = 하네스 보고가 없는 옛 기기(기본 하네스만 있다고 본다).
     #[serde(default)]
     pub installed: Option<Vec<String>>,
@@ -336,12 +339,40 @@ fn installed_on(m: &Material, d: &DeviceRow, h: &str) -> bool {
 /// 줄 하네스 판([`status_line_sql`]), 아니면 [`STATUS_SQL`] 그대로. 단계 고르기가 `on` 이면 그 위에 있음 판([`presence_sql`]).
 /// 바인드는 같다.
 pub fn status_sql() -> &'static str {
-    status_sql_of(
-        super::cred_tier::multi_of(
-            super::cred_tier::mode(),
-            super::cred_tier::harness_pick_enabled(),
-        ),
-        super::exec_credential::tier_on(),
+    let multi = super::cred_tier::multi_of(
+        super::cred_tier::mode(),
+        super::cred_tier::harness_pick_enabled(),
+    );
+    let presence = super::exec_credential::tier_on();
+    let base = status_sql_of(multi, presence);
+    if !super::run_device::on() {
+        return base;
+    }
+    static LINES: [std::sync::OnceLock<String>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    LINES[usize::from(multi) * 2 + usize::from(presence)].get_or_init(|| lines_sql(base))
+}
+
+/// 도는 기기를 줄에서 정할 때([`super::run_device::on`])의 판(순수) — 기기 목록에 줄로 돌 근거가 있는 기기를 더하고 `runs` 를 싣는다.
+/// 배정·허용 기기도 그대로 나온다 — 거기서 왜 안 도는지 보여야 한다. 바인드 같음.
+pub fn lines_sql(base: &str) -> String {
+    let device = "'assigned', exists (select 1 from agent_assignment s where s.agent_id = g.account_id and s.operator_id = o.id), ";
+    let tail = "or exists (select 1 from agent_operator_allow al where al.agent_id = g.account_id and al.operator_id = o.id)), '[]'::json), ";
+    assert!(base.starts_with("select ") && base.contains(device) && base.contains(tail));
+    format!(
+        "{} {}",
+        super::run_device::run_device_ctes!("a.id = $1::uuid"),
+        base.replacen(
+            device,
+            &format!(
+                "{device}'runs', exists (select 1 from basis b where b.awake and b.operator_id = o.id), "
+            ),
+            1,
+        )
+        .replacen(
+            tail,
+            &format!("or exists (select 1 from basis b where b.operator_id = o.id) {tail}"),
+            1,
+        )
     )
 }
 
@@ -497,8 +528,11 @@ pub fn usable_on(
                 return Err(Why::NoKey);
             }
             if super::exec_line_device::enforced()
-                && let Some(ids) = &line.key_devices
-                && !ids.contains(&d.id)
+                && super::exec_line_device::off_here(
+                    line.key_devices.as_deref(),
+                    &d.id,
+                    d.runs.is_some(),
+                )
             {
                 return Err(Why::KeyDeviceOff);
             }
@@ -530,8 +564,8 @@ pub fn usable_on(
             if device_gate {
                 let dev = Device {
                     usable: d.usable,
-                    assigned: d.assigned,
-                    allowed: d.allowed,
+                    assigned: d.runs.is_none() && d.assigned,
+                    allowed: d.runs.unwrap_or(d.allowed),
                     own_device: d.owner.is_some() && d.owner == line.secret_owner,
                 };
                 let bound = live.iter().any(|g| g.operator_id.is_some());
@@ -838,6 +872,7 @@ mod tests {
 
     fn dev(id: &str, owner: &str, assigned: bool) -> DeviceRow {
         DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some(owner.into()),
             usable: true,
@@ -1134,6 +1169,36 @@ mod tests {
         assert_eq!(ds[1]["state"], "absent");
         assert_eq!(ds[1]["why"], "no_pool");
         assert_eq!(Why::LoggedOut.code(), "logged_out");
+    }
+
+    #[test]
+    fn lines_sql_adds_the_running_devices_to_every_variant() {
+        for multi in [false, true] {
+            for presence in [false, true] {
+                let base = status_sql_of(multi, presence);
+                let t = lines_sql(base);
+                assert!(t.starts_with("with ag as ("), "{t}");
+                assert_eq!(t.matches("'runs', exists").count(), 1);
+                assert_eq!(t.matches("from basis b where").count(), 2);
+                assert!(t.contains("$3::boolean or g.owner_account_id = $2::uuid"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_line_follows_runs_when_it_is_there() {
+        let k = LineRow {
+            key_devices: Some(vec![D1.into()]),
+            ..key(vec![grant(None, false)])
+        };
+        let mut m = mat(vec![k.clone()]);
+        let at = |m: &Material| usable_on(m, &k, &m.devices[0], true);
+        assert_eq!(at(&m), Ok(()));
+        // 배정 기기라도 돌지 않으면 열리지 않는다.
+        m.devices[0].runs = Some(false);
+        assert_eq!(at(&m), Err(Why::DeviceNotAllowed));
+        m.devices[0].runs = Some(true);
+        assert_eq!(at(&m), Ok(()));
     }
 
     #[test]

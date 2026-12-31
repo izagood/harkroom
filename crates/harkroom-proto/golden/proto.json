@@ -496,6 +496,52 @@
     }
    },
    {
+    "type": "usage.report",
+    "enabled": true,
+    "pools": [
+     {
+      "harness": "claude-code",
+      "pool": "work",
+      "complete": true,
+      "accounts": [
+       {
+        "account": "a1",
+        "label": "Org-Lime",
+        "sameAs": "0123456789abcdef",
+        "readAtMs": 1767225600000,
+        "session": {
+         "usedPercent": 22,
+         "resetsAtMs": null
+        },
+        "weekly": {
+         "usedPercent": 75.5,
+         "resetsAtMs": 1767225600000
+        },
+        "modelWeekly": [
+         {
+          "label": "Model",
+          "window": {
+           "usedPercent": 3,
+           "resetsAtMs": null
+          }
+         }
+        ]
+       },
+       {
+        "account": "a2",
+        "readAtMs": null,
+        "error": "signed_out"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "usage.report",
+    "enabled": false,
+    "pools": []
+   },
+   {
     "type": "runner.announce",
     "runnerId": "r-00000000-0000-4000-8000-000000000002",
     "sessions": [
@@ -774,6 +820,14 @@
    {
     "type": "work.nudge",
     "agentId": "00000000-aaaa-4bbb-8ccc-000000000001"
+   },
+   {
+    "type": "usage.upload",
+    "enabled": false
+   },
+   {
+    "type": "usage.refresh",
+    "n": 1790000000000
    }
   ]
  },

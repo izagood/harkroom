@@ -8,7 +8,7 @@ import type {
   McpServerRow, AccountStatus, AddTeamToChannelResult, AgentConfig, AgentDefaults, AgentSessionView,
   AgentModelOptions, AgentModelPick, ThreadAgentModelView, ThreadPlanView, ThreadResultsPage, ThreadTitle,
   AgentWakeView, AgentTeamMemberRow, AgentTeamRow, AgentView, AgentAssignmentView, AccountView, MeView, OperatorView, OperatorCapabilities, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelFileRow, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, CollabProposalsView, DmView, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, LeaseRow, MentionEditSkipReason, LinkPreviewView, MessageRow, MessagePreviewsResponse, AttachmentMetaResponse, NotifyLevel, PatView, PinRow, ProjectionConfigView, ProjectionStatus, ServerHealth, ServerVersion, SavedMessageRow, ScheduledMessageView, WorkspaceSkillView } from '@harkroom/shared';
-import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen, type UseGrantList, type UseGrantPreview, type UseGrantWrite, type UseGrantWriteResult, type UseRevokeResult, type UseSeen } from '@harkroom/shared';
+import { AVATAR_SOURCE_HEADER, MENTION_EDIT_SKIPPED_HEADER, type AvatarCrop, type AvatarSourceMeta, type GrantRow, type Capability, type Role, type ApiAuthKind, type ApiConnectorView, type ApiGrantLimits, type ApiTokenForm, type ApiMethod, type ApiErrorDetail, type InboxTodayOpen, type RoleAnswer, type RoleWrite, type UseGrantList, type UseGrantPreview, type UseGrantWrite, type UseGrantWriteResult, type UseRevokeResult, type UseSeen } from '@harkroom/shared';
 import type { SharedChange, SharedInstructionsView, SharedPreview, SharedReceiver, SharedRevision, SharedRevisionRow } from './sharedInstructions';
 import type { MemoryAudit, MemoryBatchResult, MemoryEdit, MemoryEntry, MemoryRevision } from './memoryList';
 import { readNotifiedHeaders, type NotifiedResult } from './notified';
@@ -1315,6 +1315,31 @@ export class ApiClient {
     return this.req('PATCH', `/operators/${id}`, { label });
   }
 
+  /** 내 모든 기기의 구독 사용량. 모양은 `parseAllUsage` 가 본다. */
+  providerUsage(): Promise<unknown> {
+    return this.req('GET', '/accounts/me/provider-usage');
+  }
+
+  /** 올리기 전 안내를 확인했다 — 이때부터 켜 둔 내 기기들이 올린다. 되돌리는 길은 없고 기기마다 끈다. */
+  confirmUsageNotice(): Promise<{ needsNotice: boolean }> {
+    return this.req('PUT', '/accounts/me/provider-usage/notice', { confirmed: true });
+  }
+
+  /** 붙어 있는 내 기기들도 사용량을 다시 재게 한다. `operatorIds` 를 주면 그 기기만. */
+  refreshProviderUsage(operatorIds?: string[]): Promise<{ started: number; devices: { operatorId: string; state: string }[] }> {
+    return this.req('POST', '/accounts/me/provider-usage/refresh', operatorIds ? { operatorIds } : {});
+  }
+
+  /** 내 API 키별·모델별 토큰 사용량(서버 0.5.838~). 길이 없는 서버는 404. 모양은 `parseKeyUsage` 가 본다. */
+  keyUsage(days: 1 | 7 | 30): Promise<unknown> {
+    return this.req('GET', `/accounts/me/key-usage?days=${days}`);
+  }
+
+  /** 기기의 「사용량 올리기」. 끄면 서버가 그 기기의 값을 바로 지운다. 기기 주인만. */
+  setUsageUpload(id: string, enabled: boolean): Promise<{ operatorId: string; upload: boolean }> {
+    return this.req('PUT', `/operators/${id}/usage-upload`, { enabled });
+  }
+
   /** 에이전트를 오퍼레이터에 배정한다. 능력에 없으면 409 `not_capable`. */
   assignAgent(agentId: string, operatorId: string): Promise<AgentAssignmentView> {
     return this.req('PUT', `/accounts/agents/${agentId}/assignment`, { operatorId });
@@ -1423,6 +1448,17 @@ export class ApiClient {
   /** 명령 글자 없이 줄 id 로 거둔다 — 새 서버만 싣는 칸(`hidden`·`principal`)이 있는 줄에서만 부른다. */
   deleteGrantById(accountId: string, grantId: string): Promise<void> {
     return this.req('DELETE', `/accounts/${encodeURIComponent(accountId)}/grants/by-id/${encodeURIComponent(grantId)}`);
+  }
+
+  /** 에이전트의 역할(적어 두기만 한다). 길이 없는 서버는 404 — 그때 절을 그리지 않는다. 나머지 둘은 이 읽기가 답한 뒤에만 부른다. */
+  agentRole(agentId: string): Promise<RoleAnswer> {
+    return this.req('GET', `/agent-roles/${encodeURIComponent(agentId)}`);
+  }
+  putAgentRole(agentId: string, body: RoleWrite): Promise<RoleAnswer> {
+    return this.req('PUT', `/agent-roles/${encodeURIComponent(agentId)}`, body);
+  }
+  revokeAgentRole(agentId: string): Promise<RoleAnswer> {
+    return this.req('DELETE', `/agent-roles/${encodeURIComponent(agentId)}`);
   }
 
   /** 「사용 허용」. 길이 없거나 꺼진 서버는 404 — 그때 화면은 옛 「누가 부를 수 있나」로 선다. 나머지는 이 읽기가 답한 뒤에만 부른다. */

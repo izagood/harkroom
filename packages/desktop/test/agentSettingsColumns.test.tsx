@@ -3,8 +3,10 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import type { AgentDefaults, AgentView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
+import { ApiError } from '../src/lib/api';
 import { Controller, setController } from '../src/state/controller';
 import { AgentsSettings } from '../src/components/settings/AgentsSettings';
+import { guardedLeave } from '../src/components/settings/pendingEdits';
 import { acc } from './helpers/fakeApi';
 
 /**
@@ -30,6 +32,7 @@ beforeEach(() => {
     listGrants: vi.fn(async () => []),
     agentDefaults: vi.fn(async (): Promise<AgentDefaults> => ({ harness: 'claude-code', model: null, effort: null })),
     agentMemory: vi.fn(async () => []),
+    agentRole: vi.fn(async () => { throw new ApiError(404, 'not_found', ''); }),
     refreshAccounts: vi.fn(async () => undefined),
   } as unknown as Controller);
 });
@@ -81,5 +84,32 @@ describe('설정 폭 2b — 에이전트 편집 칸', () => {
     expect(perm.contains(screen.getByTestId('use-grants'))).toBe(false);
     expect(full.compareDocumentPosition(perm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(col(screen.getByText('도구 쓰기'))).toBe('main');
+  });
+
+  it('권한: 역할은 책임자 아래, 누가 부를 수 있나 위에 전체 폭으로 서고, 쓰던 역할은 떠날 때만 묻는다', async () => {
+    setController({
+      listAgents: vi.fn(async () => [agent('rusalka', { ownerAccountId: 'u1' })]),
+      listPats: vi.fn(async () => []), listGrants: vi.fn(async () => []),
+      agentRole: vi.fn(async () => ({ role: null, last: null, usedForDecisions: false, canEdit: true, canRevoke: true, connectors: [], hiddenConnectors: 0, draft: null })),
+      agentDefaults: vi.fn(async (): Promise<AgentDefaults> => ({ harness: 'claude-code', model: null, effort: null })),
+      agentMemory: vi.fn(async () => []), refreshAccounts: vi.fn(async () => undefined),
+    } as unknown as Controller);
+    render(<AgentsSettings />);
+    fireEvent.click(await screen.findByTestId('agent-card-rusalka'));
+    fireEvent.click(await screen.findByTestId('agent-tab-permissions'));
+    const section = await screen.findByTestId('agent-role');
+    const full = screen.getByTestId('agent-permissions-full');
+    expect(full.contains(section)).toBe(true);
+    expect(full.textContent!.indexOf('책임자')).toBeLessThan(full.textContent!.indexOf('적어 두기만'));
+    expect(screen.getByTestId('agent-permissions-columns').textContent).toContain('누가 부를 수 있나');
+    fireEvent.click(screen.getByTestId('role-open'));
+    fireEvent.click(screen.getByRole('radio', { name: '개인 비서' }));
+    // 저장 바는 서지 않는다 — 역할은 제 버튼으로만 저장한다.
+    expect(screen.queryByTestId('agent-save-bar')).toBeNull();
+    const go = vi.fn();
+    guardedLeave(go);
+    expect(go).not.toHaveBeenCalled();
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '저장하고 나가기' })).toBeNull();
   });
 });

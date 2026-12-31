@@ -48,7 +48,9 @@ import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentMcpSection } from './AgentMcpSection';
 import { AgentScopeSection } from './AgentScopeSection';
+import { RoleSection } from './RoleSection';
 import { UseGrantsSection } from './UseGrantsSection';
+import { useAgentRole } from '../../lib/agentRole';
 import { useUseGrants } from '../../lib/useGrants';
 import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
@@ -897,6 +899,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const isOwner = !isAdmin && selected !== null && myId !== undefined && selected.ownerAccountId === myId;
   const useGrants = useUseGrants(selected && (isAdmin || isOwner) ? selected.id : null, selected?.canOpenUseGrants === true);
 
+  const role = useAgentRole(selected && (isAdmin || isOwner) ? selected.id : null, JSON.stringify([selected?.ownerAccountId, selected?.instructions]));
+  /** 역할 폼에 쓰던 것이 있다. 저장 바에는 넣지 않는다 — 역할은 제 버튼으로만 저장한다. 떠날 때만 묻는다. */
+  const [roleDirty, setRoleDirty] = useState(false);
+
   const loadPats = (a: AgentView) => {
     if (!canReadSecrets(a)) return;
     setPats(null);
@@ -1413,7 +1419,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 저장 안 한 것이 있는데 상세를 떠나려 할 때 — 떠날 길을 들고 묻는다. */
   const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
   const guardLeave = (go: () => void) => {
-    if (selected !== null && pendingTotal > 0) setLeaving({ go });
+    if (selected !== null && (pendingTotal > 0 || roleDirty)) setLeaving({ go });
     else go();
   };
   // 설정 목차·← 뒤로로 화면째 떠날 때도 같은 것을 묻는다 — 저장 안 한 것이 있는 동안만 건다.
@@ -1421,7 +1427,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const newDraftDirty = creating && view === 'detail' && draft !== null
     && ((defaults !== null && defaults !== 'error' && JSON.stringify(draft) !== JSON.stringify(emptyDraft(defaults)))
       || createLane.url !== '' || createLane.secretId !== '');
-  const hasPending = (selected !== null && pendingTotal > 0) || newDraftDirty;
+  const hasPending = (selected !== null && (pendingTotal > 0 || roleDirty)) || newDraftDirty;
   useEffect(() => (hasPending ? setLeaveGuard((go) => setLeaving({ go })) : undefined), [hasPending]);
 
   /**
@@ -2929,6 +2935,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       ))}
                     </select>
                     <span className="text-meta text-fg-subtle">{t('agents.permissions.ownerNote')}</span>
+                    {role.state.kind === 'ready' && role.state.answer.role && <span data-testid="role-owner-closes" className="text-meta text-fg-muted">! {t('role.ownerCloses')}</span>}
                   </label>
                 )}
                 {!isAdmin && (
@@ -2940,6 +2947,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
                 </FieldGroup>
               )}
+              </>);
+              // 역할은 책임자가 바뀌면 닫힌다 — 그래서 책임자 바로 아래다.
+              const duty = selected && role.state.kind !== 'off' && role.state.kind !== 'checking' && (
+                <RoleSection key={selected.id} agent={selected} state={role.state} reload={role.reload} onAnswer={role.take} onDirty={setRoleDirty} disabled={busy} />
+              );
+              const use = (<>
               {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
                   personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
               {selected && (isAdmin || isOwner) && (() => {
@@ -2958,10 +2971,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   />
                 );
                 // 「사용 허용」을 모르거나 꺼 둔 서버, 아직 모르는 동안에는 옛 절 그대로다.
-                const use = useGrants.state;
-                if (use.kind === 'off' || (use.kind === 'checking' && !use.known)) return scope();
+                const list = useGrants.state;
+                if (list.kind === 'off' || (list.kind === 'checking' && !list.known)) return scope();
                 return (
-                  <UseGrantsSection key={selected.id} agent={selected} state={use} reload={useGrants.reload} disabled={busy}>
+                  <UseGrantsSection key={selected.id} agent={selected} state={list} reload={useGrants.reload} disabled={busy}>
                     {scope('agents')}
                   </UseGrantsSection>
                 );
@@ -2970,11 +2983,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               // 「사용 허용」은 칸이 여섯이라 두 칸 위에 전체 폭으로 선다. 옛 절은 그대로 주 칸 첫머리다.
               const full = useGrants.state.kind !== 'off' && !(useGrants.state.kind === 'checking' && !useGrants.state.known);
               return (<>
-              {full && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}</div>}
+              {(full || duty) && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}{duty}{full && use}</div>}
               <SettingsColumns
                 testId="agent-permissions-columns"
                 main={<>
-              {!full && who}
+              {!full && !duty && who}
+              {!full && use}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
@@ -3646,14 +3660,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       )}
       {leaving && (
         <ConfirmDialog
-          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal) }) : t('settings.leaveDraftTitle')}
+          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal + (roleDirty ? 1 : 0)) }) : t('settings.leaveDraftTitle')}
           detail={t('agents.detail.leaveNote')}
           detailKind="note"
           confirmLabel={t('agents.detail.leaveDiscard')}
           cancelLabel={t('agents.detail.leaveStay')}
           danger
           busy={busy}
-          extraLabel={selected !== null ? t('agents.detail.leaveSave') : undefined}
+          // 역할은 여기서 저장하지 않는다 — 쓰던 역할이 있으면 「저장하고 나가기」를 두지 않는다.
+          extraLabel={selected !== null && !roleDirty ? t('agents.detail.leaveSave') : undefined}
           // 저장하고 나간다(designer n2). 하나라도 못 저장하면 떠나지 않는다 — 실패를 말할 자리(바)가
           // 이 화면에 있다.
           onExtra={() => {

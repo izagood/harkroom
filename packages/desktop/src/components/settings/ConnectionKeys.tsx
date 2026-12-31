@@ -21,8 +21,11 @@ import { useNames } from './accountNames';
 import { effortOk, FetchModels, LineModelFields, useKeyModels } from './LineModel';
 import { EditExecKeyForm } from './EditExecKeyForm';
 import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyAddFailed, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
+import { DeletedKeys, KeyUsageCard, KeyUsageFoot, KeyUsageHead } from './KeyUsage';
+import { Menu } from '../Menu';
 import { Button } from './primitives';
 import { ChoiceSeg, ConfirmBand, Mark, RowActions, RowNote, SettingRow, Tag } from './rows';
+import type { KeyUsageState } from './useKeyUsage';
 
 export type KeysState =
   | { kind: 'loading' } | { kind: 'error' }
@@ -381,7 +384,7 @@ export function NoDeviceNote({ agentIds }: { agentIds: readonly string[] }) {
 }
 
 /** 저장된 키 한 줄. */
-function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
+function KeyLine({ k, title, tag, marked, usage, onChanged, onDeleting }: { k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; usage: KeyUsageState | null; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const nameOf = useNames();
   const [open, setOpen] = useState<'agents' | 'edit' | 'delete' | null>(null);
@@ -390,7 +393,10 @@ function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyR
   const show = (next: typeof open) => { setNote(null); setOpen((cur) => (cur === next ? null : next)); };
   const actions = useRef<HTMLSpanElement>(null);
   /** 닫으면 포커스를 연 버튼으로 돌려준다. */
-  const close = () => { if (open) actions.current?.querySelector<HTMLElement>(`[data-opens="${open}"] button`)?.focus(); setOpen(null); };
+  const close = () => {
+    if (open) (actions.current?.querySelector<HTMLElement>(`[data-opens="${open}"] button`) ?? actions.current?.querySelector<HTMLElement>('button'))?.focus();
+    setOpen(null);
+  };
   const users = k.agentIds.map(nameOf).sort((a, b) => a.localeCompare(b));
   const remove = async () => {
     setBusy(true); setNote(null);
@@ -423,6 +429,29 @@ function KeyLine({ k, title, tag, marked, onChanged, onDeleting }: { k: ExecKeyR
       {note?.noDevice && note.noDevice.length > 0 && <NoDeviceNote agentIds={note.noDevice} />}
     </div>
   ) : undefined;
+  if (usage) {
+    return (
+      <KeyUsageCard testId={`ai-key-${k.id}`} title={title} tags={<>{tag}<Tag>{t('credKind.key')}</Tag></>} users={users}
+        row={usage.usage?.keys.find((x) => !x.deleted && x.credentialId === k.id) ?? null} loading={!usage.usage && !usage.failed} now={usage.usage?.now ?? 0}
+        menu={<span ref={actions} className="relative block"><Menu placement="bottom" className="right-0" items={[
+          { label: t('aiKeys.edit'), onSelect: () => show('agents') },
+          { label: t('execKey.edit.open'), onSelect: () => show('edit') },
+          { label: t('keyUsage.delete'), tone: 'danger', separatorBefore: true, onSelect: () => show('delete') },
+        ]} renderTrigger={(p) => (
+          <button {...p} type="button" aria-label={t('keyUsage.actions', { name: title })} className="rounded-row border border-border px-2.5 py-1 font-medium text-fg hover:bg-surface-hover">⋯</button>
+        )} /></span>}>
+        {users.length === 0 || below ? <>
+          {users.length === 0 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pl-6.5">
+              <Mark kind="attention">{t('aiKeys.unused')}</Mark>
+              <Button ariaLabel={`${title} — ${t('aiKeys.give')}`} onClick={() => show('agents')}>{t('aiKeys.give')}</Button>
+            </div>
+          )}
+          {below}
+        </> : undefined}
+      </KeyUsageCard>
+    );
+  }
   return (
     <SettingRow testId={`ai-key-${k.id}`} below={below}
       label={<span className="flex flex-wrap items-center gap-1.5"><span>{title}</span>{tag}<Tag>{t('credKind.key')}</Tag></span>}
@@ -517,11 +546,21 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
   );
 }
 
-export function KeyLines({ keys, tagOf, marked, onChanged, onDeleting }: { keys: ExecKeyRow[]; /** 이름 옆의 회사·개인 표시 */ tagOf?(id: string): ReactNode; /** 그 표시가 있나 */ marked?(id: string): boolean; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
-  const titles = keyTitles(keys, useT());
+/** `usage` 가 있으면 「API 키 사용량」 칸(시안 v2)으로, 없으면(기능이 없거나 꺼진 서버) 앞 모습의 줄로 선다. */
+export function KeyLines({ keys, tagOf, marked, usage = null, onChanged, onDeleting }: { keys: ExecKeyRow[]; /** 이름 옆의 회사·개인 표시 */ tagOf?(id: string): ReactNode; /** 그 표시가 있나 */ marked?(id: string): boolean; usage?: KeyUsageState | null; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
+  const t = useT();
+  const titles = keyTitles(keys, t);
+  const lines = keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} tag={tagOf?.(k.id)} marked={marked?.(k.id) === true} usage={usage} onChanged={onChanged} onDeleting={onDeleting} />);
+  if (!usage) return <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">{lines}</div>;
+  // 살아 있는 키 없이 지운 키의 기록만 있고, 고른 기간에는 그것도 없다.
+  const nothing = keys.length === 0 && usage.usage !== null && !usage.usage.keys.some((k) => k.deleted);
   return (
-    <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
-      {keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} tag={tagOf?.(k.id)} marked={marked?.(k.id) === true} onChanged={onChanged} onDeleting={onDeleting} />)}
-    </div>
+    <section data-testid="ai-keys" aria-label={t('keyUsage.title')} className="@container mt-6">
+      <KeyUsageHead state={usage} />
+      {lines}
+      {usage.usage && <DeletedKeys usage={usage.usage} />}
+      {nothing && <p data-testid="key-usage-empty" className="mb-2.5 rounded-card border border-border px-3.5 py-3 text-meta text-fg-muted">{t('keyUsage.none')}</p>}
+      <KeyUsageFoot />
+    </section>
   );
 }

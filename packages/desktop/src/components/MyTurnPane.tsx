@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { InboxTodayOpenItem } from '@harkroom/shared';
 import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import {
-  callState, canAnswerInline, canExpand, groupByDay, itemKey, MY_TURN_GROUPS, openOf, permitOf, recheckPermit, refreshMyTurn, shownItems, useMyTurn, type MyTurnDay, type MyTurnKind,
+  callState, canAnswerInline, canExpand, itemKey, MY_TURN_GROUPS, openOf, permitOf, recheckPermit, refreshMyTurn, shownItems, useMyTurn, sectionOf, type MyTurnKind, type MyTurnSection,
 } from '../lib/myTurn';
 import { clearSend, leaveSends, pruneSends, queueSend, undoSend, useSends, type SendJob, type SendOutcome, type SendState } from '../lib/myTurnSend';
 import { MyTurnPermit, permitSummary, permitTitleKey } from './MyTurnPermit';
@@ -10,7 +10,8 @@ import { useMarkSeen } from './useMarkSeen';
 import { useSteadyCards } from './useSteadyCards';
 import { bodyWithHandles, lineWithHandles } from '../lib/mention';
 import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
-import { shortStampLabel, stampLabel } from '../lib/day';
+import { monthDayLabel, stampLabel } from '../lib/day';
+import { monthDayTime } from './MandateLineBody';
 import { plainText } from '../lib/plainText';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
@@ -21,7 +22,8 @@ import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
 import { CheckGlyph, CrossGlyph, LockGlyph, QuestionGlyph, StopGlyph } from './ui/glyphs';
 
 /**
- * 「내 차례」 가운데 화면 — 여러 스레드에서 나를 기다리는 질문·허락·막힘을 날짜순으로 모은다.
+ * 「내 차례」 가운데 화면 — 여러 스레드에서 나를 기다리는 질문·허락·못 한 일을 모은다. 차례는
+ * 「내가 정할 것」 → 일이 이어지고 있는 허락(접힘) → 「못 한 일」이고, 묶음 안은 최신순이다.
  *
  * 누른 것은 5초 뒤에 보낸다(`lib/myTurnSend`). 허락은 줄을 펼친 뒤에만, 한 번짜리만 고른다. 펼쳤거나 보내기를 기다리는
  * 동안에는 줄 순서를 얼리고, 펼친 카드의 화면 위치도 지킨다(`useSteadyCards`) — 밀리면 다른 카드를 허락하게 된다.
@@ -34,7 +36,6 @@ const KIND: Record<MyTurnKind, { label: MessageKey; one: MessageKey; mark: React
   permission: { label: 'myTurn.kind.permission', one: 'myTurn.kindOne.permission', mark: <LockGlyph size={13} />, tone: 'bg-state-active-surface text-link' },
   blocked: { label: 'myTurn.kind.blocked', one: 'myTurn.kindOne.blocked', mark: <StopGlyph size={13} />, tone: 'bg-danger-surface text-danger' },
 };
-const DAY: Record<MyTurnDay, MessageKey> = { today: 'myTurn.day.today', yesterday: 'myTurn.day.yesterday', earlier: 'myTurn.day.earlier' };
 const STALE: Record<'thread_done' | 'newer_card', MessageKey> = { thread_done: 'myTurn.stale.threadDone', newer_card: 'myTurn.stale.newerCard' };
 const FILTERS = ['all', 'ask', 'permission', 'blocked'] as const;
 
@@ -55,6 +56,9 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   const [openKey, setOpenKey] = useState<string | null>(null);
   const prev = useRef<InboxTodayOpenItem[]>([]);
   const drawn = useRef<ReadonlySet<string>>(new Set());
+  // 접힌 허락 묶음은 이 화면을 떠나면 다시 접힌다.
+  const [permitsOpen, setPermitsOpen] = useState(false);
+  const sections = useRef<ReadonlyMap<string, MyTurnSection>>(new Map());
 
   const open = openOf(snapshot);
   const busy = [...sends.values()].some((s) => s.k === 'wait' || s.k === 'sending');
@@ -79,6 +83,16 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
   // 펼친 동안에는 거르기에 안 맞게 된 줄(기다림이 끝난 다른 종류)도 빼지 않는다.
   const visible = shown.items.filter((i) => filter === 'all' || i.kind === filter || sends.get(itemKey(i))?.k === 'wait' || (openKey !== null && drawn.current.has(itemKey(i))));
   useEffect(() => { drawn.current = new Set(visible.map(itemKey)); });
+  // 펼쳤거나 보내는 동안, 그리고 답한 카드는 처음 선 묶음에 남는다 — 묶음을 옮기면 줄이 밀린다.
+  const placed = new Map(shown.items.map((i) => {
+    const key = itemKey(i);
+    const stay = openKey !== null || busy || sends.has(key) ? sections.current.get(key) : undefined;
+    return [key, stay ?? sectionOf(i)] as const;
+  }));
+  useEffect(() => { sections.current = placed; });
+  const inSection = (s: MyTurnSection) => visible.filter((i) => placed.get(itemKey(i)) === s);
+  const permits = inSection('permits');
+  const waitingPermits = permits.filter((i) => pending.includes(i));
   const list = useRef<HTMLDivElement>(null);
   useSteadyCards(list, openKey);
   const retry = <ActionButton size="sm" onClick={() => void refreshMyTurn()}>{t('myTurn.retry')}</ActionButton>;
@@ -87,6 +101,13 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
     <ErrorState frame="box" compact={!!open} title={t('myTurn.loadFailed')} detail={t(open ? 'myTurn.loadFailedKept' : 'myTurn.loadFailedDetail')}
       action={retry} raw={{ label: t('myTurn.rawError'), text: snapshot.reason }} />
   );
+  const card = (item: InboxTodayOpenItem) => {
+    const key = itemKey(item);
+    return (
+      <Card key={key} community={community} cardKey={key} item={item} send={sends.get(key)} gone={shown.gone.has(key)}
+        expanded={openKey === key} otherOpen={openKey !== null && openKey !== key} onExpand={(on) => setOpenKey(on ? key : null)} onOpenThread={onOpenThread} />
+    );
+  };
   const notices = !!open && (!!failed || shown.waiting > 0);
 
   return (
@@ -101,7 +122,7 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
             <div role="group" aria-label={t('myTurn.filterAria')} className="ml-auto flex flex-wrap gap-1.5">
               {FILTERS.map((f) => (
                 <button key={f} type="button" aria-pressed={filter === f} data-testid={`my-turn-filter-${f}`}
-                  onClick={() => { setFilter(f); setOpenKey(null); }}
+                  onClick={() => { setFilter(f); setOpenKey(null); setPermitsOpen(f === 'permission'); }}
                   className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-sub ${filter === f
                     ? 'border-link bg-state-active-surface font-semibold text-fg' : 'border-border-strong text-fg-muted hover:bg-surface-hover'}`}>
                   {filter === f && <span aria-hidden="true">✓ </span>}
@@ -123,20 +144,24 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
             <div data-testid="my-turn-empty"><EmptyState title={t('myTurn.empty')} detail={t('myTurn.emptyHint')} icon={<CheckGlyph size={28} width={1.5} />} /></div>
           )}
           {shown.items.length > 0 && visible.length === 0 && <EmptyState title={t('myTurn.emptyKind')} detail={t('myTurn.emptyKindHint')} />}
-          {groupByDay(visible).map((group) => (
-            <section key={group.day} aria-label={t(DAY[group.day])}>
-              <h2 className="px-0.5 pb-1.5 pt-1 text-sub font-semibold text-fg-muted">{t(DAY[group.day])}</h2>
-              <ul className="flex flex-col gap-2.5">
-                {group.items.map((item) => {
-                  const key = itemKey(item);
-                  return (
-                    <Card key={key} community={community} cardKey={key} item={item} send={sends.get(key)} gone={shown.gone.has(key)}
-                      expanded={openKey === key} otherOpen={openKey !== null && openKey !== key} onExpand={(on) => setOpenKey(on ? key : null)} onOpenThread={onOpenThread} />
-                  );
-                })}
+          <Section title={t('myTurn.section.decide')} id="decide" items={inSection('decide')} card={card} />
+          {permits.length > 0 && (
+            <section aria-label={t('myTurn.kind.permission')} data-testid="my-turn-section-permits">
+              <button type="button" aria-expanded={permitsOpen} data-testid="my-turn-permits-toggle"
+                onClick={() => { if (permitsOpen && permits.some((i) => itemKey(i) === openKey)) setOpenKey(null); setPermitsOpen(!permitsOpen); }}
+                className="flex w-full flex-wrap items-baseline gap-x-1.5 rounded-row border border-border px-3 py-2 text-left text-sub text-fg-muted hover:bg-surface-hover">
+                <span aria-hidden="true">{permitsOpen ? '▾' : '▸'}</span>
+                <span className="font-semibold text-fg">{waitingPermits.length > 0 ? t('myTurn.permits.count', { count: waitingPermits.length }) : t('myTurn.kind.permission')}</span>
+                {waitingPermits.some((i) => i.isNew) && <span className="font-semibold text-accent-text">· {t('myTurn.permits.fresh', { count: waitingPermits.filter((i) => i.isNew).length })}</span>}
+                <span>· {t(waitingPermits.length > 0 ? 'myTurn.permits.goingOn' : 'myTurn.permits.allAnswered')}</span>
+              </button>
+              <ul className="flex flex-col gap-2.5 [&:not(:empty)]:mt-2.5">
+                {/* 접어도 보내는 중이거나 보내지 못한 카드는 남긴다 — 되돌리기와 까닭이 거기에 있다. */}
+                {permits.filter((i) => permitsOpen || itemKey(i) === openKey || HELD.has(sends.get(itemKey(i))?.k ?? '')).map(card)}
               </ul>
             </section>
-          ))}
+          )}
+          <Section title={t('myTurn.kind.blocked')} id="unfinished" items={inSection('unfinished')} card={card} />
           {open?.truncated && (
             <p data-testid="my-turn-truncated" className="rounded-row bg-surface-sunken px-3 py-2 text-sub text-fg-muted">
               {t('myTurn.truncated', { count: open.items.length })}
@@ -156,6 +181,19 @@ function Pane({ community, onOpenThread }: { community: string; onOpenThread: (m
       )}
       </div>
     </main>
+  );
+}
+
+/** 접힌 묶음에서도 보이는 보내기 상태. */
+const HELD: ReadonlySet<string> = new Set<SendState['k']>(['wait', 'sending', 'fail', 'nocall', 'cancelled']);
+
+function Section({ title, id, items, card }: { title: string; id: string; items: InboxTodayOpenItem[]; card: (item: InboxTodayOpenItem) => ReactNode }) {
+  if (items.length === 0) return null;
+  return (
+    <section aria-label={title} data-testid={`my-turn-section-${id}`}>
+      <h2 className="px-0.5 pb-1.5 pt-1 text-sub font-semibold text-fg-muted">{title}</h2>
+      <ul className="flex flex-col gap-2.5">{items.map(card)}</ul>
+    </section>
   );
 }
 
@@ -194,7 +232,7 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
   const kind = KIND[item.kind];
   const title = item.kind === 'ask' ? handles(item.question)
     : item.kind === 'permission' ? t(permitTitleKey(item), { who })
-      : t(call === 'no_agent' ? 'myTurn.blocked.noResult' : call === 'thread' ? 'myTurn.blocked.waits' : 'myTurn.blocked.failed', { who });
+      : t(item.lapsedPermission ? 'myTurn.blocked.lapsed' : call === 'no_agent' ? 'myTurn.blocked.noResult' : call === 'thread' ? 'myTurn.blocked.waits' : 'myTurn.blocked.failed', { who });
 
   const queue = (job: Omit<SendJob, 'settled'>) => {
     // 부른 뒤에는 목록을 다시 묻지 않는다 — 에이전트가 움직여야 빠지므로 다음 주기로 충분하다.
@@ -273,7 +311,8 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
     const why = call === 'useless' ? 'myTurn.blocked.useless' : call === 'no_agent' ? 'myTurn.blocked.noAgent' : call === 'thread' ? 'myTurn.blocked.thread' : null;
     return (
       <>
-        {harnessError ? <Note><HarnessErrorText error={harnessError} /></Note> : item.question && <Note>{handles(item.question)}</Note>}
+        {harnessError ? <Note><HarnessErrorText error={harnessError} /></Note> : item.question && <Note mono={!!item.lapsedPermission}>{item.lapsedPermission ? plainText(item.question) : handles(item.question)}</Note>}
+        {item.lapsedPermission && <Small>{t('myTurn.blocked.lapsedAt', { at: monthDayTime(item.createdAt, locale) })}</Small>}
         {call === 'not_allowed' && item.callDeniedAt ? <Failed title={t('myTurn.nocall')} detail={t('myTurn.nocallDetail', { who })} />
           : call === 'not_allowed' ? <Small>{t('myTurn.blocked.notAllowed', { who })}</Small> : why && <Small>{t(why)}</Small>}
         <Buttons>
@@ -291,12 +330,12 @@ function Card({ community, cardKey, item, send, gone, expanded, otherOpen, onExp
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sub text-fg-muted">
         <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
           <span aria-hidden="true" className={`grid size-[18px] place-items-center rounded-sm ${kind.tone}`}>{kind.mark}</span>
-          {t(kind.one)}
+          {t(item.lapsedPermission ? 'myTurn.kindOne.lapsed' : kind.one)}
         </span>
         <span className="min-w-0">{[place, call === 'no_agent' ? t('myTurn.agentUnknown') : agent].filter(Boolean).join(' · ')}</span>
         {item.isNew && !sent && <span className="whitespace-nowrap rounded-full border border-accent px-1.5 text-meta font-bold text-accent-text">{t('myTurn.newMark')}</span>}
         {item.staleHint && <span className="whitespace-nowrap rounded-full border border-dashed border-border-strong px-1.5 text-meta font-semibold">{t(STALE[item.staleHint])}</span>}
-        <span className="ml-auto whitespace-nowrap" title={stampLabel(item.createdAt, locale)}>{shortStampLabel(item.createdAt, locale)}</span>
+        <span className="ml-auto whitespace-nowrap" title={stampLabel(item.createdAt, locale)}>{monthDayLabel(item.createdAt, locale)}</span>
       </div>
       <h3 className={`mt-1.5 text-name font-semibold ${sent ? 'text-fg-muted' : 'text-fg'}`}>{title}</h3>
       {thread && <p className="text-sub text-fg-muted">{t('myTurn.thread', { title: thread })}</p>}

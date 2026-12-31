@@ -116,8 +116,13 @@ pub mod claude {
         }
     }
 
-    pub fn always_args(_mode: TurnMode) -> Vec<String> {
-        Vec::new()
+    /// 멘션 턴은 계정과 작업 폴더의 설정만 읽는다. 허락과 hook 은 [`permission_rules`] 가 `--settings` 로 따로 주므로 그대로 산다.
+    /// 백그라운드 회차와 리뷰 포크도 이 argv 에서 만들어져 같다. 사람이 직접 여는 터미널은 바꾸지 않는다.
+    pub fn always_args(mode: TurnMode) -> Vec<String> {
+        match mode {
+            TurnMode::Mention => v(&["--setting-sources", "user,project"]),
+            TurnMode::Interactive => Vec::new(),
+        }
     }
 
     /// 꺼짐도 플래그로 말한다(계정 기억으로 스스로 켜지는 것을 막는다).
@@ -170,10 +175,12 @@ pub mod claude {
 
         let pre = if a.provider_lane {
             Some(turn_rules::lane_hook_settings(bin, &allow)?)
-        } else if a.command_hook {
-            Some(turn_rules::command_hook_settings(bin)?)
         } else {
-            None
+            let approved = turn_rules::safe_tool_allows(a.tool_allows);
+            match turn_rules::secret_hook_settings(bin, &approved, a.command_hook)? {
+                None if a.command_hook => Some(turn_rules::command_hook_settings(bin)?),
+                hook => hook,
+            }
         };
         // API 키 턴은 승인된 도구만 쓰므로 살피지 않는다.
         let pre = if a.provider_lane {
@@ -1003,6 +1010,15 @@ mod tests {
     }
 
     #[test]
+    fn claude_mention_names_its_setting_sources() {
+        assert_eq!(
+            claude::always_args(TurnMode::Mention),
+            ["--setting-sources", "user,project"]
+        );
+        assert!(claude::always_args(TurnMode::Interactive).is_empty());
+    }
+
+    #[test]
     fn claude_chrome_off_is_explicit() {
         assert_eq!(claude::chrome(false), ["--no-chrome"]);
         assert_eq!(claude::chrome(true), ["--chrome"]);
@@ -1042,6 +1058,33 @@ mod tests {
         assert!(r.iter().any(|x| x == PERMISSION_REQUEST_TOOL));
         // 구독형 auto 는 하네스 물음 hook 이 붙는다.
         assert!(r.iter().any(|x| x == "--settings"));
+    }
+
+    #[test]
+    fn claude_rules_auto_guards_prefix_shell_rules() {
+        let settings = |allows: &[&str], command_hook: bool| {
+            let allows: Vec<String> = allows.iter().map(|s| s.to_string()).collect();
+            let a = RuleArgs {
+                operator_bin: "/op",
+                tool_allows: &allows,
+                command_hook,
+                ..Default::default()
+            };
+            let r =
+                claude::permission_rules(TurnMode::Mention, MentionPermission::Auto, &a).unwrap();
+            let at = r.iter().position(|x| x == "--settings").unwrap();
+            r[at + 1].clone()
+        };
+        for on in [false, true] {
+            let s = settings(&["Bash(git log:*)"], on);
+            assert_eq!(s.matches("hook pretool").count(), 1);
+            assert!(s.contains("hook pretool --secrets "));
+            assert_eq!(s.contains("--exact"), on);
+            assert!(s.contains("hook look"));
+            let s = settings(&["Bash(git status)"], on);
+            assert!(!s.contains("--secrets"));
+            assert_eq!(s.contains("hook pretool"), on);
+        }
     }
 
     #[test]

@@ -5,7 +5,9 @@
 //! - 켜려면 문지기 켬(`HARKROOM_MULTI_DEVICE=on`)·비밀 기기 판정 켬(`HARKROOM_SECRET_DEVICE=on`)·단계 고르기 켬(`HARKROOM_CRED_TIER=on`)이
 //!   먼저다([`refusal`]). 단계 고르기가 없으면 뒤 차례 풀만 있는 기기가 앞 차례 풀이 있는 기기보다 먼저 일을 잡는다.
 //! - 켜면 인증·중계는 [`gate`], 깨움은 [`PENDING_SQL`]·[`ACK_SQL`], 일 잡기·갱신·양보·반납 알림은 [`lines_text`] 로 바꾼 문장을 쓴다.
+//! - 에이전트가 다른 에이전트를 부를 때 「내려가 있어도 깨울 수 있나」도 이 셈의 기기에서 본다(`mcp::delegate_gate::wake_devices`).
 //! - 정의를 보낼 기기와 거둘 기기도 이 셈을 따른다([`devices_now`]·[`agents_now`]·[`reach_now`], 쓰는 곳은 `gate_shadow`·`agent_disable`).
+//! - 비밀·키를 여는 기기도 이 셈을 따른다(`secret_device`·`exec_line_device`). 기기를 고르지 않은 키 줄은 어디서도 쓰지 않는다.
 //! - 기기를 정할 수 없는 줄은 근거가 아니다(모름 = 돌 수 없음). 로그인이 모두 풀린 기기도 돌 기기가 아니다.
 //! - 읽지 못하면 오류를 그대로 돌려준다 — 부르는 쪽은 통과로 읽지 않는다.
 use sqlx::PgPool;
@@ -59,12 +61,27 @@ macro_rules! run_device_ctes {
          join operator o on o.id = s.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
          left join credential_presence p on p.credential_id = l.cred_id and p.operator_id = o.id \
         where l.how = 'old' and (not l.is_pool or p.credential_id is not null) \
-          and exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
+          and (exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
+               or not exists (select 1 from secret_turn_lease n where n.agent_id = l.agent_id)) \
      )"
         )
     };
 }
 pub(crate) use run_device_ctes;
+
+/// 식 — `$which` 로 좁힌 에이전트가 기기 `$device` 에서 돌 수 있나. 다른 문장 안에 끼운다.
+macro_rules! runs_on_sql {
+    ($which:literal, $device:literal) => {
+        concat!(
+            "exists (",
+            $crate::core::run_device::run_device_ctes!($which),
+            " select 1 from basis b where b.awake and b.operator_id = ",
+            $device,
+            ")"
+        )
+    };
+}
+pub(crate) use runs_on_sql;
 
 /// 에이전트(`$1`)가 기기(`$2`)에서 돌 수 있나.
 pub const ADMITS_SQL: &str = concat!(
@@ -110,9 +127,17 @@ const ALLOW: &str = "agent_operator_allow al ";
 const ASSIGNED: &str = " and exists (select 1 from agent_assignment aa \
                       where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id)";
 
+/// 키 줄의 쓸 기기. 안 고른 옛 줄은 null 이고, 고르기는 그것을 「어느 기기나」로 읽는다.
+const KEY_IDS: &str = "select exec_key_devices(x.agent_id, c.id) as ids";
+/// 줄에서 셈할 때의 [`KEY_IDS`] — 안 고른 줄은 쓸 기기가 없는 것이다.
+const KEY_IDS_CHOSEN: &str =
+    "select coalesce(exec_key_devices(x.agent_id, c.id), '{}'::uuid[]) as ids";
+
 /// 허용 줄로 자격을 보는 문장을 줄에서 셈한 기기로 바꾼다(순수). 나머지 조건은 그대로다.
 pub fn lines_text(base: &str) -> String {
-    base.replace(ALLOW, runs!("true")).replace(ASSIGNED, "")
+    base.replace(ALLOW, runs!("true"))
+        .replace(ASSIGNED, "")
+        .replace(KEY_IDS, KEY_IDS_CHOSEN)
 }
 
 /// 깨움을 보낼 후보. 칸·거르개·순서는 [`super::wake_deliver::PENDING_SQL`] 과 같다.
@@ -303,7 +328,9 @@ mod tests {
             // 남은 배정 읽기는 옛 줄 조건뿐이다.
             assert_eq!(t.matches("agent_assignment").count(), 1, "{t}");
             // 그 둘 말고는 한 글자도 다르지 않다.
-            let back = t.replace(runs!("true"), ALLOW);
+            let back = t
+                .replace(runs!("true"), ALLOW)
+                .replace(KEY_IDS_CHOSEN, KEY_IDS);
             assert_eq!(back, base.replace(ASSIGNED, ""));
         }
     }
@@ -330,7 +357,7 @@ mod tests {
     fn the_shadow_and_the_check_share_one_basis() {
         let basis = |q: &'static str| {
             let from = q.find("), line as (").unwrap();
-            let end = "t.operator_id = o.id)";
+            let end = "where n.agent_id = l.agent_id))";
             &q[from..from + q[from..].find(end).unwrap() + end.len()]
         };
         let shadow = basis(super::super::run_device_shadow::PAIRS_SQL);

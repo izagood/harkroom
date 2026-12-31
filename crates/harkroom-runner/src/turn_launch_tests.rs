@@ -129,7 +129,7 @@ fn skipped_steps_still_gate_spawn() {
 }
 
 #[test]
-fn record_paths_include_claude_session_sidecar_only() {
+fn record_paths_include_the_side_folder() {
     let t = Path::new("/r/projects/x/abc.jsonl");
     assert_eq!(
         turn_record_paths(AgentHarness::ClaudeCode, Some(t), Some("abc")),
@@ -140,13 +140,20 @@ fn record_paths_include_claude_session_sidecar_only() {
         turn_record_paths(AgentHarness::Codex, Some(t), Some("abc")),
         vec![t.to_path_buf()]
     );
-    // pi·omp 는 옆 디렉터리를 쓰지 않는다.
+    // pi·omp 는 세션 id 가 아니라 기록 이름의 폴더다.
+    let named = Path::new("/r/sessions/2026-11-15T00-00-00_abc.jsonl");
     for h in [AgentHarness::Pi, AgentHarness::Omp] {
         assert_eq!(
-            turn_record_paths(h, Some(t), Some("abc")),
-            vec![t.to_path_buf()],
+            turn_record_paths(h, Some(named), Some("abc")),
+            vec![
+                named.to_path_buf(),
+                PathBuf::from("/r/sessions/2026-11-15T00-00-00_abc")
+            ],
             "{h:?}"
         );
+        // 확장자가 없으면 기록 파일 하나다.
+        let bare = Path::new("/r/sessions/abc");
+        assert_eq!(turn_record_paths(h, Some(bare), Some("abc")), vec![bare]);
     }
     assert!(turn_record_paths(AgentHarness::ClaudeCode, None, Some("abc")).is_empty());
     // 경로 조각처럼 생긴 세션 id 로 밖을 가리키지 않는다.
@@ -640,7 +647,7 @@ fn pi_transcript_lookup_stays_in_turn_pi_home() {
     };
     let (t, paths) = transcript_record_paths(AgentHarness::Pi, Some(sid), homes);
     assert_eq!(t.as_deref(), Some(file.as_path()));
-    assert_eq!(paths, vec![file], "옆 디렉터리 없음");
+    assert_eq!(paths, vec![file.clone(), file.with_extension("")]);
     let no_home = TranscriptHomes {
         pi_home: None,
         ..homes
