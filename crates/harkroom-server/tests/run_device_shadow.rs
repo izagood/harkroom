@@ -1,6 +1,7 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::device_allow::{Refusal, Removed, remove_by};
 use harkroom_server::core::mcp::msg_post::answer_call;
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
@@ -747,6 +748,99 @@ async fn turned_on_a_call_reaches_the_device_with_the_pool() {
     assert!(!call().await.contains("not connected"));
     drop_line(&pool, &ag, &p).await;
     assert!(call().await.contains("not connected"));
+}
+
+/// 켜면 허용 줄은 도는 기기를 정하지 않는다: 줄이 그 기기에 있으면 빼기는 그 줄을 말하고 아무것도 바꾸지 않는다. 뺄 때도 다른 기기에서
+/// 쓰는 풀 줄은 남는다.
+#[tokio::test]
+async fn turned_on_a_device_held_by_a_line_is_not_removed() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdr-me").await;
+    let (a, b, c) = (
+        device(&pool, &me, "rdr-a").await,
+        device(&pool, &me, "rdr-b").await,
+        device(&pool, &me, "rdr-c").await,
+    );
+    let ag = agent(&pool, "rdr-ag", &me).await;
+    assign(&pool, &ag, &a, &me).await;
+    let allow = "insert into agent_operator_allow(agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid) \
+                 on conflict do nothing";
+    let rows = "select count(*)::text from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid";
+    let lines = "select count(*)::text from agent_exec_credential where agent_id = $1::uuid";
+    let held = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        ids.sort();
+        Ok(Removed::HeldBy(ids))
+    };
+    let gone = || Ok(Removed::Done(vec![]));
+
+    // 풀이 배정 기기에도 있고, 키 줄이 그 기기를 골랐다.
+    let p = pool_line(&pool, &a, "claude", "rdr-pool").await;
+    present(&pool, &p, &b, "1").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let k = key_line(&pool, "rdr-key", &me).await;
+    put_line(&pool, &ag, &k, &me).await;
+    let pick = "insert into agent_exec_credential_device(agent_id, credential_id, operator_id) values ($1::uuid, $2::uuid, $3::uuid)";
+    run(&pool, pick, &[&ag, &k, &b]).await;
+    run(&pool, allow, &[&ag, &b, &me]).await;
+
+    // 꺼진 서버의 빼기는 전과 같다 — 줄은 그대로라, 줄에서 셈하면 그 기기에서 계속 돈다.
+    let off = remove_by(&pool, &ag, &b, true, false, None).await.unwrap();
+    assert_eq!(off, gone());
+    assert!(run_device::admits(&pool, &ag, &b).await.unwrap());
+
+    // 켠 서버는 빼지 않고 두 줄을 말한다. 허용 줄이 없던 기기여도 같다.
+    let on = async |dev: &str| remove_by(&pool, &ag, dev, true, true, None).await.unwrap();
+    assert_eq!(on(&b).await, held(&[&p, &k]));
+    run(&pool, allow, &[&ag, &b, &me]).await;
+    assert_eq!(on(&b).await, held(&[&p, &k]));
+    assert_eq!(one(&pool, rows, &[&ag, &b]).await, "1");
+    // 배정된 기기는 전과 같은 까닭으로 거절한다.
+    assert_eq!(on(&a).await, Err(Refusal::AssignedOperator));
+
+    // 로그인이 풀린 풀도 아직 그 기기의 줄이다. 줄을 모두 빼면 빠지고, 더는 돌지 않는다.
+    run(
+        &pool,
+        "delete from agent_exec_credential_device where agent_id = $1::uuid",
+        &[&ag],
+    )
+    .await;
+    present(&pool, &p, &b, "0").await;
+    assert_eq!(on(&b).await, held(&[&p]));
+    drop_line(&pool, &ag, &p).await;
+    assert_eq!(on(&b).await, gone());
+    assert_eq!(one(&pool, rows, &[&ag, &b]).await, "0");
+    assert!(!run_device::admits(&pool, &ag, &b).await.unwrap());
+
+    // 로그인 줄도 그 기기를 붙든다.
+    let login = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, owner_account_id) \
+         values ('rdr-login', 'local', '{claude-code}', $1::uuid, $2::uuid) returning id::text",
+        &[&b, &me],
+    )
+    .await;
+    put_line(&pool, &ag, &login, &me).await;
+    run(&pool, allow, &[&ag, &b, &me]).await;
+    assert_eq!(on(&b).await, held(&[&login]));
+    drop_line(&pool, &ag, &login).await;
+
+    // 주인이 다른 기기는 줄이 세우지 않는다 — 빠지고, 허용 표에 없는 내 기기에서 도는 풀 줄은 남는다.
+    let other = human(&pool, "rdr-other").await;
+    let far = device(&pool, &other, "rdr-far").await;
+    let q = pool_line(&pool, &c, "claude", "rdr-only-c").await;
+    present(&pool, &q, &far, "1").await;
+    put_line(&pool, &ag, &q, &me).await;
+    run(&pool, allow, &[&ag, &far, &me]).await;
+    let before = one(&pool, lines, &[&ag]).await;
+    assert_eq!(on(&far).await, gone());
+    assert_eq!(one(&pool, rows, &[&ag, &far]).await, "0");
+    assert_eq!(one(&pool, lines, &[&ag]).await, before);
+    assert!(run_device::admits(&pool, &ag, &c).await.unwrap());
 }
 
 /// 켜면 비밀도 도는 기기에서만 열린다: 배정 기기라는 것만으로는 열리지 않고, 기기를 안 고른 부여는 비밀 주인의 기기에서만 열린다.

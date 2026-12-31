@@ -7670,6 +7670,8 @@ export const en = {
   'agents.devices.addRefusedLine': 'Not added: only that connection’s owner can add it to this agent. Pick another connection or ask its owner.',
   'agents.devices.addKey': "+ Add an API key",
   'agents.devices.addKeyHint': "After entering the key, press [Add] again.",
+  'agents.devices.heldByLines': "Not removed: connections in the list above ({lines}) are on {name}, so the agent would keep running there. To stop it, remove them from the list above. The agent then stops using them on other devices too.",
+  'agents.devices.heldByLinesUnnamed': "Not removed: a connection in the list above is on {name}, so the agent would keep running there. To stop it, remove that device’s connections from the list above. The agent then stops using them on other devices too.",
   'agents.devices.failed': "Could not do that: {reason}",
   'agents.devices.modelHint': "Only models and efforts all {n} devices support can be picked.",
   'agents.devices.modelHintRefused': "Only models and efforts all {n} devices support can be picked, including devices that refused to start.",

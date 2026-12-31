@@ -77,13 +77,25 @@ export function addRefusalText(err: unknown, t: Translate): string {
   return t('agents.devices.failed', { reason: errorText(err, t) });
 }
 
+/** 빼기 거절 → 문장. 줄 때문에 그 기기에서 계속 돌면 어느 연결인지 말한다. 이름을 모르는 줄이 있으면 개수로 적는다. */
+export function removeRefusalText(err: unknown, t: Translate, device: string, lineNameOf?: (id: string) => string | undefined): string {
+  if (err instanceof ApiError && err.code === 'device_held_by_lines') {
+    const raw = (err.payload as { error?: { credentialIds?: unknown } } | null)?.error?.credentialIds;
+    const ids = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+    const names = ids.map((id) => lineNameOf?.(id));
+    if (names.length > 0 && names.every((n) => !!n)) return t('agents.devices.heldByLines', { name: device, lines: names.join(', ') });
+    return t('agents.devices.heldByLinesUnnamed', { name: device });
+  }
+  return t('agents.devices.failed', { reason: errorText(err, t) });
+}
+
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
 export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'local' | 'key'; service?: string; tag?: string | null; needsLogin?: boolean }
 
 /** 고르는 목록의 묶음 순서. */
 const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineNameOf, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -92,6 +104,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   disabled?: boolean;
   /** 그 기기에 더할 때 함께 넣을 수 있는 줄(아직 목록에 없는 것). 없으면 「줄 함께 고르기」는 서지 않는다. */
   lineChoices?: (operatorId: string) => DeviceLineChoice[];
+  /** 지금 목록에 있는 줄의 이름 — 빼기가 줄 때문에 거절되면 그 줄을 이름으로 말한다. */
+  lineNameOf?: (credentialId: string) => string | undefined;
   /**
    * 그 기기에서 쓸 줄이 하나도 없다고 서버 줄 상태 답이 말했나(그 기기가 일을 못 잡는 설정 실수). 「새 스레드가 쓸 줄」은
    * 그리지 않는다(P4, 시안 v3) — 단계 고르기 결과를 기기별로 다시 보여 주는 것이라 기기가 단계를 정하는 것처럼 읽힌다.
@@ -226,7 +240,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       await reload();
       onChanged?.();
     } catch (err) {
-      setNotice({ tone: 'danger', text: t('agents.devices.failed', { reason: errorText(err, t) }) });
+      setNotice({ tone: 'danger', text: removeRefusalText(err, t, nameOf(operatorId), lineNameOf) });
     } finally { setBusy(false); }
   };
 

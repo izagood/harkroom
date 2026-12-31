@@ -1349,6 +1349,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 myId={devices.myId}
                 disabled={devices.disabled || busy}
                 lineChoices={lineChoices}
+                lineNameOf={(id) => { const r = allowedById.get(id); return r && rowName(r); }}
                 noLine={noLine}
                 runnerOf={(id) => data.deviceRunners?.get(id)}
                 whyShownAbove={(id) => data.allowed.some((r) => r.kind === 'pool'

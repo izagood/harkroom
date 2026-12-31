@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { OperatorView } from '@harkroom/shared';
-import { ExtraDevicesSection, modeOf } from './ExtraDevicesSection';
+import { ExtraDevicesSection, modeOf, removeRefusalText } from './ExtraDevicesSection';
+import { translator } from '../../i18n';
 import { setController, type Controller } from '../../state/controller';
 import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { usePrefsStore } from '../../state/prefsStore';
@@ -132,6 +133,22 @@ describe('on — device list', () => {
     fireEvent.click(screen.getByText('목록에서 빼기'));
     await waitFor(() => expect(removeAllowedOperator).toHaveBeenCalledWith('ag', B));
     await waitFor(() => expect(listAllowedOperators).toHaveBeenCalledTimes(2));
+  });
+
+  it('a device held by a connection stays, and the notice names the connection', async () => {
+    const held = new ApiError(409, 'device_held_by_lines', 'x', { error: { code: 'device_held_by_lines', credentialIds: ['c1', 'c2'] } });
+    const removeAllowedOperator = vi.fn(async () => { throw held; });
+    mount(ON, { removeAllowedOperator });
+    fireEvent.click(await screen.findByLabelText('linux-b 메뉴'));
+    fireEvent.click(screen.getByText('목록에서 빼기'));
+    const notice = await screen.findByTestId('agent-extra-devices-notice');
+    expect(notice.textContent).toContain('빼지 않았다: 위 목록의 연결이 linux-b에 있어');
+    expect(screen.getByLabelText('linux-b 메뉴')).toBeTruthy();
+
+    const names: Record<string, string> = { c1: 'work', c2: 'key-1' };
+    expect(removeRefusalText(held, translator('ko'), 'linux-b', (id) => names[id])).toContain('(work, key-1)');
+    // 하나라도 이름을 모르면 이름을 빼고 말한다.
+    expect(removeRefusalText(held, translator('ko'), 'linux-b', (id) => (id === 'c1' ? 'work' : undefined))).not.toContain('work');
   });
 
   for (const [code, text] of [

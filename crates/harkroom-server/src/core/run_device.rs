@@ -95,6 +95,16 @@ pub const DEVICES_SQL: &str = concat!(
     " select distinct b.agent_id::text, b.operator_id::text from basis b where b.awake order by 1, 2"
 );
 
+/// 에이전트(`$1`)를 기기(`$2`)에 세우는 줄. 로그인이 풀린 줄도 센다(다시 로그인하면 그 기기에서 돈다). 배정된 기기면 비어 있다.
+pub const HOLDS_SQL: &str = concat!(
+    run_device_ctes!("a.id = $1::uuid"),
+    " select distinct b.cred_id::text from basis b \
+       where b.operator_id = $2::uuid and b.cred_id is not null \
+         and not exists (select 1 from agent_assignment s \
+                          where s.agent_id = b.agent_id and s.operator_id = b.operator_id) \
+       order by 1"
+);
+
 /// 기기(`$1`)에서 돌 수 있는 에이전트 — 근거는 늘 기기 주인의 에이전트에만 서므로 그 안에서만 셈한다.
 pub const AGENTS_SQL: &str = concat!(
     run_device_ctes!(
@@ -364,6 +374,7 @@ mod tests {
         assert_eq!(basis(ADMITS_SQL), shadow);
         assert_eq!(basis(DEVICES_SQL), shadow);
         assert_eq!(basis(AGENTS_SQL), shadow);
+        assert_eq!(basis(HOLDS_SQL), shadow);
         assert!(!shadow.contains("agent_operator_allow"));
     }
 }
