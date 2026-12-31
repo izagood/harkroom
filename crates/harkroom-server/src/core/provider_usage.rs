@@ -1,4 +1,4 @@
-//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340·341).
+//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340~342).
 //!
 //! 받기
 //! - 기기 id 는 인증된 연결에서만 얻는다. 본문의 기기·주인 id 는 읽지 않는다. 그 기기 주인의 풀이고 그 기기에 있다고 적힌
@@ -7,6 +7,11 @@
 //!   기기마다 [`MIN_GAP`] 에 한 번 처리한다. 보고는 언제나 그때의 전체 모습이라 앞 것을 덮어도 잃는 것이 없다.
 //! - 허용한 칸만 골라 새로 만든다([`parse`]). 기기가 보낸 값은 꾸밀 수 있다 — **화면 표시에만 쓰고 계정 고르기·권한 판단에 쓰지 않는다.**
 //! - 비교용 값은 서버 키로 한 번 더 섞어 저장한다([`same_key`]). 받은 값은 저장도 로그도 하지 않는다. 앱에는 묶음 번호만 준다.
+//!
+//! 올리기 전 안내
+//! - 안내를 확인한 사람(`provider_usage_notice`)의 기기만 올린다. 확인 전에는 기기에 꺼짐을 알리고([`tell_device`]) 보고가 와도 저장하지
+//!   않는다([`DEVICE_SQL`]). 확인은 본인의 로그인 세션만 적는다([`confirm_notice`]).
+//! - 「확인 전」은 이 서버에서 기능이 켜졌을 때만 앱에 알린다 — 꺼진 서버에서는 확인해도 시작되는 것이 없다.
 //!
 //! 보기·끄기
 //! - 사람이 로그인한 세션만 받는다. 에이전트·기기 토큰은 403 이고 MCP 도구는 없다. 관리자 예외도 없다 — SQL 이 매번 기기 주인 =
@@ -57,6 +62,8 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("provider_usage", "INSERT"),
     ("provider_usage", "UPDATE"),
     ("provider_usage", "DELETE"),
+    ("provider_usage_notice", "SELECT"),
+    ("provider_usage_notice", "INSERT"),
     ("credential_presence", "SELECT"),
     ("exec_credential", "SELECT"),
     ("operator", "SELECT"),
@@ -83,6 +90,10 @@ impl Lane {
     /// 일꾼이 받기 시작한다. 그 전(권한 없음 등)에 온 것은 버린다.
     pub fn open(&self) {
         self.state().open = true;
+    }
+    /// 이 서버에서 이 기능이 켜졌는가 — 권한을 확인하고 일꾼이 떴다.
+    pub fn is_open(&self) -> bool {
+        self.state().open
     }
     pub fn put(&self, operator_id: &str, frame: Map<String, Value>) {
         let mut s = self.state();
@@ -396,8 +407,12 @@ macro_rules! ms_of {
 
 /// 폐기·끄기와 겹치지 않게 기기 줄을 잡는다. `operator` 줄의 고침과 서로 기다린다 — 먼저 끄면 여기서 걸리고, 먼저 적으면 뒤에 오는
 /// 끄기의 트리거가 그 줄까지 지운다. 같은 기기의 저장끼리도 기다려야(`for share` 로는 안 된다) 계정 수를 세고 적는 사이가 비지 않는다.
-const DEVICE_SQL: &str = "select owner_account_id::text from operator \
-     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null for no key update";
+///
+/// 주인이 안내를 확인하기 전이면 줄이 없다 — 켜진 기기의 보고도 저장하지 않는다.
+const DEVICE_SQL: &str = "select owner_account_id::text from operator o \
+     where id = $1::uuid and revoked_at is null and usage_upload and owner_account_id is not null \
+       and exists (select 1 from provider_usage_notice n where n.account_id = o.owner_account_id) \
+       for no key update of o";
 
 /// 그 기기 주인의 풀이고 그 기기에 있다고 적힌 풀만.
 const POOL_SQL: &str = "select c.id::text from exec_credential c \
@@ -601,16 +616,41 @@ fn changed_event(operator_id: &str, owner: &str, switched: bool) -> Value {
     e
 }
 
-/// 기기에 지금 스위치 값을 알린다. 그 프레임을 안다고 밝힌 기기에만 간다.
+/// 안내를 확인했다는 신호 — 그 사람의 다른 앱은 안내를 거두고, 기기가 붙은 서버 프로세스는 그 사람의 기기들에 알린다.
+fn confirmed_event(owner: &str) -> Value {
+    json!({ "type": "usage.changed", "noticeConfirmed": true, "audience": [owner] })
+}
+
+/// 그 사람의 폐기되지 않은 기기들.
+async fn devices_of(pool: &PgPool, owner: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select id::text from operator where owner_account_id = $1::uuid and revoked_at is null",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!(
+            "core: usage devices read failed ({})",
+            crate::db_trace::kind(&e)
+        );
+        vec![]
+    })
+}
+
+/// 기기에 지금 올려도 되는지 알린다 — 스위치가 켜져 있고 주인이 안내를 확인했을 때만 켬이다. 그 프레임을 안다고 밝힌 기기에만 간다.
 async fn tell_device(pool: &PgPool, hub: &OperatorHub, operator_id: &str) {
     if hub.reports_usage(operator_id) != Some(true) {
         return;
     }
     let on: Result<Option<bool>, _> =
-        sqlx::query_scalar("select usage_upload from operator where id = $1::uuid")
-            .bind(operator_id)
-            .fetch_optional(pool)
-            .await;
+        sqlx::query_scalar(
+            "select o.usage_upload and exists (select 1 from provider_usage_notice n where n.account_id = o.owner_account_id) \
+               from operator o where o.id = $1::uuid",
+        )
+        .bind(operator_id)
+        .fetch_optional(pool)
+        .await;
     match on {
         Ok(Some(on)) => {
             hub.send_usage_upload(operator_id, on);
@@ -652,13 +692,21 @@ pub fn spawn(core: Arc<OperatorCore>) {
                         Ok(e) if e.get("uploadSwitched") == Some(&Value::Bool(true)) => {
                             e.get("operatorId").and_then(Value::as_str).map(str::to_owned).into_iter().collect()
                         }
+                        Ok(e) if e.get("type").and_then(Value::as_str) == Some("usage.changed")
+                            && e.get("noticeConfirmed") == Some(&Value::Bool(true)) =>
+                        {
+                            match e.pointer("/audience/0").and_then(Value::as_str) {
+                                Some(owner) => devices_of(&teller.write, owner).await,
+                                None => continue,
+                            }
+                        }
                         Ok(_) => continue,
                         Err(broadcast::error::RecvError::Lagged(_)) => teller.hub.online_ids(),
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                 };
                 for id in ids {
-                    tell_device(&teller.pool, &teller.hub, &id).await;
+                    tell_device(&teller.write, &teller.hub, &id).await;
                 }
             }
         });
@@ -810,6 +858,12 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
         Ok(r) => r,
         Err(e) => return no_store(internal(e)),
     };
+    // 꺼진 서버에서는 안내를 띄우지 않는다 — 확인해도 시작되는 것이 없다.
+    let needs_notice = core.hub.usage_lane().is_open()
+        && match confirmed(&core.write, &me.id).await {
+            Ok(done) => !done,
+            Err(e) => return no_store(internal(e)),
+        };
     // 비교용 값은 내보내지 않는다 — 이 응답 안에서만 뜻이 있는 번호로 바꾼다. 값 순서라 계정이 늘거나 줄지 않으면 번호가 그대로다.
     let keys: BTreeSet<&str> = rows.iter().filter_map(|r| r.11.as_deref()).collect();
     let group = |k: Option<&str>| {
@@ -851,8 +905,93 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
         }
     }
     no_store(super::operator_rest::json_text(
-        json!({ "devices": devices, "now": iso_from_ms(now_ms()) }).to_string(),
+        json!({ "devices": devices, "needsNotice": needs_notice, "now": iso_from_ms(now_ms()) })
+            .to_string(),
     ))
+}
+
+async fn confirmed(pool: &PgPool, me: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select exists (select 1 from provider_usage_notice where account_id = $1::uuid)",
+    )
+    .bind(me)
+    .fetch_one(pool)
+    .await
+}
+
+/// `PUT /accounts/me/provider-usage/notice` `{ confirmed: true }` — 올리기 전 안내를 확인했다. 본인의 로그인 세션만.
+///
+/// 사람마다 이 서버에서 한 번이다. 다시 불러도 처음 시각이 남고 알림도 다시 가지 않는다. 거두는 길은 없다 — 멈추는 것은 기기마다의
+/// 스위치다. 기능이 꺼진 서버는 409 다(안내를 띄우지 않았으니 받을 확인도 없다).
+pub async fn confirm_notice(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = match read_body(&parts.headers, body).await {
+        Ok(b) => b,
+        Err(r) => return no_store(r),
+    };
+    let auth = parts.extensions.get::<Auth>().cloned().unwrap_or_default();
+    let me = match person(&auth) {
+        Ok(m) => m,
+        Err(r) => return no_store(r),
+    };
+    let yes = matches!(&body, Body::Json(Value::Object(o)) if o.get("confirmed") == Some(&Value::Bool(true)));
+    if !yes {
+        return no_store(json_err(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "confirmed",
+        ));
+    }
+    if !core.hub.usage_lane().is_open() {
+        return no_store(json_err(
+            StatusCode::CONFLICT,
+            "usage_off",
+            "AI usage is not turned on for this server",
+        ));
+    }
+    let first = match confirm(&core.write, &me.id).await {
+        Ok(f) => f,
+        Err(e) => return no_store(internal(e)),
+    };
+    if first {
+        for id in devices_of(&core.write, &me.id).await {
+            tell_device(&core.write, &core.hub, &id).await;
+        }
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "account.usage_notice",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&me.id),
+                ip: ip_of(&parts, &core.trust).as_deref(),
+                detail: json!({ "confirmed": true }),
+            },
+        )
+        .await;
+    }
+    no_store(
+        super::operator_rest::json_text(json!({ "needsNotice": false }).to_string())
+            .into_response(),
+    )
+}
+
+/// 확인을 적는다. 처음이면 같은 트랜잭션에서 「바뀜」을 알리고 참이다.
+async fn confirm(pool: &PgPool, me: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let first = sqlx::query(
+        "insert into provider_usage_notice (account_id) values ($1::uuid) on conflict do nothing",
+    )
+    .bind(me)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if first {
+        emit_event(&mut tx, &confirmed_event(me)).await?;
+    }
+    tx.commit().await?;
+    Ok(first)
 }
 
 /// `PUT /operators/{id}/usage-upload` `{ enabled }` — 기기 주인만. 남의 기기는 없는 것과 같은 404 다.
