@@ -13,11 +13,14 @@ import { usePrefsStore } from '../src/state/prefsStore';
 import { acct, dev, iso, payload, pool } from './helpers/allUsageData';
 import { acc } from './helpers/fakeApi';
 
+const BASE = 'https://example.com';
+/** [나중에]로 접은 상태의 열쇠 — 서버 주소와 계정 id. 주소와 id 를 붙여 적으면 저장소의 주소 검사가 통째로 도메인으로 읽는다. */
+const COLLAPSED = `harkroom.usageNotice.collapsed:${BASE}|u1`;
 const cred = (id: string, poolName: string) => ({ id, name: id, kind: 'pool', harnesses: ['claude-code'], keyLinkId: null, operatorId: null, poolName, usable: true, mine: true, accountSide: null, presence: [{ operatorId: 'd1', usable: 1 }] });
 type Over = Record<string, unknown>;
 function setup(answer: () => unknown, over: Over = {}, rows = [cred('c1', 'work')]) {
   const api = {
-    baseUrl: 'https://example.com', execCredentials: vi.fn(async () => rows), execKeys: vi.fn(async () => []),
+    baseUrl: BASE, execCredentials: vi.fn(async () => rows), execKeys: vi.fn(async () => []),
     providerUsage: vi.fn(async () => answer()), confirmUsageNotice: vi.fn(async () => ({ needsNotice: false })),
     refreshProviderUsage: vi.fn(async () => ({ started: 1, devices: [{ operatorId: 'd1', state: 'reading' }] })),
     setUsageUpload: vi.fn(async (id: string, on: boolean) => ({ operatorId: id, upload: on })), ...over,
@@ -137,7 +140,7 @@ describe('사용량', () => {
     fireEvent.click(screen.getByTestId('usage-notice-later'));
     expect(JSON.stringify(spies.flatMap((s) => s.mock.calls.map(String)))).not.toContain('secret-name');
     expect(JSON.stringify({ ...localStorage })).not.toContain('secret-name');
-    expect(localStorage.getItem('harkroom.usageNotice.collapsed:https://example.com|u1')).toBe('1');
+    expect(localStorage.getItem(COLLAPSED)).toBe('1');
   });
   it('늦게 온 앞 답은 버린다', async () => {
     const waits: ((v: unknown) => void)[] = [];
@@ -187,7 +190,7 @@ describe('이 기기의 연결 상자', () => {
       invoke: async (cmd: string) => (cmd === 'claude_accounts_list'
         ? { root: '/x', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [{ name: 'work', accounts: [{ name: 'a', status: { loggedIn: true, email: 'alpha@example.com', orgName: 'Alpha' } }] }] }
         : cmd === 'claude_accounts_provider_usage' ? { measuredAtMs: Date.now(), accounts: [{ pool: 'work', account: 'a', session: w(77), weekly: w(5), fetchedAtMs: Date.now() }] }
-          : cmd === 'operator_agents_list' ? { communities: [{ baseUrl: 'https://example.com', registered: true, operatorId: 'd1', agents: {} }] }
+          : cmd === 'operator_agents_list' ? { communities: [{ baseUrl: BASE, registered: true, operatorId: 'd1', agents: {} }] }
             : { root: '', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [] }),
     };
     setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1, session: 10 })])] }), dev('d2', { pools: [pool('c1', 'work', [acct('b', { label: 'Beta', group: 2, session: 20 })])] })]));
@@ -262,14 +265,13 @@ describe('실행 기기의 「사용량 올리기」', () => {
   it('확인 전에는 「아직 올리지 않음」이고, [안내 보기]는 접어 둔 안내를 펼치고 「AI 연결」로 간다', async () => {
     setup(waiting);
     const open = vi.fn();
-    const key = 'harkroom.usageNotice.collapsed:https://example.com|u1';
-    localStorage.setItem(key, '1');
+    localStorage.setItem(COLLAPSED, '1');
     render(<DevicesSettings onOpenSection={open} />);
     await openDevice('d1');
     expect((await screen.findByTestId('usage-upload-state-d1')).textContent).toBe('아직 올리지 않음');
     fireEvent.click(screen.getByTestId('usage-upload-notice-d1'));
     expect(open).toHaveBeenCalledWith('claude-accounts');
-    expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(COLLAPSED)).toBeNull();
   });
   it('옛 버전 기기는 잠기고, 바꾸지 못하면 까닭을 적고 앞 값으로 둔다', async () => {
     let now = payload([dev('d1', { canReport: false })]);
@@ -293,7 +295,7 @@ describe('실행 기기의 「사용량 올리기」', () => {
     await waitFor(() => expect(screen.queryByTestId('usage-upload-silent-d1')).toBeNull());
   });
   it('등록 전 두 줄은 안내를 확인하지 않은 사람에게만 선다', async () => {
-    (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(async (cmd: string) => { if (cmd === 'operator_agents_list') return { communities: [{ baseUrl: 'https://example.com', registered: false, operatorId: null, agents: {} }] }; throw new Error(cmd); }), metadata: { currentWindow: { label: 'main' } } };
+    (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(async (cmd: string) => { if (cmd === 'operator_agents_list') return { communities: [{ baseUrl: BASE, registered: false, operatorId: null, agents: {} }] }; throw new Error(cmd); }), metadata: { currentWindow: { label: 'main' } } };
     try {
       let now: unknown = payload([], { needsNotice: true });
       setup(() => now);
