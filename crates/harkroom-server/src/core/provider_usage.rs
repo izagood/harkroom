@@ -1,4 +1,4 @@
-//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340).
+//! 내 기기들의 AI 구독 사용량 — 기기가 올린 값을 받아 적고(`usage.report`), **본인에게만** 보여 준다(표 `provider_usage`, migration 340·341).
 //!
 //! 받기
 //! - 기기 id 는 인증된 연결에서만 얻는다. 본문의 기기·주인 id 는 읽지 않는다. 그 기기 주인의 풀이고 그 기기에 있다고 적힌
@@ -12,7 +12,9 @@
 //! - 사람이 로그인한 세션만 받는다. 에이전트·기기 토큰은 403 이고 MCP 도구는 없다. 관리자 예외도 없다 — SQL 이 매번 기기 주인 =
 //!   풀 주인 = 나를 본다.
 //!
-//! 이름(팀 이름·메일)은 이 표와 본인 응답에만 있다. 로그·감사·이벤트에는 싣지 않고, DB 오류는 종류만 적는다.
+//! 이름(팀 이름·메일)은 이 표에 암호문으로만 두고([`label`]) 본인 응답에서만 푼다. 서버 키가 없으면 저장하지 않는다. 로그·감사·이벤트에는 싣지 않고, DB 오류는 종류만 적는다.
+pub mod label;
+
 use super::exec_credential::pool_name_ok;
 use super::operator::OperatorCore;
 use super::operator_frames::hmac_sha256;
@@ -322,7 +324,7 @@ pub fn same_key(key: Option<&[u8; 32]>, owner: &str, harness: &str, value: &str)
 
 // ---- 적기 ----
 
-/// 표에 적는 한 줄(견주는 칸).
+/// 표에 적는 한 줄(견주는 칸). `label` 은 푼 이름이다 — 암호문은 봉할 때마다 달라 견줄 수 없다.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     label: Option<String>,
@@ -403,7 +405,7 @@ const POOL_SQL: &str = "select c.id::text from exec_credential c \
       where c.kind = 'pool' and c.owner_account_id = $2::uuid and c.pool_harness = $3 and c.pool_name = $4";
 
 const OLD_SQL: &str = concat!(
-    "select account_ref, label, same_key, limits::text, failure, ",
+    "select account_ref, label_sealed, same_key, limits::text, failure, ",
     ms_of!("read_at"),
     ", ",
     ms_of!("ignore_read_until"),
@@ -413,11 +415,11 @@ const OLD_SQL: &str = concat!(
 );
 
 const PUT_SQL: &str = "insert into provider_usage \
-       (credential_id, operator_id, account_ref, label, same_key, limits, failure, read_at, ignore_read_until, first_seen_at, reported_at) \
+       (credential_id, operator_id, account_ref, label_sealed, same_key, limits, failure, read_at, ignore_read_until, first_seen_at, reported_at) \
      values ($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, to_timestamp($8::bigint / 1000.0), to_timestamp($9::bigint / 1000.0), \
              to_timestamp($10::bigint / 1000.0), now()) \
      on conflict (credential_id, operator_id, account_ref) do update \
-       set label = excluded.label, same_key = excluded.same_key, limits = excluded.limits, failure = excluded.failure, \
+       set label_sealed = excluded.label_sealed, same_key = excluded.same_key, limits = excluded.limits, failure = excluded.failure, \
            read_at = excluded.read_at, ignore_read_until = excluded.ignore_read_until, first_seen_at = excluded.first_seen_at, \
            reported_at = now()";
 
@@ -426,7 +428,7 @@ const DROP_ONE_SQL: &str = "delete from provider_usage \
 
 type OldRow = (
     String,
-    Option<String>,
+    Option<Vec<u8>>,
     Option<String>,
     String,
     Option<String>,
@@ -483,7 +485,11 @@ pub async fn store(
                     .into_iter()
                     .map(|r| {
                         let row = Row {
-                            label: r.1,
+                            label: open_label(
+                                key,
+                                label::Place::new(&id, operator_id, &r.0),
+                                r.1.as_deref(),
+                            ),
                             same_key: r.2,
                             limits: serde_json::from_str(&r.3).unwrap_or(Value::Null),
                             failure: r.4,
@@ -521,7 +527,17 @@ pub async fn store(
                         .as_ref()
                         .and_then(|s| same_key(key, &owner, &p.harness, &s.0));
                     let before = old.remove(&a.account);
-                    let Some(row) = next_row(before.as_ref(), a, same, now_ms) else {
+                    let row = next_row(before.as_ref(), a, same, now_ms).map(|mut row| {
+                        // 봉하지 못하면(키 없음) 이름 없이 적는다. 견주는 값도 같이 비워야 보고마다 「바뀜」이 되지 않는다.
+                        let sealed = key.zip(row.label.as_deref()).and_then(|(k, n)| {
+                            label::seal(k, label::Place::new(&id, operator_id, &a.account), n)
+                        });
+                        if sealed.is_none() {
+                            row.label = None;
+                        }
+                        (row, sealed)
+                    });
+                    let Some((row, sealed)) = row else {
                         if before.is_some() {
                             changed = true;
                             held -= 1;
@@ -546,7 +562,7 @@ pub async fn store(
                         .bind(&id)
                         .bind(operator_id)
                         .bind(&a.account)
-                        .bind(&row.label)
+                        .bind(&sealed)
                         .bind(&row.same_key)
                         .bind(row.limits.to_string())
                         .bind(&row.failure)
@@ -564,6 +580,15 @@ pub async fn store(
     }
     tx.commit().await?;
     Ok(changed)
+}
+
+/// 저장된 이름을 푼다. 키가 없거나 열리지 않으면 빈 이름이다.
+fn open_label(
+    key: Option<&[u8; 32]>,
+    place: label::Place<'_>,
+    sealed: Option<&[u8]>,
+) -> Option<String> {
+    label::open(key?, place, sealed?)
 }
 
 /// 「바뀜」 신호 — 기기 id 뿐이고 주인에게만 간다. 값·이름은 싣지 않는다. `switched` 는 올리기 스위치가 바뀐 것이다(기기가 붙은
@@ -599,7 +624,7 @@ async fn tell_device(pool: &PgPool, hub: &OperatorHub, operator_id: &str) {
 }
 
 /// 일꾼을 띄운다 — 권한이 없으면 이 기능만 끈다.
-pub fn spawn(core: Arc<OperatorCore>, key: Option<[u8; 32]>) {
+pub fn spawn(core: Arc<OperatorCore>) {
     let (mut frames, mut events) = (core.hub.subscribe_frames(), core.events.subscribe());
     tokio::spawn(async move {
         match crate::write::missing_in(&core.write, PRIVILEGES, &[]).await {
@@ -651,7 +676,8 @@ pub fn spawn(core: Arc<OperatorCore>, key: Option<[u8; 32]>) {
                     let Some(report) = parse(&frame, at) else {
                         continue;
                     };
-                    if let Err(e) = store(&core.write, &id, &report, key.as_ref(), at).await {
+                    if let Err(e) = store(&core.write, &id, &report, core.usage_key.get(), at).await
+                    {
                         // 종류만 — DB 오류 글에는 줄 내용이 섞일 수 있다.
                         eprintln!(
                             "core: provider usage write failed ({})",
@@ -707,7 +733,7 @@ pub const MINE_SQL: &str = concat!(
     "select o.id::text, o.name, o.label, ",
     ms_of!("o.last_seen_at"),
     ", o.usage_upload, c.id::text, c.pool_harness, c.pool_name, p.capacity, \
-     u.account_ref, u.label, u.same_key, u.limits::text, u.failure, ",
+     u.account_ref, u.label_sealed, u.same_key, u.limits::text, u.failure, ",
     ms_of!("u.read_at"),
     ", ",
     ms_of!("u.reported_at"),
@@ -734,7 +760,7 @@ type Mine = (
     Option<String>,
     Option<i32>,
     Option<String>,
-    Option<String>,
+    Option<Vec<u8>>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -815,8 +841,10 @@ pub async fn mine(State(core): State<Arc<OperatorCore>>, req: Request) -> Respon
             &r.9,
             pools.last_mut().and_then(|p| p["accounts"].as_array_mut()),
         ) {
+            let place = label::Place::new(cred, &r.0, account);
+            let name = open_label(core.usage_key.get(), place, r.10.as_deref());
             list.push(json!({
-                "account": account, "label": r.10, "sameGroup": group(r.11.as_deref()),
+                "account": account, "label": name, "sameGroup": group(r.11.as_deref()),
                 "limits": limits_view(r.12.as_deref()), "failure": r.13,
                 "readAt": iso(r.14), "reportedAt": iso(r.15),
             }));
