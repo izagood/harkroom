@@ -944,6 +944,8 @@ class StringsEn implements Strings {
   @override
   String get agentsLoadFailed => "Couldn't load";
   @override
+  String get agentsStale => "Couldn't refresh";
+  @override
   String get elsewhereWorking => 'Working in another thread';
   @override
   String get elsewhereBlocked => 'Blocked:';

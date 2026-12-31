@@ -150,6 +150,8 @@ class _AgentsScreenState extends State<AgentsScreen> {
               final int n when n > 0 => t.agentsRunningCount(app.workingAgentCount ?? 0, n, groups.length),
               _ => null,
             },
+            // 줄이 없으면 아래 상자가 못 읽었다고 말한다.
+            stale: groups.isNotEmpty && app.workingAgentsUnknown,
           ),
           if (groups.isNotEmpty)
             _Box(children: [
@@ -173,7 +175,7 @@ class _AgentsScreenState extends State<AgentsScreen> {
               ),
             ]),
           if (wakes.isNotEmpty) ...[
-            _Head(t.agentsWaitingCount(wakes.length), key: const Key('agents-waiting')),
+            _Head(t.agentsWaitingCount(wakes.length), key: const Key('agents-waiting'), stale: app.agentWakesStale),
             _Box(children: [
               for (final w in shownWakes)
                 _WakeRow(
@@ -196,7 +198,7 @@ class _AgentsScreenState extends State<AgentsScreen> {
                   child: Text(t.elsewhereMore('${wakes.length - shownWakes.length}')),
                 ),
             ]),
-          ] else if (app.agentsLoad == LoadState.failed) ...[
+          ] else if (app.agentsLoad == LoadState.failed || app.agentWakesStale) ...[
             _Head(t.agentsWaiting, key: const Key('agents-waiting')),
             _FailedBox(key: const Key('agents-waiting-failed'), onRetry: app.loadAgents),
           ],
@@ -224,19 +226,29 @@ class _AgentsScreenState extends State<AgentsScreen> {
 }
 
 class _Head extends StatelessWidget {
-  const _Head(this.text, {super.key, this.detail});
+  const _Head(this.text, {super.key, this.detail, this.stale = false});
 
   final String text;
   final String? detail;
 
+  /// 아래 줄이 앞에 읽은 것인가 — 색 말고 세모와 글자로도 말한다.
+  final bool stale;
+
   @override
   Widget build(BuildContext context) {
-    final style = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: context.tokens.fgMuted);
+    final k = context.tokens;
+    final style = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: k.fgMuted);
     return Padding(
       padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 14, HarkroomSize.gutter, 6),
       child: Wrap(spacing: 8, runSpacing: 2, children: [
         Text(text, style: style),
         if (detail != null) Text(detail!, style: style.copyWith(fontWeight: FontWeight.w400)),
+        if (stale)
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.warning_amber, size: 14, color: k.warning),
+            const SizedBox(width: 4),
+            Flexible(child: Text(context.t.agentsStale, style: style.copyWith(fontWeight: FontWeight.w400))),
+          ]),
       ]),
     );
   }
@@ -324,15 +336,19 @@ class _TapRow extends StatelessWidget {
       );
 }
 
-/// 줄 끝의 채널 이름 — 길면 줄여 제목·이름의 자리를 남긴다.
+/// 큰 글자에서는 이름 옆의 것(시각·「내가 시킴」)을 아래 줄로 내린다 — 한 줄에 두면 이름이 남지 않는다.
+bool _largeText(BuildContext context) => MediaQuery.textScalerOf(context).scale(1) > 1.5;
+
+/// 채널 이름 — 제 폭만 쓰되 화면 폭의 [share] 를 넘으면 줄여 제목·이름의 자리를 남긴다.
 class _Channel extends StatelessWidget {
-  const _Channel(this.name);
+  const _Channel(this.name, {this.share = 0.28});
 
   final String name;
+  final double share;
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.28),
+        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * share),
         child: Text(name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -362,6 +378,7 @@ class _GroupRow extends StatelessWidget {
     final k = context.tokens;
     final app = context.app;
     final meta = TextStyle(fontSize: 13, color: k.fgMuted);
+    final large = _largeText(context);
     final (text, real) = title;
     return _TapRow(
       onTap: onTap,
@@ -383,15 +400,19 @@ class _GroupRow extends StatelessWidget {
               HarkroomAvatar(id: x.agentAccountId, name: _nameOf(app, x.agentAccountId), size: 22),
               const SizedBox(width: 8),
               Expanded(
-                child: Text.rich(
-                  TextSpan(children: [
-                    TextSpan(text: _nameOf(app, x.agentAccountId)),
-                    if (x.requested) TextSpan(text: ' · ${t.requestedTag}', style: meta),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+                    Flexible(
+                      child: Text(_nameOf(app, x.agentAccountId),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, color: k.fg)),
+                    ),
+                    // 이름과 따로 둔다 — 이름이 길면 이름만 줄고 표시는 남는다.
+                    if (x.requested && !large) Text(' · ${t.requestedTag}', style: meta),
                   ]),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 15, color: k.fg),
-                ),
+                  if (x.requested && large) Text(t.requestedTag, style: meta),
+                ]),
               ),
               if (x.startedAt case final DateTime at) ...[
                 const SizedBox(width: 8),
@@ -441,8 +462,7 @@ class _WakeRow extends StatelessWidget {
         ? null
         : Text(when(at, now, t),
             style: TextStyle(fontSize: 13, color: k.fgMuted, fontFeatures: const [FontFeature.tabularFigures()]));
-    // 큰 글자에서는 시각을 아래 줄로 내린다 — 한 줄에 두면 이름이 남지 않는다.
-    final large = MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    final large = _largeText(context);
     return _TapRow(
       onTap: onTap,
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -459,7 +479,7 @@ class _WakeRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: k.fg)),
                   ),
-                  if (channel.isNotEmpty) ...[const SizedBox(width: 8), Flexible(child: _Channel(channel))],
+                  if (channel.isNotEmpty) ...[const SizedBox(width: 8), _Channel(channel, share: 0.22)],
                 ]),
               ),
               if (time != null && !large) ...[const SizedBox(width: 8), time],

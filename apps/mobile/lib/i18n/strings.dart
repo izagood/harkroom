@@ -997,6 +997,9 @@ abstract class Strings {
   /// 묶음 하나를 못 읽었거나 끊겼을 때 — 「없다」와 가른다. 무엇을 못 읽었는지는 묶음 머리가 말한다.
   String get agentsLoadFailed;
 
+  /// 한 번 읽은 묶음을 다시 읽지 못했을 때 머리 옆에 — 아래 줄은 앞에 읽은 것이다.
+  String get agentsStale;
+
   /// 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereWorkLines`). 데스크톱 `elsewhere.*` 와 같은 말.
   String get elsewhereWorking;
   String get elsewhereBlocked;
@@ -2579,6 +2582,7 @@ Map<String, String> stringsToMap(Strings s) => {
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
       'agentsLoadFailed': s.agentsLoadFailed,
+      'agentsStale': s.agentsStale,
       'elsewhereWorking': s.elsewhereWorking,
       'elsewhereBlocked': s.elsewhereBlocked,
       'elsewhereHidden': s.elsewhereHidden,

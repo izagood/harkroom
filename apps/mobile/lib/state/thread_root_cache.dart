@@ -93,6 +93,26 @@ class ThreadRootCache extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 볼 수 없게 된 채널의 글을 잊는다. [ids] 는 그 채널의 것으로 아는 글 — 묻는 중이거나 못 받은 글은 채널을 몰라 부르는 쪽이 준다.
+  /// [remove] 와 달리 답으로 남기지 않는다 — 다시 볼 수 있게 되면 새로 묻는다.
+  void forgetChannel(String channelId, Iterable<String> ids) {
+    final gone = {
+      ...ids,
+      for (final MapEntry(:key, :value) in _rows.entries)
+        if (value?.channelId == channelId) key,
+    };
+    if (gone.isEmpty) return;
+    for (final id in gone) {
+      _rows.remove(id);
+      _failed.remove(id);
+      _stale.remove(id);
+      _inFlight.remove(id);
+      _queue.remove(id);
+    }
+    _pump();
+    notifyListeners();
+  }
+
   /// 제목이 바뀌었다(`thread.title.changed`). 묻는 중이던 답은 바뀌기 전 것일 수 있어 다시 묻는다.
   void retitle(String id, ThreadTitle? title) {
     final row = _rows[id];

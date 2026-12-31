@@ -948,6 +948,8 @@ class StringsKo implements Strings {
   @override
   String get agentsLoadFailed => '불러오지 못했다';
   @override
+  String get agentsStale => '새로 읽지 못함';
+  @override
   String get elsewhereWorking => '다른 스레드에서 일하는 중';
   @override
   String get elsewhereBlocked => '막힘:';
