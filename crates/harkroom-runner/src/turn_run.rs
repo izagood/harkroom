@@ -142,7 +142,9 @@ pub fn run_attempt<'a, L: RunnerLink>(
         // **기록 가리기 뒤에 둔다** — 링크 요청은 답을 시한 없이 기다리므로, 앞에 두면 느린 서버·종료 SIGKILL 동안
         // 기록에 마운트한 비밀이 가려지지 않은 채 남는다(임대 끝 전이라는 점은 그대로다).
         // PX0 — 이 시도의 토큰 합계를 같은 보고에 싣는다(측정만). 읽지 못하면 본문 없이 — 예전과 같은 요청이다.
+        // 기록 가리기가 하나라도 실패했으면 읽지 않는다 — 보고는 토큰 없이 그대로 나간다.
         let tokens = started_at_ms
+            .filter(|_| t.failed == 0)
             .and_then(|since| {
                 crate::turn_tokens::read_turn_tokens(
                     harness,
