@@ -132,6 +132,8 @@ struct Seat {
     card_elsewhere: bool,
     /// 답할 사람이 없는 열린 카드, 또는 마지막 턴 뒤로 답 없이 만료된 카드.
     card_dead: bool,
+    /// 마지막 턴 뒤로 결과 없이 만료된 PR 감시.
+    watch_dead: bool,
     /// 마지막 턴이 끝난 때.
     turn_end: Option<i64>,
     /// 마지막 턴에서 글을 냈다 · 그 마지막 글이 실패다.
@@ -176,6 +178,8 @@ impl Seat {
             Some("not_started")
         } else if self.card_dead {
             Some("card_dead")
+        } else if self.watch_dead {
+            Some("watch_dead")
         } else {
             None
         }
@@ -510,8 +514,14 @@ const SEATS_SQL: &str = concat!(
         'quota_since', case when b.quota_until is not null then extract(epoch from least(b.quota_at, h.at))::int8 end, \
         'quota_until', extract(epoch from b.quota_until)::int8, \
         'watch', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
-                          where pw.state = 'open' and u.account_id = s.a and u.thread_root_id = s.t), \
-        'card', coalesce(k.good, false), 'card_dead', coalesce(k.bad, false) and not coalesce(k.good, false), \
+                          where pw.state = 'open' and pw.expires_at > now() and u.account_id = s.a and u.thread_root_id = s.t), \
+        'watch_dead', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
+                          where (pw.state = 'expired' or (pw.state = 'open' and pw.expires_at <= now())) and u.account_id = s.a \
+                            and u.thread_root_id = s.t and coalesce(pw.ended_at, pw.expires_at) > coalesce(l.over, '-infinity')), \
+        'card', coalesce(k.good, false), 'card_dead', not coalesce(k.good, false) and (coalesce(k.bad, false) \
+          or exists (select 1 from message q where q.thread_root_id = s.t and q.author_id = s.a and q.deleted_at is null \
+                       and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedReason' = 'expired' \
+                       and (q.meta->'ask'->>'closedAt')::timestamptz > coalesce(l.over, '-infinity'))), \
         'card_elsewhere', l.id is not null and exists (select 1 from message q where q.author_id = s.a and ",
     open_card!(),
     " and q.created_at between l.created_at and l.over and coalesce(q.thread_root_id, q.id) <> s.t and ",
