@@ -886,3 +886,50 @@ fn a_usual_find_reads_as_the_command_it_runs() {
     assert_eq!((n.hosts.read_known + n.hosts.fresh, n.blind), (1, true));
     assert_eq!(of("find . -exec git push {} \\;"), of("git push"));
 }
+
+#[test]
+fn reading_typed_text_stops_at_its_limit() {
+    let started = std::time::Instant::now();
+    let typed = |head: &str, body: &str| {
+        let n = (60_000 - head.len()) / body.len();
+        format!("{head} <<'E'\n{}\nE", body.repeat(n))
+    };
+    let pod = "kind: Pod\n";
+    let inner = typed(&format!("kubectl apply {}", "-f- ".repeat(900)), pod);
+    let find = |run: &str, n: usize| format!("find . {}", format!("-exec {run} \\; ").repeat(n));
+    let line = format!("{} <<'F'\n{inner}\nF", find("sh", 36));
+    assert!(of(&line).blind);
+    assert!(of(&typed(&find("kubectl apply -f -", 900), pod)).blind);
+    let long = of(&typed(&find("kubectl apply -f -", 9), "kind:-"));
+    assert_eq!((long.reconciler, long.blind), (Reconciler::Unknown, false));
+    // 긴 글도 한 번은 끝까지 읽는다.
+    let once = of(&typed("kubectl apply -f -", pod));
+    assert_eq!((once.reconciler, once.blind), (Reconciler::None, false));
+    let line = typed(&format!("kubectl apply {}", "-f- ".repeat(8_000)), pod);
+    assert_eq!(of(&line), once);
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn a_usual_typed_manifest_reads_as_before() {
+    let of_kind = |head: &str, kind: &str| {
+        let n = of(&format!("{head} <<EOF\napiVersion: v1\nkind: {kind}\nEOF"));
+        assert_eq!((n.links.contains(&Link::Requests), n.blind), (true, false));
+        n.reconciler
+    };
+    for head in [
+        "kubectl apply -f -",
+        "kubectl apply -f /dev/stdin",
+        "kubectl create --filename=-",
+        "find . -maxdepth 0 -exec kubectl apply -f - \\;",
+    ] {
+        assert_eq!(of_kind(head, "Pod"), Reconciler::None, "{head}");
+        assert_eq!(of_kind(head, "Application"), Reconciler::Named, "{head}");
+        assert_eq!(of_kind(head, "Whatever"), Reconciler::Unknown, "{head}");
+    }
+    let both = "kubectl apply -f a.yaml -f -";
+    assert_eq!(of_kind(both, "Pod"), Reconciler::File);
+    assert_eq!(of_kind(both, "Role"), Reconciler::Named);
+    assert_eq!(of("kubectl apply -f -").reconciler, Reconciler::File);
+}
