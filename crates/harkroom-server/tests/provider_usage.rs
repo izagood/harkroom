@@ -282,6 +282,11 @@ async fn only_the_owner_reads_and_switches() {
         StatusCode::BAD_REQUEST
     );
 
+    sqlx::query("update credential_presence set capacity = 3 where operator_id = $1::uuid")
+        .bind(&d1)
+        .execute(&w.admin)
+        .await
+        .unwrap();
     // 주인이 끈다(기기는 끊겨 있다) — 곧바로 지워지고, 그 뒤의 보고는 받지 않는다. 다른 기기는 그대로다.
     let (s, v, _) = w.call(Method::PUT, &path, "s-pu-me", &[], off).await;
     assert_eq!((s, &v["upload"]), (StatusCode::OK, &json!(false)));
@@ -300,6 +305,7 @@ async fn only_the_owner_reads_and_switches() {
         (&json!("team"), &json!([])),
         "연결 이름은 남는다"
     );
+    assert_eq!(d["pools"][0]["accountCount"], 3, "계정 수도 남는다");
     // 다시 켜면 받는다.
     w.call(Method::PUT, &path, "s-pu-me", &[], r#"{"enabled":true}"#)
         .await;
