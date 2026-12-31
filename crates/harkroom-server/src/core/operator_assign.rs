@@ -468,7 +468,19 @@ pub async fn put_assignment(
         // H1 허용 표(기록만) — 커밋 뒤, 요청 밖에서 맞춘다. 실패해도 배정은 그대로다.
         super::device_allow::sync(Some(&agent_id));
 
-        // 감사는 보내기보다 먼저 — 배정은 이미 저장됐으니 보내기가 어떻게 끝나든 남는다.
+        // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
+        // 도는 기기를 줄에서 정하면 이전 곳도 계속 돌 수 있다 — 셈에서 빠졌을 때만 놓는다.
+        let by_lines = super::run_device::on();
+        let left = previous.clone().filter(|p| *p != operator_id);
+        // 놓기는 기다림 없는 보내기다 — 감사 쓰기가 멈춰도 이전 곳이 계속 돌지 않게 감사보다 먼저 한다.
+        if let Some(prev) = left.as_deref().filter(|_| !by_lines) {
+            core.hub.send(
+                prev,
+                &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
+            );
+        }
+
+        // 감사는 DB 를 읽어야 하는 보내기보다 먼저 — 배정은 이미 저장됐으니 보내기가 어떻게 끝나든 남는다.
         record_audit(
             &core.write,
             AuditEntry {
@@ -482,24 +494,9 @@ pub async fn put_assignment(
         )
         .await;
 
-        // 순서가 계약이다: 이전 곳이 먼저 놓고(drain), 새 곳이 잡는다.
-        // 도는 기기를 줄에서 정하면 이전 곳도 계속 돌 수 있다 — 셈에서 빠졌을 때만 놓는다.
-        let by_lines = super::run_device::on();
-        if let Some(prev) = previous.as_deref()
-            && prev != operator_id
-        {
-            if by_lines {
-                let prev = [prev.to_owned()];
-                super::agent_disable::withdraw_from_removed(
-                    &core.pool, &core.hub, &agent_id, &prev,
-                )
+        if let Some(prev) = left.filter(|_| by_lines) {
+            super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &[prev])
                 .await;
-            } else {
-                core.hub.send(
-                    prev,
-                    &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-                );
-            }
         }
         // 멈춰 뒀거나 사용 중지된 에이전트는 자리만 옮기고 띄우지 않는다 — 되돌리기·다시 켜기가 새 자리에 민다.
         // 못 보냈으면 뒤에서 다시 해 본다: 배정은 저장됐으니 답은 성공이다.
