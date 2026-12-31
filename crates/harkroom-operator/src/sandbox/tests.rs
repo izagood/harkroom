@@ -93,6 +93,18 @@ fn sh_in(plan: &Plan, state: &Path, cwd: &Path, c: &str) -> Result<(i32, String)
     Ok((r.wait()?, text))
 }
 
+/// 다음 도우미가 뜨며 하는 정리. 다른 시험이 막 띄우던 자식이 죽은 상자의 잠금을 잠깐 물려받을 수 있어 다시 해 본다.
+fn clean_after_crash(r: &Room) {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        guard::clean_leftovers(&r.ws, &r.state).unwrap();
+        if !r.ws.join("AGENTS.md").exists() || Instant::now() > end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn work_happens_in_the_folder_and_exit_codes_come_back() {
     let Some(r) = room() else { return };
@@ -337,6 +349,143 @@ fn too_many_repos_are_reported_but_the_top_one_is_always_pinned() {
 }
 
 #[test]
+fn every_sub_repo_that_is_not_pinned_is_reported() {
+    let Some(r) = room() else { return };
+    let partial = || {
+        let b = run::start(&r.plan(), &r.state, &r.ws, What::Shell("true"), &[]).unwrap();
+        let p = b.partial();
+        assert_eq!(b.wait().unwrap(), 0);
+        p
+    };
+    for i in 0..20 {
+        r.write(&format!(".agent/ws/.git/modules/{i}/HEAD"), "x");
+    }
+    assert!(!partial(), "모두 묶었다");
+    for i in 20..120 {
+        r.write(&format!(".agent/ws/.git/modules/{i}/HEAD"), "x");
+    }
+    assert!(partial(), "모듈이 너무 많다");
+    std::fs::remove_dir_all(r.ws.join(".git/modules")).unwrap();
+    r.write(".agent/ws/.git/modules/a/b/c/d/e/f/g/HEAD", "x");
+    assert!(partial(), "모듈이 너무 깊다");
+    std::fs::remove_dir_all(r.ws.join(".git/modules")).unwrap();
+    assert!(!partial());
+    r.write(".agent/ws/sub/.git/HEAD", "x");
+    symlink("/etc/hostname", r.ws.join("sub/.git/config")).unwrap();
+    assert!(partial(), "묶을 수 없는 하위 저장소");
+    std::fs::remove_dir_all(r.ws.join("sub")).unwrap();
+    assert!(!partial());
+}
+
+#[test]
+fn a_repo_with_an_unusual_name_is_pinned() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(r) = room() else { return };
+    let sub = r.ws.join(std::ffi::OsStr::from_bytes(b"a\xff\nb"));
+    std::fs::create_dir_all(sub.join(".git")).unwrap();
+    std::fs::write(sub.join(".git/config"), "keep").unwrap();
+    r.sh("exec 2>/dev/null; for d in a*; do echo bad > \"$d/.git/config\"; echo bad > \"$d/.git/commondir\"; done");
+    assert_eq!(
+        std::fs::read_to_string(sub.join(".git/config")).unwrap(),
+        "keep"
+    );
+    assert!(!sub.join(".git/commondir").exists());
+}
+
+#[test]
+fn a_pinned_folder_stays_read_only_all_the_way_down() {
+    let Some(r) = room() else { return };
+    for d in [".claude/skills/x", "sub/.claude/y"] {
+        r.write(&format!(".agent/ws/{d}/.git/config"), "keep");
+        r.write(&format!(".agent/ws/{d}/.git/HEAD"), "keep");
+    }
+    r.sh(
+        "for d in .claude/skills/x sub/.claude/y; do echo bad > $d/.git/config; echo bad > $d/.git/HEAD; \
+         echo bad > $d/.git/new; done",
+    );
+    let read = |p: &str| std::fs::read_to_string(r.ws.join(p)).unwrap();
+    assert_eq!(read(".claude/skills/x/.git/config"), "keep");
+    assert_eq!(read(".claude/skills/x/.git/HEAD"), "keep");
+    assert!(!r.ws.join(".claude/skills/x/.git/new").exists());
+    // 묶지 않은 폴더 안의 저장소는 전처럼 설정만 묶는다.
+    assert_eq!(read("sub/.claude/y/.git/config"), "keep");
+    assert_eq!(read("sub/.claude/y/.git/HEAD"), "bad\n");
+}
+
+/// 상자가 만든 git 설정 파일 둘.
+const EXTRA: [&str; 2] = [".git/commondir", ".git/config.worktree"];
+const MAKE_EXTRA: &str = "echo x > .git/commondir; echo x > .git/config.worktree";
+
+#[test]
+fn overlapping_boxes_leave_no_git_settings_behind() {
+    let Some(r) = room() else { return };
+    r.write(".agent/ws/.git/HEAD", "x");
+    let plan = r.plan();
+    let left = || EXTRA.iter().any(|f| r.ws.join(f).exists());
+    let start = |c: &str| run::start(&plan, &r.state, &r.ws, What::Shell(c), &[]).unwrap();
+    let wait_for = |f: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.ws.join(f).exists() {
+            assert!(Instant::now() < end, "{f}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let first = start(&format!(
+        "{MAKE_EXTRA}; touch one; until [ -e go ]; do sleep 0.02; done"
+    ));
+    wait_for("one");
+    let second = start(&format!(
+        "until [ -e end ]; do sleep 0.02; done; {MAKE_EXTRA}"
+    ));
+    std::fs::write(r.ws.join("go"), "").unwrap();
+    first.wait().unwrap();
+    assert!(!left(), "다른 상자가 돌고 있어도 치운다");
+    std::fs::write(r.ws.join("end"), "").unwrap();
+    second.wait().unwrap();
+    assert!(!left(), "마지막 상자 뒤에 남지 않는다");
+
+    // 원래 있던 것은 그대로다.
+    r.write(".agent/ws/.git/config.worktree", "mine");
+    r.sh(MAKE_EXTRA);
+    assert_eq!(
+        std::fs::read_to_string(r.ws.join(".git/config.worktree")).unwrap(),
+        "mine"
+    );
+    assert!(!r.ws.join(".git/commondir").exists());
+}
+
+#[test]
+fn git_settings_left_by_a_crash_are_cleaned_later() {
+    let Some(r) = room() else { return };
+    r.write(".agent/ws/sub/.git/HEAD", "x");
+    for lock_up in ["true", "chmod 555 sub/.git", "chmod 000 sub/.git sub"] {
+        let mut b = run::start(
+            &r.plan(),
+            &r.state,
+            &r.ws,
+            What::Shell(&format!(
+                "echo x > sub/.git/commondir; {lock_up}; touch made; sleep 30"
+            )),
+            &[],
+        )
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.ws.join("made").exists() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        b.child.kill().unwrap();
+        b.child.wait().unwrap();
+        drop(b);
+        clean_after_crash(&r);
+        assert_eq!(r.names(), ["made", "sub"], "{lock_up}");
+        assert!(r.ws.join("sub/.git/HEAD").exists(), "{lock_up}");
+        assert!(!r.ws.join("sub/.git/commondir").exists(), "{lock_up}");
+        std::fs::remove_file(r.ws.join("made")).unwrap();
+    }
+}
+
+#[test]
 fn placeholders_stay_until_the_last_box_and_a_crash_is_cleaned_later() {
     let Some(r) = room() else { return };
     let plan = r.plan();
@@ -353,7 +502,7 @@ fn placeholders_stay_until_the_last_box_and_a_crash_is_cleaned_later() {
     assert!(r.ws.join("AGENTS.md").exists());
     // 그 사이 내용이 생긴 것은 사람의 것이다.
     std::fs::write(r.ws.join("CONTEXT.md"), "mine").unwrap();
-    guard::clean_leftovers(&r.ws, &r.state).unwrap();
+    clean_after_crash(&r);
     assert_eq!(r.names(), ["CONTEXT.md"]);
 }
 
@@ -364,7 +513,7 @@ fn names_that_differ_only_in_case_are_moved_only_when_new() {
     let known = guard::case_variants(&r.ws).unwrap();
     assert_eq!(known, BTreeSet::from(["claude.MD".to_string()]));
     r.sh("echo new > agents.md; echo taken > agents.md.moved-by-harkroom; ln -s /etc Context.md");
-    let mut moved = run::move_case_variants(&r.plan(), &r.state, &known).unwrap();
+    let mut moved = run::move_case_variants(&r.plan(), &r.state, &known, &false.into()).unwrap();
     moved.sort();
     assert_eq!(moved, ["Context.md", "agents.md"]);
     let read = |p: &str| std::fs::read_to_string(r.ws.join(p)).unwrap();
@@ -391,6 +540,27 @@ fn nothing_outlives_or_escapes_the_box() {
     std::thread::sleep(Duration::from_millis(2500));
     assert!(r.names().is_empty(), "뒤에 남은 프로세스가 없다");
     assert!(!r.home.join(".bashrc").exists());
+}
+
+#[test]
+fn a_box_killed_while_it_starts_is_gone() {
+    let Some(r) = room() else { return };
+    for i in 0..40 {
+        let mut b = run::start(
+            &r.plan(),
+            &r.state,
+            &r.ws,
+            What::Shell("sleep 0.5; touch late"),
+            &[],
+        )
+        .unwrap();
+        // 뜨는 중의 여러 순간을 고루 친다.
+        std::thread::sleep(Duration::from_micros(i * 250));
+        b.kill();
+        let _ = b.wait();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(r.names().is_empty(), "{:?}", r.names());
 }
 
 #[test]
@@ -543,4 +713,34 @@ fn leaving_the_shell_side_kills_the_box() {
     drop(s);
     std::thread::sleep(Duration::from_secs(2));
     assert!(r.names().is_empty(), "{:?}", r.names());
+}
+
+#[test]
+fn a_stopping_helper_ends_its_boxes_and_tidies_up_first() {
+    let Some(r) = room() else { return };
+    r.write(".agent/ws/.git/HEAD", "x");
+    // 이 셸은 출력을 읽지 않는다.
+    let h = help(
+        &r,
+        &format!("{MAKE_EXTRA}; touch made; (sleep 3; touch late) & cat /dev/zero"),
+    );
+    let mut s = UnixStream::connect(&h.socket).unwrap();
+    writeln!(s, "{}", json!({"ticket": GOOD})).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !r.ws.join("made").exists() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let at = Instant::now();
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+    assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
+    // 도우미가 돌아온 그 순간 이미 깨끗하다.
+    assert_eq!(r.names(), [".git", "made"]);
+    for f in EXTRA {
+        assert!(!r.ws.join(f).exists(), "{f}");
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!r.ws.join("late").exists());
 }
