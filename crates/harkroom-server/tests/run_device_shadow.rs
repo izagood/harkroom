@@ -1,7 +1,6 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
-use harkroom_server::core::device_allow::{Refusal, Removed, remove_by};
 use harkroom_server::core::mcp::msg_post::answer_call;
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
@@ -754,6 +753,7 @@ async fn turned_on_a_call_reaches_the_device_with_the_pool() {
 /// 쓰는 풀 줄은 남는다.
 #[tokio::test]
 async fn turned_on_a_device_held_by_a_line_is_not_removed() {
+    use harkroom_server::core::device_allow::{Refusal, Removed, remove_by};
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
