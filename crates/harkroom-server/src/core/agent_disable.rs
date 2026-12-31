@@ -148,6 +148,7 @@ pub async fn push_lines(
     agent: &str,
     only: Option<&str>,
 ) -> sqlx::Result<()> {
+    super::run_device_notice::check_soon(agent);
     let sent = in_order(async {
         let mut tx = read_tx(pool).await?;
         if held_back(&mut *tx, agent).await? {

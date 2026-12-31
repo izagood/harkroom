@@ -872,3 +872,166 @@ async fn turned_on_reads_in_a_turn_have_a_deadline() {
     hold.rollback().await.unwrap();
     assert_eq!(run_device::agents_now(&a).await.unwrap(), Some(vec![]));
 }
+
+/// 켜면 새로 돌 수 있게 된 기기를 책임자에게 알린다: 풀·키·로그인 줄 모두, 뺐다 다시 들어온 기기도. 그 기기에서 열리는 비밀 이름을 함께 적는다.
+#[tokio::test]
+async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
+    use harkroom_server::core::decide_owner_notice::OWNER_NOTICE_PRIVILEGES;
+    use harkroom_server::core::msg_post::PostState;
+    use harkroom_server::core::run_device_notice::{NOTICE_PRIVILEGES, SEED_SQL, check, sweep};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    for need in [OWNER_NOTICE_PRIVILEGES, NOTICE_PRIVILEGES] {
+        let missing = harkroom_server::write::missing_in(&pool, need, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    let me = human(&pool, "rdn-me").await;
+    let other = human(&pool, "rdn-other").await;
+    let (a, b, d, e) = (
+        device(&pool, &me, "rdn-a").await,
+        device(&pool, &me, "rdn-b").await,
+        device(&pool, &me, "rdn-d").await,
+        device(&pool, &me, "rdn-e").await,
+    );
+    let ag = agent(&pool, "rdn-agent", &me).await;
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    let p = pool_line(&pool, &a, "claude-code", "rdn-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let new_secret = "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text";
+    let grant = "insert into secret_grant(secret_id, agent_id, operator_id, granted_by, suspended_at) \
+         values ($1::uuid, $2::uuid, nullif($3, '')::uuid, $4::uuid, case when $5 = 'stopped' then now() end)";
+    for (name, owner, on, state) in [
+        ("rdn-any", &me, "", "live"),
+        ("rdn-b-only", &me, b.as_str(), "live"),
+        ("rdn-a-only", &me, a.as_str(), "live"),
+        ("rdn-stopped", &me, b.as_str(), "stopped"),
+        // 남이 준 것: 기기를 고른 것은 수로만 세고, 안 고른 것은 내 기기에서 열리지 않는다.
+        ("rdn-theirs-b", &other, b.as_str(), "live"),
+        ("rdn-theirs-any", &other, "", "live"),
+    ] {
+        let s = one(&pool, new_secret, &[name, owner]).await;
+        run(&pool, grant, &[&s, &ag, on, owner, state]).await;
+    }
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    // 책임자와의 DM 에 선 알림 (기기 id, 본문) — 오래된 것부터.
+    let heard = async || -> Vec<(String, String)> {
+        sqlx::query_as(
+            "select m.meta->'runDevice'->>'operatorId', m.body from message m join channel c on c.id = m.channel_id \
+              where c.kind = 'dm' and m.kind = 'system' and m.author_id = $1::uuid and m.meta ? 'runDevice' \
+                and exists (select 1 from channel_member x where x.channel_id = c.id and x.account_id = $2::uuid) \
+              order by m.seq",
+        )
+        .bind(&ag)
+        .bind(&me)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    // 처음 적을 때 꺼져 있던 에이전트.
+    let resting = agent(&pool, "rdn-resting", &me).await;
+    run(&pool, set, &[&resting]).await;
+    put_line(&pool, &resting, &p, &me).await;
+    let switch = async |who: &str, off: &str| {
+        let sql = format!("update account set disabled_at = {off} where id = $1::uuid");
+        run(&pool, &sql, &[who]).await;
+    };
+    switch(&resting, "now()").await;
+
+    // 켤 때 있던 기기는 알리지 않는다.
+    sqlx::query(SEED_SQL).execute(&pool).await.unwrap();
+    check(&st, &ag).await.unwrap();
+    assert!(heard().await.is_empty());
+
+    // 풀이 다른 기기에도 생겼다 — 한 번만 알리고, 거기서 열리는 것만 적는다. 한꺼번에 봐도 한 줄이다.
+    present(&pool, &p, &b, "1").await;
+    let (r1, r2) = tokio::join!(check(&st, &ag), sweep(&st));
+    r1.unwrap();
+    r2.unwrap();
+    let got = heard().await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, b);
+    assert!(
+        got[0].1.contains("rdn-b")
+            && got[0]
+                .1
+                .contains("rdn-any, rdn-b-only, 다른 사람이 허락한 것 1개")
+    );
+    for no in ["rdn-a-only", "rdn-stopped", "rdn-theirs"] {
+        assert!(!got[0].1.contains(no), "{no}");
+    }
+
+    // 로그인이 풀렸다 돌아온 것은 새 기기가 아니다.
+    for usable in ["0", "1"] {
+        present(&pool, &p, &b, usable).await;
+        check(&st, &ag).await.unwrap();
+    }
+    assert_eq!(heard().await.len(), 1);
+
+    // 풀이 빠졌다가 다시 들어오면 또 알린다. 빠진 것은 정기 확인도 줍는다.
+    let gone =
+        "delete from credential_presence where credential_id = $1::uuid and operator_id = $2::uuid";
+    run(&pool, gone, &[&p, &b]).await;
+    sweep(&st).await.unwrap();
+    assert_eq!(heard().await.len(), 1);
+    present(&pool, &p, &b, "1").await;
+    sweep(&st).await.unwrap();
+    let got = heard().await;
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1], got[0]);
+
+    // 키 줄과 기기 로그인 줄로 새로 도는 기기도 같다.
+    let key = key_line(&pool, "rdn", &me).await;
+    put_line(&pool, &ag, &key, &me).await;
+    let key_device = "insert into agent_exec_credential_device(agent_id, credential_id, operator_id) values ($1::uuid, $2::uuid, $3::uuid)";
+    run(&pool, key_device, &[&ag, &key, &d]).await;
+    check(&st, &ag).await.unwrap();
+    let login = one(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id) \
+         values ('rdn-login', 'local', array['claude-code'], $1::uuid) returning id::text",
+        &[&e],
+    )
+    .await;
+    put_line(&pool, &ag, &login, &me).await;
+    check(&st, &ag).await.unwrap();
+    let on: Vec<String> = heard().await.into_iter().map(|x| x.0).collect();
+    assert_eq!(on, [&b, &b, &d, &e].map(String::clone));
+
+    // 꺼 둔 사이에는 적은 것을 지우지 않는다 — 다시 켜도 있던 기기는 새것이 아니다.
+    for off in ["now()", "null"] {
+        switch(&ag, off).await;
+        check(&st, &ag).await.unwrap();
+    }
+    assert_eq!(heard().await.len(), 4);
+
+    // 처음 적을 때 꺼져 있던 에이전트는 켜면 돌 수 있는 기기를 모두 알린다. 서버가 다시 떠도 그대로다.
+    let told = "select coalesce(string_agg(meta->'runDevice'->>'operatorId', ',' order by meta->'runDevice'->>'operatorId'), '') \
+                  from message where author_id = $1::uuid and meta ? 'runDevice'";
+    sqlx::query(SEED_SQL).execute(&pool).await.unwrap();
+    check(&st, &resting).await.unwrap();
+    assert_eq!(one(&pool, told, &[&resting]).await, "");
+    switch(&resting, "null").await;
+    sweep(&st).await.unwrap();
+    let mut both = [a.clone(), b.clone()];
+    both.sort();
+    assert_eq!(one(&pool, told, &[&resting]).await, both.join(","));
+
+    // 새로 만든 에이전트의 처음 기기는 알리지 않는다.
+    let fresh = agent(&pool, "rdn-fresh", &me).await;
+    run(&pool, set, &[&fresh]).await;
+    put_line(&pool, &fresh, &p, &me).await;
+    check(&st, &fresh).await.unwrap();
+    let n = "select count(*)::text from message where author_id = $1::uuid";
+    assert_eq!(one(&pool, n, &[&fresh]).await, "0");
+}
