@@ -332,7 +332,13 @@ pub async fn judge(
     operator: &str,
 ) -> sqlx::Result<Option<Judged>> {
     type Row = (Option<String>, Option<String>, Option<bool>, Option<bool>);
-    let row: Option<Row> = sqlx::query_as(JUDGE_SQL)
+    // 도는 기기를 줄에서 정하면 「허용돼 있나」도 그 셈으로 본다.
+    let sql = if super::run_device::on() {
+        super::work_claim::multi_sql(JUDGE_SQL)
+    } else {
+        JUDGE_SQL
+    };
+    let row: Option<Row> = sqlx::query_as(sql)
         .bind(agent)
         .bind(channel)
         .bind(root)

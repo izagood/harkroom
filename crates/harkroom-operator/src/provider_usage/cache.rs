@@ -68,6 +68,8 @@ struct Entry {
 pub struct CacheOpts {
     pub stale: bool,
     pub force: bool,
+    /// 이보다 오래된 값만 새로 잰다(TTL 보다 짧게). 재는 중이면 거기 붙는다.
+    pub within_ms: Option<f64>,
 }
 
 type Load = Box<dyn FnOnce() -> Measured + Send + 'static>;
@@ -151,7 +153,12 @@ impl UsageCache {
                         } else {
                             Self::plan_revalidate(&mut g, key, id, value, false)
                         }
-                    } else if now - at < self.ttl_ms {
+                    } else if now - at < opts.within_ms.map_or(self.ttl_ms, |w| w.min(self.ttl_ms))
+                    {
+                        Plan::Wait(value)
+                    } else if let (Some(_), Some(r)) = (opts.within_ms, &refreshing) {
+                        Plan::Wait(r.clone())
+                    } else if opts.within_ms.is_some() && !loaded {
                         Plan::Wait(value)
                     } else if !opts.stale {
                         Self::plan_store(&mut g, key, now)
@@ -267,9 +274,12 @@ impl UsageCache {
         }
     }
 
-    /// TS `cache.forget` — 그 키의 값을 버린다.
+    /// TS `cache.forget` — 그 키의 값을 버린다. 로그인별로 가른 칸([`sign_in_cache_key`])도 함께 버린다.
     pub fn forget(&self, key: &str) {
-        self.lock().entries.remove(key);
+        let by_sign_in = format!("{key}\0");
+        self.lock()
+            .entries
+            .retain(|k, _| !(k == key || k.starts_with(&by_sign_in)));
     }
 
     /// TS `cache.forgetUnder` — `dir` 과 그 아래 키를 전부 버린다(풀을 통째로 지울 때).
@@ -280,9 +290,19 @@ impl UsageCache {
         } else {
             format!("{dir}{MAIN_SEPARATOR}")
         };
-        self.lock()
-            .entries
-            .retain(|k, _| !(k.as_str() == dir.as_ref() || k.starts_with(&prefix)));
+        let by_sign_in = format!("{dir}\0");
+        self.lock().entries.retain(|k, _| {
+            !(k.as_str() == dir.as_ref() || k.starts_with(&prefix) || k.starts_with(&by_sign_in))
+        });
+    }
+}
+
+/// 계정 디렉터리의 캐시 키 — 로그인마다 칸을 가른다. 같은 자리에 다른 계정이 로그인하면 앞 계정에서 잰 값을 새 계정의 값으로
+/// 돌려주지 않는다. 로그인을 못 읽었으면 디렉터리만 쓴다.
+pub fn sign_in_cache_key(dir: &str, sign_in: Option<&str>) -> String {
+    match sign_in {
+        Some(s) => format!("{dir}\0{s}"),
+        None => dir.to_owned(),
     }
 }
 

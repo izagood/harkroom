@@ -14,7 +14,9 @@ import { IntegrationsSettings } from '../components/settings/IntegrationsSetting
 import { NotificationSettings } from '../components/settings/NotificationSettings';
 import { ProfileSettings } from '../components/settings/ProfileSettings';
 import { SkillsSettings } from '../components/settings/SkillsSettings';
+import { useSkillsToConfirm } from '../components/settings/SkillConfirm';
 import { AutomationsSettings } from '../components/settings/AutomationsSettings';
+import { SettingChangesSettings, useSettingChangesShown } from '../components/settings/SettingChangesSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
@@ -25,6 +27,20 @@ import { WindowDragStrip } from '../components/WindowDragStrip';
 import { MenuGlyph } from '../components/ui/glyphs';
 import { guardedLeave } from '../components/settings/pendingEdits';
 import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n';
+
+/** 목차의 「! n」. 여럿이면 더한 수를 보이고, 읽는 이름은 하나씩 적는다. 0 이면 없다. */
+function MenuWarn({ counts, end = false, testId }: { counts: [number, MessageKey][]; end?: boolean; testId: string }) {
+  const t = useT();
+  const some = counts.filter(([n]) => n > 0);
+  if (some.length === 0) return null;
+  return (
+    <span data-testid={testId} className={`text-meta font-medium text-accent-text ${end ? 'ml-auto' : ''}`}>
+      <span aria-hidden="true">! {some.reduce((sum, [n]) => sum + n, 0)}</span>
+      <span className="sr-only">{some.map(([n, key]) => t(key, { n })).join(', ')}</span>
+    </span>
+  );
+}
 
 export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onBack, onSignOut, onCommunitiesEmpty }: {
   initialSection?: SectionId;
@@ -40,6 +56,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
 }) {
   const t = useT();
   const cleanupWarn = useCleanupWarnCount();
+  const settingChangesShown = useSettingChangesShown();
+  const [skillsToConfirm, setSkillsToConfirm] = useSkillsToConfirm();
   /**
    * **빈 화면은 답이 아니다.** 목차에 없는 값이 들어오면 아래 분기가 전부 거짓이 되어
    * 본문이 통째로 빈다 — 사용자는 "설정이 안 열린다" 로 겪는다(실측 2026-09-07: 투영
@@ -125,9 +143,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           >
             <MenuGlyph size={18} /> {t('settings.menu.title')}
           </button>
-          {cleanupWarn > 0 && (
-            <span className="text-meta font-medium text-accent" data-testid="settings-menu-cleanup-warn" aria-label={t('devices.tab.stuck', { n: cleanupWarn })}>! {cleanupWarn}</span>
-          )}
+          <MenuWarn testId="settings-menu-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm'], [cleanupWarn, 'devices.tab.stuck']]} />
         </div>
         {menuOpen && <div data-testid="settings-menu-scrim" className="absolute inset-0 z-20 bg-black/30 md:hidden" onClick={() => setMenuOpen(false)} />}
         <aside
@@ -161,7 +177,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                     <span data-testid="settings-group-readonly" className="ml-1 tracking-normal">· {t('settings.group.readOnly')}</span>
                   )}
                 </div>
-                {g.items.map((item) => (
+                {g.items.filter((item) => item.id !== 'setting-changes' || settingChangesShown || section === 'setting-changes').map((item) => (
                   <button
                     key={item.id}
                     data-testid={`settings-nav-${item.id}`}
@@ -172,9 +188,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                   >
                     {t(navKey(item.id))}
                     {/* ⚠ 가 있을 때만 붙인다 — 늘 숫자를 달면 소음이 된다(시안 v3). */}
-                    {item.id === 'operators' && cleanupWarn > 0 && (
-                      <span className="ml-auto text-meta font-medium text-accent" data-testid="settings-nav-cleanup-warn" aria-label={t('devices.tab.stuck', { n: cleanupWarn })}>! {cleanupWarn}</span>
-                    )}
+                    {item.id === 'operators' && <MenuWarn end testId="settings-nav-cleanup-warn" counts={[[cleanupWarn, 'devices.tab.stuck']]} />}
+                    {item.id === 'skills' && <MenuWarn end testId="settings-nav-skills-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm']]} />}
                   </button>
                 ))}
               </div>
@@ -193,7 +208,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'communities' && <CommunitySettings onCommunitiesEmpty={onCommunitiesEmpty} onLeave={onBack} />}
           {/* AgentsSettings 는 자체 2단 레이아웃이라 SettingsPage 여백을 쓰지 않는다. */}
           {section === 'agents' && <AgentsSettings targetId={agentTarget ?? targetId} onOpenSection={setSection} />}
-          {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} />}
+          {section === 'claude-accounts' && <ProviderAccountsSettings onOpenAgent={openAgent} onOpenDevices={() => setSection('operators')} />}
           {section === 'shared-instructions' && <SharedInstructionsSettings />}
           {section === 'agent-defaults' && <AgentDefaultsSettings onBack={() => setSection('agents')} />}
           {section === 'workspace' && <WorkspaceSettings />}
@@ -207,8 +222,16 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'integrations' && <IntegrationsSettings onOpenSection={setSection} />}
           {section === 'invite' && <InviteSettings initialTab={start.section === 'invite' ? start.tab : undefined} />}
           {section === 'updates' && <UpdatesSettings />}
-          {section === 'skills' && <SkillsSettings targetId={targetId} />}
+          {section === 'skills' && <SkillsSettings targetId={targetId} onToConfirm={setSkillsToConfirm} />}
           {section === 'automations' && <AutomationsSettings onOpenMessage={(messageId) => { onBack(); void getController().openMessage(messageId); }} />}
+          {section === 'setting-changes' && (
+            <SettingChangesSettings
+              batchId={targetId}
+              onOpenSection={setSection}
+              onOpenAgent={openAgent}
+              onOpenThread={(channelId, rootId) => { onBack(); void getController().openThread(rootId, { channelId }); }}
+            />
+          )}
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>

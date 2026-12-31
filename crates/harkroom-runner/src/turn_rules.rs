@@ -211,6 +211,33 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
+/// 앞부분만 승인한 셸 규칙(`Bash(…:*)`)이 있으면, 그것이 비밀 읽기까지 열지 않게 하는 PreToolUse hook. 하네스에서는 hook 의 거절이
+/// 허용 규칙보다 앞선다. `exact` 면 「정확한 명령」 승인도 이 hook 이 함께 묻는다 — 따로 걸면 거절이 그 승인을 이긴다.
+/// 그런 규칙이 없으면 `None`. hook 이 죽으면 차단 종료 2.
+pub fn secret_hook_settings<S: AsRef<str>>(
+    operator_bin: &str,
+    allow_rules: &[S],
+    exact: bool,
+) -> Result<Option<String>, TurnRulesError> {
+    let shell: Vec<&str> = allow_rules
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|r| r.starts_with("Bash("))
+        .collect();
+    if !shell.iter().any(|r| r.ends_with(":*)")) {
+        return Ok(None);
+    }
+    let command = format!(
+        "{} hook pretool --secrets {}{} || exit 2",
+        quoted_operator(operator_bin)?,
+        encode_lane_hook_rules(&shell),
+        if exact { " --exact" } else { "" }
+    );
+    Ok(Some(
+        json!({ "hooks": { "PreToolUse": [hook_entry(LOOK_MATCHER, command)] } }).to_string(),
+    ))
+}
+
 /// 되돌리기 어려운 명령의 hook 이 하는 일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookHook<'a> {

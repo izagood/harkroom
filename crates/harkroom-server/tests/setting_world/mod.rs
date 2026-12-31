@@ -12,6 +12,8 @@ use harkroom_server::core::msg_post::{PostState, RestState, routes};
 use harkroom_server::core::setting_card;
 use harkroom_server::core::setting_delegate::{self, DelegateState};
 use harkroom_server::core::setting_judge::{Action, Basis, CardWhy, Turn, Verdict, judge};
+use harkroom_server::core::setting_log;
+use harkroom_server::core::setting_revert;
 use harkroom_server::core::turn_lease::{Issue, issue};
 use harkroom_server::core::{agent_create, secret_writes, wake_origin};
 use serde_json::{Value, json};
@@ -170,11 +172,30 @@ pub async fn build_with(url: &str, guard: Option<Arc<LeakGuard>>) -> World {
         auth(),
         cors(),
     );
+    let log = setting_log::routes(
+        setting_log::LogState {
+            write: pool.clone(),
+            trust: Arc::default(),
+        },
+        auth(),
+        cors(),
+    );
+    let back = setting_revert::routes(
+        setting_revert::RevertState {
+            post: state(),
+            guard: guard.clone(),
+            trust: Arc::default(),
+        },
+        auth(),
+        cors(),
+    );
     let answers = harkroom_server::core::ask::routes(asks, auth(), cors());
     let app = posts
         .router
         .merge(ours.router)
         .merge(cards.router)
+        .merge(log.router)
+        .merge(back.router)
         .merge(answers.router);
     let base = format!("http://{}", common::serve(app).await);
     let st = state();
@@ -406,4 +427,78 @@ pub async fn hand_over(x: &World, base: &str, token: &str, to: &str) -> u16 {
     let body = json!({ "ownerAccountId": to }).to_string();
     let (s, _, _) = common::send(base, Method::PATCH, &path, &headers, &body).await;
     s.as_u16()
+}
+
+/// 값 없는 `a` 의 비밀 하나를 `agent` 에게 준다.
+pub async fn grant(x: &World, agent: &str) {
+    x.run(
+        "with s as (insert into secret(name, kind, owner_account_id) values ('g', 'text', $2::uuid) returning id) \
+         insert into secret_grant(secret_id, agent_id, granted_by) select id, $1::uuid, $2::uuid from s",
+        &[agent, &x.a.0.id],
+    )
+    .await;
+}
+
+/// 멈춘 허락을 읽고 다시 허락하는 줄만 띄운 서버.
+pub async fn paused_grants(x: &World) -> String {
+    use harkroom_server::core::{grant_pause_read, secret_grant_give, secrets_read};
+    let auth = || AuthPools {
+        read: x.pool.clone(),
+        write: Some(x.pool.clone()),
+    };
+    let cors = || Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    let st = secrets_read::SecretsReadState {
+        read: x.pool.clone(),
+        write: x.pool.clone(),
+        trust: Arc::default(),
+    };
+    let read = grant_pause_read::PausedState {
+        read: x.pool.clone(),
+    };
+    let app = secret_grant_give::routes(st, auth(), cors())
+        .router
+        .merge(grant_pause_read::routes(read, auth(), cors()).router);
+    format!("http://{}", common::serve(app).await)
+}
+
+/// `a` 가 확인 창에서 보는 `agent` 의 멈춘 허락(하나뿐이다).
+pub async fn paused_grant(x: &World, base: &str, agent: &str) -> Value {
+    let headers = [("authorization", x.a.1.as_str())];
+    let path = format!("/accounts/agents/{agent}/paused-grants");
+    let (s, _, b) = common::send(base, Method::GET, &path, &headers, "").await;
+    assert_eq!(s.as_u16(), 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["grants"].as_array().unwrap().len(), 1, "{v}");
+    v["grants"][0].clone()
+}
+
+/// 확인 창에서 `seen` 까지 본 `a` 가 다시 허락한다.
+pub async fn give_again(x: &World, base: &str, agent: &str, seen: &Value) -> (u16, Value) {
+    let ids: (String, String) = sqlx::query_as(
+        "select secret_id::text, id::text from secret_grant where agent_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let headers = [
+        ("authorization", x.a.1.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let path = format!("/secrets/{}/grants/{}/reapprove", ids.0, ids.1);
+    let body = json!({ "seenChangedAt": seen }).to_string();
+    let (s, _, b) = common::send(base, Method::POST, &path, &headers, &body).await;
+    (s.as_u16(), serde_json::from_str(&b).unwrap_or(Value::Null))
+}
+
+/// `agent` 에게 남은 정지 기록 — (고친 이, 내용) 을 차례대로.
+pub async fn pause_records(x: &World, agent: &str) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "select actor_id::text, detail from audit_log \
+          where action = 'secret.grant.suspended' and target = $1 order by id",
+    )
+    .bind(agent)
+    .fetch_all(&x.pool)
+    .await
+    .unwrap()
 }

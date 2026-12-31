@@ -118,6 +118,13 @@ const ALIVE_SQL: &str = "select id::text from account where id = any(array[$1::u
 const DEVICE_SQL: &str = "select (exists (select 1 from agent_assignment s where s.agent_id = $3::uuid and s.operator_id = o.id) \
            or exists (select 1 from agent_operator_allow al where al.agent_id = $3::uuid and al.operator_id = o.id)) \
        from operator o where o.id = $1::uuid and o.owner_account_id = $2::uuid and o.revoked_at is null for share of o";
+/// [`DEVICE_SQL`] 의 줄 판 — 도는 기기를 「쓰는 차례」의 줄에서 정하면([`super::run_device::on`]) 배정·허용 대신 그 셈을 본다.
+/// 회수되지 않은 책임자의 기기여야 하는 것과 잠금은 같다.
+const DEVICE_LINES_SQL: &str = concat!(
+    "select ",
+    super::run_device::runs_on_sql!("a.id = $3::uuid", "o.id"),
+    " from operator o where o.id = $1::uuid and o.owner_account_id = $2::uuid and o.revoked_at is null for share of o"
+);
 /// 책임자가 그대로이고, 책임자만 부르는 개인 자격 에이전트인가. 책임자가 바뀌었으면 줄이 없다.
 const CONFIG_SQL: &str = "select credential_scope = 'personal' and invoke_scope = 'owner' from agent_config \
       where account_id = $1::uuid and owner_account_id = $2::uuid for share";
@@ -166,7 +173,12 @@ async fn attempt(ctx: &Ctx, a: Ask<'_>, refreshed: bool) -> Result<Step, StoreEr
     if alive.len() != 2 {
         deny!(Inactive);
     }
-    let device: Option<bool> = sqlx::query_scalar(DEVICE_SQL)
+    let device_sql = if super::run_device::on() {
+        DEVICE_LINES_SQL
+    } else {
+        DEVICE_SQL
+    };
+    let device: Option<bool> = sqlx::query_scalar(device_sql)
         .bind(a.operator_id)
         .bind(&owner)
         .bind(a.agent_id)

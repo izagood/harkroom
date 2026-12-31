@@ -55,9 +55,24 @@ void main() {
   test('네 갈래를 앱 언어로 적는다', () {
     expect(systemText(_miss(), accounts, ko), 'qa-cc-sub: 선호(고른 모델) 대신 「pool 812c7b」(으)로 돎 — 까닭: 이 기기에서 쓸 수 없음');
     expect(systemText(_back(), accounts, ko), 'qa-cc-sub: 선호한 「Mac codex」(으)로 돌아옴');
-    expect(systemText(_down(), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김');
+    expect(systemText(_down(), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)');
     expect(systemText(_up(), accounts, ko), 'qa-cc-sub: 다시 1단계 · 「pool 812c7b」(으)로 돎');
-    expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line is out of quota or logged out');
+    expect(systemText(_down(), accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — no Tier 1 connection is available right now (out of quota or logged out)');
+  });
+
+  test('모델이 안 맞아 비켜 간 까닭에 모델 이름을 적는다', () {
+    MessageRow down(Object? model) => _line('tier_down', {
+          'fromTier': 1,
+          'toTier': 2,
+          'reason': 'model',
+          'model': model,
+          'to': {'name': 'team key', 'kind': 'key'},
+        });
+    expect(systemText(down('glm-4.6'), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음');
+    expect(systemText(down('glm-4.6'), accounts, en), 'qa-cc-sub: runs on Tier 2 · “team key” instead of Tier 1 — no Tier 1 connection can run the model glm-4.6 right now');
+    expect(systemText(down(7), accounts, ko), isNull);
+    expect(systemText(down(null), accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「team key」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)');
+    expect(credRouteBody(_down(), '⤵ bot: x'), 'bot: x');
   });
 
   test('모델 서버에 닿지 못해 넘어간 까닭을 적는다', () {
@@ -67,8 +82,8 @@ void main() {
       'reason': 'unreachable',
       'to': {'name': 'Local login', 'kind': 'local'},
     });
-    expect(systemText(m, accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계 모두 모델 서버에 닿지 못함');
-    expect(systemText(m, accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — every Tier 1 line couldn\'t reach the model server');
+    expect(systemText(m, accounts, ko), 'qa-cc-sub: 1단계 대신 2단계 · 「Local login」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)');
+    expect(systemText(m, accounts, en), 'qa-cc-sub: runs on Tier 2 · “Local login” instead of Tier 1 — no Tier 1 connection is available right now (couldn\'t reach the model server)');
   });
 
   test('연결은 그대로고 하네스만 바뀌면 같은 이름을 두 번 적지 않는다', () {

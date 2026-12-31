@@ -216,7 +216,10 @@ pub async fn give(
         g.device.clone()
     };
     // MO4 — 기기를 고르면 그 기기가 이 에이전트에 열리는지 쓰기 문장 안에서 다시 읽는다. 없는·회수된·허용 안 된 기기는 같은 409.
-    let sql = if g.device.is_some() {
+    // 줄에서 정하면 배정 기기도 에이전트가 도는 기기가 아닐 수 있어, 기기에 묶는 부여는 모두 다시 읽는다.
+    let sql = if bound.is_some() && super::run_device::on() {
+        super::secret_device::GIVE_ON_DEVICE_LINES_SQL
+    } else if g.device.is_some() {
         super::secret_device::GIVE_ON_DEVICE_SQL
     } else {
         UPSERT_SQL
@@ -318,6 +321,11 @@ const RE_DEVICE_ASSIGNED_SQL: &str = "select exists (select 1 from agent_assignm
 const RE_DEVICE_SQL: &str = concat!(
     "select ",
     super::secret_device::bound_ok_sql!("$1::uuid", "$2::uuid")
+);
+/// [`RE_DEVICE_SQL`] 의 줄 판.
+const RE_DEVICE_LINES_SQL: &str = concat!(
+    "select ",
+    super::run_device::runs_on_sql!("a.id = $1::uuid", "$2::uuid")
 );
 
 /// zod `{ seenChangedAt: datetime({offset:true}).nullable() }.strict()` — 본문이 없으면 `{}`(→ 거절).
@@ -458,7 +466,8 @@ pub async fn reapprove(
         Ok(None) => {}
         Err(e) => return internal(e),
     }
-    if operator_id.is_some() && assigned.is_none() && !device_pick_on() {
+    if operator_id.is_some() && assigned.is_none() && !device_pick_on() && !super::run_device::on()
+    {
         return conflict(
             "not_assigned",
             "the agent is not assigned to an operator; assign it first, or revoke this grant and grant again with operator: \"any\"",
@@ -484,7 +493,9 @@ pub async fn reapprove(
         let mut tx = st.write.begin().await?;
         super::grant_keep::lock(&mut tx, &agent_id).await?;
         if let Some(device) = &operator_id {
-            let sql = if device_pick_on() {
+            let sql = if super::run_device::on() {
+                RE_DEVICE_LINES_SQL
+            } else if device_pick_on() {
                 RE_DEVICE_SQL
             } else {
                 RE_DEVICE_ASSIGNED_SQL

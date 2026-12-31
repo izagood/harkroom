@@ -11,6 +11,7 @@
 //! - **TS 로 넘기는 것**(`None`): zod 가 받지 않을 인자 · 받아들여지는 규칙·저장소·명령
 //!   (이미 있는 grant·기다리는 요청·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
 //!   ASCII 밖 글자가 든 규칙·저장소(JS `trim`·`toLowerCase` 와 맞추지 않는다) · DB 오류.
+use super::one_card;
 use super::tools::err;
 use crate::auth::Account;
 use crate::core::cause_link::MODEL_ID_MAX;
@@ -491,6 +492,15 @@ fn pending_of_place_sql(by_principal: bool) -> &'static str {
     &v[usize::from(by_principal)]
 }
 
+/// 이 스레드에서 이미 기다리는 요청 — 시킨 사람·위치를 가르면 그 칸까지 같은 것만.
+pub(super) fn pending_sql(by_principal: bool, by_place: bool) -> &'static str {
+    match (by_principal, by_place) {
+        (true, false) => pending_of_principal_sql(),
+        (false, false) => PENDING_SQL,
+        (p, true) => pending_of_place_sql(p),
+    }
+}
+
 /// TS `closeSupersededCards` 의 옛 요청 읽기.
 pub(crate) const SUPERSEDED_OLD_SQL: &str = "select id::text, status, card_message_id::text from permission_request \
      where superseded_by = $1::uuid and card_message_id is not null";
@@ -760,7 +770,7 @@ const COMMAND_DIGESTS_SQL: &str =
     "update permission_request set file_digests = $2::jsonb where id = $1::uuid";
 
 /// 기다리는 요청(`$1`)이 같은 파일(`$2`)로 세운 것인가.
-const SAME_DIGESTS_SQL: &str =
+pub(super) const SAME_DIGESTS_SQL: &str =
     "select file_digests = $2::jsonb from permission_request where id = $1::uuid";
 
 /// 같은 명령을 다른 파일로 청해 기다리는 옛 요청을 새 요청(`$1`)이 대체한다. 승인이 먼저 커밋됐으면 `pending` 이 아니라 잡히지 않는다.
@@ -982,7 +992,36 @@ fn refusal(code: &'static str) -> String {
 /// **카드 글과 같은 tx** 로, 커밋 뒤 대체된 옛 카드 닫기(P6-2b). 위임 있는 턴이면 요청 줄에 `mandate_id`, 카드에 위임장 칩·[이 위임장 동안]
 /// 선택지(P6-2b). 대체한 옛 카드가 묶음에 담겨 있으면 새 카드를 그 묶음의 줄로 옮긴다(0-1 ④). `None`(→ TS): kind=command · ASCII 밖 · 쓰기/읽기 칸 없음 ·
 /// 글 올리기 풀 없음 · DB 오류.
+///
+/// 같은 요청을 나란히 세우거나 그 사이 답이 오면 아무것도 남기지 않고 처음부터 다시 본다([`one_card::Raced`]).
 pub async fn accept(
+    read: &PgPool,
+    st: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    by: (Option<&str>, Option<&str>, Option<&str>),
+    command_files: &crate::core::permission_command::Header,
+    place: Option<&crate::core::grant_place::Place>,
+) -> Option<String> {
+    for n in 1..=ACCEPT_TRIES {
+        let raced = one_card::Raced::default();
+        let out = accept_once(read, st, me, args, by, command_files, place, &raced).await;
+        if !raced.get() {
+            return out;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40 * n)).await;
+    }
+    Some(err(
+        "busy",
+        "the same request is being opened or decided right now — call again in a moment",
+    ))
+}
+
+/// [`accept`] 가 다시 보는 횟수.
+const ACCEPT_TRIES: u64 = 5;
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_once(
     read: &PgPool,
     st: Option<&crate::core::msg_post::PostState>,
     me: &Account,
@@ -990,6 +1029,7 @@ pub async fn accept(
     (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
     place: Option<&crate::core::grant_place::Place>,
+    raced: &one_card::Raced,
 ) -> Option<String> {
     use crate::core::decide_stage::{Use, gate as gate_of_stage, pick, pick_in};
     use crate::core::msg_post::{iso_ms, now_ms};
@@ -1288,24 +1328,18 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let mut q = sqlx::query_as(match (by_principal, by_place) {
-        (true, false) => pending_of_principal_sql(),
-        (false, false) => PENDING_SQL,
-        (p, true) => pending_of_place_sql(p),
-    })
-    .bind(&me.id)
-    .bind(kind)
-    .bind(&target)
-    .bind(thread)
-    .bind(a.channel_id)
-    .bind(&now_iso);
-    if by_principal {
-        q = q.bind(principal.as_deref());
-    }
-    if by_place {
-        q = q.bind(at.map(|p| p.repo())).bind(at.map(|p| p.path()));
-    }
-    let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
+    let same = one_card::Same {
+        agent: &me.id,
+        kind,
+        target: &target,
+        channel: a.channel_id,
+        thread,
+        now: &now_iso,
+        principal: by_principal.then_some(principal.as_deref()),
+        place: by_place.then_some(at),
+        digests: digests.as_deref(),
+    };
+    let pending = same.waiting_here(read).await.ok()?;
     // 기다리는 카드의 파일이 지금 잰 것과 다르면 그 카드를 가리키지 않고 새로 묻는다(옛 카드는 새 카드가 대체한다). 견주지 못하면 있던
     // 카드를 가리킨다 — 승인을 쓸 때 다시 견준다.
     let pending = match (pending, digests.as_deref()) {
@@ -1366,6 +1400,21 @@ pub async fn accept(
                 ASK_EXACT_COMMAND
             },
         ));
+    }
+    // 7일 도구 허가는 채널의 것이라 다른 스레드의 카드가 정해지면 이 스레드에도 통한다 — 카드를 또 세우지 않고 그 카드를 가리키는 줄만 세운다.
+    let shares = a.kind == Kind::Tool && !turn_only;
+    if shares && let Some(root) = same.waiting_elsewhere(&st.write).await.ok()? {
+        return one_card::point_at(
+            read,
+            st,
+            me,
+            &same,
+            &root,
+            args.get("model"),
+            (cause, turn, operator),
+            raced,
+        )
+        .await;
     }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
@@ -1549,6 +1598,9 @@ pub async fn accept(
         place: at,
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
+        same,
+        shares,
+        raced,
     };
     let posted = super::msg_post::post_card(
         st,
@@ -1600,6 +1652,10 @@ struct RequestHook<'a> {
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
+    same: one_card::Same<'a>,
+    /// 다른 스레드의 같은 요청과 카드를 나눠 쓰는 요청인가.
+    shares: bool,
+    raced: &'a one_card::Raced,
 }
 
 impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
@@ -1612,6 +1668,11 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
         use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_needs_push};
         use crate::core::permission_card as pc;
         Box::pin(async move {
+            // 읽은 뒤에 같은 요청의 카드가 먼저 섰으면 이 글까지 되돌리고 다시 본다.
+            self.same.lock(tx).await?;
+            if self.same.already_waits(tx, self.shares).await? {
+                return Ok(Some(self.raced.reject()));
+            }
             let request_id = pc::open_request(tx, &self.req).await?;
             if let Some(d) = &self.file_digests {
                 sqlx::query(COMMAND_DIGESTS_SQL)

@@ -157,6 +157,12 @@ void main() {
         if (path == '/auth/me') {
           return _json({'id': meId, 'handle': meId, 'displayName': meId, 'isAdmin': false}, 200);
         }
+        if (path == '/messages/root') {
+          return _json({
+            'id': 'root', 'seq': 1, 'channelId': 'c1', 'threadRootId': null, 'authorId': 'a1', 'kind': 'user',
+            'body': '앞 계정만 보는 제목', 'meta': const <String, Object?>{}, 'createdAt': '2026-01-01T00:00:00Z',
+          }, 200);
+        }
         if (path == '/messages/previews') {
           previewCalls++;
           return _json({
@@ -176,17 +182,21 @@ void main() {
       await app.login('me-1', 'pw');
 
       app.messagePreviews.request('m1');
+      app.agentThreadRoots.request('root');
       await pumpEventQueue();
       expect(app.messagePreviews['m1']?.state, 'ok');
+      expect(app.agentThreadRoots['root']?.body, '앞 계정만 보는 제목');
       expect(previewCalls, 1);
 
       // 같은 계정으로 다시 들어오면 그대로 둔다 — 쓸데없이 다시 묻지 않는다.
       await app.login('me-1', 'pw');
       expect(app.messagePreviews['m1']?.state, 'ok');
+      expect(app.agentThreadRoots['root'], isNotNull);
 
       meId = 'me-2';
       await app.login('me-2', 'pw');
       expect(app.messagePreviews['m1'], isNull);
+      expect(app.agentThreadRoots['root'], isNull);
     });
 
     test('전환(switchTo)으로 들어간 계정의 미리보기도 앞 계정으로 다시 로그인하면 비운다(security r2)', () async {

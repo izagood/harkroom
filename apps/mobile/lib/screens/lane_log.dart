@@ -383,7 +383,7 @@ class _LaneLogRow extends StatelessWidget {
         ? t.laneSystemAuthor
         : '${app.displayNameOf(m.authorId)}${to.isEmpty ? '' : ' → ${to.join('·')}'}';
     final body = kind == LaneRowKind.system || kind == LaneRowKind.merge
-        ? (systemText(m, app.accounts, t) ?? m.body)
+        ? (systemText(m, app.accounts, t) ?? credRouteBody(m, m.body))
         : renderMentions(m.body, app.accounts, t.mentionUnknown);
     final (Color bg, Color fg) = switch (kind) {
       // 데스크톱의 위임 보라(lane 토큰)는 모바일 토큰에 없다 — 에이전트 청록 면으로 가른다.

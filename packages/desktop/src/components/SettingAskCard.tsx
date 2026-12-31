@@ -29,13 +29,13 @@ export function readSettingAsk(meta: Record<string, unknown> | undefined): Setti
   };
 }
 
-const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'not_asked', 'others_spoke'] as const;
+const WHY = ['delete', 'self_change', 'other_delegate', 'pool_crosses', 'model_crosses', 'admin_agent', 'skill_tools', 'skill_flagged', 'not_asked', 'others_spoke'] as const;
 const FIELDS = ['handle', 'displayName', 'instructions', 'model', 'pool', 'channels', 'name', 'body', 'trigger', 'channelId', 'debounceSec', 'enabled'] as const;
-const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed', 'automation.created', 'automation.updated', 'automation.deleted'] as const;
+const ACTIONS = ['agent.created', 'agent.updated', 'agent.deleted', 'channel.member.added', 'channel.member.removed', 'automation.created', 'automation.updated', 'automation.deleted', 'skill.created', 'skill.updated', 'skill.deleted'] as const;
 /** 모르는 종류는 서버가 준 이름 그대로 — 새 종류가 먼저 와도 빈칸이 되지 않는다. */
 const known = <K extends string>(list: readonly K[], k: string): k is K => (list as readonly string[]).includes(k);
 const whyOf = (k: string, t: Translate) => (known(WHY, k) ? t(`settingAsk.why.${k}`) : k);
-const fieldOf = (k: string, t: Translate) => (known(FIELDS, k) ? t(`settingAsk.field.${k}`) : k);
+export const fieldOf = (k: string, t: Translate) => (known(FIELDS, k) ? t(`settingAsk.field.${k}`) : k);
 const actionOf = (k: string, t: Translate) => (known(ACTIONS, k) ? t(`settingAsk.action.${k}`) : k);
 
 type Names = Record<string, { displayName?: string | null; handle?: string } | undefined>;
@@ -44,8 +44,10 @@ function nameOf(accounts: Names, id: string | null, t: Translate): string {
   return a?.displayName || a?.handle || t('common.someone');
 }
 
-interface Deleted { name: string; automation: boolean }
-const isDelete = (c: SettingApprovalChange) => c.action === 'agent.deleted' || c.action === 'automation.deleted';
+const DELETE_TITLES = { 'agent.deleted': 'settingAsk.titleDelete', 'automation.deleted': 'settingAsk.titleDeleteAutomation', 'skill.deleted': 'settingAsk.titleDeleteSkill' } as const;
+type DeleteAction = keyof typeof DELETE_TITLES;
+interface Deleted { name: string; action: DeleteAction }
+const isDelete = (c: SettingApprovalChange): c is SettingApprovalChange & { action: DeleteAction } => c.action in DELETE_TITLES;
 
 const UNLOCK_MS = 500;
 /** 끝난 것으로 읽는 거절 — 카드의 상태가 곧 바뀌어 온다. */
@@ -74,7 +76,7 @@ export function SettingAskCard({ message, ask }: { message: MessageRow; ask: Set
   return (
     <CardFrame origin="server_grant" grantCaption={t('settingAsk.caption', { owner })}>
       <section data-testid="setting-ask-card" data-status={ask.status} data-decides={decides}>
-        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{decides && deletes !== null ? t(deletes.automation ? 'settingAsk.titleDeleteAutomation' : 'settingAsk.titleDelete', { agent, name: deletes.name }) : t('settingAsk.title', { agent })}</h4>
+        <h4 className="text-body font-semibold text-fg [overflow-wrap:anywhere]">{decides && deletes !== null ? t(DELETE_TITLES[deletes.action], { agent, name: deletes.name }) : t('settingAsk.title', { agent })}</h4>
         {decides
           ? <DeciderPart message={message} pending={pending} onGone={() => setGone(true)} onDeletes={setDeletes} />
           : pending && (
@@ -133,7 +135,7 @@ export function changedLines(before: string, after: string): { lines: Line[]; to
   return { lines, total: a.length, added: count('+'), removed: count('−') };
 }
 
-function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
+export function Value({ v, name, tiered = false }: { v: unknown; name: string; tiered?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const channels = useActiveStore((s) => s.channels);
@@ -166,12 +168,12 @@ function lineText(l: PoolLine, tiered: boolean, t: Translate): string {
   return `${tiered ? `${t('execCred.tier.n', { n: l.order })} ·` : `${l.order}.`} ${name} · ${t(`settingAsk.side.${side}`)}`;
 }
 /** 한 묶음에 줄이 둘 이상인가 — 그러면 번호가 되풀이되므로 단계로 적는다. */
-const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
+export const sharesTier = (v: unknown) => Array.isArray(v) && new Set(v.map((l: PoolLine) => l.order)).size < v.length;
 
-function FieldRow({ name, change }: { name: string; change: SettingApprovalChange['fields'][string] }) {
+function FieldRow({ name, change, skill }: { name: string; change: SettingApprovalChange['fields'][string]; skill: boolean }) {
   const t = useT();
   const { before, after, beforeWithheld } = change;
-  const label = fieldOf(name, t);
+  const label = skill && name === 'body' ? t('settingAsk.field.skillBody') : fieldOf(name, t);
   const long = [before, after].some((v) => typeof v === 'string' && (v.length > LONG || v.includes('\n')));
   let body: ReactNode;
   if (long || name === 'instructions' || name === 'body') {
@@ -269,9 +271,9 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
   const digest = view?.digest ?? null;
   const gone = view?.changes.find(isDelete);
   const deletes = gone?.name ?? null;
-  const automation = gone?.action === 'automation.deleted';
+  const deleteAction = gone?.action ?? null;
   // 그리기 전에 알린다 — 늦으면 지운 카드에 「바꿨다」가 한 번 보인다.
-  useLayoutEffect(() => onDeletes(deletes === null ? null : { name: deletes, automation }), [deletes, automation, onDeletes]);
+  useLayoutEffect(() => onDeletes(deletes === null || deleteAction === null ? null : { name: deletes, action: deleteAction }), [deletes, deleteAction, onDeletes]);
   useEffect(() => {
     if (!digest) return;
     const timer = setTimeout(() => setUnlocked(digest), UNLOCK_MS);
@@ -309,8 +311,10 @@ function DeciderPart({ message, pending, onGone, onDeletes }: {
           {view.changes.map((c, i) => (
             <div key={i} data-testid="setting-ask-change" className="mt-2 border-t border-border pt-1.5">
               <p className="text-body font-medium text-fg [overflow-wrap:anywhere]">{c.name} · {actionOf(c.action, t)}</p>
-              {!isDelete(c) && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} />)}</dl>}
+              {!isDelete(c) && <dl>{Object.entries(c.fields).map(([k, f]) => <FieldRow key={k} name={k} change={f} skill={c.action.startsWith('skill.')} />)}</dl>}
               {pending && c.speaksAsOwner && <p data-testid="setting-ask-speaks" className="mt-1 text-meta text-fg">▲ {t('settingAsk.speaksAsMe')}</p>}
+              {pending && c.confirmsSkill && <p data-testid="setting-ask-confirms" className="mt-1 text-meta text-fg">▲ {t('settingAsk.confirmsSkill')}</p>}
+              {pending && c.action === 'skill.deleted' && <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.skillDeleteNote')}</p>}
               {pending && c.action === 'automation.deleted' && <p className="mt-1 text-meta text-fg-muted">{t('settingAsk.automationDeleteNote')}</p>}
             </div>
           ))}

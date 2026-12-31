@@ -364,7 +364,7 @@ describe('커스텀 키(직접 주소·모델·추가 env)', () => {
     fireEvent.change(screen.getByLabelText('주소'), { target: { value: 'http://gateway.example.com' } });
     fireEvent.change(screen.getByLabelText('모델 (선택)'), { target: { value: 'two words' } });
     fireEvent.change(screen.getByLabelText('키'), { target: { value: 'two words' } });
-    for (const re of [/https:\/\/ 주소를 넣는다/, /모델은 빈칸 없는/, /키 안에 빈칸/]) expect(screen.getByText(re).textContent).toContain('✗');
+    for (const re of [/https:\/\/ 주소를 넣는다/, /모델은 영문·숫자로/, /키 안에 빈칸/]) expect(screen.getByText(re).textContent).toContain('✗');
   });
 
   it('커스텀 거절(403)은 관리자 제한으로 말한다', async () => {
