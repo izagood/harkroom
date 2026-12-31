@@ -333,3 +333,38 @@ fn a_broken_repo_is_an_error_not_a_shared_folder() {
         assert!(e.contains("git 저장소를 읽지 못했다"), "{e}");
     }
 }
+
+/// 사본 자리에 보통 파일이 아닌 것이 있으면 읽지 않고 다음 번호에 사본을 남긴다.
+#[cfg(unix)]
+#[test]
+fn only_regular_files_count_as_a_kept_copy() {
+    let r = root("keepkind");
+    let (p, keep) = (r.0.join("repo"), r.0.join("kept/t"));
+    let settings = p.join(".claude/settings.json");
+    std::fs::create_dir_all(p.join(".claude")).unwrap();
+    std::fs::create_dir_all(&keep).unwrap();
+    std::fs::write(&settings, "mine").unwrap();
+    std::os::unix::fs::symlink(&settings, keep.join("settings.json.0")).unwrap();
+    let pipe = std::ffi::CString::new(keep.join("settings.json.1").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    std::fs::write(keep.join("settings.json.2"), "other").unwrap();
+
+    // 따로 돌리고 시간을 정해 기다린다.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (p2, keep2) = (p.clone(), keep.clone());
+    std::thread::spawn(move || {
+        let twice = keep_settings(&p2, &keep2).and_then(|()| keep_settings(&p2, &keep2));
+        let _ = tx.send(twice);
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("사본 비교가 끝나지 않는다")
+        .unwrap();
+
+    let copy = keep.join("settings.json.3");
+    assert!(std::fs::symlink_metadata(&copy).unwrap().is_file());
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine");
+    assert!(
+        !keep.join("settings.json.4").exists(),
+        "같은 내용은 한 번만"
+    );
+}

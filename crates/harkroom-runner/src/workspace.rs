@@ -124,7 +124,7 @@ fn kept_settings_dir(base: &Path, name: &str) -> PathBuf {
 }
 
 /// 작업 폴더가 러너가 만든 것이 아니면(사람이 지정한 폴더를 그대로 쓴다) 지울 설정의 사본을 먼저 남긴다.
-/// 터미널은 기록된 폴더를 다시 쓸 때 [`resolve_workspace_dir`] 를 지나지 않아, 띄우기 직전에 이것을 부른다.
+/// 멘션 턴과 터미널 모두 설정을 지우기 직전에 이것을 부른다.
 pub fn keep_outside_settings(
     base: &Path,
     agent_id: &str,

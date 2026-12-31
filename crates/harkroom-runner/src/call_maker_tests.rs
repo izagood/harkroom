@@ -429,6 +429,7 @@ fn default_login_has_no_account_dir_and_finds_records_in_home() {
         std::path::Path::new(&parts.new_workspace_dir).starts_with(&m.cfg.workspace_base_dir),
         "작업 폴더는 뿌리 아래 스레드 폴더"
     );
+    assert_eq!(parts.workspace_base_dir, m.cfg.workspace_base_dir);
 }
 
 fn workspace_of(m: &RunnerMaker<&'static Link>, t: &MentionTarget) -> String {

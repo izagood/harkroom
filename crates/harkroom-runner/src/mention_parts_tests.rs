@@ -1038,6 +1038,40 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
     }
 }
 
+/// 사람이 지정한 폴더에서 도는 멘션 턴은 설정을 걷기 전에 사본을 남기고, 못 남기면 띄우지 않고 설정도 그대로 둔다.
+#[test]
+fn prepare_keeps_outside_settings_before_clearing_them() {
+    for can_keep in [true, false] {
+        let w = world(if can_keep { "keep-ok" } else { "keep-fail" });
+        let store = SessionStore::new(w.root.join("sessions.json"));
+        let stale = PathBuf::from("/x");
+        let mut p = parts(&w, &store, &stale, false);
+        let person = w.root.join("person");
+        let settings = person.join(".claude/settings.json");
+        std::fs::create_dir_all(person.join(".claude")).unwrap();
+        std::fs::write(&settings, "mine").unwrap();
+        p.new_workspace_dir = person.to_string_lossy().into_owned();
+        p.workspace_base_dir = w.root.join("state/workspaces");
+        p.list_skills = Some(Box::new(|| Ok(vec![])));
+        let kept = w.root.join("state/kept-claude-settings");
+        if !can_keep {
+            // 사본 폴더 자리에 파일이 있어 만들 수 없다.
+            std::fs::create_dir_all(w.root.join("state")).unwrap();
+            std::fs::write(&kept, "x").unwrap();
+        }
+
+        let ran = p.prepare(&target(), None, true, "t-1");
+
+        assert_eq!(ran.is_ok(), can_keep);
+        assert_eq!(settings.exists(), !can_keep);
+        if can_keep {
+            let dir = std::fs::read_dir(&kept).unwrap().next().unwrap().unwrap();
+            let copy = std::fs::read_to_string(dir.path().join("settings.json.0")).unwrap();
+            assert_eq!(copy, "mine");
+        }
+    }
+}
+
 /// lane 판 경고는 그 멘션의 채널·스레드 앵커로 진행 줄 하나가 된다(정본 `harkroom.progress(channelId, notice.slice(0,
 /// BODY_LIMIT), anchor)`). 올리기가 실패해도 던지지 않는다 — 턴은 간다. 길이 없으면 아무것도 하지 않는다.
 #[test]
