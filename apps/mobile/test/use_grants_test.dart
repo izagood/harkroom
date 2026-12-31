@@ -6,7 +6,7 @@ import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/use_grants.dart';
 import 'package:harkroom/i18n/i18n.dart';
 import 'package:harkroom/i18n/ko.dart' show withParticle;
-import 'package:harkroom/screens/home_screen.dart';
+import 'package:harkroom/screens/agents_screen.dart';
 import 'package:harkroom/screens/use_grants_screen.dart';
 import 'package:harkroom/screens/use_revoke_sheet.dart';
 import 'package:harkroom/session/session_store.dart';

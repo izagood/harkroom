@@ -916,23 +916,35 @@ class StringsEn implements Strings {
   @override
   String get agentsRunning => 'Working now';
   @override
-  String agentsRunningCount(int agents, int turns) => 'Agents: $agents · Tasks: $turns';
+  String agentsRunningCount(int agents, int turns, int threads) => 'Agents: $agents · Tasks: $turns · Threads: $threads';
   @override
   String tabAgentsWorking(int count) => count == 1 ? 'Agents — 1 task running' : 'Agents — $count tasks running';
   @override
   String get tabAgentsUnknown => 'Agents — number working unknown';
   @override
-  String get agentsWaiting => 'Scheduled';
+  String get agentsWaiting => 'Scheduled check-ins';
+  @override
+  String agentsWaitingCount(int count) => '$agentsWaiting $count';
+  @override
+  String get agentsWakeSoon => 'any moment';
+  @override
+  String get agentsUnderMinute => '<1m';
+  @override
+  String get agentsTitleLoading => 'Loading the thread title…';
+  @override
+  String get agentsTitleMissing => 'Thread title not loaded';
+  @override
+  String get agentsTitleNone => 'Untitled thread';
+  @override
+  String get agentsNoThread => 'Thread unknown';
   @override
   String get agentsAll => 'All agents';
   @override
   String get agentsNoneRunning => 'No agents are working right now.';
   @override
-  String get agentsRunningUnknown => "Couldn't check which agents are working right now.";
+  String get agentsLoadFailed => "Couldn't load";
   @override
-  String get agentsLoadFailed => "Couldn't load what agents are doing.";
-  @override
-  String get agentsMine => 'Mine';
+  String get agentsStale => "Couldn't refresh";
   @override
   String get elsewhereWorking => 'Working in another thread';
   @override

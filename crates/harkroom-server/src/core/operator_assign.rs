@@ -443,16 +443,7 @@ pub async fn put_assignment(
         .await
     );
     // 다른 오퍼레이터에 묶인 비밀 grant 는 세운다 — 비밀 소유자가 믿은 것은 그 머신이었다.
-    db!(
-        sqlx::query(
-            "update secret_grant set suspended_at = now(), suspend_reason = 'assignment_changed' \
-             where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $2::uuid"
-        )
-        .bind(&agent_id)
-        .bind(&operator_id)
-        .execute(&mut *tx)
-        .await
-    );
+    db!(super::secret_device::suspend_on_move(&mut tx, &agent_id, &operator_id).await);
     use super::grant_pause as pause;
     let reason = "assignment_changed";
     let stopped = pause::stopped_in(&mut tx, &agent_id, reason).await;

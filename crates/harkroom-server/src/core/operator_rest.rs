@@ -275,6 +275,15 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_one(&mut *tx)
                 .await);
             }
+            // 「사용량 올리기」를 꺼 둔 기기는 다시 등록해도 꺼져 있다.
+            db!(sqlx::query(
+                "update operator n set usage_upload = false from operator o \
+                      where n.id = $2::uuid and o.id = $1::uuid and not o.usage_upload"
+            )
+            .bind(old)
+            .bind(&new_id)
+            .execute(&mut *tx)
+            .await);
             let moved: Vec<String> = db!(
                 sqlx::query_scalar(
                     "update agent_assignment set operator_id = $2::uuid where operator_id = $1::uuid returning agent_id::text"
@@ -288,17 +297,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
-                db!(
-                    sqlx::query(
-                        "update secret_grant set suspended_at = now(), suspend_reason = $2 \
-                          where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $3::uuid"
-                    )
-                    .bind(agent)
-                    .bind("assignment_changed")
-                    .bind(&new_id)
-                    .execute(&mut *tx)
-                    .await
-                );
+                db!(super::secret_device::suspend_on_move(&mut tx, agent, &new_id).await);
                 let reason = "assignment_changed";
                 let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
                 let who = super::grant_pause::DeviceActor {

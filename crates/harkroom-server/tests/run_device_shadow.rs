@@ -1,14 +1,18 @@
 //! 「쓰는 차례」의 줄에서 셈한 도는 기기(`core/run_device_shadow.rs`)를 실제 스키마에서 본다: 줄 종류마다 어느 기기가 나오고,
 //! 지금 문지기와 어떻게 갈리는지. 셈은 읽기뿐이다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
+use harkroom_server::core::mcp::msg_post::answer_call;
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::operator_hub::{OperatorHub, set_process_hub};
 use harkroom_server::core::run_device;
 use harkroom_server::core::run_device_shadow::{Verdict, pairs, verdict};
 use harkroom_server::core::work_claim::{self, Held};
-use harkroom_server::core::{cred_tier, wake_deliver};
+use harkroom_server::core::{cred_tier, exec_line_status, secret_device, wake_deliver};
 use harkroom_server::{
-    auth::{Resolved, hash_token, resolve},
+    auth::{Account, Resolved, hash_token, resolve},
     core::relay_link::db_assign_check,
 };
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
@@ -208,9 +212,15 @@ async fn each_line_kind_names_its_devices() {
     let all = [a.as_str(), b.as_str(), theirs.as_str()];
     use Verdict::*;
 
-    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 배정 기기에서 돈 기록이 있어야 그 기기로 본다.
+    // 한 번도 설정하지 않은 에이전트: 옛 로그인 줄과 같다 — 어디서도 돈 적이 없으면 배정 기기, 돈 적이 있으면 거기서 돈 기록이 있어야 한다.
     let fresh = agent(&pool, "rds-fresh", &me).await;
+    assert_eq!(got(&pool, &fresh, false, &all).await, [None, None, None]);
     assign(&pool, &fresh, &a, &me).await;
+    assert_eq!(
+        got(&pool, &fresh, false, &all).await,
+        [Some(Same), None, None]
+    );
+    ran(&pool, &fresh, &b, &me, "rds-ran-fresh-b").await;
     assert_eq!(
         got(&pool, &fresh, false, &all).await,
         [Some(Unknown), None, None]
@@ -435,6 +445,63 @@ async fn turned_on_the_lines_alone_open_auth_and_relay() {
     assert_eq!(both().await, (false, false));
 }
 
+/// 새 에이전트는 돈 기록이 없다 — 켠 뒤에도 배정된 기기가 첫 일을 잡아야 한다(못 잡으면 기록도 영영 서지 않는다).
+#[tokio::test]
+async fn turned_on_a_new_agent_claims_its_first_work() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdn-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdn-a").await,
+        device(&pool, &me, "rdn-b").await,
+    );
+    // 만들 때 심는 줄(기기가 안 적힌 로그인)이 있는 에이전트와, 심기가 꺼진 서버가 만든 줄 없는 에이전트.
+    let seeded = agent(&pool, "rdn-seeded", &me).await;
+    let mut conn = pool.acquire().await.unwrap();
+    harkroom_server::core::exec_credential::seed_created_in(&mut conn, &seeded, &me)
+        .await
+        .unwrap();
+    drop(conn);
+    let lines = "select count(*)::text from agent_exec_credential where agent_id = $1::uuid";
+    assert_eq!(one(&pool, lines, &[&seeded]).await, "1");
+    let bare = agent(&pool, "rdn-bare", &me).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind) values ('rdn', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    for ag in [&seeded, &bare] {
+        assign(&pool, ag, &a, &me).await;
+        let root = one(
+            &pool,
+            "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+            &[&channel, &me],
+        )
+        .await;
+        run(
+            &pool,
+            "insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id, requester_account_id, state) \
+             select g.id, $1::uuid, $2::uuid, g.id, $3::uuid, $4::uuid, 'open' from (select gen_random_uuid() as id) g",
+            &[&channel, &root, ag, &me],
+        )
+        .await;
+    }
+    run_device::enable(pool.clone());
+    let claim = async |d: &str| {
+        work_claim::claim_next_with(&pool, true, d, 0, None, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(claim(&b).await.is_none());
+    assert!(claim(&a).await.is_some(), "the first of two new agents");
+    assert!(claim(&a).await.is_some(), "the second of two new agents");
+}
+
 /// 그 기기에 갈 깨움이 있나.
 async fn wakes(pool: &PgPool, device: &str, agent: &str) -> usize {
     type Row = (
@@ -570,4 +637,238 @@ async fn turned_on_claims_and_wakes_follow_the_lines() {
     // 줄을 빼면 갱신도 끊긴다.
     drop_line(&pool, &ag, &p).await;
     assert_eq!(renew(&b, &second).await, 0);
+}
+
+/// 켜면 배정 기기가 꺼져 있어도 풀이 있는 기기로 부를 수 있다: 부름이 의무를 세우고 깨움이 그 기기에만 간다.
+#[tokio::test]
+async fn turned_on_a_call_reaches_the_device_with_the_pool() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdw-me").await;
+    let (a, b) = (
+        device(&pool, &me, "rdw-a").await,
+        device(&pool, &me, "rdw-b").await,
+    );
+    let (lead, ag) = (
+        agent(&pool, "rdw-lead", &me).await,
+        agent(&pool, "rdw-agent", &me).await,
+    );
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정은 a, 풀은 b 에만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let p = pool_line(&pool, &b, "claude-code", "rdw-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let channel = one(
+        &pool,
+        "insert into channel(name, kind, visibility, created_by) values ('rdw', 'standard', 'public', $1::uuid) returning id::text",
+        &[&me],
+    )
+    .await;
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
+        &[&channel, &me],
+    )
+    .await;
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    let who = Account {
+        id: lead.clone(),
+        handle: "rdw-lead".into(),
+        display_name: "rdw-lead".into(),
+        kind: "agent".into(),
+        is_admin: false,
+        role: "member".into(),
+        status: "online".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let call = async || {
+        let args = json!({ "channelId": channel, "threadRootId": root, "body": "해 줘",
+            "to": ["rdw-agent"], "expect": "report" });
+        answer_call(&st, &who, &args, None, None, false, true)
+            .await
+            .expect("answered")
+    };
+    let open = async || {
+        one(
+            &pool,
+            "select count(*)::text from team_delegation_item where delegate_account_id = $1::uuid",
+            &[&ag],
+        )
+        .await
+    };
+
+    // a 는 꺼져 있고, b 는 붙어서 러너를 반납한 풀 에이전트로 알렸다. 에이전트의 접속 줄은 없다.
+    let hub = OperatorHub::new();
+    set_process_hub(hub.clone());
+    let hello = |agents: Value| {
+        json!({ "type": "hello", "protocol": 1, "capabilities": {}, "runners": [], "sessions": [],
+            "wakeFrames": true, "poolAgents": agents })
+        .to_string()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let on_b = hub.add_operator(&b, tx);
+    hub.on_operator_message(&on_b, &hello(json!([ag])));
+
+    // 꺼져 있으면 전과 같다 — 배정 기기만 보고, 글도 의무도 없다.
+    let got = call().await;
+    assert!(got.contains("not connected"), "{got}");
+    assert_eq!(open().await, "0");
+
+    run_device::enable(pool.clone());
+    let got = call().await;
+    assert!(!got.contains("not connected"), "{got}");
+    assert_eq!(open().await, "1");
+    while rx.try_recv().is_ok() {}
+    let mut sent = wake_deliver::Sent::default();
+    let now = std::time::Instant::now();
+    let n = wake_deliver::deliver(&pool, &hub, &mut sent, now).await;
+    assert_eq!(n.unwrap(), 1);
+    assert!(rx.try_recv().is_ok(), "b 가 깨움을 받는다");
+
+    // b 가 이 에이전트를 알리지 않으면 깨울 수 없다.
+    hub.on_operator_message(&on_b, &hello(json!([])));
+    assert!(call().await.contains("not connected"));
+    // 풀이 없는 배정 기기는 붙어서 알려도 부를 근거가 아니다.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let on_a = hub.add_operator(&a, tx);
+    hub.on_operator_message(&on_a, &hello(json!([ag])));
+    assert!(call().await.contains("not connected"));
+    // 줄을 빼면 풀이 있던 기기로도 부를 수 없다.
+    hub.on_operator_message(&on_b, &hello(json!([ag])));
+    assert!(!call().await.contains("not connected"));
+    drop_line(&pool, &ag, &p).await;
+    assert!(call().await.contains("not connected"));
+}
+
+/// 켜면 비밀도 도는 기기에서만 열린다: 배정 기기라는 것만으로는 열리지 않고, 기기를 안 고른 부여는 비밀 주인의 기기에서만 열린다.
+#[tokio::test]
+async fn turned_on_secrets_follow_the_lines() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rds-me").await;
+    let other = human(&pool, "rds-other").await;
+    let (a, b, d) = (
+        device(&pool, &me, "rds-a").await,
+        device(&pool, &me, "rds-b").await,
+        device(&pool, &me, "rds-d").await,
+    );
+    let ag = agent(&pool, "rds-agent", &me).await;
+    let set = "insert into agent_exec_credential_set(agent_id) values ($1::uuid)";
+    run(&pool, set, &[&ag]).await;
+    // 배정은 a, 풀은 b 에만 있다. d 는 허용 줄만 있다.
+    assign(&pool, &ag, &a, &me).await;
+    let allow =
+        "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid)";
+    run(&pool, allow, &[&ag, &d]).await;
+    let p = pool_line(&pool, &b, "claude-code", "rds-work").await;
+    put_line(&pool, &ag, &p, &me).await;
+    let new_secret = "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text";
+    let mine = one(&pool, new_secret, &["rds-mine", &me]).await;
+    let theirs = one(&pool, new_secret, &["rds-theirs", &other]).await;
+    // (기기에 묶은 부여, 안 묶은 부여)가 열리나.
+    let opens = async |secret: &str, on: &str| {
+        let d = secret_device::read(&pool, &ag, on, secret).await.unwrap();
+        (
+            secret_device::allows(true, false, d),
+            secret_device::allows(false, true, d),
+        )
+    };
+    let give = async |secret: &str, on: &str| -> Option<String> {
+        sqlx::query_scalar(secret_device::GIVE_ON_DEVICE_LINES_SQL)
+            .bind(secret)
+            .bind(&ag)
+            .bind(None::<String>)
+            .bind(on)
+            .bind(&me)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(opens(&mine, &a).await, (true, true));
+    assert_eq!(opens(&mine, &b).await, (false, false));
+    assert_eq!(opens(&mine, &d).await, (true, true));
+
+    run_device::enable(pool.clone());
+    assert_eq!(opens(&mine, &a).await, (false, false));
+    assert_eq!(opens(&mine, &b).await, (true, true));
+    assert_eq!(opens(&mine, &d).await, (false, false));
+    assert_eq!(opens(&theirs, &b).await, (true, false));
+    let ghost = "00000000-0000-4000-8000-000000000002";
+    assert_eq!(opens(&mine, ghost).await, (false, false));
+    // 화면의 판정도 같은 기기를 말한다.
+    let m = exec_line_status::material(&pool, &ag, &me, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut runs: Vec<_> = m.devices.iter().map(|x| (x.id.clone(), x.runs)).collect();
+    runs.sort();
+    let mut want = vec![
+        (a.clone(), Some(false)),
+        (b.clone(), Some(true)),
+        (d.clone(), Some(false)),
+    ];
+    want.sort();
+    assert_eq!(runs, want);
+
+    // 기기를 골라 주기는 도는 기기에만 된다.
+    assert_eq!(give(&mine, &a).await, None);
+    assert_eq!(give(&mine, &d).await, None);
+    let on_b = give(&mine, &b).await.expect("the device with the pool");
+    let on_d = one(
+        &pool,
+        "insert into secret_grant(secret_id, agent_id, operator_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid) returning id::text",
+        &[&theirs, &ag, &d, &me],
+    )
+    .await;
+
+    // 로그인이 풀리면 바로 닫힌다. 배정이 바뀌어도 줄에 근거가 있는 기기의 부여는 서지 않고, 근거가 없는 기기의 것만 선다.
+    present(&pool, &p, &b, "0").await;
+    assert_eq!(opens(&mine, &b).await, (false, false));
+    let mut tx = pool.begin().await.unwrap();
+    secret_device::suspend_on_move(&mut tx, &ag, &a)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stopped = "select coalesce(suspend_reason, 'live') from secret_grant where id = $1::uuid";
+    assert_eq!(one(&pool, stopped, &[&on_b]).await, "live");
+    assert_eq!(one(&pool, stopped, &[&on_d]).await, "assignment_changed");
+    present(&pool, &p, &b, "1").await;
+    assert_eq!(opens(&mine, &b).await, (true, true));
+}
+
+/// 켠 상태의 정의 보내기 차례 안 읽기도 5초에 끊긴다 — 멈춘 표가 다음 보내기를 붙잡지 않고, 「없음」이 아니라 오류로 끝난다.
+#[tokio::test]
+async fn turned_on_reads_in_a_turn_have_a_deadline() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "rdt-me").await;
+    let a = device(&pool, &me, "rdt-a").await;
+    run_device::enable(pool.clone());
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("lock table credential_presence in access exclusive mode")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let from = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(9);
+    let got = tokio::time::timeout(limit, run_device::agents_now(&a)).await;
+    assert!(got.expect("the read gave up on its own").is_err());
+    assert!(from.elapsed() >= std::time::Duration::from_secs(4));
+    hold.rollback().await.unwrap();
+    assert_eq!(run_device::agents_now(&a).await.unwrap(), Some(vec![]));
 }

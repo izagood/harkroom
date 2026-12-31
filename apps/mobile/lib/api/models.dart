@@ -1277,6 +1277,7 @@ class AgentWake {
     required this.threadRootId,
     required this.wakeAt,
     required this.reason,
+    this.threadTitle,
   });
 
   /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
@@ -1289,6 +1290,19 @@ class AgentWake {
   /// wake 메시지 본문. 지워졌으면 null.
   final String? reason;
 
+  /// 그 스레드에 정해 둔 제목. 정하지 않았거나 옛 서버면 null — 그때는 첫 글로 이름을 짓는다.
+  final ThreadTitle? threadTitle;
+
+  AgentWake withThreadTitle(ThreadTitle? next) => AgentWake(
+        id: id,
+        agentAccountId: agentAccountId,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        wakeAt: wakeAt,
+        reason: reason,
+        threadTitle: next,
+      );
+
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
         id: _str(j['id']),
         agentAccountId: _str(j['agentAccountId']),
@@ -1296,6 +1310,7 @@ class AgentWake {
         threadRootId: _str(j['threadRootId']),
         wakeAt: j['wakeAt'] is String ? DateTime.tryParse(j['wakeAt'] as String) : null,
         reason: j['reason'] is String ? j['reason'] as String : null,
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
       );
 }
 

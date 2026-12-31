@@ -13,7 +13,8 @@ use harkroom_server::core::exec_combo_routes::ExecComboState;
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
 use harkroom_server::core::{
-    agent_disable, device_allow, exec_credential_routes, gate_shadow, run_device,
+    agent_disable, device_allow, exec_credential_routes, exec_key_central, exec_key_enter,
+    exec_line_device, gate_shadow, run_device, secret_device,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -129,7 +130,30 @@ struct World {
     ops: Vec<(String, String)>,
 }
 
+/// 키 넣기·기기 고르기·지우기 길. 키 파일은 시험용이다.
+async fn key_routes(write: &PgPool, auth: AuthPools) -> axum::Router {
+    let dir = std::env::temp_dir().join(format!("pool-change-push-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k1"), "11".repeat(32)).unwrap();
+    // SAFETY: 시험마다 프로세스가 따로이고 이 이름은 바로 아래에서만 읽는다.
+    unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
+    secret_device::enable(secret_device::Mode::On);
+    exec_line_device::enable();
+    exec_line_device::enable_set();
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let st = exec_key_enter::load_state(write.clone(), trust)
+        .await
+        .unwrap()
+        .expect("the test key opens the store");
+    let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
+    exec_key_central::routes(st, auth, cors).router
+}
+
 async fn world() -> Option<World> {
+    world_with(false).await
+}
+
+async fn world_with(with_keys: bool) -> Option<World> {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
         eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return None;
@@ -208,6 +232,10 @@ async fn world() -> Option<World> {
         )
         .router,
     );
+    let app = match with_keys {
+        false => app,
+        true => app.merge(key_routes(&write, auth()).await),
+    };
     let base = format!("http://{}", common::serve(app).await);
 
     let mut ops = Vec::new();
@@ -422,8 +450,15 @@ async fn turned_on_definitions_follow_the_lines() {
             )
         };
     }
-    // 목록이 비었다 — 배정·허용 줄이 있어도 보내지 않는다.
-    assert_eq!(all!(), (vec![], vec![], vec![]));
+    // 돈 적이 없고 줄도 정하지 않은 새 에이전트 — 배정 기기만 받는다.
+    assert_eq!(all!(), (vec!["assign", "synced"], vec![], vec![]));
+    // 이제 줄을 정한 에이전트로 본다 — 목록이 비어 있어 배정은 근거가 아니다.
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&bot],
+    )
+    .await;
 
     let line = id(
         &pool,
@@ -484,4 +519,83 @@ async fn turned_on_definitions_follow_the_lines() {
         told(&mut three, &bot)
     );
     assert_eq!((a, b, c), (gone.clone(), gone.clone(), gone));
+}
+
+/// 줄에서 정하면: 키 줄의 쓸 기기를 고르거나 바꾸거나 키를 지운 직후, 바뀐 기기에 정의가 가고 빠진 기기에서 거둬진다.
+#[tokio::test]
+async fn turned_on_key_device_changes_reach_the_devices() {
+    let Some(World {
+        pool,
+        base,
+        human,
+        sess,
+        bot,
+        ops,
+    }) = world_with(true).await
+    else {
+        return;
+    };
+    run_device::enable(pool.clone());
+    let secret = id(
+        &pool,
+        "insert into secret(name, kind, owner_account_id, exec_entered) values ('pcp-key', 'text', $1::uuid, true) returning id::text",
+        &[&human],
+    )
+    .await;
+    let link = id(
+        &pool,
+        "insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
+         values ('pcp-key', 'https://llm.example.com/v1', $1::uuid, 'pcp-key', $2::uuid) returning id::text",
+        &[&secret, &human],
+    )
+    .await;
+    let key = id(
+        &pool,
+        "insert into exec_credential(name, kind, harnesses, key_link_id) \
+         values ('pcp-key', 'key', array['claude-code'], $1::uuid) returning id::text",
+        &[&link],
+    )
+    .await;
+    let mut one = hello(&base, &ops[0].1, json!([])).await;
+    let mut two = hello(&base, &ops[1].1, json!([])).await;
+    macro_rules! both {
+        () => {
+            tokio::join!(told(&mut one, &bot), told(&mut two, &bot))
+        };
+    }
+    // 돈 적이 없고 줄도 정하지 않은 새 에이전트 — 배정 기기만 받는다.
+    assert_eq!(both!(), (vec!["assign", "synced"], vec![]));
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&bot],
+    )
+    .await;
+
+    // 저장된 키를 둘째 기기에서 쓰라고 준다.
+    let give = format!("/exec/keys/{key}/agents/{bot}");
+    let body = json!({ "operatorId": ops[1].0 }).to_string();
+    let (s, b) = req(&base, Method::PUT, &give, &sess, &body).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // 배정되지 않은 기기라 정의에 풀 표지(`runnerPool`)가 붙는다.
+    assert_eq!(both!(), (vec!["unassign"], vec!["assign+pool"]));
+
+    // 쓸 기기를 첫째로 바꾼다.
+    let devices = format!("{give}/devices");
+    let body = json!({ "operatorIds": [ops[0].0] }).to_string();
+    let (s, b) = req(&base, Method::PUT, &devices, &sess, &body).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(both!(), (vec!["assign"], vec!["unassign"]));
+
+    // 키를 지운다.
+    let (s, b) = req(
+        &base,
+        Method::DELETE,
+        &format!("/exec/keys/{key}"),
+        &sess,
+        "",
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(both!(), (vec!["unassign"], vec!["unassign"]));
 }

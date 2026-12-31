@@ -25,9 +25,12 @@ pub const HOOK_STDIN_MAX: usize = 256 * 1024;
 /// TS `LANE_HOOK_TOOLS`(`@harkroom/shared/providerLane`).
 pub const LANE_HOOK_TOOLS: [&str; 3] = ["Bash", "WebFetch", "WebSearch"];
 
-pub const LANE_HOOK_DENY_REASON: &str = "harkroom: this API-key agent may only use owner-approved tools. Ask with the harkroom permission.request tool (kind \"tool\") for this exact use, e.g. Bash(<the exact full command>); once approved it opens from the next turn.";
+pub const LANE_HOOK_DENY_REASON: &str = "harkroom: this API-key agent may only use owner-approved tools. Ask with the harkroom permission.request tool (kind \"tool\") for this exact use, e.g. Bash(<the exact full command>); once approved it opens from the next turn. Approvals hold only in the channel where they were given. To look at a saved file, use the Read tool instead of a shell command.";
 
-pub const LANE_HOOK_SHELL_REASON: &str = "harkroom: this command has shell characters (> | & ; $ ` ( ) { } \\ or a line break), and approved rules never cover those, even inside quotes. Run the plain command without redirection (such as 2>&1), pipes, chaining or substitution. If no approved rule covers the plain command, ask with the harkroom permission.request tool (kind \"tool\") for it.";
+pub const LANE_HOOK_SHELL_REASON: &str = "harkroom: this command has shell characters (> | & ; $ ` ( ) { } \\ or a line break), and approved rules never cover those, even inside quotes. Run the plain command without redirection (such as 2>&1), pipes, chaining or substitution. If no approved rule covers the plain command, ask with the harkroom permission.request tool (kind \"tool\") for it. To look at a saved file, use the Read tool instead of a shell command.";
+
+/// 앞부분만 정한 규칙이 비밀 읽기까지 열지 않게 막을 때의 말.
+pub const LANE_HOOK_SECRET_REASON: &str = "harkroom: an approved rule covers the start of this command, but the rule does not say it may read cluster secrets, so it was not run. Name only the resource kinds you need, without secrets, -f, -k or wildcards. If a person must allow reading a secret, ask with the harkroom permission.request tool (kind \"tool\") for the exact full command.";
 
 pub const LANE_HOOK_TAIL_REASON: &str = "harkroom: this command contains an owner-approved command but is not exactly it (extra arguments, a wrapper or quoting). Run the approved command exactly as approved, or ask with the harkroom permission.request tool (kind \"tool\") for this exact full command; once approved it opens from the next turn.";
 
@@ -219,12 +222,66 @@ pub fn guard_look(
     }
 }
 
+/// 쿠버네티스의 비밀(Secret)을 읽을 수 있는 명령인가. 확실하지 않으면 그렇다고 본다.
+///
+/// 셸이 지우는 따옴표를 먼저 걷고 낱말로 나눈다(`"sec"rets` 도 `secrets` 다). 따옴표 안의 공백에서도 나뉘므로 더 넓게 걸린다.
+/// 파일로 고르기(`-f`·`-k`)와 와일드카드는 무엇을 읽는지 글자만으로 알 수 없어 막는다.
+fn reads_cluster_secret(cmd: &str) -> bool {
+    let plain = cmd.replace(['"', '\''], "").to_lowercase();
+    let words = js_words(&plain);
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or("");
+    if !matches!(program, "kubectl" | "oc") {
+        return false;
+    }
+    if !args
+        .iter()
+        .any(|w| matches!(*w, "get" | "view-last-applied"))
+    {
+        return false;
+    }
+    args.iter().enumerate().any(|(i, w)| {
+        if let Some(rest) = w.strip_prefix("--raw") {
+            let path = rest
+                .strip_prefix('=')
+                .or(args.get(i + 1).copied())
+                .unwrap_or("");
+            return path.contains("secret") || path.contains(['%', '*', '?', '[']);
+        }
+        if let Some(long) = w.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or("");
+            return matches!(name, "filename" | "kustomize");
+        }
+        if let Some(short) = w.strip_prefix('-') {
+            // 값을 받는 짧은 옵션 뒤는 그 값이다(`-ojson`).
+            return short
+                .chars()
+                .take_while(|c| !matches!(c, 'n' | 'o' | 'l' | 's' | 'v'))
+                .any(|c| matches!(c, 'f' | 'k'));
+        }
+        // `pods,secrets` · `secret/<이름>` · `secrets.v1.` — 종류 자리의 꼴 전부.
+        w.split(',').any(|part| {
+            let kind = part.split(['/', '.']).next().unwrap_or("");
+            matches!(kind, "secret" | "secrets")
+        }) || (w.contains(['*', '?', '[']) && !w.contains('='))
+    })
+}
+
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.
 pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
+    lane_bash_covered(rules, command, true)
+}
+
+/// `guard_secrets` 가 참이면 앞부분 규칙(`:*`)은 비밀을 읽는 명령을 열지 않는다. 규칙의 앞부분에 비밀이 이미 적혀 있거나 명령 전체를
+/// 적은 규칙이면 소유자가 그것을 보고 승인한 것이라 그대로 연다.
+fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: bool) -> bool {
     let cmd = command.map(js_trim).unwrap_or("");
     if cmd.is_empty() || has_shell_meta(cmd) {
         return false;
     }
+    let reads_secret = guard_secrets && reads_cluster_secret(cmd);
     for rule in rules {
         let Some(inner) = bash_inner(rule) else {
             continue;
@@ -237,6 +294,7 @@ pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
                     || cmd
                         .strip_prefix(prefix)
                         .is_some_and(|rest| rest.starts_with(' ')))
+                && (!reads_secret || reads_cluster_secret(prefix))
             {
                 return true;
             }
@@ -272,8 +330,11 @@ pub fn lane_tool_listed(rules: &[String], tool: &str) -> bool {
     false
 }
 
-fn shell_or(command: Option<&str>, otherwise: &'static str) -> &'static str {
-    if command.is_some_and(|c| has_shell_meta(js_trim(c))) {
+fn shell_or(rules: &[String], command: Option<&str>, otherwise: &'static str) -> &'static str {
+    if lane_bash_covered(rules, command, false) {
+        // 규칙에는 맞는데 막혔다 — 까닭은 비밀뿐이다.
+        LANE_HOOK_SECRET_REASON
+    } else if command.is_some_and(|c| has_shell_meta(js_trim(c))) {
         LANE_HOOK_SHELL_REASON
     } else {
         otherwise
@@ -294,7 +355,7 @@ pub fn decide_lane_hook(raw: &str, rules: &[String]) -> Option<Value> {
         if lane_bash_allowed(rules, command) {
             return None;
         }
-        return Some(lane_deny(shell_or(command, LANE_HOOK_DENY_REASON)));
+        return Some(lane_deny(shell_or(rules, command, LANE_HOOK_DENY_REASON)));
     }
     if lane_tool_listed(rules, tool) {
         None
@@ -362,7 +423,7 @@ pub fn decide_tail_hook(raw: &str, rules: &[String], reach: &[String]) -> Option
     if !touches_approved_rule(&all, command) {
         return None;
     }
-    Some(lane_deny(shell_or(command, LANE_HOOK_TAIL_REASON)))
+    Some(lane_deny(shell_or(rules, command, LANE_HOOK_TAIL_REASON)))
 }
 
 pub fn post_tool_output(text: &str) -> Value {
@@ -597,6 +658,59 @@ mod tests {
         assert!(!lane_bash_allowed(&r, None));
         assert!(!lane_bash_allowed(&r, Some("   ")));
         assert!(!lane_bash_allowed(&rules(&["Bash(:*)"]), Some("x")));
+    }
+
+    #[test]
+    fn prefix_rule_does_not_open_cluster_secrets() {
+        let r = rules(&[
+            "Bash(kubectl --context c get:*)",
+            "Bash(kubectl get secret one)",
+        ]);
+        for ok in [
+            "get pods -A -o wide",
+            "get pods,services -n demo -ojson",
+            "get deploy/web -l app=secret",
+            "get externalsecrets.external-secrets.io",
+            "get pods -o custom-columns=N:.spec.containers[*].name",
+            "get --raw /api/v1/namespaces/demo/pods",
+        ] {
+            let c = format!("kubectl --context c {ok}");
+            assert!(lane_bash_allowed(&r, Some(&c)), "{c}");
+            assert!(decide_lane_hook(&bash(&c), &r).is_none(), "{c}");
+        }
+        for no in [
+            "get secret",
+            "get secrets -A -o yaml",
+            "get Secret/one -o json",
+            "get pods,secrets",
+            "get secrets.v1. one",
+            "get \"sec\"rets",
+            "get 'pods,secret' -n demo",
+            "get secret?",
+            "get --raw /api/v1/secrets",
+            "get --raw=/api/v1/%73ecrets",
+            "get -f x.yaml -o yaml",
+            "get -Rfx.yaml",
+            "get --filename=x.yaml",
+            "get -k .",
+        ] {
+            let c = format!("kubectl --context c {no}");
+            assert!(!lane_bash_allowed(&r, Some(&c)), "{c}");
+            assert_eq!(
+                reason(&decide_lane_hook(&bash(&c), &r).unwrap()),
+                LANE_HOOK_SECRET_REASON,
+                "{c}"
+            );
+            assert!(decide_tail_hook(&bash(&c), &r, &r).is_some(), "{c}");
+        }
+        // 비밀을 적어 승인한 규칙은 그대로다.
+        assert!(lane_bash_allowed(&r, Some("kubectl get secret one")));
+        assert!(!lane_bash_allowed(&r, Some("kubectl get secret two")));
+        let named = rules(&["Bash(kubectl get secret -n demo:*)"]);
+        assert!(lane_bash_allowed(
+            &named,
+            Some("kubectl get secret -n demo one")
+        ));
     }
 
     #[test]

@@ -38,6 +38,7 @@ import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
 import 'ref_preview_cache.dart';
+import 'thread_root_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -825,7 +826,7 @@ class AppState extends ChangeNotifier {
     return api.messagePreviews(ids);
   });
 
-  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// 미리보기·스레드 제목 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
   /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
   /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
   String? _previewsAccountId;
@@ -835,6 +836,13 @@ class AppState extends ChangeNotifier {
     final api = _api;
     if (api == null) return Future.error(StateError('서버 주소가 없다'));
     return api.attachmentsMeta(ids);
+  });
+
+  /// 에이전트 탭의 스레드 이름에 쓰는 첫 글. 세션마다 비운다([_resetSession]).
+  late final ThreadRootCache agentThreadRoots = ThreadRootCache((id) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.message(id);
   });
 
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
@@ -936,6 +944,7 @@ class AppState extends ChangeNotifier {
     if (_previewsAccountId != who.id) {
       messagePreviews.clear();
       attachmentPreviews.clear();
+      agentThreadRoots.clear();
     }
     _previewsAccountId = who.id;
 
@@ -1251,6 +1260,7 @@ class AppState extends ChangeNotifier {
     // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
     messagePreviews.retryFailed();
     attachmentPreviews.retryFailed();
+    agentThreadRoots.refresh();
     // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
     // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
     final failed = <Future<void> Function()>[];
@@ -1383,12 +1393,14 @@ class AppState extends ChangeNotifier {
         }
         _upsertMessage(row);
         messagePreviews.evict(row.id);
+        agentThreadRoots.touch(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
         _removeMessage(channelId, messageId);
         messagePreviews.evict(messageId);
+        agentThreadRoots.remove(messageId);
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -1476,9 +1488,9 @@ class AppState extends ChangeNotifier {
         final id = event['channelId'];
         if (id is! String) return;
         channelMembers.remove(id);
-        final before = channels.length;
         channels.removeWhere((c) => c.id == id && !c.isDm);
-        if (channels.length != before) notifyListeners();
+        if (!channels.any((c) => c.id == id)) _dropChannelAgents(id);
+        notifyListeners();
       case 'channel.member_added':
       case 'channel.member_removed':
         // 명단은 화면을 열 때 받는다 — 들고 있던 것은 버리고 다음에 다시 읽게 한다(낡은 명단을 그리지 않는다).
@@ -1552,6 +1564,10 @@ class AppState extends ChangeNotifier {
   /// 루트의 스레드 제목을 갈아 끼운다(`thread.title.changed`·고치기 응답). 모르는 루트는 버린다.
   void _applyThreadTitle(String channelId, String rootId, ThreadTitle? title) {
     _touch(rootId);
+    agentThreadRoots.retitle(rootId, title);
+    for (var i = 0; i < agentWakes.length; i++) {
+      if (agentWakes[i].threadRootId == rootId) agentWakes[i] = agentWakes[i].withThreadTitle(title);
+    }
     for (final list in [messages[channelId], ...threads.values]) {
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.id == rootId);
@@ -1829,7 +1845,33 @@ class AppState extends ChangeNotifier {
 
   final List<AgentActivity> agentActivity = [];
   final List<AgentWake> agentWakes = [];
+
+  /// 예약 목록을 읽은 상태. 도는 일을 못 읽은 것은 [workingAgentsUnknown] 이 말한다 — 하나가 실패해도 다른 하나는 보인다.
   LoadState agentsLoad = LoadState.loading;
+
+  /// 예약을 한 번 읽은 뒤 다시 읽지 못했다 — [agentWakes] 는 앞에 읽은 것이다.
+  bool agentWakesStale = false;
+
+  /// 이 세션에서 볼 수 없게 된 채널(`channel.deleted`). 그 전에 물은 답이 늦게 오거나, 서버가 관리자에게 그 줄을
+  /// 계속 주어도 다시 세우지 않는다. 채널이 목록에 돌아오면 다시 보인다.
+  final _goneChannels = <String>{};
+
+  bool _agentsVisibleIn(String channelId) =>
+      !_goneChannels.contains(channelId) || channels.any((c) => c.id == channelId);
+
+  /// 볼 수 없게 된 채널의 일·예약 줄과 스레드 제목을 비운다.
+  void _dropChannelAgents(String channelId) {
+    _goneChannels.add(channelId);
+    final roots = {
+      for (final x in agentActivity)
+        if (x.channelId == channelId) ?x.threadRootId,
+      for (final w in agentWakes)
+        if (w.channelId == channelId) w.threadRootId,
+    };
+    agentActivity.removeWhere((x) => x.channelId == channelId);
+    agentWakes.removeWhere((w) => w.channelId == channelId);
+    agentThreadRoots.forgetChannel(channelId, roots);
+  }
 
   final _threadTurns = StreamController<String>.broadcast();
 
@@ -1925,7 +1967,7 @@ class AppState extends ChangeNotifier {
       _activityAnswered = turn;
       agentActivity
         ..clear()
-        ..addAll(got);
+        ..addAll(got.where((x) => _agentsVisibleIn(x.channelId)));
       // 끊긴 동안 받은 답은 곧 낡는다 — 신호가 오지 않으므로 수로 말하지 않는다.
       final down = connection == SocketState.reconnecting || connection == SocketState.dead;
       _activityKnown = !down;
@@ -1950,21 +1992,26 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     final gen = _generation;
+    agentThreadRoots.retryFailed();
+    final activity = loadAgentActivity();
     try {
-      final asked = api.agentWakes();
-      await Future.wait([_readActivity(api), asked]);
-      final wakes = await asked;
+      final wakes = await api.agentWakes();
       if (gen != _generation) return;
       agentWakes
         ..clear()
-        ..addAll(wakes);
+        ..addAll(wakes.where((w) => _agentsVisibleIn(w.channelId)));
       agentsLoad = LoadState.loaded;
-    } on Object catch (e) {
+      agentWakesStale = false;
+    } on Object {
       if (gen != _generation) return;
-      failures['agents'] = LoadFailure.of(e);
-      if (agentsLoad != LoadState.loaded) agentsLoad = LoadState.failed;
+      if (agentsLoad == LoadState.loaded) {
+        agentWakesStale = true;
+      } else {
+        agentsLoad = LoadState.failed;
+      }
     }
     notifyListeners();
+    await activity;
   }
 
   /// inbox 줄 id → 읽은 차례. [loadInbox] 가 제 요청보다 늦게 읽은 줄을 가려낸다.
@@ -3495,7 +3542,10 @@ class AppState extends ChangeNotifier {
     _activityKnown = false;
     _activityUnknown = false;
     agentWakes.clear();
+    agentThreadRoots.clear();
     agentsLoad = LoadState.loading;
+    agentWakesStale = false;
+    _goneChannels.clear();
     reads.clear();
     channelPrefs.clear();
     sections = null;

@@ -2,12 +2,17 @@
 
 <img src="packages/desktop/public/logo.svg" alt="Harkroom logo" width="96">
 
-**The team workspace where you split work across coding agents and take it all the way to merge, within what you allow.**
+**An office where people and AI agents work together.**
 
-Already using more than one coding agent? Harkroom puts Claude Code and Codex in the
-same channels as your team. Mention an agent to hand off a task; it can pass parts to other
-agents, and the thread shows who is working on what. When a PR is ready, allow merges in that
+People and agents share the same channels. Mention an agent to hand off a task; it can pass
+parts to other agents, and the thread shows who is working on what.
+
+Coding is the main use today: split work across coding agents such as Claude Code and Codex, and
+take it all the way to merge, within what you allow. When a PR is ready, allow merges in that
 repository ahead of time, or approve just that PR on a card.
+
+Where Harkroom is heading, as opposed to what it does today, is written in
+[`docs/principles.md`](docs/principles.md) (in Korean).
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.
@@ -427,7 +432,7 @@ The server reads these environment variables:
 | `HARKROOM_CORE` | Ignored — the realtime core (`/ws`, `/ws-ticket`, the operator and attach sockets) is always on. Still accepted for one release so older manifests keep starting; a value other than `rust` logs one line. Remove it from your deployment | - | No |
 | `HARKROOM_RUST_MIGRATE` | `1` runs the database migrations at startup before serving; `only` runs them and exits (`0` on success, `1` on failure, `3` when a file's previous attempt was cancelled or cut off — see `HARKROOM_MIGRATE_RETRY`, `143` on SIGTERM) for a migration Job | unset (off) | No |
 | `HARKROOM_MIGRATE_RETRY` | File name of one migration whose previous attempt was cancelled or cut off (exit `3`); the runner runs it again instead of stopping. Set it only after checking why it stopped, then remove it | unset | No |
-| `HARKROOM_MACHINE_ID_KEY` | 64 hex chars (32 bytes) used to derive the operator `machine_id`; unset skips writing `machine_id` | - | No |
+| `HARKROOM_MACHINE_ID_KEY` | 64 hex chars (32 bytes) used to derive the operator `machine_id` and to blind the value that tells whether two devices hold the same AI subscription; unset skips writing `machine_id`, and the same subscription on two devices is shown separately | - | No |
 | `AVCS_BASE_URL` | AVCS server URL for event projection | - | No |
 | `HARKROOM_EMBED_URL` | Base URL of an OpenAI-compatible embedding service used for memory vector search (the `embed` service in `docker-compose.yml`, started with `--profile embed`). The server sends memory text to it, so point it at a service you run yourself. Unset, invalid or not ready means word search only | unset (off) | No |
 | `HARKROOM_EMBED_MODEL` | Model name sent to the embedding service. `arctic-m-v2` queries get a `query: ` prefix; documents are sent as is | `arctic-m-v2` | No |
@@ -439,8 +444,8 @@ The server reads these environment variables:
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
 | `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
 | `HARKROOM_RETENTION_DELETE` | `1` turns on the retention sweep's deletes: `idempotency_key` rows older than 7 days and `session` rows expired for more than 30 days, at most 1,000 rows per table per hour. Anything else (unset, `0`, `true`) keeps it in dry-run: the sweep only logs `retention: <table> eligible=N (dry-run)` every hour and deletes nothing. See `docs/operations.md` §13 | unset (dry-run) | No |
-| `HARKROOM_MESSAGE_SEARCH_WORKER` | `on` runs the background worker that keeps the `message_search` table in step with messages. Anything else keeps it off: messages are saved as usual and their ids wait in `message_search_queue`. Needs grants and one more write-role connection per replica; see `docs/operations.md` §14 | unset (off) | No |
-| `HARKROOM_MESSAGE_SEARCH_READ` | `table` makes message search read the `message_search` table and its queue instead of the search indexes on `message`. The server stays on the old search and logs `ALERT` if the read role lacks grants, an index is missing or invalid, old messages are not copied yet, or the worker is off. Unset it and restart to go back; see `docs/operations.md` §14-6 | unset (old search) | No |
+| `HARKROOM_MESSAGE_SEARCH_WORKER` | `on` runs the background worker that keeps the `message_search` table in step with messages. Anything else keeps it off: messages are saved as usual and their ids wait in `message_search_queue`. Unset, it runs only on a database that was empty when migration 312 ran. Needs grants and one more write-role connection per replica; see `docs/operations.md` §14 | unset (on for a new database, off otherwise) | No |
+| `HARKROOM_MESSAGE_SEARCH_READ` | `table` makes message search read the `message_search` table and its queue instead of the search indexes on `message`. The server stays on the old search and logs `ALERT` if the read role lacks grants, an index is missing or invalid, old messages are not copied yet, or the worker is off. `message` keeps the old search. Unset, a database that was empty when migration 312 ran uses the table and any other database uses the old search. To go back after the old indexes are gone (a new database never has them), rebuild them first; see `docs/operations.md` §14-6 | unset (new database: `table`, otherwise `message`) | No |
 | `HARKROOM_MESSAGE_SEARCH_TOOL` | `copy`, `drain`, `status`, `compare` (old against new search results) or `check` (`message_search` against messages) runs that one-off tool for the `message_search` table and exits instead of starting the server. Set it on a job, never on the server deployment | unset | No |
 | `HARKROOM_MESSAGE_SEARCH_COPY_BATCH` | Messages per transaction for the `copy` tool (`1`-`10000`) | `50` | No |
 | `HARKROOM_MESSAGE_SEARCH_COMPARE_CASES` | Number of searches the `compare` tool runs both ways (`1`-`10000`) | `168` | No |

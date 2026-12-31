@@ -961,8 +961,8 @@ abstract class Strings {
   /// 에이전트 탭(S7) 묶음: 지금 도는 턴.
   String get agentsRunning;
 
-  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
-  String agentsRunningCount(int agents, int turns);
+  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수 · 스레드 수.
+  String agentsRunningCount(int agents, int turns, int threads);
 
   /// 에이전트 탭의 화면 읽기 이름 — 돌고 있는 일의 수를 함께 말한다(에이전트 수가 아니다).
   String tabAgentsWorking(int count);
@@ -973,20 +973,32 @@ abstract class Strings {
   /// 에이전트 탭 묶음: 스스로 걸어 둔 다음 깨움.
   String get agentsWaiting;
 
+  /// 그 묶음 머리 — 받아 둔 예약의 수를 함께 적는다.
+  String agentsWaitingCount(int count);
+
+  /// 예약이 1분 안일 때.
+  String get agentsWakeSoon;
+
+  /// 돌기 시작한 지 1분이 안 됐을 때 — 줄 끝의 좁은 칸이라 짧게 적는다.
+  String get agentsUnderMinute;
+
+  /// 스레드 제목 자리: 읽는 중 · 못 읽음 · 읽었지만 제목이 될 글이 없음 · 스레드를 모르는 일.
+  String get agentsTitleLoading;
+  String get agentsTitleMissing;
+  String get agentsTitleNone;
+  String get agentsNoThread;
+
   /// 에이전트 탭 묶음: 이 커뮤니티의 에이전트 전부.
   String get agentsAll;
 
   /// 도는 턴이 없을 때.
   String get agentsNoneRunning;
 
-  /// 도는 턴이 있는지 못 읽었거나 끊겼을 때 — 「없다」와 가른다.
-  String get agentsRunningUnknown;
-
-  /// 에이전트 상태를 못 읽었을 때.
+  /// 묶음 하나를 못 읽었거나 끊겼을 때 — 「없다」와 가른다. 무엇을 못 읽었는지는 묶음 머리가 말한다.
   String get agentsLoadFailed;
 
-  /// 내 에이전트 표시(owned).
-  String get agentsMine;
+  /// 한 번 읽은 묶음을 다시 읽지 못했을 때 머리 옆에 — 아래 줄은 앞에 읽은 것이다.
+  String get agentsStale;
 
   /// 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereWorkLines`). 데스크톱 `elsewhere.*` 와 같은 말.
   String get elsewhereWorking;
@@ -2718,15 +2730,21 @@ Map<String, String> stringsToMap(Strings s) => {
       'tabDms': s.tabDms,
       'tabAgents': s.tabAgents,
       'agentsRunning': s.agentsRunning,
-      'agentsRunningCount': s.agentsRunningCount(2, 3),
+      'agentsRunningCount': s.agentsRunningCount(2, 3, 2),
       'tabAgentsWorking': s.tabAgentsWorking(2),
       'tabAgentsUnknown': s.tabAgentsUnknown,
       'agentsWaiting': s.agentsWaiting,
+      'agentsWaitingCount': s.agentsWaitingCount(3),
+      'agentsWakeSoon': s.agentsWakeSoon,
+      'agentsUnderMinute': s.agentsUnderMinute,
+      'agentsTitleLoading': s.agentsTitleLoading,
+      'agentsTitleMissing': s.agentsTitleMissing,
+      'agentsTitleNone': s.agentsTitleNone,
+      'agentsNoThread': s.agentsNoThread,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
-      'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
-      'agentsMine': s.agentsMine,
+      'agentsStale': s.agentsStale,
       'elsewhereWorking': s.elsewhereWorking,
       'elsewhereBlocked': s.elsewhereBlocked,
       'elsewhereHidden': s.elsewhereHidden,

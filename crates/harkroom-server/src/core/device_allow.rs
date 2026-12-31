@@ -1066,6 +1066,7 @@ mod tests {
     fn a_device_counts_only_lines_its_owner_put_there() {
         use crate::core::exec_line_status::{DeviceRow, LineRow, Material};
         let dev = |id: &str, assigned: bool| DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some("owner".into()),
             usable: true,
