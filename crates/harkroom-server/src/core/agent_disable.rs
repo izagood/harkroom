@@ -332,8 +332,8 @@ async fn withdraw_removed_once(
     .await
 }
 
-/// 책임자가 `former` 에서 바뀐 것을 커밋한 뒤 — 옛 책임자의 기기에서 거두고 그 기기의 중계를 바로 끊은 다음, 새로 셈한 기기에 정의를 보낸다.
-/// 도는 기기를 줄에서 정할 때만 한다. 요청 밖에서 돌고, 읽지 못하면 다시 해 본다.
+/// 책임자가 `former` 에서 바뀐 것을 커밋한 뒤 — 옛 책임자의 기기에서 거두고([`withdraw_former_once`]) 새로 셈한 기기에 정의를 보낸다.
+/// 도는 기기를 줄에서 정할 때만 한다. 요청 밖에서 돌고, 거두기는 될 때까지 다시 한다([`until_ok`]).
 pub(super) fn spawn_owner_changed(pool: &PgPool, agent: String, former: Option<String>) {
     let Some(hub) = super::operator_hub::process_hub().filter(|_| super::run_device::on()) else {
         return;
@@ -342,28 +342,68 @@ pub(super) fn spawn_owner_changed(pool: &PgPool, agent: String, former: Option<S
     tokio::spawn(crate::db_trace::scope(
         crate::db_trace::work_name(),
         async move {
-            let leave = || async {
-                let devices: Vec<String> = sqlx::query_scalar(super::run_device::FORMER_SQL)
-                    .bind(&agent)
-                    .bind(former.as_deref())
-                    .fetch_all(&pool)
-                    .await?;
-                let gone = withdraw_removed_once(&pool, &hub, &agent, &devices).await?;
-                if let Some(link) = super::relay_link::process_link() {
-                    for op in &gone {
-                        link.cut(op, &agent);
-                    }
-                }
-                Ok(())
-            };
-            if let Err(e) = with_retry(leave).await {
-                log("former owner withdraw", &e);
-            }
+            until_ok("former owner withdraw", || {
+                withdraw_former_once(&pool, &hub, &agent, former.as_deref())
+            })
+            .await;
             if let Err(e) = with_retry(|| push_lines(&pool, &hub, &agent, None)).await {
                 log("line push", &e);
             }
         },
     ));
+}
+
+/// 옛 책임자(`former`)의 기기와 배정·허용 기기 가운데 지금 돌릴 수 없는 곳에서 거둔다.
+/// 지금 책임자의 것이 아닌 기기에서는 도는 턴을 기다리지 않고(`drain:false`) 중계도 끊는다 — 그 기기의 요청은 이미 거절된다.
+/// 언제 다시 해도 된다: 그때의 책임자·기기로 판정하고, 보내기와 끊기가 한 차례 안이라 뒤에 가는 `assign` 을 건드리지 않는다.
+async fn withdraw_former_once(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    former: Option<&str>,
+) -> sqlx::Result<()> {
+    in_order(async {
+        let mut tx = read_tx(pool).await?;
+        let reach: Vec<(String, bool)> = sqlx::query_as(super::run_device::FORMER_SQL)
+            .bind(agent)
+            .bind(former)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let now = if resting_among(pool, &[agent.to_owned()]).await?.is_empty() {
+            super::gate_shadow::targets_in_turn(pool, agent).await?
+        } else {
+            vec![]
+        };
+        for (op, owners) in &reach {
+            if now.iter().any(|(n, _)| n == op) {
+                continue;
+            }
+            if *owners {
+                hub.send(op, &super::device_allow::withdraw_frame(agent));
+                continue;
+            }
+            hub.send(op, &unassign_frame(agent));
+            if let Some(link) = super::relay_link::process_link() {
+                link.cut(op, agent);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// [`PUSH_RETRY`] 뒤에도 안 되면 이 간격으로 계속한다.
+const KEEP_TRYING: Duration = Duration::from_secs(60);
+
+/// `job` 이 될 때까지 다시 한다. 끝을 두지 않는다 — 붙어 있는 기기는 다음 재접속까지 아무도 다시 거두지 않는다.
+/// 서버가 다시 시작하면 이 일도 사라지지만, 그때는 모든 기기가 다시 붙으며 새로 판정받는다.
+async fn until_ok<F: Future<Output = sqlx::Result<()>>>(what: &str, job: impl Fn() -> F) {
+    let mut waits = PUSH_RETRY.into_iter();
+    while let Err(e) = job().await {
+        log(what, &e);
+        tokio::time::sleep(waits.next().unwrap_or(KEEP_TRYING)).await;
+    }
 }
 
 /// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠졌거나 쉬게 된 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
@@ -458,5 +498,27 @@ pub async fn enabled(write: &PgPool, agent: &str) {
     // 못 읽으면 밀지 않는다 — 다음 hello 가 다시 판정한다.
     if let Err(e) = push_lines(write, &hub, agent, None).await {
         log("definition push", &e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_withdrawal_is_tried_until_it_works() {
+        let (start, tries) = (tokio::time::Instant::now(), Cell::new(0));
+        until_ok("test", || async {
+            tries.set(tries.get() + 1);
+            if tries.get() < 8 {
+                return Err(sqlx::Error::PoolTimedOut);
+            }
+            Ok(())
+        })
+        .await;
+        assert_eq!(tries.get(), 8);
+        // 2초 · 10초, 그 뒤로는 1분마다.
+        assert_eq!(start.elapsed().as_secs(), 2 + 10 + 60 * 5);
     }
 }
