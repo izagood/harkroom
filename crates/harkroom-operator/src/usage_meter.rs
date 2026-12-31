@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::claude_accounts::Layout;
-use crate::provider_usage::cache::{CacheOpts, UsageCache};
+use crate::provider_usage::cache::{CacheOpts, UsageCache, sign_in_cache_key};
 use crate::provider_usage::cli::{
     PROBE_TIMEOUT, StdRunCommand, StdSpawnRpc, claude_cli_usage, codex_cli_usage,
     default_usage_probe_dir,
@@ -128,8 +128,11 @@ impl UsageMeters {
     pub fn measure_claude(&self, dir: &Path, at: f64, opts: CacheOpts) -> Measured {
         let f = self.claude.clone();
         let d = dir.to_path_buf();
-        self.claude_cache
-            .get(&dir.to_string_lossy(), move || f(&d, at), opts)
+        let key = sign_in_cache_key(
+            &dir.to_string_lossy(),
+            crate::claude_usage_poller::read_sign_in_key(dir).as_deref(),
+        );
+        self.claude_cache.get(&key, move || f(&d, at), opts)
     }
 
     fn measure_codex(&self, home: &Path, at: f64, opts: CacheOpts) -> Measured {
