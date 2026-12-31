@@ -139,6 +139,7 @@ mod tests {
         "DELETE /operators/{id}",
         "PATCH /operators/{id}",
         "DELETE /operators/{id}/device-key",
+        "PUT /operators/{id}/usage-upload",
         "PUT /settings/agent-defaults",
         "PUT /settings/agent-limits",
         "PUT /settings/memory-cleanup",

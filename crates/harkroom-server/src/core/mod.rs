@@ -262,6 +262,7 @@ pub mod pr_watch_due;
 pub mod pr_watch_status;
 pub mod principal_read;
 pub mod principal_shadow;
+pub mod provider_usage;
 pub mod quota_wait;
 pub mod raster_probe;
 pub mod read_gate;

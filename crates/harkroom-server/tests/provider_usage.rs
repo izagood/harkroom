@@ -1,0 +1,714 @@
+//! 구독 사용량(표 `provider_usage`, 마이그 340)을 실제 Postgres 와 라우터로 — 본인만 읽고 끄는지, 남의 풀에 쓰이지 않는지, 지우는 길이 모두
+//! 도는지. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다). 이름·메일은 모두 지어낸 것이다.
+mod common;
+
+use axum::http::{Method, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use harkroom_server::auth::{AuthPools, hash_token};
+use harkroom_server::core::account_delete::{Outcome, delete_human_account};
+use harkroom_server::core::events::Hub;
+use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
+use harkroom_server::core::operator_hub::OperatorHub;
+use harkroom_server::core::provider_usage::{KEEP_MS, Report, parse, store};
+use harkroom_server::loops::provider_usage::prune;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const KEY: [u8; 32] = [7; 32];
+const LABEL: &str = "Org-Lime";
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+struct World {
+    admin: PgPool,
+    write: PgPool,
+    core: Arc<OperatorCore>,
+    base: String,
+}
+
+async fn world() -> Option<World> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => sqlx::postgres::PgPoolOptions::new()
+            .max_connections(6)
+            .connect(&w)
+            .await
+            .unwrap(),
+        Err(_) => admin.clone(),
+    };
+    let core = OperatorCore::new(
+        admin.clone(),
+        write.clone(),
+        Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+        Hub::new(),
+        OperatorHub::new(),
+        OpTiming::default(),
+    );
+    let app = router(
+        core.clone(),
+        AuthPools {
+            read: admin.clone(),
+            write: Some(write.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
+    let base = format!("http://{}", common::serve(app).await);
+    Some(World {
+        admin,
+        write,
+        core,
+        base,
+    })
+}
+
+impl World {
+    async fn account(&self, handle: &str, kind: &str, role: &str) -> String {
+        sqlx::query_scalar(
+            "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+             values ($1, $1, $2, case when $2 = 'human' then $1 end, $3, $3 <> 'member') returning id::text",
+        )
+        .bind(handle)
+        .bind(kind)
+        .bind(role)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
+    }
+    /// 세션 토큰은 `s-<handle>`.
+    async fn human(&self, handle: &str, role: &str) -> String {
+        let id = self.account(handle, "human", role).await;
+        sqlx::query("insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')")
+            .bind(hash_token(&format!("s-{handle}")))
+            .bind(&id)
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        id
+    }
+    /// 기기 토큰은 `hkop_<name>`.
+    async fn device(&self, owner: &str, name: &str) -> String {
+        sqlx::query_scalar(
+            "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, $2, $3) returning id::text",
+        )
+        .bind(owner)
+        .bind(name)
+        .bind(hash_token(&format!("hkop_{name}")))
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
+    }
+    /// 그 기기에 그 이름의 풀이 있다고 적는다.
+    async fn pool_on(&self, device: &str, name: &str) {
+        harkroom_server::core::operator_pools::record(
+            &self.admin,
+            device,
+            &[("claude-code".to_owned(), name.to_owned())],
+            64,
+        )
+        .await
+        .unwrap();
+    }
+    async fn send(&self, device: &str, pool: &str, accounts: Value) -> bool {
+        self.send_at(device, pool, accounts, now_ms()).await
+    }
+    async fn send_at(&self, device: &str, pool: &str, accounts: Value, now: i64) -> bool {
+        let f = report(pool, accounts);
+        let r = parse(f.as_object().unwrap(), now).unwrap();
+        store(&self.write, device, &r, Some(&KEY), now)
+            .await
+            .unwrap()
+    }
+    async fn rows(&self, device: &str) -> i64 {
+        sqlx::query_scalar("select count(*) from provider_usage where operator_id = $1::uuid")
+            .bind(device)
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
+    }
+    async fn call(
+        &self,
+        m: Method,
+        path: &str,
+        token: &str,
+        more: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, Value, String) {
+        let auth = format!("Bearer {token}");
+        let mut h = vec![("authorization", auth.as_str())];
+        if !body.is_empty() {
+            h.push(("content-type", "application/json"));
+        }
+        h.extend_from_slice(more);
+        let (s, heads, b) = common::send(&self.base, m, path, &h, body).await;
+        let cache = heads
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        (s, serde_json::from_str(&b).unwrap_or(Value::Null), cache)
+    }
+    async fn mine(&self, token: &str) -> (StatusCode, Value, String) {
+        self.call(Method::GET, "/accounts/me/provider-usage", token, &[], "")
+            .await
+    }
+}
+
+fn report(pool: &str, accounts: Value) -> Value {
+    json!({"type": "usage.report", "enabled": true,
+        "pools": [{"harness": "claude-code", "pool": pool, "complete": true, "accounts": accounts}]})
+}
+
+fn acct(name: &str, read_at: i64) -> Value {
+    json!({"account": name, "label": LABEL, "sameAs": "0123456789abcdef", "readAtMs": read_at,
+        "session": {"usedPercent": 22, "resetsAtMs": null}, "weekly": {"usedPercent": 75, "resetsAtMs": read_at + 1000}})
+}
+
+#[tokio::test]
+async fn only_the_owner_reads_and_switches() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pu-me", "member").await;
+    w.human("pu-other", "member").await;
+    w.human("pu-admin", "admin").await;
+    let bot = w.account("pu-bot", "agent", "member").await;
+    sqlx::query(
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+    )
+    .bind(&bot)
+    .bind(&me)
+    .execute(&w.admin)
+    .await
+    .unwrap();
+    sqlx::query("insert into pat(account_id, label, token_hash) values ($1::uuid, 't', $2)")
+        .bind(&bot)
+        .bind(hash_token("pat-bot"))
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    let (d1, d2) = (w.device(&me, "pu-d1").await, w.device(&me, "pu-d2").await);
+    sqlx::query("insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)")
+        .bind(&bot)
+        .bind(&d1)
+        .bind(&me)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    for d in [&d1, &d2] {
+        w.pool_on(d, "team").await;
+        assert!(w.send(d, "team", json!([acct("a1", now_ms())])).await);
+    }
+
+    let (s, v, cache) = w.mine("s-pu-me").await;
+    assert_eq!((s, cache.as_str()), (StatusCode::OK, "no-store"));
+    let devices = v["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    let a = &devices[0]["pools"][0]["accounts"][0];
+    assert_eq!(a["label"], LABEL);
+    assert_eq!(
+        a["limits"]["session"],
+        json!({"usedPercent": 22.0, "resetsAt": null})
+    );
+    assert_eq!(a["limits"]["weekly"]["usedPercent"], 75.0);
+    // 두 기기의 같은 구독은 같은 번호다. 비교용 값은 어느 꼴로도 나가지 않는다.
+    assert_eq!(a["sameGroup"], 1);
+    assert_eq!(devices[1]["pools"][0]["accounts"][0]["sameGroup"], 1);
+    let saved: String = sqlx::query_scalar("select min(same_key) from provider_usage")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert!(!saved.contains("0123456789abcdef"));
+    assert!(!v.to_string().contains(&saved) && !v.to_string().contains("0123456789abcdef"));
+
+    // 다른 사람·관리자는 제 것만(없음) 본다.
+    for t in ["s-pu-other", "s-pu-admin"] {
+        let (s, v, _) = w.mine(t).await;
+        assert_eq!((s, &v["devices"]), (StatusCode::OK, &json!([])), "{t}");
+    }
+    // 관리자가 남의 기기까지 보는 목록에도 사용량은 끼지 않는다.
+    let (_, ops, _) = w
+        .call(Method::GET, "/operators", "s-pu-admin", &[], "")
+        .await;
+    assert_eq!(ops["operators"].as_array().unwrap().len(), 2);
+    assert!(!ops.to_string().contains(LABEL) && !ops.to_string().contains("usage"));
+
+    let path = format!("/operators/{d1}/usage-upload");
+    let off = r#"{"enabled":false}"#;
+    // 에이전트 토큰, 기기 토큰, 기기 토큰으로 선 에이전트 — 읽지도 바꾸지도 못한다.
+    let as_bot = [("x-harkroom-agent", bot.as_str())];
+    for (t, more) in [
+        ("pat-bot", &[][..]),
+        ("hkop_pu-d1", &[][..]),
+        ("hkop_pu-d1", &as_bot[..]),
+    ] {
+        let (s, v, _) = w
+            .call(Method::GET, "/accounts/me/provider-usage", t, more, "")
+            .await;
+        assert_eq!(
+            (s, &v["error"]["code"]),
+            (StatusCode::FORBIDDEN, &json!("forbidden")),
+            "{t}"
+        );
+        let (s, _, _) = w.call(Method::PUT, &path, t, more, off).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{t}");
+    }
+    assert_eq!(w.mine("nobody").await.0, StatusCode::UNAUTHORIZED);
+    // 다른 사람과 관리자에게는 없는 기기다.
+    for t in ["s-pu-other", "s-pu-admin"] {
+        assert_eq!(
+            w.call(Method::PUT, &path, t, &[], off).await.0,
+            StatusCode::NOT_FOUND,
+            "{t}"
+        );
+    }
+    assert_eq!(
+        (w.rows(&d1).await, w.rows(&d2).await),
+        (1, 1),
+        "아무도 끄지 못했다"
+    );
+    assert_eq!(
+        w.call(Method::PUT, &path, "s-pu-me", &[], "{}").await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    sqlx::query("update credential_presence set capacity = 3 where operator_id = $1::uuid")
+        .bind(&d1)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    // 주인이 끈다(기기는 끊겨 있다) — 곧바로 지워지고, 그 뒤의 보고는 받지 않는다. 다른 기기는 그대로다.
+    let (s, v, _) = w.call(Method::PUT, &path, "s-pu-me", &[], off).await;
+    assert_eq!((s, &v["upload"]), (StatusCode::OK, &json!(false)));
+    assert!(!w.send(&d1, "team", json!([acct("a1", now_ms())])).await);
+    assert_eq!((w.rows(&d1).await, w.rows(&d2).await), (0, 1));
+    let (_, v, _) = w.mine("s-pu-me").await;
+    let d = v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["operatorId"] == json!(d1))
+        .unwrap();
+    assert_eq!(d["upload"], false);
+    assert_eq!(
+        (&d["pools"][0]["pool"], &d["pools"][0]["accounts"]),
+        (&json!("team"), &json!([])),
+        "연결 이름은 남는다"
+    );
+    assert_eq!(d["pools"][0]["accountCount"], 3, "계정 수도 남는다");
+    // 다시 켜면 받는다.
+    w.call(Method::PUT, &path, "s-pu-me", &[], r#"{"enabled":true}"#)
+        .await;
+    assert!(w.send(&d1, "team", json!([acct("a1", now_ms())])).await);
+
+    // 알림은 주인에게만 가고 기기 id 뿐이다. 감사에도 이름이 없다.
+    let events: Vec<String> = sqlx::query_scalar(
+        "select event::text from event_outbox where event->>'type' = 'usage.changed'",
+    )
+    .fetch_all(&w.admin)
+    .await
+    .unwrap();
+    assert!(!events.is_empty());
+    for e in &events {
+        let e: Value = serde_json::from_str(e).unwrap();
+        assert_eq!(e["audience"], json!([me]));
+        assert!(
+            e.as_object().unwrap().keys().all(|k| [
+                "type",
+                "operatorId",
+                "audience",
+                "uploadSwitched"
+            ]
+            .contains(&k.as_str())),
+            "{e}"
+        );
+    }
+    let leaked: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where detail::text like '%' || $1 || '%'",
+    )
+    .bind(LABEL)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+}
+
+#[tokio::test]
+async fn a_device_writes_only_its_owners_pools_that_it_has() {
+    let Some(w) = world().await else { return };
+    let (a, b) = (
+        w.human("pw-a", "member").await,
+        w.human("pw-b", "member").await,
+    );
+    let (da, da2, db) = (
+        w.device(&a, "pw-da").await,
+        w.device(&a, "pw-da2").await,
+        w.device(&b, "pw-db").await,
+    );
+    w.pool_on(&da, "team").await;
+    w.pool_on(&da2, "other").await;
+    w.send(&da, "team", json!([acct("a1", now_ms())])).await;
+    // 남의 풀 이름, 본인 풀이지만 그 기기에 없는 풀 — 저장되지 않는다. 본문에 적은 기기·주인 id 는 읽지 않는다.
+    let mut f = report("team", json!([acct("evil", now_ms())]));
+    f["operatorId"] = json!(da);
+    f["ownerAccountId"] = json!(a);
+    let r = parse(f.as_object().unwrap(), now_ms()).unwrap();
+    assert!(
+        !store(&w.write, &db, &r, Some(&KEY), now_ms())
+            .await
+            .unwrap()
+    );
+    assert!(!w.send(&da, "other", json!([acct("a1", now_ms())])).await);
+    let all: Vec<(String, String)> =
+        sqlx::query_as("select operator_id::text, account_ref from provider_usage")
+            .fetch_all(&w.admin)
+            .await
+            .unwrap();
+    assert_eq!(all, vec![(da.clone(), "a1".to_owned())]);
+
+    // 두 사람이 같은 구독을 써도 저장한 비교용 값은 다르다. 서버 키가 없으면 비운다.
+    w.pool_on(&db, "team").await;
+    w.send(&db, "team", json!([acct("b1", now_ms())])).await;
+    let kinds: i64 = sqlx::query_scalar("select count(distinct same_key) from provider_usage")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(kinds, 2);
+    let f = report("team", json!([acct("b2", now_ms())]));
+    let r = parse(f.as_object().unwrap(), now_ms()).unwrap();
+    store(&w.write, &db, &r, None, now_ms()).await.unwrap();
+    let empty: bool = sqlx::query_scalar(
+        "select same_key is null from provider_usage where operator_id = $1::uuid and account_ref = 'b2'",
+    )
+    .bind(&db)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert!(empty);
+
+    // 끝까지 읽은 목록에 없는 계정만 지운다.
+    w.send(
+        &da,
+        "team",
+        json!([acct("a1", now_ms()), acct("a2", now_ms())]),
+    )
+    .await;
+    let mut part = report("team", json!([acct("a1", now_ms())]));
+    part["pools"][0]["complete"] = json!(false);
+    let r = parse(part.as_object().unwrap(), now_ms()).unwrap();
+    store(&w.write, &da, &r, Some(&KEY), now_ms())
+        .await
+        .unwrap();
+    assert_eq!(w.rows(&da).await, 2);
+    w.send(&da, "team", json!([acct("a1", now_ms())])).await;
+    assert_eq!(w.rows(&da).await, 1);
+
+    // 그 기기에서 풀이 빠지면 같이 지워진다.
+    sqlx::query("delete from credential_presence where operator_id = $1::uuid")
+        .bind(&da)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(w.rows(&da).await, 0);
+    // 기기가 「껐다」고 알리면 모두 지운다.
+    assert!(
+        store(&w.write, &db, &Report::Off, Some(&KEY), now_ms())
+            .await
+            .unwrap()
+    );
+    assert_eq!(w.rows(&db).await, 0);
+}
+
+#[tokio::test]
+async fn a_pool_on_a_device_keeps_at_most_32_accounts() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pc-me", "member").await;
+    let d = w.device(&me, "pc-d").await;
+    w.pool_on(&d, "team").await;
+    let batch = |from: usize, n: usize, complete: bool| {
+        let list: Vec<Value> = (from..from + n)
+            .map(|i| acct(&format!("a{i}"), now_ms()))
+            .collect();
+        let mut f = report("team", json!(list));
+        f["pools"][0]["complete"] = json!(complete);
+        parse(f.as_object().unwrap(), now_ms()).unwrap()
+    };
+    let put = async |r: Report| store(&w.write, &d, &r, Some(&KEY), now_ms()).await.unwrap();
+    for i in 0..4 {
+        put(batch(i * 20, 20, false)).await;
+        assert!(w.rows(&d).await <= 32);
+    }
+    assert_eq!(w.rows(&d).await, 32);
+    assert!(!put(batch(200, 1, false)).await, "새 계정은 받지 않는다");
+    // 꽉 차도 있던 계정의 갱신은 받는다.
+    let mut a = acct("a0", now_ms());
+    a["session"]["usedPercent"] = json!(61);
+    let mut f = report("team", json!([a]));
+    f["pools"][0]["complete"] = json!(false);
+    assert!(put(parse(f.as_object().unwrap(), now_ms()).unwrap()).await);
+    let pct: f64 = sqlx::query_scalar(
+        "select (limits->'session'->>'usedPercent')::float8 from provider_usage where account_ref = 'a0'",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!(pct, 61.0);
+    // 끝까지 읽은 목록이면 빠진 계정의 자리에 새 계정이 모두 들어간다.
+    put(batch(100, 32, true)).await;
+    let (n, new): (i64, i64) = sqlx::query_as(
+        "select count(*), count(*) filter (where substr(account_ref, 2)::int between 100 and 131) from provider_usage",
+    )
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    assert_eq!((n, new), (32, 32));
+    // 동시에 와도 넘지 않는다.
+    put(batch(100, 20, true)).await;
+    let more: Vec<Report> = (0..4).map(|i| batch(300 + i * 12, 12, false)).collect();
+    let now = now_ms();
+    let all = futures_util::future::join_all(
+        more.iter().map(|r| store(&w.write, &d, r, Some(&KEY), now)),
+    )
+    .await;
+    assert!(all.iter().all(Result::is_ok));
+    assert_eq!(w.rows(&d).await, 32);
+}
+
+#[tokio::test]
+async fn replacing_a_device_keeps_its_upload_switch() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pr-me", "member").await;
+    let (off, on) = (w.device(&me, "pr-off").await, w.device(&me, "pr-on").await);
+    let (s, _, _) = w
+        .call(
+            Method::PUT,
+            &format!("/operators/{off}/usage-upload"),
+            "s-pr-me",
+            &[],
+            r#"{"enabled":false}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    for (old, want) in [(&off, false), (&on, true)] {
+        let (_, c, _) = w
+            .call(
+                Method::POST,
+                "/operators/register-codes",
+                "s-pr-me",
+                &[],
+                "{}",
+            )
+            .await;
+        let body = json!({"code": c["code"], "name": "pr-new", "replaces": old}).to_string();
+        let (s, v, _) = w
+            .call(Method::POST, "/operators/claim", "", &[], &body)
+            .await;
+        assert_eq!(
+            (s, &v["replaced"]["operatorId"]),
+            (StatusCode::OK, &json!(old))
+        );
+        let new = v["operator"]["id"].as_str().unwrap();
+        let upload: bool =
+            sqlx::query_scalar("select usage_upload from operator where id = $1::uuid")
+                .bind(new)
+                .fetch_one(&w.admin)
+                .await
+                .unwrap();
+        assert_eq!(upload, want);
+        w.pool_on(new, "team").await;
+        assert_eq!(
+            w.send(new, "team", json!([acct("a1", now_ms())])).await,
+            want,
+            "꺼진 채면 올라온 값을 받지 않는다"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_way_a_device_ends_removes_its_rows() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pe-me", "member").await;
+    let mut ds = vec![];
+    for n in ["pe-del", "pe-old", "pe-acct", "pe-keep"] {
+        let owner = if n == "pe-keep" {
+            w.human("pe-other", "member").await
+        } else {
+            me.clone()
+        };
+        let d = w.device(&owner, n).await;
+        w.pool_on(&d, "team").await;
+        w.send(&d, "team", json!([acct("a1", now_ms())])).await;
+        assert_eq!(w.rows(&d).await, 1);
+        ds.push(d);
+    }
+    // 1) 기기 삭제
+    let (s, _, _) = w
+        .call(
+            Method::DELETE,
+            &format!("/operators/{}", ds[0]),
+            "s-pe-me",
+            &[],
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(w.rows(&ds[0]).await, 0);
+    assert!(
+        !w.send(&ds[0], "team", json!([acct("a1", now_ms())])).await,
+        "폐기된 기기는 다시 쓰지 못한다"
+    );
+    // 2) 다시 등록하며 교체
+    let (_, c, _) = w
+        .call(
+            Method::POST,
+            "/operators/register-codes",
+            "s-pe-me",
+            &[],
+            "{}",
+        )
+        .await;
+    let body = json!({"code": c["code"], "name": "pe-new", "replaces": ds[1]}).to_string();
+    let (s, v, _) = w
+        .call(Method::POST, "/operators/claim", "", &[], &body)
+        .await;
+    assert_eq!(
+        (s, &v["replaced"]["operatorId"]),
+        (StatusCode::OK, &json!(ds[1]))
+    );
+    assert_eq!(w.rows(&ds[1]).await, 0);
+    // 3) 계정 삭제
+    assert_eq!(w.rows(&ds[2]).await, 1);
+    // 이 시험 역할에는 계정 삭제의 권한이 없어 관리 연결로 부른다.
+    assert!(matches!(
+        delete_human_account(&w.admin, &me).await.unwrap(),
+        Outcome::Deleted { .. }
+    ));
+    assert_eq!(w.rows(&ds[2]).await, 0);
+    assert_eq!(w.rows(&ds[3]).await, 1, "남의 기기는 그대로다");
+}
+
+#[tokio::test]
+async fn an_old_reading_ends_seven_days_after_it_was_read() {
+    let Some(w) = world().await else { return };
+    let me = w.human("pk-me", "member").await;
+    let d = w.device(&me, "pk-d").await;
+    w.pool_on(&d, "team").await;
+    let (now, min) = (now_ms(), 60_000);
+    let accounts = json!([
+        acct("old", now - KEEP_MS + min),
+        {"account": "never", "label": LABEL, "error": "timeout"},
+        acct("future", now + KEEP_MS),
+    ]);
+    assert!(w.send_at(&d, "team", accounts.clone(), now).await);
+    assert_eq!(w.rows(&d).await, 3);
+    // 같은 값을 계속 올려도 읽은 때부터 센다.
+    w.send_at(&d, "team", accounts.clone(), now + 2 * min).await;
+    let left: Vec<String> = sqlx::query_scalar("select account_ref from provider_usage order by 1")
+        .fetch_all(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(left, ["future", "never"]);
+
+    // 올라오지 않아도 정리가 지운다. 지우는 일이 늦어도 읽기에는 나오지 않는다.
+    sqlx::query("update provider_usage set read_at = read_at - interval '8 days', first_seen_at = first_seen_at - interval '8 days'")
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    let (_, v, _) = w.mine("s-pk-me").await;
+    assert_eq!(v["devices"][0]["pools"][0]["accounts"], json!([]));
+    assert_eq!(prune(&w.write).await.unwrap(), 2);
+    // 한 번도 못 읽은 계정은 이름이 비고, 다시 올려도 이름이 돌아오지 않는다.
+    w.send(&d, "team", json!([{"account": "never", "label": LABEL}]))
+        .await;
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("select account_ref, label from provider_usage")
+            .fetch_all(&w.admin)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("never".to_owned(), None)]);
+}
+
+#[tokio::test]
+async fn the_socket_takes_reports_and_tells_the_switch() {
+    let Some(w) = world().await else { return };
+    let me = w.human("ps-me", "member").await;
+    let d = w.device(&me, "ps-d").await;
+    w.pool_on(&d, "team").await;
+    let mut shared = w.core.hub.subscribe_frames();
+    let mut req = format!("{}/operator", w.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", "Bearer hkop_ps-d".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(req).await.unwrap().0;
+    // 일꾼이 권한을 보고 줄을 열 때까지 잠깐 둔다.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut say = async |v: Value| ws.send(Message::Text(v.to_string().into())).await.unwrap();
+    say(json!({"type": "hello", "usageReport": true})).await;
+    let mut big = report("team", json!([acct("big", now_ms())]));
+    big["pad"] = json!("x".repeat(70_000));
+    say(big).await;
+    say(report("team", json!([acct("a1", now_ms())]))).await;
+    let mut got = 0;
+    for _ in 0..50 {
+        got = w.rows(&d).await;
+        if got > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got, 1);
+    let who: String = sqlx::query_scalar("select account_ref from provider_usage")
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(who, "a1", "너무 큰 프레임은 버린다");
+    // 공용 줄에는 hello 만 지나갔다.
+    while let Ok((_, f)) = shared.try_recv() {
+        assert_ne!(f["type"], "usage.report");
+    }
+    let (_, v, _) = w.mine("s-ps-me").await;
+    assert_eq!(
+        (&v["devices"][0]["online"], &v["devices"][0]["canReport"]),
+        (&json!(true), &json!(true))
+    );
+
+    let (s, _, _) = w
+        .call(
+            Method::PUT,
+            &format!("/operators/{d}/usage-upload"),
+            "s-ps-me",
+            &[],
+            r#"{"enabled":false}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let seen = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut seen = vec![];
+        while let Some(Ok(m)) = ws.next().await {
+            if let Message::Text(t) = m {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "usage.upload" {
+                    seen.push(v["enabled"].as_bool().unwrap());
+                    if seen.last() == Some(&false) {
+                        break;
+                    }
+                }
+            }
+        }
+        seen
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen, [true, false], "붙을 때의 값, 그다음 끈 값");
+}
