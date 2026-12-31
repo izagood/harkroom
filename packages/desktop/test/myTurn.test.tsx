@@ -213,6 +213,16 @@ describe('같은 요청으로 묶인 카드 — 스레드에서', () => {
     expect(box.textContent).not.toContain('어제 배포한');
     expect(box.textContent).toContain('7일 허락: 스레드 3곳에 모두 적용된다');
     expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    // 버튼과 같은 순서 — 좁은 허락, 7일 허락, 거절.
+    expect([...box.querySelectorAll('[data-testid^="reach-"]')].map((x) => (x as HTMLElement).dataset.testid)).toEqual(['reach-here', 'reach-wide', 'reach-deny']);
+  });
+
+  it('보이지 않는 문자뿐인 이름은 없는 이름이다 — 글자 없는 링크를 두지 않는다', () => {
+    const blank = { manual: '\u202e\u200b', agent: '\u2066' };
+    expect(within(also([ROOT], [row({ id: ROOT, body: '\u200b', threadTitle: blank })])).getByRole('link').textContent).toBe('1곳');
+    cleanup();
+    // 다음 이름이 있으면 그것을 쓴다.
+    expect(within(also([ROOT], [row({ id: ROOT, body: '글', threadTitle: { ...blank, agent: '배포\u202e 뒤 점검' } })])).getByRole('link').textContent).toBe('배포 뒤 점검');
   });
 
   it('이름을 모르는 스레드가 하나면 「1곳」에 링크를 걸고, 여럿이면 수만 적는다', () => {
