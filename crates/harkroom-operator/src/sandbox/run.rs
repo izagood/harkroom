@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::filter;
 use super::guard::{self, Guard, GuardError, Pin};
@@ -16,6 +17,9 @@ use super::plan::{HOME, Plan, PlanError};
 
 /// `bwrap` 을 찾는 자리. `PATH` 는 보지 않는다 — 턴이 바꿀 수 있는 값이다.
 const BWRAP: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"];
+
+/// 죽일 때 `bwrap` 이 안쪽의 번호를 말하기를 기다리는 시간. 보통 몇 ms 안에 온다.
+const KILL_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub enum BoxError {
@@ -92,6 +96,8 @@ fn sealed(content: &[u8]) -> io::Result<OwnedFd> {
 pub struct Running {
     pub child: Child,
     status: File,
+    /// `status` 에서 이미 읽은 것.
+    said: Vec<u8>,
     guard: Option<Guard>,
 }
 
@@ -129,6 +135,7 @@ pub fn start(
         Ok((child, status)) => Ok(Running {
             child,
             status,
+            said: Vec::new(),
             guard,
         }),
         Err(e) => {
@@ -252,18 +259,80 @@ fn launch(
     Ok((child, File::from(OwnedFd::from(status_r))))
 }
 
+/// `pid` 가 아직 `parent` 의 자식이면 죽인다. 번호가 다시 쓰였어도 남의 프로세스는 건드리지 않는다.
+fn kill_child_of(parent: u32, pid: libc::pid_t) {
+    // SAFETY: 숫자 인자뿐이다.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: 방금 받은 fd 이고 다른 주인이 없다.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+    let mine = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        // 이름에 괄호와 빈칸이 들 수 있어 마지막 `)` 뒤에서 센다: 상태, 부모.
+        s.rsplit(')')
+            .next()
+            .and_then(|t| t.split_whitespace().nth(1))
+            == Some(&*parent.to_string())
+    });
+    if mine {
+        // SAFETY: 살아 있는 fd 이고, 세 번째 인자는 비울 수 있다.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+    }
+}
+
 impl Running {
-    /// 하위 저장소가 너무 많아 다 묶지 못했는가.
+    /// 하위 저장소 가운데 묶지 못한 것이 있는가.
     pub fn partial(&self) -> bool {
         self.guard.as_ref().is_some_and(|g| g.partial)
+    }
+
+    /// 상자를 죽인다. 거두기([`Running::wait`]) 전에만 부른다.
+    ///
+    /// 막 뜨는 `bwrap` 은 자신만 죽이면 안쪽 프로세스가 살아남을 수 있다. 안쪽의 번호를 받아 함께 죽인다.
+    pub fn kill(&mut self) {
+        let end = Instant::now() + KILL_WAIT;
+        while !self.said.contains(&b'\n') && Instant::now() < end {
+            let mut p = libc::pollfd {
+                fd: self.status.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
+            if unsafe { libc::poll(&mut p, 1, 50) } <= 0 {
+                continue;
+            }
+            let mut buf = [0u8; 512];
+            match self.status.read(&mut buf) {
+                Ok(n) if n > 0 => self.said.extend_from_slice(&buf[..n]),
+                // 안쪽을 만들지 못하고 끝났다.
+                _ => break,
+            }
+        }
+        let first = self.said.split(|b| *b == b'\n').next().unwrap_or_default();
+        if let Some(inner) = serde_json::from_slice::<serde_json::Value>(first)
+            .ok()
+            .and_then(|v| v["child-pid"].as_i64())
+        {
+            kill_child_of(self.child.id(), inner as libc::pid_t);
+        }
+        let _ = self.child.kill();
     }
 
     /// 끝난 코드. 상자를 정리한 뒤 돌아온다. 명령이 시작도 못 했으면 [`BoxError::NotStarted`].
     pub fn wait(mut self) -> Result<i32, BoxError> {
         let waited = self.child.wait();
         // 쓰는 쪽은 `bwrap` 뿐이라 끝난 뒤에는 바로 끝까지 읽힌다.
-        let mut text = String::new();
-        let _ = self.status.read_to_string(&mut text);
+        let _ = self.status.read_to_end(&mut self.said);
+        let text = String::from_utf8_lossy(&self.said).into_owned();
         if let Some(g) = self.guard.take() {
             g.finish()?;
         }
@@ -304,10 +373,12 @@ pub fn probe(state: &Path) -> Result<(), BoxError> {
 }
 
 /// 대소문자만 다른 보호 이름을 옮긴다. 이번 턴에 새로 생긴 것(`known` 에 없는 것)만, 상자 안에서, 덮지 않고. 옮긴 이름을 돌려준다.
+/// `stop` 이 서면 남은 것은 두고 돌아온다.
 pub fn move_case_variants(
     plan: &Plan,
     state: &Path,
     known: &std::collections::BTreeSet<String>,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<String>, BoxError> {
     if plan.read_only {
         return Ok(Vec::new());
@@ -320,6 +391,9 @@ pub fn move_case_variants(
     for name in &fresh {
         let from = format!("./{name}");
         for n in 0..20 {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(moved);
+            }
             let to = match n {
                 0 => format!("./{name}.moved-by-harkroom"),
                 n => format!("./{name}.moved-by-harkroom-{n}"),
