@@ -38,9 +38,25 @@ pub const USAGE_POLL_TICK: Duration = Duration::from_secs(60);
 pub const USAGE_POLL_FIRST_DELAY: Duration = Duration::from_secs(15);
 
 type MeasureFn = Box<dyn Fn(&Path) -> Measured + Send + Sync>;
-type SignInFn = Box<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+type SignInFn = Box<dyn Fn(&Path) -> SignIn + Send + Sync>;
 type NowFn = Box<dyn Fn() -> f64 + Send + Sync>;
 type LogFn = Box<dyn Fn(&str) + Send + Sync>;
+
+/// 그 계정 폴더에 지금 누가 로그인해 있나.
+#[derive(Clone, Default, PartialEq)]
+pub struct SignIn {
+    /// 같은 로그인인지 견줄 값([`read_sign_in_key`]). 못 읽었으면 `None`.
+    pub key: Option<String>,
+    /// 화면에 보일 이름 — 팀 이름, 없으면 메일. `usage.json`·로그에는 적지 않는다.
+    pub label: Option<String>,
+}
+
+/// 이름·메일이 로그에 찍히지 않게 한다.
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignIn(…)")
+    }
+}
 
 /// TS `ClaudeUsageEntry` 한 줄. 키 순서는 TS 가 쓰는 순서(`pool, account, signIn, session, weekly, modelWeekly, readAtMs, error`).
 #[derive(Debug, Clone, PartialEq)]
@@ -106,8 +122,31 @@ impl UsageEntry {
     }
 }
 
+/// 올릴 재료 한 벌(풀 순서대로) — 회차가 끝날 때마다 새로 만든다. `usage_upload` 가 읽는다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoolUsage {
+    pub pool: String,
+    /// 풀 폴더를 끝까지 읽었고 거기 있는 계정이 모두 `accounts` 에 있다.
+    pub complete: bool,
+    pub accounts: Vec<AccountUsage>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct AccountUsage {
+    pub entry: UsageEntry,
+    pub label: Option<String>,
+}
+
+/// 이름·메일이 로그에 찍히지 않게 한다.
+impl std::fmt::Debug for AccountUsage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AccountUsage({})", self.entry.account)
+    }
+}
+
 struct AccountState {
     entry: UsageEntry,
+    label: Option<String>,
     /// 마지막으로 **시도한** 시각(성공·실패 무관). 다음 기한의 기준이다.
     tried_at_ms: f64,
     active: bool,
@@ -263,12 +302,27 @@ impl PollState {
     }
 }
 
+/// 재는 사이 로그인이 바뀐 회차의 실패 꼬리표.
+const SIGN_IN_CHANGED: &str = "sign-in-changed";
+
+/// 풀 폴더를 빠짐없이 읽을 수 있나 — 목록 읽기([`read_layout`])는 못 읽은 것을 조용히 건너뛴다. 하나라도 못 읽으면 「없는 계정」이
+/// 아니라 「모르는 계정」이다.
+fn fully_listed(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    rd.into_iter()
+        .all(|e| e.is_ok_and(|e| fs::metadata(e.path()).is_ok()))
+}
+
 struct Inner {
     opts: PollerOpts,
     /// 한 회차씩만 돈다. 겹쳐 부른 쪽은 이것을 기다렸다 돌아온다.
     run: Mutex<PollState>,
     stop: Mutex<bool>,
     wake: Condvar,
+    /// 마지막 회차의 결과. 첫 회차가 끝나기 전에는 `None` — `run` 은 재는 동안(45초까지) 잡혀 있어 따로 둔다.
+    published: Mutex<Option<Vec<PoolUsage>>>,
 }
 
 /// TS `ClaudeUsagePoller`. 복제는 같은 폴러를 가리킨다.
@@ -282,7 +336,17 @@ impl ClaudeUsagePoller {
             run: Mutex::new(PollState::default()),
             stop: Mutex::new(false),
             wake: Condvar::new(),
+            published: Mutex::new(None),
         }))
+    }
+
+    /// 마지막 회차의 결과. 아직 한 번도 돌지 않았으면 `None`.
+    pub fn published(&self) -> Option<Vec<PoolUsage>> {
+        self.0
+            .published
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 기한이 된 계정을 재고 파일을 쓴다. 앞 회차가 돌고 있으면 새로 돌지 않고 그것이 끝나기를 기다린다
@@ -360,48 +424,65 @@ impl ClaudeUsagePoller {
         at: f64,
     ) -> AccountState {
         let o = &self.0.opts;
-        let (m, sign_in) = std::thread::scope(|s| {
-            let h = s.spawn(|| (o.read_sign_in)(dir));
-            // 잼 함수가 panic 하면 TS 의 catch 처럼 `network` 실패로 본다.
-            let m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (o.measure)(dir)))
-                .unwrap_or_else(|_| Measured::failed(at, "network"));
-            (m, h.join().ok().flatten())
-        });
-        let entry = match (&m.error, prev) {
-            (Some(err), Some(p)) => UsageEntry {
-                pool: pool.into(),
-                account: account.into(),
-                sign_in: sign_in.or_else(|| p.entry.sign_in.clone()),
-                error: Some(err.clone()),
-                ..p.entry.clone()
-            },
-            (Some(err), None) => UsageEntry {
-                pool: pool.into(),
-                account: account.into(),
-                sign_in,
-                session: None,
-                weekly: None,
-                model_weekly: Vec::new(),
-                read_at_ms: None,
-                error: Some(err.clone()),
-            },
-            (None, _) => UsageEntry {
-                pool: pool.into(),
-                account: account.into(),
-                sign_in,
-                session: m.session.clone(),
-                weekly: m.weekly.clone(),
-                // `extra` 는 지금 모델별 주간 창뿐이다.
-                model_weekly: m
-                    .extra
-                    .clone()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|x| (x.label, x.window))
-                    .collect(),
-                read_at_ms: Some(m.fetched_at_ms),
-                error: None,
-            },
+        // 재기 앞뒤로 로그인을 읽는다 — 재는 사이 다른 계정이 로그인했으면 이 값이 누구 것인지 모른다.
+        let before = (o.read_sign_in)(dir);
+        // 잼 함수가 panic 하면 TS 의 catch 처럼 `network` 실패로 본다.
+        let mut m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (o.measure)(dir)))
+            .unwrap_or_else(|_| Measured::failed(at, "network"));
+        let mut now = (o.read_sign_in)(dir);
+        let mid_switch = before.key != now.key;
+        if mid_switch {
+            m = Measured::failed(at, SIGN_IN_CHANGED);
+            if now.key.is_none() {
+                now = before;
+            }
+        }
+        // 앞 값을 이어도 되는가 — 다른 로그인이면 %와 읽은 때를 **함께** 버린다. 로그인을 못 읽었으면(`None`) 앞 로그인의
+        // 것으로 남겨 둔다: 그래야 그다음에 온 다른 로그인을 알아챈다. 앞 로그인을 몰랐으면 같은 계정이라 할 수 없어 버린다.
+        let prev = prev.filter(|p| now.key.is_none() || now.key == p.entry.sign_in);
+        let (entry, label) = match (&m.error, prev) {
+            (Some(err), Some(p)) => (
+                UsageEntry {
+                    pool: pool.into(),
+                    account: account.into(),
+                    error: Some(err.clone()),
+                    ..p.entry.clone()
+                },
+                now.label.or_else(|| p.label.clone()),
+            ),
+            (Some(err), None) => (
+                UsageEntry {
+                    pool: pool.into(),
+                    account: account.into(),
+                    sign_in: now.key,
+                    session: None,
+                    weekly: None,
+                    model_weekly: Vec::new(),
+                    read_at_ms: None,
+                    error: Some(err.clone()),
+                },
+                now.label,
+            ),
+            (None, _) => (
+                UsageEntry {
+                    pool: pool.into(),
+                    account: account.into(),
+                    sign_in: now.key,
+                    session: m.session.clone(),
+                    weekly: m.weekly.clone(),
+                    // `extra` 는 지금 모델별 주간 창뿐이다.
+                    model_weekly: m
+                        .extra
+                        .clone()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|x| (x.label, x.window))
+                        .collect(),
+                    read_at_ms: Some(m.fetched_at_ms),
+                    error: None,
+                },
+                now.label,
+            ),
         };
         // 실패는 쓰이는지를 말해 주지 않는다 — 앞 판정을 그대로 둔다.
         let active = if m.error.is_some() {
@@ -411,7 +492,13 @@ impl ClaudeUsagePoller {
         };
         AccountState {
             entry,
-            tried_at_ms: at,
+            label,
+            // 로그인이 바뀌는 중이었으면 기한을 기다리지 않고 다음 회차에 다시 잰다.
+            tried_at_ms: if mid_switch {
+                at - USAGE_POLL_IDLE_MS
+            } else {
+                at
+            },
             active,
         }
     }
@@ -472,6 +559,27 @@ impl ClaudeUsagePoller {
             }
             changed = true;
         }
+        // 파일 쓰기가 실패해도 올릴 재료는 바뀐다.
+        let pools = layout
+            .pools
+            .iter()
+            .map(|(pool, dirs)| {
+                let accounts: Vec<AccountUsage> = dirs
+                    .iter()
+                    .filter_map(|a| st.get(&a.dir))
+                    .map(|s| AccountUsage {
+                        entry: s.entry.clone(),
+                        label: s.label.clone(),
+                    })
+                    .collect();
+                PoolUsage {
+                    pool: pool.clone(),
+                    complete: accounts.len() == dirs.len() && fully_listed(&o.root.join(pool)),
+                    accounts,
+                }
+            })
+            .collect();
+        *self.0.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pools);
         if changed {
             self.write(st, at)?;
         }
@@ -505,17 +613,33 @@ impl ClaudeUsagePoller {
 /// TS `readSignInKey` — "같은 로그인인가"의 비교 키. `.claude.json` 의 `oauthAccount` 의 uuid 둘(조직·계정)을
 /// `org:acct` 로 이어 sha256 한 hex 앞 16자다. 식별자 원문은 파일에 남기지 않는다. 못 읽으면 `None`.
 pub fn read_sign_in_key(config_dir: &Path) -> Option<String> {
-    let raw = fs::read(config_dir.join(".claude.json")).ok()?;
-    let v: Value = serde_json::from_slice(&raw).ok()?;
-    let oa = v.get("oauthAccount")?;
-    let org = oa
-        .get("organizationUuid")?
-        .as_str()
-        .filter(|s| !s.is_empty())?;
-    let acct = oa.get("accountUuid")?.as_str().filter(|s| !s.is_empty())?;
-    let d = ring::digest::digest(&ring::digest::SHA256, format!("{org}:{acct}").as_bytes());
-    let hex: String = d.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    Some(hex[..16].to_string())
+    read_sign_in(config_dir).key
+}
+
+/// 그 계정 폴더의 지금 로그인 — 비교용 값과 화면 이름을 한 번에 읽는다(따로 읽으면 사이에 로그인이 바뀔 수 있다).
+pub fn read_sign_in(config_dir: &Path) -> SignIn {
+    let oauth = fs::read(config_dir.join(".claude.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.get("oauthAccount").cloned())
+        .unwrap_or(Value::Null);
+    let text = |k: &str| {
+        oauth
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let key = text("organizationUuid")
+        .zip(text("accountUuid"))
+        .map(|(org, acct)| {
+            let d = ring::digest::digest(&ring::digest::SHA256, format!("{org}:{acct}").as_bytes());
+            let hex: String = d.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            hex[..16].to_string()
+        });
+    let label = text("organizationName")
+        .or_else(|| text("emailAddress"))
+        .map(|s| s.trim().to_owned());
+    SignIn { key, label }
 }
 
 #[cfg(test)]
