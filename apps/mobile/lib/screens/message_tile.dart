@@ -94,18 +94,20 @@ class MessageTile extends StatelessWidget {
     // 에 서니 훑을 때 잡히고, 이어 말한 줄(머리 없음)에도 같은 규칙이 선다. 띠는 DecoratedBox 의
     // 선이라 자식을 밀지 않는다(데스크톱의 안쪽 그림자와 같다) — 담고 풀 때 아바타·본문이 그대로다.
     final saved = app.isSaved(message.id);
-    final shape = systemLineShape(message);
+    // 「꼭 이 연결로」 때문에 시작하지 않은 턴 — 실패 카드 대신 기록 줄 한 줄(경고색 ✕)로 그린다.
+    final pickStop = turnPickStopText(message, app.accounts, t);
+    final shape = pickStop != null ? SystemLineShape.record : systemLineShape(message);
     // 기록 줄(시스템 줄 C안) — 이름줄·얼굴 없이 아이콘 + 작은 한 줄. 화면 읽기에는 「시스템 알림」 이 먼저 간다(c2).
     if (shape == SystemLineShape.record) {
       // 에이전트 그림 누름 줄은 누른 사람을 앞에 — 「✓ 누른 사람 · 「라벨」 · 방금」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다.
       // 자격 길 줄 중 단계 넘어감(⤵)만 아이콘과 글자에 경고색을 입힌다. ↪↩⤴ 는 흐린 글자(아이콘으로 가른다).
-      final recordColor = switch (systemRecordTone(message)) {
+      final recordColor = switch (pickStop != null ? SystemRecordTone.tier : systemRecordTone(message)) {
         SystemRecordTone.tier => k.warning,
         null => k.fgMuted,
       };
-      final recordBody = message.meta['uiAction'] is Map
+      final recordBody = pickStop ?? (message.meta['uiAction'] is Map
           ? '${app.accounts.containsKey(message.authorId) ? app.displayNameOf(message.authorId) : t.systemAccountUnknown} · $body'
-          : body;
+          : body);
       return Padding(
         key: Key('message-${message.id}'),
         padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 6, HarkroomSize.gutter, 6),
@@ -117,7 +119,7 @@ class MessageTile extends StatelessWidget {
             children: [
               SizedBox(
                 width: HarkroomSize.avatar,
-                child: Text(systemRecordIcon(message), key: Key('system-icon-${message.id}'),
+                child: Text(pickStop != null ? '✕' : systemRecordIcon(message), key: Key('system-icon-${message.id}'),
                     textAlign: TextAlign.center, style: TextStyle(fontSize: HarkroomType.meta, color: recordColor)),
               ),
               const SizedBox(width: 10),

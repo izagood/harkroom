@@ -2096,6 +2096,22 @@ export class ApiClient {
   async setAgentExecCredentialTierGroups(agentId: string, groups: string[][]): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credential-tiers`, { groups });
   }
+  /**
+   * 에이전트의 선호 연결 종류. 이 기능이 꺼진 서버(409)·옛 서버(404)·읽을 수 없는 사람(403)이면 null 이고 화면은 그 칸을 그리지 않는다.
+   */
+  async agentCredentialPreference(agentId: string): Promise<CredentialPreference | null> {
+    try {
+      const r = await this.req<{ kind: CredentialPreferenceKind | null }>('GET', `/exec/agents/${agentId}/credential-preference`);
+      return { kind: r.kind === 'subscription' || r.kind === 'api_key' ? r.kind : null };
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
+  /** 선호 연결 종류를 정하거나(null 이면) 비운다. 그 에이전트의 소유자만. 읽기가 답한 뒤에만 부른다. */
+  async setAgentCredentialPreference(agentId: string, kind: CredentialPreferenceKind | null): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credential-preference`, { kind });
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -2432,6 +2448,11 @@ export class ApiClient {
   }
 }
 
+/** 선호 연결의 종류 — 구독(풀·기기 로그인) 또는 API 키. */
+export type CredentialPreferenceKind = 'subscription' | 'api_key';
+/** 에이전트의 선호 연결. `kind` 가 null 이면 정하지 않은 것이다. */
+export interface CredentialPreference { kind: CredentialPreferenceKind | null }
+
 export type AccountSide = 'company' | 'personal';
 /** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
 export interface ExecCredentialRow {
@@ -2445,9 +2466,9 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
-  /** 실행 자격 화면 개선 P1 — 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null ·
-   *  0 = 로그아웃). `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
-  presence?: { operatorId: string; usable: number | null }[] | null;
+  /** 실행 자격 화면 개선 P1 — 그 풀을 보고한 적 있는 살아 있는 기기마다 `{operatorId, usable, accounts}`(usable = 쓸 수 있는 계정 수 ·
+   *  accounts = 전체 계정 수, 둘 다 보고 전 null). 「그 기기에 지금 있나」는 `poolHolders` 로 본다. `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
+  presence?: { operatorId: string; usable: number | null; accounts?: number | null }[] | null;
   /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
   harness?: string;
   /** 이 에이전트가 이 연결로 일할 때 쓸 모델·effort — 허용 목록에만. null 이면 에이전트 기본, 칸이 없으면 옛 서버다. */
@@ -2455,6 +2476,17 @@ export interface ExecCredentialRow {
   effort?: string | null;
   /** 직접 정한 주소의 키인데 모델을 아직 고르지 않았다 — 고르기 전에는 건너뛴다. */
   needsModel?: boolean;
+}
+
+/** 풀이 **지금 있는** 기기들. 기기는 계정이 0개인 풀을 보고하지 않으므로 `accounts` 0 은 「보고했다가 사라짐」이다 — 로그아웃
+ *  (`usable` 만 0)과 다르다. `presence` 가 없으면(옛 서버·주인 아님) 모름 = null. */
+export function poolHolders(row: Pick<ExecCredentialRow, 'presence'>): NonNullable<ExecCredentialRow['presence']> | null {
+  return row.presence?.filter((p) => p.accounts !== 0) ?? null;
+}
+
+/** 풀이 지금 있는 기기 수. 모르면 null. */
+export function poolHolderCount(row: Pick<ExecCredentialRow, 'presence' | 'presenceDevices'>): number | null {
+  return poolHolders(row)?.length ?? row.presenceDevices ?? null;
 }
 
 /** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */
