@@ -566,6 +566,7 @@ macro_rules! answerable {
 }
 
 /// 자리(`$1` 스레드, `$2` 계정 — 나란한 배열)마다의 사실. `$3` 턴이 뜨기를 기다려 주는 초.
+/// 다른 스레드의 카드(`asks`)는 계정마다 한 번만 읽는다 — 자리마다 읽으면 같은 때에 턴이 몰린 에이전트에서 글 수 × 자리 수만큼 읽는다.
 const SEATS_SQL: &str = concat!(
     "with seat as materialized (select distinct s.t, s.a from unnest($1::uuid[], $2::uuid[]) as s(t, a)), \
      due as materialized ( \
@@ -577,7 +578,18 @@ const SEATS_SQL: &str = concat!(
          from wake w join message m on m.id = w.message_id \
         where w.state in ('pending', 'delivered') and w.created_at > now() - interval '7 days' \
           and not exists (select 1 from secret_turn_lease x where x.agent_id = w.account_id and x.cause_message_id = w.message_id) \
-     ) select jsonb_build_object('thread', s.t, 'who', s.a, \
+     ), last as materialized ( \
+       select s.t, s.a, x.created_at, coalesce(x.ended_at, least(x.expires_at, now())) as over from seat s cross join lateral ( \
+         select y.created_at, y.ended_at, y.expires_at from secret_turn_lease y where y.agent_id = s.a and y.thread_root_id = s.t \
+          order by y.created_at desc limit 1) x \
+     ), asks as materialized ( \
+       select q.author_id as a, coalesce(q.thread_root_id, q.id) as t, q.created_at \
+         from (select a, min(created_at) as lo, max(over) as hi from last group by a) r \
+         join message q on q.author_id = r.a and q.created_at between r.lo and r.hi where ",
+    open_card!(),
+    " and ",
+    answerable!(),
+    ") select jsonb_build_object('thread', s.t, 'who', s.a, \
         'live', exists (select 1 from secret_turn_lease l where l.agent_id = s.a and l.thread_root_id = s.t and l.ended_at is null and l.expires_at > now()), \
         'fresh', coalesce(c.fresh, false) or coalesce(b.just, false), 'unstarted', coalesce(c.old, false), \
         'booked', coalesce(b.booked, false), 'overdue', coalesce(b.overdue, false), \
@@ -592,11 +604,8 @@ const SEATS_SQL: &str = concat!(
           or exists (select 1 from message q where q.thread_root_id = s.t and q.author_id = s.a and q.deleted_at is null \
                        and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedReason' = 'expired' \
                        and (q.meta->'ask'->>'closedAt')::timestamptz > coalesce(l.over, '-infinity'))), \
-        'card_elsewhere', l.id is not null and exists (select 1 from message q where q.author_id = s.a and ",
-    open_card!(),
-    " and q.created_at between l.created_at and l.over and coalesce(q.thread_root_id, q.id) <> s.t and ",
-    answerable!(),
-    "), 'turn_end', extract(epoch from l.over)::int8, 'spoke', f.at is not null, 'failed', coalesce(f.failed, false), \
+        'card_elsewhere', exists (select 1 from asks q where q.a = s.a and q.created_at between l.created_at and l.over and q.t <> s.t), \
+        'turn_end', extract(epoch from l.over)::int8, 'spoke', f.at is not null, 'failed', coalesce(f.failed, false), \
         'human_after', f.at is not null and exists (select 1 from message y join account ya on ya.id = y.author_id and ya.kind = 'human' \
              where y.thread_root_id = s.t and y.kind = 'user' and y.deleted_at is null and y.created_at > f.at), \
         'handed', (select count(*) from team_delegation d join team_delegation_item i on i.delegation_id = d.id and i.outcome is null \
@@ -608,8 +617,7 @@ const SEATS_SQL: &str = concat!(
               bool_or(not quota and wake_at <= now() - make_interval(secs => $3)) as overdue, \
               min(created_at) filter (where quota) as quota_at, max(wake_at) filter (where quota) as quota_until \
          from due where due.a = s.a and (due.t = s.t or lower(due.r) = s.t::text)) b on true \
-       left join lateral (select x.agent_id as id, x.created_at, coalesce(x.ended_at, least(x.expires_at, now())) as over \
-         from secret_turn_lease x where x.agent_id = s.a and x.thread_root_id = s.t order by x.created_at desc limit 1) l on true \
+       left join last l on l.a = s.a and l.t = s.t \
        left join lateral (select q.created_at as at, q.meta->>'kind' = 'failure' as failed from message q \
          where q.thread_root_id = s.t and q.author_id = s.a and q.kind = 'user' and q.deleted_at is null and q.created_at >= coalesce(l.created_at, '-infinity') \
          order by q.seq desc limit 1) f on true \
