@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { Translate } from '../../i18n';
-import type { AccountSide, ExecCredentialRow } from '../../lib/api';
+import { poolHolders, type AccountSide, type ExecCredentialRow } from '../../lib/api';
 import { hasOperatorLocalSurface, listLocalAgents } from '../../lib/operatorLocal';
 import { operatorNameOf } from '../../lib/operatorName';
 import { getController } from '../../state/controller';
@@ -45,12 +45,12 @@ export function deviceNames(devices: readonly PoolDevice[], thisDeviceId: string
 }
 
 /** 서버 풀 줄 하나의 `presence[]` → 기기 칩. 계정 수 0 = 풀은 있는데 로그인된 계정이 없다. 보고 전(null)은 있음으로 친다(고르기와 같다).
+ * 그 기기에서 사라진 풀은 싣지 않는다 — 로그인해서 풀리는 일이 아니다.
  * `presence` 가 없으면(옛 서버·주인 아님) 모름 = `null`. */
 export function poolDevicesOf(row: ExecCredentialRow, names: ReadonlyMap<string, string>): PoolDevice[] | null {
-  if (!row.presence) return null;
-  return row.presence.map((p) => (p.usable === 0
+  return poolHolders(row)?.map((p) => (p.usable === 0
     ? { operatorId: p.operatorId, name: names.get(p.operatorId) ?? '', state: 'loggedOut', reason: 'logged_out' }
-    : { operatorId: p.operatorId, name: names.get(p.operatorId) ?? '', state: 'present' }));
+    : { operatorId: p.operatorId, name: names.get(p.operatorId) ?? '', state: 'present' })) ?? null;
 }
 
 /**

@@ -239,12 +239,16 @@ pub struct LineRow {
     pub presence: Option<Vec<PresenceRow>>,
 }
 
-/// 있음 한 줄 — (그 줄, 그 기기). `usable` = 그 기기에서 쓸 수 있는 계정 수(보고 전이면 `None`, 0 이면 로그아웃).
+/// 있음 한 줄 — (그 줄, 그 기기). `usable` = 그 기기에서 쓸 수 있는 계정 수(보고 전이면 `None`, 0 이면 로그아웃) ·
+/// `capacity` = 전체 계정 수. 기기는 계정이 0개인 풀을 보고하지 않으므로 `capacity` 0 은 보고에서 빠졌다는 표지다
+/// ([`super::operator_pools::PRESENCE_ABSENT_SQL`]) — 로그아웃이 아니라 그 기기에 없는 것이다.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PresenceRow {
     pub operator_id: String,
     pub usable: Option<i32>,
+    #[serde(default)]
+    pub capacity: Option<i32>,
 }
 
 /// [`STATUS_SQL`] 한 덩이.
@@ -431,7 +435,7 @@ pub fn presence_sql(base: &str) -> String {
                 "{op}'credOwner', c.owner_account_id, \
           'credOwnerAdded', coalesce(c.owner_account_id is not null and a.added_by = c.owner_account_id, false), \
           'presence', case when c.kind = 'pool' then coalesce((select json_agg(json_build_object(\
-               'operatorId', p.operator_id, 'usable', p.usable) order by p.operator_id) \
+               'operatorId', p.operator_id, 'usable', p.usable, 'capacity', p.capacity) order by p.operator_id) \
              from credential_presence p join operator po on po.id = p.operator_id and po.revoked_at is null \
             where p.credential_id = c.id), '[]'::json) end, "
             ),
@@ -525,6 +529,7 @@ pub fn usable_on(
                 .presence
                 .as_deref()
                 .and_then(|ps| ps.iter().find(|p| p.operator_id == d.id))
+                .filter(|p| p.capacity != Some(0))
             else {
                 return Err(Why::NoPool);
             };
@@ -1128,6 +1133,7 @@ mod tests {
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(2),
+                capacity: None,
             }]),
             ..line("pool")
         };
@@ -1145,15 +1151,26 @@ mod tests {
         unknown.presence = Some(vec![PresenceRow {
             operator_id: D1.into(),
             usable: None,
+            capacity: None,
         }]);
         assert_eq!(usable_on(&m, &unknown, &mine, true), Ok(()));
         let mut out = p.clone();
         out.presence = Some(vec![PresenceRow {
             operator_id: D1.into(),
             usable: Some(0),
+            capacity: None,
         }]);
         assert_eq!(usable_on(&m, &out, &mine, true), Err(Why::LoggedOut));
         assert_eq!(state_of(usable_on(&m, &out, &mine, true)), "loggedOut");
+        // 보고에서 빠진 풀(계정 0개)은 로그아웃이 아니라 없음이다.
+        let mut away = p.clone();
+        away.presence = Some(vec![PresenceRow {
+            operator_id: D1.into(),
+            usable: Some(0),
+            capacity: Some(0),
+        }]);
+        assert_eq!(usable_on(&m, &away, &mine, true), Err(Why::NoPool));
+        assert_eq!(state_of(usable_on(&m, &away, &mine, true)), "absent");
         // 기기 주인 ≠ 줄 주인이면 있음 보고가 있어도 못 쓴다.
         let foreign = DeviceRow {
             owner: Some(OTHER.into()),
@@ -1198,6 +1215,7 @@ mod tests {
             presence: Some(vec![PresenceRow {
                 operator_id: D1.into(),
                 usable: Some(1),
+                capacity: None,
             }]),
             ..line("pool")
         };
@@ -1384,6 +1402,7 @@ mod tests {
                     .map(|d| PresenceRow {
                         operator_id: (*d).into(),
                         usable: Some(1),
+                        capacity: None,
                     })
                     .collect(),
             ),

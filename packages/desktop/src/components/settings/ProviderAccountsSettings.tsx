@@ -465,7 +465,7 @@ function RemotePool({ row, tag, devices, board, onLogin }: { row: ExecCredential
     <div className="mb-4 rounded-card border border-border bg-surface-raised">
       <SettingRow testId={`ai-remote-${row.id}`}
         label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span>{tag}<Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag></span>}
-        note={<>{t('aiConn.remote')}{on && ` ${on.length > 0 ? t('aiConn.devices', { names: deviceNames(on, devices.thisDeviceId, t) }) : t('aiConn.remoteNone')}`}</>}
+        note={on?.length === 0 ? t('aiConn.remoteNone') : <>{t('aiConn.remote')}{on && ` ${t('aiConn.devices', { names: deviceNames(on, devices.thisDeviceId, t) })}`}</>}
         below={below}>
         <RowActions>
           {needsLogin && <Mark kind="attention">{t('aiConn.needsLogin')}</Mark>}
