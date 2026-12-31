@@ -210,8 +210,64 @@ pub async fn sync_ask_mirrors(
             return Ok(());
         };
     for (id, author) in rows {
+        restate_same_request(conn, label, &id, root_id, &ask).await;
         wake_asker(conn, label, author.as_deref(), &actor, &id, reason).await;
         announce_updated(conn, &id).await?;
     }
     Ok(())
+}
+
+/// 같은 요청이 다른 스레드의 카드에서 기다린다는 줄(`permissionMirror.sameRequest`)의 본문. 이 줄을 따로 그리지 않는 앱(폰·옛 데스크톱)은 본문을
+/// 그대로 보이므로 결과가 나면 본문도 바꾼다. 채널 전체에 통하는 승인만 「허락됨」이다 — 한 턴짜리는 이 스레드에 통하지 않는다.
+pub fn same_request_line(
+    root: &str,
+    target: &str,
+    answered: Option<&str>,
+    closed: Option<&str>,
+) -> String {
+    use super::permission_card::STANDING_OPTION_IDS;
+    let state = match (answered, closed) {
+        (Some(o), _) if STANDING_OPTION_IDS.contains(&o) => format!("✓ 허락됨 · `{target}`"),
+        (Some("deny"), _) => format!("✗ 거절됨 · `{target}`"),
+        (Some(_), _) => format!("다른 스레드에만 허락됨. 여기서는 다시 묻는다 · `{target}`"),
+        (None, Some("expired")) => format!("시간이 지나 닫힘 · `{target}`"),
+        (None, Some(_)) => format!("카드가 닫힘 · `{target}`"),
+        (None, None) => format!("`{target}` 허락을 다른 스레드의 카드에서 기다린다"),
+    };
+    format!("{state}\nharkroom://message/{root}")
+}
+
+/// [`same_request_line`] 으로 본문을 맞춘다. 본문을 고칠 권한이 없는 역할이거나 실패하면 기록만 한다 — 답과 깨움은 그대로다.
+async fn restate_same_request(
+    conn: &mut PgConnection,
+    label: &str,
+    id: &str,
+    root: &str,
+    ask: &Value,
+) {
+    let r: Result<(), sqlx::Error> = async {
+        let target: Option<Option<String>> = sqlx::query_scalar(
+            "select meta->'permissionMirror'->>'target' from message \
+              where id = $1::uuid and meta->'permissionMirror'->>'sameRequest' = 'true'",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(target) = target.flatten() else {
+            return Ok(());
+        };
+        let s = |k: &str| ask.get(k).and_then(Value::as_str);
+        let body = same_request_line(root, &target, s("answeredWith"), s("closedReason"));
+        let mut sp = conn.begin().await?;
+        sqlx::query("update message set body = $2 where id = $1::uuid")
+            .bind(id)
+            .bind(body)
+            .execute(&mut *sp)
+            .await?;
+        sp.commit().await
+    }
+    .await;
+    if let Err(e) = r {
+        eprintln!("{label}: same-request line {id} not restated: {e}");
+    }
 }

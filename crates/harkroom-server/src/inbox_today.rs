@@ -137,6 +137,10 @@ fn ok_json(v: &Value) -> Response {
 /// 여기서도 같은 나이로 거른다 — sweep 이 돌기 전·밀린 사이에도 목록이 같은 답을 낸다.
 pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE_AFTER;
 
+/// 「못 한 일」의 만료된 허락(`lapsed`) — 허락을 기다리다 시한이 지나 닫혔고 그 뒤로 일이 이어지지 않은 것. 에이전트가 끝났다고 보고하거나, 사람이
+/// 그 스레드에 쓰거나, 그 에이전트가 다시 청하거나, 스레드가 돌거나 끝나면 빠진다. 에이전트의 보통 글로는 빠지지 않는다(만료를 알리는 글이
+/// 그 줄을 지우지 않게).
+///
 /// 열린 것의 재료 — `$1` 계정(uuid), `$2` 사람인가. `counts` 면 진행·대기 스레드 수를 세는 줄까지 낸다.
 ///
 /// 계정의 인박스를 `message` 와 **통째로 잇지 않는다**(글이 쌓일수록 느려지고, 앱이 30초마다 부른다). 필요한 것만 짚는다:
@@ -194,6 +198,40 @@ fn open_ctes(counts: bool) -> String {
       join channel c on c.id = pr.channel_id
      where ac.owner_account_id = $1::uuid and pr.status = 'pending' and pr.expires_at > now()
        and {vis}
+  ), lapsed_at as (
+    select pr.id, pr.card_message_id, pr.thread_root_id, pr.channel_id, pr.agent_id, pr.kind, pr.target, pr.reason, pr.expires_at
+      from permission_request pr
+      join agent_config ac on ac.account_id = pr.agent_id
+      join channel c on c.id = pr.channel_id
+     where ac.owner_account_id = $1::uuid and pr.status = 'expired' and pr.card_message_id is not null
+       and pr.expires_at > now() - interval '{blocked_age}'
+       and {vis}
+  ), lapsed as (
+    select l.* from (
+      select * from lapsed_at
+      union all
+      select a.id, w.id, w.thread_root_id, a.channel_id, a.agent_id, a.kind, a.target, a.reason, a.expires_at
+        from lapsed_at a join message w on w.meta->'ask'->>'mirrorOf' = a.card_message_id::text
+       where w.meta->'permissionMirror'->>'sameRequest' = 'true' and w.author_id = a.agent_id
+         and w.channel_id = a.channel_id and w.thread_root_id is not null and w.deleted_at is null
+    ) l
+     where (l.expires_at < now() - interval '1 hour'
+         or (exists (select 1 from wake k where k.message_id = l.card_message_id and k.account_id = l.agent_id)
+           and not exists (select 1 from wake k where k.message_id = l.card_message_id and k.account_id = l.agent_id
+                             and k.state in ('pending', 'delivered'))))
+       and not exists (
+         select 1 from permission_request n
+          where n.agent_id = l.agent_id and n.thread_root_id = l.thread_root_id
+            and n.id <> l.id and n.created_at >= l.expires_at - interval '1 day')
+       and not exists (
+         select 1 from message x join account xa on xa.id = x.author_id
+          where x.thread_root_id = l.thread_root_id and x.deleted_at is null and x.created_at > l.expires_at
+            and (xa.kind = 'human' or (x.author_id = l.agent_id and (x.meta->>'kind' = 'report'
+                  or x.meta->'permissionMirror'->>'sameRequest' = 'true'))))
+       and not exists (
+         select 1 from thread_status ts
+          where ts.root_id = l.thread_root_id and ts.status in ('done', 'running', 'received'))
+       and l.thread_root_id not in (select root from fails)
   ), known as materialized (
     select root from asks union select root from fails
   ), cand as materialized (
@@ -254,6 +292,12 @@ fn open_rows_sql(counts: bool) -> &'static str {
               p.kind, p.reason, p.id
          from perms p
          left join message pm on pm.id = p.card_message_id and pm.channel_id = p.channel_id and pm.deleted_at is null
+       union all
+       select 'lapsed', l.card_message_id, l.thread_root_id, l.channel_id, l.agent_id, l.expires_at, null,
+              left(coalesce(case when l.kind in ('secret', 'api', 'setting') then
+                (select split_part(m.body, chr(10), 1) from message m where m.id = l.card_message_id) end, l.target), {TEXT_MAX}),
+              l.kind, l.reason, l.id
+         from lapsed l
        union all
        select 'st', null, s.root_id, m.channel_id, m.author_id, s.updated_at, null,
               left(coalesce(s.reason, ''), {TEXT_MAX}), s.status, null, null
@@ -356,8 +400,9 @@ pub async fn open_body(
         .bind(human)
         .fetch_all(&mut *conn)
         .await?;
+    let going = going_threads(&mut conn, &rows).await;
     drop(conn);
-    let mut body = build_open(&rows, seen.as_ref(), &cards);
+    let mut body = build_open(&rows, seen.as_ref(), &cards, going.as_ref());
     if let Some(items) = body["items"].as_array_mut() {
         let mut conn = pool.acquire().await?;
         attach_threads(&mut conn, items).await?;
@@ -379,6 +424,11 @@ async fn attach_threads(
         .iter()
         .filter_map(|i| i["threadRootId"].as_str().map(str::to_owned))
         .collect();
+    for i in items.iter() {
+        for t in i["alsoThreads"].as_array().into_iter().flatten() {
+            roots.extend(t["threadRootId"].as_str().map(str::to_owned));
+        }
+    }
     roots.sort_unstable();
     roots.dedup();
     if roots.is_empty() {
@@ -395,14 +445,14 @@ async fn attach_threads(
     .await?;
     let heads: std::collections::HashMap<String, Head> =
         got.into_iter().map(|h| (h.0.clone(), h)).collect();
-    for i in items {
-        let Some((_, channel, excerpt, agent, manual)) =
+    let put = |i: &mut Value, channel: &Value| {
+        let Some((_, at, excerpt, agent, manual)) =
             i["threadRootId"].as_str().and_then(|r| heads.get(r))
         else {
-            continue;
+            return;
         };
-        if i["channelId"] != json!(channel) {
-            continue;
+        if *channel != json!(at) {
+            return;
         }
         i["threadExcerpt"] = json!(excerpt);
         if agent.is_some() || manual.is_some() {
@@ -411,6 +461,18 @@ async fn attach_threads(
                 manual: manual.clone(),
             }
             .to_json();
+        }
+    };
+    for i in items {
+        let channel = i["channelId"].clone();
+        put(i, &channel);
+        for t in i
+            .get_mut("alsoThreads")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            put(t, &channel);
         }
     }
     Ok(())
@@ -425,7 +487,10 @@ async fn attach_can_invoke(
     items: &mut [Value],
 ) -> Result<(), sqlx::Error> {
     use crate::core::invoke_gate::{Ctx, Via, has_reply_grant, invoke_facts, may_invoke};
-    let is_fail = |i: &Value| i["kind"] == "blocked" && i.get("failure").is_some();
+    let is_fail = |i: &Value| {
+        i["kind"] == "blocked"
+            && (i.get("failure").is_some() || i.get("lapsedPermission").is_some())
+    };
     let mut agents: Vec<String> = items
         .iter()
         .filter(|i| is_fail(i))
@@ -502,7 +567,77 @@ fn ask_options(meta: &Value) -> Value {
 /// 카드 글 id → 본 때(epoch 밀리초).
 type SeenCards = std::collections::HashMap<String, i64>;
 
-fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards) -> Value {
+/// 카드에 적힌, 같은 요청으로 기다리는 다른 스레드들([`crate::core::mcp::one_card`] 가 적는다).
+fn also_threads(meta: &Value) -> Vec<String> {
+    meta.pointer("/permissionRequest/alsoThreads")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// 일이 이어지고 있는 스레드 — 도는 턴·걸어 둔 예약·끝나지 않은 위임·아직 시작하지 않은 부름 가운데 하나가 있다(허락을 청한
+/// 에이전트의 것이 아니어도 센다). 열린 카드가 있는 스레드의
+/// `thread_status` 는 늘 `my-turn` 이라 이것을 가르지 못한다. $1 스레드들 $2 허브 TTL 초.
+const GOING_SQL: &str = "select t.id::text from unnest($1::uuid[]) t(id) \
+     where exists (select 1 from agent_session_live s join relay_hub h on h.hub_epoch = s.hub_epoch \
+                    where s.thread_root_id = t.id and h.seen_at > now() - make_interval(secs => $2)) \
+        or exists (select 1 from agent_wake w join message m on m.id = w.message_id \
+                    where coalesce(m.thread_root_id, m.id) = t.id and w.fired_at is null and w.canceled_at is null) \
+        or exists (select 1 from message m where m.thread_root_id = t.id and m.deleted_at is null \
+                      and m.meta->>'kind' = 'delegation' and jsonb_typeof(m.meta->'delegation'->'open') = 'array' \
+                      and jsonb_array_length(m.meta->'delegation'->'open') > 0) \
+        or exists (select 1 from message m join wake w on w.message_id = m.id \
+                    where (m.id = t.id or m.thread_root_id = t.id) and w.state in ('pending', 'delivered'))";
+
+/// 허락 카드가 선 스레드 가운데 [`GOING_SQL`]. 못 읽으면 `None` — 화면은 멈췄는지 모르는 허락을 접지 않는다.
+async fn going_threads(
+    conn: &mut sqlx::PgConnection,
+    rows: &[OpenRow],
+) -> Option<std::collections::HashSet<String>> {
+    let mut roots: Vec<String> = vec![];
+    for r in rows.iter().filter(|r| r.0 == "perm") {
+        roots.push(r.2.clone());
+        if let Some(m) = r.8.as_deref().and_then(|m| serde_json::from_str(m).ok()) {
+            roots.extend(also_threads(&m));
+        }
+    }
+    if roots.is_empty() {
+        return Some(Default::default());
+    }
+    match sqlx::query_scalar::<_, String>(GOING_SQL)
+        .bind(&roots)
+        .bind(crate::core::relay_live::RELAY_HUB_TTL_SEC as f64)
+        .fetch_all(conn)
+        .await
+    {
+        Ok(v) => Some(v.into_iter().collect()),
+        Err(e) => {
+            eprintln!(
+                "inbox today: cannot tell which threads still run ({})",
+                crate::db_trace::kind(&e)
+            );
+            None
+        }
+    }
+}
+
+/// 200개에서 자를 때 먼저 남길 차례 — 내가 정할 것(질문·일이 멈췄거나 모르는 허락), 못 한 일, 일이 도는 허락.
+fn keep_rank(item: &Value) -> u8 {
+    match (item["kind"].as_str(), &item["stopped"]) {
+        (Some("permission"), Value::Bool(false)) => 2,
+        (Some("blocked"), _) => 1,
+        _ => 0,
+    }
+}
+
+fn build_open(
+    rows: &[OpenRow],
+    seen: Option<&(String, i64)>,
+    cards: &SeenCards,
+    going: Option<&std::collections::HashSet<String>>,
+) -> Value {
     let mut status_by_root = std::collections::HashMap::new();
     let (mut running, mut waiting) = (0, 0);
     for r in rows.iter().filter(|r| r.0 == "st") {
@@ -518,7 +653,7 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
     let asks: Vec<&OpenRow> = rows.iter().filter(|r| r.0 == "ask").collect();
     let fail_roots: std::collections::HashSet<&str> = rows
         .iter()
-        .filter(|r| r.0 == "fail")
+        .filter(|r| r.0 == "fail" || r.0 == "lapsed")
         .map(|r| r.2.as_str())
         .collect();
     // (정렬 열쇠, 줄)
@@ -583,6 +718,17 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
             o.insert("permissionRequestId".into(), json!(r.12));
             push_base(&mut o);
             o.insert("reason".into(), json!(r.11));
+            // 같은 요청으로 이 카드를 기다리는 다른 스레드(같은 채널). 제목은 [`attach_threads`] 가 단다.
+            let also = also_threads(&meta);
+            // 이 허락 말고는 도는 일이 없는 스레드가 하나라도 있나. 잴 수 없었으면 칸이 없다(모름).
+            if let Some(g) = going {
+                let stopped = !g.contains(root) || also.iter().any(|t| !g.contains(t));
+                o.insert("stopped".into(), json!(stopped));
+            }
+            if !also.is_empty() {
+                let list: Vec<Value> = also.iter().map(|t| json!({ "threadRootId": t })).collect();
+                o.insert("alsoThreads".into(), json!(list));
+            }
             if let Some((card, options)) = permission_card(&meta) {
                 o.insert("permissionRequest".into(), card);
                 o.insert("permissionOptions".into(), options);
@@ -596,7 +742,7 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
                 },
             );
         } else {
-            let mid = if k == "fail" {
+            let mid = if k == "fail" || k == "lapsed" {
                 id.clone()
             } else {
                 Some(root.clone())
@@ -605,6 +751,12 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
             o.insert("kind".into(), json!("blocked"));
             o.insert("messageId".into(), json!(mid));
             push_base(&mut o);
+            if k == "lapsed" {
+                o.insert(
+                    "lapsedPermission".into(),
+                    json!({ "kind": r.10, "reason": r.11 }),
+                );
+            }
             if k == "fail" {
                 // `code` 가 없는 실패(에이전트가 글로만 적은 것)는 null 이다.
                 let f = &meta["failure"];
@@ -630,6 +782,11 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
     }
     sort_newest_first(&mut items);
     let truncated = items.len() > TODAY_OPEN_MAX;
+    if truncated {
+        items.sort_by_key(|x| keep_rank(&x.2));
+        items.truncate(TODAY_OPEN_MAX);
+        sort_newest_first(&mut items);
+    }
     let items: Vec<Value> = items
         .into_iter()
         .take(TODAY_OPEN_MAX)
@@ -644,7 +801,7 @@ fn build_open(rows: &[OpenRow], seen: Option<&(String, i64)>, cards: &SeenCards)
 }
 
 /// My turn 순서: **최신순**(createdAt 내림차순, 같으면 messageId ?? threadRootId 내림차순).
-/// 200개(`TODAY_OPEN_MAX`)에서 자를 때 남는 것이 **가장 새 카드**여야 한다 — 오름차순으로 자르면
+/// 200개(`TODAY_OPEN_MAX`)에서 자를 때는 [`keep_rank`] 차례로 남기고, 같은 차례 안에서는 남는 것이 **가장 새 카드**여야 한다 — 오름차순으로 자르면
 /// 카드가 쌓인 사람에게 새 카드가 안 보인다(소유자 2026-12-02 「최신순 기본」). 두 칸 모두 자리 고정
 /// 꼴(ISO·uuid)이라 바이트 순서가 시각·글자 순서와 같다.
 fn sort_newest_first<T>(items: &mut [(String, String, T)]) {
@@ -1177,7 +1334,7 @@ mod tests {
                 json!({ "kind": "ask", "ask": ask, "mergeDenial": { "repo": "o/r", "number": 1 } }),
             ),
         ];
-        let out = build_open(&rows, None, &SeenCards::new());
+        let out = build_open(&rows, None, &SeenCards::new(), None);
         let item = |id: &str| {
             out["items"]
                 .as_array()
