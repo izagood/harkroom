@@ -28,6 +28,7 @@ import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
+import { sameRequestOf } from './SameRequest';
 import { A2uiView } from './A2uiView';
 import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
 import { useElsewhereState } from '../lib/elsewhereStates';
@@ -51,7 +52,7 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { credRouteBody, systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -225,7 +226,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   const settingAsk = readSettingAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
   // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
-  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? ''
+    : credRouteBody(message, bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t));
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
@@ -267,6 +269,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
+  /** 설정을 바꾸거나 되돌린 줄 — 「기록」이 그 묶음의 변경 기록을 연다. */
+  const settingChange = isSystem ? message.meta.settingChange as { batchId?: unknown } | null | undefined : null;
+  const settingBatch = typeof settingChange?.batchId === 'string' ? settingChange.batchId : null;
   /**
    * 스킬 제안 알림에서 승인 화면으로 가는 진입점(#311 요구 5).
    *
@@ -916,6 +921,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
+                  {settingBatch && onOpenSettings && <>{' · '}<button type="button" data-testid="setting-change-open"
+                    className="text-link underline underline-offset-2" onClick={() => onOpenSettings('setting-changes', settingBatch)}>{t('settingChanges.open')}</button></>}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
                   {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
                     /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
@@ -1309,7 +1316,8 @@ function AudienceBadge({ message }: { message: MessageRow }) {
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const ask = readAskMeta(message.meta);
   const toHandle = useActiveStore((s) => (ask?.to.kind === 'account' ? s.accounts[ask.to.accountId]?.handle ?? null : null));
-  if (!ask || !isAskOpen(ask)) return null;
+  // 다른 스레드의 카드를 기다리는 줄은 여기서 정할 수 없다.
+  if (!ask || !isAskOpen(ask) || sameRequestOf(message.meta)) return null;
 
   const forMe = ask.to.kind === 'human' ? myId != null : ask.to.accountId === myId;
   // 화살표는 문구가 진다 — **방향을 말하는 기호**라 이름과 떨어지면 뜻을 잃는다.

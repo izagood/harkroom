@@ -333,6 +333,13 @@ describe('toolScope', () => {
 
 // 「정확한 명령」(H②·H③a, 스레드 8769dbf7): 서버 승인·오퍼레이터 해시·hook 이 같은 판정·정규형·파일 목록을 쓴다.
 describe('validateExactCommand', () => {
+  it('앞뒤에서는 셸도 버리는 글자만 뗀다', () => {
+    const cmd = `kubectl ${KC} get pods`;
+    expect(validateExactCommand(`\t${cmd} \n`)).toMatchObject({ ok: true });
+    for (const c of [`${cmd}\u2028`, `\u00a0${cmd}`, `${cmd}\ufeff`]) expect(validateExactCommand(c), JSON.stringify(c)).toEqual({ ok: false, code: 'bad_chars' });
+    expect(validateExactCommand(`${cmd}\r`)).toEqual({ ok: false, code: 'shell_syntax' });
+  });
+
   const KC = '--kubeconfig /tmp/rc.kubeconfig --context rc';
   const HK = '--kubeconfig /k --kube-context c';
   it('공백만 정규화하고 셸 문법·따옴표·접두·env 앞붙임은 받지 않는다', () => {

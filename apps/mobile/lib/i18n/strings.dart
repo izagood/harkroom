@@ -24,6 +24,76 @@ abstract class Strings {
   /// 앱 이름. **번역하지 않는다** — 고유명사다([i18nAllowSameAsEnglish] 참고).
   String get appName;
 
+  // ── AI 사용량(designer 시안 v6 ⑦ 문구 표) ──────────────────────────────
+  String get usageTitle;
+  String usageSubtitle(int n, int m);
+  String get usageSubtitleLoading;
+  String get usageSubtitleNotice;
+  String usageReadAt(String time);
+  String get usageStatusAvailable;
+  String get usageStatusNear;
+  String get usageStatusFull;
+  String get usageStatusSignedOut;
+  String get usageStatusStale;
+  String get usageStatusUnknown;
+  String get usageUploadOff;
+  String usageUntil(String time);
+  String usagePoolAvailable(int m, int n);
+  String usageDeviceOffline(String device);
+  String usageOfflineBand(String device, String time);
+  String usageOnlyOn(String device);
+  String usageSameAs(String pool);
+  String usageDeviceOff(String device);
+  String get usageLimitSession;
+  String get usageLimitWeekly;
+  String usageLimitModel(String model);
+  String get usageReset;
+  String get usageResetWaiting;
+  String usageResetsAt(String time);
+  String get usageResetUnknown;
+  String usageSignInAgain(String device);
+  String get usageNoReading;
+  String usageUpdateDevice(String device);
+  String usageUploadsOnReconnect(String device);
+  String usageReadFailed(String reason);
+  String usageLastReadFailed(String reason);
+  String usageReadBy(String list);
+  String usageAccountCount(int n);
+  String get usageTurnOnHint;
+  String get usageUnnamed;
+  String usageYesterday(String time);
+  String usageExpand(String name);
+  String usageCollapse(String name);
+  String get usageEmpty;
+  String get usageEmptyHint;
+  String get usageLoadFailed;
+  String get usageUnsupported;
+  String get usageFailSignedOut;
+  String get usageFailRateLimited;
+  String get usageFailTimeout;
+  String get usageFailNetwork;
+  String get usageFailUnsupported;
+  String get usageFailOther;
+  String get usageNoticeTitle;
+  String get usageNoticeLead;
+  String get usageNoticeWhat;
+  String get usageNoticeWhatBody;
+  String get usageNoticeWho;
+  String get usageNoticeWhoBody;
+  String get usageNoticeDevices;
+  String get usageNoticeDevicesBody;
+  String usageNoticeDevicesOn(String devices);
+  String usageNoticeDevicesOff(String devices);
+  String get usageNoticeOff;
+  String get usageNoticeOffBody;
+  String get usageNoticeOffWhere;
+  String get usageNoticeConfirm;
+  String get usageNoticeSaving;
+  String usageNoticeFailed(String reason);
+  String get usageNoticeFailNetwork;
+  String get usageNoticeFailServer;
+  String get usageNoticeDone;
+
   // ── 연결 화면 ────────────────────────────────────────────────────────
   /// 서버 주소를 받는 화면의 제목.
   String get connectTitle;
@@ -172,6 +242,15 @@ abstract class Strings {
   String get settingAskOff;
   String get settingAskSpeaksAsMe;
   String get settingAskAutomationDeleteNote;
+  String settingAskTitleDeleteSkill(String agent, String name);
+  String get settingAskWhySkillTools;
+  String get settingAskWhySkillFlagged;
+  String get settingAskActionSkillCreated;
+  String get settingAskActionSkillUpdated;
+  String get settingAskActionSkillDeleted;
+  String get settingAskFieldSkillBody;
+  String get settingAskConfirmsSkill;
+  String get settingAskSkillDeleteNote;
   /// 자동화 시작 조건 — 데스크톱 `automations.trigger.*` 와 같은 문장이다.
   String automationTriggerDaily(String at);
   String automationTriggerWeekly(String days, String at);
@@ -538,6 +617,13 @@ abstract class Strings {
 
   /// 권한 카드(W4 위임장).
   String get permDeny;
+
+  /// 같은 요청이 여러 스레드에서 기다릴 때 — 버튼마다 어디까지 적용되나(데스크톱 `sameRequest.*`). [button] 은 그 카드의 버튼 이름.
+  String permReachAll(String button, int count);
+  String permReachHere(String button, int others);
+  String get permAlsoWaiting;
+  String permAlsoUnnamed(int count);
+  String permAlsoPlaces(int count);
 
   /// 권한 카드(W4 위임장).
   String get permOnceOperatorPicks;
@@ -952,8 +1038,8 @@ abstract class Strings {
   /// 에이전트 탭(S7) 묶음: 지금 도는 턴.
   String get agentsRunning;
 
-  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수.
-  String agentsRunningCount(int agents, int turns);
+  /// 그 묶음 머리에 붙는 수: 에이전트 수 · 건수 · 스레드 수.
+  String agentsRunningCount(int agents, int turns, int threads);
 
   /// 에이전트 탭의 화면 읽기 이름 — 돌고 있는 일의 수를 함께 말한다(에이전트 수가 아니다).
   String tabAgentsWorking(int count);
@@ -964,20 +1050,32 @@ abstract class Strings {
   /// 에이전트 탭 묶음: 스스로 걸어 둔 다음 깨움.
   String get agentsWaiting;
 
+  /// 그 묶음 머리 — 받아 둔 예약의 수를 함께 적는다.
+  String agentsWaitingCount(int count);
+
+  /// 예약이 1분 안일 때.
+  String get agentsWakeSoon;
+
+  /// 돌기 시작한 지 1분이 안 됐을 때 — 줄 끝의 좁은 칸이라 짧게 적는다.
+  String get agentsUnderMinute;
+
+  /// 스레드 제목 자리: 읽는 중 · 못 읽음 · 읽었지만 제목이 될 글이 없음 · 스레드를 모르는 일.
+  String get agentsTitleLoading;
+  String get agentsTitleMissing;
+  String get agentsTitleNone;
+  String get agentsNoThread;
+
   /// 에이전트 탭 묶음: 이 커뮤니티의 에이전트 전부.
   String get agentsAll;
 
   /// 도는 턴이 없을 때.
   String get agentsNoneRunning;
 
-  /// 도는 턴이 있는지 못 읽었거나 끊겼을 때 — 「없다」와 가른다.
-  String get agentsRunningUnknown;
-
-  /// 에이전트 상태를 못 읽었을 때.
+  /// 묶음 하나를 못 읽었거나 끊겼을 때 — 「없다」와 가른다. 무엇을 못 읽었는지는 묶음 머리가 말한다.
   String get agentsLoadFailed;
 
-  /// 내 에이전트 표시(owned).
-  String get agentsMine;
+  /// 한 번 읽은 묶음을 다시 읽지 못했을 때 머리 옆에 — 아래 줄은 앞에 읽은 것이다.
+  String get agentsStale;
 
   /// 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereWorkLines`). 데스크톱 `elsewhere.*` 와 같은 말.
   String get elsewhereWorking;
@@ -1959,6 +2057,22 @@ abstract class Strings {
   /// 모델 지정(서버 079): 스레드 지정은 다음 턴부터다.
   String get modelNextTurn;
 
+  /// 스레드에서 연결의 모델 고르기 — 데스크톱 `lineModel.thread.*` 와 같은 말이다.
+  String get modelLineLabel;
+  String get modelLineAny;
+  String get modelLineNow;
+  String get modelLineAnyNote;
+  String get modelLineKeeps;
+  String get modelLineResetOnly;
+  String get modelLineResetKeeps;
+  String get modelLineTier;
+  String get modelLinePick;
+  String get modelLineFirst;
+  String get modelLineOwnerOnly;
+  String get modelLineCost;
+  String get modelLineFailed;
+  String get modelLineLocal;
+
   /// 모델 지정(서버 079): 지정을 푼다.
   String get modelReset;
 
@@ -2348,6 +2462,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideByListUnnamed': s.permDecideByListUnnamed,
       'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
       'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permReachAll': s.permReachAll('x', 2),
+      'permReachHere': s.permReachHere('x', 2),
+      'permAlsoWaiting': s.permAlsoWaiting,
+      'permAlsoUnnamed': s.permAlsoUnnamed(2),
+      'permAlsoPlaces': s.permAlsoPlaces(2),
       'permWorkRow': s.permWorkRow,
       'permWorkApplies': s.permWorkApplies,
       'permWorkUntilRow': s.permWorkUntilRow,
@@ -2547,15 +2666,21 @@ Map<String, String> stringsToMap(Strings s) => {
       'tabDms': s.tabDms,
       'tabAgents': s.tabAgents,
       'agentsRunning': s.agentsRunning,
-      'agentsRunningCount': s.agentsRunningCount(2, 3),
+      'agentsRunningCount': s.agentsRunningCount(2, 3, 2),
       'tabAgentsWorking': s.tabAgentsWorking(2),
       'tabAgentsUnknown': s.tabAgentsUnknown,
       'agentsWaiting': s.agentsWaiting,
+      'agentsWaitingCount': s.agentsWaitingCount(3),
+      'agentsWakeSoon': s.agentsWakeSoon,
+      'agentsUnderMinute': s.agentsUnderMinute,
+      'agentsTitleLoading': s.agentsTitleLoading,
+      'agentsTitleMissing': s.agentsTitleMissing,
+      'agentsTitleNone': s.agentsTitleNone,
+      'agentsNoThread': s.agentsNoThread,
       'agentsAll': s.agentsAll,
       'agentsNoneRunning': s.agentsNoneRunning,
-      'agentsRunningUnknown': s.agentsRunningUnknown,
       'agentsLoadFailed': s.agentsLoadFailed,
-      'agentsMine': s.agentsMine,
+      'agentsStale': s.agentsStale,
       'elsewhereWorking': s.elsewhereWorking,
       'elsewhereBlocked': s.elsewhereBlocked,
       'elsewhereHidden': s.elsewhereHidden,
@@ -2630,6 +2755,74 @@ Map<String, String> stringsToMap(Strings s) => {
       'savedUndo': s.savedUndo,
       'savedSaveFailed': s.savedSaveFailed,
       'savedActionFailed': s.savedActionFailed,
+      'usageTitle': s.usageTitle,
+      'usageSubtitle': s.usageSubtitle(2, 1),
+      'usageSubtitleLoading': s.usageSubtitleLoading,
+      'usageSubtitleNotice': s.usageSubtitleNotice,
+      'usageReadAt': s.usageReadAt('x'),
+      'usageStatusAvailable': s.usageStatusAvailable,
+      'usageStatusNear': s.usageStatusNear,
+      'usageStatusFull': s.usageStatusFull,
+      'usageStatusSignedOut': s.usageStatusSignedOut,
+      'usageStatusStale': s.usageStatusStale,
+      'usageStatusUnknown': s.usageStatusUnknown,
+      'usageUploadOff': s.usageUploadOff,
+      'usageUntil': s.usageUntil('x'),
+      'usagePoolAvailable': s.usagePoolAvailable(1, 2),
+      'usageDeviceOffline': s.usageDeviceOffline('x'),
+      'usageOfflineBand': s.usageOfflineBand('d', 't'),
+      'usageOnlyOn': s.usageOnlyOn('x'),
+      'usageSameAs': s.usageSameAs('x'),
+      'usageDeviceOff': s.usageDeviceOff('x'),
+      'usageLimitSession': s.usageLimitSession,
+      'usageLimitWeekly': s.usageLimitWeekly,
+      'usageLimitModel': s.usageLimitModel('x'),
+      'usageReset': s.usageReset,
+      'usageResetWaiting': s.usageResetWaiting,
+      'usageResetsAt': s.usageResetsAt('x'),
+      'usageResetUnknown': s.usageResetUnknown,
+      'usageSignInAgain': s.usageSignInAgain('x'),
+      'usageNoReading': s.usageNoReading,
+      'usageUpdateDevice': s.usageUpdateDevice('x'),
+      'usageUploadsOnReconnect': s.usageUploadsOnReconnect('x'),
+      'usageReadFailed': s.usageReadFailed('x'),
+      'usageLastReadFailed': s.usageLastReadFailed('x'),
+      'usageReadBy': s.usageReadBy('x'),
+      'usageAccountCount': s.usageAccountCount(2),
+      'usageTurnOnHint': s.usageTurnOnHint,
+      'usageUnnamed': s.usageUnnamed,
+      'usageYesterday': s.usageYesterday('x'),
+      'usageExpand': s.usageExpand('x'),
+      'usageCollapse': s.usageCollapse('x'),
+      'usageEmpty': s.usageEmpty,
+      'usageEmptyHint': s.usageEmptyHint,
+      'usageLoadFailed': s.usageLoadFailed,
+      'usageUnsupported': s.usageUnsupported,
+      'usageFailSignedOut': s.usageFailSignedOut,
+      'usageFailRateLimited': s.usageFailRateLimited,
+      'usageFailTimeout': s.usageFailTimeout,
+      'usageFailNetwork': s.usageFailNetwork,
+      'usageFailUnsupported': s.usageFailUnsupported,
+      'usageFailOther': s.usageFailOther,
+      'usageNoticeTitle': s.usageNoticeTitle,
+      'usageNoticeLead': s.usageNoticeLead,
+      'usageNoticeWhat': s.usageNoticeWhat,
+      'usageNoticeWhatBody': s.usageNoticeWhatBody,
+      'usageNoticeWho': s.usageNoticeWho,
+      'usageNoticeWhoBody': s.usageNoticeWhoBody,
+      'usageNoticeDevices': s.usageNoticeDevices,
+      'usageNoticeDevicesBody': s.usageNoticeDevicesBody,
+      'usageNoticeDevicesOn': s.usageNoticeDevicesOn('x'),
+      'usageNoticeDevicesOff': s.usageNoticeDevicesOff('x'),
+      'usageNoticeOff': s.usageNoticeOff,
+      'usageNoticeOffBody': s.usageNoticeOffBody,
+      'usageNoticeOffWhere': s.usageNoticeOffWhere,
+      'usageNoticeConfirm': s.usageNoticeConfirm,
+      'usageNoticeSaving': s.usageNoticeSaving,
+      'usageNoticeFailed': s.usageNoticeFailed('x'),
+      'usageNoticeFailNetwork': s.usageNoticeFailNetwork,
+      'usageNoticeFailServer': s.usageNoticeFailServer,
+      'usageNoticeDone': s.usageNoticeDone,
       'savedTitle': s.savedTitle,
       'savedTabOpen': s.savedTabOpen,
       'savedTabDone': s.savedTabDone,
@@ -2826,6 +3019,20 @@ Map<String, String> stringsToMap(Strings s) => {
       'modelHarnessDefault': s.modelHarnessDefault,
       'modelCostNote': s.modelCostNote,
       'modelNextTurn': s.modelNextTurn,
+      'modelLineLabel': s.modelLineLabel,
+      'modelLineAny': s.modelLineAny,
+      'modelLineNow': s.modelLineNow,
+      'modelLineAnyNote': s.modelLineAnyNote,
+      'modelLineKeeps': s.modelLineKeeps,
+      'modelLineResetOnly': s.modelLineResetOnly,
+      'modelLineResetKeeps': s.modelLineResetKeeps,
+      'modelLineTier': s.modelLineTier,
+      'modelLinePick': s.modelLinePick,
+      'modelLineFirst': s.modelLineFirst,
+      'modelLineOwnerOnly': s.modelLineOwnerOnly,
+      'modelLineCost': s.modelLineCost,
+      'modelLineFailed': s.modelLineFailed,
+      'modelLineLocal': s.modelLineLocal,
       'modelReset': s.modelReset,
       'modelApply': s.modelApply,
       'modelCustom': s.modelCustom,
@@ -3258,6 +3465,15 @@ Map<String, String> stringsToMap(Strings s) => {
       'settingAskOff': s.settingAskOff,
       'settingAskSpeaksAsMe': s.settingAskSpeaksAsMe,
       'settingAskAutomationDeleteNote': s.settingAskAutomationDeleteNote,
+      'settingAskTitleDeleteSkill': s.settingAskTitleDeleteSkill('a', 'n'),
+      'settingAskWhySkillTools': s.settingAskWhySkillTools,
+      'settingAskWhySkillFlagged': s.settingAskWhySkillFlagged,
+      'settingAskActionSkillCreated': s.settingAskActionSkillCreated,
+      'settingAskActionSkillUpdated': s.settingAskActionSkillUpdated,
+      'settingAskActionSkillDeleted': s.settingAskActionSkillDeleted,
+      'settingAskFieldSkillBody': s.settingAskFieldSkillBody,
+      'settingAskConfirmsSkill': s.settingAskConfirmsSkill,
+      'settingAskSkillDeleteNote': s.settingAskSkillDeleteNote,
       'automationTriggerDaily': s.automationTriggerDaily('a'),
       'automationTriggerWeekly': s.automationTriggerWeekly('d', 'a'),
       'automationTriggerMonthly': s.automationTriggerMonthly(1, 'a'),

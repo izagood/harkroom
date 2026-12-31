@@ -126,7 +126,7 @@ pub fn permission_section(p: &PermissionOpts<'_>) -> Vec<String> {
             &mut out,
             &[
                 "- **이 턴에서는 접두 규칙(`…:*`)이 열리지 않는다.** 셸은 `Bash(<명령 전체>)` 로 **그 명령 그대로** 청하고, 승인된 뒤에도 글자 하나 바꾸지 않고 친다.",
-                "- **셸 도구가 안 보이면 그 자체가 거절이다.** 치려고 하지 말고 바로 `permission.request`(`kind: \"tool\"`, `rule: \"Bash(<명령 전체>)\"`)로 청한 뒤, 청했다고 스레드에 한 줄 남기고 멈춘다.",
+                "- **셸 도구가 안 보이면 그 자체가 거절이다.** 치려고 하지 말고 바로 `permission.request`(`kind: \"tool\"`, `rule: \"Bash(<명령 전체>)\"`)로 청한다. 셸 없이 할 수 있는 나머지 일은 아래 「청한 뒤에는」 줄대로 계속한다.",
                 "- **승인으로 다시 깨어났으면 도구 목록을 새로 본다.** 승인된 명령이 있으면 셸 도구가 이번 턴부터 보인다 — 앞 턴의 「셸 도구 없음」은 승인 전 이야기이니, 그 명령을 승인된 글자 그대로 바로 친다.",
             ],
         );
@@ -147,7 +147,8 @@ pub fn permission_section(p: &PermissionOpts<'_>) -> Vec<String> {
     push_all(
         &mut out,
         &[
-            "- 청한 뒤에는 **이 턴에서 다시 시도하지 마라** — 적용은 다음 턴부터다. 카드를 세웠다고 스레드에 한 줄 남기고 끝낸다.",
+            "- 청한 뒤에는 **이 턴에서 다시 시도하지 마라** — 적용은 다음 턴부터다. **그 답이 필요 없는 나머지 일은 계속하고**, 더 할 일이 없으면 무엇이 카드를 기다리는지 스레드에 한 줄 남기고 끝낸다.",
+            "  막힌 일을 다른 도구나 다른 에이전트로 돌아서 하지 않는다. 막힌 일이 남았으면 `message.report` 로 끝났다고 닫지 않는다.",
             "  소유자가 카드에서 승인하면 그 답이 너를 다시 깨우고, 그 턴에는 규칙이 붙어 있으니 그때 다시 시도한다. 거절이면 멈춘다.",
             "- 승인은 청한 이 에이전트에게, 이 채널에서(위임·예약으로 뜬 턴 포함), 7일 간다 — 다른 에이전트에게는 열리지 않는다. 소유자가 \"그 권한 거둬\"라고 하면 `permission.revoke`(같은 kind·rule/repo·channelId)로 내려놓는다. `not_found` 면 `reason` 이 까닭이다. 내 규칙 목록은 `grant.list` 의 `toolRules` 다.",
         ],
@@ -345,8 +346,9 @@ fn memory_usage_lines(has_map: bool) -> Vec<String> {
             "**정리하는 법** — 정리하라는 요청을 받았거나 `<memory-index>` 머리에 정리 신호가 보이면:",
             "① `memory.lease`(acquire)로 정리 임대를 잡는다 — 다른 턴이 들고 있으면 물러난다. ② `memory.audit` 으로",
             "후보(안 쓰임·비슷한 이름·비슷한 본문·곧 밀려날 journal·오래 안 고친 것·큰 것)를 받아 **하나씩 읽고** 판단한다",
-            "(`truncated` 면 고친 뒤 다시 audit). ③ 같은 주제 여럿은 `memory.merge`(into·from·value·kind) **한 번**으로 합친다 —",
-            "set 과 지우기를 따로 하면 그 사이 다른 턴이 고친다. ④ 안 쓰는 것 같으면 **지우지 말고 `memory.archive`** 로",
+            "(`truncated` 면 고친 뒤 다시 audit). ③ 같은 주제 여럿은 `memory.merge`(into·from·value·kind·ifUpdatedAt) **한 번**으로 합친다 —",
+            "set 과 지우기를 따로 하면 그 사이 다른 턴이 고친다. `ifUpdatedAt` 은 `{slug: updatedAt}` 꼴로, 있는 into 와 from 전부를 `memory.get` 으로 읽은 그 `updatedAt` 이다(새 이름인 into 는 뺀다).",
+            "④ 안 쓰는 것 같으면 **지우지 말고 `memory.archive`** 로",
             "보관한다 — 목록·recall·200 상한에서 빠지고 `memory.unarchive` 로 돌아온다. ⑤ 잘못 고쳤으면 `memory.revisions` →",
             "`memory.restore`. ⑥ 끝나면 임대를 놓고(release) 무엇을 바꿨는지 보고한다.",
             "",

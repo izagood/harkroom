@@ -1,0 +1,469 @@
+/// 내 모든 기기의 AI 구독 사용량(`GET /accounts/me/provider-usage`) — 응답 읽기와, 화면이 그릴 모양으로 합치는 규칙.
+///
+/// 기기가 보낸 값은 꾸밀 수 있다. 화면에 **글자로만** 그리고 다른 판단(계정 고르기·권한)에 쓰지 않는다. 이름에는 메일이 올 수
+/// 있으므로 로그·파일에 남기지 않는다 — 앱 상태(메모리)에만 있고 세션이 바뀌면 비운다.
+library;
+
+/// 읽은 지 이보다 오래되면 「옛 값」이다.
+const Duration usageStaleAfter = Duration(minutes: 30);
+
+/// 어느 한도든 이만큼 차면 「곧 참」이다.
+const double usageNearPercent = 90;
+
+String? _text(Object? v) => v is String && v.trim().isNotEmpty ? v.trim() : null;
+DateTime? _time(Object? v) => v is String ? DateTime.tryParse(v) : null;
+Map<String, Object?>? _map(Object? v) => v is Map ? Map<String, Object?>.from(v) : null;
+Iterable<Map<String, Object?>> _maps(Object? v) => v is List ? v.map(_map).nonNulls : const [];
+
+enum UsageLimitKind { session, weekly, model }
+
+/// 한도 하나. [resetsAt] 이 비면 초기화 시각을 모르는 것이다 — %는 그대로 믿는다.
+class UsageLimit {
+  const UsageLimit({required this.kind, required this.percent, this.resetsAt, this.model});
+
+  final UsageLimitKind kind;
+  final double percent;
+  final DateTime? resetsAt;
+
+  /// 모델별 한도의 모델 이름([UsageLimitKind.model]).
+  final String? model;
+
+  /// 초기화 시각이 **지났을 때만** 참이다. 시각을 모르는 것은 지난 것이 아니다.
+  bool isReset(DateTime now) => resetsAt != null && !resetsAt!.isAfter(now);
+
+  static UsageLimit? _parse(Object? v, UsageLimitKind kind) {
+    final o = _map(v);
+    final pct = o?['usedPercent'];
+    if (o == null || pct is! num || !pct.isFinite) return null;
+    final model = _text(o['label']);
+    if (kind == UsageLimitKind.model && model == null) return null;
+    return UsageLimit(
+      kind: kind,
+      percent: pct.toDouble().clamp(0, 100),
+      resetsAt: _time(o['resetsAt']),
+      model: model,
+    );
+  }
+}
+
+class UsageAccount {
+  const UsageAccount({required this.account, this.label, this.sameGroup, this.limits = const [], this.failure, this.readAt});
+
+  /// 기기 안의 계정 자리 이름. 화면에는 쓰지 않는다.
+  final String account;
+
+  /// 팀 이름, 없으면 메일. 서버가 이름을 풀지 못하면 빈다.
+  final String? label;
+
+  /// 같은 구독이면 같은 번호. 이 응답 안에서만 뜻이 있다. 비면 같은지 모른다.
+  final int? sameGroup;
+  final List<UsageLimit> limits;
+
+  /// 마지막 읽기가 실패한 까닭(서버가 정한 낱말).
+  final String? failure;
+  final DateTime? readAt;
+
+  static UsageAccount? fromJson(Map<String, Object?> o) {
+    final account = _text(o['account']);
+    if (account == null) return null;
+    final limits = _map(o['limits']);
+    final group = o['sameGroup'];
+    return UsageAccount(
+      account: account,
+      label: _text(o['label']),
+      sameGroup: group is int ? group : null,
+      limits: [
+        ?UsageLimit._parse(limits?['session'], UsageLimitKind.session),
+        ?UsageLimit._parse(limits?['weekly'], UsageLimitKind.weekly),
+        for (final m in _maps(limits?['modelWeekly'])) ?UsageLimit._parse(m, UsageLimitKind.model),
+      ],
+      failure: _text(o['failure']),
+      readAt: _time(o['readAt']),
+    );
+  }
+}
+
+class UsagePool {
+  const UsagePool({required this.credentialId, required this.pool, this.accountCount, this.accounts = const []});
+
+  final String credentialId;
+  final String pool;
+  final int? accountCount;
+  final List<UsageAccount> accounts;
+
+  static UsagePool? fromJson(Map<String, Object?> o) {
+    final id = _text(o['credentialId']);
+    final name = _text(o['pool']);
+    if (id == null || name == null) return null;
+    final count = o['accountCount'];
+    return UsagePool(
+      credentialId: id,
+      pool: name,
+      accountCount: count is int ? count : null,
+      accounts: _maps(o['accounts']).map(UsageAccount.fromJson).nonNulls.toList(growable: false),
+    );
+  }
+}
+
+class UsageDevice {
+  const UsageDevice({
+    required this.id,
+    required this.name,
+    this.online = false,
+    this.upload = true,
+    this.canReport,
+    this.pools = const [],
+  });
+
+  final String id;
+  final String name;
+  final bool online;
+
+  /// 「사용량 올리기」 스위치.
+  final bool upload;
+
+  /// 값을 보낼 수 있는 판인가. 끊겨 있으면 모른다(null).
+  final bool? canReport;
+  final List<UsagePool> pools;
+
+  static UsageDevice? fromJson(Map<String, Object?> o) {
+    final id = _text(o['operatorId']);
+    if (id == null) return null;
+    final can = o['canReport'];
+    return UsageDevice(
+      id: id,
+      name: _text(o['label']) ?? _text(o['name']) ?? id,
+      online: o['online'] == true,
+      upload: o['upload'] != false,
+      canReport: can is bool ? can : null,
+      pools: _maps(o['pools']).map(UsagePool.fromJson).nonNulls.toList(growable: false),
+    );
+  }
+}
+
+class ProviderUsage {
+  const ProviderUsage({this.devices = const [], this.needsNotice = false});
+
+  final List<UsageDevice> devices;
+
+  /// 올리기 전 안내를 아직 확인하지 않았다. 옛 서버에는 이 칸이 없다 — 그때는 안내를 띄우지 않는다.
+  final bool needsNotice;
+
+  factory ProviderUsage.fromJson(Map<String, Object?> o) => ProviderUsage(
+        devices: _maps(o['devices']).map(UsageDevice.fromJson).nonNulls.toList(growable: false),
+        needsNotice: o['needsNotice'] == true,
+      );
+
+  /// 구독 연결이 하나라도 있는가.
+  bool get hasPools => devices.any((d) => d.pools.isNotEmpty);
+}
+
+// ── 화면 모양 ──────────────────────────────────────────────────────────────
+
+/// 계정 하나의 상태. 겹치면 앞선 것 하나만 적는다: 로그인 풀림 → 다 씀 → 옛 값 → 곧 참 → 여유.
+enum UsageStatus { available, near, full, stale, unknown, signedOut }
+
+/// 한 기기가 그 계정을 읽은 기록.
+class UsageSource {
+  const UsageSource(this.device, this.account);
+  final UsageDevice device;
+  final UsageAccount account;
+}
+
+/// 화면의 계정 한 줄 — 같은 연결의 같은 구독은 기기가 여럿이어도 한 줄이다.
+class UsageRow {
+  const UsageRow({
+    required this.key,
+    required this.sources,
+    required this.status,
+    this.readers = const [],
+    this.label,
+    this.ordinal,
+    this.limits = const [],
+    this.readAt,
+    this.until,
+    this.onlyOn,
+    this.sameAs,
+  });
+
+  final String key;
+
+  /// 이 연결에서 이 계정을 가진 기기들. 비지 않는다.
+  final List<UsageSource> sources;
+
+  /// 이 구독을 읽은 기기들 — 값을 나눠 쓰는 다른 연결의 기기도 든다. 최근 순이고 기기마다 한 번, 읽은 적이 없으면 빠진다.
+  final List<UsageSource> readers;
+  final UsageStatus status;
+  final String? label;
+
+  /// 한 연결에 이름이 같은 다른 계정이 있을 때의 순번(1부터).
+  final int? ordinal;
+
+  /// 가장 최근에 읽은 값.
+  final List<UsageLimit> limits;
+  final DateTime? readAt;
+
+  /// 곧 참·다 씀이 풀리는 때. 모르면 빈다.
+  final DateTime? until;
+
+  /// 연결은 여러 기기에 있는데 이 계정은 한 기기에만 있을 때 그 기기 이름.
+  final String? onlyOn;
+
+  /// 앞에 나온 다른 연결과 같은 구독이면 그 연결 이름.
+  final String? sameAs;
+
+  /// 접힌 줄에 보일 한도 — 초기화되지 않은 것 중 가장 많이 찬 것. 모두 초기화됐으면 첫 번째.
+  UsageLimit? topLimit(DateTime now) {
+    UsageLimit? top;
+    for (final l in limits) {
+      if (l.isReset(now)) continue;
+      if (top == null || l.percent > top.percent) top = l;
+    }
+    return top ?? limits.firstOrNull;
+  }
+
+  /// 로그인이 풀린 기기 이름들.
+  List<String> get signedOutOn => [
+        for (final s in sources)
+          if (s.account.failure == 'signed_out') s.device.name,
+      ];
+}
+
+class UsagePoolView {
+  const UsagePoolView({required this.id, required this.name, required this.devices, required this.rows, this.accountCount});
+
+  final String id;
+  final String name;
+  final List<UsageDevice> devices;
+  final List<UsageRow> rows;
+  final int? accountCount;
+
+  int get available => rows.where((r) => r.status == UsageStatus.available).length;
+
+  /// 값을 아는 계정이 하나도 없다. 이때 「여유 0/n」이라 적으면 다 쓴 것처럼 읽힌다.
+  bool get allUnknown => rows.every((r) => r.status == UsageStatus.unknown);
+
+  /// 가진 기기가 모두 「사용량 올리기」를 껐다.
+  bool get allOff => devices.every((d) => !d.upload);
+
+  /// 올리는 기기가 모두 끊겨 있다.
+  bool get allOffline => !allOff && devices.where((d) => d.upload).every((d) => !d.online);
+
+  /// 이 연결의 기기들이 읽은 가장 늦은 때.
+  DateTime? get readAt => _latest([
+        for (final r in rows)
+          for (final s in r.sources) s.account.readAt,
+      ]);
+}
+
+/// 끊긴 기기와 그 기기가 마지막으로 읽은 때.
+typedef OfflineDevice = ({String id, String name, DateTime readAt});
+
+class UsageBoard {
+  const UsageBoard({required this.pools, required this.offline, required this.total, required this.available, this.readAt});
+
+  final List<UsagePoolView> pools;
+  final List<OfflineDevice> offline;
+
+  /// 계정 수와 그중 여유 있는 수. 여러 연결에 있는 같은 구독은 한 번만 센다.
+  final int total;
+  final int available;
+
+  /// 값을 아는 계정이 하나도 없다(계정이 없는 것도 든다).
+  bool get allUnknown => pools.every((p) => p.allUnknown);
+
+  /// 화면 머리의 「{time}에 읽음」 — 연결된 기기 가운데 가장 오래된 것. 이 시각보다 옛 값은 끊긴 기기의 것뿐이다.
+  final DateTime? readAt;
+}
+
+DateTime? _latest(Iterable<DateTime?> all) {
+  DateTime? out;
+  for (final t in all) {
+    if (t != null && (out == null || t.isAfter(out))) out = t;
+  }
+  return out;
+}
+
+UsageAccount? _freshest(Iterable<UsageAccount> all) {
+  UsageAccount? out;
+  for (final a in all) {
+    if (a.readAt != null && (out == null || a.readAt!.isAfter(out.readAt!))) out = a;
+  }
+  return out;
+}
+
+/// 읽은 기록을 기기마다 가장 최근 것 하나로 줄여 최근 순으로 세운다.
+List<UsageSource> _readers(Iterable<UsageSource> all) {
+  final latest = <String, UsageSource>{};
+  for (final s in all) {
+    final at = s.account.readAt;
+    if (at == null) continue;
+    final had = latest[s.device.id]?.account.readAt;
+    if (had == null || at.isAfter(had)) latest[s.device.id] = s;
+  }
+  return latest.values.toList()..sort((a, b) => b.account.readAt!.compareTo(a.account.readAt!));
+}
+
+(UsageStatus, DateTime?) _judge(List<UsageAccount> own, UsageAccount? best, DateTime now) {
+  if (own.every((a) => a.failure == 'signed_out')) return (UsageStatus.signedOut, null);
+  if (best == null || best.limits.isEmpty) return (UsageStatus.unknown, null);
+  final old = now.difference(best.readAt!) > usageStaleAfter;
+  final live = best.limits.where((l) => !l.isReset(now)).toList();
+  // 풀리는 때는 찬 한도가 모두 풀리는 때다. 하나라도 모르면 적지 않는다.
+  DateTime? until(Iterable<UsageLimit> filled) =>
+      filled.any((l) => l.resetsAt == null) ? null : _latest(filled.map((l) => l.resetsAt));
+  // 다 쓴 한도는 초기화 전에는 줄지 않으므로 값이 오래돼도 맞다. 초기화 시각을 모르면 그렇게 말할 수 없다.
+  final full = live.where((l) => l.percent >= 100 && (!old || l.resetsAt != null)).toList();
+  if (full.isNotEmpty) return (UsageStatus.full, until(full));
+  if (old || live.length < best.limits.length) return (UsageStatus.stale, null);
+  final near = live.where((l) => l.percent >= usageNearPercent).toList();
+  if (near.isNotEmpty) return (UsageStatus.near, until(near));
+  return (UsageStatus.available, null);
+}
+
+const _statusOrder = [
+  UsageStatus.available,
+  UsageStatus.near,
+  UsageStatus.full,
+  UsageStatus.stale,
+  UsageStatus.unknown,
+  UsageStatus.signedOut,
+];
+
+/// 응답 → 화면. 순수 함수다.
+UsageBoard buildUsageBoard(ProviderUsage usage, DateTime now) {
+  // 끈 기기의 값은 서버가 지운다. 응답에 남아 있어도 그리지 않는다.
+  List<UsageAccount> accountsOf(UsageDevice d, UsagePool p) => d.upload ? p.accounts : const [];
+
+  // 같은 구독은 어느 연결·기기에서 읽었든 가장 최근 값을 쓴다.
+  final byGroup = <int, List<UsageSource>>{};
+  final holders = <String, List<(UsageDevice, UsagePool)>>{};
+  for (final d in usage.devices) {
+    for (final p in d.pools) {
+      holders.putIfAbsent(p.credentialId, () => []).add((d, p));
+      for (final a in accountsOf(d, p)) {
+        if (a.sameGroup case final g?) byGroup.putIfAbsent(g, () => []).add(UsageSource(d, a));
+      }
+    }
+  }
+
+  final firstPool = <int, String>{};
+  final pools = <UsagePoolView>[];
+  for (final MapEntry(key: id, value: held) in holders.entries) {
+    final name = held.first.$2.pool;
+    final merged = <String, List<UsageSource>>{};
+    for (final (d, p) in held) {
+      for (final a in accountsOf(d, p)) {
+        // 비교할 값이 없으면 같은 계정인지 알 수 없다 — 합치지 않는다.
+        final key = a.sameGroup != null ? 'g${a.sameGroup}' : 'd${d.id}/${a.account}';
+        merged.putIfAbsent(key, () => []).add(UsageSource(d, a));
+      }
+    }
+
+    String? labelOf(List<UsageSource> s) {
+      final group = s.first.account.sameGroup;
+      final all = [for (final x in [...s, ...?byGroup[group]]) x.account];
+      return _freshest(all.where((a) => a.label != null))?.label ?? all.map((a) => a.label).nonNulls.firstOrNull;
+    }
+
+    // 순번은 값이 바뀌어도 그대로여야 한다 — 상태가 아니라 묶음 번호와 자리 이름 순서로 매긴다.
+    int stable(MapEntry<String, List<UsageSource>> a, MapEntry<String, List<UsageSource>> b) {
+      final (x, y) = (a.value.first.account.sameGroup, b.value.first.account.sameGroup);
+      if (x != null && y != null) return x.compareTo(y);
+      if (x != null || y != null) return x != null ? -1 : 1;
+      return a.key.compareTo(b.key);
+    }
+
+    final entries = merged.entries.toList()..sort(stable);
+    final sameName = <String?, int>{};
+    for (final e in entries) {
+      sameName.update(labelOf(e.value), (n) => n + 1, ifAbsent: () => 1);
+    }
+    final numbered = <String?, int>{};
+    final reporting = {for (final (d, p) in held) if (accountsOf(d, p).isNotEmpty) d.id};
+
+    final rows = <UsageRow>[];
+    for (final MapEntry(:key, value: sources) in entries) {
+      final own = [for (final s in sources) s.account];
+      final group = own.first.sameGroup;
+      final shared = group == null ? sources : byGroup[group]!;
+      final best = _freshest(shared.map((s) => s.account));
+      final (status, until) = _judge(own, best, now);
+      final label = labelOf(sources);
+      final earlier = group == null ? null : firstPool[group];
+      rows.add(UsageRow(
+        key: '$id/$key',
+        sources: sources,
+        readers: _readers(shared),
+        status: status,
+        label: label,
+        ordinal: sameName[label]! > 1 ? numbered.update(label, (n) => n + 1, ifAbsent: () => 1) : null,
+        limits: best?.limits ?? const [],
+        readAt: best?.readAt,
+        until: until,
+        onlyOn: group != null && reporting.length > 1 && {for (final s in sources) s.device.id}.length == 1
+            ? sources.first.device.name
+            : null,
+        sameAs: earlier,
+      ));
+    }
+    for (final r in rows) {
+      if (r.sources.first.account.sameGroup case final g?) firstPool.putIfAbsent(g, () => name);
+    }
+
+    // 여유가 많은 계정이 위로 온다.
+    double fill(UsageRow r) => r.topLimit(now)?.percent ?? 0;
+    final at = {for (final (i, r) in rows.indexed) r.key: i};
+    rows.sort((a, b) {
+      var c = _statusOrder.indexOf(a.status).compareTo(_statusOrder.indexOf(b.status));
+      if (c == 0 && a.until != null && b.until != null) c = a.until!.compareTo(b.until!);
+      if (c == 0) c = fill(a).compareTo(fill(b));
+      return c != 0 ? c : at[a.key]!.compareTo(at[b.key]!);
+    });
+
+    pools.add(UsagePoolView(
+      id: id,
+      name: name,
+      devices: [for (final (d, _) in held) d],
+      rows: rows,
+      accountCount: held.map((h) => h.$2.accountCount).nonNulls.fold<int?>(null, (m, n) => m == null || n > m ? n : m),
+    ));
+  }
+  // 끈 기기만 가진 연결은 볼 값이 없다 — 맨 아래로.
+  final ordered = [...pools.where((p) => !p.allOff), ...pools.where((p) => p.allOff)];
+
+  DateTime? lastRead(UsageDevice d) =>
+      _latest([for (final p in d.pools) for (final a in accountsOf(d, p)) a.readAt]);
+  DateTime? oldest;
+  for (final d in usage.devices.where((d) => d.online)) {
+    final t = lastRead(d);
+    if (t != null && (oldest == null || t.isBefore(oldest))) oldest = t;
+  }
+
+  final counted = <String>{};
+  var available = 0;
+  for (final p in ordered) {
+    for (final r in p.rows) {
+      final group = r.sources.first.account.sameGroup;
+      if (!counted.add(group == null ? r.key : 'g$group')) continue;
+      // 한 연결에서 로그인이 풀렸어도 다른 연결에서 쓸 수 있으면 여유다.
+      final ok = group == null
+          ? r.status == UsageStatus.available
+          : ordered.any((q) => q.rows.any(
+              (x) => x.sources.first.account.sameGroup == group && x.status == UsageStatus.available));
+      if (ok) available++;
+    }
+  }
+
+  return UsageBoard(
+    pools: ordered,
+    offline: [
+      for (final d in usage.devices)
+        if (!d.online)
+          if (lastRead(d) case final t?) (id: d.id, name: d.name, readAt: t),
+    ],
+    total: counted.length,
+    available: available,
+    readAt: oldest ?? _latest(usage.devices.map(lastRead)),
+  );
+}

@@ -1,0 +1,128 @@
+/** 로그인 기록이 없는 도구 — 정의에 `oauth` 가 없는 jira 도 「로그인 필요」를 말하고, 로그인이 필요 없는 도구에는 말하지 않는다. */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import type { AgentView, OperatorMcpStatusEntry, OperatorView } from '@harkroom/shared';
+import { McpServersSection } from '../src/components/settings/McpServersSettings';
+import { AgentMcpSection } from '../src/components/settings/AgentMcpSection';
+import { ApiError } from '../src/lib/api';
+import { setController, type Controller } from '../src/state/controller';
+import { resetCommunityRegistry, useActiveStore } from '../src/state/communities';
+import { usePrefsStore } from '../src/state/prefsStore';
+import { setExternalOpener } from '../src/lib/openExternal';
+import { acc } from './helpers/fakeApi';
+
+const BASE = 'https://c.example.com';
+const def = (name: string, target: string, over: Record<string, unknown> = {}) => ({
+  name, source: 'operator', transport: 'http', target, args: [], envKeys: [], headerKeys: [], oauth: false, auth: { state: 'none' }, ...over,
+});
+const JIRA = def('jira', 'https://mcp.atlassian.com/v2/mcp');
+const op = (id: string, name: string, mcp?: OperatorMcpStatusEntry[]) => ({
+  id, ownerAccountId: 'me', name, createdAt: '', lastSeenAt: '2026-10-21T03:30:00Z', revokedAt: null, online: true, version: '0.5.0',
+  ...(mcp ? { status: { turns: { running: 0, max: null }, mcp, receivedAt: '' } } : {}),
+}) as OperatorView;
+const agentAt = (operatorId: string, mcpServers: string[]) => ({
+  ...acc('a1', 'dev', 'agent', false, { ownerAccountId: 'me' }), invokeScope: 'owner', credentialScope: 'personal', invokers: [], delegates: [],
+  assignment: { agentId: 'a1', operatorId, assignedBy: 'me', assignedAt: '' }, mcpServers,
+}) as unknown as AgentView;
+
+let auths: unknown[];
+/** `serverLogin` — 서버가 로그인을 맡는 기능이 켜졌나. 꺼진 서버는 길이 없어 404 다. */
+function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpStatusEntry[]; serverLogin?: boolean } = {}) {
+  auths = [];
+  (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'operator_mcp_list') return { servers: local };
+      if (cmd === 'operator_agents_list') return { communities: [{ baseUrl: BASE, registered: true, operatorId: 'op-mac', agents: {} }] };
+      if (cmd === 'operator_mcp_auth') { auths.push(args); return { authUrl: 'https://auth.example.com/authorize' }; }
+      return {};
+    },
+  };
+  setController({
+    api: {
+      baseUrl: BASE,
+      mcpLogins: async () => {
+        if (!over.serverLogin) throw new ApiError(404, 'unknown', 'HTTP 404');
+        return { logins: [], uses: [], cleared: [], revokes: [] };
+      },
+    },
+    mcpServers: async () => names.map((name) => ({ name, credentialKind: 'personal', createdBy: null, createdAt: '' })),
+    listAgents: async () => [],
+    operators: async () => [op('op-mac', 'mac'), ...(over.remote ? [op('op-vm', 'vm', over.remote)] : [])],
+  } as unknown as Controller);
+}
+
+beforeEach(() => {
+  usePrefsStore.getState().setLocale('ko'); resetCommunityRegistry(); useActiveStore.getState().reset();
+  useActiveStore.setState({ me: { ...acc('me', 'me'), capabilities: [] } } as never);
+  setExternalOpener({ open: async () => {} });
+});
+afterEach(() => {
+  usePrefsStore.getState().setLocale('system'); cleanup(); setExternalOpener(null);
+  delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+describe('외부 도구 — 이 맥 칸', () => {
+  it.each([false, true])('jira 는 로그인이 없으면 「로그인 필요」와 [로그인] 을 보인다 (서버 로그인 기능 %s)', async (serverLogin) => {
+    setup(['jira'], [JIRA], { serverLogin });
+    render(<McpServersSection />);
+    const button = await screen.findByTestId('agent-mcp-auth-start-jira');
+    if (serverLogin) await screen.findByTestId('mcp-login-jira');
+    else expect(screen.queryByTestId('mcp-login-jira')).toBeNull();
+    expect(button.textContent).toBe('로그인');
+    expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('로그인 필요');
+    fireEvent.click(screen.getByTestId('agent-mcp-auth-start-jira'));
+    await waitFor(() => expect(auths).toContainEqual(expect.objectContaining({ action: 'start', name: 'jira' })));
+  });
+
+  it('jira 의 [편집] 은 ⋯ 로 옮겨 간다 — 「로그인」은 두 번 나오지 않는다', async () => {
+    setup(['jira'], [JIRA]);
+    render(<McpServersSection />);
+    await screen.findByTestId('agent-mcp-auth-start-jira');
+    expect(screen.queryByTestId('mcp-cell-primary-jira')).toBeNull();
+    fireEvent.click(screen.getByTestId('mcp-cell-menu-jira'));
+    expect((await screen.findAllByRole('menuitem')).map((x) => x.textContent)).toEqual(['편집', '이 맥에서 지우기']);
+  });
+
+  it.each([
+    ['로그인을 요구하는지 모르는 도구', def('docs', 'https://docs.example.com/mcp')],
+    ['이름만 jira 이고 주소가 다른 것', def('jira', 'https://jira.example.com/mcp')],
+    ['헤더로 인증하는 jira', def('jira', JIRA.target, { headerKeys: ['Authorization'] })],
+    ['로컬 명령', def('jira', '/opt/jira-mcp', { transport: 'stdio', auth: undefined })],
+  ])('%s 에는 말하지 않는다', async (_, entry) => {
+    setup([entry.name], [entry]);
+    render(<McpServersSection />);
+    await waitFor(() => expect(screen.getByTestId(`mcp-server-local-${entry.name}`).textContent).toContain(entry.target.replace('https://', '')));
+    expect(screen.queryByTestId(`agent-mcp-auth-${entry.name}`)).toBeNull();
+    expect(screen.queryByTestId(`agent-mcp-auth-start-${entry.name}`)).toBeNull();
+  });
+});
+
+describe('다른 기기와 에이전트 화면도 같은 판정이다', () => {
+  const at = (name: string, over: Partial<OperatorMcpStatusEntry> = {}): OperatorMcpStatusEntry =>
+    ({ name, defined: true, source: 'operator', transport: 'http', oauth: false, auth: 'none', ...over });
+
+  it('다른 기기의 jira 는 접힌 줄과 칸에 적고, 다른 도구는 적지 않는다', async () => {
+    setup(['jira', 'docs'], [], { remote: [at('jira'), at('docs')] });
+    render(<McpServersSection />);
+    expect((await screen.findByTestId('mcp-others-trouble-jira')).textContent).toBe('! vm: 로그인 필요');
+    fireEvent.click(screen.getByTestId('mcp-others-jira'));
+    expect(screen.getByTestId('mcp-remote-auth-jira').textContent).toContain('로그인 필요');
+    fireEvent.click(screen.getByTestId('mcp-others-docs'));
+    expect(screen.queryByTestId('mcp-others-trouble-docs')).toBeNull();
+    expect(screen.queryByTestId('mcp-remote-auth-docs')).toBeNull();
+  });
+
+  it('다른 기기의 ~/.claude.json 정의는 헤더로 인증할 수 있어 말하지 않는다', async () => {
+    setup(['jira'], [], { remote: [at('jira', { source: 'claude' })] });
+    render(<McpServersSection />);
+    await screen.findByTestId('mcp-others-jira');
+    expect(screen.queryByTestId('mcp-others-trouble-jira')).toBeNull();
+  });
+
+  it.each(['op-mac', 'op-vm'])('에이전트 화면(%s): jira 는 「로그인 필요」, 다른 도구는 「설정됨」', async (where) => {
+    setup(['jira', 'docs'], [JIRA, def('docs', 'https://docs.example.com/mcp')], { remote: [at('jira'), at('docs')] });
+    render(<AgentMcpSection agent={agentAt(where, ['jira', 'docs'])} onUpdated={vi.fn()} />);
+    expect((await screen.findByTestId('agent-mcp-auth-jira')).textContent).toContain('로그인 필요');
+    expect(screen.getByTestId('agent-mcp-configured-docs').textContent).toBe('설정됨');
+  });
+});

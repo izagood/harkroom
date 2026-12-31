@@ -193,14 +193,17 @@ async fn never_goes_past_what_the_grantor_can_do_now() {
         channel: &x.ch,
     };
     assert_eq!(x.judged(&x.bot, &m, leave).await, cannot);
-    assert_eq!(x.judged(&x.bot, &m, Action::SkillCreate).await, cannot);
+    assert_eq!(
+        x.judged(&x.bot, &m, Action::SkillCreate { why: &[] }).await,
+        cannot
+    );
 
     // 관리자가 되면 되고, 내려가면 바로 다시 안 된다. 남의 실행 자격은 관리자도 못 바꾼다.
     let role = "update account set role = $2, is_admin = $2 = 'admin' where id = $1::uuid";
     x.run(role, &[&x.a.0.id, "admin"]).await;
     applied(x.judged(&x.bot, &m, on_foreign).await);
     applied(x.judged(&x.bot, &m, leave).await);
-    applied(x.judged(&x.bot, &m, Action::SkillCreate).await);
+    applied(x.judged(&x.bot, &m, Action::SkillCreate { why: &[] }).await);
     let pool = Action::AgentPool {
         agent: &x.foreign.id,
         crosses: Some(false),

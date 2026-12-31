@@ -132,6 +132,25 @@ describe('SettingAskCard', () => {
     expect(screen.getByTestId('setting-ask-result').textContent).toContain('✓ 승인하고 지웠다');
   });
 
+  it('스킬 카드는 내용을 보이고, 승인이 확인이 되는 때만 그렇게 알리며, 지우는 카드는 스킬이라고 말한다', async () => {
+    const skill = { agentId: null, skillSlug: 'pr-recipe', name: 'pr-recipe' };
+    const body = { before: null, after: 'run it' };
+    setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['skill_tools'], changes: [{ ...skill, action: 'skill.created', confirmsSkill: true, fields: { body } }] })) });
+    show(card());
+    expect((await screen.findByTestId('setting-ask-change')).textContent).toContain('pr-recipe · 스킬을 새로 만든다');
+    expect(screen.getByTestId('setting-ask-field-body').textContent).toContain('스킬 내용');
+    expect(screen.getByTestId('setting-ask-why').textContent).toContain('도구를 허락하거나');
+    expect(screen.getByTestId('setting-ask-confirms').textContent).toContain('확인한 것이 되어');
+    cleanup();
+    setup({ settingApproval: vi.fn(async () => ({ ...DELETE, losses: null, changes: [{ ...skill, action: 'skill.deleted', fields: {} }] })) });
+    show(card());
+    expect((await screen.findByTestId('setting-ask-change')).textContent).toContain('스킬을 지운다');
+    expect(screen.getByRole('heading').textContent).toBe('builder 가 「pr-recipe」 스킬을 지우려 한다');
+    expect(screen.getByTestId('setting-ask-change').textContent).toContain('지우지 말고 꺼 달라고 한다');
+    expect(screen.queryByTestId('setting-ask-confirms')).toBeNull();
+    expect(approve().textContent).toBe('승인하고 지우기');
+  });
+
   it('자동화를 만드는 카드는 조건·채널을 말로 적고, 승인하면 내 이름으로 나간다고 알린다', async () => {
     useActiveStore.getState().set({ channels: [{ id: 'c1', name: 'task' }] as never });
     setup({ settingApproval: vi.fn(async () => ({ ...EDIT, why: ['not_asked'], changes: [{

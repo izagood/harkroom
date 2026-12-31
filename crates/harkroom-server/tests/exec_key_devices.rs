@@ -11,10 +11,13 @@ mod common;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
 use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
+use harkroom_server::core::agent_combo_credential::{Startup, startup_credential};
 use harkroom_server::core::cred_tier::{self as ct, Tier};
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_line_device as ld;
-use harkroom_server::core::{agent_secret_reveal, exec_line_status, secret_writes, switches};
+use harkroom_server::core::{
+    agent_secret_reveal, exec_line_status, run_device, secret_device, secret_writes, switches,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -78,6 +81,13 @@ async fn setup() -> Option<Env> {
     ld::enable_set();
     ct::enable_key_run();
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     let owner = one(p, "insert into account(handle, display_name, kind, login_id) values ('kd-owner', 'o', 'human', 'kd-owner') returning id::text", &[]).await;
     let bot = one(p, "insert into account(handle, display_name, kind) values ('kd-bot', 'b', 'agent') returning id::text", &[]).await;
@@ -322,18 +332,23 @@ impl Env {
         .await
     }
 
-    async fn status(&self, device: &str) -> (Value, Value) {
+    async fn line(&self) -> Value {
         let m = exec_line_status::material(&self.pool, &self.bot, &self.owner, false)
             .await
             .unwrap()
             .unwrap();
         let v = exec_line_status::answer(&m, true);
-        let line = v["lines"]
+        v["lines"]
             .as_array()
             .unwrap()
             .iter()
             .find(|l| l["id"] == json!(self.key))
-            .unwrap();
+            .unwrap()
+            .clone()
+    }
+
+    async fn status(&self, device: &str) -> (Value, Value) {
+        let line = self.line().await;
         let d = line["devices"]
             .as_array()
             .unwrap()
@@ -665,6 +680,40 @@ async fn an_exhausted_subscription_moves_to_the_key_only_on_a_chosen_device() {
     assert_eq!(e.key_on("kd-b", &e.b).await.1["kind"], json!("key"));
 }
 
+/// 스레드 없는 물음(정리 회차·러너 기동) — 기본 줄이 이 기기를 고르지 않은 키이고 이 기기의 구독이 한도면, 거절하지 않고
+/// 그 구독으로 답해 한도 대기 길이 받는다.
+#[tokio::test]
+async fn a_threadless_ask_waits_on_the_exhausted_subscription_when_the_default_key_is_elsewhere() {
+    let Some(e) = setup().await else { return };
+    ct::enable(ct::Mode::On);
+    e.choose(&[&e.a]).await.unwrap();
+    // 구독은 물은 기기 B 의 것이다.
+    run(
+        &e.pool,
+        "update exec_credential set operator_id = $2::uuid where id = $1::uuid",
+        &[&e.sub, &e.b],
+    )
+    .await;
+    run(
+        &e.pool,
+        "insert into exec_credential_limit(credential_id, operator_id, reason, until) \
+         values ($1::uuid, $2::uuid, 'quota', now() + interval '1 hour')",
+        &[&e.sub, &e.b],
+    )
+    .await;
+    // 고른 기기가 꺼져 있어 앞 단계를 기다릴 까닭도 없다.
+    e.seen(&e.a, "10 minutes").await;
+    let st = agent_secret_reveal::load_state(e.pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let Startup::Chosen(got) = startup_credential(&st, &e.bot, &e.b, None).await.unwrap();
+    match got {
+        Ok(c) => assert_eq!(c.id(), Some(e.sub.as_str())),
+        Err(d) => panic!("{}/{}", d.code(), d.reason()),
+    }
+}
+
 /// 넣은 키의 주소·모델·값을 고쳐도(`PUT /exec/keys/{id}/settings`) 고른 기기는 그대로다.
 #[tokio::test]
 async fn editing_the_key_keeps_the_chosen_devices() {
@@ -745,4 +794,59 @@ async fn an_unreachable_device_hands_the_key_only_to_another_chosen_device() {
     assert_eq!(e.pick_as(&e.a, false).await, "sub");
     unreachable(&e.b).await;
     assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("sub", "sub"));
+}
+
+/// 도는 기기를 줄에서 정하면: 안 고른 옛 줄은 어디서도 열리지 않고, 고른 줄은 고른 기기에서만 열린다. 배정·허용 줄은 열지도 막지도
+/// 않는다. 키 기기 스위치가 꺼져 있어도 같다.
+#[tokio::test]
+async fn turned_on_a_key_opens_only_on_a_device_it_was_given() {
+    let Some(e) = setup().await else { return };
+    turn(&e.pool, "off").await;
+    secret_device::enable(secret_device::Mode::On);
+    e.as_old_line().await;
+    let by_name = || json!({"name": "kd-key"});
+    let named = async |name: &str, device: &str| {
+        e.ask(name, device, "/agent/secrets/reveal", by_name())
+            .await
+            .0
+    };
+    // 켜기 전에는 전처럼 열린다.
+    assert_eq!(e.pick(&e.a).await, "key");
+    assert_eq!(e.key_on("kd-a", &e.a).await.0, 200);
+    assert_eq!(named("kd-a", &e.a).await, 200);
+    assert!(e.line().await.get("keyDevicesRun").is_none());
+
+    run_device::enable(e.pool.clone());
+    // 앱은 이 칸으로 「고를 때까지 돌지 않는다」와 「고르면 그 기기에서 돈다」를 안다.
+    let line = e.line().await;
+    assert_eq!(line["keyDevices"], Value::Null);
+    assert_eq!(line["keyDevicesRun"], json!(true));
+    // 책임자가 넣지 않은 줄은 기기를 골라도 돌지 않는다.
+    let by = "update agent_exec_credential set added_by = $2::uuid where credential_id = $1::uuid";
+    let other: String =
+        sqlx::query_scalar("select id::text from account where id <> $1::uuid limit 1")
+            .bind(&e.owner)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    run(&e.pool, by, &[&e.key, &other]).await;
+    assert_eq!(e.line().await["keyDevicesRun"], json!(false));
+    run(&e.pool, by, &[&e.key, &e.owner]).await;
+    // 구독 풀이 있어 두 기기 모두 이 에이전트를 돌리지만, 키는 기기를 고를 때까지 닫힌다.
+    for (name, d) in [("kd-a", &e.a), ("kd-b", &e.b)] {
+        assert_eq!(e.pick(d).await, "sub", "{name}");
+        assert_eq!(e.key_on(name, d).await.0, 403, "{name}");
+        assert_eq!(named(name, d).await, 403, "{name}");
+        assert_eq!(e.status(d).await.1["why"], json!("key_device_off"));
+    }
+
+    // 고른 기기는 허용 줄이 없어도 열리고, 배정 기기라도 고르지 않았으면 닫힌다.
+    e.choose(&[&e.b]).await.unwrap();
+    run(&e.pool, "delete from agent_operator_allow", &[]).await;
+    assert_eq!(e.pick(&e.b).await, "key");
+    assert_eq!(e.key_on("kd-b", &e.b).await.0, 200);
+    assert_eq!(named("kd-b", &e.b).await, 200);
+    assert_eq!(e.status(&e.b).await.1["usable"], json!(true));
+    assert_eq!(e.key_on("kd-a", &e.a).await.0, 403);
+    assert_eq!(named("kd-a", &e.a).await, 403);
 }

@@ -31,6 +31,7 @@ import { McpServerDialog } from './McpServerDialog';
 import { isServerLoginTool } from '../../lib/mcpServerLogin';
 import { useMcpLogins } from './McpServerLogin';
 import { remoteMcpState } from '../../lib/mcpRemote';
+import { localNeedsLogin, remoteNeedsLogin } from '../../lib/mcpSignIn';
 import type { SectionId } from './sections';
 import { useT } from '../../i18n/useT';
 import { errorText } from '../../lib/errorText';
@@ -45,7 +46,7 @@ function authNeed(entry: OperatorMcpEntry): 'start' | 'again' | null {
   const st = entry.auth;
   if (!st || entry.transport === 'stdio') return null;
   if (st.state === 'expired' || st.state === 'rejected' || st.state === 'error') return 'again';
-  if (st.state === 'none' && entry.oauth) return 'start';
+  if (st.state === 'none' && localNeedsLogin(entry)) return 'start';
   return null;
 }
 
@@ -325,7 +326,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       }
       if (st.kind === 'defined') {
         const a = st.entry.auth;
-        const need = st.entry.transport !== 'stdio' && (a === 'rejected' || a === 'expired' || a === 'error' || (a === 'none' && st.entry.oauth));
+        const need = st.entry.transport !== 'stdio' && (a === 'rejected' || a === 'expired' || a === 'error' || (a === 'none' && remoteNeedsLogin(st.entry)));
         if (!need) return null;
         const word = a === 'rejected' ? t('agents.mcp.authWord.rejected') : a === 'expired' ? t('agents.mcp.authWord.expired')
           : a === 'error' ? t('agents.mcp.authWord.error') : t('agents.mcp.authWord.needed');
