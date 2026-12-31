@@ -136,6 +136,9 @@ pub(super) fn git_env(home: &str) -> Vec<(String, String)> {
         // 시스템·전역 설정을 읽지 않는다(security c5 A — 아래 SAFE_GIT_ARGS 주석).
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        // 이 기기에 있는 것만 읽는다 — 원격에 닿지 않는다. 앞의 것을 모르는 옛 git 은 뒤의 것이 막는다.
+        ("GIT_NO_LAZY_FETCH".into(), "1".into()),
+        ("GIT_ALLOW_PROTOCOL".into(), "none".into()),
     ]
 }
 
