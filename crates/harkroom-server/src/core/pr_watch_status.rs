@@ -148,6 +148,8 @@ pub struct Status {
     pub in_queue: Option<bool>,
     /// GitHub `mergeStateStatus` — 칸을 보내지 않는 오퍼레이터(옛 판)나 모르는 값은 `None` 이고, 그때는 이 칸으로 깨우지 않는다.
     pub merge_state: Option<String>,
+    /// `UNSTABLE` 일 때 필수 체크가 하나 이상이고 모두 통과했나 — 오퍼레이터의 머지 관문이 낸 답. 칸을 보내지 않는 옛 판은 `None`.
+    pub required_passed: Option<bool>,
     /// 큐에서 빠진 까닭(GitHub `RemovedFromMergeQueueEvent.reason`) — 오퍼레이터가 읽었을 때만. [`clean_reason`] 을 거친 글자다.
     pub removed: Option<String>,
 }
@@ -163,7 +165,8 @@ const MERGE_STATES: &[&str] = &[
     "UNSTABLE",
 ];
 
-/// 필수 체크가 모두 통과해 머지할 수 있는 상태인가(`UNSTABLE` 은 필수가 아닌 체크만 안 끝났거나 실패한 것이다).
+/// GitHub 이 머지를 막지 않는 상태인가. `UNSTABLE` 은 안 끝났거나 실패한 체크가 있다는 뜻이다 — 필수 체크를 정하지 않은 저장소에서는
+/// 어느 체크가 실패해도 이 값이므로 체크 통과로 읽지 않는다([`Status::required_passed`]).
 pub(crate) fn mergeable(state: &str) -> bool {
     matches!(state, "CLEAN" | "HAS_HOOKS" | "UNSTABLE")
 }
@@ -242,6 +245,7 @@ pub fn parse_body(body: Option<&Value>) -> Option<Status> {
         .and_then(Value::as_str)
         .filter(|s| MERGE_STATES.contains(s))
         .map(str::to_owned);
+    let required_passed = o.get("requiredPassed").and_then(Value::as_bool);
     let removed = o
         .get("queueRemovedReason")
         .and_then(Value::as_str)
@@ -252,6 +256,7 @@ pub fn parse_body(body: Option<&Value>) -> Option<Status> {
         checks,
         in_queue,
         merge_state,
+        required_passed,
         removed,
     })
 }
@@ -310,6 +315,7 @@ pub fn summarize(s: &Status) -> Status {
         checks,
         in_queue: s.in_queue,
         merge_state: s.merge_state.clone(),
+        required_passed: s.required_passed,
         removed: s.removed.clone(),
     }
 }
@@ -619,7 +625,8 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         return Ok(Done::Refused(StatusCode::FORBIDDEN, "not_granted"));
     }
     let last_json: Option<Value> = last.as_deref().and_then(|l| serde_json::from_str(l).ok());
-    let mut sum = summarize(status);
+    let read = summarize(status);
+    let mut sum = read.clone();
     keep_merge_state(last_json.as_ref(), &mut sum);
     let sum_json = status_json(&sum);
     let sum_text = sum_json.to_string();
@@ -644,8 +651,8 @@ async fn report(st: &PostState, agent: &str, watch: &str, status: &Status) -> sq
         .bind(last.as_deref())
         .execute(w)
         .await?;
-    // 이 PR 을 올린 위임에도 적는다(스위치 `HARKROOM_PR_LINK`). 줄과 깨움에는 닿지 않는다.
-    super::pr_link::seen(w, &repo, number, &sum).await;
+    // 이 PR 을 올린 위임에도 적는다(스위치 `HARKROOM_PR_LINK`). 줄과 깨움에는 닿지 않는다. 머지 상태는 앞 값을 잇지 않은 그대로 준다.
+    super::pr_link::seen(w, &repo, number, &read).await;
     if upd.rows_affected() == 0 || (!changed && end.is_none()) {
         return Ok(Done::Ok(false, "open"));
     }
