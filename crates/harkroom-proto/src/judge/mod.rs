@@ -10,7 +10,7 @@
 //! | 상자에서 여는 문 [`Door`] | `door.rs` | 판정기 |
 //! | 답 [`Verdict`] | `verdict.rs` | 판정기 |
 //! | 할 일 [`Do`] | `settle.rs` | [`settle`] |
-//! | 명령에 필요한 것 [`Needs`] | `needs.rs` | [`needs`]. **세는 데만** 쓴다 |
+//! | 명령에 필요한 것 [`Needs`] | `needs.rs`(자원의 종류는 `cluster.rs`) | [`needs`]. **세는 데만** 쓴다 |
 //!
 //! 「상자」는 하크룸이 만드는 샌드박스, 「문」은 그 상자에서 하나씩 여는 것(목적지·연결·파일·비밀)이다.
 //!
@@ -27,9 +27,11 @@
 
 mod ask;
 mod basis;
+mod cluster;
 mod door;
 mod id;
 mod needs;
+mod options;
 mod settle;
 mod verdict;
 
