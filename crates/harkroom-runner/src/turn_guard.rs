@@ -9,6 +9,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use serde_json::Value;
+
+use crate::workspace_trust::{ACCOUNT_SETTINGS_KEEP_KEYS, scrub_account_permission_settings};
 
 /// 이 턴에 부르게 둘 것.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,8 +32,17 @@ const NAMES_MAX: usize = 16 * 1024;
 /// 이 폴더로는 막는 턴을 띄우지 않는다. 폴더는 지우거나 옮기지 않는다 — 사람이 둔 것일 수 있고, 계정 폴더는 다른 턴도 쓴다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
-    /// 받을 수 없는 스킬 폴더.
+    /// 받을 수 없는 스킬 폴더나 설정 파일.
     pub at: PathBuf,
+}
+
+/// 풀 계정으로 막는 턴을 띄우기 전에 — 계정 설정을 허용 목록만 남기고, 남은 것을 다시 읽어 [`check`] 한다.
+/// 사람이 평소 쓰는 설정(`~/.claude`)에는 부르지 않는다. 그때는 고치지 않는 [`check`] 만 쓴다.
+pub fn prepare(workspace: &Path, pool_dir: &Path) -> Result<Checked, Refused> {
+    scrub_account_permission_settings(pool_dir).map_err(|_| Refused {
+        at: pool_dir.to_path_buf(),
+    })?;
+    check(workspace, pool_dir)
 }
 
 /// 작업 폴더와 그 위의 `.claude`, 계정 설정 폴더의 정의를 본다. 하나라도 받을 수 없으면 아무것도 부르게 두지 않고,
@@ -40,7 +52,45 @@ pub fn check(workspace: &Path, config_dir: &Path) -> Result<Checked, Refused> {
     for root in [&workspace.join(".claude"), config_dir] {
         only_skills(&root.join("skills"))?;
     }
+    for name in SETTINGS {
+        // 작업 폴더의 것은 턴 준비가 이미 치웠어야 한다.
+        let at = workspace.join(".claude").join(name);
+        if !missing(&at) {
+            return Err(Refused { at });
+        }
+        let at = config_dir.join(name);
+        if !missing(&at) && !settled(&at) {
+            return Err(Refused { at });
+        }
+    }
     Ok(definitions(workspace, config_dir))
+}
+
+const SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
+
+/// 없는 것이 분명한가. 끊긴 링크와 볼 수 없는 것은 있는 것이다.
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// 링크가 아닌 파일이고, 허용 목록의 키만 있고, 켜 둔 플러그인이 없는가.
+fn settled(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= FILE_MAX) {
+        return false;
+    }
+    let Some(Value::Object(keys)) = fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+    else {
+        return false;
+    };
+    keys.keys()
+        .all(|k| ACCOUNT_SETTINGS_KEEP_KEYS.contains(&k.as_str()))
+        && match keys.get("enabledPlugins") {
+            None => true,
+            Some(Value::Object(plugins)) => plugins.values().all(|on| *on == Value::Bool(false)),
+            Some(_) => false,
+        }
 }
 
 /// 바로 아래 폴더가 모두 플러그인이 아닌 보통 스킬인가. 확인하지 못한 것도 거절한다.

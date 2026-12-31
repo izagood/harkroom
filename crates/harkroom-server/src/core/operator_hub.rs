@@ -50,6 +50,7 @@ const OPERATOR_TYPES: &[&str] = &[
     "work.release",
     "work.pull",
     "account.pools",
+    "usage.report",
 ];
 const SERVER_TYPES: &[&str] = &[
     "assign",
@@ -71,6 +72,7 @@ const SERVER_TYPES: &[&str] = &[
     "work.renewed",
     "work.pulled",
     "work.nudge",
+    "usage.upload",
 ];
 const NO_RUNNER_ID: &[&str] = &[
     "hello",
@@ -92,6 +94,8 @@ const NO_RUNNER_ID: &[&str] = &[
     "work.pulled",
     "work.nudge",
     "account.pools",
+    "usage.report",
+    "usage.upload",
     "assign",
     "unassign",
     "assign.synced",
@@ -621,6 +625,8 @@ struct LiveOperator {
     wake_frames: bool,
     /// hello 에 `workNudge: true` 가 있었는가(X4b) — 없으면 `work.nudge` 를 보내지 않는다. 새 연결은 hello 전까지 false.
     work_nudge: bool,
+    /// hello 에 `usageReport: true` 가 있었는가 — 구독 사용량을 올릴 줄 알고 `usage.upload` 를 받는다. 새 연결은 hello 전까지 false.
+    usage_report: bool,
     /// 이 연결이 「깨움으로 러너를 빌려 띄운다」고 알린 풀 에이전트(hello 의 `poolAgents` · `runner.parked`). 연결이 바뀌면 비운다.
     /// 알림일 뿐이다 — 그 에이전트가 이 오퍼레이터에 배정됐는지는 읽는 쪽이 `agent_assignment` 로 따로 본다.
     pool_agents: HashSet<String>,
@@ -727,6 +733,8 @@ pub struct OperatorHub {
     closes: broadcast::Sender<String>,
     link: Arc<Mutex<Option<mpsc::UnboundedSender<LinkEvent>>>>,
     caps: Arc<Mutex<Weak<CapPending>>>,
+    /// 구독 사용량 보고(`usage.report`)만 다니는 줄 — 공용 프레임 줄에 싣지 않는다.
+    usage: super::provider_usage::Lane,
     born: Instant,
 }
 
@@ -804,6 +812,7 @@ impl OperatorHub {
             closes: broadcast::channel(256).0,
             link: Arc::default(),
             caps: Arc::default(),
+            usage: Default::default(),
             born: Instant::now(),
         }
     }
@@ -869,6 +878,7 @@ impl OperatorHub {
                     capabilities: None,
                     wake_frames: false,
                     work_nudge: false,
+                    usage_report: false,
                     pool_agents: HashSet::new(),
                     runners: HashMap::new(),
                     status: None,
@@ -934,6 +944,10 @@ impl OperatorHub {
     /// [`on_operator_message`](Self::on_operator_message) 의 몸통. 돌려주는 것은 남길 로그 한 줄이다 — 연결마다 첫 hello 와
     /// 첫 박동에만 있다(서버가 다시 뜬 뒤 「다시 붙음 → 첫 박동」 사이가 얼마였는지 재는 데 쓴다). 잠금 밖에서 찍는다.
     fn take_operator_message(&self, reg: &Registration, raw: &str) -> Option<String> {
+        // 크기는 JSON 을 풀기 전에 본다.
+        if super::provider_usage::oversized(raw) {
+            return None;
+        }
         let frame = parse_operator_frame(raw)?;
         let id = &reg.operator_id;
         let mut note = None;
@@ -995,6 +1009,13 @@ impl OperatorHub {
                 }
                 return None;
             }
+            // 사용량 보고는 전용 줄로만 — 구독 줄·릴레이 피드에 싣지 않는다. 앞의 훑기가 못 읽은 꼴(같은 칸이 둘)도 여기서 크기를 본다.
+            if kind == "usage.report" {
+                if raw.len() <= super::provider_usage::MAX_FRAME_BYTES {
+                    self.usage.put(id, frame);
+                }
+                return None;
+            }
             match kind {
                 "hello" => {
                     entry.capabilities = frame.get("capabilities").cloned();
@@ -1002,6 +1023,7 @@ impl OperatorHub {
                     // 정확히 `true` 일 때만 — 다른 값·없음은 「못 받는다」.
                     entry.wake_frames = frame.get("wakeFrames") == Some(&Value::Bool(true));
                     entry.work_nudge = frame.get("workNudge") == Some(&Value::Bool(true));
+                    entry.usage_report = frame.get("usageReport") == Some(&Value::Bool(true));
                     entry.pool_agents = frame
                         .get("poolAgents")
                         .and_then(Value::as_array)
@@ -1183,6 +1205,29 @@ impl OperatorHub {
         let frame = nudge_frame(agent_id);
         match self.lock().live.get(operator_id) {
             Some(e) if e.work_nudge => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// 구독 사용량 보고의 줄(일꾼 하나가 읽는다).
+    pub fn usage_lane(&self) -> super::provider_usage::Lane {
+        self.usage.clone()
+    }
+
+    /// 구독 사용량을 올릴 줄 아는 기기인가. 붙어 있지 않거나 아직 hello 가 없으면 모른다(`None`).
+    pub fn reports_usage(&self, operator_id: &str) -> Option<bool> {
+        self.lock()
+            .live
+            .get(operator_id)
+            .filter(|e| e.hello_at.is_some())
+            .map(|e| e.usage_report)
+    }
+
+    /// 「사용량 올리기」 스위치 값을 보낸다 — hello 에 `usageReport: true` 를 밝힌 연결에만. 아니면 false.
+    pub fn send_usage_upload(&self, operator_id: &str, enabled: bool) -> bool {
+        let frame = json!({ "type": "usage.upload", "enabled": enabled });
+        match self.lock().live.get(operator_id) {
+            Some(e) if e.usage_report => e.tx.send(OpOut::Text(frame.to_string())).is_ok(),
             _ => false,
         }
     }

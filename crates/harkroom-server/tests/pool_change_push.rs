@@ -450,8 +450,15 @@ async fn turned_on_definitions_follow_the_lines() {
             )
         };
     }
-    // 목록이 비었다 — 배정·허용 줄이 있어도 보내지 않는다.
-    assert_eq!(all!(), (vec![], vec![], vec![]));
+    // 돈 적이 없고 줄도 정하지 않은 새 에이전트 — 배정 기기만 받는다.
+    assert_eq!(all!(), (vec!["assign", "synced"], vec![], vec![]));
+    // 이제 줄을 정한 에이전트로 본다 — 목록이 비어 있어 배정은 근거가 아니다.
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&bot],
+    )
+    .await;
 
     let line = id(
         &pool,
@@ -556,7 +563,14 @@ async fn turned_on_key_device_changes_reach_the_devices() {
             tokio::join!(told(&mut one, &bot), told(&mut two, &bot))
         };
     }
-    assert_eq!(both!(), (vec![], vec![]));
+    // 돈 적이 없고 줄도 정하지 않은 새 에이전트 — 배정 기기만 받는다.
+    assert_eq!(both!(), (vec!["assign", "synced"], vec![]));
+    run(
+        &pool,
+        "insert into agent_exec_credential_set(agent_id) values ($1::uuid)",
+        &[&bot],
+    )
+    .await;
 
     // 저장된 키를 둘째 기기에서 쓰라고 준다.
     let give = format!("/exec/keys/{key}/agents/{bot}");

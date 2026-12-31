@@ -29,6 +29,10 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on operator_device_key'
   'select, insert, update, delete on operator_device_challenge'
 )
+# 구독 사용량(340) — `provider_usage::PRIVILEGES`. 폐기 길 셋(기기 삭제·교체·계정 삭제)도 이 역할로 돈다.
+PROVIDER_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on provider_usage'
+)
 # 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
 SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"
   'select, insert, update, delete on session_device_key'
@@ -295,6 +299,7 @@ grants_for() {
     credential_presence_report) echo REMOVED_POOL_GRANTS ;;
     account_side) echo ACCOUNT_SIDE_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    provider_usage) echo PROVIDER_USAGE_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
@@ -367,6 +372,7 @@ TESTS=(
   perm
   operator
   operator_device_key
+  provider_usage
   session_device_key
   direct_entrance
   loops
@@ -383,6 +389,8 @@ TESTS=(
   outbox_prune
   memory_embed
   message_search
+  message_search_alert
+  message_search_fresh
   message_search_read
   memory_redup
   push_loop
