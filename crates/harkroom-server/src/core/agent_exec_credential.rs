@@ -437,6 +437,18 @@ fn on_device(mut row: Row, agent_id: &str, operator_id: &str) -> Row {
     row
 }
 
+const KEY_OPEN: &str = "::text[]), true)) as key_device";
+const KEY_CHOSEN: &str = "::text[]), false)) as key_device";
+
+/// 도는 기기를 줄에서 정하면([`super::run_device::on`]) 아직 기기를 안 고른 키 줄을 쓸 수 없는 것으로 읽는 판, 아니면 그대로.
+fn on_lines(base: &'static str, cell: &'static OnceLock<String>) -> &'static str {
+    if super::run_device::on() {
+        cell.get_or_init(|| base.replace(KEY_OPEN, KEY_CHOSEN))
+    } else {
+        base
+    }
+}
+
 /// [`RESOLVE_SQL`] 을 읽는다.
 pub async fn resolve(
     pool: &PgPool,
@@ -455,7 +467,8 @@ pub async fn resolve_on(
     thread_root_id: Option<&str>,
     operator_id: &str,
 ) -> sqlx::Result<Row> {
-    let r = sqlx::query(RESOLVE_SQL)
+    static LINES: OnceLock<String> = OnceLock::new();
+    let r = sqlx::query(on_lines(RESOLVE_SQL, &LINES))
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
@@ -478,10 +491,12 @@ pub async fn resolve_id_on(
         super::cred_tier::mode(),
         super::cred_tier::harness_pick_enabled(),
     );
+    static LINE: OnceLock<String> = OnceLock::new();
+    static PLAIN: OnceLock<String> = OnceLock::new();
     let sql = if multi {
-        resolve_id_line_sql()
+        on_lines(resolve_id_line_sql(), &LINE)
     } else {
-        resolve_id_sql()
+        on_lines(resolve_id_sql(), &PLAIN)
     };
     let r = sqlx::query(sql)
         .bind(agent_id)
@@ -658,6 +673,13 @@ pub const PICK_ALLOWED_SQL: &str = "select (cardinality(c.harnesses) = 0 \
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_unchosen_key_default_is_rewritten_in_every_resolve() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+        }
+    }
+
     const OP: &str = "op-1";
 
     fn key() -> Row {
@@ -715,6 +737,15 @@ mod tests {
             key_device: true,
             key_env: None,
             ..key()
+        }
+    }
+
+    /// 바꿀 글자가 없으면 [`on_lines`] 는 조용히 옛 문장을 쓴다 — 세 문장 모두 정확히 한 번 있어야 한다.
+    #[test]
+    fn unchosen_key_lines_close_in_every_statement() {
+        for sql in [RESOLVE_SQL, resolve_id_sql(), resolve_id_line_sql()] {
+            assert_eq!(sql.matches(KEY_OPEN).count(), 1, "{sql}");
+            assert!(!sql.contains(KEY_CHOSEN), "{sql}");
         }
     }
 

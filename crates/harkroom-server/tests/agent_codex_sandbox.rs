@@ -64,6 +64,7 @@ async fn app(pool: &PgPool, codex_sandbox: bool) -> String {
             agent_config_read::AgentConfigState {
                 read: pool.clone(),
                 write: pool.clone(),
+                shared: pool.clone(),
             },
             auth(),
             cors,

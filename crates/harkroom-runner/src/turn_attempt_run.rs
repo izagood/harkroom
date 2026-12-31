@@ -524,6 +524,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 cwd: prep.workspace_dir.as_deref(),
                 homes: prep.homes.view(),
                 lease_id: prep.lease_id.as_deref(),
+                attempt_id: Some(turn_id),
             },
         };
         run_attempt(

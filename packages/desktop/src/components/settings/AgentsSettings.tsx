@@ -37,6 +37,7 @@ import type { Translate } from '../../i18n';
 import { runnerStatusLabel } from '../RunnerStatus';
 import { AgentList } from './AgentList';
 import { LocalOperatorRow } from './LocalOperatorRow';
+import { formatModelValue } from '../../lib/threadModels';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials, execHeadKind, execLaneUse, isLegacyLocal, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
@@ -47,7 +48,9 @@ import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentMcpSection } from './AgentMcpSection';
 import { AgentScopeSection } from './AgentScopeSection';
+import { RoleSection } from './RoleSection';
 import { UseGrantsSection } from './UseGrantsSection';
+import { useAgentRole } from '../../lib/agentRole';
 import { useUseGrants } from '../../lib/useGrants';
 import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
@@ -450,6 +453,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const defaultsRef = useRef<AgentDefaults | 'error' | null>(null);
   // null 이면 'harness 기본값 사용'. 되돌릴 때 model·effort 를 명시적 null 로 비워야 한다.
   const [customized, setCustomized] = useState(false);
+  /** 고른 에이전트의 연결마다 모델을 고르는 서버인가 — 그러면 기본 모델 칸은 연결 목록 아래에 접혀 선다. */
+  const [lineModels, setLineModels] = useState(false);
   /**
    * #251: PAT 목록도 **세 상태**다 — null(아직 안 읽음) / 'error'(못 읽음) / 목록.
    * 러너는 v0.2.9 부터 PAT 를 쓰지 않고 발급도 닫혔다(서버 410) — 이 칸은 **살아 있는 옛 토큰을
@@ -893,6 +898,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const isOwner = !isAdmin && selected !== null && myId !== undefined && selected.ownerAccountId === myId;
   const useGrants = useUseGrants(selected && (isAdmin || isOwner) ? selected.id : null, selected?.canOpenUseGrants === true);
+
+  const role = useAgentRole(selected && (isAdmin || isOwner) ? selected.id : null, JSON.stringify([selected?.ownerAccountId, selected?.instructions]));
+  /** 역할 폼에 쓰던 것이 있다. 저장 바에는 넣지 않는다 — 역할은 제 버튼으로만 저장한다. 떠날 때만 묻는다. */
+  const [roleDirty, setRoleDirty] = useState(false);
 
   const loadPats = (a: AgentView) => {
     if (!canReadSecrets(a)) return;
@@ -1410,7 +1419,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 저장 안 한 것이 있는데 상세를 떠나려 할 때 — 떠날 길을 들고 묻는다. */
   const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
   const guardLeave = (go: () => void) => {
-    if (selected !== null && pendingTotal > 0) setLeaving({ go });
+    if (selected !== null && (pendingTotal > 0 || roleDirty)) setLeaving({ go });
     else go();
   };
   // 설정 목차·← 뒤로로 화면째 떠날 때도 같은 것을 묻는다 — 저장 안 한 것이 있는 동안만 건다.
@@ -1418,7 +1427,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const newDraftDirty = creating && view === 'detail' && draft !== null
     && ((defaults !== null && defaults !== 'error' && JSON.stringify(draft) !== JSON.stringify(emptyDraft(defaults)))
       || createLane.url !== '' || createLane.secretId !== '');
-  const hasPending = (selected !== null && pendingTotal > 0) || newDraftDirty;
+  const hasPending = (selected !== null && (pendingTotal > 0 || roleDirty)) || newDraftDirty;
   useEffect(() => (hasPending ? setLeaveGuard((go) => setLeaving({ go })) : undefined), [hasPending]);
 
   /**
@@ -2458,34 +2467,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               {draft !== null && (() => {
                 // Run 을 두 절로 나눈다(재설계 AG7, 시안 v3 ②). 모델 절은 하네스 → 모델 → effort 순서다 — 하네스가 모델 목록과
                 // 쓸 수 있는 자격을 정하므로 맨 위다. 칸은 옮기기만 했고 동작·저장 길은 그대로다.
-                const modelGroup = (
-                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
-                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
-                {!selected && (
-                <label className={label}>
-                  {t('agents.run.harness')}
-                  <select
-                    className={`${field} app-select`}
-                    aria-label={t('agents.run.harness')}
-                    value={draft.harness}
-                    onChange={(e) => {
-                      const harness = e.target.value as AgentConfig['harness'];
-                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
-                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
-                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
-                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
-                    }}
-                  >
-                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
-                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
-                      <option key={value} value={value} disabled={off}>
-                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                )}
-
+                const modelFields = (
+                <>
                 <div>
                   {/* 두 단추는 아래 모델·Effort 칸과 같은 12px 이다 — 글자 크기를 안 적으면 단추는 브라우저 기본 16px 로 서서
                       한 단계 커 보였다(designer #1263 nit 3). */}
@@ -2537,6 +2520,37 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </label>
                   </div>
                 )}
+                </>
+                );
+                const modelGroup = (
+                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
+                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
+                {!selected && (
+                <label className={label}>
+                  {t('agents.run.harness')}
+                  <select
+                    className={`${field} app-select`}
+                    aria-label={t('agents.run.harness')}
+                    value={draft.harness}
+                    onChange={(e) => {
+                      const harness = e.target.value as AgentConfig['harness'];
+                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
+                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
+                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
+                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
+                    }}
+                  >
+                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
+                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
+                      <option key={value} value={value} disabled={off}>
+                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                )}
+
+                {modelFields}
 
                 </FieldGroup>
                 );
@@ -2682,6 +2696,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
                     localExtra={poolBlock || undefined}
+                    defaultModel={modelFields}
+                    agentDefault={formatModelValue({ model: selected.model, effort: selected.effort })}
+                    onLineModels={setLineModels}
                     devices={(isAdmin || isOwner) ? {
                       assignedOperatorId: selected.assignment?.operatorId ?? null,
                       operators,
@@ -2771,7 +2788,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </FieldGroup>
                 );
                 // 만들기와 상세 모두 모델 → AI 연결 차례다(에이전트 설정 시안 8판). 기기는 그 아래에 이어진다.
-                return <>{modelGroup}{linesGroup}</>;
+                return <>{(!selected || !lineModels) && modelGroup}{linesGroup}</>;
               })()}
 
               {selected && (isAdmin || isOwner) && (<>
@@ -2918,6 +2935,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       ))}
                     </select>
                     <span className="text-meta text-fg-subtle">{t('agents.permissions.ownerNote')}</span>
+                    {role.state.kind === 'ready' && role.state.answer.role && <span data-testid="role-owner-closes" className="text-meta text-fg-muted">! {t('role.ownerCloses')}</span>}
                   </label>
                 )}
                 {!isAdmin && (
@@ -2929,6 +2947,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
                 </FieldGroup>
               )}
+              </>);
+              // 역할은 책임자가 바뀌면 닫힌다 — 그래서 책임자 바로 아래다.
+              const duty = selected && role.state.kind !== 'off' && role.state.kind !== 'checking' && (
+                <RoleSection key={selected.id} agent={selected} state={role.state} reload={role.reload} onAnswer={role.take} onDirty={setRoleDirty} disabled={busy} />
+              );
+              const use = (<>
               {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
                   personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
               {selected && (isAdmin || isOwner) && (() => {
@@ -2947,10 +2971,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   />
                 );
                 // 「사용 허용」을 모르거나 꺼 둔 서버, 아직 모르는 동안에는 옛 절 그대로다.
-                const use = useGrants.state;
-                if (use.kind === 'off' || (use.kind === 'checking' && !use.known)) return scope();
+                const list = useGrants.state;
+                if (list.kind === 'off' || (list.kind === 'checking' && !list.known)) return scope();
                 return (
-                  <UseGrantsSection key={selected.id} agent={selected} state={use} reload={useGrants.reload} disabled={busy}>
+                  <UseGrantsSection key={selected.id} agent={selected} state={list} reload={useGrants.reload} disabled={busy}>
                     {scope('agents')}
                   </UseGrantsSection>
                 );
@@ -2959,11 +2983,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               // 「사용 허용」은 칸이 여섯이라 두 칸 위에 전체 폭으로 선다. 옛 절은 그대로 주 칸 첫머리다.
               const full = useGrants.state.kind !== 'off' && !(useGrants.state.kind === 'checking' && !useGrants.state.known);
               return (<>
-              {full && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}</div>}
+              {(full || duty) && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}{duty}{full && use}</div>}
               <SettingsColumns
                 testId="agent-permissions-columns"
                 main={<>
-              {!full && who}
+              {!full && !duty && who}
+              {!full && use}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
@@ -3635,14 +3660,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       )}
       {leaving && (
         <ConfirmDialog
-          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal) }) : t('settings.leaveDraftTitle')}
+          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal + (roleDirty ? 1 : 0)) }) : t('settings.leaveDraftTitle')}
           detail={t('agents.detail.leaveNote')}
           detailKind="note"
           confirmLabel={t('agents.detail.leaveDiscard')}
           cancelLabel={t('agents.detail.leaveStay')}
           danger
           busy={busy}
-          extraLabel={selected !== null ? t('agents.detail.leaveSave') : undefined}
+          // 역할은 여기서 저장하지 않는다 — 쓰던 역할이 있으면 「저장하고 나가기」를 두지 않는다.
+          extraLabel={selected !== null && !roleDirty ? t('agents.detail.leaveSave') : undefined}
           // 저장하고 나간다(designer n2). 하나라도 못 저장하면 떠나지 않는다 — 실패를 말할 자리(바)가
           // 이 화면에 있다.
           onExtra={() => {

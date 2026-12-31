@@ -607,8 +607,8 @@ pub const TIER_SQL_KEY_RUN: &str = concat!(
                 true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, null::uuid[] as h_run, \
                 array(select i.id from live i \
                      join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
-                   where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
-                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+                     and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+                   where not exists (select 1 from agent_config g where g.account_id = $1::uuid \
                        and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as k_run, \
                 true as in_set, null::text as last_harness \
        ) ",
@@ -657,8 +657,8 @@ pub const TIER_SQL_MULTI: &str = concat!(
        ), runs as ( \
          select i.id from inst i \
            join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
-          where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
-            and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+            and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+          where not exists (select 1 from agent_config g where g.account_id = $1::uuid \
               and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id) \
        ) ",
     tier_body!(
@@ -690,7 +690,7 @@ const NO_AUTH_MARK: &str = "lm.reason <> 'auth'";
 ///
 /// 임대의 때(`limit_noted_at`)는 사용 한도 알림도 적는다. 그래서 15분 안에 한도를 알렸고 그 한도가 이미 풀린 에이전트는, 이웃의 로그인
 /// 없음 표지가 그 사이 서면 남은 몇 분을 같이 비켜 간다.
-fn with_login_missing(sql: &str) -> String {
+pub fn with_login_missing(sql: &str) -> String {
     sql.replace(
         NO_AUTH_MARK,
         &format!(

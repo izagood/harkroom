@@ -26,10 +26,12 @@ pub const AGENT_WAKES_READ_PRIVILEGES: &[(&str, &str)] = &[
 
 /// `{visible}` 자리에 보는 사람의 채널 가시성 술어를 끼운다. 소유자·관리자 범위는 줄을 채널로 거르지 않으므로(자기 에이전트의
 /// 예약은 다 보인다) 스레드 제목은 여기서 따로 가린다 — 볼 수 없는 채널이면 null.
+/// 스레드의 첫 글이 지워졌어도 null 이다(줄은 남긴다).
 const BASE: &str = "select w.id, w.account_id, w.channel_id, w.message_id, w.wake_at, \
      coalesce(m.thread_root_id, m.id) as thread_root_id, \
      case when m.deleted_at is null then m.body else null end as reason, \
      case when {visible} then (select json_build_object('agent', tt.agent_title, 'manual', tt.manual_title) from thread_title tt \
+       join message r on r.id = tt.thread_root_id and r.deleted_at is null \
        where tt.thread_root_id = coalesce(m.thread_root_id, m.id) \
          and (tt.agent_title is not null or tt.manual_title is not null)) end as thread_title \
      from agent_wake w join message m on m.id = w.message_id join channel c on c.id = w.channel_id \

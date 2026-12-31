@@ -315,19 +315,20 @@ function UndoDialog({ c, name, onClose, onDone }: { c: SettingChangeRow; name: s
           {open.length === 0 && <p className="text-fg">{t('settingChanges.undo.nothing')}</p>}
           {open.length > 0 && <p className="mb-2 text-fg">{moved ? t('settingChanges.undo.moved', { who }) : t('settingChanges.undo.only', { who, when: stampLabel(c.createdAt, locale) })}</p>}
           <div className="space-y-3">
+            {/* 안내는 그 칸에 붙인다 — 본문이 길면 창 끝의 안내를 못 보고 누른다. */}
             {fields.map(([k, f]) => (
-              <UndoField key={k} name={k} f={f} c={c} who={who} single={fields.length === 1} pick={pick[k]} disabled={busy}
-                onPick={(v) => setPick((prev) => ({ ...prev, [k]: v }))} />
+              <div key={k} data-testid={speaks && k === 'body' ? 'setting-undo-speaks' : undefined}>
+                {speaks && k === 'body' && <div className="mb-2"><Notice>{t('settingChanges.undo.speaks')}</Notice></div>}
+                <UndoField name={k} f={f} c={c} who={who} single={fields.length === 1} pick={pick[k]} disabled={busy}
+                  onPick={(v) => setPick((prev) => ({ ...prev, [k]: v }))} />
+                {speaks && k === 'body' && (
+                  <pre tabIndex={0} aria-label={t('settingAsk.field.body')} className="mt-1.5 max-h-60 overflow-y-auto whitespace-pre-wrap rounded-row border border-border bg-surface-sunken px-2 py-1.5 font-mono text-meta text-fg [overflow-wrap:anywhere]">{typeof body?.before === 'string' ? body.before : ''}</pre>
+                )}
+                {onAsIs && k === 'enabled' && <Notice testId="setting-undo-on">{t(c.kind === 'skill' ? 'settingChanges.undo.onSkill' : 'settingChanges.undo.onAutomation')}</Notice>}
+              </div>
             ))}
           </div>
-          {speaks && (
-            <div data-testid="setting-undo-speaks" className="mt-3">
-              <Notice>{t('settingChanges.undo.speaks')}</Notice>
-              <pre tabIndex={0} aria-label={t('settingAsk.field.body')} className="mt-1.5 max-h-60 overflow-y-auto whitespace-pre-wrap rounded-row border border-border bg-surface-sunken px-2 py-1.5 font-mono text-meta text-fg [overflow-wrap:anywhere]">{typeof body?.before === 'string' ? body.before : ''}</pre>
-            </div>
-          )}
           {takes && view.confirmsSkill !== undefined && <Notice testId="setting-undo-skill">{t(view.confirmsSkill ? 'settingChanges.undo.skillConfirmed' : 'settingChanges.undo.skillUnconfirmed')}</Notice>}
-          {onAsIs && <Notice testId="setting-undo-on">{t(c.kind === 'skill' ? 'settingChanges.undo.onSkill' : 'settingChanges.undo.onAutomation')}</Notice>}
           {(chosen.includes('instructions') || (view.pausedGrants ?? 0) > 0 || lostKey) && (
             <div className="mt-3 text-meta" data-testid="setting-undo-stays">
               <p className="text-body font-semibold text-fg">{t('settingChanges.undo.stays')}</p>

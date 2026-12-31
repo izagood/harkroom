@@ -1386,3 +1386,108 @@ async fn turn_start_moves_the_judges_work_not_the_claimed_one() {
     .unwrap();
     assert_eq!(moved, 0);
 }
+
+/// 안 읽힌 줄만 펼친 것([`wake_only::UNREAD_SHAPE`])으로 바꾼 당기기가 다 펼친 옛 문장과 **같은 작업**을 고르는지 — 깨움의 네 상태·번호 없는
+/// 깨움·사람 담당의 읽은·안 읽은 줄·뿌리 글과 답글을 섞어 작업마다 견준다. 새 문장은 닫힌 깨움을 읽지 않는다.
+#[tokio::test]
+async fn pull_reads_only_open_wakes_and_picks_the_same_work() {
+    use harkroom_server::core::{wake_only, work_claim};
+    let Some(db) = db().await else { return };
+    let a = &db.admin;
+    let owner = account(a, "human", "wc20-owner").await;
+    let op = operator(a, &owner, "wc20-op").await;
+    // 담당 넷 — 에이전트 셋과 사람 하나(사람은 inbox 줄에서 본다).
+    let mut who = vec![owner.clone()];
+    for h in ["wc20-a", "wc20-b", "wc20-c"] {
+        who.push(account(a, "agent", h).await);
+    }
+    for w in &who {
+        allow(a, w, &op).await;
+    }
+    let mut works = vec![];
+    for i in 0..24 {
+        let t = thread(a, &owner, &format!("wc20-{i}")).await;
+        works.push(
+            work(
+                a,
+                &t,
+                Some(&who[i % 4]),
+                Some(&owner),
+                "open",
+                90 - i as i32,
+            )
+            .await,
+        );
+    }
+    // 스레드마다 뿌리 글과 답글 셋, 글마다 담당 모두에게 줄 하나 — 상태는 섞는다(스레드 셋에 하나는 열린 깨움이 없다).
+    sqlx::raw_sql(
+        "select setseed(0.7);
+         insert into message(channel_id, author_id, body, kind, thread_root_id)
+           select w.channel_id, w.requester_account_id, 'r', 'user', w.thread_root_id from work w, generate_series(1, 3);
+         create table wc20 as
+           select m.id, x.id as acc, x.kind, m.created_at, random() as r, random() as wired,
+                  hashtext(coalesce(m.thread_root_id, m.id)::text) % 3 = 0 as shut
+             from message m, account x where x.handle like 'wc20-%';
+         insert into wake (origin, account_id, message_id, reason, wire_id, state, closed_at)
+           select 'human_post', acc, id, 'mention',
+                  case when wired < 0.8 then nextval(pg_get_serial_sequence('inbox', 'id')) end, st,
+                  case when st in ('done', 'canceled') then now() end
+             from (select *, case when r < 0.55 or shut then 'done' when r < 0.75 then 'canceled' when r < 0.9 then 'pending' else 'delivered' end as st
+                     from wc20 where kind = 'agent') s;
+         insert into inbox (account_id, message_id, reason, read_at)
+           select acc, id, 'mention', case when r < 0.8 or shut then now() end from wc20 where kind = 'human';",
+    )
+    .execute(a)
+    .await
+    .unwrap();
+    let old = wake_only::alone(work_claim::PULL_CANDIDATE_SQL, "from inbox ib ", " ib ", 1);
+    let new = work_claim::pull_sqls_now().0;
+    assert_ne!(old, new);
+    let mut hits = 0;
+    for id in &works {
+        let mut got = vec![];
+        for sql in [old.as_str(), new] {
+            let row: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(&op)
+                .bind(None::<Vec<String>>)
+                .bind(id)
+                .bind(None::<String>)
+                .fetch_optional(&db.w)
+                .await
+                .unwrap();
+            got.push(row);
+        }
+        assert_eq!(got[0], got[1], "{id}");
+        hits += usize::from(got[0].is_some());
+    }
+    assert!(
+        (4..works.len() - 3).contains(&hits),
+        "한쪽으로 쏠린 자료로는 견줄 수 없다: {hits}"
+    );
+    // 닫힌 깨움이 많아도 열린 것만 읽는다 — 일반 계획에서도 (계정, 상태) 색인을 짚는다.
+    sqlx::raw_sql(
+        "insert into wake (origin, account_id, message_id, reason, wire_id, state, closed_at)
+           select 'human_post', acc, id, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'done', now() from wc20, generate_series(1, 60) where kind = 'agent';
+         analyze wake; analyze message; analyze work;",
+    )
+    .execute(a)
+    .await
+    .unwrap();
+    let mut c = a.acquire().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "set plan_cache_mode = force_generic_plan; prepare wc20 as {new}"
+    )))
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "explain execute wc20('{op}', null, null, null)"
+    )))
+    .persistent(false)
+    .fetch_all(&mut *c)
+    .await
+    .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("wake_account_state_idx"), "{plan}");
+    assert!(!plan.contains("Seq Scan on wake"), "{plan}");
+}

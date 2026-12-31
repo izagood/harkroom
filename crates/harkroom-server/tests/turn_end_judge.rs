@@ -479,11 +479,11 @@ fn st(s: (String, bool)) -> (String, bool) {
 }
 
 /// 켬(`Mode::On`) — 판정대로 **뿌리 작업만** 닫는다. 하위(위임) 작업은 닫지 않고, 뿌리도 열린 하위·도는 턴·안 읽힌 글이 있으면
-/// 닫지 않는다. 옛 뿌리 정리는 움직임 없는 오래된 뿌리만 접는다.
+/// 닫지 않는다. 옛 뿌리 훑기는 움직임 없는 오래된 뿌리를 적기만 하고 열어 둔다.
 #[tokio::test]
 async fn on_mode_closes_only_settled_roots() {
     use harkroom_server::core::turn_end_judge::{
-        EVENT_ROOT_SWEPT, Skip, TURN_CLOSE_PRIVILEGES, sweep,
+        EVENT_ROOT_KEPT, Skip, TURN_CLOSE_PRIVILEGES, sweep,
     };
     use harkroom_server::core::work_route::route_with_mode;
     use harkroom_server::core::work_shadow::{delegation_closed_with, delegation_created_with};
@@ -794,7 +794,7 @@ async fn on_mode_closes_only_settled_roots() {
         (String::from("canceled"), true)
     );
 
-    // ⑦ 옛 뿌리 정리 — 오래 고쳐지지 않았고 움직임이 없는 뿌리만 접는다.
+    // ⑦ 옛 뿌리 훑기 — 오래 고쳐지지 않았고 움직임이 없는 뿌리만 적는다. 닫지 않는다.
     let age = std::time::Duration::from_secs(24 * 60 * 60);
     let old = |work: String| {
         let admin = e.admin.clone();
@@ -808,7 +808,7 @@ async fn on_mode_closes_only_settled_roots() {
             .unwrap();
         }
     };
-    let stale = e.turn().await; // 임대가 끝난 오래된 뿌리 → 접는다
+    let stale = e.turn().await; // 임대가 끝난 오래된 뿌리 → 적고, 열어 둔다
     let live = e.turn().await; // 임대가 살아 있는 오래된 뿌리 → 그대로
     let asking = e.turn().await; // 열린 카드가 있는 오래된 뿌리 → 그대로
     let parent = e.turn().await; // 안 끝난 하위 작업이 있는 오래된 뿌리 → 그대로
@@ -853,23 +853,20 @@ async fn on_mode_closes_only_settled_roots() {
     .await
     .unwrap();
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
-    assert_eq!(
-        st(e.state(&stale.work).await),
-        (String::from("canceled"), true)
-    );
+    assert_eq!(st(e.state(&stale.work).await), open());
     for t in [&live, &asking, &parent, &touched, &unread] {
         assert_eq!(st(e.state(&t.work).await), open(), "{}", t.work);
     }
-    assert_eq!(st(e.state(&kid).await), open(), "하위 작업은 접지 않는다");
-    let swept: (String, String) = sqlx::query_as(
-        "select payload->>'from', payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
+    assert_eq!(st(e.state(&kid).await), open(), "하위 작업은 그대로다");
+    let kept: (String, String) = sqlx::query_as(
+        "select payload->>'state', payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
     )
     .bind(&stale.work)
-    .bind(EVENT_ROOT_SWEPT)
+    .bind(EVENT_ROOT_KEPT)
     .fetch_one(&e.admin)
     .await
     .unwrap();
-    assert_eq!(swept, (String::from("open"), String::from("stale")));
+    assert_eq!(kept, (String::from("open"), String::from("stale")));
     let fresh_after: i64 = sqlx::query_scalar(
         "select count(*) from work where channel_id = $1::uuid and closed_at is null",
     )
@@ -877,11 +874,11 @@ async fn on_mode_closes_only_settled_roots() {
     .fetch_one(&e.admin)
     .await
     .unwrap();
-    assert_eq!(fresh_after, fresh_before - 1);
-    // 되풀이해도 더 접지 않는다.
+    assert_eq!(fresh_after, fresh_before, "아무것도 닫지 않는다");
+    // 되풀이해도 한 번만 적는다. 다시 고쳐졌다가 또 오래되면 새로 적는다.
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 0);
-    // 라우팅된 글이 안 읽힌 뿌리 — 닫기의 `pending_message` 와 같은 확인이다. 하루로는 접지 않고, 기다리는 뿌리의 나이(7일)를
-    // 넘기면 접으며 까닭을 `unread` 로 적는다(끝없이 안 읽히는 글이 뿌리를 영영 열어 두지 않는다).
+    // 라우팅된 글이 안 읽힌 뿌리 — 닫기의 `pending_message` 와 같은 확인이다. 하루로는 적지 않고, 기다리는 뿌리의 나이(7일)를
+    // 넘기면 까닭을 `unread` 로 적는다.
     let aged = |work: String| {
         let admin = e.admin.clone();
         async move {
@@ -901,7 +898,7 @@ async fn on_mode_closes_only_settled_roots() {
                 "select payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
             )
             .bind(&work)
-            .bind(EVENT_ROOT_SWEPT)
+            .bind(EVENT_ROOT_KEPT)
             .fetch_one(&admin)
             .await
             .unwrap()
@@ -909,12 +906,9 @@ async fn on_mode_closes_only_settled_roots() {
     };
     aged(unread.work.clone()).await;
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
-    assert_eq!(
-        st(e.state(&unread.work).await),
-        (String::from("canceled"), true)
-    );
+    assert_eq!(st(e.state(&unread.work).await), open());
     assert_eq!(reason(unread.work.clone()).await, "unread");
-    // 읽히면 보통 뿌리다 — 하루 나이로 접고 까닭은 `stale`. 남의 안 읽힌 줄(같은 글, 다른 계정)은 막지 않는다.
+    // 읽히면 보통 뿌리다 — 하루 나이로 적고 까닭은 `stale`. 남의 안 읽힌 줄(같은 글, 다른 계정)은 막지 않는다.
     let seen = e.turn().await;
     assert!(end(&e.w, &seen.lease, &seen.token, &e.agent).await.unwrap());
     sqlx::query(
@@ -1042,7 +1036,7 @@ async fn on_mode_closes_only_settled_roots() {
     );
     assert!(roots(t.cause.clone()).await.is_empty());
 
-    // ⑩ 끝내기 없이 만료된 임대 — 판정 자리를 지나지 않는다(판정 없음, 뿌리는 열린 채). 오래되면 정리가 접는다.
+    // ⑩ 끝내기 없이 만료된 임대 — 판정 자리를 지나지 않는다(판정 없음, 뿌리는 열린 채). 오래되면 훑기가 적는다.
     let t = e.turn().await;
     e.says(&t, "user", r#"{"kind":"report"}"#).await;
     e.read(&e.agent, &t.cause).await;
@@ -1068,15 +1062,15 @@ async fn on_mode_closes_only_settled_roots() {
     );
     old(t.work.clone()).await;
     assert_eq!(sweep(&e.w, age, 500).await.unwrap(), 1);
-    assert_eq!(st(e.state(&t.work).await), (String::from("canceled"), true));
+    assert_eq!(st(e.state(&t.work).await), open());
 
-    // ⑪ 기다리는 뿌리는 하루 만에 접지 않는다(FX2c) — 열린 PR 감시가 붙은 뿌리는 빼고, 마지막 턴이 `waiting` 을 선언한 뿌리는
-    //    7일을 넘겨야 접는다(까닭 `waiting`). 감시가 끝나면 보통 뿌리처럼 접힌다.
+    // ⑪ 기다리는 뿌리는 하루 만에 적지 않는다(FX2c) — 열린 PR 감시가 붙은 뿌리는 빼고, 마지막 턴이 `waiting` 을 선언한 뿌리는
+    //    7일을 넘겨야 적는다(까닭 `waiting`). 감시가 끝나면 보통 뿌리처럼 적는다.
     use harkroom_server::core::turn_end_judge::sweep_with;
     let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     let watched = e.turn().await;
     let waiting = e.turn().await;
-    let undeclared = e.turn().await; // 선언이 `waiting` 이었다가 뒤 턴이 선언 없이 끝난 뿌리 → 보통 나이로 접는다
+    let undeclared = e.turn().await; // 선언이 `waiting` 이었다가 뒤 턴이 선언 없이 끝난 뿌리 → 보통 나이로 적는다
     for t in [&watched, &waiting, &undeclared] {
         assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
         e.read(&e.agent, &t.cause).await;
@@ -1114,16 +1108,13 @@ async fn on_mode_closes_only_settled_roots() {
             .await
             .unwrap();
     }
-    // 이틀 된 셋 가운데 접히는 것은 선언이 지워진 뿌리 하나뿐이다.
+    // 이틀 된 셋 가운데 적히는 것은 선언이 지워진 뿌리 하나뿐이다.
     assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
-    assert_eq!(
-        st(e.state(&undeclared.work).await),
-        (String::from("canceled"), true)
-    );
+    assert_eq!(st(e.state(&undeclared.work).await), open());
     for t in [&watched, &waiting] {
         assert_eq!(st(e.state(&t.work).await), open(), "{}", t.work);
     }
-    // `waiting` 뿌리 — 7일을 넘기면 접고 까닭을 적는다. 글·카드는 세우지 않는다(작업 사건만).
+    // `waiting` 뿌리 — 7일을 넘기면 까닭을 적는다. 글·카드는 세우지 않는다(작업 사건만).
     let msgs = "select count(*) from message where thread_root_id = $1::uuid";
     let before: i64 = sqlx::query_scalar(msgs)
         .bind(&waiting.cause)
@@ -1138,26 +1129,23 @@ async fn on_mode_closes_only_settled_roots() {
     .await
     .unwrap();
     assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
-    assert_eq!(
-        st(e.state(&waiting.work).await),
-        (String::from("canceled"), true)
-    );
-    let swept: (String, String) = sqlx::query_as(
-        "select payload->>'to', payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
+    assert_eq!(st(e.state(&waiting.work).await), open());
+    let kept: (String, String) = sqlx::query_as(
+        "select payload->>'state', payload->>'reason' from work_event where work_id = $1::uuid and kind = $2",
     )
     .bind(&waiting.work)
-    .bind(EVENT_ROOT_SWEPT)
+    .bind(EVENT_ROOT_KEPT)
     .fetch_one(&e.admin)
     .await
     .unwrap();
-    assert_eq!(swept, (String::from("canceled"), String::from("waiting")));
+    assert_eq!(kept, (String::from("open"), String::from("waiting")));
     let after: i64 = sqlx::query_scalar(msgs)
         .bind(&waiting.cause)
         .fetch_one(&e.admin)
         .await
         .unwrap();
     assert_eq!(after, before);
-    // 열린 PR 감시가 붙은 뿌리는 여드레가 지나도 그대로 — 감시를 안 보는 문장이면 접힌다(권한이 없을 때의 옛 동작).
+    // 열린 PR 감시가 붙은 뿌리는 여드레가 지나도 그대로 — 감시를 안 보는 문장이면 적힌다(권한이 없을 때의 옛 동작).
     assert_eq!(st(e.state(&watched.work).await), open());
     sqlx::query("update pr_watch set state = 'done', ended_at = now() where id = $1::uuid")
         .bind(&watch)
@@ -1165,10 +1153,7 @@ async fn on_mode_closes_only_settled_roots() {
         .await
         .unwrap();
     assert_eq!(sweep_with(&e.w, age, week, 500, true).await.unwrap(), 1);
-    assert_eq!(
-        st(e.state(&watched.work).await),
-        (String::from("canceled"), true)
-    );
+    assert_eq!(st(e.state(&watched.work).await), open());
 }
 
 /// 보고를 낸 턴이 **자기 뿌리**를 닫으려 할 때, 그 뿌리 아래 안 끝난 작업이 있으면 닫히지 않는다. 지키는 자리는 둘이다 —
@@ -1513,4 +1498,150 @@ async fn posts_by_other_people_during_a_turn_are_counted_once() {
         (s.asker.as_str(), s.posts, s.ids.len()),
         ("unknown", i64::from(IDS_MAX) + 1, IDS_MAX as usize)
     );
+}
+
+/// 안 읽힌 줄만 펼친 문장들이 다 펼친 옛 문장과 같은 답을 내는지 — 옛 뿌리 적기(정리)는 적은 줄과 까닭까지, 닫기 전 확인과 기다릴 근거는
+/// 작업마다 견준다. 깨움의 네 상태·번호 없는 깨움·사람 담당의 줄·열린 카드·답한 카드·닫힌 카드·지운 카드·권한 카드를 섞는다.
+#[tokio::test]
+async fn unread_checks_match_the_statements_that_read_closed_wakes() {
+    use harkroom_server::core::turn_end_judge as tj;
+    use harkroom_server::core::wake_only::alone;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "select setseed(0.31);
+         insert into account(handle, display_name, kind, login_id) values ('tj9-h', 'h', 'human', 'tj9-h');
+         insert into account(handle, display_name, kind) values ('tj9-a', 'a', 'agent'), ('tj9-b', 'b', 'agent');
+         insert into channel(name, kind) values ('tj9', 'standard');
+         create table tj9 as
+           select g, gen_random_uuid() as root, gen_random_uuid() as work, (select id from channel where name = 'tj9') as ch,
+                  (select id from account where handle = (array['tj9-a', 'tj9-b', 'tj9-h'])[1 + g % 3]) as who, random() as card, random() as age
+             from generate_series(1, 240) g;
+         insert into message(id, channel_id, author_id, body, kind)
+           select root, ch, (select id from account where handle = 'tj9-h'), 'r', 'user' from tj9;
+         insert into message(channel_id, thread_root_id, author_id, body, kind) select ch, root, who, 'x', 'user' from tj9, generate_series(1, 40);
+         insert into message(channel_id, thread_root_id, author_id, body, kind, meta, deleted_at)
+           select ch, root, who, 'c', 'user',
+                  case when card < 0.12 then '{\"kind\":\"ask\",\"ask\":{}}'::jsonb when card < 0.24 then '{\"kind\":\"ask\",\"ask\":{\"answeredWith\":\"y\"}}'
+                       when card < 0.36 then '{\"kind\":\"ask\",\"ask\":{\"closedAt\":\"2026-01-01\"}}' when card < 0.42 then '{\"ask\":{},\"permissionRequest\":{}}'
+                       when card < 0.48 then '{\"ask\":{},\"stuckCard\":{}}' else '{\"kind\":\"ask\",\"ask\":{}}' end,
+                  case when card >= 0.48 then now() end
+             from tj9 where card < 0.6;
+         insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id, state, created_at, updated_at)
+           select work, ch, root, work, who, 'open', now() - interval '20 days',
+                  now() - case when age < 0.2 then interval '1 hour' when age < 0.6 then interval '2 days' else interval '9 days' end from tj9;
+         create table tj9e as
+           select t.work, t.who, m.id as msg, random() as r, random() as wired from tj9 t join message m on m.thread_root_id = t.root where random() < 0.05;
+         insert into work_event(work_id, kind, payload) select work, 'message.routed', jsonb_build_object('messageId', msg) from tj9e;
+         insert into wake(origin, account_id, message_id, reason, wire_id, state, closed_at)
+           select 'human_post', who, msg, 'mention', case when wired < 0.8 then nextval(pg_get_serial_sequence('inbox', 'id')) end, st,
+                  case when st in ('done', 'canceled') then now() end
+             from (select *, case when r < 0.5 then 'done' when r < 0.7 then 'canceled' when r < 0.85 then 'pending' else 'delivered' end as st from tj9e) s
+             join account a on a.id = s.who and a.kind = 'agent';
+         insert into inbox(account_id, message_id, reason, read_at)
+           select who, msg, 'mention', case when r < 0.7 then now() end from tj9e join account a on a.id = tj9e.who and a.kind = 'human';
+         analyze;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let from = "join inbox i on";
+
+    // 정리 — 적은 (작업, 까닭)이 같다. 되돌리며 견준다.
+    for (base, watch) in [(tj::SWEEP_SQL, false), (tj::SWEEP_WATCH_SQL, true)] {
+        let old = alone(base, from, " i on", 1);
+        let mut kept: Vec<Vec<(String, String)>> = vec![];
+        for sql in [old.as_str(), tj::sweep_sql_run(watch)] {
+            let mut tx = db.begin().await.unwrap();
+            let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(86_400i32)
+                .bind(500i64)
+                .bind(604_800i32)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "select work_id::text, payload->>'reason' from work_event where kind = 'root.kept' order by 1",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(rows.len() as i64, n);
+            tx.rollback().await.unwrap();
+            kept.push(rows);
+        }
+        assert_eq!(kept[0], kept[1]);
+        let count = |why: &str| kept[1].iter().filter(|r| r.1 == why).count();
+        assert!(count("stale") > 20 && count("unread") > 5, "{:?}", kept[1]);
+        // 열린 카드가 있는 뿌리는 적지 않는다.
+        let asking: Vec<String> =
+            sqlx::query_scalar("select work::text from tj9 where card < 0.12")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert!(asking.len() > 10);
+        assert!(!kept[1].iter().any(|r| asking.contains(&r.0)));
+    }
+
+    // 닫기 전 확인·기다릴 근거 — 작업마다 모든 칸이 같다.
+    let works: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "select t.work::text, t.who::text, t.root::text, (select min(e.msg::text) from tj9e e where e.work = t.work) from tj9 t",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let close_old = alone(tj::CLOSE_CHECK_SQL, from, " i on", 1);
+    let wait_old = alone(tj::WAIT_BASIS_SQL, from, " i on", 1);
+    let mut unread = 0;
+    for (work, who, root, msg) in &works {
+        let mut close: Vec<(String, bool, bool, bool, bool)> = vec![];
+        for sql in [close_old.as_str(), tj::close_check_sql()] {
+            close.push(
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(work)
+                    .bind(who)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(close[0], close[1], "{work}");
+        unread += usize::from(close[1].4);
+        for skip in [None, msg.as_deref()] {
+            let mut wait: Vec<(bool, bool, bool, bool, bool, bool, bool)> = vec![];
+            for sql in [wait_old.as_str(), tj::wait_basis_sql()] {
+                wait.push(
+                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                        .bind(root)
+                        .bind(who)
+                        .bind(skip)
+                        .fetch_one(&db)
+                        .await
+                        .unwrap(),
+                );
+            }
+            assert_eq!(wait[0], wait[1], "{work} {skip:?}");
+        }
+    }
+    assert!((20..works.len() - 20).contains(&unread), "{unread}");
+
+    // 카드는 카드만 든 부분 색인(347)으로 찾는다 — 스레드의 글을 다 읽지 않는다. 일반 계획으로 본다.
+    let mut c = db.acquire().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "set plan_cache_mode = force_generic_plan; prepare tj9s as {}",
+        tj::sweep_sql_run(false)
+    )))
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar("explain execute tj9s(86400, 500, 604800)")
+        .persistent(false)
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("message_ask_card_idx"), "{plan}");
 }

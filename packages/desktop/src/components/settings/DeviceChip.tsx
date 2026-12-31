@@ -27,6 +27,8 @@ export interface PoolDevice {
   reason?: string;
   /** 이 에이전트의 러너가 그 기기에서 어떤가. 없으면(옛 서버·풀 목록 화면) 풀 상태만 그린다. */
   runner?: DeviceRunner;
+  /** 못 쓰는 까닭을 부르는 화면이 따로 적는다 — 칩 아래에 되풀이하지 않는다. */
+  whyNoted?: boolean;
 }
 
 /** 이 연결이 그 기기의 것이 아니다 — 고장이 아니라서 경고로 그리지 않는다. 다른 기기에만 준 API 키도 여기 든다. */
@@ -83,6 +85,7 @@ export function deviceWhyKey(code: string | undefined): MessageKey {
     case 'not_granted': return 'execCred.why.notGranted';
     case 'grant_other_device': return 'execCred.why.grantOtherDevice';
     case 'grant_suspended': return 'execCred.why.grantSuspended';
+    case 'key_device_off': return 'execCred.why.keyDeviceOff';
     case 'device_not_allowed': return 'execCred.why.deviceNotAllowed';
     default: return 'execCred.why.other';
   }
@@ -160,7 +163,7 @@ export function DeviceChipRow({ devices, thisDeviceId, notedAbove, explainThisDe
 
 /** 이 연결을 그 기기에서 못 쓰는 까닭. 없는 것(정상)은 `explainAbsent` 일 때만 적는다. */
 function whyOf(d: PoolDevice, explainAbsent: boolean): MessageKey | null {
-  if (d.state === 'present' || (d.state === 'absent' && !explainAbsent)) return null;
+  if (d.whyNoted || d.state === 'present' || (d.state === 'absent' && !explainAbsent)) return null;
   if (d.reason) return deviceWhyKey(d.reason);
   return d.state === 'loggedOut' ? 'deviceChip.why.loggedOut' : d.state === 'absent' ? 'deviceChip.why.noPool' : 'execCred.why.other';
 }
