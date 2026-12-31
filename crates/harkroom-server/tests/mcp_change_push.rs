@@ -68,13 +68,17 @@ async fn say(ws: &mut Ws, frame: Value) {
 }
 
 async fn hello(base: &str, token: &str) -> Ws {
+    hello_with(base, token, json!({ "type": "hello" })).await
+}
+
+async fn hello_with(base: &str, token: &str, frame: Value) -> Ws {
     let mut r = format!("{}/operator", base.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
     r.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
-    say(&mut ws, json!({ "type": "hello" })).await;
+    say(&mut ws, frame).await;
     ws
 }
 
@@ -371,12 +375,20 @@ impl Hidden {
 
 /// 2.5초 조용해질 때까지 온 `unassign` 의 `drain` — 첫 다시 하기(2초)를 넘겨 기다린다.
 async fn drains(ws: &mut Ws) -> Vec<Value> {
+    unassigned(ws).await.into_iter().map(|(_, d)| d).collect()
+}
+
+/// [`drains`] 와 같되 어느 에이전트의 것인지도.
+async fn unassigned(ws: &mut Ws) -> Vec<(String, Value)> {
     let mut seen = Vec::new();
     while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(2500), ws.next()).await {
         let Message::Text(t) = m else { continue };
         let v: Value = serde_json::from_str(t.as_str()).unwrap();
         if v["type"] == "unassign" {
-            seen.push(v["drain"].clone());
+            seen.push((
+                v["agentId"].as_str().unwrap().to_owned(),
+                v["drain"].clone(),
+            ));
         }
     }
     seen
@@ -442,6 +454,55 @@ async fn a_new_owner_takes_the_agent_off_the_former_devices() {
     moves(&mut one).await;
     assert!(relay.get_session("s2").is_none());
     assert!(relay.get_session("s3").is_none());
+}
+
+/// 책임자가 바뀔 때 붙어 있지 않던 기기 — 다시 붙으며 알린 러너를 바로 거둔다. 지금 책임자의 기기와 모르는 에이전트는 건드리지 않는다.
+#[tokio::test]
+async fn a_device_that_was_away_drops_the_agent_when_it_returns() {
+    let Some(w) = world().await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let next = id(
+        &w.pool,
+        "insert into account(handle, display_name, kind, login_id) values ('next-owner', 'n', 'human', 'next-owner') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &w.pool,
+        "update account set role = 'admin', is_admin = true where id = (select owner_account_id from agent_config where account_id = $1::uuid)",
+        &[&w.bot],
+    )
+    .await;
+    let stranger = "00000000-0000-4000-8000-0000000000aa";
+    let back = json!({ "type": "hello", "runners": [
+        { "runnerId": "r1", "agentId": w.bot, "pid": 1 },
+        { "runnerId": "r2", "agentId": stranger, "pid": 2 },
+    ] });
+
+    // 책임자가 그대로면 다시 붙어도 거두지 않는다.
+    let mut one = hello_with(&w.base, &w.ops[0].1, back.clone()).await;
+    assert!(unassigned(&mut one).await.is_empty());
+    one.close(None).await.unwrap();
+    while one.next().await.is_some() {}
+
+    w.patch(json!({ "ownerAccountId": next })).await;
+    // 바뀐 뒤의 일이 끝나고서 붙는다 — 겹치면 그쪽이 거둔 것과 가릴 수 없다.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut one = hello_with(&w.base, &w.ops[0].1, back.clone()).await;
+    assert_eq!(unassigned(&mut one).await, [(w.bot.clone(), json!(false))]);
+    one.close(None).await.unwrap();
+    while one.next().await.is_some() {}
+
+    // 읽지 못하는 동안 붙어도, 읽히면 거둔다.
+    let away = "alter table agent_config rename to agent_config_away";
+    run(&w.pool, away, &[]).await;
+    let mut one = hello_with(&w.base, &w.ops[0].1, back).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let back = "alter table agent_config_away rename to agent_config";
+    run(&w.pool, back, &[]).await;
+    assert_eq!(unassigned(&mut one).await, [(w.bot.clone(), json!(false))]);
 }
 
 /// 다시 해 보는 사이 책임자가 되돌아오면 그때의 책임자로 판정한다 — 도는 기기는 그대로 두고, 바로 내리지 않는다.
