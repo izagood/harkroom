@@ -1746,4 +1746,151 @@ async fn roots_of_stopped_turns_are_settled_once_nothing_is_left() {
     for (work, why) in &kept {
         assert_eq!(st(e.state(work).await), open(), "{why}");
     }
+
+    // ⑥ 시킨 본인의 멈춤 — 그 사람만의 작업이면 닫는다.
+    const REQ: &str = r#"{"via":"requester"}"#;
+    // 서버가 발급 때 임대에 적는 「시킨 사람」 두 칸.
+    let asked = async |lease: &str, who: &str| {
+        sqlx::query("update secret_turn_lease set principal_account_id = $2::uuid, shadow_principal_id = $2::uuid where id = $1::uuid")
+            .bind(lease)
+            .bind(who)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+    };
+    let t = ready(Some(REQ)).await;
+    asked(&t.lease, &e.human).await;
+    finish(&t).await;
+    assert_eq!(settle().await, 1);
+    assert_eq!(st(e.state(&t.work).await), canceled());
+    // 다른 사람이 같은 작업에 있으면 열어 둔다. `(앞 턴이 먼저 끝나는가, 감사 줄, 닫는가)`
+    let guest = one(&e.admin, HUMAN, &["tejst_rs_guest"]).await;
+    let stop_by = async |who: &str, t: &Turn, cause: &str, extra: &str| {
+        sqlx::query(
+            "insert into audit_log(action, actor_id, actor_handle, target, detail) \
+             values ('agent.turn.canceled', $1::uuid, 'x', $2, \
+                     jsonb_build_object('channelId', $3::text, 'threadRootId', $4::text, 'causeMessageId', $5::text) || $6::jsonb)",
+        )
+        .bind(who)
+        .bind(&e.agent)
+        .bind(&e.ch)
+        .bind(&t.cause)
+        .bind(cause)
+        .bind(extra)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    };
+    let joined = async |t: &Turn, who: &str| {
+        let m = e.reply(&t.cause, who, "{}", &e.agent).await;
+        let routed = route_with_mode(&e.w, &m, std::slice::from_ref(&e.agent), true)
+            .await
+            .unwrap();
+        assert_eq!(routed[0].0, t.work);
+        m
+    };
+    for (first_ends_early, extra, closes) in [
+        (false, REQ, false),
+        (true, REQ, false),
+        (false, r#"{"stoppedBy":"requester"}"#, false),
+        // 소유자·관리자의 멈춤은 가리지 않는다.
+        (false, "{}", true),
+    ] {
+        let t = ready(None).await;
+        asked(&t.lease, &e.human).await;
+        e.says(&t, "user", "{}").await;
+        if first_ends_early {
+            finish(&t).await;
+        }
+        let m = joined(&t, &guest).await;
+        let (l, k) = e.lease(&e.agent, &m).await;
+        e.read(&e.agent, &m).await;
+        asked(&l, &guest).await;
+        stop_by(&guest, &t, &m, extra).await;
+        assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
+        if !first_ends_early {
+            finish(&t).await;
+        }
+        let why = format!("{first_ends_early} {extra}");
+        assert_eq!(settle().await, usize::from(closes), "{why}");
+        let want = if closes { canceled() } else { open() };
+        assert_eq!(st(e.state(&t.work).await), want, "{why}");
+    }
+    // 옆에서 돈 턴을 누가 시켰는지 모른다.
+    let t = ready(None).await;
+    asked(&t.lease, &e.human).await;
+    let m = joined(&t, &e.human).await;
+    let (l, k) = e.lease(&e.agent, &m).await;
+    e.read(&e.agent, &m).await;
+    sqlx::query("update secret_turn_lease set shadow_principal_id = null where id = $1::uuid")
+        .bind(&l)
+        .execute(&e.admin)
+        .await
+        .unwrap();
+    stop(&t, REQ).await;
+    finish(&t).await;
+    assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
+    assert_eq!(settle().await, 0);
+    assert_eq!(st(e.state(&t.work).await), open());
+    // 다른 사람의 글이 새 턴 없이 도는 턴에 읽혔다.
+    let t = ready(None).await;
+    asked(&t.lease, &e.human).await;
+    let m = joined(&t, &guest).await;
+    e.read(&e.agent, &m).await;
+    stop(&t, REQ).await;
+    finish(&t).await;
+    assert_eq!(settle().await, 0);
+    assert_eq!(st(e.state(&t.work).await), open());
+
+    // ⑦ 아직 턴이 되지 않은 깨움 — 라우팅 사건이 없어도 기다리고, 처리되면 닫는다.
+    let far = e.turn().await;
+    let report_to = |t: &Turn| {
+        format!(
+            r#"{{"kind":"wake","wake":{{"reportTo":{{"threadRootId":"{}"}}}}}}"#,
+            t.cause
+        )
+    };
+    for (reason, state) in [
+        ("ask_answered", "pending"),
+        ("wake", "delivered"),
+        ("pr_watch", "pending"),
+        ("delegation_update", "pending"),
+        ("report_to", "pending"),
+    ] {
+        let t = ready(Some("{}")).await;
+        let line = match reason {
+            "ask_answered" => {
+                let meta = r#"{"kind":"ask","ask":{"options":[],"answeredWith":"a"}}"#;
+                e.says(&t, "user", meta).await
+            }
+            "report_to" => e.says(&far, "wake", &report_to(&t)).await,
+            "wake" => e.says(&t, "wake", "{}").await,
+            _ => e.says(&t, "system", "{}").await,
+        };
+        sqlx::query("insert into wake(origin, account_id, message_id, reason, wire_id, state) values ('human_post', $1::uuid, $2::uuid, $3, nextval(pg_get_serial_sequence('inbox', 'id')), $4)")
+            .bind(&e.agent)
+            .bind(&line)
+            .bind(if reason == "report_to" { "wake" } else { reason })
+            .bind(state)
+            .execute(&e.admin)
+            .await
+            .unwrap();
+        finish(&t).await;
+        assert_eq!(settle().await, 0, "{reason}");
+        assert_eq!(st(e.state(&t.work).await), open(), "{reason}");
+        // 후보를 고른 뒤에 선 깨움도 닫기 직전에 걸린다.
+        let late = harkroom_server::core::turn_end_judge::Close {
+            by: "stopped",
+            state: "canceled",
+        };
+        let skip = harkroom_server::core::turn_end_judge::close_root(
+            &e.w, &t.work, &e.agent, &t.cause, &t.lease, late,
+        )
+        .await
+        .unwrap();
+        assert_eq!(skip, Some(Skip::PendingMessage), "{reason}");
+        e.read(&e.agent, &line).await;
+        assert_eq!(settle().await, 1, "{reason}");
+        assert_eq!(st(e.state(&t.work).await), canceled(), "{reason}");
+    }
 }
