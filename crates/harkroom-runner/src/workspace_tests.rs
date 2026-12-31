@@ -84,3 +84,36 @@ fn working_dir_projects_once_falls_back_only_for_non_avcs_and_rejects_files() {
     );
     let _ = std::fs::remove_dir_all(&r);
 }
+
+/// 기록된 사람 폴더에서 터미널을 다시 열 때도 지울 설정의 사본이 먼저 남는다. 같은 내용은 한 번만, 러너가 만든 폴더는 남기지 않는다.
+#[test]
+fn outside_settings_are_kept_once_per_content() {
+    let d = std::env::temp_dir().join(format!("hk-ws-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (base, person) = (d.join("state/workspaces"), d.join("person"));
+    let own = base.join("t");
+    for w in [&person, &own] {
+        std::fs::create_dir_all(w.join(".claude")).unwrap();
+        std::fs::write(w.join(".claude/settings.json"), "one").unwrap();
+    }
+    let keep = |w: &Path| keep_outside_settings(&base, "agent", "c:t", w).unwrap();
+    let copies = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d.join("state/kept-claude-settings"))
+            .into_iter()
+            .flatten()
+            .flat_map(|e| std::fs::read_dir(e.unwrap().path()).unwrap())
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    keep(&own);
+    assert!(copies().is_empty());
+    keep(&person);
+    keep(&person);
+    assert_eq!(copies(), ["one"]);
+    std::fs::write(person.join(".claude/settings.json"), "two").unwrap();
+    keep(&person);
+    assert_eq!(copies(), ["one", "two"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
