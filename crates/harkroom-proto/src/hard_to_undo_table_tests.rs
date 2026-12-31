@@ -124,9 +124,12 @@ fn deploys_are_told_apart() {
     lacks("terraform plan", Answer::Unread);
     for line in [
         "kubectl patch deployment a -p '{}'",
-        "kubectl -n a replace -f b.yaml",
-        "kubectl drain node-1",
+        "kubectl -n a patch deploy/a -p '{}'",
+        "kubectl patch deployments.apps a -p '{}'",
     ] {
+        has(line, Answer::Clear, "deploy_kube_patch");
+    }
+    for line in ["kubectl -n a replace -f b.yaml", "kubectl drain node-1"] {
         has(line, Answer::Clear, "deploy_kube_change");
     }
     has("gh workflow run a.yml", Answer::Clear, "deploy_workflow");
@@ -139,6 +142,69 @@ fn deploys_are_told_apart() {
     );
     has("kubectl patch secret a -p '{}'", Answer::Ask, "kube_secret");
     lacks("kubectl cp drain a:b", Answer::Unread);
+}
+
+#[test]
+fn a_change_to_access_or_a_secret_asks_however_it_is_written() {
+    for line in [
+        "kubectl patch clusterrolebinding/a -p '{}'",
+        "kubectl patch role/a -p '{}'",
+        "kubectl patch roles.rbac.authorization.k8s.io a -p '{}'",
+        "kubectl patch clusterrolebindings.rbac.authorization.k8s.io a -p '{}'",
+        "kubectl patch sa a -p '{}'",
+        "kubectl patch sa/a -p '{}'",
+        "kubectl patch serviceaccounts a -p '{}'",
+        "kubectl patch deployment,role a -p '{}'",
+        "kubectl patch deployment/a clusterrole/b -p '{}'",
+        "kubectl exec p -- kubectl patch role/a -p '{}'",
+    ] {
+        has(line, Answer::Ask, "kube_access");
+    }
+    for line in [
+        "kubectl patch deployment,secret a -p '{}'",
+        "kubectl patch secret/a -p '{}'",
+        "kubectl exec p -- kubectl patch deployment,secrets a -p '{}'",
+    ] {
+        has(line, Answer::Ask, "kube_secret");
+    }
+    for line in [
+        "kubectl replace --raw /api/v1/namespaces/a/secrets/b -f x",
+        "kubectl replace --raw=/api/v1/namespaces/a/finalize -f x",
+        "kubectl -n a replace -f x --raw /apis/b",
+        "kubectl create --raw /apis/b -f x",
+        "kubectl exec p -- kubectl replace --raw /apis/b -f x",
+    ] {
+        has(line, Answer::Ask, "kube_raw_write");
+    }
+    // 무엇을 바꾸는지 모르는 종류는 괜찮다고 하지 않는다.
+    for line in [
+        "kubectl patch -f a.yaml -p '{}'",
+        "kubectl patch scc a -p '{}'",
+        "kubectl patch crd a -p '{}'",
+        "kubectl patch deployment/a crd/b -p '{}'",
+        "kubectl patch \"$X\" a -p '{}'",
+    ] {
+        assert_ne!(verdict(line, &[]).answer, Answer::Clear, "{line}");
+    }
+}
+
+#[test]
+fn a_deploy_line_with_a_dangerous_word_still_asks() {
+    for line in [
+        r#"kubectl patch cronjob a -p '{"args":["psql -c \"drop table t\""]}'"#,
+        "kubectl replace -f - <<'EOF'\nargs: [drop table t]\nEOF",
+        "gh workflow run a.yml -f sql='drop table t'",
+        "kubectl exec p -- kubectl patch cronjob a -p 'drop table t'",
+    ] {
+        let v = verdict(line, &[]);
+        assert_eq!(v.answer, Answer::Ask, "{line}: {v:?}");
+        assert_eq!(v.why, Some(Why::DangerWord), "{line}: {v:?}");
+    }
+    has(
+        "gh workflow run a.yml -f env=prod",
+        Answer::Clear,
+        "deploy_workflow",
+    );
 }
 
 #[test]
