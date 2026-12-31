@@ -1499,3 +1499,149 @@ async fn posts_by_other_people_during_a_turn_are_counted_once() {
         ("unknown", i64::from(IDS_MAX) + 1, IDS_MAX as usize)
     );
 }
+
+/// 안 읽힌 줄만 펼친 문장들이 다 펼친 옛 문장과 같은 답을 내는지 — 옛 뿌리 적기(정리)는 적은 줄과 까닭까지, 닫기 전 확인과 기다릴 근거는
+/// 작업마다 견준다. 깨움의 네 상태·번호 없는 깨움·사람 담당의 줄·열린 카드·답한 카드·닫힌 카드·지운 카드·권한 카드를 섞는다.
+#[tokio::test]
+async fn unread_checks_match_the_statements_that_read_closed_wakes() {
+    use harkroom_server::core::turn_end_judge as tj;
+    use harkroom_server::core::wake_only::alone;
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let db = PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "select setseed(0.31);
+         insert into account(handle, display_name, kind, login_id) values ('tj9-h', 'h', 'human', 'tj9-h');
+         insert into account(handle, display_name, kind) values ('tj9-a', 'a', 'agent'), ('tj9-b', 'b', 'agent');
+         insert into channel(name, kind) values ('tj9', 'standard');
+         create table tj9 as
+           select g, gen_random_uuid() as root, gen_random_uuid() as work, (select id from channel where name = 'tj9') as ch,
+                  (select id from account where handle = (array['tj9-a', 'tj9-b', 'tj9-h'])[1 + g % 3]) as who, random() as card, random() as age
+             from generate_series(1, 240) g;
+         insert into message(id, channel_id, author_id, body, kind)
+           select root, ch, (select id from account where handle = 'tj9-h'), 'r', 'user' from tj9;
+         insert into message(channel_id, thread_root_id, author_id, body, kind) select ch, root, who, 'x', 'user' from tj9, generate_series(1, 40);
+         insert into message(channel_id, thread_root_id, author_id, body, kind, meta, deleted_at)
+           select ch, root, who, 'c', 'user',
+                  case when card < 0.12 then '{\"kind\":\"ask\",\"ask\":{}}'::jsonb when card < 0.24 then '{\"kind\":\"ask\",\"ask\":{\"answeredWith\":\"y\"}}'
+                       when card < 0.36 then '{\"kind\":\"ask\",\"ask\":{\"closedAt\":\"2026-01-01\"}}' when card < 0.42 then '{\"ask\":{},\"permissionRequest\":{}}'
+                       when card < 0.48 then '{\"ask\":{},\"stuckCard\":{}}' else '{\"kind\":\"ask\",\"ask\":{}}' end,
+                  case when card >= 0.48 then now() end
+             from tj9 where card < 0.6;
+         insert into work(id, channel_id, thread_root_id, root_id, assignee_account_id, state, created_at, updated_at)
+           select work, ch, root, work, who, 'open', now() - interval '20 days',
+                  now() - case when age < 0.2 then interval '1 hour' when age < 0.6 then interval '2 days' else interval '9 days' end from tj9;
+         create table tj9e as
+           select t.work, t.who, m.id as msg, random() as r, random() as wired from tj9 t join message m on m.thread_root_id = t.root where random() < 0.05;
+         insert into work_event(work_id, kind, payload) select work, 'message.routed', jsonb_build_object('messageId', msg) from tj9e;
+         insert into wake(origin, account_id, message_id, reason, wire_id, state, closed_at)
+           select 'human_post', who, msg, 'mention', case when wired < 0.8 then nextval(pg_get_serial_sequence('inbox', 'id')) end, st,
+                  case when st in ('done', 'canceled') then now() end
+             from (select *, case when r < 0.5 then 'done' when r < 0.7 then 'canceled' when r < 0.85 then 'pending' else 'delivered' end as st from tj9e) s
+             join account a on a.id = s.who and a.kind = 'agent';
+         insert into inbox(account_id, message_id, reason, read_at)
+           select who, msg, 'mention', case when r < 0.7 then now() end from tj9e join account a on a.id = tj9e.who and a.kind = 'human';
+         analyze;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let from = "join inbox i on";
+
+    // 정리 — 적은 (작업, 까닭)이 같다. 되돌리며 견준다.
+    for (base, watch) in [(tj::SWEEP_SQL, false), (tj::SWEEP_WATCH_SQL, true)] {
+        let old = alone(base, from, " i on", 1);
+        let mut kept: Vec<Vec<(String, String)>> = vec![];
+        for sql in [old.as_str(), tj::sweep_sql_run(watch)] {
+            let mut tx = db.begin().await.unwrap();
+            let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(86_400i32)
+                .bind(500i64)
+                .bind(604_800i32)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "select work_id::text, payload->>'reason' from work_event where kind = 'root.kept' order by 1",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(rows.len() as i64, n);
+            tx.rollback().await.unwrap();
+            kept.push(rows);
+        }
+        assert_eq!(kept[0], kept[1]);
+        let count = |why: &str| kept[1].iter().filter(|r| r.1 == why).count();
+        assert!(count("stale") > 20 && count("unread") > 5, "{:?}", kept[1]);
+        // 열린 카드가 있는 뿌리는 적지 않는다.
+        let asking: Vec<String> =
+            sqlx::query_scalar("select work::text from tj9 where card < 0.12")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert!(asking.len() > 10);
+        assert!(!kept[1].iter().any(|r| asking.contains(&r.0)));
+    }
+
+    // 닫기 전 확인·기다릴 근거 — 작업마다 모든 칸이 같다.
+    let works: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "select t.work::text, t.who::text, t.root::text, (select min(e.msg::text) from tj9e e where e.work = t.work) from tj9 t",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let close_old = alone(tj::CLOSE_CHECK_SQL, from, " i on", 1);
+    let wait_old = alone(tj::WAIT_BASIS_SQL, from, " i on", 1);
+    let mut unread = 0;
+    for (work, who, root, msg) in &works {
+        let mut close: Vec<(String, bool, bool, bool, bool)> = vec![];
+        for sql in [close_old.as_str(), tj::close_check_sql()] {
+            close.push(
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(work)
+                    .bind(who)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(close[0], close[1], "{work}");
+        unread += usize::from(close[1].4);
+        for skip in [None, msg.as_deref()] {
+            let mut wait: Vec<(bool, bool, bool, bool, bool, bool, bool)> = vec![];
+            for sql in [wait_old.as_str(), tj::wait_basis_sql()] {
+                wait.push(
+                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                        .bind(root)
+                        .bind(who)
+                        .bind(skip)
+                        .fetch_one(&db)
+                        .await
+                        .unwrap(),
+                );
+            }
+            assert_eq!(wait[0], wait[1], "{work} {skip:?}");
+        }
+    }
+    assert!((20..works.len() - 20).contains(&unread), "{unread}");
+
+    // 카드는 카드만 든 부분 색인(347)으로 찾는다 — 스레드의 글을 다 읽지 않는다. 일반 계획으로 본다.
+    let mut c = db.acquire().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "set plan_cache_mode = force_generic_plan; prepare tj9s as {}",
+        tj::sweep_sql_run(false)
+    )))
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar("explain execute tj9s(86400, 500, 604800)")
+        .persistent(false)
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("message_ask_card_idx"), "{plan}");
+}

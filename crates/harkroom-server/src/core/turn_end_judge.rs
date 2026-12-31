@@ -323,7 +323,7 @@ pub const OPEN_ROOTS_SQL: &str = concat!(
 );
 
 /// 그 작업(`w`)으로 라우팅됐는데 담당이 아직 안 읽은 글이 있는가 — 닫기([`CLOSE_CHECK_SQL`])와 옛 뿌리 훑기([`SWEEP_SQL`])가 같이 쓴다.
-/// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
+/// `join inbox i on` 은 돌릴 때 [`super::wake_only::alone_unread`] 이 깨움 행을 읽게 바꾼다(문장마다 정확히 한 번 나와야 한다).
 /// `$extra` 는 줄을 더 거르는 조건이다(없으면 빈 글자) — 선언 도구는 선언하는 턴을 부른 글을 뺀다([`WAIT_BASIS_SQL`]).
 macro_rules! routed_unread {
     ($extra:literal) => {
@@ -389,7 +389,7 @@ pub const WAIT_BASIS_SQL: &str = concat!(
 /// [`WAIT_BASIS_SQL`] 의 돌릴 문장 — 닫기 전 문장([`close_check_sql`])처럼 에이전트의 안 읽힌 글을 깨움 행에서 본다.
 pub fn wait_basis_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| super::wake_only::alone(WAIT_BASIS_SQL, "join inbox i on", " i on", 1))
+    S.get_or_init(|| super::wake_only::alone_unread(WAIT_BASIS_SQL, "join inbox i on", " i on", 1))
 }
 
 /// 닫기 전에 보는 것 — `$1` 작업, `$2` 에이전트. 뿌리이고 그 에이전트가 맡은 작업일 때만 한 줄(그 행을 잠근다).
@@ -405,22 +405,22 @@ pub const CLOSE_CHECK_SQL: &str = concat!(
       for update of w"
 );
 
-/// 닫기 전 문장 — 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다([`super::wake_only::INBOX_SHAPE`], 폴이 내줄 줄과 같다).
-fn close_check_sql() -> &'static str {
+/// 닫기 전 문장 — 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다([`super::wake_only::UNREAD_SHAPE`], 폴이 내줄 줄과 같다).
+pub fn close_check_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         // 깨움 행 정본(E3-3)이면 담당의 안 읽힌 글은 깨움 행에서만 본다.
-        super::wake_only::alone(CLOSE_CHECK_SQL, "join inbox i on", " i on", 1)
+        super::wake_only::alone_unread(CLOSE_CHECK_SQL, "join inbox i on", " i on", 1)
     })
 }
 
 /// 정리 문장 — 닫기 전 문장([`close_check_sql`])처럼 담당이 에이전트면 안 읽힌 글을 깨움 행에서 본다. `watch` 는 [`SWEEP_WATCH_SQL`].
-fn sweep_sql_run(watch: bool) -> &'static str {
+pub fn sweep_sql_run(watch: bool) -> &'static str {
     static S: [std::sync::OnceLock<String>; 2] =
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     S[usize::from(watch)].get_or_init(|| {
         let sql = if watch { SWEEP_WATCH_SQL } else { SWEEP_SQL };
-        super::wake_only::alone(sql, "join inbox i on", " i on", 1)
+        super::wake_only::alone_unread(sql, "join inbox i on", " i on", 1)
     })
 }
 
@@ -1263,7 +1263,7 @@ mod tests {
         assert!(!WAIT_BASIS_SQL.contains("objective"));
         // 돌릴 문장은 깨움 행을 읽는다(낱말이 정확히 한 번).
         assert_eq!(WAIT_BASIS_SQL.matches("join inbox i on").count(), 1);
-        assert!(wait_basis_sql().contains(crate::core::wake_only::INBOX_SHAPE));
+        assert!(wait_basis_sql().contains(crate::core::wake_only::UNREAD_SHAPE));
         let low = WAIT_BASIS_SQL.to_lowercase();
         assert!(!low.contains("update ") && !low.contains("insert "));
     }
@@ -1271,7 +1271,7 @@ mod tests {
     #[test]
     fn close_check_reads_agent_rows_from_wakes() {
         let sql = close_check_sql();
-        assert!(sql.contains(crate::core::wake_only::INBOX_SHAPE));
+        assert!(sql.contains(crate::core::wake_only::UNREAD_SHAPE));
         assert!(sql.ends_with("for update of w"));
     }
 
