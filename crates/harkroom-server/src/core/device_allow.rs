@@ -641,6 +641,7 @@ pub enum Removed {
 /// [`remove_with`] 와 같고, 한 일을 돌려준다. `by` 가 있으면 비밀 허락 정지의 기록도 같은 tx 로 남긴다.
 /// `by_lines` 는 도는 기기를 쓰는 차례의 줄에서 셈하나([`super::run_device::on`])다. 그러면 허용 줄은 도는 기기를 정하지 않는다 —
 /// 줄이 그 기기에 있으면 빼지 않고 그 줄을 돌려주고, 뺄 때도 줄은 건드리지 않는다(다른 기기에서 쓰는 줄일 수 있다).
+/// 비밀 허락은 허용 줄이 없던 기기여도 세운다.
 pub async fn remove_by(
     pool: &PgPool,
     agent: &str,
@@ -677,7 +678,20 @@ pub async fn remove_by(
             return Ok(Ok(Removed::HeldBy(held)));
         }
     }
-    if done.rows_affected() > 0 && SUSPEND.get().is_some() {
+    let assigned: bool = done.rows_affected() == 0
+        && sqlx::query_scalar(
+            "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",
+        )
+        .bind(agent)
+        .bind(operator)
+        .fetch_one(&mut *tx)
+        .await?;
+    if assigned {
+        tx.rollback().await?;
+        return Ok(Err(Refusal::AssignedOperator));
+    }
+    // 줄에서 셈하는 서버에는 허용 줄 없이 줄만으로 돌던 기기가 있다 — 그 기기의 허락도 세운다.
+    if (done.rows_affected() > 0 || by_lines) && SUSPEND.get().is_some() {
         // MO4 — 그 기기에 묶인 이 에이전트의 비밀 부여를 같은 트랜잭션에서 세운다(막는 곳은 꺼내기 판정이고, 이것은 화면 위생이다).
         sqlx::query(super::secret_device::SUSPEND_ON_REMOVE_SQL)
             .bind(agent)
@@ -714,18 +728,6 @@ pub async fn remove_by(
         }
     }
     tx.commit().await?;
-    if done.rows_affected() == 0 {
-        let assigned: bool = sqlx::query_scalar(
-            "select exists (select 1 from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid)",
-        )
-        .bind(agent)
-        .bind(operator)
-        .fetch_one(pool)
-        .await?;
-        if assigned {
-            return Ok(Err(Refusal::AssignedOperator));
-        }
-    }
     Ok(Ok(Removed::Done(stopped)))
 }
 

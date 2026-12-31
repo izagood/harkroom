@@ -14,15 +14,23 @@ use sqlx::PgPool;
 use std::sync::OnceLock;
 
 /// `ag`·`line`·`basis` 세 CTE — `with` 부터 `basis` 의 닫는 괄호까지. `$which` 는 `account a` 를 좁히는 조건이다.
+/// `asleep_too` 면 꺼 둔 에이전트도 센다 — 다시 켜면 돌 기기를 물을 때만 쓴다.
 macro_rules! run_device_ctes {
     ($which:literal) => {
+        $crate::core::run_device::run_device_ctes!(@ " and a.disabled_at is null", $which)
+    };
+    (asleep_too $which:literal) => {
+        $crate::core::run_device::run_device_ctes!(@ "", $which)
+    };
+    (@ $awake:literal, $which:literal) => {
         concat!(
             "with ag as ( \
        select a.id, g.owner_account_id as owner, coalesce(g.credential_scope, 'none') as scope, \
               exists (select 1 from agent_exec_credential_set z where z.agent_id = a.id) as configured \
          from account a left join agent_config g on g.account_id = a.id \
-        where a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
-          and ",
+        where a.kind = 'agent' and a.deleted_at is null",
+            $awake,
+            " and ",
             $which,
             " \
      ), line as ( \
@@ -95,9 +103,10 @@ pub const DEVICES_SQL: &str = concat!(
     " select distinct b.agent_id::text, b.operator_id::text from basis b where b.awake order by 1, 2"
 );
 
-/// 에이전트(`$1`)를 기기(`$2`)에 세우는 줄. 로그인이 풀린 줄도 센다(다시 로그인하면 그 기기에서 돈다). 배정된 기기면 비어 있다.
+/// 에이전트(`$1`)를 기기(`$2`)에 세우는 줄. 로그인이 풀린 줄도 센다(다시 로그인하면 그 기기에서 돈다). 꺼 둔 에이전트의
+/// 줄도 센다(다시 켜면 돈다). 배정된 기기면 비어 있다.
 pub const HOLDS_SQL: &str = concat!(
-    run_device_ctes!("a.id = $1::uuid"),
+    run_device_ctes!(asleep_too "a.id = $1::uuid"),
     " select distinct b.cred_id::text from basis b \
        where b.operator_id = $2::uuid and b.cred_id is not null \
          and not exists (select 1 from agent_assignment s \
@@ -375,6 +384,13 @@ mod tests {
         assert_eq!(basis(DEVICES_SQL), shadow);
         assert_eq!(basis(AGENTS_SQL), shadow);
         assert_eq!(basis(HOLDS_SQL), shadow);
+        let off = "a.disabled_at is null";
+        assert!(!HOLDS_SQL.contains(off));
+        assert!(
+            [ADMITS_SQL, DEVICES_SQL, AGENTS_SQL]
+                .iter()
+                .all(|q| q.contains(off))
+        );
         assert!(!shadow.contains("agent_operator_allow"));
     }
 }

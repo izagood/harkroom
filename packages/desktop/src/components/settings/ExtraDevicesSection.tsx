@@ -77,16 +77,29 @@ export function addRefusalText(err: unknown, t: Translate): string {
   return t('agents.devices.failed', { reason: errorText(err, t) });
 }
 
-/** 빼기 거절 → 문장. 줄 때문에 그 기기에서 계속 돌면 어느 연결인지 말한다. 이름을 모르는 줄이 있으면 개수로 적는다. */
-export function removeRefusalText(err: unknown, t: Translate, device: string, lineNameOf?: (id: string) => string | undefined): string {
-  if (err instanceof ApiError && err.code === 'device_held_by_lines') {
-    const raw = (err.payload as { error?: { credentialIds?: unknown } } | null)?.error?.credentialIds;
-    const ids = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
-    const names = ids.map((id) => lineNameOf?.(id));
-    if (names.length > 0 && names.every((n) => !!n)) return t('agents.devices.heldByLines', { name: device, lines: names.join(', ') });
-    return t('agents.devices.heldByLinesUnnamed', { name: device });
+/** 빼기를 막은 줄 하나 — 이름과, 기기를 따로 고르는 API 키인지. */
+export interface HeldLine { name: string; isKey: boolean }
+
+/**
+ * 빼기 거절 → 문장. 줄 때문에 그 기기에서 돌 수 있으면 어느 연결인지와 종류마다 멈추는 방법을 말한다. 하나라도 모르는 줄이 있으면
+ * 이름 없이 말한다. 「쓰는 차례」를 고칠 수 없는 사람에게는 방법 대신 누가 고치는지 말한다.
+ */
+export function removeRefusalText(err: unknown, t: Translate, device: string, lineOf?: (id: string) => HeldLine | undefined, canEditLines = true): string {
+  if (!(err instanceof ApiError && err.code === 'device_held_by_lines')) return t('agents.devices.failed', { reason: errorText(err, t) });
+  const raw = (err.payload as { error?: { credentialIds?: unknown } } | null)?.error?.credentialIds;
+  const ids = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  const found = ids.map((id) => lineOf?.(id)).filter((l): l is HeldLine => l !== undefined);
+  const known = found.length > 0 && found.length === ids.length;
+  const names = (rows: HeldLine[]) => rows.map((l) => l.name).join(', ');
+  const parts = [known ? t('agents.devices.held', { name: device, lines: names(found) }) : t('agents.devices.heldUnnamed', { name: device })];
+  if (!canEditLines) parts.push(t('execCred.readOnly'));
+  else if (!known) parts.push(t('agents.devices.heldUnnamedHow'));
+  else {
+    const [keys, others] = [found.filter((l) => l.isKey), found.filter((l) => !l.isKey)];
+    if (others.length > 0) parts.push(t('agents.devices.heldLinesHow', { lines: names(others) }));
+    if (keys.length > 0) parts.push(t('agents.devices.heldKeysHow', { keys: names(keys), name: device }));
   }
-  return t('agents.devices.failed', { reason: errorText(err, t) });
+  return parts.join(' ');
 }
 
 /** 기기를 더할 때 함께 고를 수 있는 실행 줄 하나. 이름은 글자로만 그린다. */
@@ -95,7 +108,7 @@ export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'lo
 /** 고르는 목록의 묶음 순서. */
 const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineNameOf, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
   agentId: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
@@ -104,8 +117,10 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   disabled?: boolean;
   /** 그 기기에 더할 때 함께 넣을 수 있는 줄(아직 목록에 없는 것). 없으면 「줄 함께 고르기」는 서지 않는다. */
   lineChoices?: (operatorId: string) => DeviceLineChoice[];
-  /** 지금 목록에 있는 줄의 이름 — 빼기가 줄 때문에 거절되면 그 줄을 이름으로 말한다. */
-  lineNameOf?: (credentialId: string) => string | undefined;
+  /** 지금 「쓰는 차례」에 있는 줄 — 빼기가 줄 때문에 거절되면 그 줄을 이름으로 말한다. */
+  lineOf?: (credentialId: string) => HeldLine | undefined;
+  /** 보는 사람이 「쓰는 차례」를 고칠 수 있나. 비우면 고칠 수 있다고 본다. */
+  canEditLines?: boolean;
   /**
    * 그 기기에서 쓸 줄이 하나도 없다고 서버 줄 상태 답이 말했나(그 기기가 일을 못 잡는 설정 실수). 「새 스레드가 쓸 줄」은
    * 그리지 않는다(P4, 시안 v3) — 단계 고르기 결과를 기기별로 다시 보여 주는 것이라 기기가 단계를 정하는 것처럼 읽힌다.
@@ -240,7 +255,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       await reload();
       onChanged?.();
     } catch (err) {
-      setNotice({ tone: 'danger', text: removeRefusalText(err, t, nameOf(operatorId), lineNameOf) });
+      setNotice({ tone: 'danger', text: removeRefusalText(err, t, nameOf(operatorId), lineOf, canEditLines) });
     } finally { setBusy(false); }
   };
 

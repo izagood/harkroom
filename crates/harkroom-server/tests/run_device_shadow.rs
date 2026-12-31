@@ -829,6 +829,53 @@ async fn turned_on_a_device_held_by_a_line_is_not_removed() {
     assert_eq!(on(&b).await, held(&[&login]));
     drop_line(&pool, &ag, &login).await;
 
+    // 꺼 둔 에이전트도 줄이 있으면 빼지 않는다 — 다시 켜면 그 기기에서 돈다.
+    let sleep = "update account set disabled_at = now() where id = $1::uuid";
+    let wake = "update account set disabled_at = null where id = $1::uuid";
+    put_line(&pool, &ag, &login, &me).await;
+    run(&pool, sleep, &[&ag]).await;
+    assert!(!run_device::admits(&pool, &ag, &b).await.unwrap());
+    assert_eq!(on(&b).await, held(&[&login]));
+    run(&pool, wake, &[&ag]).await;
+    assert!(run_device::admits(&pool, &ag, &b).await.unwrap());
+    drop_line(&pool, &ag, &login).await;
+
+    // 허용 줄 없이 줄만으로 돌던 기기도, 줄을 뺀 뒤 빼면 그 기기의 비밀 허락이 멈춘다. 배정된 기기의 허락과 거절된 빼기는 그대로다.
+    harkroom_server::core::device_allow::enable_suspend();
+    let give = async |name: &str, dev: &str| {
+        let s = one(
+            &pool,
+            "insert into secret(name, kind, owner_account_id) values ($1, 'text', $2::uuid) returning id::text",
+            &[name, &me],
+        )
+        .await;
+        one(
+            &pool,
+            "insert into secret_grant(secret_id, agent_id, operator_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid) returning id::text",
+            &[&s, &ag, dev, &me],
+        )
+        .await
+    };
+    let why = "select coalesce(suspend_reason, 'live') from secret_grant where id = $1::uuid";
+    let (on_b, on_a) = (give("rdr-s-b", &b).await, give("rdr-s-a", &a).await);
+    run(
+        &pool,
+        "delete from agent_operator_allow where agent_id = $1::uuid",
+        &[&ag],
+    )
+    .await;
+    put_line(&pool, &ag, &login, &me).await;
+    assert_eq!(on(&b).await, held(&[&login]));
+    assert_eq!(one(&pool, why, &[&on_b]).await, "live");
+    drop_line(&pool, &ag, &login).await;
+    let off = remove_by(&pool, &ag, &b, true, false, None).await.unwrap();
+    assert_eq!(off, gone());
+    assert_eq!(one(&pool, why, &[&on_b]).await, "live");
+    assert_eq!(on(&b).await, gone());
+    assert_eq!(one(&pool, why, &[&on_b]).await, "allow_removed");
+    assert_eq!(on(&a).await, Err(Refusal::AssignedOperator));
+    assert_eq!(one(&pool, why, &[&on_a]).await, "live");
+
     // 주인이 다른 기기는 줄이 세우지 않는다 — 빠지고, 허용 표에 없는 내 기기에서 도는 풀 줄은 남는다.
     let other = human(&pool, "rdr-other").await;
     let far = device(&pool, &other, "rdr-far").await;
