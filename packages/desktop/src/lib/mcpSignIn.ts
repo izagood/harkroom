@@ -40,3 +40,11 @@ export function remoteNeedsSignIn(entry: OperatorMcpStatusEntry): boolean {
 export function signInUnknown(name: string, logins: { view: McpLoginsView | null; stale: boolean }): boolean {
   return isServerLoginTool(name) && !logins.view && logins.stale;
 }
+
+/**
+ * 이 기기에서 로그인을 시작하면 안 되나(slack·jira) — 서버 로그인 상태의 첫 답이 오기 전이거나 못 읽는 동안이다.
+ * 서버 로그인으로 쓰는 중일 수 있어, 쓰지 않는다고 확인된 뒤에만 시작한다.
+ */
+export function signInLocked(name: string, logins: { known: boolean }): boolean {
+  return isServerLoginTool(name) && !logins.known;
+}

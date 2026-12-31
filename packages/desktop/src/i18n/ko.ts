@@ -6124,6 +6124,7 @@ export const ko = {
   'mcpLogin.left': "예전 로그인이 남아 있을 수 있는 기기: {devices}. 기기가 다시 연결되면 지운다.",
   'mcpLogin.unrevoked': "옛 토큰을 취소하지 못한 기기: {devices}. 토큰이 만료될 때까지 통할 수 있다.",
   'mcpLogin.unknownNote': "지금 상태를 읽지 못했다. 잠시 뒤 다시 확인한다.",
+  'mcpLogin.checkingNote': "서버 로그인 상태를 확인하는 중이다. 확인되면 누를 수 있다.",
   'mcpLogin.slackRemoved': "지운 기기에 slack 로그인이 있었다면 slack 설정에서 직접 끊어야 한다.",
   'mcpLogin.revoking': "기기에 준 토큰을 취소하는 중… 도는 턴은 취소되면 끊긴다.",
   'mcpLogin.revokeFailed': "토큰을 취소하지 못했다",
