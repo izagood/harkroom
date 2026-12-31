@@ -14,7 +14,7 @@
 //! 아닌 연결만 TS 몫). 비밀을 여는 연결(`authKind` 가 `none` 이 아닌 것)은 [`API_CHECKS_SECRET_PRIVILEGES`] 와
 //! DB 확인값에 맞는 v2 키가 있을 때 **허락 갈래만** Rust 가 연다 — `secret_access_log` granted 줄, `api.call.checked` 감사,
 //! 응답 `valueBase64`(오퍼레이터 자신에게만, `no-store`). 비밀 거절(`no_secret`(비밀 행 없음)·`secret_expired`·`owner_inactive`·
-//! `no_value`·`unreadable`)도 TS 처럼 거절 줄·감사·막힘 카드로 Rust 가 답한다. 키 없음·비밀 칸이 빈 연결(`no_secret`, 감사·카드만)과
+//! `no_value`·`unreadable`·`exec_entered`(「키 넣기」 비밀))도 TS 처럼 거절 줄·감사·막힘 카드로 Rust 가 답한다. 키 없음·비밀 칸이 빈 연결(`no_secret`, 감사·카드만)과
 //! 키 어긋남(감사·카드는 `no_secret`, 응답만 409 `secret_key_mismatch`)도 Rust 가 답한다(S5.5 b). 토큰 교환(156)은 `caps` 거절
 //! (409 `operator_update_required` + 막힘 카드)과, [`API_CHECKS_TOKEN_PRIVILEGES`] 가 있을 때 허락(`tokenUrl`·`tokenForm`)을 Rust 가 답한다.
 use super::api_results::connector_ok;
@@ -124,6 +124,7 @@ pub const API_CHECKS_SECRET_PRIVILEGES: &[(&str, &str)] = &[
     ("secret.name", "SELECT"),
     ("secret.kind", "SELECT"),
     ("secret.expires_at", "SELECT"),
+    ("secret.exec_entered", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
     ("secret_version.secret_id", "SELECT"),
     ("secret_version.version", "SELECT"),
@@ -887,7 +888,7 @@ pub fn token_fields(url: &str, form_text: &str) -> Option<(String, Value)> {
 }
 
 const SECRET_SQL: &str = "select s.id::text, s.name, s.kind, s.expires_at <= $2::timestamptz, \
-     (o.deleted_at is not null or o.disabled_at is not null) \
+     (o.deleted_at is not null or o.disabled_at is not null), s.exec_entered \
      from secret s join account o on o.id = s.owner_account_id where s.id = $1::uuid";
 const VERSION_SQL: &str = "select version, sealed from secret_version \
      where secret_id = $1::uuid and revoked_at is null and sealed is not null order by version desc limit 1";
@@ -965,14 +966,19 @@ async fn open_secret(
     let Some(reason_path) = access_path(path) else {
         return Ok(Opened::Fallback);
     };
-    let row: Option<(String, String, String, Option<bool>, bool)> = sqlx::query_as(SECRET_SQL)
+    type Row = (String, String, String, Option<bool>, bool, bool);
+    let row: Option<Row> = sqlx::query_as(SECRET_SQL)
         .bind(secret_id)
         .bind(now)
         .fetch_optional(pool)
         .await?;
-    let Some((sid, name, kind, expired, owner_inactive)) = row else {
+    let Some((sid, name, kind, expired, owner_inactive, entered)) = row else {
         return Ok(Opened::Denied("no_secret", None));
     };
+    // 「키 넣기」 비밀은 그 AI 연결에만 쓴다.
+    if entered {
+        return Ok(Opened::Denied("exec_entered", Some((sid, name))));
+    }
     if expired == Some(true) {
         return Ok(Opened::Denied("secret_expired", Some((sid, name))));
     }

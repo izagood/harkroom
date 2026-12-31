@@ -71,6 +71,21 @@ describe('ConnectorsSection', () => {
     }));
   });
 
+  it('「AI 연결」에서 넣은 키는 고를 수 없고, 서버가 거절하면 까닭을 말한다', async () => {
+    setup({ createConnector: vi.fn(async () => { throw new ApiError(400, 'exec_entered', 'x'); }) }, []);
+    render(<ConnectorsSection secrets={[secret, { ...secret, id: 's2', name: 'entered-key', execEntered: true }]} enabled onChanged={async () => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ API 연결 만들기' }));
+    const form = screen.getByTestId('connector-form');
+    const key = within(form).getByLabelText('키') as HTMLSelectElement;
+    expect([...key.options].map((o) => o.value)).toEqual(['', 's1']);
+    const [name, url] = within(form).getAllByRole('textbox');
+    fireEvent.change(name!, { target: { value: 'lab-api' } });
+    fireEvent.change(url!, { target: { value: 'https://api.example.internal' } });
+    fireEvent.change(key, { target: { value: 's1' } });
+    fireEvent.click(within(form).getByRole('button', { name: '만들기' }));
+    expect((await screen.findByTestId('connectors-error')).textContent).toContain('「AI 연결」에서 넣은 키');
+  });
+
   it('지우기가 실패하면 확인 띠를 열어 둔 채 까닭이 그 줄 안에 선다', async () => {
     setup({ deleteConnector: vi.fn(async () => { throw new ApiError(500, 'internal', 'boom'); }) }, [conn(), conn({ id: 'c2', name: 'tail' })]);
     render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);

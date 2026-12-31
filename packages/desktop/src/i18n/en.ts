@@ -7517,6 +7517,7 @@ export const en = {
   'connectors.errHeader': 'That header name cannot carry the key.',
   'connectors.errSecret': 'That secret is not one of yours.',
   'connectors.errSecretKind': 'The key must be a text secret.',
+  'connectors.errEnteredKey': 'A key entered in AI connections can’t be used here. Add the key separately in Secrets & APIs, then pick it.',
   'connectors.errForbidden': 'You cannot change this connection.',
   'connectors.errFailed': 'Failed: {reason}',
   'apiGrant.heading': 'API calls',

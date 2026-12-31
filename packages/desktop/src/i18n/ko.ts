@@ -5775,6 +5775,7 @@ export const ko = {
   'connectors.errHeader': '그 헤더 이름에는 키를 실을 수 없다.',
   'connectors.errSecret': '내 비밀이 아니다.',
   'connectors.errSecretKind': '키는 텍스트 비밀이어야 한다.',
+  'connectors.errEnteredKey': '「AI 연결」에서 넣은 키는 여기에 쓸 수 없다. 키를 「비밀과 API」에 따로 넣고 고른다.',
   'connectors.errForbidden': '이 연결은 고칠 수 없다.',
   'connectors.errFailed': '실패: {reason}',
   'apiGrant.heading': 'API 호출',
