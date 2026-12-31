@@ -2741,6 +2741,12 @@ impl<'t> Judge<'t> {
                 continue;
             }
             listed = true;
+            // 묻지 않는 줄은 옵션을 다 읽었을 때만 믿는다.
+            self.unread |= r.ask == Some(false)
+                && whole
+                    .iter()
+                    .zip(&slots)
+                    .any(|(w, slot)| !slot.value && may_be_option(w));
             self.hit(r);
         }
         if listed {
@@ -3123,6 +3129,13 @@ fn takes_next(valued: &[&[String]; 3], a: &str) -> bool {
     let any = |want: &dyn Fn(&str) -> bool| valued.iter().copied().flatten().any(|v| want(v));
     let short = |c: char| any(&|v| v.strip_prefix('-').is_some_and(|v| v.chars().eq([c])));
     any(&|v| v == a) || bundle(a).is_some_and(|b| b.find(short).is_some_and(|i| i + 1 == b.len()))
+}
+
+/// 셸이 채운 뒤에 다른 옵션이 될 수 있는 낱말인가.
+fn may_be_option(w: &Word) -> bool {
+    let name = w.text.split('=').next().unwrap_or("");
+    w.subst
+        || w.open && (name.starts_with(['$', '`']) || name.starts_with('-') && name.contains('$'))
 }
 
 /// 마지막 인자(받는 쪽)가 다른 기기인가. 바로 앞이 옵션이면 그 값일 수 있어 어느 인자든 본다.

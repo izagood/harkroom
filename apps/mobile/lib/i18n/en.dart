@@ -409,6 +409,18 @@ class StringsEn implements Strings {
   String get permDeny => 'Deny';
 
   @override
+  String permReachAll(String button, int count) => '$button: applies to all $count threads';
+  @override
+  String permReachHere(String button, int others) =>
+      '$button: applies to this thread only. The other ${others == 1 ? 'thread' : '$others threads'} will ask again';
+  @override
+  String get permAlsoWaiting => 'Also waiting:';
+  @override
+  String permAlsoUnnamed(int count) => '$count more';
+  @override
+  String permAlsoPlaces(int count) => count == 1 ? '1 thread' : '$count threads';
+
+  @override
   String get permOnceOperatorPicks => 'The running device picks the account';
 
   @override

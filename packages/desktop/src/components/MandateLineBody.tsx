@@ -583,7 +583,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && !src.mirror && !decideHere && src.request?.kind === 'tool' && (
-        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable} wide={standing ? standingName : null} />
+        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingName : null} />
       )}
       {pending && canChoose && canDecide && (
         // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.

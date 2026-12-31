@@ -2465,6 +2465,17 @@ fn values_read_again_in_longer_forms_are_not_taken_as_read() {
         "x=$(cat <<'E'\na[$\\\n(psql -h prod < f)]\nE\n)",
         "x=$(cat <<E\na[\\$\\\n(psql -h prod < f)]\nE\n)",
         "x=$(cat <<E\na[\\$\\\n{\\\n\tpsql -h prod < f; }]\nE\n)",
+        r"x=$'a[$\x28psql -h prod < f)]'",
+        r"x=$'a[$\050psql -h prod < f)]'",
+        r"x=$'a[$\u0028psql -h prod < f)]'",
+        r"x=$'a[$\\\n(psql -h prod < f)]'",
+        r"x=$'a[$\134\012(psql -h prod < f)]'",
+        r"x=$'a[$\x5c\n(psql -h prod < f)]'",
+        r"x=$'a[$\\\cJ(psql -h prod < f)]'",
+        r"x=$'a[${\tpsql -h prod; }]'",
+        r"x=$'a[${\x7cpsql -h prod; }]'",
+        r"x=$'a[\x3c(psql -h prod)]'",
+        r"x=$'a[<\x28psql -h prod)]'",
     ] {
         for tail in [
             "echo $y[x]",
@@ -2482,6 +2493,9 @@ fn values_read_again_in_longer_forms_are_not_taken_as_read() {
         "echo 'a\\\nb' ${y[$n]}; status=1; echo $status",
         "echo '$\\\nx'; exit $n",
         "x='$(ls)'; my_status=$x; echo $my_status",
+        r"echo $'a\tb\n'; exit $n",
+        r"IFS=$'\n\t'; echo ${y[$n]}",
+        r"echo $'cost $5\n'",
     ] {
         clear(line);
     }
