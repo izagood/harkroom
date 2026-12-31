@@ -65,7 +65,7 @@ describe('선호 연결 칸', () => {
     expect(screen.getByTestId('exec-credential-preferred-team').textContent).toBe('★ 먼저 씀');
     expect(screen.queryByTestId('exec-credential-preferred-main')).toBeNull();
     expect(screen.queryByText(/한도가 차면 모델도/)).toBeNull();
-    expect(screen.getByTestId('line-model-cost').textContent).toContain('1단계가 아니면 바꿀 수 없다');
+    expect(screen.getByTestId('line-model-cost').textContent).toContain('1단계가 아니면 먼저 쓰는 연결이라도 바꿀 수 없다');
   });
 
   it('선호가 있으면 「지금 쓰는」 알림은 단계가 아니라 순서로 말한다', async () => {
@@ -76,7 +76,7 @@ describe('선호 연결 칸', () => {
     cleanup();
     setup([{ main: { kind: 'pool' } }, { team: { kind: 'key', limited: true } }], { pref: 'api_key' });
     await ready();
-    expect(screen.getByTestId('exec-tier-notice').textContent).toContain('지금은 쓰는 순서의 2번을 쓴다 · 연결 「main」1번 연결이 모두 한도를 다 썼다.');
+    expect(screen.getByTestId('exec-tier-notice').textContent).toContain('지금은 「실제로 쓰는 순서」의 2번을 쓴다 · 연결 「main」1번 연결이 모두 한도를 다 썼다.');
     expect(screen.queryByText(/지금 쓰는 단계/)).toBeNull();
   });
 

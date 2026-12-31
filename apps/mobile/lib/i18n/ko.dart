@@ -2743,7 +2743,7 @@ class StringsKo implements Strings {
         'pick.not_listed': '허용된 연결 목록에 없음',
         'pick.kindNotListed': '허용된 {kind} 없음',
         'pick.no_harness': '이 에이전트의 AI 도구로 쓸 수 없음',
-        'pick.limited': '한도 소진·로그인 끊김·모델 서버에 닿지 못함 가운데 하나',
+        'pick.limited': '한도·로그인·모델 서버 연결 중 하나가 막힘',
         'pick.not_here': '지금 켜진 기기에서 쓸 수 없음',
         'pick.busy': '다른 턴이 모두 쓰고 있음',
         'pick.model': '{model} 모델을 쓸 수 없음',

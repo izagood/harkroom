@@ -121,7 +121,7 @@ void main() {
   test('턴에 지정한 연결·선호 종류를 넘긴 줄을 앱 언어로 적는다', () {
     MessageRow turn(Map<String, Object?> d) => _line('turn_miss', {'miss': 'limited', 'from': {'name': 'team key'}, 'to': {'name': 'main', 'kind': 'pool'}, ...d});
     MessageRow kind(Map<String, Object?> d) => _line('kind_miss', {'miss': 'not_listed', 'prefKind': 'api_key', 'to': {'name': 'main', 'kind': 'pool'}, ...d});
-    expect(systemText(turn({}), accounts, ko), 'qa-cc-sub: 이번 턴에 고른 「team key」 대신 「main」(으)로 돎 — 까닭: 한도 소진·로그인 끊김·모델 서버에 닿지 못함 가운데 하나');
+    expect(systemText(turn({}), accounts, ko), 'qa-cc-sub: 이번 턴에 고른 「team key」 대신 「main」(으)로 돎 — 까닭: 한도·로그인·모델 서버 연결 중 하나가 막힘');
     expect(systemText(turn({'from': {'name': null}, 'miss': 'not_listed'}), accounts, ko), 'qa-cc-sub: 이번 턴에 고른 연결(지워짐) 대신 「main」(으)로 돎 — 까닭: 허용된 연결 목록에 없음');
     expect(systemText(turn({'miss': 'model', 'model': 'glm-4.6'}), accounts, en), "qa-cc-sub: runs on “main” instead of “team key” chosen for this turn — because it can't use the model glm-4.6");
     expect(systemText(kind({}), accounts, ko), 'qa-cc-sub: 선호하는 API 키 대신 「main」(으)로 돎 — 까닭: 허용된 API 키 없음');

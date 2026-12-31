@@ -3064,7 +3064,7 @@ export const en = {
   'preferConn.missing.next.subscription': 'Once you add a subscription below, it is used first.',
   'preferConn.missing.addKey': 'Add API key',
   'preferConn.nextModel': 'When the connection changes, the model changes to that connection\'s',
-  'preferConn.costNote': 'Channel members can also change the model of a Tier 1 connection in a thread. They can\'t for a connection outside Tier 1, even if it is used first. The key owner pays for it.',
+  'preferConn.costNote': 'Channel members can also change the model of a Tier 1 connection in a thread, and the key owner pays for it. They can\'t for a connection outside Tier 1, even if it is used first.',
   'preferConn.using.frontOne': 'No. 1',
   'preferConn.using.frontMany': 'No. 1–{last}',
   'preferConn.using.titleOne': 'Now using No. {n} in the actual order · “{name}”',
