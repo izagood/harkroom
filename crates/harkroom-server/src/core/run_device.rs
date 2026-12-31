@@ -14,15 +14,23 @@ use sqlx::PgPool;
 use std::sync::OnceLock;
 
 /// `ag`·`line`·`basis` 세 CTE — `with` 부터 `basis` 의 닫는 괄호까지. `$which` 는 `account a` 를 좁히는 조건이다.
+/// `asleep_too` 면 꺼 둔 에이전트도 센다 — 다시 켜면 돌 기기를 물을 때만 쓴다.
 macro_rules! run_device_ctes {
     ($which:literal) => {
+        $crate::core::run_device::run_device_ctes!(@ " and a.disabled_at is null", $which)
+    };
+    (asleep_too $which:literal) => {
+        $crate::core::run_device::run_device_ctes!(@ "", $which)
+    };
+    (@ $awake:literal, $which:literal) => {
         concat!(
             "with ag as ( \
        select a.id, g.owner_account_id as owner, coalesce(g.credential_scope, 'none') as scope, \
               exists (select 1 from agent_exec_credential_set z where z.agent_id = a.id) as configured \
          from account a left join agent_config g on g.account_id = a.id \
-        where a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
-          and ",
+        where a.kind = 'agent' and a.deleted_at is null",
+            $awake,
+            " and ",
             $which,
             " \
      ), line as ( \
@@ -60,9 +68,12 @@ macro_rules! run_device_ctes {
          from line l join agent_assignment s on s.agent_id = l.agent_id \
          join operator o on o.id = s.operator_id and o.revoked_at is null and o.owner_account_id = l.owner \
          left join credential_presence p on p.credential_id = l.cred_id and p.operator_id = o.id \
-        where l.how = 'old' and (not l.is_pool or p.credential_id is not null) \
-          and (exists (select 1 from secret_turn_lease t where t.agent_id = l.agent_id and t.operator_id = o.id) \
-               or not exists (select 1 from secret_turn_lease n where n.agent_id = l.agent_id)) \
+        where l.how = 'old' \
+          and (not l.is_pool \
+               or (p.credential_id is not null \
+                   and (exists (select 1 from secret_turn_lease t join operator r on r.id = t.operator_id \
+                                 where t.agent_id = l.agent_id and coalesce(r.first_operator_id, r.id) = coalesce(o.first_operator_id, o.id)) \
+                        or not exists (select 1 from secret_turn_lease n where n.agent_id = l.agent_id)))) \
      )"
         )
     };
@@ -95,6 +106,17 @@ pub const DEVICES_SQL: &str = concat!(
     " select distinct b.agent_id::text, b.operator_id::text from basis b where b.awake order by 1, 2"
 );
 
+/// 에이전트(`$1`)를 기기(`$2`)에 세우는 줄. 로그인이 풀린 줄도 센다(다시 로그인하면 그 기기에서 돈다). 꺼 둔 에이전트의
+/// 줄도 센다(다시 켜면 돈다). 배정된 기기면 비어 있다.
+pub const HOLDS_SQL: &str = concat!(
+    run_device_ctes!(asleep_too "a.id = $1::uuid"),
+    " select distinct b.cred_id::text from basis b \
+       where b.operator_id = $2::uuid and b.cred_id is not null \
+         and not exists (select 1 from agent_assignment s \
+                          where s.agent_id = b.agent_id and s.operator_id = b.operator_id) \
+       order by 1"
+);
+
 /// 기기(`$1`)에서 돌 수 있는 에이전트 — 근거는 늘 기기 주인의 에이전트에만 서므로 그 안에서만 셈한다.
 pub const AGENTS_SQL: &str = concat!(
     run_device_ctes!(
@@ -107,6 +129,16 @@ pub const AGENTS_SQL: &str = concat!(
 pub const REACH_SQL: &str = "select o.id::text from operator o \
       where o.revoked_at is null \
         and (o.owner_account_id = (select g.owner_account_id from agent_config g where g.account_id = $1::uuid) \
+             or exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = o.id) \
+             or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
+      order by 1";
+
+/// 책임자가 `$2` 였을 때 에이전트(`$1`)의 정의를 받았을 만한 기기와, 그것이 지금 책임자의 기기인가 — [`REACH_SQL`] 은 지금 책임자의 기기만 찾는다.
+pub const FORMER_SQL: &str = "select o.id::text, \
+             exists (select 1 from agent_config g where g.account_id = $1::uuid and g.owner_account_id = o.owner_account_id) \
+       from operator o \
+      where o.revoked_at is null \
+        and (o.owner_account_id = $2::uuid \
              or exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = o.id) \
              or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
       order by 1";
@@ -357,13 +389,21 @@ mod tests {
     fn the_shadow_and_the_check_share_one_basis() {
         let basis = |q: &'static str| {
             let from = q.find("), line as (").unwrap();
-            let end = "where n.agent_id = l.agent_id))";
+            let end = "where n.agent_id = l.agent_id))))";
             &q[from..from + q[from..].find(end).unwrap() + end.len()]
         };
         let shadow = basis(super::super::run_device_shadow::PAIRS_SQL);
         assert_eq!(basis(ADMITS_SQL), shadow);
         assert_eq!(basis(DEVICES_SQL), shadow);
         assert_eq!(basis(AGENTS_SQL), shadow);
+        assert_eq!(basis(HOLDS_SQL), shadow);
+        let off = "a.disabled_at is null";
+        assert!(!HOLDS_SQL.contains(off));
+        assert!(
+            [ADMITS_SQL, DEVICES_SQL, AGENTS_SQL]
+                .iter()
+                .all(|q| q.contains(off))
+        );
         assert!(!shadow.contains("agent_operator_allow"));
     }
 }

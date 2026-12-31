@@ -4332,6 +4332,20 @@ async fn main() {
             ),
         }
     }
+    // 새로 돌 수 있게 된 기기의 책임자 알림(DM 한 줄) — 도는 기기를 줄에서 정할 때만. 없으면 판정은 알림 없이 돈다.
+    if let (true, Some(w)) = (
+        harkroom_server::core::run_device::switch_from_env(),
+        &post_write,
+    ) {
+        enable_run_device_notice(harkroom_server::core::msg_post::PostState {
+            read: state.pool.clone(),
+            write: w.clone(),
+            implicit_ok,
+        })
+        .await;
+    } else if harkroom_server::core::run_device::on() {
+        eprintln!("front: !!! run device notice off — message writes are off");
+    }
     // 공통 지시문이 남의 에이전트에 실리는 글을 바꿨을 때 그 주인에게 DM 한 줄 — 글 경로·DM 칸이 다 있을 때만.
     if let Some(w) = &post_write {
         use harkroom_server::core::{decide_owner_notice as on, shared_instructions_apply as ap};
@@ -7379,6 +7393,7 @@ async fn main() {
                     relay_link::db_assign_check(state.pool.clone()),
                     relay_live::link_hooks(relay_live, Some(presence)),
                 );
+                relay_link::set_process_link(link.clone());
                 let rc = relay_routes::RelayCore::new(
                     state.pool.clone(),
                     write.clone(),
@@ -8346,6 +8361,40 @@ async fn enable_run_device(pool: &sqlx::PgPool) {
             run_device::enable(pool.clone());
             eprintln!("front: run device on (devices come from the credential lines)");
         }
+    }
+}
+
+/// 새로 돌 수 있게 된 기기의 책임자 알림(`core/run_device_notice.rs`) — 도는 기기를 줄에서 정하는 것이 실제로 켜졌을 때만.
+async fn enable_run_device_notice(post: harkroom_server::core::msg_post::PostState) {
+    use harkroom_server::core::{decide_owner_notice, run_device, run_device_notice as rn};
+    if !run_device::on() {
+        return;
+    }
+    for need in [
+        decide_owner_notice::OWNER_NOTICE_PRIVILEGES,
+        rn::NOTICE_PRIVILEGES,
+    ] {
+        match write::missing_in(&post.write, need, &[]).await {
+            Ok(m) if m.is_empty() => {}
+            Ok(m) => {
+                eprintln!("front: !!! run device notice off — missing privileges {m:?}");
+                return;
+            }
+            Err(e) => {
+                eprintln!(
+                    "front: !!! run device notice off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                );
+                return;
+            }
+        }
+    }
+    match rn::enable(post).await {
+        Ok(()) => eprintln!("front: run device notice on"),
+        Err(e) => eprintln!(
+            "front: !!! run device notice off — first record failed ({})",
+            db_trace::kind(&e)
+        ),
     }
 }
 
