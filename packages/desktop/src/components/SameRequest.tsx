@@ -53,13 +53,25 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
     <div data-testid="also-threads" className="mt-2 text-sub text-fg-muted">
       {wide && <p>{t('sameRequest.reachAll', { name: wide, count: threads.length + 1 })}</p>}
       {narrow && <p data-testid="reach-here">{t('sameRequest.reachHere', { name: narrow, count: threads.length })}</p>}
-      <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: threads.length + 1 })}</p>
+      <DenyReach others={threads.length} />
       <p>{t('sameRequest.alsoWaiting')}{' '}
         {named.map((x, i) => <span key={x.id}>{i > 0 && ', '}<CardMessageLink messageId={x.id} className="text-link underline">{x.name}</CardMessageLink></span>)}
         {unnamed.length > 0 && <span>{named.length > 0 && ', '}{only ? <CardMessageLink messageId={only.threadRootId} className="text-link underline">{rest}</CardMessageLink> : rest}</span>}
       </p>
     </div>
   );
+}
+
+/** [거절]이 적용되는 스레드 수. `others` 는 이 카드의 스레드 말고 같이 기다리는 수다. */
+function DenyReach({ others }: { others: number }) {
+  const t = useT();
+  return <p data-testid="reach-deny">{t('sameRequest.reachAll', { name: t('mandateCard.deny'), count: others + 1 })}</p>;
+}
+
+/** 묶음 카드의 줄 — [거절]의 범위만 적는다. 거기서는 「이 스레드」가 묶음이 선 스레드로 읽힌다. */
+export function BundleDenyReach({ ids }: { ids: unknown }) {
+  const others = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string').length;
+  return others === 0 ? null : <div className="mt-2 text-sub text-fg-muted"><DenyReach others={others} /></div>;
 }
 
 /** 스레드의 권한 카드 — 카드에는 스레드 id 만 있어 이름은 받아 둔 첫 글에서 찾는다. */

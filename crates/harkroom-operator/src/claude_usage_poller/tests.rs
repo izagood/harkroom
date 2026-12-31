@@ -688,6 +688,112 @@ fn the_refresh_gap_is_shared_by_every_community_on_the_device() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// 다른 커뮤니티가 1분 안에 재 본 계정은 건너뛴다(평소 회차도, 실패한 시도도). 나누는 것은 「쟀다」뿐이다 — 값은 자기가 잰 것 그대로다.
+#[cfg(unix)]
+#[test]
+fn a_refresh_skips_what_another_community_just_measured() {
+    let root = tmp_root("refresh-tried", &["aria", "bex"]);
+    let ((a, fa), (b, fb)) = (setup(&root, true), setup(&root, true));
+    let used = |p: &ClaudeUsagePoller| {
+        let e = &p.published().unwrap()[0].accounts[0].entry;
+        (e.session.as_ref().unwrap().used_percent, e.read_at_ms)
+    };
+    let forward = |ms: f64| {
+        fa.advance(ms);
+        fb.advance(ms);
+    };
+    fb.set("aria", Pct::Ok(10.0));
+    b.tick();
+    fb.take_calls();
+    forward(600_000.0);
+    fa.set("aria", Pct::Ok(77.0));
+    fa.set("bex", Pct::Fail);
+    a.tick();
+    assert_eq!(fa.take_calls(), ["aria", "bex"]);
+
+    forward(59_000.0);
+    assert_eq!(b.refresh(), Ok(()));
+    assert!(fb.take_calls().is_empty(), "다른 커뮤니티가 1분 안에 쟀다");
+    assert_eq!(used(&b), (10.0, Some(T0)), "남이 잰 값을 가져오지 않는다");
+    let shared = fs::read_to_string(root.join(TRIED_FILE)).unwrap();
+    let rows: Vec<Map<String, Value>> = serde_json::from_str(&shared).unwrap();
+    for r in &rows {
+        let mut keys: Vec<_> = r.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["account", "pool", "signIn", "triedAtMs"]);
+    }
+
+    forward(1_000.0);
+    assert_eq!(b.refresh(), Ok(()));
+    assert_eq!(fb.take_calls(), ["aria", "bex"]);
+    // 값이 하나도 없는 커뮤니티는 기다리지 않고 잰다.
+    let (c, fc) = setup(&root, true);
+    fc.advance(660_000.0 + REFRESH_GAP_MS);
+    assert_eq!(c.refresh(), Ok(()));
+    assert_eq!(fc.take_calls(), ["aria", "bex"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 다른 로그인으로 잰 것·앞날의 때·깨진 파일은 막지 않는다.
+#[test]
+fn only_a_recent_try_of_the_same_sign_in_counts() {
+    let root = tmp_root("tried-rows", &["aria"]);
+    let (p, _) = setup(&root, false);
+    p.tick();
+    let st = p.0.run.lock().unwrap();
+    let mine = st.get(&root.join("work/aria"));
+    let now = T0 + 100_000.0;
+    let due_after = |body: String| {
+        fs::write(root.join(TRIED_FILE), body).unwrap();
+        refresh_due(mine, &read_tried(&root, now), now)
+    };
+    let row = |account: &str, key: Value, at: f64| {
+        json!([{ "pool": "work", "account": account, "signIn": key, "triedAtMs": at }]).to_string()
+    };
+    assert!(!due_after(row("aria", Value::Null, now - 1.0)));
+    assert!(due_after(row("aria", Value::Null, now - REFRESH_SKIP_MS)));
+    assert!(due_after(row("aria", Value::Null, now + 1.0)));
+    assert!(due_after(row("aria", json!("other"), now - 1.0)));
+    assert!(due_after(row("bex", Value::Null, now - 1.0)));
+    assert!(due_after("{".into()));
+    drop(st);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 재는 중인 것도 친다 — 끝나기를 기다리지 않고 건너뛴다.
+#[cfg(unix)]
+#[test]
+fn a_refresh_skips_what_another_community_is_measuring() {
+    let root = tmp_root("tried-running", &["aria"]);
+    let (b, fb) = setup(&root, true);
+    b.tick();
+    fb.take_calls();
+    fb.advance(120_000.0);
+    let (up, started) = std::sync::mpsc::channel::<()>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (up, wait) = (Mutex::new(up), Mutex::new(wait));
+    let a = ClaudeUsagePoller::new(PollerOpts {
+        root: root.clone(),
+        pools_path: root.join("pools.json"),
+        now: Box::new(|| T0 + 120_000.0),
+        read_sign_in: Box::new(|_| SignIn::default()),
+        measure: Box::new(move |_, _| {
+            up.lock().unwrap().send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+            Measured::failed(T0, "timeout")
+        }),
+        log: None,
+        shared_file: true,
+    });
+    let round = std::thread::spawn(move || a.tick());
+    started.recv().unwrap();
+    assert_eq!(b.refresh(), Ok(()));
+    assert!(fb.take_calls().is_empty());
+    go.send(()).unwrap();
+    round.join().unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// 재는 중에 누르면 그 회차에 붙는다 — 같은 계정을 한 번 더 재지 않는다.
 #[cfg(unix)]
 #[test]

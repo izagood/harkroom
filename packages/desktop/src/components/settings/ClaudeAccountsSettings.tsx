@@ -64,7 +64,7 @@ import { serviceName } from './serviceName';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
-import { localLimits } from '../../lib/allUsage';
+import { localFailure, localLimits, type ShownStatus } from '../../lib/allUsage';
 import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type UsageBoard } from './usageBoard';
 import { DeviceChips, PoolAvailable, UsageLine } from './UsageRows';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
@@ -346,21 +346,36 @@ export function HarnessAccountsSection({ spec, page }: {
   const poolKey = snap ? JSON.stringify(snap.pools.map((p) => p.name)) : null;
   // 연결마다 그릴 계정 — 이 기기의 계정은 직접 잰 값과 서버 값 가운데 나중 것이고, 그 뒤에 다른 기기에만 있는 계정이 선다.
   const board = page?.board ?? null;
+  // 이 기기의 계정끼리는 메일과 팀 이름이 모두 같으면 같은 구독이다 — 두 연결에 넣어도 맨 위에서 한 번만 센다.
+  const sameHere = (a: ClaudeAccountView): string | null => (a.status.loggedIn && a.status.email ? `m${JSON.stringify([spec.harness, a.status.email, a.status.orgName ?? ''])}` : null);
   const boxes = board && snap ? snap.pools.map((pool) => {
     const found = pool.name ? findPool(board, null, spec.runnerHarness, pool.name) : null;
     const mine = pool.accounts.map((a) => {
       const pu = providerSnap ? usageFor(providerSnap, a.name, pool.name) : null;
       const at = serverAccount(board, found?.id ?? null, a.name);
       const v = newest({ limits: localLimits(pu), readAt: pu && !pu.error ? pu.fetchedAtMs || null : null }, at?.row ?? null, isSignedOut(a, pu?.error) || !a.status.loggedIn, board.now);
-      return { v, row: at?.row ?? null, group: at?.account.group ?? null };
+      // 줄에 적는 상태 그대로 센다 — 러너의 표식 없이 조회만 거절됐으면 「확인 필요」다.
+      const status: ShownStatus = isSignedOut(a, pu?.error) && !a.authFailure ? 'check' : v.status;
+      // 서버에 이 기기의 줄이 없는 계정만 이름으로 견준다.
+      const unmatched = !at && a.status.loggedIn ? a.status.orgName ?? a.status.email : null;
+      return { v, status, key: sameHere(a), row: at?.row ?? null, group: at?.account.group ?? null, unmatched };
     });
     const others = found?.rows.filter((x) => !x.sources.some((o) => o.device.id === board.here)) ?? [];
-    const twins = findTwins(pool.accounts.filter((a, j) => mine[j]!.row === null && a.status.loggedIn).map((a) => a.status.orgName ?? a.status.email), others);
+    const twins = findTwins(mine.map((m) => m.unmatched), others);
     return { pool: found, mine, others, twins, counts: others.filter((o) => !twins.skipped.has(o)) };
   }) : null;
-  const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
-    ...b.mine.map((m, j): CountedAccount => ({ key: m.group === null ? `l${spec.harness}/${i}/${j}` : `g${m.group}`, status: m.v.status, models: modelsOf(m.v.limits) })), ...b.others.map((o) => ({ ...countedOf(o), twin: b.twins.skipped.has(o) })),
-  ]));
+  // 한 연결에만 서버 번호가 있으면 다른 연결의 같은 계정도 그 번호로 센다.
+  const groupHere = new Map((boxes ?? []).flatMap((b) => b.mine.flatMap((m): [string, number][] => (m.key && m.group !== null ? [[m.key, m.group]] : []))));
+  const groupOf = (m: { key: string | null; group: number | null }) => m.group ?? (m.key ? groupHere.get(m.key) ?? null : null);
+  const known = new Set(boxes?.flatMap((b) => b.mine.flatMap((m) => m.group ?? [])));
+  const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => {
+    // 번호를 아는 계정과 구독은 번호로 견주므로, 맨 위에서는 이름으로 빼지 않는다.
+    const { skipped } = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
+    return [
+      ...b.mine.map((m, j): CountedAccount => { const g = groupOf(m); return { key: g !== null ? `g${g}` : m.key ?? `l${spec.harness}/${i}/${j}`, status: m.status, models: modelsOf(m.v.limits) }; }),
+      ...b.others.map((o) => ({ ...countedOf(o), twin: skipped.has(o) })),
+    ];
+  }));
   const usageAt = usageUpdatedAt(providerSnap);
   const usageBusy = usageRefreshing.size > 0;
   const listFailed = snap === null && error !== null;
@@ -541,7 +556,9 @@ export function HarnessAccountsSection({ spec, page }: {
         const poolName = pool.name || t('claudeAccounts.pool.ungrouped');
         const isDefault = !!pool.name && snap.defaultPool === pool.name;
         const devices = pool.name ? poolDevices.devicesOf(spec.runnerHarness, pool.name) : null;
-        const out = pool.accounts.filter((a) => !!a.authFailure).length;
+        const statuses = box && [...box.mine.map((m) => m.status), ...box.counts.map((o) => o.status)];
+        const out = statuses ? statuses.filter((s) => s === 'signedOut').length : pool.accounts.filter((a) => !!a.authFailure).length;
+        const check = statuses?.filter((s) => s === 'check').length ?? 0;
         const limits = resolveAssignThresholds({ defaultPool: null, order: {}, agents: {}, assign: snap.assign ?? {} }, pool.name || null);
         return (
         <section
@@ -558,13 +575,14 @@ export function HarnessAccountsSection({ spec, page }: {
                 {page?.poolTag?.(spec.runnerHarness, pool.name)}
                 <Tag>{t('aiConn.subscription', { service })}</Tag>
                 {isDefault && <Tag tone="now">{t('aiConn.default')}</Tag>}
-                {board && box?.pool && <DeviceChips devices={box.pool.devices} here={board.here} now={board.now} failed={board.failed} />}
+                {board && box?.pool && <DeviceChips devices={box.pool.devices} here={board.here} now={board.now} failed={board.failed} uploads={board.usage.enabled !== false} />}
               </span>
             )}
             note={(
               <span data-testid="connection-summary">
                 {t('aiConn.accounts', { count: pool.accounts.length + (box?.counts.length ?? 0) })}
                 {out > 0 && ` · ${t('aiConn.signedOutCount', { count: out })}`}
+                {check > 0 && ` · ${t('aiConn.checkCount', { count: check })}`}
                 {!box?.pool && devices && devices.length > 0 && ` · ${t('aiConn.devices', { names: deviceNames(devices, poolDevices.thisDeviceId, t) })}`}
                 {isDefault && ` · ${t('aiConn.defaultNote')}`}
               </span>
@@ -572,7 +590,7 @@ export function HarnessAccountsSection({ spec, page }: {
             below={errorAt === pool.name && error ? <RowNote testId={`${tid}-error-${pool.name}`}>{error}</RowNote> : undefined}
           >
             <RowActions>
-              {box && box.mine.length + box.others.length > 0 && <PoolAvailable statuses={[...box.mine.map((m) => m.v.status), ...box.counts.map((o) => o.status)]} />}
+              {statuses && statuses.length > 0 && <PoolAvailable statuses={statuses} />}
               {pool.name && !isDefault && (
                 <Button ariaLabel={t('aiConn.makeDefaultAria', { name: pool.name })} onClick={() => void writeConfig({ defaultPool: pool.name }, pool.name)}>
                   {t('claudeAccounts.pool.makeDefault')}
@@ -730,7 +748,7 @@ export function HarnessAccountsSection({ spec, page }: {
               </>
             );
             if (board && box) {
-              const { v, row, group } = box.mine[accountAt]!;
+              const { v, status, row, group } = box.mine[accountAt]!;
               const poolId = box.pool?.id ?? '';
               const busy = usageRefreshing.has('*') || usageRefreshing.has(refreshKey({ pool: pool.name, account: a.name }));
               const out = signedOut || !a.status.loggedIn;
@@ -738,12 +756,11 @@ export function HarnessAccountsSection({ spec, page }: {
               const readers = row?.readers.map((x) => (x.device.id === board.here && pu && !pu.error && pu.fetchedAtMs ? { ...x, account: { ...x.account, readAt: pu.fetchedAtMs } } : x));
               const label = teamLabel(a, t);
               return (
-                <UsageLine key={a.name} testId={`${tid}-account-${pool.name}-${a.name}`} {...v} now={board.now} here={board.here} busy={busy}
+                <UsageLine key={a.name} testId={`${tid}-account-${pool.name}-${a.name}`} {...v} status={status} now={board.now} here={board.here} busy={busy}
                   title={label} name={<span data-testid={`${tid}-account-label-${pool.name}-${a.name}`} className={teamTone(a)}>{label}</span>}
                   side={[dup || !a.status.loggedIn || !a.status.email ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t)].filter(Boolean).join(' · ') || null}
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
-                  failure={pu?.error ?? null}
-                  statusWord={signedOut && !a.authFailure ? t('claudeAccounts.signedOut.chipCheck') : undefined}
+                  failure={localFailure(pu?.error)}
                   why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
                     : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
                   menu={menu}

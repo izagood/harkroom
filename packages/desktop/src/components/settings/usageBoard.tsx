@@ -7,12 +7,12 @@ import type { ReactNode } from 'react';
 
 import type { Translate } from '../../i18n';
 import { useLocale, useT } from '../../i18n/useT';
-import { judge, type AllUsage, type UsageAccount, type UsageLimit, type UsagePoolView, type UsageRow, type UsageStatus } from '../../lib/allUsage';
+import { judge, type AllUsage, type UsageAccount, type UsageLimit, type UsagePoolView, type ShownStatus, type UsageRow } from '../../lib/allUsage';
 import { serviceName } from './serviceName';
 import { deviceName, failText, UsageLine, usageTime } from './UsageRows';
 
 /** 화면이 가진 계정 하나 — 맨 위 요약과 「새로 읽을 것이 있는가」를 센다. `key` 가 같으면 같은 구독이다. */
-export interface CountedAccount { key: string; status: UsageStatus; /** 모델별 한도의 모델 이름들 — 칸 이름에 쓴다. */ models: string[]; /** 이 기기의 계정과 같은 구독일 수 있어 세지 않는 줄. */ twin?: boolean }
+export interface CountedAccount { key: string; status: ShownStatus; /** 모델별 한도의 모델 이름들 — 칸 이름에 쓴다. */ models: string[]; /** 이 기기의 계정과 같은 구독일 수 있어 세지 않는 줄. */ twin?: boolean }
 
 export interface UsageBoard {
   usage: AllUsage;
@@ -110,7 +110,8 @@ export function RemoteRows({ board, pool, rows, twins }: { board: UsageBoard; po
 /** 값이 하나도 없는 연결이 왜 비었는지. 기기마다 까닭이 다르면 사람이 고칠 수 있는 것부터 적는다. */
 export function PoolWhy({ board, pool, openDevices }: { board: UsageBoard; pool: UsagePoolView | null; openDevices?: ReactNode }) {
   const t = useT();
-  const all = pool?.devices ?? [];
+  // 꺼진 서버에서는 어느 기기도 올리지 않는다 — 기기의 스위치나 버전을 까닭으로 들지 않는다.
+  const all = board.usage.enabled === false ? [] : pool?.devices ?? [];
   const n = (d: (typeof all)[number]) => deviceName(d, board.here, t);
   const off = all.filter((d) => !d.upload);
   const old = all.filter((d) => d.upload && d.online && d.canReport === false);

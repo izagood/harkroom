@@ -272,6 +272,33 @@ void main() {
       expect(tester.getBottomLeft(box).dy <= tester.getTopLeft(find.byKey(const Key('ask-option-m1-approve_turn'))).dy, isTrue);
     });
 
+    testWidgets('줄은 버튼과 같은 순서로 선다', (tester) async {
+      for (final place in [placed, null]) {
+        await tester.pumpWidget(wrap(app, card(shared(['hidden-1'], pr: {'place': place}))));
+        await tester.pumpAndSettle();
+        double line(Pattern part) => tester.getTopLeft(find.descendant(of: box, matching: find.textContaining(part))).dy;
+        double button(String o) => tester.getTopLeft(find.byKey(Key('ask-option-m1-$o'))).dy;
+        final lines = [line('다시 묻는다'), line(RegExp('(허락|동안): 스레드 2곳')), line('거절:')];
+        final buttons = [button('approve_turn'), button('approve_mandate'), button('deny')];
+        expect(lines[0] < lines[1], buttons[0] < buttons[1], reason: '$place');
+        expect(lines[2] > lines[0] && lines[2] > lines[1], isTrue);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('스레드 이름에서 방향을 바꾸거나 보이지 않는 문자를 지운다', (tester) async {
+      threadRoot = {..._row(const {}, known), 'body': '글', 'threadTitle': {'agent': '배포\u202e 뒤\u200b 점검\u2066', 'manual': null}};
+      addTearDown(() => threadRoot = null);
+      await tester.pumpWidget(wrap(app, card(shared([known]))));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byKey(const Key('perm-also-$known')), matching: find.text('배포 뒤 점검')), findsOneWidget);
+      // 지우고 나면 남는 것이 없는 이름은 모르는 이름으로 센다.
+      threadRoot = {..._row(const {}, 'root-blank'), 'body': '글', 'threadTitle': {'agent': '\u202e\u200b', 'manual': null}};
+      await tester.pumpWidget(wrap(app, card(shared(['root-blank']))));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byKey(const Key('perm-also-root-blank')), matching: find.text('1곳')), findsOneWidget);
+    });
+
     testWidgets('이름을 모르는 스레드가 둘이면 수만 적고, 없는 버튼은 말하지 않는다', (tester) async {
       await tester.pumpWidget(wrap(app, card(shared(['hidden-1', 'hidden-2'], opts: ['approve_turn', 'deny']))));
       await tester.pumpAndSettle();

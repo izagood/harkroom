@@ -24,7 +24,7 @@ import { Button } from './primitives';
 import { Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
 import { presetForName } from '../../lib/mcpPresets';
-import { localNeedsLogin, remoteNeedsLogin } from '../../lib/mcpSignIn';
+import { localNeedsLogin, remoteNeedsLogin, remoteNeedsSignIn, signInUnknown } from '../../lib/mcpSignIn';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { hasCapability } from '../../lib/capabilities';
@@ -74,8 +74,8 @@ function editable(entry: OperatorMcpEntry): boolean {
 const BTN = 'shrink-0 rounded-row border border-border px-2 py-0.5 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50';
 const BTN_PRI = 'shrink-0 rounded-row border border-fg bg-fg px-2 py-0.5 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
 
-/** 로그인 상태의 모양 — 색을 가려도 갈린다. */
-const AUTH_SHAPE = { ok: '✓', wait: '…', bad: '!' } as const;
+/** 로그인 상태의 모양 — 색을 가려도 갈린다. 아직 안 한 것(`need`)과 잘못된 것(`bad`)의 모양은 에이전트 화면과 같다. */
+const AUTH_SHAPE = { ok: '✓', wait: '…', need: '!', bad: '✕', unknown: '?' } as const;
 
 function MenuButton({ items, label, testid }: { items: MenuItem[]; label: string; testid: string }) {
   if (items.length === 0) return null;
@@ -99,7 +99,7 @@ function withTail(items: MenuItem[], tail: MenuItem[]): MenuItem[] {
 /** D11 재료 — 내 다른 operator 하나와 그 operator 의 이 이름 상태. */
 interface SlotPeer { label: string; state: RemoteMcpState; agents: string[] | null }
 
-function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailItems, onDefine, onEdit, onRemove, onChanged, onError }: {
+function LocalCell({ row, entry, loginUnknown, collapsed, agentsOn, slotPeers, baseUrl, tailItems, onDefine, onEdit, onRemove, onChanged, onError }: {
   row: McpServerRow;
   /**
    * 토큰 칸 상한이 있는 프리셋(`tokenSlots`)일 때만 — 내 다른 operator 들의 이 이름 상태. 같은 지문으로 인증돼 있으면
@@ -108,6 +108,8 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
   slotPeers: SlotPeer[];
   baseUrl: string | null;
   entry: OperatorMcpEntry | undefined;
+  /** 서버 로그인 상태를 읽지 못했다([`signInUnknown`]) — 로그인하라고 하지 않는다. */
+  loginUnknown: boolean;
   collapsed: boolean;
   /** 이 operator 에서 이 서버를 켠 에이전트 — 정의가 없는데 켠 에이전트가 있으면 [이 맥에 추가] 를 채운 색으로(시안 v2 §2). */
   agentsOn: string[] | null;
@@ -166,8 +168,11 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
   const st = waiting ? { state: 'pending' as const } : entry.auth;
   const presetId = presetForName(entry.name)?.definition.oauth?.clientId;
   const ownApp = entry.oauthClientId && entry.oauthClientId !== presetId;
+  /** 이 기기로는 로그인이 필요해 보이지만 서버 로그인으로 쓰는 중일 수 있다. */
+  const unsure = loginUnknown && !waiting && needsSignIn(entry);
   const authText = (() => {
     if (!remote || !st) return null;
+    if (unsure) return { tone: 'text-fg-subtle', dot: 'unknown' as const, text: t('agents.mcp.stateUnknown') };
     // 받은 때를 같이 적는다(designer #1453 n3). 옛 오퍼레이터는 `at` 을 안 실어 낱말만 보인다.
     if (st.state === 'ok') {
       return { tone: 'text-fg-muted', dot: 'ok' as const, text: typeof st.at === 'number'
@@ -185,13 +190,13 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
     }
     if (st.state === 'expired') return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
     if (st.state === 'error') return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.auth.error', { reason: st.reason }) };
-    return localNeedsLogin(entry) ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
+    return localNeedsLogin(entry) ? { tone: 'text-warning', dot: 'need' as const, text: t('mcpServers.cell.needed') } : null;
   })();
 
-  const signInNeeded = needsSignIn(entry) && !waiting;
+  const signInNeeded = needsSignIn(entry) && !waiting && !unsure;
   const canEditHere = editable(entry);
   const items: MenuItem[] = [];
-  if (remote && st && st.state !== 'pending' && !signInNeeded) items.push({ label: st.state === 'none' ? t('agents.mcp.auth.start') : t('agents.mcp.auth.again'), onSelect: signIn });
+  if (remote && st && st.state !== 'pending' && !signInNeeded && !unsure) items.push({ label: st.state === 'none' ? t('agents.mcp.auth.start') : t('agents.mcp.auth.again'), onSelect: signIn });
   if (remote && st?.state === 'ok') items.push({ label: t('mcpServers.cell.signOut'), onSelect: signOut });
   if (canEditHere && signInNeeded) items.push({ label: t('mcpServers.cell.edit'), onSelect: () => onEdit(entry) });
   if (entry.source === 'operator') items.push({ label: t('mcpServers.cell.removeHere'), onSelect: () => onRemove(entry), separatorBefore: items.length > 0 });
@@ -220,7 +225,7 @@ function LocalCell({ row, entry, collapsed, agentsOn, slotPeers, baseUrl, tailIt
         )}
         {authText && (
           <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`agent-mcp-auth-${row.name}`}
-            title={st?.state === 'rejected' ? t('agents.mcp.auth.rejectedNote') : t('agents.mcp.auth.note')}>
+            title={unsure ? t('mcpLogin.unknownNote') : st?.state === 'rejected' ? t('agents.mcp.auth.rejectedNote') : t('agents.mcp.auth.note')}>
             <span className="min-w-16 text-fg-muted">{t('mcpServers.cell.auth')}</span>
             <span className={`inline-flex min-w-0 items-baseline gap-1.5 ${authText.tone}`}>
               <span aria-hidden className="font-semibold">{AUTH_SHAPE[authText.dot]}</span>
@@ -284,7 +289,7 @@ function SilentDevices({ testId, devices, agentsOn }: { testId: string; devices:
  * 원격 operator 칸 — 박동 상태만 보인다(시안 v2 §2, D10). 버튼은 없고 「보기만」 칩. 정의가 없는데 그 operator 에서
  * 켠 에이전트가 있으면 빨강(그 에이전트는 배정이 거절돼 멈춰 있다).
  */
-function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: RemoteMcpState; agentsOn: string[] | null }) {
+function RemoteCell({ row, state, agentsOn, loginUnknown }: { row: McpServerRow; state: RemoteMcpState; agentsOn: string[] | null; loginUnknown: boolean }) {
   const t = useT();
   const locale = useLocale();
   const testid = `mcp-remote-state-${row.name}`;
@@ -304,6 +309,7 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
   const entry = state.kind === 'defined' ? state.entry : null;
   const auth = (() => {
     if (!entry || entry.transport === 'stdio' || !entry.auth) return null;
+    if (loginUnknown && remoteNeedsSignIn(entry)) return { tone: 'text-fg-subtle', dot: 'unknown' as const, text: t('agents.mcp.stateUnknown') };
     const time = entry.authAt ? stampLabel(entry.authAt, locale) : null;
     switch (entry.auth) {
       case 'ok': return { tone: 'text-fg-muted', dot: 'ok' as const, text: time ? t('mcpServers.cell.okAt', { time }) : t('agents.mcp.auth.ok') };
@@ -311,7 +317,7 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
       case 'expired': return { tone: 'text-danger', dot: 'bad' as const, text: t('mcpServers.cell.expired') };
       case 'error': return { tone: 'text-danger', dot: 'bad' as const, text: t('agents.mcp.authWord.error') };
       case 'pending': return { tone: 'text-fg-subtle', dot: 'wait' as const, text: t('agents.mcp.auth.pending') };
-      default: return remoteNeedsLogin(entry) ? { tone: 'text-warning', dot: 'bad' as const, text: t('mcpServers.cell.needed') } : null;
+      default: return remoteNeedsLogin(entry) ? { tone: 'text-warning', dot: 'need' as const, text: t('mcpServers.cell.needed') } : null;
     }
   })();
   return (
@@ -343,9 +349,9 @@ function RemoteCell({ row, state, agentsOn }: { row: McpServerRow; state: Remote
 }
 
 /** 접어 두어도 보여야 하는 까닭 — 로그인이 필요하거나 오류이거나, 켠 에이전트가 있는데 설정이 없다. 없으면 `null`. */
-function remoteTrouble(state: RemoteMcpState, agentsOn: string[] | null, t: Translate): string | null {
+function remoteTrouble(state: RemoteMcpState, agentsOn: string[] | null, loginUnknown: boolean, t: Translate): string | null {
   if (state.kind === 'missing') return agentsOn?.length ? t('mcpServers.others.missing') : null;
-  if (state.kind !== 'defined' || state.entry.transport === 'stdio') return null;
+  if (state.kind !== 'defined' || state.entry.transport === 'stdio' || loginUnknown) return null;
   switch (state.entry.auth) {
     case 'rejected': return t('agents.mcp.authWord.rejected');
     case 'expired': return t('mcpServers.cell.expired');
@@ -560,9 +566,9 @@ export function McpServersSection() {
                 {(() => {
                 const drawCell = (cell: McpOperatorCell) => {
                   const body = !cell.local ? (
-                    <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} />
+                    <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} loginUnknown={signInUnknown(row.name, logins)} />
                   ) : (
-                    <LocalCell row={row} entry={cell.entry} collapsed={collapsed} agentsOn={cell.agents} slotPeers={slotPeersOf(row)} baseUrl={baseUrl}
+                    <LocalCell row={row} entry={cell.entry} loginUnknown={signInUnknown(row.name, logins)} collapsed={collapsed} agentsOn={cell.agents} slotPeers={slotPeersOf(row)} baseUrl={baseUrl}
                       tailItems={collapsed ? headItems : []}
                       onDefine={() => { setError(null); setDialog({ kind: 'define', row }); }}
                       onEdit={(entry) => { setError(null); setDialog({ kind: 'edit', row, entry }); }}
@@ -603,7 +609,7 @@ export function McpServersSection() {
                   {cells.filter((c) => c.local).map(drawCell)}
                   {fold
                     ? <OtherDevices name={row.name} count={others.length + silent.length} forceOpen={flash === row.name && others.some((c) => c.key === flashOp)}
-                        troubles={others.flatMap((c) => { const why = remoteTrouble(remoteMcpState(c.op!, row.name), c.agents, t); return why ? [{ key: c.key, label: c.label, why }] : []; })}>{rest}</OtherDevices>
+                        troubles={others.flatMap((c) => { const why = remoteTrouble(remoteMcpState(c.op!, row.name), c.agents, signInUnknown(row.name, logins), t); return why ? [{ key: c.key, label: c.label, why }] : []; })}>{rest}</OtherDevices>
                     : rest}
                 </>);
                 })()}

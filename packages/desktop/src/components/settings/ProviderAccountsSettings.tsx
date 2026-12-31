@@ -440,7 +440,7 @@ function RemotePool({ row, tag, devices, board, onLogin }: { row: ExecCredential
       <section data-testid={`ai-remote-${row.id}`} aria-label={name} className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">
         <SettingRow
           label={<span className="flex flex-wrap items-center gap-1.5"><span>{name}</span>{tag}<Tag>{t('aiConn.subscription', { service: row.harnesses.map(serviceName).join(', ') })}</Tag>
-            {pool && <DeviceChips devices={pool.devices} here={board.here} now={board.now} failed={board.failed} />}</span>}
+            {pool && <DeviceChips devices={pool.devices} here={board.here} now={board.now} failed={board.failed} uploads={board.usage.enabled !== false} />}</span>}
           note={!pool ? t('aiConn.remoteNone') : undefined} below={below}>
           <RowActions>
             {pool && pool.rows.length > 0 && <PoolAvailable statuses={pool.rows.map((r) => r.status)} />}
