@@ -37,8 +37,14 @@ const MAX_NEST: usize = 256;
 const MANY: &str = "names:many";
 /// 브랜치 이름일 수 없는, 파일이 분명한 인자가 있다.
 const FILES: &str = "names:files";
+/// 줄만 보고는 무엇인지 모르는 인자(변수가 든 주소)가 있다.
+const OPEN: &str = "names:open";
 /// 받는 쪽이 다른 기기다(`scp a 기기:b`).
 const REMOTE: &str = "to:remote";
+/// `종류/이름` 이 둘 이상이다 — 첫째만 보고 괜찮다고 할 수 없다.
+const SEVERAL: &str = "names:several";
+/// 표의 위험한 낱말이 보인다. `none` 에 적으면 그 줄은 이때 걸리지 않고, 대신 묻는다.
+const DANGER: &str = "words:danger";
 
 /// 한 줄이 보는 대상.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -698,6 +704,8 @@ const NUMBERS: &[&str] = &[
     "EPOCH*",
     "BASH*",
     "ZSH_*",
+    "ZLE_*",
+    "status",
 ];
 /// 뒤의 글을 다시 풀지 않는 것으로 아는 `set -o` 의 이름.
 const PLAIN_SET: &[&str] = &[
@@ -2624,6 +2632,14 @@ impl<'t> Judge<'t> {
         let has = |want: &str| match want {
             MANY => many,
             FILES => pos.iter().any(|w| names_file(w)),
+            OPEN => {
+                pos.iter().any(|w| w.open)
+                    || args.iter().enumerate().any(|(i, w)| {
+                        w.open
+                            && (w.text.starts_with("--url=")
+                                || (i > 0 && args[i - 1].text == "--url"))
+                    })
+            }
             REMOTE => sends_away(args, &pos),
             _ => args.iter().any(|a| fit(want, &a.text)) || methods.iter().any(|m| m == want),
         };
@@ -2632,7 +2648,9 @@ impl<'t> Judge<'t> {
         let whole_pos = self.positionals(prog, whole);
         let alone = t.alone.get(prog).map_or(&[][..], Vec::as_slice);
         let excused = |want: &str| {
-            if want.starts_with("method:") {
+            if want == SEVERAL {
+                pos.iter().filter(|w| w.text.contains('/')).count() > 1
+            } else if want.starts_with("method:") {
                 !whole_methods.is_empty() && whole_methods.iter().chain(&methods).all(|m| m == want)
             } else if want.starts_with('-') {
                 plainly(want, whole, &slots, alone)
@@ -2689,6 +2707,10 @@ impl<'t> Judge<'t> {
             && args.iter().any(|a| {
                 a.text.starts_with("-:") || (a.text.len() > 4 && "--next".starts_with(&a.text))
             });
+        let warned = rules.iter().any(|r| r.none.iter().any(|f| f == DANGER)) && {
+            let text = squeeze(&self.plain(prog, whole, input));
+            self.t.danger.iter().any(|d| text.contains(d.as_str()))
+        };
         let mut listed = false;
         let mut spared = false;
         for r in rules {
@@ -2708,6 +2730,10 @@ impl<'t> Judge<'t> {
                 || (!next && !undone(&r.none, whole) && r.none.iter().any(|f| excused(f)))
                 || (!r.sql.is_empty() && !r.sql.iter().any(|q| has_word(&said, q)))
             {
+                continue;
+            }
+            if warned && r.none.iter().any(|f| f == DANGER) {
+                self.danger = true;
                 continue;
             }
             if !(jumps && r.target == Target::Db) && self.spared(r, prog, args, &pos[upto..], at) {
@@ -3272,3 +3298,7 @@ fn values(args: &[Word], names: &[&str]) -> Vec<String> {
 #[cfg(test)]
 #[path = "hard_to_undo_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hard_to_undo_table_tests.rs"]
+mod table_tests;

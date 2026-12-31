@@ -36,6 +36,7 @@
     "thread.status": "audience",
     "thread.turns.changed": "audience",
     "typing.changed": "audience",
+    "usage.changed": "audience",
     "workspace.icon.changed": "everyone"
   },
   "bus": {
@@ -77,6 +78,7 @@
       "thread.status",
       "thread.turns.changed",
       "typing.changed",
+      "usage.changed",
       "workspace.icon.changed"
     ],
     "audience": [
@@ -104,7 +106,8 @@
       "thread.reportWakes.changed",
       "thread.status",
       "thread.turns.changed",
-      "typing.changed"
+      "typing.changed",
+      "usage.changed"
     ],
     "account": [
       "inbox.updated",

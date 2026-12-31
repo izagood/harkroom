@@ -10,10 +10,24 @@ import { useLocalOperatorId } from './useLocalOperatorId';
 
 /** 키 넣기·주기가 `operatorId` 를 받고 `deviceRecorded` 로 답하는 첫 릴리스. */
 export const KEY_DEVICE_SINCE = '0.5.710';
+/** 에이전트 설정에서 키 줄마다 쓸 기기를 고를 수 있는 첫 릴리스. */
+export const KEY_DEVICE_CHOICE_SINCE = '0.5.788';
+
+function useServerSince(since: string): boolean {
+  const version = useActiveStore((s) => s.serverVersion?.version ?? null);
+  return version !== null && (compareRelease(version, since) ?? -1) >= 0;
+}
+
+/** 이 서버에서 키를 쓸 기기를 고를 수 있나 — 못 고르는 서버에서는 고르라고 말하지 않는다. */
+export const useKeyDeviceChoice = (): boolean => useServerSince(KEY_DEVICE_CHOICE_SINCE);
+
+/** 방금 새로 준 줄에 쓸 기기가 적히지 않았나. 전부터 있던 줄은 기기가 이미 골라져 있을 수 있어 묻지 않는다. */
+export const lacksKeyDevice = (given: { already?: boolean; deviceRecorded?: boolean } | null | undefined): boolean =>
+  given?.already !== true && given?.deviceRecorded === false;
 
 export function useKeyDevice(): string | undefined {
   const id = useLocalOperatorId();
-  const version = useActiveStore((s) => s.serverVersion?.version ?? null);
-  if (version === null || (compareRelease(version, KEY_DEVICE_SINCE) ?? -1) < 0) return undefined;
+  const known = useServerSince(KEY_DEVICE_SINCE);
+  if (!known) return undefined;
   return id === null || id === 'unknown' ? undefined : id;
 }

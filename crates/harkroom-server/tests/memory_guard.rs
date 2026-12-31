@@ -369,6 +369,67 @@ async fn merge_needs_every_version() {
     assert_eq!(r["ok"], true, "{r}");
 }
 
+/// `ifUpdatedAt` 에 합칠 대상이 아닌 이름이 있으면 그 이름을 짚어 거절하고 아무것도 바꾸지 않는다. 빼면 그대로 합쳐진다.
+#[tokio::test]
+async fn merge_refuses_versions_of_other_memories() {
+    let Some(env) = setup().await else { return };
+    for (s, v) in [("mem/into", "I"), ("mem/f1", "F1"), ("mem/other", "O")] {
+        env.create(s, v).await;
+    }
+    let rows = async || -> Vec<(String, String, String, bool)> {
+        sqlx::query_as(
+            "select slug, value, updated_at::text, archived_at is not null from agent_memory where account_id = $1::uuid order by slug",
+        )
+        .bind(&env.me.id)
+        .fetch_all(&env.pool)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+    let good =
+        json!({ "mem/into": env.version("mem/into").await, "mem/f1": env.version("mem/f1").await });
+    let mut m = json!({ "into": "mem/into", "from": ["mem/f1"], "value": "I F1", "kind": "topic" });
+    // 있는 기억(맞는 판이어도)·없는 이름·null 모두 거절한다. 대상의 판은 다 맞다.
+    m["ifUpdatedAt"] = good.clone();
+    m["ifUpdatedAt"]["mem/other"] = env.version("mem/other").await;
+    m["ifUpdatedAt"]["mem/typo"] = Value::Null;
+    // 행을 쥔 채 부른다 — 잠그기 전에 거절하므로 기다리지 않는다.
+    let mut hold = env.pool.begin().await.unwrap();
+    sqlx::query("select 1 from agent_memory where account_id = $1::uuid for update")
+        .bind(&env.me.id)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(10), env.call("memory.merge", m.clone()))
+        .await
+        .expect("refused before locking");
+    hold.rollback().await.unwrap();
+    let e = &r["error"];
+    assert_eq!(e["code"], "not_merge_target", "{r}");
+    let mut slugs: Vec<_> = e["slugs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    slugs.sort_unstable();
+    assert_eq!(slugs, ["mem/other", "mem/typo"]);
+    assert_eq!(rows().await, before);
+    assert!(env.revisions("mem/into").await.is_empty());
+
+    m["ifUpdatedAt"] = good;
+    let r = env.call("memory.merge", m).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(env.value("mem/into").await.as_deref(), Some("I F1"));
+    let archived: Vec<_> = rows()
+        .await
+        .into_iter()
+        .filter(|r| r.3)
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(archived, ["mem/f1"]);
+}
+
 /// 거절에 싣는 본문은 합이 정해져 있다 — 못 실은 것은 판도 주지 않아, 읽지 않고 다시 부를 수 없다.
 #[tokio::test]
 async fn merge_refusal_omits_long_bodies_with_their_version() {

@@ -28,6 +28,7 @@ import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
+import { sameRequestOf } from './SameRequest';
 import { A2uiView } from './A2uiView';
 import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
 import { useElsewhereState } from '../lib/elsewhereStates';
@@ -1317,7 +1318,8 @@ function AudienceBadge({ message }: { message: MessageRow }) {
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const ask = readAskMeta(message.meta);
   const toHandle = useActiveStore((s) => (ask?.to.kind === 'account' ? s.accounts[ask.to.accountId]?.handle ?? null : null));
-  if (!ask || !isAskOpen(ask)) return null;
+  // 다른 스레드의 카드를 기다리는 줄은 여기서 정할 수 없다.
+  if (!ask || !isAskOpen(ask) || sameRequestOf(message.meta)) return null;
 
   const forMe = ask.to.kind === 'human' ? myId != null : ask.to.accountId === myId;
   // 화살표는 문구가 진다 — **방향을 말하는 기호**라 이름과 떨어지면 뜻을 잃는다.

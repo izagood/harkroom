@@ -22,6 +22,8 @@ RUN cd crates/harkroom-server && cargo fetch --locked
 COPY crates/harkroom-server/migrations crates/harkroom-server/migrations
 # 릴리스 판의 정본(TS 이미지와 같은 파일). `build.rs` 가 그 `version` 을 바이너리에 굽는다 — `/healthz` 의 `version`.
 COPY packages/desktop/src-tauri/tauri.conf.json packages/desktop/src-tauri/tauri.conf.json
+# 그림 답의 카탈로그. `a2ui_hint.rs` 가 `include_str!` 로 바이너리에 굽는다. 시험이 아닌 코드가 `crates/` 밖 파일을 구우면 여기도 늘린다.
+COPY packages/shared/a2ui/catalog.schema.json packages/shared/a2ui/catalog.schema.json
 COPY crates/harkroom-server crates/harkroom-server
 RUN cd crates/harkroom-server \
  && cargo build --locked --release --bin harkroom-server \

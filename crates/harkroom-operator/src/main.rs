@@ -126,6 +126,17 @@ fn main() {
             println!("{line}");
             std::process::exit(exit);
         }
+        // 셸 명령을 가두어 돌리는 상자(리눅스). 아직 이것을 띄우는 러너가 없다.
+        #[cfg(target_os = "linux")]
+        Some("box-helper") => {
+            std::process::exit(harkroom_operator::sandbox::helper::main());
+        }
+        #[cfg(target_os = "linux")]
+        Some("box-run") => {
+            use harkroom_operator::sandbox::client;
+            let socket = std::env::var(client::SOCKET_ENV).ok();
+            std::process::exit(client::main(&args[1..], socket.as_deref()));
+        }
         Some("push") => {
             let cwd = std::env::current_dir()
                 .ok()

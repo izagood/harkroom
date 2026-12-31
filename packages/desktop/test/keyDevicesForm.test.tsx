@@ -126,6 +126,41 @@ it.each([[['op-3'], true], [['op-1', 'op-3'], true], [['op-1', 'op-3'], false]])
   expect(said).not.toContain('mac-a');
 });
 
+// 키 기기 고르기만 켠 서버는 `keyDevicesRun` 을 싣지 않고, 도는 기기를 줄에서 정하는 서버만 싣는다.
+it.each([
+  ['ko', undefined, '! 기기를 골라 주세요 — 고를 때까지 전처럼 돈다'], ['ko', true, '✕ 기기를 골라 주세요 — 고를 때까지 이 키로는 돌지 않는다'],
+  ['en', undefined, '! Choose devices — until you do, it runs as before'], ['en', true, '✕ Choose devices — until you do, nothing runs on this key'],
+] as const)('아직 안 고른 줄은 도는 기기를 줄에서 정할 때만 돌지 않는다고 적는다(%s, %s)', async (locale, run, said) => {
+  usePrefsStore.getState().setLocale(locale);
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(note().querySelector('[data-kind="pick"]')!.textContent).toBe(said);
+});
+
+it.each([[undefined, true], [false, true], [true, false]] as const)('고르는 것만으로 도는 기기에는 「돌리는 기기가 아님」이라고 적지 않는다(keyDevicesRun %s)', async (run, warns) => {
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await open();
+  expect(screen.getByTestId('exec-key-device-op-3').textContent!.includes('이 에이전트를 돌리는 기기가 아님')).toBe(warns);
+  expect(screen.getByTestId('exec-key-device-op-1').textContent).not.toContain('이 에이전트를 돌리는 기기가 아님');
+});
+
+it.each([[undefined, true], [true, false], [false, false]] as const)('안 고른 줄은 줄에서 도는 기기를 정할 때 기기 칩을 늘어놓지 않는다(keyDevicesRun %s)', async (run, chips) => {
+  show({ keyDevices: null, keyDevicesEnforced: true, ...(run === undefined ? {} : { keyDevicesRun: run }) });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  expect(screen.queryAllByTestId('device-chip').length > 0).toBe(chips);
+});
+
+// 책임자가 넣은 키인데 못 도는 것은 사용 중지처럼 키 탓이 아닌 때다.
+it.each([
+  [false, 'mac-c: 골랐지만 이 키로는 그 기기에서 돌지 않는다. 에이전트 책임자가 넣은 키가 아니다'],
+  [true, 'mac-c: 골랐지만 지금은 그 기기에서 돌지 않는다'],
+])('줄에서 도는 기기를 정하는 서버면 골랐는데 못 도는 기기에 「기기를 더하라」고 하지 않는다(keyDevicesRun %s)', async (run, want) => {
+  show({ keyDevices: ['op-3'], keyDevicesEnforced: true, keyDevicesRun: run });
+  await screen.findByTestId('exec-key-devices-note-k1');
+  const said = note().querySelector('[data-kind="not-running"]')!.textContent!;
+  expect(said).toBe(`✕ ${want}`);
+});
+
 it.each([[true, '✕'], [false, '!']])('쓸 기기가 없는 줄의 표시는 막는 중일 때만 ✕ 다(막는 중 %s)', async (enforced, mark) => {
   show({ keyDevices: [], keyDevicesEnforced: enforced });
   await screen.findByTestId('exec-key-devices-note-k1');
@@ -189,4 +224,67 @@ it.each([[true, true], [false, false]])('키 줄을 뺄 때 기기 제한이 풀
   show({ keyDevices: ['op-1'], keyDevicesEnforced: enforced });
   fireEvent.click(await screen.findByTestId('exec-credential-remove-k1'));
   expect(document.body.textContent!.includes('기기 제한도 없어진다')).toBe(says);
+});
+
+const KEY2: ExecCredentialRow = { ...KEY, id: 'k2', name: 'other-key', keyLinkId: 'l2', position: 1 };
+/** 두 줄 모두 고칠 수 있는 키(「키 넣기」로 넣은 것)다. */
+const twoKeys = () => {
+  const row = (id: string, position: number) => ({ id, kind: 'key', position, isDefault: position === 0, humanPins: 0, devices: [on('op-1')], keyDevices: ['op-1'], keyDevicesEnforced: true });
+  show({}, { api: {
+    execCredentials: vi.fn(async () => [KEY, KEY2]),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [KEY, KEY2] })),
+    agentExecLines: vi.fn(async () => ({ configured: true, harness: 'claude-code', deviceGate: false, limits: true, devices: [], lines: [row('k1', 0), row('k2', 1)] })),
+    execKeyLinks: vi.fn(async () => [{ id: 'l1', entered: true }, { id: 'l2', entered: true }]),
+    execKeySettings: vi.fn(async () => ({ provider: 'anthropic', custom: false, baseUrl: '', model: null, envNames: [] })),
+  } });
+};
+const press = (what: 'replace' | 'devices', id: string) => fireEvent.click(screen.getByTestId(`exec-key-${what}-open-${id}`));
+const forms = () => [...document.querySelectorAll('form')].map((f) => f.getAttribute('data-testid'));
+
+it('키 줄의 폼은 하나만 열린다 — 다른 것을 열면 앞의 것이 닫힌다', async () => {
+  twoKeys();
+  await screen.findByTestId('exec-key-replace-open-k1');
+  press('replace', 'k1');
+  await screen.findByLabelText(/키/, { selector: 'input[type="password"]' });
+  expect(forms()).toEqual(['key-edit-k1']);
+  press('devices', 'k1');
+  expect(forms()).toEqual(['exec-key-devices-form-k1']);
+  press('devices', 'k2');
+  expect(forms()).toEqual(['exec-key-devices-form-k2']);
+  press('devices', 'k2');
+  expect(forms()).toEqual([]);
+});
+
+it.each(['replace', 'devices'] as const)('저장하지 않은 내용이 있으면(%s) 닫지 않고 까닭을 누른 줄에 적는다', async (first) => {
+  twoKeys();
+  await screen.findByTestId('exec-key-replace-open-k1');
+  press(first, 'k1');
+  if (first === 'devices') fireEvent.click(box('op-2'));
+  else fireEvent.change(await screen.findByLabelText(/키/, { selector: 'input[type="password"]' }), { target: { value: 'test-key-value-000' } });
+  const was = forms();
+  press('devices', 'k2');
+  expect(forms()).toEqual(was);
+  expect(within(screen.getByTestId('exec-credential-k2')).getByTestId('exec-key-form-held').textContent).toContain('저장하지 않은 내용이 있다');
+  // 취소하면 안내도 사라지고 다른 폼을 열 수 있다.
+  fireEvent.click(screen.getByRole('button', { name: '취소' }));
+  expect(screen.queryByTestId('exec-key-form-held')).toBeNull();
+  press('devices', 'k2');
+  expect(forms()).toEqual(['exec-key-devices-form-k2']);
+});
+
+it.each([[[], true], [['op-1'], false], [undefined, false]])('새로 넣은 키 줄의 쓸 기기가 %j 이면 고르라는 안내가 %s', async (keyDevices, told) => {
+  const NEW = { ...KEY, id: 'k9', keyLinkId: 'l9', position: 1 };
+  let rows = [KEY];
+  show({}, { api: {
+    execCredentials: vi.fn(async () => rows),
+    agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: rows })),
+    enterAgentExecKey: vi.fn(async () => { rows = [KEY, NEW]; return { id: 'k9' }; }),
+    agentExecLines: vi.fn(async () => ({ configured: true, harness: 'claude-code', deviceGate: false, limits: true, devices: [],
+      lines: rows.map((r, position) => ({ id: r.id, kind: 'key', position, isDefault: position === 0, humanPins: 0, devices: [on('op-1')], keyDevices: r.id === 'k9' ? keyDevices : [], keyDevicesEnforced: true })) })),
+  } });
+  fireEvent.click(await screen.findByTestId('exec-key-add-open'));
+  fireEvent.change(screen.getByLabelText('키'), { target: { value: 'test-key-value-000' } });
+  fireEvent.click(screen.getByText('넣기'));
+  await screen.findByTestId('exec-credential-k9');
+  expect(screen.queryByTestId('exec-key-no-device')?.textContent.includes('쓸 기기가 아직 없으니') ?? false).toBe(told);
 });

@@ -282,6 +282,87 @@ async fn thread_titles_never_leave_channels_the_viewer_cannot_see() {
 }
 
 #[tokio::test]
+async fn wake_list_drops_the_title_when_the_first_message_is_deleted() {
+    let Some(f) = fx().await else { return };
+    let ch = chan(
+        &f.pool,
+        &format!("d{}", f.tag),
+        "standard",
+        "public",
+        &[&f.bot],
+    )
+    .await;
+    let kept = post(&f.pool, &ch, &f.bot, "", "user", "human", "머리").await;
+    let gone = post(&f.pool, &ch, &f.bot, "", "user", "human", "머리").await;
+    title(&f.pool, &kept, "남은 제목").await;
+    title(&f.pool, &gone, "지운 제목").await;
+    // 사람이 붙인 제목도 같이 가린다.
+    one(
+        &f.pool,
+        "update thread_title set manual_title = '지운 손 제목' where thread_root_id = $1::uuid returning manual_title",
+        &[&gone],
+    )
+    .await;
+    wake(&f.pool, &f.bot, &ch, &kept).await;
+    wake(&f.pool, &f.bot, &ch, &gone).await;
+    one(
+        &f.pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid) returning account_id::text",
+        &[&f.bot.id, &f.me.id],
+    )
+    .await;
+    let admin = Account {
+        is_admin: true,
+        ..f.other.clone()
+    };
+    let pool = Arc::new(f.pool.clone());
+    // (보는 사람, 질의) — 소유자·관리자·보이는 채널 세 범위.
+    let scopes = [
+        (&f.me, None),
+        (&admin, None),
+        (&f.me, Some("scope=visible".to_string())),
+    ];
+    for deleted in [false, true] {
+        if deleted {
+            one(
+                &f.pool,
+                "update message set deleted_at = now() where id = $1::uuid returning id::text",
+                &[&gone],
+            )
+            .await;
+        }
+        for (who, q) in scopes.clone() {
+            let (s, v) = body(
+                agent_wakes_read::agent_wakes(State(pool.clone()), auth(who), RawQuery(q)).await,
+            )
+            .await;
+            assert_eq!(s, 200);
+            let of = |root: &str| {
+                v["wakes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|w| w["threadRootId"] == root)
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(
+                of(&kept)["threadTitle"],
+                json!({ "agent": "남은 제목", "manual": null })
+            );
+            // 줄과 사유는 남고 제목만 빠진다.
+            assert_eq!(of(&gone)["reason"], "다시 본다");
+            let want = if deleted {
+                Value::Null
+            } else {
+                json!({ "agent": "지운 제목", "manual": "지운 손 제목" })
+            };
+            assert_eq!(of(&gone)["threadTitle"], want, "deleted={deleted}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn work_log_times_match_the_lines_reply_count_leaves_out() {
     let Some(f) = fx().await else { return };
     let ch = chan(

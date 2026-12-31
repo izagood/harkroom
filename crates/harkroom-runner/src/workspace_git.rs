@@ -35,9 +35,6 @@ fn git(dir: &Path, off: &[String], args: &[&str]) -> std::io::Result<Output> {
         .arg(dir)
         .args(args)
         .envs(git_env())
-        // 앞의 것을 모르는 옛 git 은 뒤의 것이 막는다.
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .output()
 }

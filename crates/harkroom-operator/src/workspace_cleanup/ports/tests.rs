@@ -352,3 +352,45 @@ fn check_does_not_enter_submodules() {
     let _ = p.check(&item(&wt, &repo, &head2), &HashSet::new());
     assert!(!marker.exists(), "서브모듈의 filter 명령이 돌았다");
 }
+
+/// 일부만 받은 저장소(partial clone)에서 이 기기에 없는 객체가 필요해도 원격에 묻지 않고, 못 읽은 것으로 쳐서 지우지 않는다.
+#[test]
+fn a_partial_clone_is_read_locally_and_kept_when_an_object_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tmpdir();
+    let p = ports(t.0.to_str().unwrap(), vec![], vec![]);
+    let (repo, wt, head) = setup(&p, &t.0);
+    let asked = t.0.join("asked");
+    let remote = t.0.join("remote.sh");
+    std::fs::write(
+        &remote,
+        format!("#!/bin/sh\n: > '{}'\nexit 1\n", asked.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (k, v) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", t.0.to_str().unwrap()),
+        ("remote.origin.uploadpack", remote.to_str().unwrap()),
+    ] {
+        git(&p, &["-C", &repo, "config", k, v]);
+    }
+    let drop = |what: &str| {
+        let id = git(&p, &["-C", &repo, "rev-parse", what]);
+        let (a, b) = id.split_at(2);
+        std::fs::remove_file(Path::new(&repo).join(".git/objects").join(a).join(b)).unwrap();
+    };
+    let it = item(&wt, &repo, &head);
+    drop("HEAD^{tree}");
+    assert_eq!(
+        p.check(&it, &HashSet::new()),
+        Some(BlockReason::Uncommitted)
+    );
+    assert!(!super::super::scan::only_rebuildable_ignored(&p.deps, &wt));
+    // 커밋 자체가 없어도 같다(마지막 활동 시각 읽기).
+    drop("HEAD");
+    super::super::scan::last_activity_at(&p.deps, &wt);
+    assert!(!asked.exists(), "원격에 물었다");
+}

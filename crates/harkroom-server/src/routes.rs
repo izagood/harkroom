@@ -9,6 +9,7 @@
 use crate::proxy;
 use axum::Router;
 use axum::extract::FromRef;
+use axum::handler::Handler;
 use axum::routing::MethodRouter;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -388,6 +389,8 @@ pub fn router(state: AppState, table: &[Moved]) -> Router {
     }
     let mut app: Router<AppState> =
         Router::new().route("/front/healthz", axum::routing::get(proxy::front_health));
+    // 닫힌 404 에도 답하는 줄과 같은 CORS 머리를 싣는다 — 없으면 새 앱이 옛 서버의 「그런 기능 없음」을 연결 실패로 읽는다.
+    let closed_cors = axum::middleware::from_fn_with_state(state.cors.clone(), crate::cors::layer);
     for (path, mr) in by_path {
         // `OPEN` 경로에는 다른 메서드가 옮겨져 있지 않다(경로 하나 = GET 하나) — 경로 단위로 인증 층을 뺀다.
         let mr = if open_paths.contains(path) {
@@ -407,8 +410,9 @@ pub fn router(state: AppState, table: &[Moved]) -> Router {
                 state.cors.clone(),
                 crate::cors::layer,
             ))
-            .fallback(proxy::forward);
+            .fallback(proxy::forward.layer(closed_cors.clone()));
         app = app.route(path, mr);
     }
-    app.fallback(proxy::forward).with_state(state)
+    app.fallback(proxy::forward.layer(closed_cors))
+        .with_state(state)
 }

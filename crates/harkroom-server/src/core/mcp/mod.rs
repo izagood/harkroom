@@ -33,6 +33,7 @@ pub mod model_options;
 pub mod msg_post;
 pub mod note;
 pub mod objective;
+pub(crate) mod one_card;
 pub mod operator_only;
 pub mod permission_request;
 pub mod permission_scope;
