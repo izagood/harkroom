@@ -387,6 +387,44 @@ async fn a_card_answered_by_someone_else_loses_the_work() {
     }
 }
 
+/// 카드 답으로 깬 턴이 다른 스레드에서 넘긴 일의 처음 요청한 스레드(307) — 시킨 사람이 답하면 그 사람의 스레드, 남이 답하면 모른다.
+#[tokio::test]
+async fn a_card_turns_call_records_the_requesters_thread() {
+    unsafe {
+        std::env::set_var("HARKROOM_REPORT_LEDGER", "on");
+    }
+    let Some(x) = world().await else { return };
+    harkroom_server::core::report_ledger::enable();
+    let desk = x.say(&x.b, None, "work thread").await;
+    for by_requester in [true, false] {
+        let head = x.say(&x.a, None, "@aw-bot job").await;
+        let l = x.lease(&head).await;
+        let card = x.ask(&head, &head).await;
+        x.end(&l).await;
+        let actor = if by_requester { &x.a.0.id } else { &x.b.0.id };
+        x.answer(&card, actor).await;
+        let l = x.lease(&card).await;
+        let m = x
+            .call(&x.bot, Some(&card), &x.ch, &desk, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let got: Vec<Option<String>> = sqlx::query_scalar(
+            "select array[origin_root_id::text, origin_requester_id::text, origin_via, origin_miss] \
+               from team_delegation where message_id = $1::uuid",
+        )
+        .bind(&m)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let want = if by_requester {
+            [Some(head.as_str()), Some(&x.a.0.id), Some("work"), None]
+        } else {
+            [Some(desk.as_str()), None, Some("work_thread"), Some("card")]
+        };
+        assert_eq!(got.iter().map(Option::as_deref).collect::<Vec<_>>(), want);
+    }
+}
+
 /// 위임 사슬(282) 도우미 — 어느 에이전트로든 턴을 돌린다.
 impl World {
     async fn agent_named(&self, handle: &str) -> Account {

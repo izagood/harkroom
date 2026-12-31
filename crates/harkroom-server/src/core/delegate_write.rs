@@ -245,7 +245,7 @@ pub(crate) async fn insert_row(
 }
 
 /// 의무 하나와 담당별 항목·부름을 만든다(`kind = 'delegate'`, `team_id` 는 비운다). `v2` 는 위임 스위치(알 때만 이 갈래가 돈다). 돌려주는 것은 위임 id.
-/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`. `cause` 는 그 턴의 원인 글(보고 장부에만 쓴다).
+/// `turn_work` 는 이 위임을 건 턴의 권한용 일([`super::wake_origin::turn_work`]) — 모르면 `None`. `cause` 는 그 턴의 원인 글이다. 보고 장부는 둘 다 읽는다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     conn: &mut PgConnection,
@@ -275,7 +275,16 @@ pub(crate) async fn create(
     )
     .await?;
     // 처음 요청한 스레드와 보고 의무(307, 적기만) — 실패해도 위임은 선다.
-    super::report_ledger::opened(conn, &id, lead_id, cause, channel_id, thread_root_id).await;
+    super::report_ledger::opened(
+        conn,
+        &id,
+        lead_id,
+        cause,
+        turn_work,
+        channel_id,
+        thread_root_id,
+    )
+    .await;
     // 자기 조각은 대체하지 않으므로 뺀다.
     let others: Vec<&str> = plan
         .delegate_ids
