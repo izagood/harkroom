@@ -141,13 +141,25 @@ async fn key_routes(write: &PgPool, auth: AuthPools) -> axum::Router {
     secret_device::enable(secret_device::Mode::On);
     exec_line_device::enable();
     exec_line_device::enable_set();
+    exec_key_central::enable();
     let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
     let st = exec_key_enter::load_state(write.clone(), trust)
         .await
         .unwrap()
         .expect("the test key opens the store");
     let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
-    exec_key_central::routes(st, auth, cors).router
+    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let one = exec_key_enter::load_state(write.clone(), trust)
+        .await
+        .unwrap()
+        .expect("the test key opens the store");
+    let auth_one = AuthPools {
+        read: auth.read.clone(),
+        write: auth.write.clone(),
+    };
+    exec_key_enter::routes(one, auth_one, cors.clone())
+        .router
+        .merge(exec_key_central::routes(st, auth, cors).router)
 }
 
 async fn world() -> Option<World> {
@@ -235,7 +247,17 @@ async fn world_with(with_keys: bool) -> Option<World> {
     );
     let app = match with_keys {
         false => app,
-        true => app.merge(key_routes(&write, auth()).await),
+        true => app.merge(key_routes(&write, auth()).await).merge(
+            axum::Router::new()
+                .route(
+                    "/accounts/agents/{id}/allowed-operators/{operatorId}",
+                    axum::routing::put(device_allow::add_route),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    auth(),
+                    harkroom_server::auth::layer,
+                )),
+        ),
     };
     let base = format!("http://{}", common::serve(app).await);
 
@@ -708,4 +730,144 @@ async fn turned_on_key_device_changes_reach_the_devices() {
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     assert_eq!(both!(), (vec!["unassign"], vec!["unassign"]));
+}
+
+/// 키를 바꾸는 여섯 요청과 키 줄을 함께 넣는 허용 기기 더하기는 저장됐으면 감사가 남고 기기에도 간다 — 답을 받을 쪽이 먼저 떠나도 같다.
+#[tokio::test]
+async fn saved_key_changes_are_always_recorded_and_sent() {
+    let Some(w) = world_with(true).await else {
+        return;
+    };
+    run_device::enable(w.pool.clone());
+    let mut one = hello(&w.base, &w.ops[0].1, json!([])).await;
+    let mut two = hello(&w.base, &w.ops[1].1, json!([])).await;
+    let mut three = hello(&w.base, &w.ops[2].1, json!([])).await;
+    let mut quiet = async || {
+        let (a, b, c) = tokio::join!(
+            told(&mut one, &w.bot),
+            told(&mut two, &w.bot),
+            told(&mut three, &w.bot)
+        );
+        a.is_empty() && b.is_empty() && c.is_empty()
+    };
+    // 허용 기기는 관리자만 더한다.
+    let admin = "update account set is_admin = true, role = 'admin' where id = $1::uuid";
+    run(&w.pool, admin, &[&w.human]).await;
+    let stored = json!({ "provider": "anthropic", "value": "test-value" }).to_string();
+    let (s, b) = req(&w.base, Method::POST, "/exec/keys", &w.sess, &stored).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let key = b["id"].as_str().unwrap().to_owned();
+    let (s, b) = req(&w.base, Method::POST, "/exec/keys", &w.sess, &stored).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let other = b["id"].as_str().unwrap().to_owned();
+    quiet().await;
+
+    // 커밋이 잠금 77 을 기다리게 한다.
+    run(
+        &w.pool,
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        &[],
+    )
+    .await;
+    for sql in [
+        "create constraint trigger hold_commit after insert or delete on exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after insert on agent_exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after insert or delete on agent_exec_credential_device \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after insert on secret_version \
+           deferrable initially deferred for each row execute function hold_commit()",
+    ] {
+        run(&w.pool, sql, &[]).await;
+    }
+
+    let (first, second) = (&w.ops[0].0, &w.ops[1].0);
+    let saved = format!("/exec/keys/{key}");
+    let give = format!("{saved}/agents/{}", w.bot);
+    let with_agent = json!({ "provider": "anthropic", "value": "test-value",
+        "agentIds": [w.bot], "operatorId": first });
+    let on_agent = json!({ "provider": "anthropic", "value": "test-value", "operatorId": first });
+    // (감사 이름, 요청, 기기에 갈 것이 있나) — 값만 바꾸는 것은 정의가 그대로라 보내지 않는다.
+    let cases = [
+        (
+            "exec.credential.allow_added",
+            Method::PUT,
+            give.clone(),
+            json!({ "operatorId": first }),
+            true,
+        ),
+        (
+            "exec.credential.devices_changed",
+            Method::PUT,
+            format!("{give}/devices"),
+            json!({ "operatorIds": [second] }),
+            true,
+        ),
+        (
+            "exec.key.replaced",
+            Method::PUT,
+            format!("{saved}/value"),
+            json!({ "value": "test-value-2" }),
+            false,
+        ),
+        ("exec.key.deleted", Method::DELETE, saved, Value::Null, true),
+        (
+            "exec.key.entered",
+            Method::POST,
+            "/exec/keys".to_owned(),
+            with_agent,
+            true,
+        ),
+        (
+            "exec.key.entered",
+            Method::POST,
+            format!("/exec/agents/{}/keys", w.bot),
+            on_agent,
+            true,
+        ),
+        (
+            "exec.credential.devices_changed",
+            Method::PUT,
+            format!(
+                "/accounts/agents/{}/allowed-operators/{}",
+                w.bot, w.ops[2].0
+            ),
+            json!({ "credentialId": other }),
+            true,
+        ),
+    ];
+    let audits = async |action: &str| {
+        let sql = "select count(*)::text from audit_log where action = $1";
+        id(&w.pool, sql, &[action]).await.parse::<i64>().unwrap()
+    };
+    let mut missed = Vec::new();
+    for (action, method, path, body, sends) in cases {
+        let before = audits(action).await;
+        let tx = lock(&w.pool, "select pg_advisory_xact_lock(77)").await;
+        let (base, sess, at) = (w.base.clone(), w.sess.clone(), path.clone());
+        let body = match body {
+            Value::Null => String::new(),
+            v => v.to_string(),
+        };
+        let mut job = tokio::spawn(async move { req(&base, method, &at, &sess, &body).await });
+        tokio::select! {
+            () = common::someone_waits(&w.pool) => {}
+            got = &mut job => panic!("{path}: 저장하지 않고 답했다 {got:?}"),
+        }
+        job.abort();
+        let _ = job.await;
+        assert!(quiet().await, "{path}: 커밋 전에 나갔다");
+        assert_eq!(audits(action).await, before, "{path}: 커밋 전에 적혔다");
+        tx.rollback().await.unwrap();
+        let silent = quiet().await;
+        if audits(action).await != before + 1 {
+            missed.push(format!("{path}: 감사"));
+        }
+        if silent == sends {
+            missed.push(format!("{path}: 보내기"));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
