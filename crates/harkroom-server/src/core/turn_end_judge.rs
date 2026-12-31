@@ -136,6 +136,8 @@ const STOPPED_FIND_MS: u32 = 5_000;
 const BY_STOPPED: &str = "stopped";
 /// 멈춘 턴의 끝에서 닫을 때 사건에 적는 까닭([`would_close`]).
 const BY_CANCELED: &str = "canceled";
+/// 실패를 알린 턴의 끝에서 닫을 때 사건에 적는 까닭([`would_close`]).
+const BY_FAIL: &str = "fail";
 
 /// 사람에게 건 열린 카드(답도 닫힘도 없는 것) — 지워진 글·권한 카드·막혀서 서버가 세운 카드(`stuck_card`)는 뺀다(`loops::plan_progress::CARDS_SQL` 과 같은 규칙).
 macro_rules! open_ask {
@@ -611,16 +613,19 @@ const STOPPED_SQL: &str = concat!(
 );
 
 /// 임대 `$2` 의 턴을 멈춘 것이 뿌리 작업 `$1` 까지 닫는가 — 시킨 본인의 멈춤이면 그 작업이 온전히 그 사람 것일 때만이다.
+/// 멈춘 적이 없는 턴이면 null. 멈춘 턴인지는 사실 문장([`FACTS_SQL`])과 같은 줄로 가른다.
 const STOP_REACHES_SQL: &str = concat!(
-    "select exists (select 1 from secret_turn_lease l join work k on k.id = $1::uuid join audit_log a on ",
+    "select bool_or(",
+    super::cancel_requester::not_by_requester!(),
+    " or ",
+    solely_asked!(),
+    ") from secret_turn_lease l join work k on k.id = $1::uuid join audit_log a on ",
     stop_line!(),
     " where l.id = $2::uuid and (",
     super::cancel_requester::not_by_requester!(),
-    " or (",
+    " or ",
     super::cancel_requester::asked_by!("a.actor_id", "l."),
-    " and ",
-    solely_asked!(),
-    ")))"
+    ")"
 );
 
 /// 닫기 직전에 잠금 아래에서 다시 보는 열린 깨움 — `$1` 담당, `$2` 스레드.
@@ -789,7 +794,7 @@ pub struct Close {
 pub fn would_close(f: Facts, v: Verdict) -> Option<Close> {
     let close = |by, state| Some(Close { by, state });
     match v {
-        Verdict::Settled if f.posted_fail => close("fail", "failed"),
+        Verdict::Settled if f.posted_fail => close(BY_FAIL, "failed"),
         Verdict::Settled if f.posted_report => close("report", "done"),
         Verdict::Settled => close(BY_CANCELED, "canceled"),
         Verdict::Silent if f.posted_any => close("answered", "done"),
@@ -1198,14 +1203,16 @@ pub async fn close_root(
     {
         return Ok(Some(Skip::PendingMessage));
     }
-    if close.by == BY_CANCELED
-        && !sqlx::query_scalar::<_, bool>(STOP_REACHES_SQL)
+    // 멈춘 적이 없는 턴의 끝은 가리지 않는다.
+    if [BY_CANCELED, BY_FAIL].contains(&close.by) {
+        let reaches: Option<bool> = sqlx::query_scalar(STOP_REACHES_SQL)
             .bind(work_id)
             .bind(lease_id)
             .fetch_one(&mut *tx)
-            .await?
-    {
-        return Ok(Some(Skip::Shared));
+            .await?;
+        if !reaches.unwrap_or(close.by == BY_FAIL) {
+            return Ok(Some(Skip::Shared));
+        }
     }
     let done = sqlx::query(CLOSE_SQL)
         .bind(work_id)

@@ -2009,15 +2009,23 @@ async fn a_stopped_turn_closes_its_root_at_turn_end() {
         asked(&t.lease, Some(&e.human)).await;
         t
     };
-    let check = async |t: &Turn, j: Judged, closes: bool, why: &str| {
-        assert_eq!(
-            j.close.map(|c| (c.by, c.state)),
-            Some(("canceled", "canceled")),
-            "{why}"
-        );
+    // 턴이 남긴 글과 그때 닫는 까닭·상태.
+    let posts = [
+        (None, ("canceled", "canceled")),
+        (
+            Some(r#"{"kind":"failure","failure":{"code":"canceled","retryable":true}}"#),
+            ("fail", "failed"),
+        ),
+        (
+            Some(r#"{"kind":"failure","failure":{"retryable":true}}"#),
+            ("fail", "failed"),
+        ),
+    ];
+    let check = async |t: &Turn, j: Judged, end: (&str, &str), closes: bool, why: &str| {
+        assert_eq!(j.close.map(|c| (c.by, c.state)), Some(end), "{why}");
         let skip = (!closes).then_some(Skip::Shared);
         assert_eq!((j.closed, j.skip), (closes, skip), "{why}");
-        let want = if closes { "canceled" } else { "open" };
+        let want = if closes { end.1 } else { "open" };
         assert_eq!(e.state(&t.work).await, (want.to_owned(), closes), "{why}");
     };
     const REQ: &str = r#"{"via":"requester"}"#;
@@ -2025,9 +2033,15 @@ async fn a_stopped_turn_closes_its_root_at_turn_end() {
 
     // ① 그 사람만의 작업.
     for extra in [REQ, PASSED, "{}"] {
-        let t = first().await;
-        stop(&e.human, &t, extra).await;
-        check(&t, e.finish(&t).await, true, extra).await;
+        for (post, ends) in posts {
+            let t = first().await;
+            stop(&e.human, &t, extra).await;
+            if let Some(meta) = post {
+                e.says(&t, "user", meta).await;
+            }
+            let why = format!("{extra} {post:?}");
+            check(&t, e.finish(&t).await, ends, true, &why).await;
+        }
     }
 
     // ② 같은 작업에서 두 사람의 턴이 돌았고, 뒤의 턴이 멈췄다. `(뒤 턴을 시킨 사람, 앞 턴을 시킨 사람을 아는가, 감사 줄, 닫는가)`
@@ -2040,22 +2054,28 @@ async fn a_stopped_turn_closes_its_root_at_turn_end() {
         (&guest, true, "{}", true),
         (&e.human, false, "{}", true),
     ] {
-        let t = first().await;
-        if !known {
-            asked(&t.lease, None).await;
+        for (post, ends) in posts {
+            let t = first().await;
+            if !known {
+                asked(&t.lease, None).await;
+            }
+            assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
+            let m = joined(&t, who).await;
+            let (l, k) = e.lease(&e.agent, &m).await;
+            e.read(&e.agent, &m).await;
+            asked(&l, Some(who)).await;
+            stop(who, &t, extra).await;
+            if let Some(meta) = post {
+                e.says(&t, "user", meta).await;
+            }
+            assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
+            let j = judge_with(&e.w, &l, &e.agent, e.mode)
+                .await
+                .unwrap()
+                .expect("judged");
+            let why = format!("{} {known} {extra} {post:?}", who == &guest);
+            check(&t, j, ends, closes, &why).await;
         }
-        assert!(end(&e.w, &t.lease, &t.token, &e.agent).await.unwrap());
-        let m = joined(&t, who).await;
-        let (l, k) = e.lease(&e.agent, &m).await;
-        e.read(&e.agent, &m).await;
-        asked(&l, Some(who)).await;
-        stop(who, &t, extra).await;
-        assert!(end(&e.w, &l, &k, &e.agent).await.unwrap());
-        let j = judge_with(&e.w, &l, &e.agent, e.mode)
-            .await
-            .unwrap()
-            .expect("judged");
-        check(&t, j, closes, &format!("{} {known} {extra}", who == &guest)).await;
     }
 
     // ③ 도는 턴에 글이 턴 없이 읽혔다. `(쓴 계정, 글에 적힌 시킨 사람, 감사 줄, 닫는가)`
@@ -2076,8 +2096,15 @@ async fn a_stopped_turn_closes_its_root_at_turn_end() {
         }
         stop(&e.human, &t, extra).await;
         let why = format!("{author} {by:?} {extra}");
-        check(&t, e.finish(&t).await, closes, &why).await;
+        check(&t, e.finish(&t).await, posts[0].1, closes, &why).await;
     }
+
+    // ④ 멈춘 적 없는 턴의 실패는 다른 사람의 몫이 있어도 닫는다.
+    let t = first().await;
+    let m = joined(&t, &guest).await;
+    e.read(&e.agent, &m).await;
+    e.says(&t, "user", posts[2].0.unwrap()).await;
+    check(&t, e.finish(&t).await, posts[2].1, true, "not stopped").await;
 }
 
 /// 안 읽힌 줄만 펼친 문장들이 다 펼친 옛 문장과 같은 답을 내는지 — 옛 뿌리 적기(정리)는 적은 줄과 까닭까지, 닫기 전 확인과 기다릴 근거는
