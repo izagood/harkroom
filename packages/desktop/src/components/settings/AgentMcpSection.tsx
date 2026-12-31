@@ -251,7 +251,8 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     <button type="button" className={LINK} data-testid={testid} onClick={() => goIntegrations(name)}>{label}</button>
   );
 
-  const unknownLine = (n: string) => <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${n}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
+  /** `note` 는 서버 로그인 상태를 못 읽어서 모르는 것일 때만 — 그 밖의 모름은 까닭이 다르다. */
+  const unknownLine = (n: string, note?: string) => <span className="text-fg-muted" title={note} data-testid={`agent-mcp-unknown-${n}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
   /** 로그인 문제의 낱말 — 아직 안 한 것은 주황 「!」, 잘못된 것은 빨강 「✕」. 꺼 둔 도구는 흐리게만 적는다. */
   const authLine = (n: string, need: boolean, word: string, on = true) => (
     <span className={!on ? 'text-fg-subtle' : need ? 'text-warning' : 'text-danger'} data-testid={`agent-mcp-auth-${n}`}>{on && (need ? MARK.need : MARK.bad)}{word}</span>
@@ -259,7 +260,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
 
   const serverStatus = (n: string, st: NonNullable<ReturnType<typeof serverLogin>>) => {
     if (st === 'ok') return <span className="text-success" data-testid={`agent-mcp-ready-${n}`}>{t('agents.mcp.stateReady')}</span>;
-    if (st === 'unknown') return unknownLine(n);
+    if (st === 'unknown') return unknownLine(n, t('mcpLogin.unknownNote'));
     if (st === 'reenable') return <span className="text-warning" data-testid={`agent-mcp-reenable-${n}`}>{MARK.warn}{t('agents.mcp.reenable')}</span>;
     return (
       <>
@@ -277,7 +278,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     if (problem) return problem;
     if (!on) return <span className="text-fg-subtle" data-testid={`agent-mcp-off-${row.name}`}>{t('agents.mcp.stateOff')}</span>;
     if (where.kind === 'here' && !definedHere(row.name)) {
-      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
+      return unknownLine(row.name);
     }
     // 기기를 고르기 전에는 어디에서 볼지 정해지지 않았다 — 아래 안내가 그것을 말한다.
     if (where.kind === 'none') return null;
@@ -286,9 +287,8 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     const found = here ? settled(here.transport, here.oauth, here.auth?.state)
       : remote?.kind === 'defined' ? settled(remote.entry.transport, remote.entry.oauth, remote.entry.auth) : 'unknown';
     if (found === 'ready') return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
-    const word = found === 'configured' ? t('agents.mcp.stateConfigured')
-      : found === 'signingIn' ? t('agents.mcp.stateSigningIn') : t('agents.mcp.stateUnknown');
-    return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{found === 'unknown' && MARK.unknown}{word}</span>;
+    if (found === 'unknown') return unknownLine(row.name);
+    return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{t(found === 'configured' ? 'agents.mcp.stateConfigured' : 'agents.mcp.stateSigningIn')}</span>;
   };
 
   /** 손이 필요하거나 모르는 것. 없으면 `null`. */
@@ -306,7 +306,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
         );
       }
       const need = here ? authNeed(here) : null;
-      if (need && loginUnknown(row.name)) return unknownLine(row.name);
+      if (need && loginUnknown(row.name)) return unknownLine(row.name, t('mcpLogin.unknownNote'));
       if (need) {
         const word = here!.auth?.state === 'rejected' ? t('agents.mcp.authWord.rejected')
           : here!.auth?.state === 'expired' ? t('agents.mcp.authWord.expired')
@@ -336,7 +336,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       if (st.kind === 'defined') {
         const a = st.entry.auth;
         if (!remoteNeedsSignIn(st.entry)) return null;
-        if (loginUnknown(row.name)) return unknownLine(row.name);
+        if (loginUnknown(row.name)) return unknownLine(row.name, t('mcpLogin.unknownNote'));
         const word = a === 'rejected' ? t('agents.mcp.authWord.rejected') : a === 'expired' ? t('agents.mcp.authWord.expired')
           : a === 'error' ? t('agents.mcp.authWord.error') : t('agents.mcp.authWord.needed');
         return (
@@ -347,11 +347,11 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
         );
       }
       if (!on) return null;
-      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>
-        {MARK.unknown}{st.kind === 'offline' ? t('agents.mcp.stateOffline') : t('agents.mcp.stateUnknown')}</span>;
+      if (st.kind !== 'offline') return unknownLine(row.name);
+      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{MARK.unknown}{t('agents.mcp.stateOffline')}</span>;
     }
     if (where.kind === 'unknown' && on) {
-      return <span className="text-fg-subtle" data-testid={`agent-mcp-unknown-${row.name}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
+      return unknownLine(row.name);
     }
     return null;
   };
