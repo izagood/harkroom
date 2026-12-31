@@ -9,13 +9,13 @@ use futures_util::{SinkExt, StreamExt};
 use harkroom_server::auth::{AuthPools, hash_token};
 use harkroom_server::core::cred_tier;
 use harkroom_server::core::events::Hub;
-use harkroom_server::core::exec_combo_routes::ExecComboState;
+use harkroom_server::core::exec_combo_routes::{self, ExecComboState};
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
 use harkroom_server::core::operator_hub::{OperatorHub, process_hub, set_process_hub};
 use harkroom_server::core::{
-    agent_disable, device_allow, exec_credential_routes, exec_key_central, exec_key_enter,
-    exec_line_device, gate_shadow, msg_post::PostState, run_device, run_device_notice,
-    secret_device,
+    agent_disable, device_allow, exec_credential_routes, exec_key_central, exec_key_edit,
+    exec_key_enter, exec_key_replace, exec_line_device, gate_shadow, msg_post::PostState,
+    run_device, run_device_notice, secret_device,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -131,7 +131,7 @@ struct World {
     ops: Vec<(String, String)>,
 }
 
-/// 키 넣기·기기 고르기·지우기 길. 키 파일은 시험용이다.
+/// 키 넣기·기기 고르기·고치기·지우기와 키 연결 길. 키 파일은 시험용이다.
 async fn key_routes(write: &PgPool, auth: AuthPools) -> axum::Router {
     let dir = std::env::temp_dir().join(format!("pool-change-push-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -143,23 +143,27 @@ async fn key_routes(write: &PgPool, auth: AuthPools) -> axum::Router {
     exec_line_device::enable_set();
     exec_key_central::enable();
     let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
-    let st = exec_key_enter::load_state(write.clone(), trust)
-        .await
-        .unwrap()
-        .expect("the test key opens the store");
     let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
-    let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
-    let one = exec_key_enter::load_state(write.clone(), trust)
-        .await
-        .unwrap()
-        .expect("the test key opens the store");
-    let auth_one = AuthPools {
+    let store = async || {
+        exec_key_enter::load_state(write.clone(), trust.clone())
+            .await
+            .unwrap()
+            .expect("the test key opens the store")
+    };
+    let auth = || AuthPools {
         read: auth.read.clone(),
         write: auth.write.clone(),
     };
-    exec_key_enter::routes(one, auth_one, cors.clone())
+    let links = ExecComboState {
+        write: write.clone(),
+        trust: trust.clone(),
+    };
+    exec_key_enter::routes(store().await, auth(), cors.clone())
         .router
-        .merge(exec_key_central::routes(st, auth, cors).router)
+        .merge(exec_key_central::routes(store().await, auth(), cors.clone()).router)
+        .merge(exec_key_edit::routes(store().await, auth(), cors.clone()).router)
+        .merge(exec_key_replace::routes(store().await, auth(), cors.clone()).router)
+        .merge(exec_combo_routes::routes(links, auth(), cors).router)
 }
 
 async fn world() -> Option<World> {
@@ -239,9 +243,9 @@ async fn world_with(with_keys: bool) -> Option<World> {
             },
             auth(),
             cors,
+            with_keys,
             false,
-            false,
-            false,
+            with_keys,
         )
         .router,
     );
@@ -870,4 +874,203 @@ async fn saved_key_changes_are_always_recorded_and_sent() {
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// 키 설정·키 연결·쓰는 차례를 바꾸는 요청은 저장됐으면 감사가 남는다 — 답을 받을 쪽이 먼저 떠나도 같다.
+#[tokio::test]
+async fn saved_setting_changes_are_always_recorded() {
+    let Some(w) = world_with(true).await else {
+        return;
+    };
+    let admin = "update account set is_admin = true, role = 'admin' where id = $1::uuid";
+    run(&w.pool, admin, &[&w.human]).await;
+    // 풀 줄 하나와 직접 정한 주소의 키 줄 하나를 에이전트에 준다.
+    let mut one = hello(&w.base, &w.ops[0].1, json!(["team"])).await;
+    told(&mut one, &w.bot).await;
+    let team = id(
+        &w.pool,
+        "select id::text from exec_credential where kind = 'pool' and pool_name = 'team' and owner_account_id = $1::uuid",
+        &[&w.human],
+    )
+    .await;
+    let ok = async |m: Method, path: &str, body: Value| {
+        let body = match body {
+            Value::Null => String::new(),
+            v => v.to_string(),
+        };
+        let (s, b) = req(&w.base, m, path, &w.sess, &body).await;
+        assert!(s.is_success(), "{path}: {s} {b}");
+        b["id"].as_str().unwrap_or_default().to_owned()
+    };
+    let lines = format!("/exec/agents/{}/credentials", w.bot);
+    ok(Method::PUT, &format!("{lines}/{team}"), Value::Null).await;
+    let custom = json!({ "baseUrl": "https://llm.example.com/v1", "model": "m-1", "value": "test-value",
+        "agentIds": [w.bot], "operatorId": w.ops[0].0 });
+    let key = ok(Method::POST, "/exec/keys", custom).await;
+    // 처음 줄을 정할 때 함께 들어온 줄까지, 지금 차례의 줄 전부.
+    let all: Vec<String> = sqlx::query_scalar(
+        "select credential_id::text from agent_exec_credential where agent_id = $1::uuid order by position",
+    )
+    .bind(&w.bot)
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    let turned: Vec<&String> = all.iter().rev().collect();
+    let tiers: Vec<Value> = (1..)
+        .zip(&all)
+        .map(|(tier, id)| json!({ "credentialId": id, "tier": tier }))
+        .collect();
+    let secret = id(
+        &w.pool,
+        "insert into secret(name, kind, owner_account_id) values ('pcp-link', 'text', $1::uuid) returning id::text",
+        &[&w.human],
+    )
+    .await;
+    let link = |name: &str| json!({ "name": name, "baseUrl": "https://llm.example.com/v1", "secretId": secret });
+    let used = ok(Method::POST, "/exec/key-links", link("pcp-used")).await;
+    let spare = ok(Method::POST, "/exec/key-links", link("pcp-spare")).await;
+
+    // 커밋이 잠금 77 을 기다리게 한다.
+    run(
+        &w.pool,
+        "create function hold_commit() returns trigger language plpgsql as $$ begin \
+           perform pg_advisory_xact_lock_shared(77); return null; end $$",
+        &[],
+    )
+    .await;
+    for sql in [
+        "create constraint trigger hold_commit after insert or update or delete on exec_key_link \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after insert or update on exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after update on agent_exec_credential \
+           deferrable initially deferred for each row execute function hold_commit()",
+        "create constraint trigger hold_commit after insert on secret_version \
+           deferrable initially deferred for each row execute function hold_commit()",
+    ] {
+        run(&w.pool, sql, &[]).await;
+    }
+
+    let (put, post) = (Method::PUT, Method::POST);
+    let cases = [
+        (
+            "exec.key.edited",
+            put.clone(),
+            format!("/exec/keys/{key}/settings"),
+            json!({ "model": "m-2" }),
+        ),
+        (
+            "exec.key.replaced",
+            put.clone(),
+            format!("/exec/agents/{}/keys/{key}/value", w.bot),
+            json!({ "value": "test-value-2" }),
+        ),
+        (
+            "exec.key_link.created",
+            post.clone(),
+            "/exec/key-links".to_owned(),
+            link("pcp-new"),
+        ),
+        (
+            "exec.key_link.updated",
+            put.clone(),
+            format!("/exec/key-links/{used}"),
+            link("pcp-used-2"),
+        ),
+        (
+            "exec.key_link.deleted",
+            Method::DELETE,
+            format!("/exec/key-links/{spare}"),
+            Value::Null,
+        ),
+        (
+            "exec.credential.created",
+            post,
+            "/exec/credentials".to_owned(),
+            json!({ "name": "pcp-line", "kind": "key", "keyLinkId": used, "harnesses": ["claude-code"] }),
+        ),
+        (
+            "exec.credential.renamed",
+            Method::PATCH,
+            format!("/exec/credentials/{team}"),
+            json!({ "name": "pcp-team" }),
+        ),
+        (
+            "exec.credential.side_set",
+            put.clone(),
+            format!("/exec/credentials/{team}/account-side"),
+            json!({ "accountSide": "company" }),
+        ),
+        (
+            "exec.credential.default_set",
+            put.clone(),
+            format!("{lines}/{key}/default"),
+            Value::Null,
+        ),
+        (
+            "exec.credential.model_set",
+            put.clone(),
+            format!("{lines}/{key}/model"),
+            json!({ "model": "m-3" }),
+        ),
+        (
+            "exec.credential.order_set",
+            put.clone(),
+            format!("{lines}/order"),
+            json!({ "credentialIds": turned }),
+        ),
+        (
+            "exec.credential.tiers_set",
+            put.clone(),
+            format!("{lines}/tiers"),
+            json!({ "tiers": tiers }),
+        ),
+        (
+            "exec.credential.tier_groups_set",
+            put,
+            format!("/exec/agents/{}/credential-tiers", w.bot),
+            json!({ "groups": [turned] }),
+        ),
+    ];
+    let audits = async |action: &str| {
+        let sql = "select count(*)::text from audit_log where action = $1";
+        id(&w.pool, sql, &[action]).await.parse::<i64>().unwrap()
+    };
+    let mut asked = Vec::new();
+    for (action, method, path, body) in cases {
+        let before = audits(action).await;
+        // 앞 요청의 커밋이 끝나야 잡힌다.
+        let tx = lock(&w.pool, "select pg_advisory_xact_lock(77)").await;
+        let (base, sess, at) = (w.base.clone(), w.sess.clone(), path.clone());
+        let body = match body {
+            Value::Null => String::new(),
+            v => v.to_string(),
+        };
+        let mut job = tokio::spawn(async move { req(&base, method, &at, &sess, &body).await });
+        tokio::select! {
+            () = common::someone_waits(&w.pool) => {}
+            got = &mut job => panic!("{path}: 저장하지 않고 답했다 {got:?}"),
+        }
+        job.abort();
+        let _ = job.await;
+        // 서버가 연결이 닫힌 것을 볼 틈을 준다.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(audits(action).await, before, "{path}: 커밋 전에 적혔다");
+        tx.rollback().await.unwrap();
+        asked.push((action, path, before + 1));
+    }
+    let mut missed = Vec::new();
+    for _ in 0..100 {
+        missed.clear();
+        for (action, path, want) in &asked {
+            if audits(action).await != *want {
+                missed.push(path);
+            }
+        }
+        if missed.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(missed.is_empty(), "감사가 없다: {missed:#?}");
 }
