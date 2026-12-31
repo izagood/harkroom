@@ -2670,6 +2670,8 @@ class StringsEn implements Strings {
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
+        'system.credRoute.turnMiss': '{agentId}: runs on “{to}” instead of {from} chosen for this turn — because {why}',
+        'system.credRoute.kindMiss': '{agentId}: runs on “{to}” instead of the preferred kind ({kind}) — because {why}',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
@@ -2716,6 +2718,23 @@ class StringsEn implements Strings {
   String get credRoutePrefUnnamed => 'the chosen model';
 
   @override
+  String credRoutePickNamed(String name) => '“$name”';
+
+  @override
+  String get credRoutePickUnnamed => 'the connection (deleted)';
+
+  @override
+  String credRouteStop(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — it had to run on “$name” only, and that can\'t be used because $why. Call again to run in the usual order';
+
+  @override
+  String get prefKindSubscription => 'Subscription';
+
+  @override
+  String get prefKindApiKey => 'API key';
+
+  @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
@@ -2729,6 +2748,16 @@ class StringsEn implements Strings {
         'reason.unreachable': 'no Tier {fromTier} connection is available right now (couldn\'t reach the model server)',
         'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
         'reason.modelUnset': 'no Tier {fromTier} connection is available right now (a connection has no model chosen yet)',
+        'pick.not_listed': 'it is not on the allowed list',
+        'pick.kindNotListed': 'no connection of that kind ({kind}) is allowed',
+        'pick.no_harness': 'this agent\'s AI tool can\'t use it',
+        'pick.limited': 'it is out of quota, logged out, or couldn\'t reach the model server',
+        'pick.not_here': 'no device that is on right now can use it',
+        'pick.busy': 'other turns are using all of it',
+        'pick.model': 'it can\'t use the model {model}',
+        'pick.modelAny': 'it can\'t use the chosen model',
+        'pick.modelUnset': 'no model has been chosen for it yet',
+        'pick.notReceived': 'the connection didn\'t arrive in time',
       };
 
   @override

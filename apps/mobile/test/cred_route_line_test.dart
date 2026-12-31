@@ -7,7 +7,7 @@ import 'package:harkroom/screens/system_line.dart';
 /// P5(s49) — 서버 P2(`cred_route.rs`)의 자격 길 줄(↪ 선호 빗나감 · ↩ 선호로 돌아옴 · ⤵ 단계 넘어감 · ⤴ 첫 단계로 돌아옴).
 /// 데스크톱 `credRouteLine.test.tsx` 와 같은 판정이다. 서버는 인자로 agentId 만 싣고 재료는 meta.credRoute 에 싣는다.
 const _id = '0f3c1b2a-1111-4222-8333-944455556666';
-const _keys = {'pref_miss': 'prefMiss', 'pref_back': 'prefBack', 'tier_down': 'tierDown', 'tier_up': 'tierUp'};
+const _keys = {'pref_miss': 'prefMiss', 'pref_back': 'prefBack', 'tier_down': 'tierDown', 'tier_up': 'tierUp', 'turn_miss': 'turnMiss', 'kind_miss': 'kindMiss'};
 
 MessageRow _line(String route, Map<String, Object?> detail, {String? key, String kind = 'system'}) => MessageRow.fromJson({
       'id': 'm1',
@@ -116,5 +116,33 @@ void main() {
     expect(all.map(systemLineShape).toSet(), {SystemLineShape.record});
     expect(all.map(systemRecordIcon).toList(), ['↪', '↩', '⤵', '⤴']);
     expect(all.map(systemRecordTone).toList(), [null, null, SystemRecordTone.tier, null]);
+  });
+
+  test('턴에 지정한 연결·선호 종류를 넘긴 줄을 앱 언어로 적는다', () {
+    MessageRow turn(Map<String, Object?> d) => _line('turn_miss', {'miss': 'limited', 'from': {'name': 'team key'}, 'to': {'name': 'main', 'kind': 'pool'}, ...d});
+    MessageRow kind(Map<String, Object?> d) => _line('kind_miss', {'miss': 'not_listed', 'prefKind': 'api_key', 'to': {'name': 'main', 'kind': 'pool'}, ...d});
+    expect(systemText(turn({}), accounts, ko), 'qa-cc-sub: 이번 턴에 고른 「team key」 대신 「main」(으)로 돎 — 까닭: 한도·로그인·모델 서버 연결 중 하나가 막힘');
+    expect(systemText(turn({'from': {'name': null}, 'miss': 'not_listed'}), accounts, ko), 'qa-cc-sub: 이번 턴에 고른 연결(지워짐) 대신 「main」(으)로 돎 — 까닭: 허용된 연결 목록에 없음');
+    expect(systemText(turn({'miss': 'model', 'model': 'glm-4.6'}), accounts, en), "qa-cc-sub: runs on “main” instead of “team key” chosen for this turn — because it can't use the model glm-4.6");
+    expect(systemText(kind({}), accounts, ko), 'qa-cc-sub: 선호하는 API 키 대신 「main」(으)로 돎 — 까닭: 허용된 API 키 없음');
+    expect(systemRecordIcon(turn({})), '↪');
+    expect(systemRecordIcon(kind({})), '↪');
+    expect(systemRecordTone(kind({})), isNull);
+    for (final m in [turn({'miss': 'other'}), turn({'from': null}), kind({'prefKind': 'key'})]) {
+      expect(systemText(m, accounts, ko), isNull);
+    }
+  });
+
+  test('「꼭 이 연결로」 때문에 시작하지 않은 턴은 한 줄로, 재료가 틀리면 실패 카드로', () {
+    MessageRow stop(Object? pick) => MessageRow.fromJson({
+          'id': 'm2', 'seq': 2, 'channelId': 'c1', 'authorId': _id, 'body': 'server body', 'kind': 'user',
+          'meta': {'kind': 'failure', 'failure': {'retryable': true, 'turnPick': pick}},
+        });
+    expect(turnPickStopText(stop({'name': 'team key', 'miss': 'not_here'}), accounts, ko),
+        'qa-cc-sub: 이번 턴을 시작하지 않음 — 꼭 「team key」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: 지금 켜진 기기에서 쓸 수 없음. 다시 부르면 평소 순서대로 돎');
+    expect(turnPickStopText(stop({'name': null, 'miss': null}), accounts, ko), contains('까닭: 그 연결을 제때 받지 못함'));
+    for (final bad in [null, {'name': 'team key', 'miss': 'later'}, {'name': 3, 'miss': null}]) {
+      expect(turnPickStopText(stop(bad), accounts, ko), isNull);
+    }
   });
 }
