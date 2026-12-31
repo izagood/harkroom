@@ -66,7 +66,7 @@ fn elsewhere_sql(principal: bool, place: bool) -> String {
                  then m.meta->'ask'->'options' else '[]'::jsonb end) o where o->>'id' = any($7::text[]))"
         .to_owned();
     if principal {
-        q.push_str(" and p.principal_account_id = $8::uuid");
+        q.push_str(" and $8::uuid = p.principal_account_id");
     }
     if place {
         let n = if principal { 9 } else { 8 };
