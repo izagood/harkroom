@@ -280,7 +280,7 @@ pub async fn extra_devices(agent: &str) -> sqlx::Result<Vec<String>> {
         .await
 }
 
-/// [`extra_devices`] 를 정의 보내기 차례 안에서 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
+/// [`extra_devices`] 를 정의를 보낼 때 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
 pub(super) async fn extra_devices_in_turn(agent: &str) -> sqlx::Result<Vec<String>> {
     let Some(pool) = gate_pool() else {
         return Ok(vec![]);

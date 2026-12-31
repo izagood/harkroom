@@ -1269,7 +1269,7 @@ class StringsKo implements Strings {
   @override
   String usageCollapse(String name) => '$name 접기';
   @override
-  String get usageEmpty => '구독 연결이 없다';
+  String get usageEmpty => 'AI 연결이 없다';
   @override
   String get usageEmptyHint => '데스크톱 앱의 설정 › AI 연결에서 더하면 여기에 보인다.';
   @override
@@ -1326,6 +1326,84 @@ class StringsKo implements Strings {
   String get usageNoticeFailServer => '서버가 받지 않았다';
   @override
   String get usageNoticeDone => '확인했다. 기기가 올리는 대로 여기에 보인다.';
+  @override
+  String get keyUsageTitle => 'API 키 사용량';
+  @override
+  String get keyUsageSeparate => '구독과 따로 센다. 「사용량 올리기」를 끄거나 안내를 확인하지 않아도 서버에 기록한다.';
+  @override
+  String get keyUsageScope => '하크룸에서 쓴 양만 세고, 같은 키를 다른 곳에서 쓴 양은 빠진다.';
+  @override
+  String get keyUsageRetention => '90일이 지난 사용량은 여기에 보이지 않는다. 서버에는 토큰 기록이 그 뒤에도 남는다.';
+  @override
+  String get keyUsagePeriod => '사용량을 볼 기간';
+  @override
+  String get keyUsageDaysToday => '오늘';
+  @override
+  String get keyUsageDaysWeek => '7일';
+  @override
+  String get keyUsageDaysMonth => '30일';
+  @override
+  String keyUsageSinceToday(String date) => '$date 00:00부터 · 한국 시간';
+  @override
+  String keyUsageRange(String date) => '$date부터 오늘까지 · 한국 시간';
+  @override
+  String keyUsageFirstRecord(String date) => '이 기간의 첫 기록은 $date · 한국 시간';
+  @override
+  String get keyUsageInput => '입력';
+  @override
+  String get keyUsageOutput => '출력';
+  @override
+  String get keyUsageCacheRead => '캐시 읽기';
+  @override
+  String get keyUsageCacheWrite => '캐시 쓰기';
+  @override
+  String get keyUsageInputHint => '캐시에서 읽거나 캐시에 쓴 토큰은 뺀 수다';
+  @override
+  String keyUsageTokens(String n) => '$n 토큰';
+  @override
+  String keyUsageTurns(int count) => '턴 $count번';
+  @override
+  String get keyUsageLastUsed => '마지막 사용';
+  @override
+  String keyUsageToday(String time) => '오늘 $time';
+  @override
+  String keyUsageMoreModels(int n) => '$n개 더 보기';
+  @override
+  String get keyUsageNone => '이 기간에 쓴 기록이 없다';
+  @override
+  String keyUsageMissed(int count) => '토큰 기록이 없는 턴 $count번';
+  @override
+  String get keyUsageMissedNote => '이 턴에서 쓴 토큰이 있어도 위 수에는 없다. 키를 쓰기 전에 끝난 턴도 섞여 있을 수 있다.';
+  @override
+  String keyUsageOnlyMissed(int count) => '토큰 기록이 없는 턴만 $count번 있다';
+  @override
+  String get keyUsageOnlyMissedNote => '에이전트를 돌리는 기기의 하크룸이 옛 버전이면 업데이트한 뒤부터 센다. 키를 쓰기 전에 끝난 턴도 섞여 있을 수 있다.';
+  @override
+  String get keyUsageUnknownModel => '모델 이름 모름';
+  @override
+  String get keyUsageDeleted => '지운 키';
+  @override
+  String keyUsageDeletedTitle(String date) => '$date까지 쓴 키';
+  @override
+  String keyUsageDeletedTitleTime(String date, String time) => '$date $time까지 쓴 키';
+  @override
+  String keyUsageTopModel(String model, int n) => '$model 외 $n개';
+  @override
+  String get keyUsageDeletedNote => '키를 지우면 이름도 지워진다. 그래서 마지막으로 쓴 날과 모델로 구분한다.';
+  @override
+  String keyUsageMoreDeleted(int count) => '지운 키 $count개 더 보기';
+  @override
+  String get keyUsageLoading => 'API 키 사용량을 읽는 중…';
+  @override
+  String get keyUsageLoadFailed => 'API 키 사용량을 불러오지 못했다';
+  @override
+  String get keyUsageTag => 'API 키';
+  @override
+  String keyUsageTitleProvider(String provider) => '$provider API 키';
+  @override
+  String keyUsageTitleHost(String host) => '$host의 API 키';
+  @override
+  String keyUsageUsedBy(String names) => '쓰는 에이전트: $names';
   @override
   String get savedTitle => '저장된 메시지';
   @override
