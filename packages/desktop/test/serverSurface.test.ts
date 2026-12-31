@@ -40,6 +40,7 @@
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
 // `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —
 // 서버 판이 나가면 그 번호로 고친다.
+// `/agent-roles/:p` 셋(에이전트의 역할)도 같다 — 읽기가 404 면 절을 그리지 않고, 나머지는 읽은 뒤에만 부른다(`agentRole.test.tsx`). `0.5.999` 의 뜻도 같다.
 // `/mcp-logins…` 다섯(서버가 맡는 MCP 로그인)도 같다 — 읽기가 404 면 기기마다 로그인하는 지금 화면으로 서고, 나머지는 읽은 뒤에만 부른다
 // (`mcpServerLogin.test.tsx`). `0.5.999` 의 뜻도 같다.
 // `/automations/:p/edits/:p…` 둘(수정 제안 승인·거절)도 같다 — 새 서버만 싣는 `edits` 의 줄에서만 부른다(`automation.test.tsx`).
@@ -47,6 +48,8 @@
 // `/setting-delegates`·`/setting-changes…` 여섯(설정 변경 화면)도 같다 — 읽기가 404 면 목차에 줄을 세우지 않고, 나머지는 그 화면에서만 부른다
 // (`settingChanges.test.tsx`). `0.5.999` 의 뜻도 같다.
 // `/exec/credentials/:p/account-side`(회사·개인 표시)도 같다 — `/setting-delegates` 가 켜졌다고 답한 서버에서만 표시를 그리고 부른다(`accountSide.test.tsx`).
+// `/accounts/me/provider-usage…` 셋과 `/operators/:p/usage-upload`(내 모든 기기의 AI 사용량)도 같다 — 읽기가 404 이거나 답에 `needsNotice` 가 없으면 앞 화면
+// 그대로 서고, 나머지는 읽기가 답한 뒤에만 부른다(`allUsageScreen.test.tsx`). `0.5.999` 의 뜻도 같다.
 // `/skills/:p/confirm`·`/restore`(에이전트가 바로 쓴 스킬의 확인)도 같다 — 새 서버만 싣는 `unconfirmedAt` 이 있는 줄에서만 부른다(`skillConfirm.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —

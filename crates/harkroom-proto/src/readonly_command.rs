@@ -136,6 +136,8 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
     let mut cur = String::new();
     let mut has = false;
     let mut esc = false;
+    // 지금 낱말에 따옴표나 `\\` 로 적은 글자가 있다 — `"2"` 의 `2` 는 `2>` 의 숫자가 아니다.
+    let mut quoted = false;
     let mut it = cmd.chars().peekable();
     while let Some(c) = it.next() {
         match c {
@@ -143,10 +145,12 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
                 if has {
                     out.push(std::mem::take(&mut cur));
                     has = false;
+                    quoted = false;
                 }
             }
             '\'' => {
                 has = true;
+                quoted = true;
                 loop {
                     match it.next()? {
                         '\'' => break,
@@ -156,6 +160,7 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
             }
             '"' => {
                 has = true;
+                quoted = true;
                 loop {
                     match it.next()? {
                         '"' => break,
@@ -172,10 +177,11 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
                 }
                 esc = true;
                 has = true;
+                quoted = true;
                 cur.push(n);
             }
             // 셸이 바꿔 읽는 꼴: 낱말 앞의 `~`·`=`, `:`·`=` 바로 뒤의 `~`.
-            '~' | '=' if !has => return None,
+            '~' | '=' if cur.is_empty() => return None,
             '~' if cur.ends_with([':', '=']) => return None,
             'A'..='Z' | 'a'..='z' | '0'..='9' => {
                 has = true;
@@ -187,11 +193,12 @@ pub(crate) fn words(cmd: &str) -> Option<(Vec<String>, bool)> {
             }
             '>' | '&' => {
                 // 끝의 `2>&1`·`2>/dev/null` 만: 지금 낱말이 `2` 이고 뒤가 정확히 그 꼴일 때.
-                if cur != "2" || c != '>' {
+                if cur != "2" || quoted || c != '>' {
                     return None;
                 }
                 let rest: String = it.by_ref().collect();
-                let rest = rest.trim_end();
+                // 빈칸과 탭만 뗀다 — 그 밖의 공백 글자는 셸에게 인자다.
+                let rest = rest.trim_end_matches([' ', '\t']);
                 if rest != "&1" && rest != "/dev/null" {
                     return None;
                 }

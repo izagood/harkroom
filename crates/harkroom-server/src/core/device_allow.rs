@@ -865,7 +865,12 @@ pub async fn remove_route(
         super::grant_pause::notify_device(&me.id, session, stopped.clone());
         // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
         // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
-        withdraw_from(&operator, &agent);
+        if super::run_device::on() {
+            // 허용 줄은 도는 기기를 정하지 않는다 — 함께 빠진 풀 줄까지 셈해 다시 보내고 거둔다.
+            super::exec_credential_push::agents_changed(pool, vec![agent.clone()]);
+        } else {
+            withdraw_from(&operator, &agent);
+        }
     }
     manage_answer(out.map(|r| r.map(|_| ())))
 }
@@ -1061,6 +1066,7 @@ mod tests {
     fn a_device_counts_only_lines_its_owner_put_there() {
         use crate::core::exec_line_status::{DeviceRow, LineRow, Material};
         let dev = |id: &str, assigned: bool| DeviceRow {
+            runs: None,
             id: id.into(),
             owner: Some("owner".into()),
             usable: true,

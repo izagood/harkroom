@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { InboxTodayOpen, InboxTodayOpenItem } from '@harkroom/shared';
 import { readPermissionOnce } from '../components/PermissionOncePanel';
-import { localDayKey } from './day';
 import { getCommunityController, useCommunityRegistry } from '../state/communities';
 import { errorTextNow } from './errorText';
 
@@ -129,18 +128,14 @@ export type MyTurnKind = (typeof MY_TURN_GROUPS)[number];
 
 export const itemKey = (item: InboxTodayOpenItem): string => `${item.kind}:${item.permissionRequestId ?? item.messageId ?? item.threadRootId}`;
 
-export type MyTurnDay = 'today' | 'yesterday' | 'earlier';
-/** 로컬 달력 하루로 나눈다. 서버의 `ageDays` 는 UTC 날짜 차라 아침에는 하루 어긋난다. */
-export function groupByDay<T extends { createdAt: string }>(items: readonly T[], now = new Date()): { day: MyTurnDay; items: T[] }[] {
-  const today = localDayKey(now.toISOString());
-  const yesterday = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toISOString());
-  const dayOf = (iso: string): MyTurnDay => {
-    const key = localDayKey(iso);
-    return key === yesterday ? 'yesterday' : key >= today ? 'today' : 'earlier';
-  };
-  return (['today', 'yesterday', 'earlier'] as const)
-    .map((day) => ({ day, items: items.filter((i) => dayOf(i.createdAt) === day) }))
-    .filter((g) => g.items.length > 0);
+export type MyTurnSection = 'decide' | 'permits' | 'unfinished';
+/**
+ * 화면의 묶음. 일이 이어지고 있다고 서버가 말한 허락만 접힌 묶음으로 간다 — 값이 없으면(옛 서버·못 읽음) 멈췄을 수 있으므로
+ * 「내가 정할 것」에 둔다.
+ */
+export function sectionOf(item: InboxTodayOpenItem): MyTurnSection {
+  if (item.kind === 'blocked') return 'unfinished';
+  return item.kind === 'permission' && item.stopped === false ? 'permits' : 'decide';
 }
 
 /**
@@ -221,6 +216,7 @@ export const canExpand = (item: InboxTodayOpenItem): boolean =>
 const NEEDS_THREAD = new Set(['account_gate', 'folder_trust', 'slow_start', 'thread_model_rejected']);
 /** 막힌 줄에서 다시 부를 수 있나. `unknown` 은 옛 서버(값이 없다)이거나 적히지 않은 것이라 까닭을 말하지 않는다. */
 export function callState(item: InboxTodayOpenItem): 'can' | 'thread' | 'useless' | 'not_allowed' | 'no_agent' | 'unknown' {
+  if (item.lapsedPermission) return item.canInvoke === false ? 'not_allowed' : item.canInvoke && item.authorId ? 'can' : 'unknown';
   // 막힌 스레드 줄은 머리 글을 가리킨다 — 쓴 이는 에이전트가 아니라 그 글을 쓴 사람이다.
   if (!item.failure) return item.messageId === item.threadRootId ? 'no_agent' : 'unknown';
   if (item.failure.code && NEEDS_THREAD.has(item.failure.code)) return 'thread';

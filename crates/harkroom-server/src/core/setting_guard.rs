@@ -140,6 +140,7 @@ mod tests {
         "DELETE /operators/{id}",
         "PATCH /operators/{id}",
         "DELETE /operators/{id}/device-key",
+        "PUT /operators/{id}/usage-upload",
         "PUT /settings/agent-defaults",
         "PUT /settings/agent-limits",
         "PUT /settings/memory-cleanup",
@@ -306,6 +307,8 @@ mod tests {
         (
             "로그인한 사람만 받는 허락·승인. 에이전트는 핸들러가 거절한다.",
             &[
+                "DELETE /agent-roles/{id}",
+                "PUT /agent-roles/{id}",
                 "DELETE /accounts/{id}/setting-delegate",
                 "PUT /accounts/{id}/setting-delegate",
                 "PUT /agents/{id}/merge-accounts/lines",
@@ -356,7 +359,9 @@ mod tests {
             "가입·로그인과 사람 계정. 에이전트 계정으로는 할 수 없다.",
             &[
                 "DELETE /accounts/me",
+                "PUT /accounts/me/provider-usage/notice",
                 "PUT /auth/device-key",
+                "POST /accounts/me/provider-usage/refresh",
                 "POST /auth/device-key/challenge",
                 "DELETE /auth/devices/{id}",
                 "POST /auth/login",

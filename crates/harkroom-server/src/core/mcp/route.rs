@@ -660,7 +660,7 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial", "delegation.close"];
 
 /// [`super::writes::answer`] 에 넘기는 원인 글.
 fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
@@ -985,9 +985,39 @@ pub async fn serve_pre(
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     // SDK 는 어떤 처리기(입장 확인·leakGuard·회차 관문 포함)보다 먼저 zod 로 인자를 본다 — 같은 자리에서 같은 글자로 답한다.
-    if let Some(r) = zod_reply(&v, pre) {
-        return Some(r);
-    }
+    let Some(refused) = zod_reply(&v, pre) else {
+        return serve_checked(ci, headers, v, served, answer, pre).await;
+    };
+    // 뜻이 하나뿐인 꼴이면 고친 인자로 처음부터 간다(입장 확인·leakGuard 도 고친 것을 본다). Rust 가 답하지 못하면 원래 거절이다 —
+    // 넘기는 것은 고치지 않은 원래 바이트라서다.
+    let Some(fixed) = repaired(&v) else {
+        return Some(refused);
+    };
+    Some(
+        serve_checked(ci, headers, fixed, served, answer, pre)
+            .await
+            .unwrap_or(refused),
+    )
+}
+
+/// 거절될 `tools/call` 의 인자를 고친 요청([`super::zod_gate::repair`]). 고칠 수 없으면 `None`.
+fn repaired(v: &serde_json::Value) -> Option<serde_json::Value> {
+    let name = v.pointer("/params/name")?.as_str()?;
+    let args = super::zod_gate::repair(name, v.pointer("/params/arguments")?)?;
+    let mut v = v.clone();
+    *v.pointer_mut("/params/arguments")? = args;
+    Some(v)
+}
+
+/// 인자 검증을 지난 요청 — [`serve_pre`] 의 나머지(갈림 → 앞부분 → 입장 확인 → 도구).
+async fn serve_checked(
+    ci: ConnectInfo<SocketAddr>,
+    headers: &axum::http::HeaderMap,
+    v: serde_json::Value,
+    served: &[&str],
+    answer: &Answer<'_>,
+    pre: &Pre<'_>,
+) -> Option<Response<Body>> {
     if served.is_empty() {
         return None;
     }
@@ -1180,7 +1210,7 @@ mod tests {
     #[test]
     fn write_cause_is_operator_only_for_carrying_tools() {
         let c = Some("00000000-0000-4000-8000-000000000001");
-        for tool in ["pr.watch", "switch.trial"] {
+        for tool in ["pr.watch", "switch.trial", "delegation.close"] {
             assert_eq!(write_cause(tool, false, c), None, "{tool}");
             assert_eq!(write_cause(tool, true, c), c, "{tool}");
             assert_eq!(write_cause(tool, true, None), None, "{tool}");

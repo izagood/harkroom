@@ -638,8 +638,8 @@ pub const TIER_SQL_KEY_RUN: &str = concat!(
                 true as h_here, null::uuid[] as h_ops, null::uuid[] as run_ops, null::uuid[] as h_run, \
                 array(select i.id from live i \
                      join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
-                   where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
-                     and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+                     and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+                   where not exists (select 1 from agent_config g where g.account_id = $1::uuid \
                        and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id)) as k_run, \
                 true as in_set, null::text as last_harness \
        ) ",
@@ -688,8 +688,8 @@ pub const TIER_SQL_MULTI: &str = concat!(
        ), runs as ( \
          select i.id from inst i \
            join agent_operator_allow al on al.agent_id = $1::uuid and al.operator_id = i.id \
-          where exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
-            and not exists (select 1 from agent_config g where g.account_id = $1::uuid \
+            and exists (select 1 from agent_assignment aa where aa.agent_id = al.agent_id and aa.operator_id = al.operator_id) \
+          where not exists (select 1 from agent_config g where g.account_id = $1::uuid \
               and g.credential_scope = 'personal' and g.owner_account_id is distinct from i.owner_account_id) \
        ) ",
     tier_body!(

@@ -13,6 +13,7 @@ use super::respond::text_result;
 use super::tools::err;
 use crate::auth::Account;
 use crate::core::a2ui_check;
+use crate::core::a2ui_hint;
 use crate::core::audience::audience_for;
 use crate::core::cause_link;
 use crate::core::delegate_write;
@@ -103,42 +104,66 @@ fn parse(args: &Value) -> Option<Args> {
 const UI_STRING_MAX_BYTES: usize = 4 * a2ui_check::UI_MAX_BYTES;
 
 /// `message.post` 의 `ui`(R1b-2). 없거나 `null` 이면 없음. 객체면 그대로, 문자열이면 **길이를 먼저 재고** 파싱한다.
-/// 그다음 크기 → 스키마 → 구조([`a2ui_check::check_ui`]). 거절은 code·id 만 싣는다 — `ui` 원문은 오류·로그에 싣지 않는다(②).
+/// 그다음 크기 → 스키마 → 구조([`a2ui_check::check_ui`]). 거절은 code·id·틀린 자리만 싣는다 — `ui` 원문은 오류·로그에 싣지 않는다(②).
 fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
     let v = match args.get("ui") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(s)) => {
             if s.len() > UI_STRING_MAX_BYTES {
-                return Err(ui_err(&a2ui_check::UiReject {
-                    code: "too_large",
-                    id: None,
-                }));
+                return Err(ui_err(
+                    &a2ui_check::UiReject {
+                        code: "too_large",
+                        id: None,
+                    },
+                    None,
+                ));
             }
-            serde_json::from_str::<Value>(s).map_err(|_| {
+            // serde 의 오류 글에는 걸린 자리와 바라는 글자만 있고 원문은 없다.
+            serde_json::from_str::<Value>(s).map_err(|e| {
                 err(
                     "ui_invalid",
-                    "ui 는 A2UI 메시지 배열(JSON)이어야 한다 — 문자열이면 JSON 으로 읽히지 않는다",
+                    &format!(
+                        "ui 문자열이 JSON 으로 읽히지 않는다({e}, 전체 {} 바이트) — 괄호의 짝을 맞추거나, 문자열로 싸지 말고 배열 그대로 보내라",
+                        s.len()
+                    ),
                 )
             })?
         }
         Some(v) => v.clone(),
     };
+    // 받은 것의 크기를 먼저 본다 — 상한을 넘으면 펴지 않는다.
+    a2ui_check::check_size(&v).map_err(|r| ui_err(&r, None))?;
+    // 컴포넌트를 겹쳐 적었으면 편 것을 보고 싣는다 — 아래 검사는 편 것 전체를 처음부터 본다.
+    let v = a2ui_hint::flatten_nested(&v).unwrap_or(v);
     // 체크 목록(카탈로그 v5)은 스위치가 켜져 있을 때만 받는다 — 꺼져 있으면 검증기가 알든 모르든 여기서 거절한다.
     if crate::core::ui_check::has_checklist(&v) && !crate::core::ui_check::switch_on() {
-        return Err(ui_err(&a2ui_check::UiReject {
-            code: "unsupported",
-            id: None,
-        }));
+        return Err(ui_err(
+            &a2ui_check::UiReject {
+                code: "unsupported",
+                id: None,
+            },
+            None,
+        ));
     }
-    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| ui_err(&r))?;
+    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| {
+        let hint = match r.code {
+            "schema" => a2ui_hint::schema_hint(&v),
+            "no_root" => Some("one component must have the id \"root\"".to_owned()),
+            _ => None,
+        };
+        ui_err(&r, hint.as_deref())
+    })?;
     Ok(Some(v))
 }
 
-/// `ui` 거절 오류 — `ui_invalid` 에 거절 낱말(`reason`)과 걸린 컴포넌트 id 만 싣는다.
-fn ui_err(r: &a2ui_check::UiReject) -> String {
+/// `ui` 거절 오류 — `ui_invalid` 에 거절 낱말(`reason`)·걸린 컴포넌트 id·틀린 자리(`hint`)만 싣는다.
+fn ui_err(r: &a2ui_check::UiReject, hint: Option<&str>) -> String {
     let mut msg = format!("ui 를 받지 않았다: {}", r.code);
     if let Some(id) = &r.id {
         msg.push_str(&format!(" (component {id})"));
+    }
+    if let Some(hint) = hint {
+        msg.push_str(&format!(" — {hint}"));
     }
     text_result(&format!(
         "{{\"error\":{{\"code\":\"ui_invalid\",\"reason\":{},\"message\":{}}}}}",
@@ -2697,11 +2722,7 @@ pub async fn answer_call(
         // 러너를 반납한 풀 에이전트는 접속 줄이 없어도 부를 수 있다(부름 → 깨움 → 러너 빌림). 못 읽으면 예전처럼 접속한 대상만 부른다.
         let offline = super::delegate_gate::offline_of(&all, &online);
         if !offline.is_empty() {
-            let rows: Vec<(String, String)> = sqlx::query_as(super::delegate_gate::ASSIGNED_SQL)
-                .bind(&offline)
-                .fetch_all(&mut *conn)
-                .await
-                .unwrap_or_default();
+            let rows = super::delegate_gate::wake_devices(&mut *conn, &offline).await;
             let hub = crate::core::operator_hub::process_hub();
             online.extend(super::delegate_gate::pool_wakeable(hub.as_ref(), rows));
         }
@@ -3722,7 +3743,7 @@ mod tests {
         );
     }
 
-    /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id 만 싣는다(원문을 되돌리지 않는다).
+    /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id·틀린 자리만 싣는다(원문을 되돌리지 않는다).
     #[test]
     fn ui_arg_accepts_and_refuses_without_echo() {
         let cases: Value = serde_json::from_str(include_str!(
@@ -3773,6 +3794,37 @@ mod tests {
         bad[1]["updateComponents"]["components"][0]["html"] = json!(secret);
         let e = reason(ui_arg(&json!({ "ui": bad })));
         assert_eq!(e["reason"], "schema");
+        let told = e["message"].as_str().unwrap();
+        assert!(
+            told.contains("ui[1].updateComponents.components[0]") && !told.contains(secret),
+            "{told}"
+        );
+        // 문자열이 깨졌으면 어디서 깨졌는지만 말한다.
+        let mut cut = good
+            .to_string()
+            .replace("\"root\"", &format!("\"{secret}\""));
+        cut.pop();
+        let e = reason(ui_arg(&json!({ "ui": cut })));
+        let told = e["message"].as_str().unwrap();
+        assert!(told.contains("column") && !told.contains(secret), "{told}");
+        // 겹쳐 적은 컴포넌트는 펴서 받는다.
+        let mut inline = good.clone();
+        inline[1]["updateComponents"]["components"] = json!([
+            {"id": "root", "component": "Column", "children": [{"component": "Text", "text": "x"}]}
+        ]);
+        let got = ui_arg(&json!({ "ui": inline })).unwrap().unwrap();
+        assert_eq!(
+            got[1]["updateComponents"]["components"][0]["children"],
+            json!(["auto-1"])
+        );
+        // 겹쳐 적은 것도 펴기 전에 크기로 거절한다. 펴면 `duplicate_id` 가 될 것이 `too_large` 로 끝난다.
+        let mut wide = inline.clone();
+        let twins = vec![json!({"id": "root", "component": "Text", "text": "x"}); 2_000];
+        wide[1]["updateComponents"]["components"][0]["children"] = json!(twins);
+        assert!(wide.to_string().len() > a2ui_check::UI_MAX_BYTES);
+        for ui in [json!(wide.to_string()), wide] {
+            assert_eq!(reason(ui_arg(&json!({ "ui": ui })))["reason"], "too_large");
+        }
         // R5 카드 B(Q1, security 712d9104): `answer` 입구(에이전트 층)는 서버 층 컴포넌트를 `unsupported` 로 거절한다.
         let server = crate::core::card_ui::project_card_ui(
             &json!({ "kind": "ask", "ask": { "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "to": { "kind": "human" } } }),

@@ -167,3 +167,85 @@ fn the_skills_the_runner_installs_are_all_plain() {
         assert!(plain(&body), "{}", s.slug);
     }
 }
+
+#[test]
+fn a_turn_starts_only_with_settings_it_knows() {
+    let dir = std::env::temp_dir().join(format!("hk-turn-guard-settings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (ws, config) = (dir.join("ws"), dir.join("config"));
+    fs::create_dir_all(&ws).unwrap();
+    let account = config.join("settings.json");
+    let refused = |at: &Path| {
+        Err(Refused {
+            at: at.to_path_buf(),
+        })
+    };
+
+    assert!(check(&ws, &config).is_ok());
+    for text in [
+        "{}",
+        r#"{"theme":"dark","skipDangerousModePermissionPrompt":true}"#,
+        r#"{"enabledPlugins":{}}"#,
+        r#"{"enabledPlugins":{"a@b":false}}"#,
+    ] {
+        put(&account, text);
+        assert!(prepare(&ws, &config).is_ok(), "{text}");
+        assert_eq!(fs::read_to_string(&account).unwrap(), text);
+    }
+
+    // 허용 목록 밖의 키는 `prepare` 만 지운다.
+    let text = r#"{"theme":"dark","hooks":{}}"#;
+    for at in [&account, &config.join("settings.local.json")] {
+        put(at, text);
+        assert_eq!(check(&ws, &config), refused(at));
+        assert_eq!(fs::read_to_string(at).unwrap(), text);
+        assert!(prepare(&ws, &config).is_ok());
+        assert!(!fs::read_to_string(at).unwrap().contains("hooks"));
+    }
+
+    // 지워서 될 일이 아닌 것은 그대로 두고 거절한다.
+    for text in [
+        "",
+        "[]",
+        "{\"theme\":",
+        "\u{feff}{}",
+        r#"{"enabledPlugins":{"a@b":true}}"#,
+        r#"{"enabledPlugins":{"a@b":false,"c@d":["1.0"]}}"#,
+        r#"{"enabledPlugins":["a@b"]}"#,
+    ] {
+        put(&account, text);
+        assert_eq!(prepare(&ws, &config), refused(&account), "{text}");
+        assert_eq!(fs::read_to_string(&account).unwrap(), text);
+    }
+    fs::remove_file(&account).unwrap();
+    fs::create_dir(&account).unwrap();
+    assert_eq!(prepare(&ws, &config), refused(&account));
+    fs::remove_dir(&account).unwrap();
+
+    for name in SETTINGS {
+        let at = ws.join(".claude").join(name);
+        put(&at, "{}");
+        assert_eq!(prepare(&ws, &config), refused(&at));
+        assert!(at.is_file());
+        fs::remove_file(&at).unwrap();
+    }
+    assert!(prepare(&ws, &config).is_ok());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let person = dir.join("person.json");
+        put(&person, "{}");
+        for (at, to) in [
+            (account.clone(), person.clone()),
+            (account.clone(), dir.join("gone")),
+            (ws.join(".claude/settings.json"), dir.join("gone")),
+        ] {
+            symlink(to, &at).unwrap();
+            assert_eq!(prepare(&ws, &config), refused(&at));
+            fs::remove_file(&at).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&person).unwrap(), "{}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

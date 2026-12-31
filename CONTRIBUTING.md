@@ -290,4 +290,7 @@ makes the app send or require a new field, raise the floor by hand and add the r
 
 - Open an issue for bug reports or feature requests
 - Use discussions for questions
-- Check the design document at `docs/design.md` for architecture details
+- Read `docs/principles.md` (in Korean) for where Harkroom is heading; when another document disagrees about
+  direction, that one wins
+- Check the design document at `docs/design.md` for architecture details, and `docs/work-model.md` for how
+  agents work today

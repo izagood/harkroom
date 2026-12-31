@@ -441,6 +441,18 @@ fn on_device(mut row: Row, agent_id: &str, operator_id: &str) -> Row {
     row
 }
 
+const KEY_OPEN: &str = "::text[]), true)) as key_device";
+const KEY_CHOSEN: &str = "::text[]), false)) as key_device";
+
+/// 도는 기기를 줄에서 정하면([`super::run_device::on`]) 아직 기기를 안 고른 키 줄을 쓸 수 없는 것으로 읽는 판, 아니면 그대로.
+fn on_lines(base: &'static str, cell: &'static OnceLock<String>) -> &'static str {
+    if super::run_device::on() {
+        cell.get_or_init(|| base.replace(KEY_OPEN, KEY_CHOSEN))
+    } else {
+        base
+    }
+}
+
 /// [`RESOLVE_SQL`] 을 읽는다.
 pub async fn resolve(
     pool: &PgPool,
@@ -459,7 +471,8 @@ pub async fn resolve_on(
     thread_root_id: Option<&str>,
     operator_id: &str,
 ) -> sqlx::Result<Row> {
-    let r = sqlx::query(RESOLVE_SQL)
+    static LINES: OnceLock<String> = OnceLock::new();
+    let r = sqlx::query(on_lines(RESOLVE_SQL, &LINES))
         .bind(agent_id)
         .bind(thread_root_id)
         .bind(operator_id)
@@ -482,10 +495,12 @@ pub async fn resolve_id_on(
         super::cred_tier::mode(),
         super::cred_tier::harness_pick_enabled(),
     );
+    static LINE: OnceLock<String> = OnceLock::new();
+    static PLAIN: OnceLock<String> = OnceLock::new();
     let sql = if multi {
-        resolve_id_line_sql()
+        on_lines(resolve_id_line_sql(), &LINE)
     } else {
-        resolve_id_sql()
+        on_lines(resolve_id_sql(), &PLAIN)
     };
     let r = sqlx::query(sql)
         .bind(agent_id)

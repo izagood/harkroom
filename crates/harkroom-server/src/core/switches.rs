@@ -389,6 +389,7 @@ pub const REGISTRY: &[Switch] = &[
     REPORT_FIELDS,
     PR_USABLE,
     DELEGATION_STUCK,
+    STALLED_WORK,
     STUCK_CARD,
     END_NOTE,
     QUIET_LINE,
@@ -447,6 +448,15 @@ pub const PR_USABLE: Switch = Switch {
 /// 카드가 몇 장 설지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const DELEGATION_STUCK: Switch = Switch {
     key: "HARKROOM_DELEGATION_STUCK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 안 끝난 일(작업과 계획 단계) 가운데 다음에 움직일 것이 없는 것을 적는다(`stalled_work`). 적기만 하므로 깨움·카드·화면은 그대로다. 켠 뒤
+/// 하루 몇 건인지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const STALLED_WORK: Switch = Switch {
+    key: "HARKROOM_STALLED_WORK",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -885,6 +895,9 @@ mod tests {
         assert_eq!(DELEGATION_STUCK.key, "HARKROOM_DELEGATION_STUCK");
         assert_eq!(DELEGATION_STUCK.default, "off");
         assert_eq!(DELEGATION_STUCK.grade, Grade::Card);
+        assert_eq!(STALLED_WORK.key, "HARKROOM_STALLED_WORK");
+        assert_eq!(STALLED_WORK.default, "off");
+        assert_eq!(STALLED_WORK.grade, Grade::Card);
         assert_eq!(STUCK_CARD.key, "HARKROOM_STUCK_CARD");
         assert_eq!(STUCK_CARD.default, "off");
         assert_eq!(STUCK_CARD.grade, Grade::Card);

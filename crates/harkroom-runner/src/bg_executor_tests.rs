@@ -301,6 +301,9 @@ fn cleanup_prompt_keeps_only_reason_codes() {
     assert!(BG_ALLOWED_TOOLS.contains(&"mcp__harkroom__memory_audit"));
     let bare = bg_prompt(&job("cleanup", json!({})));
     assert!(bare.contains("할 일 — 정리: memory.audit"));
+    // 서버는 합치기에 있는 into·from 전부의 판을 요구한다 — 빠지면 첫 호출이 거절된다.
+    assert!(bare.contains("into·from·value·kind·ifUpdatedAt"));
+    assert!(bare.contains("`{slug: updatedAt}`"));
     // 깨진 [[링크]]도 정리 회차가 고친다 — 보관된 기억을 가리키는 것(`archived: true`)부터.
     assert!(bare.contains("`brokenLinks`") && bare.contains("`archived: true`"));
     // 서버 audit 이 merge 기록에서 찾은 후속(`movedTo`)으로 고친다.
@@ -355,6 +358,7 @@ fn organize_prompt_asks_structure_and_forbids_delete_and_core() {
     assert!(p.contains("구조 정리"));
     assert!(p.contains("mem/<분야>/<이름>"));
     assert!(p.contains("`mem/map`"));
+    assert!(p.contains("ifUpdatedAt: {옛 slug: memory.get 의 updatedAt}"));
     assert!(p.contains("supersedes: mem/<옛 이름>"));
     assert!(p.contains("core 나 다른 기억이 가리키는 slug"));
     assert!(p.contains("**한 줄 답 안에** `옛 → 새`"));

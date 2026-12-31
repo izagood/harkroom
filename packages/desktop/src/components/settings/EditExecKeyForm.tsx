@@ -25,7 +25,7 @@ const MASK_DOT = '•';
 
 type Loaded = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; now: ExecKeySettings | null };
 
-export function EditExecKeyForm({ credentialId, title, marked = false, replaceOnly, onClose, onSaved, onUnsure }: {
+export function EditExecKeyForm({ credentialId, title, marked = false, replaceOnly, onClose, onSaved, onUnsure, onDirty }: {
   credentialId: string; title: string;
   /** 회사·개인 표시가 있다 — 주소를 바꾸면 서버가 지운다. */
   marked?: boolean;
@@ -34,6 +34,8 @@ export function EditExecKeyForm({ credentialId, title, marked = false, replaceOn
   onClose(): void; onSaved(): void;
   /** 답을 못 받았다 — 고쳐졌는지 모르니 목록을 다시 읽게 한다. */
   onUnsure?(): void;
+  /** 저장하지 않은 내용이 있나 — 있으면 부르는 화면이 이 칸을 말없이 닫지 않는다. */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
@@ -89,6 +91,7 @@ export function EditExecKeyForm({ credentialId, title, marked = false, replaceOn
   const keyMissing = ((urlChanged && !urlBad) || (envNeedsKey !== undefined && !envBad)) && value.trim() === '';
   const keyMissingText = urlChanged || envNeedsKey === undefined ? t('execKey.edit.keyMissing') : t('execKey.edit.keyForEnv', { name: envNeedsKey });
   const changed = urlChanged || modelChanged || (custom && envChanged) || value.trim() !== '';
+  useEffect(() => { onDirty?.(changed); return () => onDirty?.(false); }, [changed, onDirty]);
   const ready = loaded.kind === 'ready' && !busy && changed && !urlBad && !modelBad && !envBad && !keyBad && !keyMissing;
 
   const submit = async (e: FormEvent) => {

@@ -15,7 +15,9 @@ use harkroom_server::core::agent_combo_credential::{Startup, startup_credential}
 use harkroom_server::core::cred_tier::{self as ct, Tier};
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_line_device as ld;
-use harkroom_server::core::{agent_secret_reveal, exec_line_status, secret_writes, switches};
+use harkroom_server::core::{
+    agent_secret_reveal, exec_line_status, run_device, secret_device, secret_writes, switches,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -787,4 +789,43 @@ async fn an_unreachable_device_hands_the_key_only_to_another_chosen_device() {
     assert_eq!(e.pick_as(&e.a, false).await, "sub");
     unreachable(&e.b).await;
     assert_eq!((e.pick(&e.a).await, e.pick(&e.b).await), ("sub", "sub"));
+}
+
+/// 도는 기기를 줄에서 정하면: 안 고른 옛 줄은 어디서도 열리지 않고, 고른 줄은 고른 기기에서만 열린다. 배정·허용 줄은 열지도 막지도
+/// 않는다. 키 기기 스위치가 꺼져 있어도 같다.
+#[tokio::test]
+async fn turned_on_a_key_opens_only_on_a_device_it_was_given() {
+    let Some(e) = setup().await else { return };
+    turn(&e.pool, "off").await;
+    secret_device::enable(secret_device::Mode::On);
+    e.as_old_line().await;
+    let by_name = || json!({"name": "kd-key"});
+    let named = async |name: &str, device: &str| {
+        e.ask(name, device, "/agent/secrets/reveal", by_name())
+            .await
+            .0
+    };
+    // 켜기 전에는 전처럼 열린다.
+    assert_eq!(e.pick(&e.a).await, "key");
+    assert_eq!(e.key_on("kd-a", &e.a).await.0, 200);
+    assert_eq!(named("kd-a", &e.a).await, 200);
+
+    run_device::enable(e.pool.clone());
+    // 구독 풀이 있어 두 기기 모두 이 에이전트를 돌리지만, 키는 기기를 고를 때까지 닫힌다.
+    for (name, d) in [("kd-a", &e.a), ("kd-b", &e.b)] {
+        assert_eq!(e.pick(d).await, "sub", "{name}");
+        assert_eq!(e.key_on(name, d).await.0, 403, "{name}");
+        assert_eq!(named(name, d).await, 403, "{name}");
+        assert_eq!(e.status(d).await.1["why"], json!("key_device_off"));
+    }
+
+    // 고른 기기는 허용 줄이 없어도 열리고, 배정 기기라도 고르지 않았으면 닫힌다.
+    e.choose(&[&e.b]).await.unwrap();
+    run(&e.pool, "delete from agent_operator_allow", &[]).await;
+    assert_eq!(e.pick(&e.b).await, "key");
+    assert_eq!(e.key_on("kd-b", &e.b).await.0, 200);
+    assert_eq!(named("kd-b", &e.b).await, 200);
+    assert_eq!(e.status(&e.b).await.1["usable"], json!(true));
+    assert_eq!(e.key_on("kd-a", &e.a).await.0, 403);
+    assert_eq!(named("kd-a", &e.a).await, 403);
 }
