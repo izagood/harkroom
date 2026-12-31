@@ -73,13 +73,20 @@ impl Room {
         std::fs::write(p, body).unwrap();
     }
     fn names(&self) -> Vec<String> {
-        let mut n: Vec<String> = std::fs::read_dir(&self.ws)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        n.sort();
-        n
+        names_in(&self.ws)
     }
+    fn books(&self) -> Vec<String> {
+        names_in(&self.state)
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut n: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    n.sort();
+    n
 }
 
 fn sh_in(plan: &Plan, place: &Arc<Place>, cwd: &Path, c: &str) -> Result<(i32, String), BoxError> {
@@ -699,6 +706,7 @@ fn the_helper_runs_a_ticket_and_refuses_everything_else() {
     h.input.shutdown(std::net::Shutdown::Both).unwrap();
     assert_eq!(h.done.join().unwrap(), Ok(()));
     assert!(!h.socket.exists());
+    assert_eq!(r.books(), ["all", "version"], "도우미의 표시가 남지 않는다");
     assert_eq!(
         client::run(GOOD, &h.socket, &mut out, &mut err),
         client::FAILED
@@ -828,16 +836,47 @@ fn a_folder_inside_or_above_one_in_use_is_refused() {
     assert!(matches!(open(&r.ws), Err(PlaceError::Overlaps)));
     drop(first);
     // 끝나면 판 번호와 잠금 하나만 남는다.
-    let mut left: Vec<_> = std::fs::read_dir(&r.state)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    left.sort();
-    assert_eq!(left, ["all", "version"]);
+    assert_eq!(r.books(), ["all", "version"]);
     // 도우미가 죽어 남은 표시는 막지 않는다.
     std::fs::write(r.state.join("00.use"), r.ws.to_str().unwrap()).unwrap();
     assert!(open(&inner).is_ok());
     assert!(!r.state.join("00.use").exists());
+}
+
+/// `docs/operations.md` 의 명령은 다른 작업 폴더의 도우미가 뜬 뒤에도 어느 폴더의 어느 파일인지 말한다.
+#[test]
+fn the_documented_command_names_the_folder_and_its_files() {
+    let Some(r) = room() else { return };
+    let doc = include_str!("../../../../docs/operations.md");
+    let at = doc.find("for f in *.absent;").unwrap();
+    let command = doc[at..].split('`').next().unwrap();
+    r.write(".agent/ws/.git/HEAD", "x");
+    let mut b = run::start(&r.plan(), &r.place(), &r.ws, What::Shell("sleep 30"), &[]).unwrap();
+    // 도우미가 강제로 죽은 꼴.
+    b.child.kill().unwrap();
+    b.child.wait().unwrap();
+    drop(b);
+    let other = r.home.join(".agent/other");
+    std::fs::create_dir_all(&other).unwrap();
+    drop(Place::open(&other, &r.state).unwrap());
+
+    let said = std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(&r.state)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(said.stdout).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(&*format!("== {}", r.ws.display())),
+        "{text}"
+    );
+    assert!(lines.any(|l| l == ".git/commondir"), "{text}");
+
+    // 그 폴더의 다음 도우미가 치우면 표시도 함께 사라진다.
+    clean_after_crash(&r);
+    assert_eq!(r.books(), ["all", "version"]);
 }
 
 #[test]

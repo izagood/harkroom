@@ -280,3 +280,20 @@ fn login_refused_says_it_stopped_and_names_each_account_by_order() {
         "(답하지 못하고 끝났습니다 — 다시 시도하지 않습니다. 원인: 까닭)\n계정별 이유:\n- 계정 1: 로그인이 풀림\n- 계정 2: 로그인이 풀림"
     );
 }
+
+#[test]
+fn box_helper_failures_say_what_to_do() {
+    for (code, want) in [
+        ("workspace_overlaps", "안쪽이나 바깥쪽 폴더"),
+        ("no_bwrap", "bubblewrap"),
+        ("books_version", "새 판으로"),
+        ("books_not_private", "권한"),
+        ("died", "오퍼레이터를 다시"),
+    ] {
+        let t = box_helper_notice(code);
+        assert!(
+            t.contains(want) && t.ends_with(&format!("까닭: {code})")),
+            "{t}"
+        );
+    }
+}

@@ -119,6 +119,29 @@ pub fn provider_lane_notice(code: &str) -> String {
     }
 }
 
+/// 상자 도우미가 못 뜬 까닭([`crate::box_helper::BoxHelper::start`] 의 낱말) — 경로는 싣지 않는다. 아직 부르는 곳이 없다.
+pub fn box_helper_notice(code: &str) -> String {
+    let why = match code {
+        "workspace_overlaps" => {
+            "이 작업 폴더의 안쪽이나 바깥쪽 폴더에서 다른 턴이 돌고 있습니다. 그 턴이 끝난 뒤 다시 불러 주세요. \
+             자주 겹치면 에이전트마다 서로 겹치지 않는 작업 폴더를 지정해 주세요"
+        }
+        "no_bwrap" => {
+            "이 기기에 bubblewrap(bwrap)이 없습니다. 이 기기에서 sudo apt-get install -y bubblewrap 을 실행한 뒤 다시 불러 주세요"
+        }
+        "books_version" => {
+            "이 기기의 샌드박스 기록이 이 오퍼레이터가 모르는 판입니다. 오퍼레이터를 새 판으로 올린 뒤 다시 불러 주세요"
+        }
+        "books_not_private" => {
+            "이 기기의 샌드박스 기록 폴더(~/.harkroom-box)를 다른 사용자도 열 수 있습니다. 그 폴더의 권한을 확인한 뒤 다시 불러 주세요"
+        }
+        _ => "다시 불러도 같으면 이 기기의 오퍼레이터를 다시 띄워 주세요",
+    };
+    format!(
+        "(셸 명령을 가두는 샌드박스를 준비하지 못해 턴을 띄우지 않았습니다. {why}. 까닭: {code})"
+    )
+}
+
 /// 임대가 없어 못 띄운 턴의 통지 — 까닭을 모르면 단정하지 않는다.
 pub fn no_lease_notice(why: NoLeaseWhy) -> String {
     match why {
