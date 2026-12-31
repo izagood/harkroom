@@ -506,6 +506,74 @@ async fn a_look_that_takes_too_long_stops_and_says_so() {
     );
 }
 
+/// 글을 지우는 트랜잭션과 겹치면 훑기가 먼저 물러나고, 지우기는 끝난다.
+#[tokio::test]
+async fn deleting_messages_wins_over_the_record() {
+    let Some(t) = T::new("on").await else { return };
+    let (first, w) = t.asked(&t.bot).await;
+    t.turn(&first, &t.bot, 60, Some(50)).await;
+    assert_eq!(t.why(&format!("work:{w}")).await, "silent");
+    // 다음 훑기는 첫 스레드의 멈춤을 닫고 둘째 스레드의 멈춤을 연다.
+    t.run("update work set state = 'done', closed_at = now()", &[])
+        .await;
+    let (second, _) = t.asked(&t.lead).await;
+    t.turn(&second, &t.lead, 60, Some(50)).await;
+
+    let gone = "delete from message where id = $1::uuid or thread_root_id = $1::uuid";
+    let mut del = t.pool.begin().await.unwrap();
+    // 훑기가 물러나지 않으면 이 트랜잭션이 교착으로 끊기게 한다(서로 기다린 지 1초가 되기 전에 이쪽이 먼저 검사한다).
+    sqlx::query("set local deadlock_timeout = '600ms'")
+        .execute(&mut *del)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *del)
+        .await
+        .unwrap();
+    sqlx::query(gone)
+        .bind(&second)
+        .execute(&mut *del)
+        .await
+        .unwrap();
+    let pool = t.pool.clone();
+    let look = tokio::spawn(async move { sweep(&pool).await });
+    let blocked =
+        "select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))";
+    let mut waited = false;
+    for _ in 0..1000 {
+        waited = sqlx::query_scalar(blocked)
+            .bind(pid)
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+        if waited || look.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(waited, "훑기가 지우는 글을 기다려야 겹친 것이다");
+    sqlx::query(gone)
+        .bind(&first)
+        .execute(&mut *del)
+        .await
+        .expect("지우기가 끊기지 않는다");
+    del.commit().await.unwrap();
+    assert_eq!(look.await.unwrap().unwrap(), Swept::Cut);
+    assert_eq!(
+        t.one(
+            "select cut::text || counts::text from stalled_sweep order by id desc limit 1",
+            &[]
+        )
+        .await,
+        "true{}"
+    );
+    t.sweep().await;
+    assert_eq!(
+        t.one("select count(*)::text from stalled_span", &[]).await,
+        "0"
+    );
+}
+
 /// 상한 밖의 일은 끝난 것이 아니다 — 열린 멈춤을 닫지 않고 못 본 수를 적는다.
 #[tokio::test]
 async fn work_beyond_the_limit_is_counted_not_closed() {
