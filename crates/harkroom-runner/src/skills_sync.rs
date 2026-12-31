@@ -207,7 +207,7 @@ fn remove_link_or_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-/// 정본 `scrubWorkspaceSettings` — 턴을 띄우기 전에 작업 폴더의 Claude Code 설정 파일을 지운다(security R2).
+/// 정본 `scrubWorkspaceSettings` — 턴(멘션·터미널)을 띄우기 전에 작업 폴더의 Claude Code 설정 파일을 지운다(security R2).
 ///
 /// 권한은 서버 grant → argv 로만 들어와야 한다. 에이전트가 지난 턴에 셸로 `.claude/settings*.json` 을 써 두면 그 allow 가
 /// 다음 턴부터 산다. `.claude` 자체가 링크면 그 너머 사람의 설정을 지우지 않도록 **링크만** 지운다(security n1).
@@ -219,7 +219,7 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
         Ok(m) if m.file_type().is_symlink() => {
             let _ = remove_link_or_file(&dir);
             eprintln!(
-                "[mentionTurn] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
+                "[workspace] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
                 dir.display()
             );
             return vec![dir];
@@ -235,13 +235,13 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
         match rm_rf(&path) {
             Ok(()) => {
                 eprintln!(
-                    "[mentionTurn] 작업 폴더의 {name} 을 지웠다 — 권한은 서버 승인으로만 들어온다: {}",
+                    "[workspace] 작업 폴더의 {name} 을 지웠다 — 권한은 서버 승인으로만 들어온다: {}",
                     path.display()
                 );
                 removed.push(path);
             }
             Err(e) => eprintln!(
-                "[mentionTurn] {} 를 지우지 못했다(턴은 계속한다): {e}",
+                "[workspace] {} 를 지우지 못했다(턴은 계속한다): {e}",
                 path.display()
             ),
         }
