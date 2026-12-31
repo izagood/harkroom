@@ -956,3 +956,57 @@ fn tokens_need_a_complete_record_cleanup_for_late_records() {
         }
     }
 }
+
+/// 같은 규칙 — 임대 폴더를 다 읽은 턴만 토큰을 싣는다. 보고는 한 번 나가고 턴은 성공으로 끝난다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn tokens_need_a_readable_lease() {
+    for readable in [true, false] {
+        let w = world(&format!("cleanup-lease-{readable}"));
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let mut i = input(&client, &w, &ops, 0);
+        i.spawn = Box::new(|_| {
+            let reply = serde_json::json!({"type": "assistant", "timestamp": "2999-01-01T00:00:00.000Z", "message": {
+                "id": "m1", "model": "model-a", "usage": {"input_tokens": 3, "output_tokens": 4}}});
+            std::fs::write(&w.record, format!("{reply}\n")).unwrap();
+            if !readable {
+                std::fs::create_dir_all(w.lease.join("sub")).unwrap();
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let unreadable = Cell::new(false);
+        let r = run_attempt(
+            setup(&w),
+            i,
+            &ops,
+            &live,
+            |_, s| {
+                unreadable.set(s.lease_unreadable());
+                Ok(TurnOk::default())
+            },
+            |_| Ok(()),
+        );
+        assert!(r.is_ok());
+        assert_eq!(unreadable.get(), !readable);
+        let bodies = link.activity_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 1, "보고는 한 번 나간다");
+        if readable {
+            let body: serde_json::Value =
+                serde_json::from_str(bodies[0].as_deref().unwrap()).unwrap();
+            assert_eq!(body["tokens"]["messages"], 1);
+        } else {
+            assert_eq!(bodies[0], None);
+        }
+    }
+}
