@@ -8,8 +8,9 @@
 //!   글만이고, 이 브랜치에 다른 묶음이 올린 것이 없어야 한다.
 //!
 //! 근거에서 빼는 것: 계획 단계 카드의 답으로 깬 턴과 거기서 이어진 턴(둘 다), 목적 다시 알림·알리는 부름으로 이은 일(`named`).
-//! 시킨 사람이 하지 말라고 했으면([`last_word`]) 올린 것도 시킨 글도 근거가 아니다. 막는 말은 일이 오간 스레드들의 그 사람 글 전부에서 읽고,
-//! 시킨 말은 일을 시킨 글에서만 읽는다. 머지 줄을 거뒀거나 머지 카드를 거절한 뒤도 닫는다([`LINES_SQL`]·[`DENIED_SQL`]).
+//! 시킨 사람이 하지 말라고 했으면([`last_word`]) 올린 것도 시킨 글도 근거가 아니다. 막는 말은 일이 오간 스레드들의 그 사람 글과 그
+//! 사람이 선택 카드에 답한 것 전부에서 읽고, 시킨 말은 일을 시킨 글에서만 읽는다. 머지 줄이나 머지 허락을 거뒀거나 머지 카드를 거절한 뒤도
+//! 닫는다([`LINES_SQL`]·[`TAKEN_SQL`]·[`DENIED_SQL`]).
 //! 공개 저장소는 이 head 의 security OK 기록이 있어야 한다. 비공개인지 모르면 공개로 본다.
 //!
 //! 못 읽거나 모르면 닫는다 — 닫히면 지금처럼 카드다. 에이전트가 쓴 글은 근거로 읽지 않는다.
@@ -17,7 +18,7 @@ use super::auth_work_shadow::{LEASE_SQL, Reach, Seen, has, reach, recorded};
 use super::mandate_line_match::MergeAction;
 use super::mandate_line_write::LOCK_MANDATE_SHARE;
 use super::merge_approval_peek::repo_scope;
-use super::merge_named::{Said, said, takes_back};
+use super::merge_named::{Pr, Said, declines, gives_work, said, takes_back};
 use super::msg_read::is_uuid;
 use super::review_verdict::{Gates, Now, Standing, latest, standing};
 use serde_json::{Value, json};
@@ -37,6 +38,11 @@ pub const ASKED_JUDGE_PRIVILEGES: &[(&str, &str)] = &[
     ("mandate_line", "SELECT"),
     ("permission_request", "SELECT"),
     ("merge_denial", "SELECT"),
+    ("merge_grant_revoked", "SELECT"),
+    ("account_grant.account_id", "SELECT"),
+    ("account_grant.capability", "SELECT"),
+    ("account_grant.scope", "SELECT"),
+    ("account_grant.granted_at", "SELECT"),
 ];
 
 static OWNERS: OnceLock<Vec<String>> = OnceLock::new();
@@ -141,6 +147,14 @@ const LINES_SQL: &str = "select \
                     and lower(l.limits->>'ghUser') is distinct from lower($4)), false) \
        from mandate_line l where l.mandate_id = $1::uuid and l.cap = 'merge' and lower(l.scope) in ($2, $3)";
 
+/// 에이전트 `$1` 의 `$2`(저장소)·`$3`(그 주인 전부) 머지 허락을 거둔 때가, 그 뒤에 다시 준 허락이나 위임장 `$4` 의 살아 있는 줄보다 늦은가.
+const TAKEN_SQL: &str = "select coalesce(max(v.revoked_at) >= greatest(\
+       (select max(g.granted_at) from account_grant g where g.account_id = $1::uuid and g.capability = 'repo.merge' and lower(g.scope) in ($2, $3)), \
+       (select max(l.created_at) from mandate_line l where l.mandate_id = $4::uuid and l.cap = 'merge' and lower(l.scope) in ($2, $3) \
+           and l.revoked_at is null), \
+       '-infinity'::timestamptz), false) \
+       from merge_grant_revoked v where v.agent_id = $1::uuid and v.scope in ($2, $3)";
+
 /// `$1` 저장소의 머지 카드가 `$4`(그 뒤에 시킨 말의 때, 마이크로초 — 없으면 비움)보다 나중에 거절됐나. PR 을 적은 카드는 `$2` 번 것만, 적지
 /// 않은 카드는 위임장 `$3` 의 뿌리 스레드에 선 것만 본다. 거절한 뒤에 같은 것을 허락했으면 그 거절은 지나갔다.
 const DENIED_SQL: &str = "select exists (select 1 from permission_request q left join merge_denial d on d.id = q.denial_id \
@@ -170,9 +184,10 @@ const SHARED_SQL: &str = "select exists (select 1 from auth_work r \
         and not coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) \
       where r.id = $1::uuid)";
 
-/// 뿌리 `$1` 을 시킨 사람이 쓴 글들, 새것부터 — (글, 시킨 말로 셀 수 있나, 하루 안인가, 때). 같은 스레드에서 그 사람이 시킨 일들이 오간
+/// 뿌리 `$1` 을 시킨 사람이 쓴 글들, 새것부터 — (글, 시킨 말로 셀 수 있나, 하루 안인가, 때, 카드의 물음). 같은 스레드에서 그 사람이 시킨 일들이 오간
 /// 스레드 전부와 임대 `$2` 의 스레드를 본다. 시킨 말은 일을 시킨 글에서만 세고, 고치거나, 멈췄거나, 서버가 본문을 쓴 「시작」 글은 빼고 센다.
 /// 머지를 말하지 않은 글은 시킨 것을 무르는 말이 될 수 있는 것(하루 안이거나 짧은 글)만 읽는다.
+/// 그 사람이 답한 선택 카드는 고른 선택지의 이름과 직접 쓴 답이 글이고, 시킨 말로는 세지 않는다. 권한 카드는 [`DENIED_SQL`] 이 본다.
 const POSTS_SQL: &str = "with r as (\
        select k.id, k.requester_account_id as who, k.source_message_id, k.created_at, k.canceled_at from auth_work o \
          join auth_work k on k.parent_id is null and k.requester_account_id = o.requester_account_id and k.thread_root_id = o.thread_root_id \
@@ -180,8 +195,9 @@ const POSTS_SQL: &str = "with r as (\
      t as (select k.thread_root_id as id from r join auth_work k on k.root_id = r.id \
            union select l.thread_root_id from secret_turn_lease l where l.id = $2::uuid), \
      p as (select m.id from t join message m on m.id = t.id union select m.id from t join message m on m.thread_root_id = t.id) \
-     select m.body, coalesce(a.clear, false), coalesce(a.fresh, false), \
-            (extract(epoch from greatest(m.created_at, m.edited_at)) * 1000000)::bigint \
+     select body, clear, fresh, at, question from (\
+     select m.body, coalesce(a.clear, false) as clear, coalesce(a.fresh, false) as fresh, \
+            (extract(epoch from greatest(m.created_at, m.edited_at)) * 1000000)::bigint as at, null::text as question, m.seq \
        from p join message m on m.id = p.id \
        left join lateral (\
             select bool_and((m.edited_at is null or m.edited_at = r.created_at) and r.canceled_at is null) \
@@ -189,8 +205,17 @@ const POSTS_SQL: &str = "with r as (\
                    bool_and(r.created_at > now() - interval '24 hours') as fresh \
               from r where r.source_message_id = m.id) a on true \
       where m.author_id = (select who from r limit 1) and m.kind = 'user' and m.deleted_at is null \
-        and (m.body ~* '머지|병합|merg' or m.created_at > now() - interval '24 hours' or length(m.body) <= 80) \
-      order by greatest(m.created_at, m.edited_at) desc, m.seq desc";
+        and (m.body ~* '머지|병합|합치|합쳐|합칠|merg' or m.created_at > now() - interval '24 hours' or length(m.body) <= 80) \
+     union all \
+     select concat_ws(E'\\n', (select string_agg(o->>'label', E'\\n') from jsonb_array_elements(\
+                 case jsonb_typeof(c.ask->'options') when 'array' then c.ask->'options' else '[]' end) o \
+                where o->>'id' = c.ask->>'answeredWith'), c.ask->>'answeredText'), \
+            false, false, (extract(epoch from (c.ask->>'answeredAt')::timestamptz) * 1000000)::bigint, c.body, c.seq \
+       from (select m.body, m.seq, m.meta::jsonb->'ask' as ask from p join message m on m.id = p.id \
+              where m.meta->>'kind' = 'ask' and m.deleted_at is null \
+                and m.meta->'permissionRequest' is null and m.meta->'permissionMirror' is null) c \
+      where c.ask->>'answeredBy' = (select who::text from r limit 1) and c.ask->>'answeredAt' is not null) x \
+      order by at desc, seq desc";
 
 /// 이 저장소·브랜치·head 를 `$4` 가 올렸나.
 const PUSHED_BY_SQL: &str = "select exists (select 1 from work_push w \
@@ -241,31 +266,35 @@ async fn pushed(
     Ok(Err(why))
 }
 
-/// (글, 시킨 말로 셀 수 있나, 하루 안인가, 때).
-type Post = (String, bool, bool, i64);
+/// (글, 시킨 말로 셀 수 있나, 하루 안인가, 때, 카드의 물음).
+type Post = (String, bool, bool, i64, Option<String>);
 
 /// 이 PR 의 머지를 두고 한 마지막 말과, 분명히 시킨 말의 때. 막는 말은 그보다 나중에 분명히 시켜야만 풀린다 — 물음처럼 모르는 말은 풀지도
-/// 막지도 않지만, 그 앞의 시킨 말을 근거로 쓰지는 못하게 한다.
-fn last_word(posts: &[Post], repo: &str, number: i64) -> (Option<Said>, Option<i64>) {
-    let (mut doubt, mut stopped) = (false, false);
-    for (body, clear, fresh, at) in posts {
-        match said(body, repo, number) {
-            Some(Said::Ban) => return (Some(Said::Ban), None),
-            Some(Said::Order) if *clear => {
-                let word = match (stopped, *fresh && !doubt) {
-                    (true, _) => return (Some(Said::Ban), None),
-                    (_, true) => Said::Order,
-                    _ => Said::Doubt,
-                };
-                return (Some(word), Some(*at));
-            }
-            Some(_) => doubt = true,
-            None => match takes_back(body) {
-                Some(Said::Ban) => stopped = true,
-                Some(_) => doubt = true,
-                None => {}
-            },
+/// 막지도 않지만, 그 앞의 시킨 말을 근거로 쓰지는 못하게 한다. 통째로 무르는 말(「그만」)은 머지를 말하지 않았어도 막는 말이고, 그 뒤에 새로
+/// 일을 시키면 풀린다 — 다만 그 앞에서 시킨 머지는 무른 것이라 세지 않는다.
+fn last_word(posts: &[Post], pr: &Pr) -> (Option<Said>, Option<i64>) {
+    let (mut doubt, mut tasked, mut withdrawn) = (false, false, false);
+    for (body, clear, fresh, at, question) in posts {
+        let word = said(body, pr);
+        if word == Some(Said::Ban) || question.as_deref().is_some_and(|q| declines(q, body, pr)) {
+            return (Some(Said::Ban), None);
         }
+        let back = takes_back(body);
+        if back == Some(Said::Ban) {
+            if !tasked {
+                return (Some(Said::Ban), None);
+            }
+            withdrawn = true;
+        } else if word == Some(Said::Order) && *clear && !withdrawn {
+            let word = if *fresh && !doubt {
+                Said::Order
+            } else {
+                Said::Doubt
+            };
+            return (Some(word), Some(*at));
+        }
+        doubt |= word.is_some() || back.is_some();
+        tasked |= *clear && gives_work(body);
     }
     (doubt.then_some(Said::Doubt), None)
 }
@@ -342,6 +371,16 @@ async fn decide(
     if revoked {
         return Ok(Err("line_revoked"));
     }
+    let taken: bool = sqlx::query_scalar(TAKEN_SQL)
+        .bind(f.agent)
+        .bind(&scope)
+        .bind(&owner_scope)
+        .bind(&mandate)
+        .fetch_one(&mut *tx)
+        .await?;
+    if taken {
+        return Ok(Err("grant_revoked"));
+    }
     if other_user {
         return Ok(Err("gh_user"));
     }
@@ -362,7 +401,10 @@ async fn decide(
         .bind(f.lease)
         .fetch_all(&mut *tx)
         .await?;
-    let (word, ordered_at) = last_word(&posts, f.action.repo, number);
+    let Some(pr) = Pr::new(f.action.repo, number) else {
+        return Ok(Err("bad_request"));
+    };
+    let (word, ordered_at) = last_word(&posts, &pr);
     if word == Some(Said::Ban) {
         return Ok(Err("told_not"));
     }
@@ -482,15 +524,16 @@ mod tests {
         let p = |v: &[(&str, bool, bool)]| {
             let v: Vec<_> = v
                 .iter()
-                .map(|(b, c, f)| ((*b).to_owned(), *c, *f, 1))
+                .map(|(b, c, f)| ((*b).to_owned(), *c, *f, 1, None))
                 .collect();
-            last_word(&v, "o/r", 7).0
+            last_word(&v, &Pr::new("o/r", 7).unwrap()).0
         };
         let order = ("o/r#7 머지해", true, true);
         let (old, unclear) = ((order.0, true, false), (order.0, false, true));
         let ban = ("머지 마", false, false);
         let asked = ("o/r#7 머지됐어?", true, true);
         let (thanks, stop) = (("고마워", true, true), ("아니다 하지 마", false, false));
+        let work = ("@bot 진행해", true, true);
         for (posts, want) in [
             (vec![order, ban], Some(Said::Order)),
             (vec![ban, order], Some(Said::Ban)),
@@ -501,7 +544,14 @@ mod tests {
             (vec![thanks, order], Some(Said::Order)),
             (vec![unclear, order], Some(Said::Doubt)),
             (vec![stop, order], Some(Said::Ban)),
-            (vec![stop, thanks], None),
+            (vec![stop, thanks], Some(Said::Ban)),
+            (vec![thanks, stop], Some(Said::Ban)),
+            (vec![asked, stop], Some(Said::Ban)),
+            (vec![unclear, stop], Some(Said::Ban)),
+            (vec![work, stop], Some(Said::Doubt)),
+            (vec![work, stop, order], Some(Said::Doubt)),
+            (vec![work, stop, order, ban], Some(Said::Ban)),
+            (vec![order, stop, ban], Some(Said::Order)),
             (vec![thanks], None),
         ] {
             assert_eq!(p(&posts), want, "{posts:?}");
