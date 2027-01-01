@@ -114,12 +114,13 @@ pub struct Running {
 /// - 상자가 끝난 뒤에도 사건 수를 읽을 수 있게 scope 를 붙들어 둔다. 메모리가 모자라면 상자 쪽이 먼저 죽게 점수를 올린다.
 ///   메모리가 넘치면 systemd 도 scope 에 종료 신호를 보내므로 그 신호는 무시한다.
 /// - 띄운 쪽이 관을 놓거나 죽으면 scope 에 남은 것을 모두 끝낸다. 막 뜨던 `bwrap` 은 띄운 쪽이 죽어도 혼자 남을 수 있다.
-///   `cgroup.kill` 이 없는 커널(5.14 전)에서는 지킴이만 남을 때까지 하나씩 죽인다.
+///   `cgroup.kill` 이 없는 커널(5.14 전)에서는 지킴이만 남을 때까지 하나씩 죽인다. 번호 목록은 죽이기 전에 한 번에
+///   다 읽는다.
 pub(super) const LAUNCH: &str = r#"mapfile -d '' -t -u ARGS argv
 ( trap '' TERM HUP; for f in /proc/$BASHPID/fd/*; do f=${f##*/}; [ "$f" = HOLD ] || eval "exec $f>&-"; done; read -r -u HOLD
 read -r c </proc/self/cgroup; c=/sys/fs/cgroup/${c#0::/}
 case $c in */SLICE/*.scope) echo 1 >"$c/cgroup.kill"
-for ((i = 0; i < 100; i++)); do left=; while read -r p; do [ "$p" = "$BASHPID" ] || { kill -9 "$p"; left=1; }; done <"$c/cgroup.procs"; [ "$left" ] || break; done;; esac ) &
+for ((i = 0; i < 100; i++)); do left= ps=(); mapfile -t ps <"$c/cgroup.procs"; for p in "${ps[@]}"; do [ "$p" = "$BASHPID" ] || { kill -9 "$p"; left=1; }; done; [ "$left" ] || break; done;; esac ) &
 echo 500 2>/dev/null >/proc/self/oom_score_adj
 exec SELF<&- ARGS<&- HOLD<&-
 exec -c "${argv[@]}"
