@@ -971,7 +971,13 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   const ctx = useCard();
   const d = readPermissionOnce(ctx.message.meta);
   const [logins, setLogins] = useState<string[] | 'loading' | 'error' | null>(null);
+  const meId = useActiveStore((s) => s.me?.id ?? null);
+  const ownerId = ownerIdOf(ctx.message.meta);
   if (!d || (ctx.decide && !ctx.settled && !ctx.decide.may('approve_once'))) return null;
+  // 계정은 책임자만 고른다 — 서버가 목록을 책임자에게만 준다. 다른 사람에게는 줄 카드처럼 누가 고르는지만 적는다.
+  if (!(ctx.decide?.d.check ? ctx.decide.d.check.asOwner : !!ownerId && ownerId === meId)) {
+    return ctx.settled ? null : <p className="text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>;
+  }
   // B3: 계정 목록은 누를 때만 묻는다. 서버가 고른 값을 다시 판정한다.
   const load = () => {
     setLogins('loading');

@@ -333,7 +333,7 @@ String? _pickWhy(Object? tag, Object? rawModel, Strings t) {
   return model == null ? null : t.credRouteWhy['pick.model']?.replaceFirst('{model}', model);
 }
 
-/// 「꼭 이 연결로」 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. 그 실패가 아니거나 재료가 틀리면 `null` —
+/// 지정한 연결 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. `required: false` 면 「꼭」 이라고 적지 않는다. 그 실패가 아니거나 재료가 틀리면 `null` —
 /// 부르는 쪽이 실패 카드로 그린다. 데스크톱 `turnPickStopText` 와 같다. 글로만 그린다.
 String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, Strings t) {
   final failure = m.meta['failure'];
@@ -342,6 +342,8 @@ String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, String
   if (pick is! Map) return null;
   final name = _routeText(pick['name']);
   if (pick['name'] != null && name == null) return null;
+  final required = pick['required'];
+  if (pick.containsKey('required') && required is! bool) return null;
   final miss = pick['miss'];
   // 여기에는 모델 이름이 오지 않는다.
   final why = miss == null
@@ -351,7 +353,7 @@ String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, String
           : _pickWhy(miss, null, t);
   if (why == null) return null;
   final agent = (accounts[m.authorId]?.handle ?? t.systemAccountUnknown).replaceAll(_unsafe, ' ');
-  return t.credRouteStop(agent, name, why);
+  return required == false ? t.credRouteStopPicked(agent, name, why) : t.credRouteStop(agent, name, why);
 }
 
 /// 구독과 API 키 사이를 넘었으면 까닭 뒤에 붙일 말(데스크톱 `crossedText` 와 같다). 넘지 않았거나 모르면(칸 없음) 빈 글자,

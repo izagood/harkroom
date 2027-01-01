@@ -571,15 +571,19 @@ pub fn why(m: Miss) -> &'static str {
     }
 }
 
-/// 「꼭 이 연결로」 때문에 멈춘 턴의 실패 글(순수). `miss` 를 다시 읽지 못했으면(그 사이 풀림 포함) 까닭을 짐작하지 않는다.
-pub fn fail_body(name: Option<&str>, miss: Option<Miss>) -> String {
-    let which = name.map_or_else(
-        || "지정한 연결".to_owned(),
-        |n| format!("「{}」 연결", super::cred_line::plain_label(n)),
-    );
+/// 지정한 연결 때문에 멈춘 턴의 실패 글(순수). `required` 는 「꼭 이 연결로」 표시가 있었는가 — 없으면 「꼭」 정했다고 적지 않는다. `miss` 를 다시 읽지 못했으면(그 사이 풀림 포함) 까닭을 짐작하지 않는다.
+pub fn fail_body(name: Option<&str>, miss: Option<Miss>, required: bool) -> String {
+    let named = name.map(|n| format!("「{}」 연결", super::cred_line::plain_label(n)));
+    let what = if required {
+        let which = named.unwrap_or_else(|| "지정한 연결".to_owned());
+        format!("이 턴은 꼭 {which}(으)로 돌도록 지정돼 있어 다른 연결로 넘기지 않았습니다")
+    } else {
+        let which = named.unwrap_or_else(|| "연결".to_owned());
+        format!("이 턴에 지정한 {which}을 쓸 수 없습니다")
+    };
     let why = miss.map_or("그 연결을 제때 받지 못함", why);
     format!(
-        "(시작하지 않았습니다 — 이 턴은 꼭 {which}(으)로 돌도록 지정돼 있어 다른 연결로 넘기지 않았습니다. 까닭: {why}. \
+        "(시작하지 않았습니다 — {what}. 까닭: {why}. \
          지정은 이번 한 번으로 끝났으니, 다시 불러 주시면 평소 차례로 고릅니다.)"
     )
 }
@@ -607,8 +611,25 @@ mod tests {
 
     #[test]
     fn fail_text_names_the_line_and_cannot_mention() {
-        let b = fail_body(Some("@all key"), Some(Miss::Limited));
-        assert!(b.contains("「＠all key」") && b.contains("사용 한도") && !b.contains('@'));
-        assert!(fail_body(None, None).contains("지정한 연결"));
+        for required in [true, false] {
+            let b = fail_body(Some("@all key"), Some(Miss::Limited), required);
+            assert!(b.contains("「＠all key」") && b.contains("사용 한도") && !b.contains('@'));
+            assert!(fail_body(None, None, required).contains("지정한 연결"));
+        }
+    }
+
+    #[test]
+    fn fail_text_says_must_only_for_a_marked_pick() {
+        let must = fail_body(Some("k"), None, true);
+        assert!(
+            must.contains("이 턴은 꼭 「k」 연결(으)로 돌도록 지정돼 있어"),
+            "{must}"
+        );
+        for (name, which) in [(Some("k"), "「k」 연결"), (None, "연결")] {
+            let plain = fail_body(name, None, false);
+            let want =
+                format!("(시작하지 않았습니다 — 이 턴에 지정한 {which}을 쓸 수 없습니다. 까닭: ");
+            assert!(plain.starts_with(&want) && !plain.contains('꼭'), "{plain}");
+        }
     }
 }

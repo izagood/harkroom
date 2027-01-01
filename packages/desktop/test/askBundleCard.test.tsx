@@ -131,7 +131,7 @@ describe('AskBundleCard', () => {
     render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
     await screen.findByTestId('ask-option-deny');
     expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
-    expect(screen.getByTestId('reach-wide').textContent).toBe(`${screen.getByTestId('ask-option-approve_new_mandate').textContent}: 스레드 3곳에 모두 적용된다`);
+    expect(screen.getByTestId('reach-wide').textContent).toBe('최대 7일 허락: 스레드 3곳에 모두 적용된다');
     expect(screen.getByTestId('reach-wide').nextElementSibling).toBe(screen.getByTestId('reach-deny'));
     expect(screen.queryByTestId('also-threads')).toBeNull();
     // 혼자 기다리는 카드와, 거절할 수 없는 사람에게는 없다.
