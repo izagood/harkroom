@@ -135,6 +135,8 @@ struct Runner {
     sink: RunnerSink,
     sessions: HashMap<String, Session>,
     caps: HashSet<String>,
+    /// 첫 announce 를 받았는가 — 그 전에는 `caps` 가 빈 것이 「모른다」일 뿐이다.
+    announced: bool,
 }
 
 struct Raised {
@@ -661,6 +663,7 @@ impl RelayHub {
                 sink,
                 sessions: HashMap::new(),
                 caps: HashSet::new(),
+                announced: false,
             },
         );
         s.conns_of.entry(agent.to_owned()).or_default().push(conn);
@@ -790,6 +793,7 @@ impl RelayHub {
                     let local = caps.contains("local-terminal");
                     if let Some(r) = s.runners.get_mut(&conn) {
                         r.caps = caps;
+                        r.announced = true;
                     }
                     // 뷰어 수 화해(TS `resyncViewerCounts`).
                     let mut sids: Vec<String> = keep.into_iter().collect();
@@ -1224,16 +1228,19 @@ impl RelayHub {
             .is_some_and(|c| !c.is_empty())
     }
 
-    /// 터미널을 열 줄 안다고 알린 러너가 붙어 있는가 — 갓 붙은 러너는 첫 announce 전까지 아니다.
-    pub fn can_open_interactive(&self, agent: &str) -> bool {
+    /// 터미널 열기를 보내 답을 들을 수 있는가 — 열 줄 아는 러너가 있거나, 붙은 러너가 모두 첫 announce 를 마쳤다.
+    /// 갓 붙어 아직 announce 하지 않은 러너뿐이면 아니다(무엇을 할 줄 아는지 아직 모른다).
+    pub fn interactive_known(&self, agent: &str) -> bool {
         let s = self.lock();
-        s.conns_of.get(agent).is_some_and(|cs| {
-            cs.iter().any(|c| {
-                s.runners
-                    .get(c)
-                    .is_some_and(|r| r.caps.contains("interactive"))
-            })
-        })
+        let of: Vec<&Runner> = s
+            .conns_of
+            .get(agent)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| s.runners.get(c))
+            .collect();
+        of.iter().any(|r| r.caps.contains("interactive"))
+            || (!of.is_empty() && of.iter().all(|r| r.announced))
     }
 
     /// TS `openInteractive`.

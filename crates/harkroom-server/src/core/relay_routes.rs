@@ -726,7 +726,7 @@ async fn boot_runner(
     thread: &str,
 ) -> Option<Response> {
     use super::terminal_boot::{Boot, ensure};
-    if core.link.relay().has_runner(agent) {
+    if core.link.relay().interactive_known(agent) {
         return None;
     }
     // 프레임에 싣는 id 는 모양이 맞는 것만. 아니면 예전처럼 「러너 없음」이다.

@@ -79,8 +79,12 @@ pub async fn ensure(
     let Ok(_held) = tokio::time::timeout_at(until, gate.lock()).await else {
         return Boot::Timeout;
     };
-    if relay.has_runner(agent) {
-        return Boot::Ready;
+    // 붙었지만 아직 announce 하지 않은 러너는 띄우지 않고 기다린다.
+    while relay.has_runner(agent) {
+        if relay.interactive_known(agent) || Instant::now() >= until {
+            return Boot::Ready;
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
     }
     let device = match pick(ops, agent, devices) {
         Ok(d) => d,
@@ -103,7 +107,7 @@ pub async fn ensure(
         return Boot::NoDevice;
     }
     loop {
-        if relay.can_open_interactive(agent) {
+        if relay.interactive_known(agent) {
             return Boot::Ready;
         }
         if !ops.is_online(&device) {
@@ -114,7 +118,7 @@ pub async fn ensure(
             return Boot::Refused;
         }
         if Instant::now() >= until {
-            // 붙기는 했는데 터미널을 모르는 러너면 열기가 그 까닭으로 답한다.
+            // 붙기는 했는데 announce 가 없는 러너면 열기가 그 까닭으로 답한다.
             return if relay.has_runner(agent) {
                 Boot::Ready
             } else {
@@ -219,6 +223,24 @@ mod tests {
         assert!(ops.turns_full("op"));
         assert_eq!(boot(&relay, &ops, "b2", 200).await, Boot::Full);
         assert!(wakes(&mut rx).is_empty() && wakes(&mut rx3).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_runner_that_has_not_announced_is_waited_for_not_booted() {
+        let (relay, ops) = (RelayHub::new(None), OperatorHub::new());
+        let (_r, mut rx) = device(&ops, "op", &["b4"]);
+        let _runner = relay.add_runner("b4", Arc::new(|_: &Value| true));
+        assert!(relay.has_runner("b4") && !relay.interactive_known("b4"));
+        let (relay2, ops2) = (relay.clone(), ops.clone());
+        let t = tokio::spawn(async move { boot(&relay2, &ops2, "b4", 5_000).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!t.is_finished());
+        // 터미널을 모르는 러너라도 announce 를 마쳤으면 더 기다리지 않는다 — 열기가 그 까닭으로 답한다.
+        let f = json!({ "type": "announce", "sessions": [], "caps": [] });
+        relay.on_runner_frame("b4", f.as_object().unwrap());
+        let end = tokio::time::timeout(Duration::from_secs(1), t).await;
+        assert_eq!(end.unwrap().unwrap(), Boot::Ready);
+        assert!(wakes(&mut rx).is_empty());
     }
 
     #[tokio::test]
