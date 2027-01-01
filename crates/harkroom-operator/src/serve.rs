@@ -309,6 +309,15 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             }
             // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
             let extra_on = state.extra_harnesses();
+            state.set_grok_install(crate::grok_install::GrokInstall::new(
+                std::path::PathBuf::from(&home),
+                Box::new(|| {
+                    crate::hello::read_login_path(
+                        std::env::var("SHELL").ok().as_deref(),
+                        std::time::Duration::from_secs(5),
+                    )
+                }),
+            ));
             state.set_harness_pools(
                 harkroom_accounts::AccountHarness::ALL
                     .into_iter()

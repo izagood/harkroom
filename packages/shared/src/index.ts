@@ -4596,7 +4596,8 @@ export function harnessFallbackBinDirs(harness: string | undefined | null): stri
     // omp 설치 스크립트의 기본 자리는 `~/.local/bin` 이다(`PI_INSTALL_DIR` 로 바꿀 수 있다, 2026-10-25 확인).
     case 'omp':
       return ['.local/bin'];
-    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인).
+    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인). 하크룸이 받은 것은 `~/.harkroom-agent/tools/grok/bin` 이고
+    // 그것만 PATH **앞에** 붙는다(옛 1.x 보다 먼저) — 뒤에 붙는 자리를 적는 이 표에는 넣지 않는다.
     case 'grok':
       return ['.grok/bin'];
     // claude·codex 는 npm 전역이라 이미 PATH 에 있다 — 지어내지 않는다.
@@ -4653,7 +4654,7 @@ export function installHint(binary: string | undefined | null): string | null {
     case 'omp':
       return 'oh-my-pi 18.12.6 을 설치하라(러너는 그 판만 받는다): https://github.com/can1357/oh-my-pi/releases/tag/v18.12.6';
     case 'grok':
-      return 'xAI grok CLI 2.x 를 설치하라: https://x.ai/cli';
+      return '설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다. 러너는 2.0.31 만 받는다';
     case 'node':
       // 사이드카가 셔뱅(`#!/usr/bin/env node`)이라 **`node` 가 없으면 러너 자체가 안 뜬다.**
       // harkroom 가 동봉하지 않는 것 셋 중 하나다.

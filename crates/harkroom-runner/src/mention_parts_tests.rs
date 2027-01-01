@@ -1674,6 +1674,7 @@ fn prepare_for_another_asker_uses_only_the_server_document() {
 }
 
 /// 작업 폴더에 grok 프로젝트 폴더가 있으면 계정 연결 턴은 사람이 읽을 까닭을 남기고 준비에서 멈춘다. API 키 턴은 키를 받기 전 판정이 맡는다.
+#[cfg(unix)]
 #[test]
 fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
     use crate::grok_home::{GrokPrep, PROJECT_CONFIG_NOTICE};
@@ -1682,6 +1683,19 @@ fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
     let stale = PathBuf::from("/x");
     let ws = w.root.join("ws");
     std::fs::create_dir_all(ws.join(".grok")).unwrap();
+    // 하크룸이 받은 자리의 가짜 grok — 판 검사를 지나야 폴더 검사에 닿는다.
+    let exe = w
+        .root
+        .join("home")
+        .join(harkroom_accounts::GROK_BIN_DIR)
+        .join("grok");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let says = format!(
+        "#!/bin/sh\necho 'grok {}'\n",
+        harkroom_accounts::GROK_VERSION
+    );
+    std::fs::write(&exe, says).unwrap();
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     for (lane, config, stops) in [
         (false, false, false),
         (false, true, true),
@@ -1694,6 +1708,7 @@ fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
         p.harness = AgentHarness::Grok;
         p.new_workspace_dir = ws.to_string_lossy().into_owned();
         p.grok = Some(GrokPrep {
+            base_path: None,
             home: w.root.join("state/grok-home"),
             lane,
             mcp_config_path: w.root.join("mcp.json"),
