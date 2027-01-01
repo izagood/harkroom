@@ -1288,6 +1288,7 @@ fn attempt_command_carries_opencode_turn_config() {
             codex: None,
             opencode: None,
             pi: Some(Path::new("/state/pi-home")),
+            grok: None,
             omp: None,
             opencode_turn_config: Some(cfg),
         },

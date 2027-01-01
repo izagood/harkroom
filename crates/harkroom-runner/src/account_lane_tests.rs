@@ -598,6 +598,7 @@ fn turn_pool_capable_harnesses_are_claude_codex_opencode_kilo_pi() {
                 | AgentHarness::Opencode
                 | AgentHarness::Kilo
                 | AgentHarness::Pi
+                | AgentHarness::Grok
         );
         assert_eq!(crate::adapter::turn_pool_capable(h), want, "{h:?}");
     }
@@ -615,6 +616,7 @@ fn own_pool_axis_follows_registry_and_adapter() {
             AgentHarness::Opencode => Some(A::Opencode),
             AgentHarness::Kilo => Some(A::Kilo),
             AgentHarness::Pi => Some(A::Pi),
+            AgentHarness::Grok => Some(A::Grok),
             _ => None,
         };
         assert_eq!(got, want, "{h:?}");
@@ -649,6 +651,7 @@ fn harnesses_without_axis_never_borrow_the_claude_axis() {
             AgentHarness::Opencode => AxisOf::Own(A::Opencode),
             AgentHarness::Kilo => AxisOf::Own(A::Kilo),
             AgentHarness::Pi => AxisOf::Own(A::Pi),
+            AgentHarness::Grok => AxisOf::Own(A::Grok),
             _ => AxisOf::None,
         };
         assert_eq!(axis_of(h), want, "{h:?}");
@@ -672,7 +675,7 @@ fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
     let harnesses: Vec<_> = got.iter().map(|s| s.harness).collect();
     {
         use harkroom_accounts::AccountHarness as A;
-        assert_eq!(harnesses, vec![A::Codex, A::Opencode, A::Kilo, A::Pi]);
+        assert_eq!(harnesses, vec![A::Codex, A::Opencode, A::Kilo, A::Pi, A::Grok]);
     }
     let old = LaneSource::codex_from_env(&env, home, "agent-1");
     assert_eq!(got[0].root, old.root);
@@ -760,4 +763,28 @@ fn codex_chain_moves_on_to_the_pool_that_has_a_login() {
     assert_eq!(names(&hub.lane_for("t", None)), ["a"]);
     assert_eq!(hub.snapshot().pool.as_deref(), Some("two"));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// grok 은 연결 하나에 계정 하나다 — 풀에 계정이 더 있어도 축에 싣지 않아 한도 때 넘어갈 곳이 없다.
+#[test]
+fn grok_axis_has_one_account_and_no_next_pool() {
+    let acc = |n: &str| harkroom_accounts::ClaudeAccount {
+        name: n.into(),
+        config_dir: Path::new("/a").join(n),
+        pool: Some("p1".into()),
+    };
+    let pool = |n: &str| harkroom_accounts::ClaudePoolLane {
+        pool: n.into(),
+        accounts: vec![acc("a1"), acc("a2")],
+    };
+    let mut l = harkroom_accounts::ClaudeAccountLane {
+        pool: Some("p1".into()),
+        accounts: vec![acc("a1"), acc("a2")],
+        chain: Some(vec![pool("p1"), pool("p2")]),
+    };
+    only_first_account(&mut l);
+    assert_eq!(l.accounts.len(), 1);
+    let chain = l.chain.unwrap();
+    assert_eq!((chain.len(), chain[0].accounts.len()), (1, 1));
+    assert_eq!(chain[0].pool, "p1");
 }

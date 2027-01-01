@@ -60,7 +60,7 @@ pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// 키 자격을 쓸 수 있는 하네스 — 에이전트를 만들 때 받는 목록과 같다.
-pub const KEY_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
+pub const KEY_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp", "grok"];
 
 /// 풀 줄을 만들 수 있는 하네스 — 서버가 풀 답을 줄 수 있는 하네스와 **같은 목록**이다. 답하지 못하는 하네스의 줄은 고를 수는
 /// 있는데 턴마다 막히는 줄이 되므로 만들지 않는다(오퍼레이터가 올린 이름도 같은 목록으로 거른다 — `operator_pools`).
@@ -221,7 +221,7 @@ macro_rules! credential_json {
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
-                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
+                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi', 'grok'), false) \
            else true end)")
     };
 }
@@ -258,7 +258,7 @@ macro_rules! credential_json_tier {
            when 'key' then k.secret_id is not null \
            when 'pool' then exists (select 1 from credential_presence pp \
                 join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) \
-                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
+                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi', 'grok'), false) \
            else true end)")
     };
 }

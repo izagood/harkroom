@@ -654,6 +654,7 @@ pub enum AccountHarness {
     Kilo,
     Pi,
     Omp,
+    Grok,
 }
 
 /// 하네스 등록부(H11a) — 계정 풀을 가진 하네스마다 **줄 하나**. 하네스마다 다른 것은 여기 꽂음 칸뿐이고, 계정 저장소·
@@ -748,6 +749,21 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         usage: UsageKind::Unknown,
         legacy: LegacyLayout::None,
         pool_turns: false,
+    },
+    // xAI grok CLI 2.x(2.0.31 실측). 자격은 `GROK_HOME/auth.json` 이고 로그인 전에는 없다.
+    HarnessSpec {
+        harness: AccountHarness::Grok,
+        runner_id: "grok",
+        id: "grok",
+        accounts_dir: "grok-accounts",
+        accounts_dir_env: "HARKROOM_GROK_ACCOUNTS_DIR",
+        community_pools_file: "grok-pools.json",
+        home: HomeKind::Env("GROK_HOME"),
+        login: LoginKind::Terminal("grok login"),
+        logged_in: LoggedInMarker::File("auth.json"),
+        usage: UsageKind::Unknown,
+        legacy: LegacyLayout::None,
+        pool_turns: true,
     },
 ];
 
@@ -863,13 +879,14 @@ impl HarnessSpec {
 
 impl AccountHarness {
     /// 등록부 순서 그대로.
-    pub const ALL: [AccountHarness; 6] = [
+    pub const ALL: [AccountHarness; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
         Self::Kilo,
         Self::Pi,
         Self::Omp,
+        AccountHarness::Grok,
     ];
 
     /// 이 하네스의 등록부 줄.

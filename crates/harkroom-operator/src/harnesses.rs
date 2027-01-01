@@ -10,13 +10,14 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// 러너가 실제로 부르는 실행 파일 이름(TS `HARNESS_BINARIES`). 순서도 TS 객체 순서와 같다.
-pub const HARNESS_BINARIES: [(&str, &str); 6] = [
+pub const HARNESS_BINARIES: [(&str, &str); 7] = [
     ("claude-code", "claude"),
     ("codex", "codex"),
     ("opencode", "opencode"),
     ("kilo", "kilo"),
     ("pi", "pi"),
     ("omp", "omp"),
+    ("grok", "grok"),
 ];
 
 /// TS shared `harnessFallbackBinDirs` — PATH 밖에 설치되는 자리(홈 기준).
@@ -26,6 +27,7 @@ pub fn fallback_bin_dir(harness: &str) -> Option<&'static str> {
         "kilo" => Some(".kilo/bin"),
         "pi" => Some(".pi/agent/bin"),
         "omp" => Some(".local/bin"),
+        "grok" => Some(".grok/bin"),
         _ => None,
     }
 }
@@ -51,6 +53,7 @@ fn credential_file(harness: &str, env: &dyn Fn(&str) -> Option<String>, home: &P
         "pi" => {
             env_or(env, "PI_CODING_AGENT_DIR", home.join(".pi").join("agent")).join("auth.json")
         }
+        "grok" => env_or(env, "GROK_HOME", home.join(".grok")).join("auth.json"),
         // TS 와 같이 omp 도 PI_CODING_AGENT_DIR 를 본다(기본 `~/.omp/agent`).
         _ => env_or(env, "PI_CODING_AGENT_DIR", home.join(".omp").join("agent")).join("models.yml"),
     }

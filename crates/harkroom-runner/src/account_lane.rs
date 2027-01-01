@@ -178,6 +178,9 @@ impl LaneSource {
         if self.harness == harkroom_accounts::AccountHarness::Codex {
             drop_signed_out(self.harness, &mut l);
         }
+        if self.harness == harkroom_accounts::AccountHarness::Grok {
+            only_first_account(&mut l);
+        }
         let accounts: Vec<ClaudeAccount> = l.accounts.into_iter().map(account_of).collect();
         Ok(CurrentLane {
             pool: l.pool,
@@ -226,6 +229,18 @@ fn drop_signed_out(
     l.accounts = kept[head].clone();
     for (p, k) in chain.iter_mut().zip(kept) {
         p.accounts = k;
+    }
+}
+
+/// 연결 하나에 계정 하나 — 한도가 차도 다음 계정·다음 풀로 넘어가지 않는다.
+fn only_first_account(l: &mut harkroom_accounts::ClaudeAccountLane) {
+    l.accounts.truncate(1);
+    if let Some(chain) = l.chain.as_mut() {
+        chain.retain(|p| Some(&p.pool) == l.pool.as_ref());
+        chain.truncate(1);
+        for p in chain {
+            p.accounts.truncate(1);
+        }
     }
 }
 

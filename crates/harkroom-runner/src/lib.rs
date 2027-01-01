@@ -95,6 +95,7 @@ pub mod omp_prep;
 pub mod opencode_ensure;
 pub mod opencode_home;
 pub mod opencode_prep;
+pub mod grok_home;
 pub mod pi_home;
 pub mod pi_lane;
 pub mod pi_launch;

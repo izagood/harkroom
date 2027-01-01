@@ -494,6 +494,23 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             }
             None => c.pi.as_ref().map(|x| x.home.clone()),
         };
+        let grok_home = if crate::adapter::uses_grok_home(harness) {
+            let base = c.grok.as_ref().ok_or_else(|| "grok 홈이 없다".to_string())?;
+            let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
+                Some((pool, a)) => base
+                    .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .map_err(|e| e.to_string())?,
+                None => base.clone(),
+            };
+            if g.lane {
+                return Err("grok API 키 연결은 터미널로 열 수 없다".to_string());
+            }
+            g.ensure(&g.home, Path::new(&rec.workspace_dir), None)
+                .map_err(|_| "grok 홈을 맞추지 못했다".to_string())?;
+            Some(g.home)
+        } else {
+            None
+        };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
         let plan = {
@@ -508,6 +525,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             o.codex_home = codex_home.as_deref();
             o.opencode_home = opencode_home.as_deref();
             o.pi_home = pi_home.as_deref();
+            o.grok_home = grok_home.as_deref();
             o.extra_mcp_servers = &extra_mcp;
             // 오퍼레이터가 이 기기에서 avcs 를 뺐으면(PATH 에 없음) 프리셋도 싣지 않는다.
             o.preset_avcs = harness != AgentHarness::Codex

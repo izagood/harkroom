@@ -31,16 +31,18 @@ pub enum Harness {
     Kilo,
     Pi,
     Omp,
+    Grok,
 }
 
 impl Harness {
-    pub const ALL: [Harness; 6] = [
+    pub const ALL: [Harness; 7] = [
         Harness::ClaudeCode,
         Harness::Codex,
         Harness::Opencode,
         Harness::Kilo,
         Harness::Pi,
         Harness::Omp,
+        Harness::Grok,
     ];
 
     pub fn name(self) -> &'static str {
@@ -51,6 +53,7 @@ impl Harness {
             Harness::Kilo => "kilo",
             Harness::Pi => "pi",
             Harness::Omp => "omp",
+            Harness::Grok => "grok",
         }
     }
 
@@ -162,6 +165,25 @@ static FACTS: LazyLock<Vec<(Harness, ScreenFacts)>> = LazyLock::new(|| {
                 ts_source: TsSource {
                     ready: r"/\d+(?:\.\d+)?%[^\n]*?\b\d+(?:\.\d+)?[KM]\b/",
                     busy: Some(r"/Working…|[\u2800-\u28ff] \d+s >/"),
+                    gate: TS_GATE,
+                },
+            },
+        ),
+        (
+            Harness::Grok,
+            ScreenFacts {
+                ready: re(
+                    r"(?-u:\b)[0-9]+(?:\.[0-9]+)?[kM]? / [0-9]+(?:\.[0-9]+)?[kM](?-u:\b)",
+                ),
+                busy: Some(re(
+                    r"Ctrl\+c:cancel|Waiting for response…|Starting session…|Resuming session…",
+                )),
+                gate: gate(),
+                ts_source: TsSource {
+                    ready: r"/\b\d+(?:\.\d+)?[kM]? \/ \d+(?:\.\d+)?[kM]\b/",
+                    busy: Some(
+                        r"/Ctrl\+c:cancel|Waiting for response…|Starting session…|Resuming session…/",
+                    ),
                     gate: TS_GATE,
                 },
             },
