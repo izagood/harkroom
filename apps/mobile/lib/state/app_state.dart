@@ -2139,7 +2139,20 @@ class AppState extends ChangeNotifier {
 
   /// 새로고침을 보내는 중 / 누른 직후의 한 줄.
   bool usageRefreshing = false;
-  UsagePressNote? usageNote;
+  UsagePressNote? get usageNote => _usageNote;
+  UsagePressNote? _usageNote;
+  Timer? _usageNoteEnds;
+
+  /// 한 줄은 1분 뒤 걷는다 — 「방금 읽었다」가 10분 뒤까지 남으면 틀린 말이다. 시작하지 못했다는 말은 [다시 시도]가 있어 남긴다.
+  void _noteUsage(UsagePressNote? note) {
+    _usageNoteEnds?.cancel();
+    _usageNote = note;
+    if (note == null || note == UsagePressNote.startFailed) return;
+    _usageNoteEnds = Timer(usageNoteFor, () {
+      _usageNote = null;
+      notifyListeners();
+    });
+  }
 
   /// 서버 시각 − 이 폰의 시각.
   Duration _usageSkew = Duration.zero;
@@ -2158,7 +2171,7 @@ class AppState extends ChangeNotifier {
     usageConfirmFailure = null;
     usageJustConfirmed = false;
     usageRefreshing = false;
-    usageNote = null;
+    _noteUsage(null);
     _usageSkew = Duration.zero;
     _usageEnds?.cancel();
     // 앞 세션의 읽기가 아직 돌아도 새 세션은 기다리지 않는다 — 늦은 답은 세대·계정으로 버린다.
@@ -2166,6 +2179,7 @@ class AppState extends ChangeNotifier {
     _usageAgain = false;
     _keyUsage = null;
     _keyUsageSeq++;
+    keyUsageReading = false;
   }
 
   /// 사용량을 보이는 화면이 열려 있는 동안만 「바뀜」을 따라간다.
@@ -2198,7 +2212,7 @@ class AppState extends ChangeNotifier {
     final api = _api;
     final usage = providerUsage;
     if (api == null || usageRefreshing) return;
-    usageNote = null;
+    _noteUsage(null);
     if (usage == null || !usage.canRefresh || usage.needsNotice) {
       notifyListeners();
       return loadProviderUsage();
@@ -2208,7 +2222,7 @@ class AppState extends ChangeNotifier {
         usage.devices.any((d) =>
             ids.contains(d.id) && (d.refresh?.startedAt?.add(usageRereadGap).isAfter(now) ?? false));
     if (tooSoon) {
-      usageNote = UsagePressNote.soon;
+      _noteUsage(UsagePressNote.soon);
       notifyListeners();
       return;
     }
@@ -2219,7 +2233,7 @@ class AppState extends ChangeNotifier {
     try {
       final out = await api.refreshProviderUsage(ids);
       if (gen != _generation || who != me?.id) return;
-      usageNote = usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id});
+      _noteUsage(usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id}));
       await loadProviderUsage();
     } on Object catch (e) {
       if (gen != _generation || who != me?.id) return;
@@ -2227,7 +2241,7 @@ class AppState extends ChangeNotifier {
       if (e is ApiError && e.status == 409) {
         await loadProviderUsage();
       } else {
-        usageNote = UsagePressNote.startFailed;
+        _noteUsage(UsagePressNote.startFailed);
       }
     }
     if (gen != _generation || who != me?.id) return;
@@ -2320,7 +2334,7 @@ class AppState extends ChangeNotifier {
 
   /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭, 새로고침을 누른 직후의 한 줄을 걷는다.
   void leaveUsage() {
-    usageNote = null;
+    _noteUsage(null);
     usageJustConfirmed = false;
     usageConfirmFailure = null;
   }
@@ -2330,6 +2344,9 @@ class AppState extends ChangeNotifier {
   /// 마지막으로 읽은 값. 키가 쓰인 주소와 모델이 들어 있어 메모리에만 둔다.
   KeyUsageHeld? _keyUsage;
   int _keyUsageSeq = 0;
+
+  /// 지금 다시 읽는 중이다.
+  bool keyUsageReading = false;
 
   /// 볼 기간. 이 기기에서 마지막에 고른 것이다.
   int keyUsagePeriod = keyUsageDefaultDays;
@@ -2350,6 +2367,19 @@ class AppState extends ChangeNotifier {
     final api = _api;
     if (api == null || me == null) return;
     final seq = ++_keyUsageSeq;
+    keyUsageReading = true;
+    try {
+      await _readKeyUsage(api, seq);
+    } finally {
+      // 뒤에 보낸 읽기가 있으면 그쪽이 끝낸다.
+      if (seq == _keyUsageSeq) {
+        keyUsageReading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _readKeyUsage(ApiClient api, int seq) async {
     final gen = _generation;
     final scope = _usageScope;
     bool stale() => seq != _keyUsageSeq || gen != _generation || scope != _usageScope;
@@ -2388,7 +2418,6 @@ class AppState extends ChangeNotifier {
           failed: last.on != false,
         ),
     };
-    notifyListeners();
   }
 
   static Future<(T?, Object?)> _attempt<T>(Future<T> Function() run) async {
@@ -2407,6 +2436,13 @@ class AppState extends ChangeNotifier {
     unawaited(_usageDaysStore.save(days));
     _forgetKeyUsageNumbers(keepUsage: false);
     return loadKeyUsage();
+  }
+
+  /// 키 사용량만 다시 읽는다(↻). 서버가 센 값이라 기기에 묻지 않는다.
+  Future<void> refreshKeyUsage() {
+    final run = loadKeyUsage();
+    notifyListeners();
+    return run;
   }
 
   /// 「다시 시도」 — 누른 것이 보이게 실패 띠를 걷고 읽는다.
@@ -3943,6 +3979,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _usageEnds?.cancel();
+    _usageNoteEnds?.cancel();
     _dropDirect();
     _ws?.close();
     _api?.close();

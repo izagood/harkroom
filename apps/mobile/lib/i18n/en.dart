@@ -1182,7 +1182,7 @@ class StringsEn implements Strings {
   @override
   String get usageReread => 'Read again';
   @override
-  String usageNotUpdated(String time) => 'Not updated · from $time';
+  String usageNotUpdated(String? time) => time == null ? 'Not updated' : 'Not updated · from $time';
   @override
   String usageOutdated(String device) => 'Update Harkroom on $device to refresh it from here';
   @override

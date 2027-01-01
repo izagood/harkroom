@@ -1185,7 +1185,7 @@ class StringsKo implements Strings {
   @override
   String get usageReread => '다시 읽기';
   @override
-  String usageNotUpdated(String time) => '새로 읽지 못함 · $time 값';
+  String usageNotUpdated(String? time) => time == null ? '새로 읽지 못함' : '새로 읽지 못함 · $time 값';
   @override
   String usageOutdated(String device) => '$device의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다';
   @override

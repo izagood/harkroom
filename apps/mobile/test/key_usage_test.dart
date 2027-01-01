@@ -37,6 +37,7 @@ class KeyServer {
   int keysStatus = 200;
   String accountId = 'me-1';
   final asked = <int>[];
+  int deviceReads = 0;
 
   /// 다음 사용량 답 하나를 붙잡는다.
   Completer<void>? hold;
@@ -54,7 +55,10 @@ class KeyServer {
         }
         return switch (path) {
           '/exec/keys' => keysStatus == 200 ? _json({'keys': keys}) : _error(keysStatus),
-          '/accounts/me/provider-usage' => _json({'devices': devices, 'needsNotice': needsNotice}),
+          '/accounts/me/provider-usage' => () {
+              deviceReads++;
+              return _json({'devices': devices, 'needsNotice': needsNotice});
+            }(),
           '/auth/login' => _json({'token': 'tok-new'}),
           '/auth/me' => _json({'id': accountId, 'handle': 'mina', 'displayName': 'Mina'}),
           '/channels' => _json({'channels': <Object?>[]}),
@@ -72,20 +76,21 @@ class KeyServer {
       });
 }
 
-Future<AppState> _open(KeyServer server, {KeyServer? second, UsageDaysStore? days}) async {
+/// [second] 는 다른 커뮤니티다. [sameServer] 면 주소가 같고 계정만 다르다 — 서버는 토큰으로 가른다.
+Future<AppState> _open(KeyServer server, {KeyServer? second, bool sameServer = false, UsageDaysStore? days}) async {
   final app = AppState(
     sessions: SessionStore.inMemory(
       seed: jsonEncode({
         'active': 'me-1',
         'communities': [
           {'accountId': 'me-1', 'baseUrl': 'https://h.example.com', 'token': 'tok', 'handle': 'mina'},
-          if (second != null) {'accountId': 'me-2', 'baseUrl': 'https://k.example.com', 'token': 'tok2', 'handle': 'mina'},
+          if (second != null) {'accountId': 'me-2', 'baseUrl': 'https://${sameServer ? 'h' : 'k'}.example.com', 'token': 'tok2', 'handle': 'mina'},
         ],
       }),
     ),
     usageDaysStore: days,
     apiFactory: (b, t) =>
-        ApiClient(baseUrl: b, token: t, httpClient: (b.contains('k.example') ? second! : server).client),
+        ApiClient(baseUrl: b, token: t, httpClient: (t == 'tok2' ? second! : server).client),
     connector: (_) async => throw StateError('소켓 없음'),
   );
   await app.boot();
@@ -210,6 +215,51 @@ void main() {
       await _settle(tester);
       expect(_failed, findsNothing);
       expect(_in(_card('k1'), '184만'), findsOneWidget);
+    });
+
+    testWidgets('첫 읽기가 실패한 뒤 다시 시도하면, 답이 올 때까지 단추를 끄고 읽는 중이라고 한다', (tester) async {
+      final server = _one(usageKey('k1', [modelUse('m', 1840000, 1)]))..usageStatus = 500;
+      await _show(tester, server);
+      final retry = find.byKey(const Key('key-usage-retry'));
+      final loading = find.text('API 키 사용량을 읽는 중…');
+      expect(loading, findsNothing);
+      final hold = server.hold = Completer<void>();
+      await tester.tap(retry);
+      await _settle(tester);
+      expect(loading, findsOneWidget);
+      expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      hold.complete();
+      await _settle(tester);
+      expect(loading, findsNothing);
+      expect(tester.widget<TextButton>(retry).onPressed, isNotNull, reason: '또 실패하면 다시 누를 수 있다');
+      server.usageStatus = 200;
+      await tester.tap(retry);
+      await _settle(tester);
+      expect(_failed, findsNothing);
+      expect(_says('184만'), findsOneWidget);
+    });
+
+    testWidgets('키만 있어도 ↻ 가 있고, 누르면 키 사용량만 다시 읽는다', (tester) async {
+      final server = _one(usageKey('k1', [modelUse('m', 1840000, 1)]));
+      await _show(tester, server);
+      final button = find.byKey(const Key('usage-refresh'));
+      final (devices, keys) = (server.deviceReads, server.asked.length);
+      server.usage = (d) => keyUsageBody(d, [usageKey('k1', [modelUse('m', 2500000, 1)])]);
+      final hold = server.hold = Completer<void>();
+      await tester.tap(button);
+      await _settle(tester);
+      expect(tester.widget<IconButton>(button).onPressed, isNull);
+      expect(_says('184만'), findsOneWidget, reason: '읽는 동안 앞 수를 둔다');
+      hold.complete();
+      await _settle(tester);
+      expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+      expect(_says('250만'), findsOneWidget);
+      expect((server.deviceReads, server.asked.length), (devices, keys + 1));
+    });
+
+    testWidgets('구독도 키도 없으면 ↻ 가 없다', (tester) async {
+      await _show(tester, KeyServer());
+      expect(find.byKey(const Key('usage-refresh')), findsNothing);
     });
 
     testWidgets('앞서 받은 수가 있으면 실패해도 그 수를 두고 띠만 선다', (tester) async {
@@ -400,6 +450,31 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('화면 낭독기는 제목 · 설명 · 기간 · 키 · 90일 안내를 보이는 순서로 따로 읽는다', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _show(
+          tester,
+          KeyServer(
+            usage: (d) => keyUsageBody(d, [usageKey('k1', [modelUse('m', 1840000, 1)], missed: 2)]),
+            keys: [execKey('k1', agents: ['ag-1'])],
+          ));
+      void inOrder(List<String> starts) {
+        final read = [
+          for (final n in tester.semantics.simulatedAccessibilityTraversal())
+            if (n.label.isNotEmpty) n.label,
+        ];
+        expect(read.sublist(read.length - starts.length), [for (final s in starts) startsWith(s)]);
+        expect(read.where((l) => l.contains('90일이 지난')), hasLength(1));
+      }
+
+      const top = ['API 키 사용량', '구독과 따로 센다', '사용량을 볼 기간', '12/25부터', 'Anthropic API 키'];
+      inOrder([...top, '90일이 지난']);
+      await tester.tap(_says('Anthropic API 키'));
+      await tester.pump();
+      inOrder([...top, 'm  ', '토큰 기록이 없는 턴 2번', '쓰는 에이전트: writer', '90일이 지난']);
+      handle.dispose();
+    });
+
     for (final (width, scale, rows) in [(390.0, 1.0, 1), (375.0, 1.0, 2), (375.0, 1.1, 2), (360.0, 1.0, 2)]) {
       testWidgets('폭 $width·글자 $scale배에서 네 칸은 $rows줄이고, 양옆 여백은 구독 목록과 같다', (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
@@ -542,6 +617,49 @@ void main() {
       expect(app.keyUsage.visible, isFalse);
       expect(leaked, isEmpty);
     });
+
+    for (final lateFirst in [true, false]) {
+      test('같은 서버의 계정 둘을 커뮤니티 전환으로 오가도 앞 계정의 값이 남지 않는다 (늦은 답이 새 값보다 ${lateFirst ? '먼저' : '나중'})', () async {
+        final first = named('first');
+        final second = named('second');
+        final app = await _open(first, second: second, sameServer: true);
+        final (mine, other) = (app.communities.first, app.communities.last);
+        expect(mine.baseUrl, other.baseUrl);
+        // 전환할 때마다 앞 계정의 읽기를 하나 띄워 두고, 화면이 그릴 때마다 남의 키가 있는지 본다.
+        final leaked = <String>[];
+        app.addListener(() {
+          final own = app.me?.id == 'me-2' ? 'k-second' : 'k-first';
+          leaked.addAll([
+            ...app.keyUsage.keys.map((k) => k.id),
+            ...?app.keyUsage.usage?.keys.map((k) => k.credentialId),
+          ].where((id) => id != own));
+        });
+        second.accountId = 'me-2';
+        await app.loadKeyUsage();
+        for (final (from, to, id) in [(first, other, 'k-second'), (second, mine, 'k-first')]) {
+          final hold = from.hold = Completer<void>();
+          final late_ = app.loadKeyUsage();
+          await pumpEventQueue();
+          await app.switchTo(to.key);
+          expect(app.keyUsage.keys, isEmpty);
+          expect(app.keyUsage.usage, isNull);
+          expect(app.keyUsageReading, isFalse);
+          if (lateFirst) {
+            hold.complete();
+            await late_;
+            expect(app.keyUsage.keys, isEmpty);
+          }
+          await app.loadKeyUsage();
+          if (!lateFirst) {
+            hold.complete();
+            await late_;
+          }
+          expect(app.keyUsage.keys.single.id, id);
+          expect(app.keyUsage.usage!.keys.single.credentialId, id);
+        }
+        expect(leaked, isEmpty);
+      });
+    }
 
     test('값의 주인이 지금 사람과 다르면 내주지 않는다', () async {
       final app = await _open(named('mine'));
