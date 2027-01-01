@@ -166,7 +166,7 @@ impl std::fmt::Debug for ServerLinkOptions {
 pub struct ServerLink {
     connected: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
-    /// 지금 연결을 내리고 다시 붙으라(s9b 다시 등록). 접속 직전에 지운다 — 새 연결을 잘못 끊지 않게.
+    /// 지금 연결을 내리고 다시 붙으라(s9b 다시 등록). 기다리는 중이면 대기에서 깬다. 접속 직전에 지운다 — 새 연결을 잘못 끊지 않게.
     kick: Arc<AtomicBool>,
     /// 재접속 대기를 건너뛰고 지금 붙어 보라(안 A [지금 다시 시도]). 접속 직전에 지운다.
     retry_now: Arc<AtomicBool>,
@@ -198,7 +198,7 @@ impl ServerLink {
         self.stopped.store(true, Ordering::SeqCst);
     }
 
-    /// 지금 연결을 닫고 다시 붙게 한다(멈추지 않는다). 다음 접속은 옵션의 토큰 칸에서 **그때의** 값을 읽는다.
+    /// 지금 연결을 닫거나 대기에서 깨워 다시 붙게 한다(멈추지 않는다). 다음 접속은 옵션의 토큰 칸에서 **그때의** 값을 읽는다.
     pub fn reconnect(&self) {
         self.kick.store(true, Ordering::SeqCst);
     }
@@ -257,10 +257,16 @@ impl ServerLink {
             if let Some(cb) = &opts.on_wait {
                 cb(delay);
             }
-            let (retry, stopped) = (&self.retry_now, &self.stopped);
+            let (retry, kick, stopped) = (&self.retry_now, &self.kick, &self.stopped);
             clock.sleep_interruptible(delay, &|| {
-                retry.load(Ordering::SeqCst) || stopped.load(Ordering::SeqCst)
+                [retry, kick, stopped]
+                    .iter()
+                    .any(|f| f.load(Ordering::SeqCst))
             });
+            // 새 토큰이다 — 옛 토큰이 거절되며 늘어난 간격을 잇지 않는다.
+            if kick.load(Ordering::SeqCst) {
+                backoff = opts.initial_backoff_ms;
+            }
         }
     }
 
@@ -608,6 +614,60 @@ mod tests {
         assert_eq!(
             reasons.lock().unwrap()[0],
             "다시 등록 — 새 토큰으로 다시 붙는다"
+        );
+    }
+
+    /// 기다리는 중에 `at` 번째 대기에서 다시 등록이 온다. 깨우지 않으면 그 대기를 다 채운다.
+    struct RenewClock {
+        fake: FakeClock,
+        link: ServerLink,
+        at: usize,
+        woken: Arc<Mutex<Vec<bool>>>,
+    }
+    impl Clock for RenewClock {
+        fn now_ms(&self) -> u64 {
+            self.fake.now_ms()
+        }
+        fn sleep_ms(&self, ms: u64) {
+            self.fake.sleep_ms(ms);
+        }
+        fn sleep_interruptible(&self, ms: u64, wake: &dyn Fn() -> bool) {
+            self.sleep_ms(ms);
+            let n = self.fake.1.lock().unwrap().len();
+            if n == self.at {
+                self.link.reconnect();
+            }
+            self.woken.lock().unwrap().push(wake());
+        }
+    }
+
+    /// 거절돼 기다리는 중에 새 등록을 받으면 대기에서 깨고, 그 뒤의 간격은 처음부터 다시 잰다.
+    #[test]
+    fn a_new_registration_wakes_the_wait_and_resets_the_backoff() {
+        let fake = FakeClock(Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(vec![])));
+        let link = ServerLink::new();
+        let clock = RenewClock {
+            fake: fake.clone(),
+            link: link.clone(),
+            at: 5,
+            woken: Arc::new(Mutex::new(vec![])),
+        };
+        let mut dialer = ScriptDialer {
+            fails: 7,
+            conns: VecDeque::new(),
+            link: link.clone(),
+            dials: Arc::new(Mutex::new(vec![])),
+        };
+        let opts =
+            ServerLinkOptions::new("https://h.example", "t", Box::new(hello), Box::new(|_| {}));
+        link.run(&opts, &mut dialer, &clock);
+        assert_eq!(
+            *clock.woken.lock().unwrap(),
+            [false, false, false, false, true, false, false]
+        );
+        assert_eq!(
+            *fake.1.lock().unwrap(),
+            [1_000, 2_000, 4_000, 8_000, 16_000, 1_000, 2_000]
         );
     }
 }

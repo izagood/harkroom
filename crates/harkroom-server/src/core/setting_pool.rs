@@ -192,10 +192,10 @@ pub(super) struct Written {
 }
 
 /// 차례를 `ids`(와 같은 자리의 묶음 번호 `tiers`)로 바꾼다. `person` 은 에이전트의 소유자, `me` 는 바꾸는 이다. 오류 코드면 부르는 쪽이 트랜잭션을 되돌린다.
-/// 이미 그 차례면 `None`.
+/// 이미 그 차례면 `None`. `session` 은 그 요청이 사람의 로그인 세션인가다.
 pub(super) async fn write(
     conn: &mut PgConnection,
-    me: &Account,
+    (me, session): (&Account, bool),
     person: &str,
     agent: &str,
     now: &Chain,
@@ -231,9 +231,10 @@ pub(super) async fn write(
     let before = live(conn).await?;
     let mut out = Written::default();
     let wide = xc::wide_devices();
+    let by = (me.id.as_str(), session);
     for id in ids.iter().filter(|id| !have.contains(id)) {
         let added =
-            xc::allow_add_in_harness(conn, person, agent, id, wide, KeyGrant::Denied).await?;
+            xc::allow_add_in_harness(conn, person, agent, id, wide, KeyGrant::Denied, by).await?;
         match added {
             Ok(a) => {
                 out.harnesses.extend(a.new_harness);
