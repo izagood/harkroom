@@ -74,7 +74,8 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
     for root in roots {
         let dir = root.join("operator");
         // 회수 중 러너 — 앞 판에서 넘어온 턴을 아직 끝내는 중이다. 턴 장부에는 안 보일 수 있다.
-        let mut live_runner = false;
+        // 살아 있는 러너 가운데 가장 먼저 뜬 시각. 시각이 없는 러너는 0 — 언제나 오퍼레이터보다 먼저다.
+        let mut oldest_runner: Option<u64> = None;
         let runners_file = dir.join("runners-v1.json");
         if runners_file.exists() {
             let Some(file) = read_json(&runners_file) else { return Agents::Unknown };
@@ -83,25 +84,30 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
                 if r.get("retiring").is_some_and(|x| !x.is_null()) {
                     return Agents::Busy;
                 }
-                live_runner = true;
+                let started = r.get("startedAtMs").and_then(Value::as_u64).unwrap_or(0);
+                oldest_runner = Some(oldest_runner.map_or(started, |o| o.min(started)));
             }
         }
         let pid_file = dir.join("operator-v1.pid");
         if !pid_file.exists() {
             // 오퍼레이터 없이 살아 있는 러너의 턴은 장부로 알 수 없다(아래도 같다).
-            if live_runner {
+            if oldest_runner.is_some() {
                 return Agents::Unknown;
             }
             continue;
         }
-        let Some(pid) = read_json(&pid_file).and_then(|v| v.get("pid").and_then(Value::as_i64)) else {
-            return Agents::Unknown;
-        };
+        let Some(operator) = read_json(&pid_file) else { return Agents::Unknown };
+        let Some(pid) = operator.get("pid").and_then(Value::as_i64) else { return Agents::Unknown };
         if !alive(pid) {
-            if live_runner {
+            if oldest_runner.is_some() {
                 return Agents::Unknown;
             }
             continue;
+        }
+        // 오퍼레이터가 죽었다 다시 뜨면 살아 있던 러너를 이어받지만, 그 러너가 이미 돌리던 턴은 자기 줄에 세지 않는다.
+        let started = operator.get("startedAtMs").and_then(Value::as_u64);
+        if oldest_runner.is_some_and(|r| started.is_none_or(|s| r < s)) {
+            return Agents::Unknown;
         }
         let row = rows.and_then(|a| a.iter().find(|r| r.get("pid").and_then(Value::as_i64) == Some(pid)));
         let held = row.and_then(|r| r.get("held")).and_then(Value::as_u64);
@@ -110,7 +116,7 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
             (Some(held), _) if held > 0 => return Agents::Busy,
             (Some(_), Some(at)) if now.saturating_sub(at) < ROW_FRESH_MS => {}
             // 등록 전 오퍼레이터는 서버에 붙지 않아 턴을 받지 않고, 자기 줄도 뜰 때 한 번만 적는다.
-            (Some(_), _) if !live_runner && !registered(&dir) => {}
+            (Some(_), _) if oldest_runner.is_none() && !registered(&dir) => {}
             _ => return Agents::Unknown,
         }
     }
@@ -358,14 +364,14 @@ mod tests {
     fn 앞_판에서_넘어온_턴을_끝내는_러너가_있으면_바쁘다() {
         let s = Site::new("retiring");
         let runner = |pid: i64, retiring: bool| {
-            let mut r = json!({"agentId": "a", "pid": pid});
+            let mut r = json!({"agentId": "a", "pid": pid, "startedAtMs": 20});
             if retiring {
                 r["retiring"] = json!({"holding": [7], "done": []});
             }
             json!({"version": 1, "runners": [r]})
         };
         s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW}]}));
-        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1, "startedAtMs": 10}));
         s.write("a/operator/runners-v1.json", runner(5, false));
         assert_eq!(s.judge(), Agents::Idle);
         s.write("a/operator/runners-v1.json", runner(5, true));
@@ -377,13 +383,19 @@ mod tests {
     #[test]
     fn 오퍼레이터_없이_살아_있는_러너가_있으면_모른다고_한다() {
         let s = Site::new("orphan");
-        let runner = |pid: i64| json!({"version": 1, "runners": [{"agentId": "a", "pid": pid}]});
+        let runner = |pid: i64| json!({"version": 1, "runners": [{"agentId": "a", "pid": pid, "startedAtMs": 20}]});
         s.write("a/operator/runners-v1.json", runner(5));
         assert_eq!(s.judge(), Agents::Unknown, "pid 파일 없음");
         s.write("a/operator/operator-v1.pid", json!({"pid": 900}));
         assert_eq!(s.judge(), Agents::Unknown, "죽은 오퍼레이터");
-        // 등록 전 오퍼레이터여도 러너가 살아 있으면 낡은 줄을 믿지 않는다.
+        // 다시 뜬 오퍼레이터가 이어받은 러너 — 줄은 새것이고 0 이어도 그 러너의 턴은 세지 않은 것이다.
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW}]}));
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1, "startedAtMs": 21}));
+        assert_eq!(s.judge(), Agents::Unknown, "이어받은 러너");
         s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        assert_eq!(s.judge(), Agents::Unknown, "시각 모름");
+        // 등록 전 오퍼레이터여도 러너가 살아 있으면 낡은 줄을 믿지 않는다.
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1, "startedAtMs": 20}));
         s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW - ROW_FRESH_MS}]}));
         assert_eq!(s.judge(), Agents::Unknown, "등록 전 오퍼레이터");
         s.write("a/operator/runners-v1.json", runner(900));
