@@ -52,7 +52,7 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { credRouteBody, systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { credRouteBody, systemText, turnPickStopText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -208,9 +208,11 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
 
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
-  const systemShape = systemLineShape(message);
+  /** 「꼭 이 연결로」 때문에 시작하지 않은 턴 — 실패 카드 대신 기록 줄 한 줄(경고색 ✕)로 그린다. */
+  const pickStop = turnPickStopText(message, accounts, t);
+  const systemShape = pickStop !== null ? 'record' : systemLineShape(message);
   /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
-  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordTone = pickStop !== null ? 'tier' : systemShape === 'record' ? systemRecordTone(message) : null;
   const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
@@ -232,7 +234,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
-  const systemLine = systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
+  const systemLine = pickStop ?? systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
     ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale);
   const planReady = planReadyTitles(message);
 
@@ -698,7 +700,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           className={systemShape === 'record'
             ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
             : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
-        >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
+        >{pickStop !== null ? '✕' : systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
       ) : authorOpen ? (
         <button
           type="button"
@@ -962,7 +964,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
             {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}
-            <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />
+            {pickStop === null && <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />}
             {/* 완료 보고 — 읽히는 말이므로 강조를 받지 않는다(규칙 03). */}
             <ReportCard message={message} inThread={inThread} />
             {chainCapped.length > 0 && (

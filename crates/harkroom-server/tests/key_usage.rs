@@ -173,6 +173,17 @@ impl World {
         }
         id
     }
+    /// 그 임대가 비밀을 꺼내려 한 접근 기록 한 줄. `cred` 는 어느 키 연결의 비밀인지다.
+    async fn access(&self, lease: &str, cred: &str, result: &str) {
+        self.run(
+            "insert into secret_access_log(secret_id, secret_name, turn_id, result, at) \
+             select k.secret_id, k.secret_name, l.id, $3, l.created_at \
+               from secret_turn_lease l, exec_credential c join exec_key_link k on k.id = c.key_link_id \
+              where l.id = $1::uuid and c.id = $2::uuid",
+            &[lease, cred, result],
+        )
+        .await;
+    }
     /// 러너의 보고 하나를 서버의 길 그대로 적고, `ago` 전에 온 것으로 돌린다.
     async fn report(&self, b: &Bot, tokens: Value, ago: &str) {
         let e = turn_tokens_event(&b.id, &tokens).unwrap();
@@ -332,6 +343,7 @@ async fn a_report_counts_once_and_retries_and_models_count_apart() {
     for n in [1, 1, 2] {
         w.report(&b, body(n), "3 hours").await;
     }
+    w.access(&l, &key, "granted").await;
     // 토큰이 0 인 턴은 턴으로도 「기록 없음」으로도 세지 않는다. 기록이 없는 턴은 하나다.
     let zero = w.lease(&b, Some(&key), "3 hours").await;
     w.report(
@@ -340,7 +352,19 @@ async fn a_report_counts_once_and_retries_and_models_count_apart() {
         "3 hours",
     )
     .await;
+    w.access(&zero, &key, "granted").await;
+    // 키를 두 번 받아도 턴은 하나다.
+    let silent = w.lease(&b, Some(&key), "3 hours").await;
+    for _ in 0..2 {
+        w.access(&silent, &key, "granted").await;
+    }
+    // 키를 받지 못하고 끝난 턴은 「기록 없음」이 아니다 — 기록이 없거나, 거절됐거나, 다른 비밀만 받았다.
+    let other = w.key(&me, "kc-other").await;
     w.lease(&b, Some(&key), "3 hours").await;
+    let denied = w.lease(&b, Some(&key), "3 hours").await;
+    w.access(&denied, &key, "denied").await;
+    let elsewhere = w.lease(&b, Some(&key), "3 hours").await;
+    w.access(&elsewhere, &other, "granted").await;
     w.fold_all().await;
     let check = |v: &Value| {
         let k = &v["keys"][0];

@@ -790,6 +790,12 @@ async fn checks_body(
                     let (code, d) = denied(oa::raise(card, a, w).await?);
                     return Ok(Some(deny(pool, agent, &target, d, code).await));
                 }
+                Opened::WrongDevice(sid, name) => {
+                    let reason = super::exec_line_device::DENY_REASON;
+                    log_denied(pool, &sid, &name, agent, operator, lease, reason, now).await?;
+                    let (code, d) = denied("wrong_operator");
+                    return Ok(Some(deny(pool, agent, &target, d, code).await));
+                }
                 Opened::Denied(code, row) => {
                     // TS: 거절 줄(`secret_access_log` denied) → `api.call.denied` 감사(+ 카드 코드면 막힘 카드).
                     // 카드 코드는 카드가 선 뒤에만 줄을 쓴다 — 카드가 TS 로 넘어가면 TS 가 줄을 쓴다(두 줄 방지).
@@ -903,6 +909,8 @@ enum Opened {
     /// 소유자의 승인이 없다 — 값은 버렸다.
     NotApproved,
     Denied(&'static str, Option<(String, String)>),
+    /// 이 기기에서 쓸 수 없는 키다 — 비밀 id·이름.
+    WrongDevice(String, String),
 }
 
 const DENIED_LOG_SQL: &str = "insert into secret_access_log (secret_id, secret_name, version, agent_id, operator_id, \
@@ -978,6 +986,10 @@ async fn open_secret(
     // 「키 넣기」 비밀은 그 AI 연결에만 쓴다.
     if entered {
         return Ok(Opened::Denied("exec_entered", Some((sid, name))));
+    }
+    // 키로 쓰는 비밀은 그 키를 쓸 기기로 고른 곳에서만 연다(`exec_line_device`). 못 읽으면 `?` 가 닫는다.
+    if super::exec_line_device::secret_denied(pool, agent, &sid, operator, "api").await? {
+        return Ok(Opened::WrongDevice(sid, name));
     }
     if expired == Some(true) {
         return Ok(Opened::Denied("secret_expired", Some((sid, name))));

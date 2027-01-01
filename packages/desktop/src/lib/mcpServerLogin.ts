@@ -14,6 +14,20 @@ import { getExternalOpener } from './openExternal';
 export const SERVER_LOGIN_TOOLS = ['slack', 'jira'] as const;
 export type ServerLoginTool = (typeof SERVER_LOGIN_TOOLS)[number];
 
+/** 지운 기기가 받았던 호출용 토큰의 취소. `tries` 는 취소를 기다리는 동안만 있다. `loginEnded` = 그 로그인의 연결도 끊었다. */
+export interface RemovedToken { provider: string; state: 'wait' | 'done' | 'expired'; until: string; tries: number | null; loginEnded: boolean }
+
+/** 기다리는 사이 수명이 다했으면 만료로 본다 — 서버가 적기 전에도 이미 통하지 않는다. */
+export function tokenRevokeState(x: RemovedToken): 'waiting' | 'done' | 'expired' | 'failing' {
+  if (x.state !== 'wait') return x.state;
+  if (Date.parse(x.until) <= Date.now()) return 'expired';
+  return (x.tries ?? 0) > 0 ? 'failing' : 'waiting';
+}
+
+/** 지운 기기에서 아직 취소하지 못한 토큰 수. */
+export const unrevokedCount = (view: McpLoginsView | null): number =>
+  (view?.removed ?? []).flatMap((d) => d.tools).filter((x) => tokenRevokeState(x) === 'failing').length;
+
 export interface McpLoginsView {
   logins: { provider: string; state: 'ok' | 'relogin'; connectedAt: string; refreshedAt: string | null; refreshExpiresAt: string | null; until?: string | null }[];
   /** 서버 로그인으로 쓰기로 한 도구. */
@@ -22,6 +36,8 @@ export interface McpLoginsView {
   cleared: { provider: string; operatorId: string; accepted: boolean | null; at: string }[];
   /** 이 도구를 껐다가 다시 켜야 서버 로그인으로 쓸 수 있는 내 에이전트. */
   reenable?: { provider: string; agentId: string }[];
+  /** 토큰을 받은 적이 있는, 내가 지운 기기. 옛 서버는 주지 않는다. */
+  removed?: { operatorId: string; name: string; at: string; tools: RemovedToken[] }[];
   revokes: { provider: string; what: 'access' | 'refresh'; reason: string; operatorId: string | null; state: 'wait' | 'done' | 'refused' | 'expired'; until: string; tries: number }[];
 }
 
@@ -78,10 +94,17 @@ export interface LoginRun {
   undone(): 'no' | 'off' | 'failed';
 }
 
+/**
+ * 끝나는 중인 앞 흐름 — 화면을 떠나 그만둔 흐름은 뒤에서 「사용」을 되돌린다. 그것을 기다리지 않고 새로 시작하면 늦은 되돌리기가
+ * 새로 켠 것을 끈다. `end` 는 되돌리지 못했으면 참이다.
+ */
+const running = new WeakMap<ApiClient, Map<ServerLoginTool, { ending(): boolean; end: Promise<boolean> }>>();
+
 /** 로그인 한 번. 도중에 커뮤니티를 옮겨도 시작한 서버(`api`)로 끝난다. */
 export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices: OperatorView[], onPhase: (p: LoginPhase) => void): LoginRun {
   let port: number | null = null;
   let stopped = false;
+  let ending = false;
   let undone: 'no' | 'off' | 'failed' = 'no';
   let goOn = () => {};
   const forced = new Promise<void>((r) => { goOn = r; });
@@ -118,18 +141,24 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
     }
   };
 
+  const flows = running.get(api) ?? new Map<ServerLoginTool, { ending(): boolean; end: Promise<boolean> }>();
+  running.set(api, flows);
+  const before = flows.get(tool);
+
   const run = async () => {
-    let turnedOn = false;
-    let at: number;
+    // 앞 흐름이 되돌리지 못한 「사용」은 이 흐름이 이어받아, 브라우저를 열기 전에 끝나면 끈다.
+    let turnedOn = before?.ending() ? await before.end : false;
     try {
-      port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
-    } catch (e) { throw listenError(e); }
-    try {
+      alive();
+      let at: number;
+      try {
+        port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
+      } catch (e) { throw listenError(e); }
       alive();
       // 먼저 시작해 본다 — 서버가 이 도구를 시작할 수 없으면 옛 로그인을 건드리지 않는다.
       let flow = await begin(at);
       alive();
-      turnedOn = await turnOn();
+      turnedOn = await turnOn() || turnedOn;
       const until = Date.now() + CLEAR_WAIT_MS;
       for (;;) {
         alive();
@@ -153,11 +182,16 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
       await getExternalOpener().open(authUrl);
       await api.finishMcpLogin(tool, state, await waiting as string);
     } finally {
+      ending = true;
       close();
       if (turnedOn) await turnOff();
     }
   };
-  return { done: run(), cancel: () => { stopped = true; goOn(); close(); }, goOn: () => goOn(), undone: () => undone };
+  const done = run();
+  const flow = { ending: () => ending, end: done.then(() => false, () => undone === 'failed') };
+  flows.set(tool, flow);
+  void flow.end.then(() => { if (flows.get(tool) === flow) flows.delete(tool); });
+  return { done, cancel: () => { stopped = true; ending = true; goOn(); close(); }, goOn: () => goOn(), undone: () => undone };
 }
 
 /** 이 서버가 서버 로그인을 하지 않으면(길이 없다) `null`. */

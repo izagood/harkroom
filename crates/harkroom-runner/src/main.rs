@@ -770,17 +770,21 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
     // N2 — 작업 폴더 지문의 범위: 그 턴이 실제로 쓰는 작업 폴더 + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
     harkroom_runner::workdir_mark::install(maker.mark_resolver());
     let (del_root, del_base) = (accounts_root.clone(), base.clone());
+    // 앞 러너가 만들거나 지우다 만 복제 폴더 — 크면 오래 걸려 따로 돈다.
+    let sweep_base = base.clone();
+    std::thread::spawn(move || harkroom_runner::clone_cleanup::sweep(&sweep_base));
     let reporter = cr::CleanupReporter::new(cr::CleanupDeps {
         send: Box::new(move |r| send_c.rest().report_cleanup(r)),
         list_worktrees: Box::new(cr::git_worktree_paths),
         home: home_s.clone(),
         workspace_dir_of: Box::new(move |k| ws_store.get(k).map(|r| r.workspace_dir)),
-        delete_thread: Some(Box::new(move |k| {
+        delete_thread: Some(Box::new(move |k, busy| {
             cr::delete_thread(
                 &del_store,
                 &del_base,
                 &cr::claude_project_roots_under(&del_root),
                 k,
+                busy,
             )
         })),
         now_iso: Box::new(cr::now_iso),

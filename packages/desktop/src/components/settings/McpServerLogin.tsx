@@ -32,31 +32,67 @@ function loginErrorText(e: unknown, tool: string, t: Translate): string {
   return e instanceof Error && said === e.message ? t('mcpLogin.error.failed') : t('mcpLogin.failed', { reason: said });
 }
 
-/** `absent` = 이 서버는 서버 로그인을 하지 않는다(지금 화면 그대로). `stale` = 마지막 읽기가 실패했다. */
-export interface McpLogins { view: McpLoginsView | null; stale: boolean; reload: () => void }
+/**
+ * `view` 가 `null` 이고 `known` 이면 이 서버는 서버 로그인을 하지 않는다(지금 화면 그대로). `stale` = 마지막 읽기가 실패했다.
+ * `known` = 마지막 읽기가 답을 받았다 — 첫 답이 오기 전과 못 읽는 동안은 아니다.
+ */
+export interface McpLogins { view: McpLoginsView | null; stale: boolean; known: boolean; reload: () => void }
 
 export function useMcpLogins(): McpLogins {
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const activeKey = useCommunityRegistry((r) => r.activeId);
   const [view, setView] = useState<McpLoginsView | null>(null);
-  const [stale, setStale] = useState(false);
+  const [last, setLast] = useState<'none' | 'ok' | 'failed'>('none');
   const seq = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reload = useCallback(() => {
     const mine = (seq.current += 1);
+    clearTimeout(timer.current);
+    // 켜 둔 화면에서 기기 정리·취소가 끝나는 것이 보이게 다시 묻는다. 못 읽었으면 읽힐 때까지 묻는다.
+    // 간격은 답이 끝난 때부터 잰다 — 답이 간격보다 늦어도 새 물음이 앞 답을 버리지 않는다.
+    const again = () => { timer.current = setTimeout(reload, POLL_MS); };
     void Promise.resolve().then(() => readMcpLogins(getController().api)).then(
-      (v) => { if (seq.current === mine) { setView(v); setStale(false); } },
-      () => { if (seq.current === mine) setStale(true); },
+      (v) => {
+        if (seq.current !== mine) return;
+        setView(v); setLast('ok');
+        if (v) again(); // 서버 로그인이 없는 서버에는 다시 묻지 않는다.
+      },
+      () => { if (seq.current === mine) { setLast('failed'); again(); } },
     );
   }, []);
-  useEffect(() => { setView(null); setStale(false); if (meId) reload(); return () => { seq.current += 1; }; }, [meId, activeKey, reload]);
-  // 켜 둔 화면에서 기기 정리·취소가 끝나는 것이 보이게 한다. 서버 로그인이 없는 서버에는 다시 묻지 않는다.
-  const on = view !== null;
   useEffect(() => {
-    if (!on) return;
-    const timer = setInterval(reload, POLL_MS);
-    return () => clearInterval(timer);
-  }, [on, reload]);
-  return { view, stale, reload };
+    setView(null); setLast('none');
+    if (meId) reload();
+    return () => { seq.current += 1; clearTimeout(timer.current); };
+  }, [meId, activeKey, reload]);
+  return { view, stale: last === 'failed', known: last === 'ok', reload };
+}
+
+/** 연결을 끊기 전에 묻는 창 — 외부 도구와 「지운 기기」가 같은 것을 연다. */
+export function DisconnectLogin({ tool, until, onClose, onDone }: { tool: ServerLoginTool; until?: string | null; onClose(): void; onDone(): void }) {
+  const t = useT();
+  const untilLabel = useUntilLabel();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true); setError(null);
+    try { await getController().api.disconnectMcpLogin(tool); onClose(); onDone(); }
+    catch (e) { setError(errorText(e, t)); setBusy(false); }
+  };
+  return (
+    <ConfirmDialog
+      title={t('mcpLogin.disconnectTitle', { tool })}
+      detail={until ? t('mcpLogin.disconnectBody', { tool, until: untilLabel(until) }) : t('mcpLogin.disconnectBodyNoTime', { tool })}
+      detailKind="note"
+      confirmLabel={t('mcpLogin.disconnect')}
+      cancelLabel={t('mcpServers.cancel')}
+      danger
+      busy={busy}
+      error={error}
+      onConfirm={() => void confirm()}
+      onCancel={onClose}
+    />
+  );
 }
 
 /** 오늘이면 시각만, 내일이면 「내일 …」, 그 뒤는 날짜까지. */
@@ -130,9 +166,8 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const confirm = async () => {
     setBusy(true); setAskError(null);
     try {
-      if (asking === 'disconnect') await getController().api.disconnectMcpLogin(tool);
-      else await getController().api.useMcpLogin(tool, false);
-      if (asking === 'stop' && undoFailed) { setUndoFailed(false); setError(null); }
+      await getController().api.useMcpLogin(tool, false);
+      if (undoFailed) { setUndoFailed(false); setError(null); }
       setAsking(null); reload();
     } catch (e) { setAskError(errorText(e, t)); }
     finally { setBusy(false); }
@@ -156,7 +191,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   /** 오래된 일이 방금 일처럼 읽히지 않게 날짜를 붙인다. */
   const datedNames = (d: OperatorView[]) => d.map((x) => {
     const at = view.cleared.find((c) => c.provider === tool && c.operatorId === x.id)?.at;
-    return at ? `${nameOf(x)}(${shortStampLabel(at, locale)})` : nameOf(x);
+    return at ? t('mcpLogin.dated', { name: nameOf(x), date: shortStampLabel(at, locale) }) : nameOf(x);
   }).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
   const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
@@ -181,7 +216,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
         <span>
           <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(off ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`)}</span>
           {login && state !== 'waiting' && <span className="text-fg-muted"> · {t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
-          {!cleared && !off && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { n: agents.length })}</span>}
+          {!cleared && !off && state !== 'unused' && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { count: agents.length })}</span>}
         </span>
         {error && <span role="alert" className="text-danger">{error}</span>}
         {state === 'ok' && again.length > 0 && (
@@ -225,15 +260,14 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
           </span>
         )}
       </span>
-      {asking && (
+      {asking === 'disconnect' && <DisconnectLogin tool={tool} until={login?.until} onClose={() => setAsking(null)} onDone={reload} />}
+      {asking === 'stop' && (
         <ConfirmDialog
-          title={t(asking === 'disconnect' ? 'mcpLogin.disconnectTitle' : 'mcpLogin.stopTitle', { tool })}
-          detail={asking === 'stop' ? t('mcpLogin.stopBody', { tool })
-            : login?.until ? t('mcpLogin.disconnectBody', { tool, until: untilLabel(login.until) }) : t('mcpLogin.disconnectBodyNoTime', { tool })}
+          title={t('mcpLogin.stopTitle', { tool })}
+          detail={t('mcpLogin.stopBody', { tool })}
           detailKind="note"
-          confirmLabel={t(asking === 'disconnect' ? 'mcpLogin.disconnect' : 'mcpLogin.stop')}
+          confirmLabel={t('mcpLogin.stop')}
           cancelLabel={t('mcpServers.cancel')}
-          danger={asking === 'disconnect'}
           busy={busy}
           error={askError}
           onConfirm={() => void confirm()}

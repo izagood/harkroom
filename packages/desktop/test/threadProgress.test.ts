@@ -61,6 +61,14 @@ describe('threadProgress', () => {
     expect(count([failure(), row({ kind: 'progress' })]).blocked).toBe(0);
   });
 
+  it.each([{ quietLine: { minutes: 40, hidden: true } }, { stuckResolved: { cardId: 'k' } }])('서버가 세운 알림 줄은 막힘·내 차례·멈춤을 풀지 않는다 — %o', (meta) => {
+    const line = () => row({ kind: 'progress', meta });
+    expect(count([failure(), line()]).blocked).toBe(1);
+    expect(count([failure({ code: 'account_gate', awaitingAccountId: 'me' }), line()]).myTurn).toBe(1);
+    expect(count([failure({ code: 'canceled' }), line()]).stopped).toBe(true);
+    expect(count([failure(), line(), row({})]).blocked).toBe(0);
+  });
+
   it('내 앞에 선 계정 관문 실패는 막힘이 아니라 내 차례다', () => {
     const p = count([failure({ code: 'account_gate', awaitingAccountId: 'me' })]);
     expect(p.myTurn).toBe(1);

@@ -3,7 +3,8 @@
 //! - 도우미는 하네스의 키 격리 밖, 러너의 자식으로 뜬다. 환경 변수는 하나도 물려주지 않는다.
 //! - 죽으면 **한 번만** 다시 띄운다([`Event::Restarted`]). 또 죽으면 [`Event::Dead`] — 부르는 쪽이 턴을 실패로 끝내고 알린다.
 //!   도우미 없이 명령이 도는 길은 없다.
-//! - 앞 도우미가 남긴 빈 자리는 새 도우미가 뜨면서 치운다. 그래서 작업 폴더 검사(`lane_guard`)보다 **먼저** 띄워야 한다.
+//! - 끝낼 때는 입력을 닫고 도우미가 정리를 마치기를 기다린다. [`STOP_WAIT`] 를 넘기면 강제로 끝낸다.
+//! - 앞 도우미가 남긴 것은 새 도우미가 뜨면서 치운다. 그래서 작업 폴더 검사(`lane_guard`)보다 **먼저** 띄워야 한다.
 //!
 //! 주고받는 줄의 꼴은 오퍼레이터의 `sandbox/helper.rs` 에 적혀 있다.
 
@@ -12,11 +13,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 const READY_WAIT: Duration = Duration::from_secs(15);
+/// 입력을 닫은 뒤 스스로 끝나기를 기다리는 시간. 도우미가 기다리는 시간(`sandbox/helper.rs` 의 `STOP_WAIT`)보다 길다.
+const STOP_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -24,7 +27,7 @@ pub enum Event {
     Dead,
     /// 대소문자만 다른 보호 이름을 옮겼다.
     Moved(Vec<String>),
-    /// 하위 저장소가 많아 설정과 hook 을 다 묶지 못했다.
+    /// 하위 저장소의 설정과 hook 을 다 묶지 못했다.
     Partial,
 }
 
@@ -131,8 +134,14 @@ impl Shared {
     }
 
     fn reap(&self) {
-        if let Some(mut l) = lock(&self.live).take() {
+        // 기다리는 동안 잠금을 쥐지 않는다 — 답하는 스레드가 같은 잠금을 쓴다.
+        let live = lock(&self.live).take();
+        if let Some(mut l) = live {
             drop(l.input.take());
+            let end = Instant::now() + STOP_WAIT;
+            while matches!(l.child.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = l.child.kill();
             let _ = l.child.wait();
         }
@@ -257,6 +266,17 @@ env | grep -q ^HOME= && echo '{"moved":["env"]}'; read -r end"#,
         );
         drop(h.unwrap());
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_stopping_helper_gets_time_to_finish() {
+        let f = fake(
+            "tidies",
+            r#"echo '{"ready":true}'; while read -r x; do :; done; sleep 0.5; echo done > "$(dirname "$0")/tidy""#,
+        );
+        let (h, _events) = start(&f);
+        drop(h.unwrap());
+        assert!(f.0.join("tidy").exists());
     }
 
     #[test]

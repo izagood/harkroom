@@ -114,6 +114,7 @@ pub mod turn_keys;
 pub mod turn_leases;
 pub mod turn_mcp_tokens;
 pub mod turn_merge;
+pub mod turn_mix;
 pub mod turn_peek;
 pub mod turn_pr_status;
 pub mod turn_review_record;

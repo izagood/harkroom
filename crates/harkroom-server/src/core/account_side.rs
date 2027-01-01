@@ -129,18 +129,23 @@ pub async fn set_route(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match set(&st.write, &me, &auth, &id, side).await {
-        Ok(was) => {
-            let after = side.map(Side::as_str);
-            if was.before.as_deref() != after {
-                let detail = json!({ "kind": was.kind, "before": was.before, "after": after });
-                let action = "exec.credential.side_set";
-                audit(&st, &parts, &me, action, &id, detail).await;
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match set(&st.write, &me, &auth, &id, side).await {
+            Ok(was) => {
+                let after = side.map(Side::as_str);
+                if was.before.as_deref() != after {
+                    let detail = json!({ "kind": was.kind, "before": was.before, "after": after });
+                    let action = "exec.credential.side_set";
+                    audit(&st, &parts, &me, action, &id, detail).await;
+                }
+                StatusCode::NO_CONTENT.into_response()
             }
-            StatusCode::NO_CONTENT.into_response()
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 바꾸기 앞뒤에 쓰는 줄들의 표시로 가른다. 한쪽이라도 줄이 없거나 표시 없는 줄이 섞이면 모른다(`None`).

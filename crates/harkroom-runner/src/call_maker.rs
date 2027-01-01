@@ -454,12 +454,14 @@ where
         .to_string_lossy()
         .into_owned();
         // N2 — 턴이 실제로 돌 폴더를 적어 둔다. 세션 기록이 있으면 준비(`prepare_turn`)가 그 기록의 폴더를 쓴다 — 같은 차례로 고른다.
-        self.folders.note(
-            &key,
-            self.store
-                .get(&key)
-                .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into()),
-        );
+        let runs_in: PathBuf = self
+            .store
+            .get(&key)
+            .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into());
+        // 세션 기록의 폴더는 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
+        crate::clone_cleanup::note_use(&c.workspace_base_dir, &runs_in)
+            .unwrap_or_else(|e| panic!("작업 폴더를 준비하지 못했다: {e}"));
+        self.folders.note(&key, runs_in);
         // opencode·kilo 차례 끝 조회(정본 `probeOpencodeTurnState`) — 그 스레드 작업 폴더에서, 허용 목록 env 로 묻는다(#2147).
         watch.opencode = crate::turn_probe_make::opencode_query(
             harness,
@@ -555,6 +557,7 @@ where
             p.handles = handles;
             p.state_dir = c.state_dir.clone();
             p.new_workspace_dir = workspace;
+            p.workspace_base_dir = c.workspace_base_dir.clone();
             p.home = c.home.clone();
             p.parent_env = c.parent_env.clone();
             if let Some(oc) = c.opencode.clone() {

@@ -263,17 +263,27 @@ pub(crate) fn run_capped_with(
     max_bytes: usize,
     timeout: Duration,
 ) -> io::Result<String> {
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .env_clear()
+        .envs(env.iter())
+        .current_dir(cwd)
+        .stdin(Stdio::null());
+    let (status, buf) = run_tree(cmd.stderr(Stdio::null()), max_bytes, timeout)?;
+    if !status.success() {
+        return Err(io::Error::other(format!("종료 코드 {status}")));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 손자까지 걷는 자식으로 돌려 종료 상태와 표준 출력을 받는다. 시한·출력 상한을 넘으면 오류다. 표준 입력·표준 오류·env·cwd 는 부르는 쪽이 정한다.
+pub(crate) fn run_tree(
+    cmd: &mut Command,
+    max_bytes: usize,
+    timeout: Duration,
+) -> io::Result<(std::process::ExitStatus, Vec<u8>)> {
     use std::sync::mpsc;
-    let mut tree = harkroom_os::proctree::spawn_tree(
-        Command::new(command)
-            .args(args)
-            .env_clear()
-            .envs(env.iter())
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    )?;
+    let mut tree = harkroom_os::proctree::spawn_tree(cmd.stdout(Stdio::piped()))?;
     let mut stdout = tree.child_mut().stdout.take().expect("piped");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -320,10 +330,7 @@ pub(crate) fn run_capped_with(
     if buf.len() > max_bytes {
         return Err(io::Error::other("출력이 상한을 넘었다"));
     }
-    if !status.success() {
-        return Err(io::Error::other(format!("종료 코드 {status}")));
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok((status, buf))
 }
 
 /// 자식이 끝난 뒤 읽기 스레드를 기다리는 상한.

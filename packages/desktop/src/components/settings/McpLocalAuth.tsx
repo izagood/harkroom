@@ -27,12 +27,14 @@ import { errorText } from '../../lib/errorText';
 /** 흐름의 수명과 같다(오퍼레이터가 5분에 닫는다). */
 const WAIT_MS = 5 * 60_000;
 const POLL_MS = 1500;
+/** 서버 로그인으로 옮긴 도구라 오퍼레이터가 거절했다(`mcp_oauth.rs` 의 `SERVER_LOGIN`). 앞의 낱말은 소켓 오류 코드다. */
+const SERVER_LOGIN = /^internal: server_login: /;
 
 /**
  * 인증 흐름(브라우저 열기 → 끝날 때까지 상태 묻기)과 해제. 버튼 모양은 부르는 쪽이 정한다 — 연동 화면의
- * operator 칸(`McpServersSettings`)이 쓴다.
+ * operator 칸(`McpServersSettings`)이 쓴다. 새로 시작하거나 해제하면 앞 오류는 `onError(null)` 로 지운다.
  */
-export function useMcpSignIn(name: string, onChanged: () => void, onError: (message: string) => void) {
+export function useMcpSignIn(name: string, onChanged: () => void, onError: (message: string | null) => void) {
   const t = useT();
   const [waiting, setWaiting] = useState(false);
   // 흐름을 **시작한** 커뮤니티. 로그인 중에 다른 커뮤니티로 옮겨도 상태는 그 커뮤니티의 오퍼레이터에 묻는다(security #1640 n1).
@@ -51,8 +53,11 @@ export function useMcpSignIn(name: string, onChanged: () => void, onError: (mess
     return () => clearInterval(timer);
   }, [waiting, name, onChanged]);
 
-  const fail = (e: unknown) => onError(t('agents.mcp.auth.failed', { reason: errorText(e, t) }));
+  const fail = (e: unknown) => onError(t('agents.mcp.auth.failed', {
+    reason: SERVER_LOGIN.test(errorText(e, t)) ? t('agents.mcp.auth.serverLogin') : errorText(e, t),
+  }));
   const signIn = () => void (async () => {
+    onError(null);
     try {
       flowCommunity.current = getController().api?.baseUrl ?? null;
       const { authUrl } = await startLocalMcpAuth(name, flowCommunity.current);
@@ -63,6 +68,9 @@ export function useMcpSignIn(name: string, onChanged: () => void, onError: (mess
       fail(e);
     }
   })();
-  const signOut = () => void forgetLocalMcpAuth(name, getController().api?.baseUrl ?? null).then(onChanged, fail);
+  const signOut = () => {
+    onError(null);
+    void forgetLocalMcpAuth(name, getController().api?.baseUrl ?? null).then(onChanged, fail);
+  };
   return { waiting, signIn, signOut };
 }

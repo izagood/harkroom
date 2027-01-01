@@ -50,6 +50,14 @@ describe('threadWorkItems', () => {
     expect(detail([])).toEqual({ kind: 'wake' });
   });
 
+  it.each([{ quietLine: { minutes: 40, hidden: true } }, { stuckResolved: { cardId: 'k' } }])('서버가 세운 알림 줄은 실패 줄을 지우지 않는다 — %o', (meta) => {
+    const line = () => row({ kind: 'progress', meta });
+    const groups = (messages: MessageRow[]) => build({ messages }).map((i) => i.group);
+    expect(groups([failure(), line()])).toEqual(['blocked']);
+    expect(groups([failure({ code: 'account_gate', awaitingAccountId: 'me' }), line()])).toEqual(['myTurn']);
+    expect(groups([failure(), line(), row({})])).toEqual([]);
+  });
+
   it('카드 줄은 물음의 첫 줄을 제목으로 쓰고, 남에게 간 카드는 누구의 답을 기다리는지 든다', () => {
     const mine = ask({ kind: 'human' }, 'merge #1?\nmore');
     const theirs = ask({ kind: 'account', accountId: 'other' });

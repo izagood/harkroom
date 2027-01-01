@@ -218,6 +218,7 @@ pub mod merge_scope;
 pub mod merge_work_judge;
 pub mod message_work;
 pub mod misc_reads;
+pub mod mixed_device_notice;
 pub mod model_pair;
 pub mod msg_delete;
 pub mod msg_edit;

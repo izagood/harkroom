@@ -273,6 +273,13 @@ async fn a_card_is_a_wait_only_while_someone_can_answer_it() {
     t.run("update message set meta = jsonb_set(meta, '{ask,to}', '{\"kind\":\"human\"}') || '{\"permissionRequest\":{\"expiresAt\":\"2020-01-01T00:00:00Z\"}}' where id = $1::uuid", &[&c]).await;
     assert_eq!(t.why(&s).await, "card_dead");
 
+    // 만료로 닫힌 카드 — 그 뒤에 턴이 돌지 않았을 때만 까닭이다.
+    t.run("update message set meta = jsonb_set(meta, '{ask}', meta->'ask' || jsonb_build_object('closedAt', now(), 'closedReason', 'expired')) where id = $1::uuid", &[&c]).await;
+    assert_eq!(t.why(&s).await, "card_dead");
+    t.run("update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now() - interval '2 hours')) where id = $1::uuid", &[&c]).await;
+    assert_eq!(t.why(&s).await, "");
+    assert!(t.counts().await.contains("work.quiet.answered"));
+
     // 마지막 턴 동안 다른 스레드에 세운 카드. 그 턴 밖의 것은 아니다.
     t.run("delete from message where id = $1::uuid", &[&c])
         .await;
@@ -343,6 +350,26 @@ async fn bookings_calls_limits_and_watches_are_read() {
     t.run("insert into pr_watch_subscriber(watch_id, account_id, channel_id, thread_root_id) values ($1::uuid, $2::uuid, $3::uuid, $4::uuid)", &[&p, &t.bot, &t.channel, &root]).await;
     t.sweep().await;
     assert_eq!(t.counts().await, r#"{"work.waiting.pr": 1}"#);
+    // 아무도 훑지 않아 열린 채 시한이 지난 감시도, 닫힌 감시도 만료다.
+    t.run(
+        "update pr_watch set expires_at = now() - interval '1 minute'",
+        &[],
+    )
+    .await;
+    assert_eq!(t.why(&s).await, "watch_dead");
+    t.run(
+        "update pr_watch set state = 'expired', ended_at = now()",
+        &[],
+    )
+    .await;
+    assert_eq!(t.why(&s).await, "watch_dead");
+    // 그 뒤에 턴이 돌았으면 만료는 까닭이 아니다.
+    t.run(
+        "update pr_watch set ended_at = now() - interval '2 hours'",
+        &[],
+    )
+    .await;
+    assert_ne!(t.why(&s).await, "watch_dead");
 }
 
 #[tokio::test]
@@ -506,6 +533,101 @@ async fn a_look_that_takes_too_long_stops_and_says_so() {
     );
 }
 
+/// 글을 지우는 트랜잭션과 겹치면 훑기가 먼저 물러나고, 지우기는 끝난다.
+#[tokio::test]
+async fn deleting_messages_wins_over_the_record() {
+    let Some(t) = T::new("on").await else { return };
+    let (first, w) = t.asked(&t.bot).await;
+    t.turn(&first, &t.bot, 60, Some(50)).await;
+    assert_eq!(t.why(&format!("work:{w}")).await, "silent");
+    // 다음 훑기는 첫 스레드의 멈춤을 닫고 둘째 스레드의 멈춤을 연다.
+    t.run("update work set state = 'done', closed_at = now()", &[])
+        .await;
+    let (second, _) = t.asked(&t.lead).await;
+    t.turn(&second, &t.lead, 60, Some(50)).await;
+
+    let gone = "delete from message where id = $1::uuid or thread_root_id = $1::uuid";
+    let mut del = t.pool.begin().await.unwrap();
+    // 훑기가 물러나지 않으면 이 트랜잭션이 교착으로 끊기게 한다(서로 기다린 지 1초가 되기 전에 이쪽이 먼저 검사한다).
+    sqlx::query("set local deadlock_timeout = '600ms'")
+        .execute(&mut *del)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *del)
+        .await
+        .unwrap();
+    sqlx::query(gone)
+        .bind(&second)
+        .execute(&mut *del)
+        .await
+        .unwrap();
+    let pool = t.pool.clone();
+    let look = tokio::spawn(async move { sweep(&pool).await });
+    let blocked =
+        "select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))";
+    let mut waited = false;
+    for _ in 0..1000 {
+        waited = sqlx::query_scalar(blocked)
+            .bind(pid)
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+        if waited || look.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(waited, "훑기가 지우는 글을 기다려야 겹친 것이다");
+    sqlx::query(gone)
+        .bind(&first)
+        .execute(&mut *del)
+        .await
+        .expect("지우기가 끊기지 않는다");
+    del.commit().await.unwrap();
+    assert_eq!(look.await.unwrap().unwrap(), Swept::Cut);
+    assert_eq!(
+        t.one(
+            "select cut::text || counts::text from stalled_sweep order by id desc limit 1",
+            &[]
+        )
+        .await,
+        "true{}"
+    );
+    t.sweep().await;
+    assert_eq!(
+        t.one("select count(*)::text from stalled_span", &[]).await,
+        "0"
+    );
+}
+
+/// 열린 일이 많아도 가장 오래 멈춘 일이 기록된다 — 500개를 넘을 때와 상한까지 넘을 때 모두.
+#[tokio::test]
+async fn the_oldest_work_is_recorded_however_many_are_open() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, w) = t.asked(&t.bot).await;
+    t.turn(&root, &t.bot, 60, Some(50)).await;
+    let s = format!("work:{w}");
+    for (more, missed) in [(600, "0"), (stalled_work::MAX_WORKS, "601")] {
+        t.run(
+            "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id) \
+             select g, g, $1::uuid, $2::uuid, $3::uuid from (select gen_random_uuid() as g from generate_series(1, $4::text::int)) x",
+            &[&t.channel, &root, &t.lead, &more.to_string()],
+        )
+        .await;
+        t.run("delete from stalled_span", &[]).await;
+        assert_eq!(t.why(&s).await, "silent", "{more}");
+        assert_eq!(
+            t.one(
+                "select missed::text from stalled_sweep order by id desc limit 1",
+                &[]
+            )
+            .await,
+            missed
+        );
+    }
+}
+
 /// 상한 밖의 일은 끝난 것이 아니다 — 열린 멈춤을 닫지 않고 못 본 수를 적는다.
 #[tokio::test]
 async fn work_beyond_the_limit_is_counted_not_closed() {
@@ -515,9 +637,10 @@ async fn work_beyond_the_limit_is_counted_not_closed() {
     let s = format!("work:{w}");
     assert_eq!(t.why(&s).await, "silent");
     t.run(
-        "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id) \
-         select g, g, $1::uuid, $2::uuid, $3::uuid from (select gen_random_uuid() as g from generate_series(1, 500)) x",
-        &[&t.channel, &root, &t.lead],
+        "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id, created_at) \
+         select g, g, $1::uuid, $2::uuid, $3::uuid, now() - interval '3 hours' \
+           from (select gen_random_uuid() as g from generate_series(1, $4::text::int)) x",
+        &[&t.channel, &root, &t.lead, &stalled_work::MAX_WORKS.to_string()],
     )
     .await;
     assert_eq!(t.why(&s).await, "silent");

@@ -18,6 +18,16 @@ describe('poolDevicesOf — 풀 카드 기기 칩(P4)', () => {
     ]);
   });
 
+  it('그 기기에서 사라진 풀(계정 0개)은 로그아웃이 아니라 없음이다 — 그 기기를 세지 않는다', () => {
+    const row = (presence: ExecCredentialRow['presence']) => ({ ...ROW, presence });
+    const gone = { operatorId: 'op-a', usable: 0, accounts: 0 };
+    expect(poolDevicesOf(row([gone]), new Map())).toEqual([]);
+    expect(poolDevicesOf(row([gone, { operatorId: 'op-b', usable: 0, accounts: 2 }, { operatorId: 'op-c', usable: null, accounts: null }]), new Map())).toEqual([
+      { operatorId: 'op-b', name: '', state: 'loggedOut', reason: 'logged_out' },
+      { operatorId: 'op-c', name: '', state: 'present' },
+    ]);
+  });
+
   it('presence 가 없으면(옛 서버·주인 아님) 모름(null) — 첫 기기로 짐작하지 않고 「없다」고도 하지 않는다', () => {
     expect(poolDevicesOf({ ...ROW, presence: null }, new Map())).toBeNull();
     expect(poolDevicesOf({ ...ROW, presence: undefined }, new Map())).toBeNull();

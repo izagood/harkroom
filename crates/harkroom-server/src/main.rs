@@ -4332,6 +4332,26 @@ async fn main() {
             ),
         }
     }
+    // 샌드박스 안과 밖의 일이 섞이기 시작한 기기의 주인 알림(기기마다 한 번) — 없으면 기기 목록의 표시만 나온다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, mixed_device_notice as mn};
+        let missing = match write::missing_in(w, on::OWNER_NOTICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => write::missing_in(w, mn::NOTICE_PRIVILEGES, &[]).await,
+            other => other,
+        };
+        match missing {
+            Ok(m) if m.is_empty() => mn::enable(harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: w.clone(),
+                implicit_ok,
+            }),
+            Ok(m) => eprintln!("front: mixed device notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: mixed device notice off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 새로 돌 수 있게 된 기기의 책임자 알림(DM 한 줄) — 도는 기기를 줄에서 정할 때만. 없으면 판정은 알림 없이 돈다.
     if let (true, Some(w)) = (
         harkroom_server::core::run_device::switch_from_env(),
@@ -8192,6 +8212,16 @@ async fn enable_turn_end_judge(pool: &sqlx::PgPool) {
             }
             if on {
                 turn_end_judge::spawn_sweep(pool.clone());
+                match write::missing_in(pool, turn_end_judge::STOPPED_PRIVILEGES, &[]).await {
+                    Ok(m) if m.is_empty() => turn_end_judge::enable_stopped(),
+                    Ok(m) => {
+                        eprintln!("front: stopped turn sweep off — missing privileges {m:?}")
+                    }
+                    Err(e) => eprintln!(
+                        "front: stopped turn sweep off — privilege check failed ({})",
+                        db(&e)
+                    ),
+                }
             }
         }
         Ok(m) => eprintln!("front: turn end judge off — missing privileges {m:?}"),
@@ -9414,10 +9444,12 @@ async fn push_sweeper(
     )))
 }
 
-/// Rust 로 옮긴 루프 수(wake·retention·mandate.idle·permission.expire·delegation.deadline·outbox.prune·projection·scheduled·
-/// automation·bg·push·stale·thread.status·thread.plan·bg.produce·plan.progress·memory.embed·delegation.stuck·failure.repeat = 19, `spawn_loops` 가 띄우는 순서) — 문지기 풀 크기. 한 루프는
-/// tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
-/// 루프를 더하면 같이 올린다.
+/// 문지기 풀 크기. 이 풀을 쓰는 루프는 22개다(`spawn_loops` 가 띄우는 순서: wake·plan.progress·memory.embed·retention·mandate.idle·
+/// permission.expire·delegation.deadline·delegation.stuck·stalled.work·failure.repeat·outbox.prune·provider.usage·projection·scheduled·
+/// automation·bg·push·stale·thread.status·thread.plan·memory.daily·bg.produce). `switch.trial` 은 요청용 쓰기 풀을 쓴다.
+/// 한 루프는 tick 동안 잠금 연결 하나를 쥐고(`projection` 은 저장소마다 long-poll 이라 오래 쥔다), 쉬는 연결은 [`LOOP_POOL_IDLE`] 뒤 닫힌다.
+/// 루프 수보다 작다 — 쓰기 역할의 연결 한도를 아끼려는 것이다. 자리를 10초([`loop_pool_options`]) 안에 못 얻은 루프는 그 회차를 건너뛴다.
+/// 올리려면 아래 표의 최대 연결 수가 역할 한도 안인지 먼저 본다.
 const LOOP_GATE_CONNECTIONS: u32 = 19;
 /// sweep 풀 크기.
 const LOOP_SWEEP_CONNECTIONS: u32 = 3;
@@ -9440,8 +9472,8 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 역할 | 몫 | 파드 1 | 파드 2 |
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
-/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 17 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 26 | 52 |
-/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 27 | 54 |
+/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 19 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 28 | 56 |
+/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 29 | 58 |
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·

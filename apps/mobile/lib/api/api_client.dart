@@ -10,6 +10,7 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'key_usage.dart';
 import 'provider_usage.dart';
 import 'setting_ask.dart';
 import 'thread_plan.dart';
@@ -894,9 +895,19 @@ class ApiClient {
   Future<ProviderUsage> providerUsage() async =>
       ProviderUsage.fromJson(_obj(await _send('GET', '/accounts/me/provider-usage')));
 
+  /// 붙어 있는 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만. 진행은 [providerUsage] 의 기기마다의 `refresh` 로 본다.
+  Future<UsageRefreshStart> refreshProviderUsage([List<String>? ids]) async => UsageRefreshStart.fromJson(_obj(
+      await _send('POST', '/accounts/me/provider-usage/refresh', body: ids == null ? null : {'operatorIds': ids})));
+
   /// 올리기 전 안내를 확인했다고 적는다 — 이 커뮤니티의 켜 둔 내 기기가 모두 올리기 시작한다.
   Future<void> confirmUsageNotice() =>
       _send('PUT', '/accounts/me/provider-usage/notice', body: {'confirmed': true});
+
+  /// 내 API 키별·모델별 토큰 사용량. 기능이 꺼진 서버는 null, 이 기능이 없는 옛 서버는 404 다.
+  Future<KeyUsage?> keyUsage(int days) async => KeyUsage.fromJson(await _send('GET', '/accounts/me/key-usage?days=$days'));
+
+  /// 내가 넣은 API 키. 값은 오지 않는다.
+  Future<List<ExecKey>> execKeys() async => ExecKey.listFrom(await _send('GET', '/exec/keys'));
 
   // ── 소켓 ──────────────────────────────────────────────────────────────
 
