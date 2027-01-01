@@ -68,6 +68,33 @@ export function useMcpLogins(): McpLogins {
   return { view, stale: last === 'failed', known: last === 'ok', reload };
 }
 
+/** 연결을 끊기 전에 묻는 창 — 외부 도구와 「지운 기기」가 같은 것을 연다. */
+export function DisconnectLogin({ tool, until, onClose, onDone }: { tool: ServerLoginTool; until?: string | null; onClose(): void; onDone(): void }) {
+  const t = useT();
+  const untilLabel = useUntilLabel();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true); setError(null);
+    try { await getController().api.disconnectMcpLogin(tool); onClose(); onDone(); }
+    catch (e) { setError(errorText(e, t)); setBusy(false); }
+  };
+  return (
+    <ConfirmDialog
+      title={t('mcpLogin.disconnectTitle', { tool })}
+      detail={until ? t('mcpLogin.disconnectBody', { tool, until: untilLabel(until) }) : t('mcpLogin.disconnectBodyNoTime', { tool })}
+      detailKind="note"
+      confirmLabel={t('mcpLogin.disconnect')}
+      cancelLabel={t('mcpServers.cancel')}
+      danger
+      busy={busy}
+      error={error}
+      onConfirm={() => void confirm()}
+      onCancel={onClose}
+    />
+  );
+}
+
 /** 오늘이면 시각만, 내일이면 「내일 …」, 그 뒤는 날짜까지. */
 export function useUntilLabel(): (iso: string) => string {
   const t = useT();
@@ -139,9 +166,8 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const confirm = async () => {
     setBusy(true); setAskError(null);
     try {
-      if (asking === 'disconnect') await getController().api.disconnectMcpLogin(tool);
-      else await getController().api.useMcpLogin(tool, false);
-      if (asking === 'stop' && undoFailed) { setUndoFailed(false); setError(null); }
+      await getController().api.useMcpLogin(tool, false);
+      if (undoFailed) { setUndoFailed(false); setError(null); }
       setAsking(null); reload();
     } catch (e) { setAskError(errorText(e, t)); }
     finally { setBusy(false); }
@@ -234,15 +260,14 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
           </span>
         )}
       </span>
-      {asking && (
+      {asking === 'disconnect' && <DisconnectLogin tool={tool} until={login?.until} onClose={() => setAsking(null)} onDone={reload} />}
+      {asking === 'stop' && (
         <ConfirmDialog
-          title={t(asking === 'disconnect' ? 'mcpLogin.disconnectTitle' : 'mcpLogin.stopTitle', { tool })}
-          detail={asking === 'stop' ? t('mcpLogin.stopBody', { tool })
-            : login?.until ? t('mcpLogin.disconnectBody', { tool, until: untilLabel(login.until) }) : t('mcpLogin.disconnectBodyNoTime', { tool })}
+          title={t('mcpLogin.stopTitle', { tool })}
+          detail={t('mcpLogin.stopBody', { tool })}
           detailKind="note"
-          confirmLabel={t(asking === 'disconnect' ? 'mcpLogin.disconnect' : 'mcpLogin.stop')}
+          confirmLabel={t('mcpLogin.stop')}
           cancelLabel={t('mcpServers.cancel')}
-          danger={asking === 'disconnect'}
           busy={busy}
           error={askError}
           onConfirm={() => void confirm()}

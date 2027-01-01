@@ -23,6 +23,7 @@ import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
 import { useMcpLogins } from './McpServerLogin';
+import { RemovedDevices } from './RemovedDevices';
 import { UploadSwitch } from './UploadSwitch';
 import { expandUsageNotice, useAllUsage } from './useAllUsage';
 import { DeviceWaitNote } from './DeviceWaitNote';
@@ -246,6 +247,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
 
   // ── 지우기 — 기기와 그 기기의 연결 줄. 둘 다 먼저 묻는다. ──────────────────
   const [removing, setRemoving] = useState<{ op: OperatorView } | { line: ExecCredentialRow } | null>(null);
+  /** 방금 지운 내 기기 — 「지운 기기」에 서면 그리로 내린다. */
+  const [justRemoved, setJustRemoved] = useState<string | null>(null);
+  const clearJustRemoved = useCallback(() => setJustRemoved(null), []);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const askRemove = (next: { op: OperatorView } | { line: ExecCredentialRow }) => { setRemoveError(null); setRemoving(next); };
@@ -253,7 +257,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     if (!removing) return;
     setRemoveError(null); setRemoveBusy(true);
     try {
-      if ('op' in removing) { await getController().revokeOperator(removing.op.id); reload(); reloadAgents(); }
+      if ('op' in removing) { await getController().revokeOperator(removing.op.id); setJustRemoved(removing.op.id); reload(); reloadAgents(); logins.reload(); }
       else { await getController().api.deleteExecCredential(removing.line.id); reloadLines(); }
       setRemoving(null);
     } catch (e) {
@@ -390,6 +394,8 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
             : others.map((op) => <DeviceRow key={op.id} {...rowProps(op)} onRemove={() => askRemove({ op })} />)}
         </SettingBox>
       )}
+
+      <RemovedDevices view={logins.view} justRemoved={justRemoved} onShown={clearJustRemoved} onChanged={logins.reload} />
 
       {confirmingAgain && (
         <ConfirmDialog

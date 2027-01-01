@@ -14,6 +14,20 @@ import { getExternalOpener } from './openExternal';
 export const SERVER_LOGIN_TOOLS = ['slack', 'jira'] as const;
 export type ServerLoginTool = (typeof SERVER_LOGIN_TOOLS)[number];
 
+/** 지운 기기가 받았던 호출용 토큰의 취소. `tries` 는 취소를 기다리는 동안만 있다. `loginEnded` = 그 로그인의 연결도 끊었다. */
+export interface RemovedToken { provider: string; state: 'wait' | 'done' | 'expired'; until: string; tries: number | null; loginEnded: boolean }
+
+/** 기다리는 사이 수명이 다했으면 만료로 본다 — 서버가 적기 전에도 이미 통하지 않는다. */
+export function tokenRevokeState(x: RemovedToken): 'waiting' | 'done' | 'expired' | 'failing' {
+  if (x.state !== 'wait') return x.state;
+  if (Date.parse(x.until) <= Date.now()) return 'expired';
+  return (x.tries ?? 0) > 0 ? 'failing' : 'waiting';
+}
+
+/** 지운 기기에서 아직 취소하지 못한 토큰 수. */
+export const unrevokedCount = (view: McpLoginsView | null): number =>
+  (view?.removed ?? []).flatMap((d) => d.tools).filter((x) => tokenRevokeState(x) === 'failing').length;
+
 export interface McpLoginsView {
   logins: { provider: string; state: 'ok' | 'relogin'; connectedAt: string; refreshedAt: string | null; refreshExpiresAt: string | null; until?: string | null }[];
   /** 서버 로그인으로 쓰기로 한 도구. */
@@ -22,6 +36,8 @@ export interface McpLoginsView {
   cleared: { provider: string; operatorId: string; accepted: boolean | null; at: string }[];
   /** 이 도구를 껐다가 다시 켜야 서버 로그인으로 쓸 수 있는 내 에이전트. */
   reenable?: { provider: string; agentId: string }[];
+  /** 토큰을 받은 적이 있는, 내가 지운 기기. 옛 서버는 주지 않는다. */
+  removed?: { operatorId: string; name: string; at: string; tools: RemovedToken[] }[];
   revokes: { provider: string; what: 'access' | 'refresh'; reason: string; operatorId: string | null; state: 'wait' | 'done' | 'refused' | 'expired'; until: string; tries: number }[];
 }
 
