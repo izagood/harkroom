@@ -51,7 +51,7 @@ async fn env() -> Option<Env> {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
-        // 시험용 쓰기 역할은 연결이 8개까지다(`db-test-runner.sh`). 풀이 그보다 크면 한꺼번에 쓸 때 멈춘다.
+        // 시험용 쓰기 역할은 연결이 12개까지다(`db-test-runner.sh`). 풀이 그보다 크면 한꺼번에 쓸 때 멈춘다.
         Ok(w) => sqlx::postgres::PgPoolOptions::new()
             .max_connections(6)
             .connect(&w)
