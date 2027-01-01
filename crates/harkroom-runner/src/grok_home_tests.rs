@@ -25,7 +25,7 @@ impl Dir {
             mcp_config_path: self.0.join("mcp.json"),
             login_dir: self.0.join("login"),
             base_path: Some(self.0.join("bin").to_string_lossy().into_owned()),
-            user_home: self.0.clone(),
+            user_home: self.0.join("home"),
         }
     }
 }
@@ -53,6 +53,7 @@ fn config_closes_other_vendors_and_models_in_every_home() {
         }
         assert!(t.contains("allowed_models = [\"grok-*\"]"));
         assert!(t.contains("prompt_suggestions = false"));
+        assert!(t.contains("[claude_compat]\nimported = true\n"));
         assert_eq!(
             t.contains("env_key = \"HARKROOM_GROK_LANE_KEY\""),
             l.is_some()
@@ -140,7 +141,7 @@ fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
     };
     for lane in [false, true] {
         let g = d.prep(lane);
-        let own = d.0.join(harkroom_accounts::GROK_BIN_DIR);
+        let own = d.0.join("home").join(harkroom_accounts::GROK_BIN_DIR);
         let _ = std::fs::remove_dir_all(&own);
         put(d.0.join("bin"), "grok 1.4.2 (abc)");
         assert_eq!(g.check_version(), Err(GROK_VERSION_REFUSED.to_string()));
@@ -148,4 +149,73 @@ fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
         assert_eq!(g.check_version(), Ok(()));
     }
     assert_eq!(version_gate(None), Ok(()), "못 읽었으면 막지 않는다");
+}
+
+#[test]
+fn project_config_stops_every_home_before_anything_is_written() {
+    let d = Dir::new("proj");
+    let repo = d.0.join("repo");
+    let ws = repo.join("sub");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let home = d.0.join("home");
+    assert!(!has_project_config(&ws, &home));
+    for at in [&ws, &repo] {
+        let g = at.join(".grok");
+        std::fs::create_dir_all(&g).unwrap();
+        assert!(!has_project_config(&ws, &home), "빈 폴더");
+        std::fs::write(g.join("config.toml"), "").unwrap();
+        for lane in [false, true] {
+            let p = d.prep(lane);
+            let e = p.ensure(&p.home, &ws, None).unwrap_err();
+            assert_eq!(e, PROJECT_CONFIG_CODE);
+            assert!(!p.home.exists());
+        }
+        std::fs::remove_dir_all(&g).unwrap();
+        // 폴더가 아니어도(링크·파일) 걸린다.
+        std::fs::write(&g, "").unwrap();
+        assert!(has_project_config(&ws, &home));
+        std::fs::remove_file(&g).unwrap();
+    }
+    assert!(has_project_config(&d.0.join("gone"), &home));
+}
+
+#[test]
+fn person_home_counts_only_when_it_is_the_project() {
+    let d = Dir::new("homeproj");
+    let home = d.0.join("home");
+    let ws = home.join("a/ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(home.join(".grok/runtime")).unwrap();
+    std::fs::create_dir_all(home.join(".git")).unwrap();
+    assert!(!has_project_config(&ws, &home), "runtime 만 있다");
+    std::fs::write(home.join(".grok/config.toml"), "").unwrap();
+    assert!(has_project_config(&ws, &home), "git 뿌리가 홈이다");
+    std::fs::create_dir_all(ws.join(".git")).unwrap();
+    assert!(!has_project_config(&ws, &home), "git 뿌리가 홈 아래다");
+    std::fs::remove_dir_all(home.join(".git")).unwrap();
+    std::fs::remove_dir_all(ws.join(".git")).unwrap();
+    assert!(!has_project_config(&ws, &home), "git 이 없다");
+    assert!(has_project_config(&home, &home), "홈이 작업 폴더다");
+}
+
+#[test]
+fn trust_covers_the_git_root_and_the_main_checkout() {
+    let d = Dir::new("trust");
+    let ws = d.0.join("repo/sub");
+    std::fs::create_dir_all(&ws).unwrap();
+    let link = d.0.join("main/.git/worktrees/repo");
+    std::fs::create_dir_all(&link).unwrap();
+    std::fs::write(link.join("commondir"), "../..\n").unwrap();
+    let text = format!("gitdir: {}\n", link.display());
+    std::fs::write(d.0.join("repo/.git"), text).unwrap();
+    let p = d.prep(false);
+    for _ in 0..2 {
+        p.ensure(&p.home, &ws, None).unwrap();
+    }
+    let trust = std::fs::read_to_string(p.home.join("trusted_folders.toml")).unwrap();
+    assert_eq!(trust.matches("trusted = true").count(), 3);
+    for f in [ws.clone(), d.0.join("repo"), d.0.join("main")] {
+        assert!(trust.contains(&format!("[folders.{}]\n", q(f.to_str().unwrap()))));
+    }
 }

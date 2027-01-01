@@ -11,12 +11,20 @@
 //! - `allowed_models = ["grok-*"]` — 구독 연결에서 다른 회사 모델로 돌지 않게.
 //! - `prompt_suggestions = false` — 답이 끝나면 입력칸에 다음 입력 제안이 떠서 우리 글과 섞인다.
 //! - 턴 열쇠는 값이 아니라 `${이름}` 으로 적는다. grok 은 MCP 자식에 제 env 를 물려주지 않고 이 칸만 푼다.
+//! - `[claude_compat] imported = true` — 저장소의 `.mcp.json` 을 읽지 않게 하는 공식 표지(2.0.31 실측). MCP 는 오퍼레이터가 준 것만 쓴다.
+//!
+//! 작업 폴더의 `.grok` 은 끄는 설정이 없어, 있으면 띄우지 않는다([`has_project_config`]).
 //!
 //! 작업 폴더 신뢰는 `trusted_folders.toml` 에 미리 적는다(적지 않으면 확인창이 입력칸을 덮는다).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 
 use crate::pool_login::PoolPrepError;
 use crate::turn_files::write_private;
@@ -51,6 +59,7 @@ pub struct GrokPrep {
     pub login_dir: PathBuf,
     /// 러너가 물려받은 PATH 와 사람 홈 — 띄울 `grok` 의 판을 물을 때 쓴다.
     pub base_path: Option<String>,
+    /// 사람 홈 — 그 안의 `.grok` 은 프로젝트 설정이 아니다.
     pub user_home: PathBuf,
 }
 
@@ -100,6 +109,7 @@ pub fn config_toml(mcp: &Map<String, Value>, lane: Option<&GrokLane<'_>>) -> Str
         ));
     }
     out.push_str("\n[compat.codex]\nskills = false\nhooks = false\n");
+    out.push_str("\n[claude_compat]\nimported = true\n");
     if let Some(l) = lane {
         out.push_str(&format!(
             "\n[model.{}]\nmodel = {}\nbase_url = {}\nenv_key = {}\n",
@@ -146,19 +156,77 @@ pub fn config_toml(mcp: &Map<String, Value>, lane: Option<&GrokLane<'_>>) -> Str
     out
 }
 
-/// 작업 폴더 하나를 믿는 장부 전문. 이 홈은 러너 것이라 그 턴의 폴더만 적는다.
-fn trust_toml(workspace: &Path) -> std::io::Result<String> {
+const PROJECT_DIR: &str = ".grok";
+/// [`GrokPrep::ensure`] 가 작업 폴더의 `.grok` 때문에 멈췄을 때의 코드.
+pub const PROJECT_CONFIG_CODE: &str = "grok_project_config";
+/// 사람에게 보이는 까닭. 경로는 싣지 않는다.
+pub const PROJECT_CONFIG_NOTICE: &str = "작업 폴더나 그 위 폴더에 .grok 폴더가 있어 Grok 을 띄우지 않았다 — 하크룸은 저장소에 든 Grok 설정을 쓰지 않는다. \
+     그 폴더를 치우거나 다른 하네스로 바꾼 뒤 다시 불러야 한다";
+
+/// grok 이 프로젝트 설정으로 읽을 수 있는 `.grok` 이 작업 폴더나 그 위에 있는가. grok 은 작업 폴더에서 git 뿌리까지 거슬러 읽는다
+/// (2.0.31 실측) — 뿌리를 잘못 짚어도 새지 않게 맨 위까지 본다. 못 읽으면 있는 것으로 본다.
+///
+/// 사람 홈의 `.grok` 은 홈이 작업 폴더이거나 git 뿌리가 홈 이상일 때만 본다. grok 이 스스로 쓰는 `runtime` 은 설정이 아니다.
+pub fn has_project_config(workspace: &Path, user_home: &Path) -> bool {
+    let Ok(ws) = std::fs::canonicalize(workspace) else {
+        return true;
+    };
+    let home = std::fs::canonicalize(user_home).unwrap_or_else(|_| user_home.to_path_buf());
+    let git_root = git_root(&ws);
+    ws.ancestors().any(|d| {
+        let at_home = d == home;
+        if at_home && d != ws && !git_root.is_some_and(|g| home.starts_with(g)) {
+            return false;
+        }
+        let p = d.join(PROJECT_DIR);
+        match std::fs::symlink_metadata(&p) {
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            // 빈 폴더는 없는 것과 같다.
+            Ok(m) if m.is_dir() => std::fs::read_dir(&p).map_or(true, |mut names| {
+                names.any(|n| !n.is_ok_and(|n| at_home && n.file_name() == "runtime"))
+            }),
+            Ok(_) => true,
+        }
+    })
+}
+
+/// 가장 가까운 git 뿌리(`.git` 이 폴더든 파일이든).
+fn git_root(real_ws: &Path) -> Option<&Path> {
+    real_ws
+        .ancestors()
+        .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+}
+
+/// git worktree 의 본 저장소 폴더. worktree 가 아니면(폴더 `.git`·하위 모듈·맨 저장소) `None`.
+fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
+}
+
+/// 이 턴의 폴더를 믿는 장부의 줄들 — (머리줄, 줄 전체). 저장소의 하위 폴더에서 띄우면 grok 은 git 뿌리를, worktree 에서 띄우면
+/// 본 저장소를 묻는다(2.0.31 실측) — 함께 적지 않으면 확인창이 입력칸을 덮는다. 본 저장소의 설정을 읽지는 않는다.
+fn trust_rows(workspace: &Path) -> std::io::Result<Vec<(String, String)>> {
     let real = std::fs::canonicalize(workspace)?;
-    let real = real
-        .to_str()
-        .ok_or_else(|| std::io::Error::other("작업 폴더 이름이 UTF-8 이 아니다"))?;
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    Ok(format!(
-        "[folders.{}]\ntrusted = true\ndecided_at = {at}\n",
-        q(real)
-    ))
+    let root = git_root(&real);
+    let main = root.and_then(main_checkout);
+    std::iter::once(real.as_path())
+        .chain(root.filter(|r| *r != real))
+        .chain(main.as_deref())
+        .map(|d| {
+            let d = d
+                .to_str()
+                .ok_or_else(|| std::io::Error::other("작업 폴더 이름이 UTF-8 이 아니다"))?;
+            let head = format!("[folders.{}]", q(d));
+            let row = format!("{head}\ntrusted = true\ndecided_at = {at}\n");
+            Ok((head, row))
+        })
+        .collect()
 }
 
 /// 못 쓰는 판일 때 사람이 보는 문장.
@@ -235,6 +303,9 @@ impl GrokPrep {
         workspace: &Path,
         lane: Option<&GrokLane<'_>>,
     ) -> Result<(), String> {
+        if has_project_config(workspace, &self.user_home) {
+            return Err(PROJECT_CONFIG_CODE.into());
+        }
         let io = |e: std::io::Error| format!("grok 홈: {}", e.kind());
         harkroom_os::privfs::create_dir_all_private(home).map_err(io)?;
         let login = home.join(LOGIN_FILE);
@@ -249,19 +320,23 @@ impl GrokPrep {
                 if linked.is_ok() {
                     std::fs::remove_file(&login).map_err(io)?;
                 }
-                std::os::unix::fs::symlink(&src, &login).map_err(io)?;
+                symlink(&src, &login).map_err(io)?;
             }
         }
         let mcp = crate::turn_files::read_mcp_servers(&self.mcp_config_path)
             .map_err(|e| format!("MCP 표를 읽지 못했다: {e}"))?;
         write_private(&home.join("config.toml"), &config_toml(&mcp, lane)).map_err(io)?;
-        let trust = trust_toml(workspace).map_err(io)?;
+        let rows = trust_rows(workspace).map_err(io)?;
         let path = home.join("trusted_folders.toml");
         // 같은 계정 홈을 여러 스레드가 함께 쓴다 — 다른 폴더의 줄은 남긴다.
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let head = trust.lines().next().unwrap_or_default();
-        if !old.lines().any(|l| l == head) {
-            write_private(&path, &format!("{old}{trust}")).map_err(io)?;
+        let new: String = rows
+            .into_iter()
+            .filter(|(head, _)| !old.lines().any(|l| l == head))
+            .map(|(_, row)| row)
+            .collect();
+        if !new.is_empty() {
+            write_private(&path, &format!("{old}{new}")).map_err(io)?;
         }
         Ok(())
     }

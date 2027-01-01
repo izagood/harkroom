@@ -184,6 +184,10 @@ pub fn attempt_pty_options(
         if let Some(ms) = facts.ready_min_ms {
             i.ready_min_ms = ms;
         }
+        // grok 의 준비 표시(토큰 수)는 화면 맨 위에 있다.
+        if crate::adapter::uses_grok_home(harness) {
+            i.ready_scan_bytes = crate::pty_turn::FULL_SCREEN_SCAN_BYTES;
+        }
         // 사람을 부를 수 있다(정본 `onAttention: callHuman`) — 준비 대기가 확인 창·선택 화면에서 실패로 접히지 않고 사람을 부른다.
         i.attention = true;
         // 주입이 먹혔는지 잰다(정본 `confirmDelivery`, 기본 `withinMs` 15초) — 증거는 `MarkerSink::confirm` 이 답한다.
@@ -1636,6 +1640,19 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             omp_thread_ready: omp_thread.is_some(),
             sandbox_missing: crate::lane_sandbox::lane_sandbox_missing(self.harness),
         });
+        // API 키 턴은 키를 받기 전 판정(`workspace_protected`)이 같은 것을 본다. 여기서는 사람이 읽을 까닭을 남기고 접는다.
+        if self.grok_attempt.as_ref().is_some_and(|g| {
+            !g.lane
+                && crate::grok_home::has_project_config(
+                    Path::new(&prepared.session.rec.workspace_dir),
+                    &g.user_home,
+                )
+        }) {
+            return Err(AttemptError {
+                message: crate::grok_home::PROJECT_CONFIG_NOTICE.to_string(),
+                ..AttemptError::default()
+            });
+        }
         self.prompt_file = Some(file.clone());
         self.cur = Some(Current {
             account: acc,

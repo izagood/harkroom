@@ -32,6 +32,9 @@ use crate::pty_proc::{
 };
 use crate::pty_record::PtyRecorder;
 
+/// 색까지 담은 화면 한 장이 들어가는 크기.
+pub const FULL_SCREEN_SCAN_BYTES: usize = 64 * 1024;
+
 /// bracketed paste 시작·끝 표식.
 const PASTE_START: &str = "\u{1b}[200~";
 const PASTE_END: &str = "\u{1b}[201~";
@@ -60,6 +63,9 @@ pub struct ConfirmDelivery {
 pub struct InjectPrompt {
     pub text: String,
     pub ready_pattern: Option<Regex>,
+    /// 준비 표시를 찾을 마지막 바이트 수. 표시가 화면 위쪽에 있는 하네스는 [`TAIL_CAP_BYTES`] 로는 모자란다 — 이어가기 때 그 아래에
+    /// 지난 대화가 한꺼번에 그려져 표시가 밀려난다. 준비를 처음 보는 데만 쓰고 다른 판정은 [`PromptInjector::tail_text`] 를 본다.
+    pub ready_scan_bytes: usize,
     pub gate_pattern: Option<Regex>,
     pub ready_timeout_ms: u64,
     pub ready_quiet_ms: u64,
@@ -89,6 +95,7 @@ impl Default for InjectPrompt {
         Self {
             text: String::new(),
             ready_pattern: None,
+            ready_scan_bytes: TAIL_CAP_BYTES,
             gate_pattern: None,
             ready_timeout_ms: 60_000,
             ready_quiet_ms: 300,
@@ -167,6 +174,7 @@ struct Pasted {
 pub struct PromptInjector {
     opts: InjectPrompt,
     tail: RingBuffer,
+    ready_scan: RingBuffer,
     settled: bool,
     injected: bool,
     wait_for_done: bool,
@@ -193,6 +201,7 @@ impl PromptInjector {
             ready_deadline: Some(opts.ready_timeout_ms),
             waiting_next: (!opts.attention).then_some(waiting_period),
             wait_for_done: opts.wait_for.is_none(),
+            ready_scan: RingBuffer::new(opts.ready_scan_bytes),
             opts,
             tail: RingBuffer::new(TAIL_CAP_BYTES),
             settled: false,
@@ -269,7 +278,9 @@ impl PromptInjector {
                 self.gate_blocked = true;
                 out.push(Action::Attention(screen.clone(), AttentionKind::Startup));
             }
-            if looks_ready_for_prompt(&screen, self.opts.ready_pattern.as_ref()) {
+            self.ready_scan.push(chunk);
+            let drawn = decode_tail_text(&self.ready_scan.snapshot());
+            if looks_ready_for_prompt(&drawn, self.opts.ready_pattern.as_ref()) {
                 let seen = *self.ready_seen_at.get_or_insert(now);
                 if now.saturating_sub(seen) >= self.opts.ready_quiet_max_ms {
                     self.inject(now, hooks, &mut out);
