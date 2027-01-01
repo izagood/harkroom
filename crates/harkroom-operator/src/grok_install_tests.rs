@@ -69,6 +69,7 @@ fn files(g: &GrokInstall) -> Vec<String> {
     v
 }
 
+#[cfg(unix)]
 #[test]
 fn installs_only_into_the_harkroom_folder() {
     use std::os::unix::fs::PermissionsExt;

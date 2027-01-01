@@ -132,6 +132,7 @@ fn only_xai_models_pass() {
 }
 
 /// 진짜 실행 파일로 묻는다 — PATH 의 1.x 는 막고, 하크룸이 받은 2.x 가 있으면 그것이 먼저다.
+#[cfg(unix)]
 #[test]
 fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
     use std::os::unix::fs::PermissionsExt;
