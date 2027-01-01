@@ -268,8 +268,20 @@ GitHub 의 `mergeStateStatus: UNSTABLE` 은 「초록이 아닌 체크가 있지
 - force 는 없다 — 인자는 둘뿐이고 refspec 에 `+` 를 붙이지 않는다. 되감긴 브랜치는 `rejected_non_fast_forward`.
 - 출력은 JSON 한 줄(`pushed`·`exit`·`head`·`error.code`).
 - 올린 뒤에는 오퍼레이터가 그 push 를 서버에 적는다(`POST /agent/pushes`, 표 `work_push`): 저장소·브랜치·head 와, 서버가 턴 임대에서 읽은
-  시킨 사람·뿌리 스레드. **기록일 뿐 판정에 쓰지 않는다.** 적었는지는 출력의 `workRecorded` 이고, 못 적어도 push 는 된 것이다. 원격이 이미 그
-  head 면(`upToDate`) 적지 않는다. 래퍼를 거치지 않은 push 는 남지 않는다.
+  시킨 사람·뿌리 스레드, GitHub 이 말한 올린 시각(`remoteAt`, 못 읽으면 비움). 「시킨 일의 머지」(아래)를 켰을 때만 판정에 쓴다.
+  적었는지는 출력의 `workRecorded` 이고, 못 적어도 push 는 된 것이다. 원격이 이미 그 head 여도(`upToDate`) 적는다. 래퍼를 거치지 않은 push 는 남지 않는다.
+
+## 시킨 일의 머지 (기본 꺼짐)
+
+`HARKROOM_MERGE_ASKED_OWNERS`(소유자 계정 id 를 쉼표로)에 적힌 소유자가 **자기 에이전트에게** 시킨 일은, 맞는 머지 줄이 없어도 아래가 모두 맞으면
+카드 없이 머지한다. 값이 없거나 한 칸이라도 꼴이 틀리면 꺼짐이다. 줄이 있어 통과하던 머지는 그대로다(`core/merge_asked_judge.rs`).
+
+- 일·시킨 사람·소유자·위임장이 모두 살아 있고, 그 저장소의 머지 줄을 거둔 적이 없다.
+- 그 일의 턴이 이 브랜치에 바로 이 head 를 올렸거나(위 push 기록), 시킨 사람이 하루 안의 글에 저장소와 PR 번호를 적어 머지하라고 했다.
+- 포크가 아니다. 공개 저장소면 이 head 의 `security` OK 기록(`review.record`)이 있다.
+- 시킨 사람이 그 스레드에서 머지하지 말라고 하지 않았다.
+
+하나라도 모르거나 어긋나면 지금처럼 카드다. CI 조건은 그대로 본다. 허락의 근거는 감사 `repo.merge.checked` 의 `viaAsked`·`work.asked` 에 남는다.
 
 ## 한계
 

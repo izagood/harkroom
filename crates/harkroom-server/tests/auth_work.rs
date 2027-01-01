@@ -7480,6 +7480,7 @@ async fn a_push_is_tied_to_who_asked_and_the_root_thread() {
             repo: "O/R".into(),
             branch: "feat/x".into(),
             head_sha: head.to_string().repeat(40),
+            remote_at: None,
         };
         note(&x.pool, &who.id, &x.operator, &b).await.unwrap()
     };
@@ -7714,6 +7715,355 @@ async fn a_merge_is_also_recorded_as_asked_work() {
     state("delivered").await;
     step(&h3, "human_post").await;
     assert_eq!(ask(&l6, &m6, at.0, at.1).await["closed"], Value::Null);
+}
+
+/// 시킨 일의 머지를 줄 없이 보는 판정의 도우미.
+impl World {
+    /// 그 임대의 push 한 줄 — GitHub 의 시각은 임대가 선 때에서 `after` 초 뒤(비우면 모름).
+    async fn pushed_at(&self, lease: &str, branch: &str, sha: &str, after: Option<i32>) {
+        let after = after.map(|a| a.to_string()).unwrap_or_default();
+        self.run(
+            "insert into work_push(lease_id, agent_account_id, work_id, root_work_id, requester_account_id, root_thread_id, scope, branch, head_sha, pushed_at, remote_at) \
+             select l.id, l.agent_id, k.id, r.id, r.requester_account_id, r.thread_root_id, 'repo:o/r', $2, $3, clock_timestamp(), \
+                    l.created_at + make_interval(secs => nullif($4, '')::int) \
+               from secret_turn_lease l left join auth_work k on k.id = l.auth_work_id left join auth_work r on r.id = k.root_id where l.id = $1::uuid",
+            &[lease, branch, sha, &after],
+        )
+        .await;
+    }
+
+    async fn origin(&self, cause: &str, origin: &str) {
+        self.run(
+            "update wake set origin = $2 where message_id = $1::uuid and state <> 'canceled'",
+            &[cause, origin],
+        )
+        .await;
+    }
+
+    /// 비공개 저장소의 `branch` 에서 온 PR 로 판정한다 — 허락이면 근거, 아니면 닫은 까닭.
+    async fn asked(&self, who: &Account, lease: &str, branch: &str) -> String {
+        self.asked_as(who, lease, |a| a.head_ref = Some(branch))
+            .await
+    }
+
+    async fn asked_as<'a>(
+        &self,
+        who: &'a Account,
+        lease: &'a str,
+        set: impl FnOnce(&mut harkroom_server::core::merge_asked_judge::Ask<'a>),
+    ) -> String {
+        use harkroom_server::core::{mandate_line_match::MergeAction, merge_asked_judge as j};
+        const ACTION: MergeAction<'static> = MergeAction {
+            repo: "O/R",
+            pr: Some(7),
+            head: Some(HEAD),
+            gh_user: Some("bot"),
+            ci_override: false,
+        };
+        let mut ask = j::Ask {
+            agent: &who.id,
+            lease,
+            action: &ACTION,
+            head_ref: Some("feat/x"),
+            cross_repo: Some(false),
+            private: Some(true),
+            base_ref: Some("main"),
+        };
+        set(&mut ask);
+        let gates = harkroom_server::core::review_verdict::Gates::parse(Some(&format!(
+            "security={},{}",
+            self.b.0.id, self.bot.id
+        )));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let got = j::judge(&self.pool, &ask, &[self.a.0.id.clone()], &gates, now).await;
+        match got.closed {
+            Some(c) => c.into(),
+            None => got.via.unwrap().into(),
+        }
+    }
+}
+
+/// 켜도 줄로 통과하던 머지는 그대로이고, 줄이 없어 닫히던 것만 이어서 본다. 다른 소유자의 일과 다른 까닭으로 닫힌 것은 그대로 닫힌다.
+#[tokio::test]
+async fn asked_work_opens_only_what_had_no_line() {
+    use harkroom_server::core::{merge_asked_judge, merge_checks, merge_work_judge};
+    let Some(x) = world().await else { return };
+    merge_work_judge::enable(x.pool.clone());
+    let facts = async |lease: &str, branch: &str| {
+        x.merges(&x.bot, lease).await;
+        let o = json!({ "leaseId": lease, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": HEAD,
+            "headRef": branch, "crossRepo": false, "private": true, "baseRef": "main" });
+        let r = merge_checks::decide_with_all_pools(&x.pool, &x.bot.id, &x.operator, &o)
+            .await
+            .unwrap()
+            .expect("not answered");
+        let s = r.status().as_u16();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (s, serde_json::from_slice::<Value>(&b).unwrap())
+    };
+    let (head, work, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    assert_eq!(facts(&l, "feat/x").await.0, 403, "off");
+    x.open_line(&head, "{}", "button").await;
+    let (s, off) = facts(&l, "feat/x").await;
+    assert_eq!(s, 200);
+
+    merge_asked_judge::enable(vec![x.a.0.id.clone()]);
+    let (s, on) = facts(&l, "feat/x").await;
+    assert_eq!((s, &on), (200, &off), "the line still decides");
+    assert!(on["mandateLine"].is_object() && on.get("viaAsked").is_none());
+    x.run("delete from mandate_line", &[]).await;
+
+    let (s, b) = facts(&l, "feat/x").await;
+    assert_eq!((s, &b["viaAsked"]), (200, &json!("pushed")), "{b}");
+    assert_eq!(b["grantedBy"], json!(x.a.0.id));
+    assert_eq!(facts(&l, "feat/y").await.0, 403);
+    // 오퍼레이터가 PR 의 사실을 싣지 않으면 닫는다.
+    let (s, d) = x.merges(&x.bot, &l).await;
+    assert_eq!(
+        (s, &d["work"]["closed"], &d["work"]["asked"]["closed"]),
+        (403, &json!("no_line"), &json!("source_unknown")),
+        "{d}"
+    );
+    x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&work, &x.a.0.id]).await;
+    assert_eq!(facts(&l, "feat/x").await.0, 403);
+    x.end(&l).await;
+
+    // B 가 시킨 일 — 소유자가 시킨 것이 아니다.
+    let (_, _, lb) = x.started(&x.b, None).await;
+    x.pushed_at(&lb, "feat/b", HEAD, Some(1)).await;
+    assert_eq!(facts(&lb, "feat/b").await.0, 403);
+}
+
+/// 올린 head 가 근거가 되는 때: 저장소·브랜치·head 와 묶음이 같고, GitHub 의 시각이 그 턴 뒤이고, 다른 묶음이 먼저 적지 않았고, 올린 일이 살아 있다.
+#[tokio::test]
+async fn a_pushed_head_counts_only_for_the_turn_that_pushed_it() {
+    let Some(x) = world().await else { return };
+    let (head, w1, l1) = x.started(&x.a, None).await;
+    for (branch, after) in [("early", Some(-5)), ("unknown", None)] {
+        x.pushed_at(&l1, branch, HEAD, after).await;
+        assert_eq!(x.asked(&x.bot, &l1, branch).await, "not_ours", "{branch}");
+    }
+    // 시각 없이 적힌 뒤 시각이 실려 오면 그때부터 근거다.
+    x.pushed_at(&l1, "unknown", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l1, "unknown").await, "pushed");
+    x.pushed_at(&l1, "old", &"b".repeat(40), Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l1, "old").await, "not_ours");
+    x.pushed_at(&l1, "ours", HEAD, Some(1)).await;
+    x.pushed_at(&l1, "late", HEAD, Some(1)).await;
+    for (cross, want) in [(Some(true), "fork"), (None, "source_unknown")] {
+        let got = x
+            .asked_as(&x.bot, &l1, |a| {
+                a.head_ref = Some("ours");
+                a.cross_repo = cross;
+            })
+            .await;
+        assert_eq!(got, want);
+    }
+    x.end(&l1).await;
+
+    // 다른 사람의 일이 먼저 적었으면 닫고, 나중에 적었으면 그대로다.
+    let (_, _, lb) = x.started(&x.b, Some(&head)).await;
+    x.pushed_at(&lb, "theirs", HEAD, Some(1)).await;
+    x.pushed_at(&lb, "late", HEAD, Some(1)).await;
+    x.end(&lb).await;
+    let (m2, _, l2) = x.started(&x.a, Some(&head)).await;
+    x.pushed_at(&l2, "theirs", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l2, "theirs").await, "pushed_elsewhere");
+    for branch in ["ours", "late"] {
+        assert_eq!(x.asked(&x.bot, &l2, branch).await, "pushed", "{branch}");
+    }
+    // 올린 일이 멈췄으면 세지 않는다.
+    x.run("update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid", &[&w1, &x.a.0.id]).await;
+    assert_eq!(x.asked(&x.bot, &l2, "ours").await, "push_canceled");
+
+    // 거둔 줄, 다른 계정을 정한 줄, 쉰 위임장.
+    x.pushed_at(&l2, "now", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l2, "now").await, "pushed");
+    let line = x.open_line(&head, r#"{"ghUser":"other"}"#, "button").await;
+    assert_eq!(x.asked(&x.bot, &l2, "now").await, "gh_user");
+    x.run(
+        "update mandate_line set revoked_at = now() where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert_eq!(x.asked(&x.bot, &l2, "now").await, "line_revoked");
+    x.run("delete from mandate_line", &[]).await;
+    x.run(
+        "update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' \
+          where root_message_id = $1::uuid and ended_at is null",
+        &[&head],
+    )
+    .await;
+    assert_eq!(x.asked(&x.bot, &l2, "now").await, "mandate_idle");
+    x.run(
+        "update mandate set last_activity_at = now() where root_message_id = $1::uuid and ended_at is null",
+        &[&head],
+    )
+    .await;
+
+    // 하지 말라는 말은 올린 것도 막는다.
+    x.say(&x.a, Some(&head), "@aw-bot 머지는 하지 마").await;
+    assert_eq!(x.asked(&x.bot, &l2, "now").await, "told_not");
+    assert_eq!(x.work(&m2, &x.bot.id).await.unwrap().1, x.a.0.id);
+}
+
+/// 계획 단계 카드의 답으로 깬 턴과 거기서 예약·위임으로 이어진 턴은 근거가 아니다. 그 앞에 돈 턴과 사람이 새로 시킨 턴은 근거다.
+#[tokio::test]
+async fn what_follows_a_step_answer_does_not_count() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, w1, l1) = x.started(&x.a, None).await;
+    x.pushed_at(&l1, "before", HEAD, Some(1)).await;
+    x.end(&l1).await;
+    let same_work = async |origin: &str| {
+        let (m, _, l) = x.started(&x.a, Some(&head)).await;
+        x.origin(&m, origin).await;
+        x.run(
+            "update secret_turn_lease set auth_work_id = $2::uuid where id = $1::uuid",
+            &[&l, &w1],
+        )
+        .await;
+        (m, l)
+    };
+    let (m2, l2) = same_work("ask_step").await;
+    x.pushed_at(&l2, "answer", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l2, "answer").await, "step_answer");
+    let given = x
+        .call(&x.bot, Some(&m2), &x.ch, &head, "aw-second", "report")
+        .await;
+    x.end(&l2).await;
+    let ls = x.lease_of(&second, &given).await;
+    x.pushed_at(&ls, "given", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&second, &ls, "given").await, "step_answer");
+    x.end(&ls).await;
+    let (_, l3) = same_work("scheduled").await;
+    x.pushed_at(&l3, "later", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l3, "later").await, "step_answer");
+    x.end(&l3).await;
+
+    let (_, _, l4) = x.started(&x.a, Some(&head)).await;
+    for (branch, want) in [
+        ("before", "pushed"),
+        ("answer", "push_step_answer"),
+        ("given", "push_step_answer"),
+        ("later", "push_step_answer"),
+    ] {
+        assert_eq!(x.asked(&x.bot, &l4, branch).await, want, "{branch}");
+    }
+}
+
+/// 콕 집은 글이 근거가 되는 때: 시킨 사람이 하루 안에 쓰고 고치지 않은 글이고, 브랜치를 다른 묶음과 나눠 쓰지 않고, 이어 부른 턴이 아니다.
+#[tokio::test]
+async fn a_named_merge_counts_only_from_a_fresh_untouched_post() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l0) = x.started(&x.a, None).await;
+    x.end(&l0).await;
+    x.say(&x.b, Some(&head), "@aw-bot o/r#7 머지해").await;
+    let m = x.say(&x.a, Some(&head), "@aw-bot #7 머지해").await;
+    let l = x.lease(&m).await;
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "not_ours");
+    let named = x.say(&x.a, Some(&head), "@aw-bot o/r#7 머지해").await;
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "named");
+    assert_eq!(
+        x.asked_as(&x.bot, &l, |a| a.cross_repo = Some(true)).await,
+        "fork"
+    );
+
+    for (off, on) in [
+        (
+            "update message set edited_at = now() + interval '1 second' where id = $1::uuid",
+            "update message set edited_at = null where id = $1::uuid",
+        ),
+        (
+            "update auth_work set created_at = created_at - interval '25 hours' where source_message_id = $1::uuid",
+            "update auth_work set created_at = created_at + interval '25 hours' where source_message_id = $1::uuid",
+        ),
+        (
+            "update wake set origin = 'plan_start' where message_id = $1::uuid",
+            "update wake set origin = 'human_reply' where message_id = $1::uuid",
+        ),
+    ] {
+        x.run(off, &[&named]).await;
+        assert_eq!(x.asked(&x.bot, &l, "z").await, "not_ours", "{off}");
+        x.run(on, &[&named]).await;
+        assert_eq!(x.asked(&x.bot, &l, "z").await, "named", "{on}");
+    }
+
+    // 넘겨받은 에이전트도 같은 글을 쓴다.
+    let given = x
+        .call(&x.bot, Some(&m), &x.ch, &head, "aw-second", "report")
+        .await;
+    let ls = x.lease_of(&second, &given).await;
+    assert_eq!(x.asked(&second, &ls, "z").await, "named");
+
+    for origin in ["objective_loop", "agent_call"] {
+        x.origin(&m, origin).await;
+        assert_eq!(x.asked(&x.bot, &l, "z").await, "resumed", "{origin}");
+    }
+    // 목적 다시 알림으로 이은 턴은, 시킨 뒤에 끝난 위임장이 있으면 통째로 닫는다.
+    x.origin(&m, "objective_loop").await;
+    x.pushed_at(&l, "mine", HEAD, Some(1)).await;
+    assert_eq!(x.asked(&x.bot, &l, "mine").await, "pushed");
+    x.run(
+        "insert into mandate (owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id, ended_at) \
+         select owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id, now() \
+           from mandate where root_message_id = $1::uuid and ended_at is null",
+        &[&head],
+    )
+    .await;
+    assert_ne!(x.asked(&x.bot, &l, "mine").await, "pushed");
+    x.run("delete from mandate where ended_at is not null", &[])
+        .await;
+    x.origin(&m, "human_reply").await;
+
+    x.run(
+        "insert into work_push(lease_id, agent_account_id, scope, branch, head_sha) select id, agent_id, 'repo:o/r', 'z', $2 from secret_turn_lease where id = $1::uuid",
+        &[&l0, &"c".repeat(40)],
+    )
+    .await;
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "branch_shared");
+}
+
+/// 공개이거나 비공개인지 모르는 저장소는, 이 head·이 대상 브랜치의 살아 있는 OK 기록이 있어야 한다. 머지하는 에이전트 자신의 기록은 세지 않는다.
+#[tokio::test]
+async fn a_public_repo_needs_the_review_of_this_head() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (_, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let record = async |who: &str, head: &str, base: &str, verdict: &str| {
+        x.run(
+            "insert into review_verdict(repo, pr_number, head_sha, base_ref, base_sha, gate, verdict, reviewer_id, created_at) \
+             values ('o/r', 7, $2, $3, $2, 'security', $4, $1::uuid, clock_timestamp())",
+            &[who, head, base, verdict],
+        )
+        .await;
+    };
+    let old = "d".repeat(40);
+    let b = x.b.0.id.as_str();
+    for (who, head, base, verdict, want) in [
+        ("", "", "", "", "no_review"),
+        (b, old.as_str(), "main", "ok", "no_review"),
+        (b, HEAD, "dev", "ok", "no_review"),
+        (x.bot.id.as_str(), HEAD, "main", "ok", "no_review"),
+        (second.id.as_str(), HEAD, "main", "ok", "no_review"),
+        (b, HEAD, "main", "ok", "pushed"),
+        (b, HEAD, "main", "block", "no_review"),
+    ] {
+        if !who.is_empty() {
+            record(who, head, base, verdict).await;
+        }
+        for private in [Some(false), None] {
+            let got = x.asked_as(&x.bot, &l, |a| a.private = private).await;
+            assert_eq!(got, want, "{base} {verdict} {private:?}");
+        }
+        assert_eq!(x.asked(&x.bot, &l, "feat/x").await, "pushed");
+    }
 }
 
 /// 채널 도구 허가(`tool.allow`)를 어느 턴에 싣는지 볼 때의 도우미.

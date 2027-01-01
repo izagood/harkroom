@@ -74,7 +74,9 @@ fn entry_json(e: Option<&QueueEntry>) -> Value {
 
 type Outcome = Result<Value, Value>;
 
-const PR_SOURCE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid headRefName isCrossRepository}}}";
+const PR_SOURCE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){isPrivate pullRequest(number:$number){headRefOid headRefName isCrossRepository baseRefName}}}";
+/// 서버에 함께 보낼 사실을 읽는 시간 — 넘기면 싣지 않는다. 래퍼가 답을 기다리는 시간(90초)보다 훨씬 짧아야 한다.
+const PR_SOURCE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn tool_call(payload: &Value) -> Option<&Value> {
     (payload.get("method").and_then(Value::as_str) == Some("tools/call")
@@ -306,8 +308,8 @@ impl Call<'_> {
         })
     }
 
-    /// 그 PR 의 (브랜치, 포크에서 왔나). PR 의 head 가 머지할 head 일 때만.
-    fn pr_source(&self) -> Option<(String, bool)> {
+    /// 서버에 함께 보낼 그 PR 의 사실(브랜치·포크 여부·비공개 여부·대상 브랜치). PR 의 head 가 머지할 head 일 때만.
+    fn pr_source(&self) -> Option<Value> {
         let (owner, name) = self.repo.split_once('/')?;
         let tok = self.tm.tokens.token_for(&self.repo).ok()?;
         let args = [
@@ -322,7 +324,13 @@ impl Call<'_> {
             "-F".into(),
             format!("number={}", self.number),
         ];
-        let r = (self.tm.gate.gh)(&args, &self.env(&tok.token));
+        // gh 한 번의 제한은 더 길다 — 따로 돌리고 기다리는 쪽에서 끊는다. 늦은 답은 버린다.
+        let (gh, env) = (self.tm.gate.gh.clone(), self.env(&tok.token));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(gh(&args, &env));
+        });
+        let r = rx.recv_timeout(PR_SOURCE_WAIT).ok()?;
         if r.code != 0 {
             return None;
         }
@@ -331,8 +339,20 @@ impl Call<'_> {
         if p.get("headRefOid")?.as_str()? != self.head_sha {
             return None;
         }
-        let branch = p.get("headRefName")?.as_str()?.to_string();
-        Some((branch, p.get("isCrossRepository")?.as_bool()?))
+        let mut out = json!({
+            "headRef": p.get("headRefName")?.as_str()?,
+            "crossRepo": p.get("isCrossRepository")?.as_bool()?,
+        });
+        if let Some(b) = v
+            .pointer("/data/repository/isPrivate")
+            .and_then(Value::as_bool)
+        {
+            out["private"] = json!(b);
+        }
+        if let Some(b) = p.get("baseRefName").and_then(Value::as_str) {
+            out["baseRef"] = json!(b);
+        }
+        Some(out)
     }
 
     fn run(&mut self) -> Outcome {
@@ -440,10 +460,11 @@ impl Call<'_> {
         if let Some((l, _)) = &intended {
             cb["ghUser"] = json!(l);
         }
-        // 서버의 기록에만 쓰는 사실이다 — 못 읽으면 싣지 않고 판정은 그대로 받는다.
-        if let Some((branch, cross)) = self.pr_source() {
-            cb["headRef"] = json!(branch);
-            cb["crossRepo"] = json!(cross);
+        // 못 읽으면 싣지 않고 판정을 받는다 — 서버는 모르는 것을 근거로 허락하지 않는다.
+        if let Some(Value::Object(facts)) = self.pr_source() {
+            for (k, v) in facts {
+                cb[k] = v;
+            }
         }
         let (status, text) = match (self.post)("/agent/merge-checks", self.body(cb)) {
             Ok((0, _)) | Err(_) => return fail("unavailable", unavailable),
@@ -1216,16 +1237,22 @@ mod tests {
     #[test]
     fn the_pr_source_is_sent_only_when_read_for_that_head() {
         let source = |head: &str, cross: Value| {
-            ok(&json!({"data": {"repository": {"pullRequest": {
-                "headRefOid": head, "headRefName": "feat/x", "isCrossRepository": cross}}}})
+            ok(&json!({"data": {"repository": {"isPrivate": false, "pullRequest": {
+                "headRefOid": head, "headRefName": "feat/x", "isCrossRepository": cross, "baseRefName": "main"}}}})
             .to_string())
         };
         for (reply, want) in [
-            (source(H, json!(false)), json!(["feat/x", false])),
-            (source(H, json!(true)), json!(["feat/x", true])),
-            (source(M, json!(false)), json!([null, null])),
-            (source(H, Value::Null), json!([null, null])),
-            (ok("nope"), json!([null, null])),
+            (
+                source(H, json!(false)),
+                json!(["feat/x", false, false, "main"]),
+            ),
+            (
+                source(H, json!(true)),
+                json!(["feat/x", true, false, "main"]),
+            ),
+            (source(M, json!(false)), json!([null, null, null, null])),
+            (source(H, Value::Null), json!([null, null, null, null])),
+            (ok("nope"), json!([null, null, null, null])),
         ] {
             let (t, _) = tm(
                 vec![
@@ -1240,7 +1267,10 @@ mod tests {
             assert!(e);
             assert_eq!(v["error"]["code"], "not_granted");
             let b = s.body("/agent/merge-checks");
-            assert_eq!(json!([b["headRef"], b["crossRepo"]]), want);
+            assert_eq!(
+                json!([b["headRef"], b["crossRepo"], b["private"], b["baseRef"]]),
+                want
+            );
         }
     }
 
