@@ -64,6 +64,9 @@ export const grokNeedsCli = (cli: GrokCli): boolean => cli.kind === 'known' && c
 /** 이 기기에서 구독 로그인을 할 수 없는 것이 확실한가. */
 export const grokNoLogin = (cli: GrokCli): boolean => cli.status?.canLogin === false;
 
+/** 로그인 안내를 세울 자리인가. 하크룸이 설치할 수도 없는 기기에서는 API 키로도 일하지 못한다 — 그때는 `GrokCliRow` 의 까닭만 보인다. */
+export const grokLoginNote = (cli: GrokCli): boolean => grokNoLogin(cli) && (cli.status?.supported !== false || cli.status.state === 'ready');
+
 /** 구독 로그인을 할 수 없는 기기의 안내. */
 export function GrokNoLoginNote() {
   const t = useT();

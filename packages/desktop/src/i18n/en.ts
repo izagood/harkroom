@@ -5070,7 +5070,6 @@ export const en = {
   'harnessAccounts.terminalLogin.close': 'Close',
   'harnessAccounts.terminalLogin.openFailed': "Couldn't open Terminal to sign in. Try again. If it keeps failing, check that the Terminal app opens.",
   'harnessAccounts.terminalLogin.signIn': 'Sign in in Terminal',
-  'harnessAccounts.terminalLogin.signInFirst': "Sign in to use it",
   'harnessAccounts.terminalLogin.signInTo': 'Sign in {account} in Terminal',
   'harnessAccounts.terminalLogin.signInAgainTo': 'Sign in again to {account} in Terminal',
   'harnessAccounts.loginUnknown': 'Sign-in not confirmed',

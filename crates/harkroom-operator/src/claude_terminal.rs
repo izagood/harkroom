@@ -149,7 +149,8 @@ fn write_script(script: &Path, body: &str) -> Result<(), String> {
 /// 이 기기에서 로그인 창을 열 수 있나. 여는 길([`os_open_in_terminal`])이 macOS 의 `open` 하나뿐이다.
 pub const CAN_OPEN_TERMINAL: bool = cfg!(target_os = "macos");
 
-/// 로그인 창을 열지 못했다는 표지 — 거절 글의 맨 앞에 붙고, 화면이 이것을 보고 제 말로 바꿔 적는다.
+/// 로그인 창을 열지 못했다는 표지 — 거절 글의 맨 앞에 붙고, 화면이 이것을 보고 제 말로 바꿔 적는다. 창을 여는 데까지 가지 못한
+/// 실패(폴더·스크립트를 못 만듦)에는 붙이지 않는다.
 pub const LOGIN_TERMINAL_FAILED: &str = "login-terminal-failed";
 
 /// 운영 배선: `open -a Terminal <스크립트>`(TS `nodeOpenInTerminal`).
@@ -224,7 +225,8 @@ fn write_and_open_login(
         &format!("{pool}/{account}"),
     );
     // 계정 터미널과 같은 작성기 — 유닉스 0700 다시 못박기 · Windows 비공개 DACL.
-    let opened = write_script(&script, &body).and_then(|()| open(&script));
+    let opened = write_script(&script, &body)
+        .and_then(|()| open(&script).map_err(|e| format!("{LOGIN_TERMINAL_FAILED}: {e}")));
     if opened.is_err() {
         // 스크립트가 돌지 않았으니 스스로 치우지 못한다. 작업 폴더는 비어 있을 때만 지운다.
         let _ = fs::remove_file(&script);
@@ -346,7 +348,10 @@ mod h11c_login_tests {
         let run = |account: &str, open: &OpenInTerminal<'_>| {
             open_login_terminal(&root, "grok", account, H::Grok, None, open)
         };
-        assert_eq!(run("a1", &fail).unwrap_err(), "open failed");
+        assert_eq!(
+            run("a1", &fail).unwrap_err(),
+            "login-terminal-failed: open failed"
+        );
         assert!(!root.join("grok/a1").exists(), "새로 만든 폴더는 지운다");
         assert!(root.join("grok").is_dir(), "연결은 남는다");
         let left = || fs::read_dir(root.join(".terminal")).unwrap().count();

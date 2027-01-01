@@ -321,7 +321,6 @@ describe('이 기기의 연결 상자', () => {
     render(<ProviderAccountsSettings />);
     const line = await screen.findByTestId('grok-account-grok-a');
     await waitFor(() => expect(line.textContent).toContain('⏻ 로그인 필요'));
-    expect(line.textContent).toContain('로그인하면 쓸 수 있다');
     expect((await screen.findByTestId('usage-counts')).textContent).toBe('⏻ 로그인 필요 1');
     expect(document.body.textContent).not.toMatch(/로그인 풀림|다시 로그인하면/);
   });

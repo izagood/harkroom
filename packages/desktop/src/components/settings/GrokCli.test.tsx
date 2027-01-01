@@ -227,6 +227,22 @@ describe('Grok 연결 상자', () => {
     expect(within(chooserBox).getByTestId('grok-use-key')).toBeTruthy();
   });
 
+  it('설치할 수도 로그인할 수도 없는 기기에서는 API 키를 권하지 않고 설치할 수 없다고만 한다', async () => {
+    pools = [{ name: 'grok', accounts: [] }];
+    status = { state: 'missing', supported: false, source: null, canLogin: false };
+    render(<ProviderAccountsSettings />);
+    const b = await box();
+    expect((await within(b).findByTestId('grok-cli')).textContent).toContain('하크룸은 아직 이 기기에 Grok CLI를 설치할 수 없다.');
+    expect(within(b).queryByTestId('grok-no-login')).toBeNull();
+    expect(within(b).queryByTestId('grok-pool-login-grok')).toBeNull();
+    await add(/^구독 계정으로 로그인/);
+    const chooserBox = await screen.findByTestId('ai-login-chooser');
+    fireEvent.change(within(chooserBox).getByLabelText('서비스'), { target: { value: 'grok' } });
+    expect((await within(chooserBox).findByTestId('grok-cli')).textContent).toContain('설치할 수 없다');
+    expect(within(chooserBox).queryByTestId('grok-no-login')).toBeNull();
+    expect(start().disabled).toBe(true);
+  });
+
   it('목록을 다시 읽기 전에 두 번 눌러도 계정은 하나다', async () => {
     pools = [{ name: 'grok', accounts: [] }];
     loginStart = addAccount;

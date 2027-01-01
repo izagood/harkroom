@@ -3592,7 +3592,6 @@ export const ko = {
   'harnessAccounts.terminalLogin.close': '닫기',
   'harnessAccounts.terminalLogin.openFailed': "로그인할 터미널을 열지 못했다. 다시 눌러 본다. 계속 안 되면 터미널 앱이 열리는지 확인한다.",
   'harnessAccounts.terminalLogin.signIn': '터미널에서 로그인',
-  'harnessAccounts.terminalLogin.signInFirst': "로그인하면 쓸 수 있다",
   'harnessAccounts.terminalLogin.signInTo': '{account} 터미널에서 로그인',
   'harnessAccounts.terminalLogin.signInAgainTo': '{account} 터미널에서 다시 로그인',
   'harnessAccounts.loginUnknown': '로그인 확인 못 함',

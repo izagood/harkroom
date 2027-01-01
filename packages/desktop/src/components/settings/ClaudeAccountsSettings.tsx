@@ -59,7 +59,7 @@ import { getExternalOpener } from '../../lib/openExternal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
 import { Button, Field, SettingsGroup, SettingsPage, TextInput } from './primitives';
-import { GrokCliRow, GrokNoLoginNote, grokNeedsCli, grokNoLogin, useGrokCli } from './GrokCli';
+import { GrokCliRow, GrokNoLoginNote, grokLoginNote, grokNeedsCli, grokNoLogin, useGrokCli } from './GrokCli';
 import { LoadError, Mark, RowActions, RowNote, SettingBox, SettingRow, Tag } from './rows';
 import { serviceName } from './serviceName';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
@@ -649,7 +649,7 @@ export function HarnessAccountsSection({ spec, page }: {
           </SettingRow>
           {/* 판이 안 맞으면 연결을 새로 만들지 않고 여기서 맞춘다. */}
           {pool.name && one && grokNeedsCli(cli) && <GrokCliRow cli={cli} />}
-          {pool.name && one && grokNoLogin(cli) && !pool.accounts.some((a) => a.status.loggedIn) && <GrokNoLoginNote />}
+          {pool.name && one && grokLoginNote(cli) && !pool.accounts.some((a) => a.status.loggedIn) && <GrokNoLoginNote />}
           {/* 기준은 `pools.json` 에만 산다 — 평평한 구조(이름 없는 풀)에는 적을 자리가 없다. */}
           {hasThresholds && pool.name && pool.accounts.length > 1 && (
             <ClaudeAssignThresholdsRow
@@ -798,7 +798,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   side={[!single && (dup || !a.status.loggedIn || !a.status.email) ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t, undefined, box?.sure)].filter(Boolean).join(' · ') || null}
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
                   failure={localFailure(pu?.error)}
-                  why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : out ? t(status === 'needsLogin' ? 'harnessAccounts.terminalLogin.signInFirst' : 'allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
+                  why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : status === 'needsLogin' ? null : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
                     : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
                   menu={menu}
                   extra={(

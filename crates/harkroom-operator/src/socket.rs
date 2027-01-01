@@ -1360,12 +1360,7 @@ impl ServerState {
                     tool_dir.as_deref(),
                     &crate::claude_terminal::os_open_in_terminal,
                 )
-                .map_err(|e| {
-                    bad(format!(
-                        "{}: {e}",
-                        crate::claude_terminal::LOGIN_TERMINAL_FAILED
-                    ))
-                })?;
+                .map_err(bad)?;
                 eprintln!("{} 계정 로그인 터미널 열기: {pool}/{account}", h.as_str());
                 // 로그인은 사람이 터미널에서 끝낸다 — 따라갈 진행이 없으니 취소할 것도 없는 표지 id 다.
                 Ok(json!({ "loginId": format!("terminal-{pool}-{account}") }))
