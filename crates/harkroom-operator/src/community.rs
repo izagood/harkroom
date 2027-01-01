@@ -175,8 +175,8 @@ pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
     pub link: Arc<RunnerLinkServer>,
     pub local: LocalAgents,
-    /// 러너 풀 기본값(뜰 때 읽은 값) — 자동으로 받은 칸을 읽을 때 쓴다.
-    pub pool_default: bool,
+    /// 러너 풀 기본값(뜰 때 읽은 값 + 지금 붙은 서버) — 자동으로 받은 칸을 읽을 때 쓴다.
+    pub pool_default: crate::switches::PoolDefault,
     /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
     pub wake_turn: bool,
     /// 지금 안 쓰는 하네스를 여는 플래그 — 위와 같이 읽고 러너에 그대로 넘긴다.
@@ -389,13 +389,13 @@ impl AssignmentDeps for SystemDeps {
         // 사람이 이 기기에서 끈 에이전트면 칸이 없다 → 거절.
         self.local
             .agent_entry(id)
-            .map(|e| local_agent_of(&e, self.pool_default))
+            .map(|e| local_agent_of(&e, self.pool_default.on()))
     }
 
     fn local_entry(&self, agent_id: &str) -> Option<LocalAgent> {
         self.local
             .agent_entry(agent_id)
-            .map(|e| local_agent_of(&e, self.pool_default))
+            .map(|e| local_agent_of(&e, self.pool_default.on()))
     }
 
     fn auto_agents(&self) -> Vec<String> {
