@@ -619,6 +619,11 @@ pub fn is_gate_code(c: &str) -> bool {
     matches!(c, "account_gate" | "folder_trust")
 }
 
+/// 턴이 아직 끝나지 않았는데 러너가 올리는 시작 통지 — 턴은 그 자리에서 이어질 수 있고, 끝나면 실패 글이 따로 선다.
+fn is_start_notice(c: &str) -> bool {
+    is_gate_code(c) || matches!(c, "slow_start" | "inject_unconfirmed")
+}
+
 /// TS `getThreadAgentModel(...)?.stale` — 그 스레드에 이 에이전트의 모델 지정이 있으면 `Some(stale)`.
 const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from coalesce(c.harness, 'claude-code')) \
      from thread_agent_model t left join agent_config c on c.account_id = t.agent_id \
@@ -749,7 +754,8 @@ enum PickEnd {
 
 /// 이 스레드의 턴에 지정된 연결을 끝내거나 잇는다. `refused` 는 러너가 자격 거절로 알린 실패인가 — 이미 시작한 턴은 그때만 「꼭 이
 /// 연결로」 의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. `call` 은 실패한 턴을 띄운 글이다 — 이 스레드의
-/// 글이 아니거나 모르면 지정을 건드리지 않는다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+/// 글이 아니면 지정을 건드리지 않고, 모르면 자격 거절일 때 안 쓴 지정만 본다(거절 글에 부름을 싣지 않는 옛 러너).
+/// 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
 #[allow(clippy::too_many_arguments)]
 async fn turn_pick_failed(
     w: &sqlx::PgPool,
@@ -765,11 +771,10 @@ async fn turn_pick_failed(
         if !run_pick::on(agent) {
             return Ok(None);
         }
-        let Some(call) = call else {
-            return Ok(None);
-        };
-        if !run_pick::in_thread(w, call, root).await? {
-            return Ok(None);
+        match call {
+            Some(call) if !run_pick::in_thread(w, call, root).await? => return Ok(None),
+            None if !refused => return Ok(None),
+            _ => {}
         }
         let Some(s) = run_pick::live_on_fail(w, agent, root, call).await? else {
             return Ok(None);
@@ -1123,12 +1128,15 @@ pub async fn answer_fail(
     let mut carried = None;
     if operator
         && me.kind == "agent"
+        && !f.code.is_some_and(is_start_notice)
+        // 턴 표지만 있고 원인 글이 없는 것은 어느 부름인지 모르는 턴의 글이다.
+        && (cause.is_some() || turn.is_none())
         && let Some(root) = f.args.post.thread_root.clone()
     {
         let waits =
             wait_mode == crate::core::quota_wait::Switch::On && fail_wait(&f, keep_code).is_some();
         // 원인 글이 먼저다. 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패라 `mentionId` 를 믿는다.
-        let call = cause.or(f.mention_id.as_deref().filter(|_| turn.is_none()));
+        let call = cause.or(f.mention_id.as_deref());
         match turn_pick_failed(
             &st.write,
             &me.id,

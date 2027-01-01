@@ -449,12 +449,12 @@ pub struct Held {
 }
 
 /// 이 스레드에서 실패한 부름 `call`(그 턴을 띄운 글)의 살아 있는 지정을 읽는다 — 다른 부름이 쓴 지정과 이 부름이 다음 턴에 적은 지정은
-/// 이 부름의 것이 아니다. 꺼져 있으면 읽지 않는다. 끝내기는 [`end`], 잇기는 [`carry_to`] 다.
+/// 이 부름의 것이 아니다. 부름을 모르면(`None`) 아직 안 쓴 지정만 읽는다. 꺼져 있으면 읽지 않는다. 끝내기는 [`end`], 잇기는 [`carry_to`] 다.
 pub async fn live_on_fail(
     pool: &sqlx::PgPool,
     agent: &str,
     root: &str,
-    call: &str,
+    call: Option<&str>,
 ) -> sqlx::Result<Option<Spent>> {
     if !on(agent) {
         return Ok(None);
@@ -465,7 +465,7 @@ pub async fn live_on_fail(
                 c.name, p.credential_id::text, p.used_cause_id::text \
            from turn_run_pick p left join exec_credential c on c.id = p.credential_id \
           where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {LIVE} \
-            and case when p.used_cause_id is null then p.set_cause_id is distinct from $3::uuid \
+            and case when p.used_cause_id is null then $3::uuid is null or p.set_cause_id is distinct from $3::uuid \
                      else p.used_cause_id = $3::uuid end",
         leased = leased!()
     );

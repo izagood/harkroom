@@ -532,6 +532,83 @@ async fn a_rung_line_keeps_its_pick_from_other_calls() {
     }
 }
 
+/// 부름을 싣지 않은 거절 글(옛 러너)은 아직 안 쓴 지정만 끝낸다 — 다음 부름은 평소 차례로 돈다.
+#[tokio::test]
+async fn a_refusal_without_its_call_ends_only_an_unused_pick() {
+    // SAFETY: 위와 같다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, true, &root).await;
+    x.limit(&last).await;
+    x.call(Some(&root), &x.owner).await;
+    // 턴 표지만 있는 글은 거절된 부름의 글이 아니다.
+    let turn = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(x.fail_from(&root, None, None, Some(turn)).await, "러너 글");
+    assert_eq!(x.picks().await, "1");
+    let body = x.fail_from(&root, None, None, None).await;
+    assert!(body.contains("「rp-last」"), "{body}");
+    assert_eq!(
+        x.stop_meta(&root).await,
+        json!({ "name": "rp-last", "miss": "limited" })
+    );
+    assert_eq!(x.picks().await, "0");
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, first);
+    x.unlimit().await;
+
+    // 대기 줄이 울린 뒤의, 이미 쓴 지정은 같은 글에도 남는다.
+    x.pick(&root, &last, true, &c).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+    x.hit_limit(&root, &c, None).await;
+    let line = x.line().await;
+    x.fire(&line).await;
+    assert_eq!(x.fail_from(&root, None, None, None).await, "러너 글");
+    assert_eq!(x.picks().await, "1");
+    assert_eq!(x.turn(&root, &line).await.0, last);
+}
+
+/// 시작 관문 통지는 턴의 끝이 아니다 — 같은 부름이 다시 떠도 지정한 연결로 돈다.
+#[tokio::test]
+async fn a_start_notice_does_not_end_the_pick() {
+    let Some(x) = setup().await else { return };
+    x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, true, &root).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+    let post = PostState {
+        read: x.pool.clone(),
+        write: x.pool.clone(),
+        implicit_ok: true,
+    };
+    for code in [
+        "account_gate",
+        "folder_trust",
+        "slow_start",
+        "inject_unconfirmed",
+    ] {
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
+                           "code": code, "mentionId": c });
+        let out = answer_fail(&post, &x.me(), &args, None, None, true)
+            .await
+            .expect("notice");
+        assert!(!out.contains("\"isError\":true"), "{out}");
+        assert_eq!(x.picks().await, "1", "{code}");
+        x.again(&c).await;
+        assert_eq!(x.turn(&root, &c).await.0, last, "{code}");
+    }
+    // 그 부름이 정말 실패하면 끝난다.
+    x.fail(&root, &c).await;
+    assert_eq!(x.picks().await, "0");
+}
+
 /// 이어질 턴이 없으면 지정은 실패와 함께 끝난다. 멈춘 글에는 429 표지가 있어도 대기 줄이 없다.
 #[tokio::test]
 async fn a_pick_ends_when_nothing_will_resume_the_call() {
@@ -783,8 +860,17 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
     assert_eq!(x.fail_from(&root, None, Some(&far), None).await, "러너 글");
     let turn = Some("00000000-0000-4000-8000-000000000003");
     assert_eq!(x.fail_from(&root, Some(&c), None, turn).await, "러너 글");
-    // 부름을 모르는 러너 글과, 지정을 적은 턴 자신의 실패도 마찬가지다.
-    assert_eq!(x.fail_from(&root, None, None, None).await, "러너 글");
+    // 자격 거절이 아니면서 부름을 모르는 러너 글과, 지정을 적은 턴 자신의 실패도 마찬가지다.
+    let post = PostState {
+        read: x.pool.clone(),
+        write: x.pool.clone(),
+        implicit_ok: true,
+    };
+    let args =
+        json!({ "channelId": x.ch, "threadRootId": root, "body": "러너 글", "retryable": false });
+    let out = answer_fail(&post, &x.me(), &args, None, None, true).await;
+    assert!(!out.expect("failure post").contains("\"isError\":true"));
+    assert_eq!(x.picks().await, "1");
     assert_eq!(x.fail(&root, &c).await, "러너 글");
     assert_eq!(x.picks().await, "1");
 
