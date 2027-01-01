@@ -243,8 +243,8 @@ fn states_sql() -> &'static str {
     })
 }
 
-/// 채널에서 상태를 볼 스레드 — 일을 넘긴 처음 스레드(최근 것부터 `$2` 개)와, 지금 도는 턴의 위쪽 스레드. `$1` 채널, `$3` 허브 TTL 초.
-/// 머리 글이 살아 있는 것만.
+/// 채널에서 상태를 볼 스레드 — 일을 넘긴 처음 스레드(최근 것부터 `$2` 개)와, 보는 사람(`$4`)에게 보이는 도는 턴의 위쪽 스레드. `$1` 채널,
+/// `$3` 허브 TTL 초. 머리 글이 살아 있는 것만.
 fn roots_sql() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
@@ -255,10 +255,11 @@ fn roots_sql() -> &'static str {
                 where d.origin_channel_id = $1::uuid and d.created_at > now() - interval '30 days' \
                 group by d.origin_root_id order by max(d.created_at) desc limit $2) \
                union \
-               select u.thread_root_id from upper u \
+               select u.thread_root_id from upper u join run r on r.session_id = u.session_id join channel c on c.id = r.channel_id \
                  join message h on h.id = u.thread_root_id and h.channel_id = u.channel_id and h.thread_root_id is null and h.deleted_at is null \
-                where u.channel_id = $1::uuid) x",
-            lanes("$3")
+                where u.channel_id = $1::uuid and {visible}) x",
+            lanes("$3"),
+            visible = frag("channel_visible_c_p1uuid").replace("$1::uuid", "$4::uuid"),
         )
     })
 }
@@ -297,6 +298,7 @@ pub async fn channel_progress(
         .bind(&channel)
         .bind(THREADS_MAX)
         .bind(super::relay_live::RELAY_HUB_TTL_SEC as f64)
+        .bind(&me.id)
         .fetch_one(&*pool)
         .await
     {

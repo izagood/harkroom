@@ -922,6 +922,58 @@ async fn a_hidden_turn_changes_nothing_above_it() {
     t.over().await;
 }
 
+/// 채널 목록은 최근에 일을 넘긴 스레드 200개까지다. 그 밖의 스레드는 보이는 턴이 도는 동안만 더해진다.
+#[tokio::test]
+async fn the_channel_list_past_its_limit() {
+    let Some(t) = T::new("on").await else { return };
+    let (open, closed) = (
+        t.channel("tp-open", "public").await,
+        t.channel("tp-closed", "private").await,
+    );
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&open).await;
+    let in_open = t.work(&t.bot, &open, &a.thread, Some((&top, &a))).await;
+    let b = t.job(&closed).await;
+    let in_closed = t.work(&t.bot, &closed, &b.thread, Some((&top, &b))).await;
+    t.run(
+        "update team_delegation set created_at = now() - interval '1 day'",
+        &[],
+    )
+    .await;
+    // 더 최근에 일을 넘긴 스레드 200개. 저마다 기다리는 담당이 하나 있어 목록에 선다.
+    t.run(
+        "with head as (insert into message(channel_id, author_id, kind, body) \
+                 select $1::uuid, $2::uuid, 'user', 'ask' from generate_series(1, 200) returning id), \
+             work as (insert into message(channel_id, author_id, kind, body) \
+                 select $3::uuid, $4::uuid, 'user', 'work' from generate_series(1, 200) returning id), \
+             pair as (select h.id as head, w.id as work from (select id, row_number() over () as n from head) h \
+                 join (select id, row_number() over () as n from work) w using (n)), \
+             job as (insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, deadline_at, \
+                     origin_channel_id, origin_root_id, origin_requester_id, origin_via) \
+                 select work, $4::uuid, $3::uuid, work, now() + interval '1 hour', $1::uuid, head, $2::uuid, 'human' from pair returning id) \
+         insert into team_delegation_item(delegation_id, delegate_account_id) select id, $5::uuid from job",
+        &[&t.home, &t.human, &open, &t.lead, &t.bot],
+    )
+    .await;
+    let list = async || t.channel_get(&t.home).await.1;
+    let before = list().await;
+    assert_eq!(before["threads"].as_object().unwrap().len(), 200);
+    assert_eq!(before["threads"][&t.root], Value::Null);
+
+    t.working(&t.bot, &closed, &b.thread, &in_closed).await;
+    assert_eq!(list().await, before);
+    t.stop().await;
+    assert_eq!(list().await, before);
+
+    t.working(&t.bot, &open, &a.thread, &in_open).await;
+    let running = list().await;
+    assert_eq!(running["threads"].as_object().unwrap().len(), 201);
+    assert_eq!(running["threads"][&t.root], "working");
+    t.stop().await;
+    assert_eq!(list().await, before);
+    t.over().await;
+}
+
 /// 부모 줄이 없거나 서로 물려 있어도 답이 끝나고, 거기까지 찾은 스레드와 위임에 적힌 처음 스레드에는 보인다.
 #[tokio::test]
 async fn broken_and_looped_parents_end() {
