@@ -211,7 +211,8 @@ fn remove_link_or_file(path: &Path) -> io::Result<()> {
 ///
 /// 권한은 서버 grant → argv 로만 들어와야 한다. 에이전트가 지난 턴에 셸로 `.claude/settings*.json` 을 써 두면 그 allow 가
 /// 다음 턴부터 산다. `.claude` 자체가 링크면 그 너머 사람의 설정을 지우지 않도록 **링크만** 지운다(security n1).
-/// 디렉터리·링크여도 턴을 죽이지 않는다(security n2). 지운 경로들을 돌려준다.
+/// 설정 자리가 폴더면 그대로 둔다 — Claude Code 는 폴더를 설정으로 읽지 못하고, 안에 든 것은 사본을 남기지 않은 사람의 파일일 수 있다.
+/// 링크는 링크만 지운다. 어느 쪽이어도 턴을 죽이지 않는다(security n2). 지운 경로들을 돌려준다.
 pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let dir = workspace_dir.join(".claude");
@@ -229,10 +230,19 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
     }
     for name in ["settings.json", "settings.local.json"] {
         let path = dir.join(name);
-        if fs::symlink_metadata(&path).is_err() {
-            continue;
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => {
+                eprintln!(
+                    "[workspace] 작업 폴더의 {name} 이 폴더다 — 그대로 둔다: {}",
+                    path.display()
+                );
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) => continue,
         }
-        match rm_rf(&path) {
+        // 살핀 뒤 폴더로 바뀌었으면 지우지 못하고 아래 오류 줄이 남는다.
+        match remove_link_or_file(&path) {
             Ok(()) => {
                 eprintln!(
                     "[workspace] 작업 폴더의 {name} 을 지웠다 — 권한은 서버 승인으로만 들어온다: {}",

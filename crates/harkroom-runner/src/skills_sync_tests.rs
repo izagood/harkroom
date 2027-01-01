@@ -70,7 +70,7 @@ fn builtin_golden_loads() {
 
 #[cfg(unix)]
 #[test]
-fn scrub_removes_settings_files_dirs_and_links() {
+fn scrub_removes_settings_files_and_links_but_not_folders() {
     let ws = tmp();
     let outside = tmp();
     fs::write(outside.join("keep.json"), "{}").unwrap();
@@ -81,12 +81,15 @@ fn scrub_removes_settings_files_dirs_and_links() {
     fs::write(dot.join("other.json"), "{}").unwrap();
 
     let removed = scrub_workspace_settings(&ws);
-    assert_eq!(
-        removed,
-        vec![dot.join("settings.json"), dot.join("settings.local.json")]
-    );
+    assert_eq!(removed, vec![dot.join("settings.json")]);
     assert!(fs::symlink_metadata(dot.join("settings.json")).is_err());
-    assert!(fs::symlink_metadata(dot.join("settings.local.json")).is_err());
+    assert!(dot.join("settings.local.json/x").exists());
+    fs::remove_dir_all(dot.join("settings.local.json")).unwrap();
+    fs::write(dot.join("settings.local.json"), "{}").unwrap();
+    assert_eq!(
+        scrub_workspace_settings(&ws),
+        vec![dot.join("settings.local.json")]
+    );
     assert!(dot.join("other.json").exists());
     // 링크 너머 파일은 그대로다.
     assert!(outside.join("keep.json").exists());
