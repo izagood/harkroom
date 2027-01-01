@@ -611,7 +611,7 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
 | 개별 요청 | 컨테이너 로그(stderr) |
 
 스크레이프에는 인증이 필요하다. 서버에 `HARKROOM_METRICS_TOKEN` 을 정하고 그 값을 Bearer 토큰으로 보낸다. 이 토큰은 `/metrics` 만 읽고
-다른 경로에서는 401 이다. 비우면 꺼진다. 사람 세션 토큰은 만료되므로 수집에 쓰지 않는다.
+다른 경로에서는 계정으로 인정되지 않는다. 비우면 꺼진다. 사람 세션 토큰은 만료되므로 수집에 쓰지 않는다.
 
 ### 7-A. 배포가 낡았는지 — 서버가 스스로 말한다
 
