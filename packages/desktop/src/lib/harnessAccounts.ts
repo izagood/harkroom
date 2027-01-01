@@ -68,6 +68,35 @@ export async function listHarnesses(): Promise<HarnessSpec[]> {
   }
 }
 
+/** 하네스 실행 파일의 설치 상태(지금은 grok 만). */
+export interface HarnessInstallStatus {
+  state: 'missing' | 'old' | 'ready' | 'installing' | 'failed';
+  /** 지금 있는 판. 읽지 못했으면 없다. */
+  version?: string;
+  targetVersion?: string;
+  /** 받을 주소. */
+  source?: string | null;
+  /** 이 기기용 공식 파일이 있는가. */
+  supported: boolean;
+  receivedBytes?: number;
+  totalBytes?: number | null;
+  error?: 'unsupported' | 'network' | 'checksum' | 'disk' | 'run' | string;
+}
+
+export async function harnessInstallStatus(harness: string): Promise<HarnessInstallStatus> {
+  const res = await request('InstallStatus', harness) as HarnessInstallStatus | null;
+  if (typeof res?.state !== 'string') throw new Error('install status');
+  return res;
+}
+
+/** 받기를 시작한다 — 끝은 [`harnessInstallStatus`] 가 말한다. */
+export async function harnessInstall(harness: string): Promise<void> {
+  await request('Install', harness);
+}
+
+/** 연결 하나에 계정 하나만 넣고 한도가 차도 옮기지 않는 하네스인가 — 계정을 더하거나 나눠 쓰는 자리를 세우지 않는다. */
+export const oneAccountHarness = (spec: HarnessSpec): boolean => spec.harness === 'grok';
+
 /** 로그인 진행 통지 — claude·codex 통지의 공통 칸만. */
 export interface AccountLoginEvent {
   loginId: string;

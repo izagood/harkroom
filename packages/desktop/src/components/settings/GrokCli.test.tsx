@@ -1,0 +1,184 @@
+/** Grok 연결 — 설치 줄, 로그인 칸, 연결 상자, 키 칸. 실제 오퍼레이터 대신 요청을 흉내 낸다. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+import type { HarnessInstallStatus } from '../../lib/harnessAccounts';
+import { useActiveStore } from '../../state/communities';
+import { setController, type Controller } from '../../state/controller';
+import { usePrefsStore } from '../../state/prefsStore';
+import { ProviderAccountsSettings } from './ProviderAccountsSettings';
+
+const CLAUDE = { harness: 'claude', runnerHarness: 'claude-code', login: 'codePaste', usage: 'claudeOauth' };
+const GROK = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+const SOURCE = 'https://x.ai/cli/unified/agent-host-2.0.31-macos-aarch64';
+const base = { supported: true, targetVersion: '2.0.31', source: SOURCE };
+
+let pools: { name: string; accounts: unknown[] }[];
+let status: HarnessInstallStatus | Error;
+let calls: { verb: string; harness: string; payload: unknown }[];
+
+beforeEach(() => {
+  pools = []; calls = [];
+  status = { ...base, state: 'ready', version: '2.0.31' };
+  usePrefsStore.setState({ locale: 'ko' });
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    transformCallback: () => 1,
+    invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      const snap = { root: '/x', mode: 'pools', defaultPool: null, agents: {}, order: {}, pools: [], strays: [] };
+      if (cmd !== 'harness_accounts_request') return cmd === 'claude_accounts_list' ? snap : {};
+      const { verb, harness, payload } = args as { verb: string; harness: string; payload: { order?: Record<string, string[]> } | null };
+      calls.push({ verb, harness, payload });
+      if (verb === 'Harnesses') return { harnesses: [CLAUDE, GROK] };
+      if (verb === 'List') return { ...snap, defaultPool: pools[0]?.name ?? null, pools };
+      if (verb === 'Configure') pools = Object.keys(payload!.order!).map((name) => ({ name, accounts: pools.find((p) => p.name === name)?.accounts ?? [] }));
+      if (verb === 'Install') status = { ...base, state: 'installing', receivedBytes: 42, totalBytes: 100 };
+      if (verb === 'InstallStatus') { if (status instanceof Error) throw status; return status; }
+      return verb === 'LoginStart' ? { loginId: 'l1' } : {};
+    }),
+  });
+  setController({
+    api: {
+      baseUrl: 'https://example.com', execCredentials: async () => [], execKeys: async () => [], execKeyImpactOfProvider: async () => [],
+    },
+    operators: async () => [], listAgents: async () => [],
+  } as unknown as Controller);
+  useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useActiveStore.getState().reset(); });
+
+const sent = (verb: string) => calls.filter((c) => c.verb === verb);
+async function add(item: RegExp): Promise<void> {
+  fireEvent.click(await screen.findByTestId('ai-add'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+}
+async function chooser(): Promise<HTMLElement> {
+  render(<ProviderAccountsSettings />);
+  await screen.findByTestId('provider-grok');
+  await add(/^구독 계정으로 로그인/);
+  const box = await screen.findByTestId('ai-login-chooser');
+  fireEvent.change(within(box).getByLabelText('서비스'), { target: { value: 'grok' } });
+  return box;
+}
+const start = () => screen.getByRole('button', { name: '로그인 시작' }) as HTMLButtonElement;
+
+describe('Grok 구독 로그인 칸', () => {
+  it('있으면 판을 보이고, 새 연결 이름으로 만들어 로그인한다', async () => {
+    const box = await chooser();
+    expect(await within(box).findByText('이 기기에 있음 · 2.0.31')).toBeTruthy();
+    expect(within(box).queryByLabelText('넣을 연결')).toBeNull();
+    expect((within(box).getByLabelText('연결 이름') as HTMLInputElement).value).toBe('grok');
+    expect(box.textContent).toContain('다른 연결로 넘어가지 않는다');
+    expect(box.textContent).not.toMatch(/정지|약관/);
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    await waitFor(() => expect(sent('LoginStart')).toHaveLength(1));
+    expect(sent('Configure')[0]!.payload).toMatchObject({ order: { grok: [] } });
+    expect(sent('LoginStart')[0]!.payload).toMatchObject({ pool: 'grok' });
+  });
+
+  it('이미 grok 연결이 있으면 grok-2 를 준다', async () => {
+    pools = [{ name: 'grok', accounts: [] }];
+    const box = await chooser();
+    await waitFor(() => expect((within(box).getByLabelText('연결 이름') as HTMLInputElement).value).toBe('grok-2'));
+  });
+
+  it('없으면 누를 때만 받고, 다 받을 때까지 로그인을 막는다', async () => {
+    status = { ...base, state: 'missing' };
+    const box = await chooser();
+    expect(await within(box).findByText('이 기기에 없다')).toBeTruthy();
+    expect(within(box).getByTestId('grok-source').textContent).toBe(SOURCE);
+    expect(start().disabled).toBe(true);
+    expect(sent('Install')).toHaveLength(0);
+    fireEvent.click(within(box).getByRole('button', { name: '설치' }));
+    expect((await within(box).findByTestId('grok-cli-percent')).textContent).toBe('42%');
+    expect(sent('Install')).toEqual([{ verb: 'Install', harness: 'grok', payload: null }]);
+    expect((within(box).getByTestId('grok-install') as HTMLButtonElement).disabled).toBe(true);
+    status = { ...base, state: 'ready', version: '2.0.31' };
+    await waitFor(() => expect(start().disabled).toBe(false), { timeout: 3000 });
+  });
+
+  it.each([
+    [{ state: 'old', version: '1.0.122' }, '옛 판(1.0.122)이 있다. 2.x가 필요하다.', '새 판 설치'],
+    [{ state: 'old' }, '이 기기에 있지만 판을 읽지 못했다', '새 판 설치'],
+    [{ state: 'failed', error: 'network' }, '인터넷 연결을 확인하고', '다시 시도'],
+    [{ state: 'failed', error: 'disk' }, '디스크 공간을 확인하고', '다시 시도'],
+    [{ state: 'failed', error: 'checksum' }, '받은 파일이 올바르지 않아', '다시 시도'],
+  ] as const)('%o', async (over, text, button) => {
+    status = { ...base, ...over };
+    const box = await chooser();
+    await waitFor(() => expect(box.textContent).toContain(text));
+    expect(within(box).getByTestId('grok-install').textContent).toBe(button);
+    expect(start().disabled).toBe(true);
+  });
+
+  it('공식 파일이 없는 기기에는 설치 단추가 없다', async () => {
+    status = { state: 'missing', supported: false, source: null };
+    const box = await chooser();
+    await waitFor(() => expect(box.textContent).toContain('하크룸이 설치할 수 없다'));
+    expect(within(box).queryByTestId('grok-install')).toBeNull();
+  });
+
+  it('상태를 못 읽으면 줄을 세우지 않고 막지도 않는다', async () => {
+    status = new Error('old operator');
+    const box = await chooser();
+    await waitFor(() => expect(start().disabled).toBe(false));
+    expect(within(box).queryByTestId('grok-cli')).toBeNull();
+  });
+
+  it('키로 쓰려면 xAI 를 고른 키 칸으로 간다 — 없을 때도 키는 넣을 수 있다', async () => {
+    status = { ...base, state: 'missing' };
+    await chooser();
+    fireEvent.click(await screen.findByTestId('grok-use-key'));
+    const form = await screen.findByTestId('ai-key-add');
+    expect(within(form).getByRole('radio', { name: /xAI/ }).getAttribute('aria-checked')).toBe('true');
+    expect(await within(form).findByText('키는 지금 넣을 수 있다. 이 기기에서 일하려면 설치해야 한다.')).toBeTruthy();
+    fireEvent.change(within(form).getByLabelText('키'), { target: { value: 'test-key-value-000' } });
+    await waitFor(() => expect((within(form).getByTestId('ai-key-submit') as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe('Grok 연결 상자', () => {
+  const box = async () => (await screen.findByTestId('connection-name')).closest('section')!;
+
+  it('로그인 전이면 머리에 로그인 단추가 서고 계정 추가는 없다', async () => {
+    pools = [{ name: 'grok', accounts: [] }];
+    render(<ProviderAccountsSettings />);
+    const b = await box();
+    expect(within(b).getByTestId('connection-summary').textContent).toContain('아직 로그인하지 않았다');
+    expect(within(b).queryByText('계정 추가')).toBeNull();
+    fireEvent.click(within(b).getByTestId('grok-pool-login-grok'));
+    await waitFor(() => expect(sent('LoginStart')).toHaveLength(1));
+  });
+
+  it('로그인됐으면 메뉴는 머리에 하나뿐이고 이름표를 적지 않는다', async () => {
+    pools = [{ name: 'grok', accounts: [{ name: 'a1b2', status: { loggedIn: true } }] }];
+    render(<ProviderAccountsSettings />);
+    const b = await box();
+    expect(within(b).getByTestId('connection-summary').textContent).toContain('한도가 차도 다른 연결로 넘어가지 않는다');
+    expect(b.textContent).not.toContain('a1b2');
+    expect(b.textContent).not.toContain('계정 1개');
+    const more = within(b).getAllByText('⋯');
+    expect(more).toHaveLength(1);
+    fireEvent.click(more[0]!);
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['grok 터미널에서 다시 로그인', expect.stringContaining('grok')]);
+  });
+
+  it('밖에서 계정을 둘 넣어 둔 연결은 줄마다 다룬다', async () => {
+    pools = [{ name: 'grok', accounts: ['a1', 'b2'].map((name) => ({ name, status: { loggedIn: true } })) }];
+    render(<ProviderAccountsSettings />);
+    const b = await box();
+    expect(b.textContent).toContain('계정 2개');
+    expect(within(b).getAllByText('⋯')).toHaveLength(3);
+    expect(within(b).queryByText('계정 추가')).toBeNull();
+  });
+});
+
+it('스위치가 꺼져 있으면 Grok 도 xAI 도 보이지 않는다', async () => {
+  useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '' } });
+  render(<ProviderAccountsSettings />);
+  await add(/^API 키 넣기/);
+  const form = await screen.findByTestId('ai-key-add');
+  expect(within(form).queryByRole('radio', { name: /xAI/ })).toBeNull();
+  expect(screen.queryByTestId('provider-grok')).toBeNull();
+  expect(document.body.textContent).not.toContain('Grok');
+});

@@ -143,7 +143,7 @@ export function EditExecKeyForm({ credentialId, title, marked = false, replaceOn
           {now && (
             <div>
               <span className={label}>{t('aiKeys.service')}</span>
-              <div className="mt-1 text-fg">{now.custom ? t('aiKeys.custom') : providerLabel(now.provider === 'openai' ? 'openai' : 'anthropic', t)}</div>
+              <div className="mt-1 text-fg">{now.custom ? t('aiKeys.custom') : providerLabel(now.provider === 'openai' || now.provider === 'xai' ? now.provider : 'anthropic', t)}</div>
               <p className={note(false)}>{t(now.custom && !isAdmin ? 'execKey.edit.adminOnly' : 'execKey.edit.serviceFixed')}</p>
             </div>
           )}
