@@ -60,14 +60,22 @@ impl From<io::Error> for PlaceError {
 /// 계정 서버를 쓰는 기기(sssd)는 이름으로 한 번 찾기 전까지 번호로는 없다고 답할 때가 있다. 그래서 못 찾으면 `user` 로 한 번
 /// 찾고 다시 묻는다. 그 답은 쓰지 않는다 — 자리는 늘 번호로 찾은 홈이라, 이름이 틀려도 다른 자리가 되지 않는다.
 pub fn books_dir(user: &str) -> Result<PathBuf, PlaceError> {
-    let home = home_of_uid()
+    let home = home()
         .or_else(|| {
             look_up_name(user);
-            home_of_uid()
+            home()
         })
-        .and_then(|h| fs::canonicalize(h).ok())
         .ok_or(PlaceError::NoHome)?;
-    Ok(home.join(DIR))
+    Ok(books_in(&home))
+}
+
+pub(super) fn books_in(home: &Path) -> PathBuf {
+    home.join(DIR)
+}
+
+/// 번호로 찾은 홈. 링크를 푼다.
+pub(super) fn home() -> Option<PathBuf> {
+    fs::canonicalize(home_of_uid()?).ok()
 }
 
 fn look_up_name(user: &str) {
@@ -183,6 +191,11 @@ impl Place {
     /// 이 작업 폴더의 장부 파일.
     pub(super) fn file(&self, kind: &str) -> PathBuf {
         self.dir.join(format!("{}.{kind}", self.key))
+    }
+
+    /// 샌드박스 안의 턴이 시작했다고 적는다([`crate::turn_mix`]).
+    pub(super) fn mark_boxed(&self) -> io::Result<()> {
+        crate::turn_mix::mark(&self.dir.join(crate::turn_mix::BOXED_FILE))
     }
 
     /// 놓고, 마지막이면 표시를 치운다. 다른 스레드가 아직 이것을 들고 있어도 된다. 도는 상자가 없을 때 부르고, 뒤에는 상자를 띄우지 않는다.

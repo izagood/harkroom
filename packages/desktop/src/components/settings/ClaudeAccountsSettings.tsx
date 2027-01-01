@@ -348,7 +348,7 @@ export function HarnessAccountsSection({ spec, page }: {
   const board = page?.board ?? null;
   // 이 기기의 계정끼리는 메일과 팀 이름이 모두 같으면 같은 구독이다 — 두 연결에 넣어도 맨 위에서 한 번만 센다.
   const sameHere = (a: ClaudeAccountView): string | null => (a.status.loggedIn && a.status.email ? `m${JSON.stringify([spec.harness, a.status.email, a.status.orgName ?? ''])}` : null);
-  const boxes = board && snap ? snap.pools.map((pool) => {
+  const read = board && snap ? snap.pools.map((pool) => {
     const found = pool.name ? findPool(board, null, spec.runnerHarness, pool.name) : null;
     const mine = pool.accounts.map((a) => {
       const pu = providerSnap ? usageFor(providerSnap, a.name, pool.name) : null;
@@ -361,21 +361,24 @@ export function HarnessAccountsSection({ spec, page }: {
       return { v, status, key: sameHere(a), row: at?.row ?? null, group: at?.account.group ?? null, unmatched };
     });
     const others = found?.rows.filter((x) => !x.sources.some((o) => o.device.id === board.here)) ?? [];
-    const twins = findTwins(mine.map((m) => m.unmatched), others);
-    return { pool: found, mine, others, twins, counts: others.filter((o) => !twins.skipped.has(o)) };
+    return { pool: found, mine, others };
   }) : null;
   // 한 연결에만 서버 번호가 있으면 다른 연결의 같은 계정도 그 번호로 센다.
-  const groupHere = new Map((boxes ?? []).flatMap((b) => b.mine.flatMap((m): [string, number][] => (m.key && m.group !== null ? [[m.key, m.group]] : []))));
+  const groupHere = new Map((read ?? []).flatMap((b) => b.mine.flatMap((m): [string, number][] => (m.key && m.group !== null ? [[m.key, m.group]] : []))));
   const groupOf = (m: { key: string | null; group: number | null }) => m.group ?? (m.key ? groupHere.get(m.key) ?? null : null);
-  const known = new Set(boxes?.flatMap((b) => b.mine.flatMap((m) => m.group ?? [])));
-  const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => {
-    // 번호를 아는 계정과 구독은 번호로 견주므로, 맨 위에서는 이름으로 빼지 않는다.
-    const { skipped } = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
-    return [
-      ...b.mine.map((m, j): CountedAccount => { const g = groupOf(m); return { key: g !== null ? `g${g}` : m.key ?? `l${spec.harness}/${i}/${j}`, status: m.status, models: modelsOf(m.v.limits) }; }),
-      ...b.others.map((o) => ({ ...countedOf(o), twin: skipped.has(o) })),
-    ];
-  }));
+  const known = new Set(read?.flatMap((b) => b.mine.flatMap((m) => m.group ?? [])));
+  // 줄·연결 머리·맨 위가 같은 규칙으로 견준다: 번호를 아는 것은 번호로, 모르는 것만 이름으로.
+  const boxes = read?.map((b) => {
+    const byName = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
+    const groups = new Set(b.mine.flatMap((m) => groupOf(m) ?? []));
+    const same = b.others.filter((o) => o.group !== null && groups.has(o.group));
+    return { ...b, byName, marked: new Set([...byName.marked, ...same]), counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
+  }) ?? null;
+  // 번호가 같은 줄은 열쇠가 같아 맨 위에서 저절로 한 번만 센다 — 이름으로 뺀 줄만 표시한다.
+  const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
+    ...b.mine.map((m, j): CountedAccount => { const g = groupOf(m); return { key: g !== null ? `g${g}` : m.key ?? `l${spec.harness}/${i}/${j}`, status: m.status, models: modelsOf(m.v.limits) }; }),
+    ...b.others.map((o) => ({ ...countedOf(o), twin: b.byName.skipped.has(o) })),
+  ]));
   const usageAt = usageUpdatedAt(providerSnap);
   const usageBusy = usageRefreshing.size > 0;
   const listFailed = snap === null && error !== null;
@@ -819,7 +822,7 @@ export function HarnessAccountsSection({ spec, page }: {
               </div>
             );
           })}
-          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} twins={box.twins.marked} />}
+          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} twins={box.marked} />}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
             <div className="flex flex-wrap items-baseline gap-x-2 px-3.5 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
               <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: nameOfOpened(pool.accounts, terminalOpened) })}</span>

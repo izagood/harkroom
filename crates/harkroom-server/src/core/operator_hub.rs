@@ -323,6 +323,13 @@ pub fn parse_operator_status(value: &Value) -> Option<Value> {
             .collect();
         out.insert("waitReasons".into(), json!(reasons));
     }
+    // null 은 「기기가 모른다」, 없음은 「옛 기기」다 — 둘을 가른다.
+    if let Some(mixed) = v
+        .get("mixedTurns")
+        .filter(|m| m.is_boolean() || m.is_null())
+    {
+        out.insert("mixedTurns".into(), mixed.clone());
+    }
     if let Some(list) = v.get("runners").and_then(Value::as_array) {
         let runners: Vec<Value> = list
             .iter()
@@ -1677,6 +1684,24 @@ mod tests {
         assert!(parse_operator_status(&json!({ "turns": { "running": -1 } })).is_none());
         assert!(parse_operator_status(&json!({ "turns": { "running": 1.5 } })).is_none());
         assert!(parse_operator_status(&json!({})).is_none());
+    }
+
+    #[test]
+    fn mixed_turns_keeps_unknown_apart_from_absent() {
+        let mixed = |m: Value| {
+            parse_operator_status(&json!({ "turns": { "running": 1 }, "mixedTurns": m }))
+                .unwrap()
+                .get("mixedTurns")
+                .cloned()
+        };
+        for v in [json!(true), json!(false), Value::Null] {
+            assert_eq!(mixed(v.clone()), Some(v));
+        }
+        for v in [json!("true"), json!(1), json!({ "a": true })] {
+            assert_eq!(mixed(v), None);
+        }
+        let old = parse_operator_status(&json!({ "turns": { "running": 1 } })).unwrap();
+        assert!(old.get("mixedTurns").is_none());
     }
 
     #[test]
