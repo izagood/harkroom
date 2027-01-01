@@ -423,25 +423,51 @@ fn token_request_typed(
     ))
 }
 
-/// 공급자에 이 로그인의 취소를 부탁한다. 주소는 아래 표에서만 나온다. 받았으면 참, 답이 없거나 잠깐 안 되는 것이면 `None`(다시 해 본다).
+/// 취소를 부탁한 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// 답을 받았다. 참이면 공급자가 취소를 받았다.
+    Done(bool),
+    /// 답이 없거나 잠깐 안 된다 — 다시 해 본다. `partly` 면 이 로그인의 토큰 하나는 이미 취소돼 더는 온전하지 않다.
+    Later { partly: bool },
+}
+
+/// 토큰마다 받은 답을 하나로 모은다. `None` 은 다시 해 볼 답이다.
+fn asked(answers: &[Option<bool>]) -> Asked {
+    if answers.contains(&None) {
+        return Asked::Later {
+            partly: answers.contains(&Some(true)),
+        };
+    }
+    Asked::Done(answers.iter().all(|a| *a == Some(true)))
+}
+
+/// 공급자에 이 로그인의 취소를 부탁한다. 주소는 아래 표에서만 나온다.
 /// jira(RFC 7009)는 모르는 토큰에도 200 을 준다 — 참이어도 토큰이 죽었다고 말하지 않는다.
-pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
+pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Asked {
+    asked(&revoke_answers(name, rec))
+}
+
+fn revoke_answers(name: &str, rec: &Map<String, Value>) -> Vec<Option<bool>> {
     let s = |k: &str| rec.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let at = |prefix: &str| s("url").is_some_and(|u| u.starts_with(prefix));
     let a = agent();
     match name {
         "slack" if at("https://mcp.slack.com/") => {
-            let mut r = a
-                .post("https://slack.com/api/auth.revoke")
-                .header("authorization", format!("Bearer {}", s("accessToken")?))
-                .send_empty()
-                .ok()?;
-            let status = r.status().as_u16();
-            slack_revoked(status, object(r.body_mut().read_json::<Value>().ok()))
+            let answer = s("accessToken").and_then(|t| {
+                let mut r = a
+                    .post("https://slack.com/api/auth.revoke")
+                    .header("authorization", format!("Bearer {t}"))
+                    .send_empty()
+                    .ok()?;
+                let status = r.status().as_u16();
+                slack_revoked(status, object(r.body_mut().read_json::<Value>().ok()))
+            });
+            vec![answer]
         }
         "jira" if at("https://mcp.atlassian.com/") => {
             // 하나가 안 돼도 나머지는 보낸다.
-            let mut all = Some(true);
+            let mut all = vec![];
             for t in ["refreshToken", "accessToken"].into_iter().filter_map(s) {
                 let mut form = vec![("token", t), ("client_id", s("clientId").unwrap_or(""))];
                 if let Some(sec) = s("clientSecret") {
@@ -451,17 +477,17 @@ pub fn revoke_login(name: &str, rec: &Map<String, Value>) -> Option<bool> {
                     .iter()
                     .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
                     .collect();
-                let r = a
+                let answer = a
                     .post("https://auth.atlassian.com/oauth/revoke")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .send(body.join("&"))
                     .ok()
                     .and_then(|r| jira_revoked(r.status().as_u16()));
-                all = all.zip(r).map(|(a, b)| a && b);
+                all.push(answer);
             }
             all
         }
-        _ => Some(false),
+        _ => vec![Some(false)],
     }
 }
 
@@ -529,8 +555,8 @@ pub type Held = Box<dyn Fn(&str) -> bool + Send + Sync>;
 pub enum Moved {
     /// 기록이 없었다.
     Nothing,
-    /// 취소를 보내지 못해 남겨 뒀다.
-    Kept,
+    /// 취소를 다 보내지 못해 남겨 뒀다. `partly` 면 토큰 하나는 이미 취소됐다.
+    Kept { partly: bool },
     /// 지웠다. `accepted` 는 공급자가 취소 요청을 받았는가.
     Gone { accepted: bool },
 }
@@ -755,11 +781,11 @@ impl McpOAuth {
     }
 
     /// 서버 로그인으로 옮긴 이름의 로그인을 끊고 지운다. 도는 갱신을 기다린 뒤 `revoke` 로 취소를 부탁한다.
-    /// 답을 못 받았으면(`None`) 남겨 두고, `last` 면 그래도 지운다.
+    /// 답을 못 받았으면(`Later`) 남겨 두고, `last` 면 그래도 지운다.
     pub fn move_away(
         &self,
         name: &str,
-        revoke: &dyn Fn(&Map<String, Value>) -> Option<bool>,
+        revoke: &dyn Fn(&Map<String, Value>) -> Asked,
         last: bool,
     ) -> Result<Moved, DaemonError> {
         self.close_flow(name);
@@ -769,12 +795,14 @@ impl McpOAuth {
             return Ok(Moved::Nothing);
         };
         let answer = revoke(&rec);
-        if answer.is_none() && !last {
-            return Ok(Moved::Kept);
+        if let Asked::Later { partly } = answer
+            && !last
+        {
+            return Ok(Moved::Kept { partly });
         }
         self.forget(name)?;
         Ok(Moved::Gone {
-            accepted: answer == Some(true),
+            accepted: answer == Asked::Done(true),
         })
     }
 
@@ -1494,6 +1522,16 @@ mod tests {
             assert_eq!(jira_revoked(st), None);
         }
         assert_eq!(slack_revoked(200, None), None);
+        for (answers, want) in [
+            (vec![Some(true), Some(true)], Asked::Done(true)),
+            (vec![Some(true), Some(false)], Asked::Done(false)),
+            (vec![Some(true), None], Asked::Later { partly: true }),
+            (vec![None, Some(true)], Asked::Later { partly: true }),
+            (vec![Some(false), None], Asked::Later { partly: false }),
+            (vec![None], Asked::Later { partly: false }),
+        ] {
+            assert_eq!(asked(&answers), want, "{answers:?}");
+        }
         assert_eq!(
             (jira_revoked(200), jira_revoked(400)),
             (Some(true), Some(false))
