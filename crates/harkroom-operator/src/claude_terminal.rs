@@ -223,6 +223,10 @@ pub fn login_script(
         ),
     ];
     lines.extend(path);
+    if home_env == "GROK_HOME" {
+        // 로그인하는 사이 판이 바뀌면 다음 턴이 막힌다. 러너 홈의 `auto_update = false` 는 계정 폴더에 없다.
+        lines.push("export GROK_DISABLE_AUTOUPDATER=1".to_string());
+    }
     lines.extend([
         format!(
             "echo {}",
@@ -260,6 +264,10 @@ mod h11c_login_tests {
         assert!(s.contains("\nopencode auth login\n"));
         assert!(!s.contains("export HOME"), "HOME 은 바꾸지 않는다");
         assert!(!s.contains("export PATH"));
+        assert!(
+            !s.contains("AUTOUPDATER"),
+            "다른 하네스의 로그인은 그대로다"
+        );
         // 하크룸이 받은 도구가 있으면 사람 PATH 의 옛 판보다 먼저 찾는다.
         let s = login_script(
             Path::new("/r/team/a1"),
@@ -271,6 +279,10 @@ mod h11c_login_tests {
         );
         assert!(s.contains("export PATH='/h/t o/bin':\"$PATH\"\n"), "{s}");
         assert!(s.find("export PATH").unwrap() < s.find("\ngrok login\n").unwrap());
+        assert!(
+            s.find("\nexport GROK_DISABLE_AUTOUPDATER=1\n").unwrap()
+                < s.find("\ngrok login\n").unwrap()
+        );
     }
 
     #[test]
