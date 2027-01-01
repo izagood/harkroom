@@ -39,7 +39,7 @@ const LIMIT_LOG_EVERY_MS: u64 = 60_000;
 const KEY_MAX: usize = 512;
 /// 러너가 백그라운드 회차(기억 정리)에 쓰는 자리 키(러너 `bg_executor::BG_SLOT_KEY` 와 같아야 한다). 풀 러너는 물러나기 전마다
 /// 이 자리로 일감을 묻는다 — 턴으로 치면 빈 훑기가 이어지지 않아 훑기 간격이 늘지 않는다.
-const BG_KEY: &str = "bg";
+pub(crate) const BG_KEY: &str = "bg";
 const FULL_LOG_EVERY_MS: u64 = 60_000;
 /// CPU 만 찼을 때, 새로 받은 턴이 이만큼 없으면 하나 받는다 — 사람이 부른 턴과 그 밖(러너가 `keepFree` 를 싣는 턴).
 pub const SLOW_PERSON_MS: u64 = 60_000;

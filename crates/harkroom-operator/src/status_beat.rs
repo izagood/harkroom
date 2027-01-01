@@ -6,6 +6,7 @@
 //! - `memory`·`disk`: `{ totalBytes, freeBytes }`. 못 읽었거나 여유가 전체보다 크면 그 칸만 뗀다(서버도 그렇게 버린다).
 //! - `waitReasons`: 자리를 못 받은 턴이 있을 때 그 이유([`WaitReason`]). 없으면 **빈 목록**을 싣는다 — 칸이 아예 없으면
 //!   서버는 「옛 판이라 모른다」로 읽는다.
+//! - `mixedTurns`: 샌드박스 안과 밖의 턴이 함께 도는가([`crate::turn_mix`]). 모르면 **null** 을 싣는다 — 칸이 없으면 옛 판이다.
 //! - `mcp`: 배정된 에이전트가 켠 MCP 의 상태([`crate::mcp_status`]). 켠 것이 없거나 못 읽었으면 싣지 않는다.
 //!
 //! 디스크는 턴이 쓰는 자리(오퍼레이터 데이터 디렉터리)가 놓인 디스크다 — 없으면 홈. 디스크가 가득 차면 러너가 턴을 준비하지
@@ -50,6 +51,7 @@ pub fn build(
     cap: &Capacity,
     disk: Option<(u64, u64)>,
     waits: Option<&[WaitReason]>,
+    mixed: Option<bool>,
     mcp: Option<Vec<Value>>,
 ) -> Value {
     let mut out = Map::new();
@@ -68,6 +70,7 @@ pub fn build(
         let words: Vec<&str> = w.iter().map(|r| r.word()).collect();
         out.insert("waitReasons".into(), json!(words));
     }
+    out.insert("mixedTurns".into(), json!(mixed));
     if let Some(m) = mcp {
         out.insert("mcp".into(), Value::Array(m));
     }
@@ -114,6 +117,7 @@ pub fn measure_now(
         &cap,
         disk,
         waits.as_deref(),
+        crate::turn_mix::mixed_now(),
         mcp,
     )
 }
@@ -163,12 +167,14 @@ mod tests {
             &cap(Some(100), Some(40)),
             Some((1000, 250)),
             Some(&[WaitReason::Memory, WaitReason::Ceiling]),
+            Some(true),
             None,
         );
         assert!(v.get("mcp").is_none());
         assert_eq!(v["waitReasons"], json!(["memory", "ceiling"]));
         assert_eq!(v["startedAt"], "2026-01-01T00:00:00.000Z");
         assert_eq!(v["platform"], "darwin");
+        assert_eq!(v["mixedTurns"], true);
         assert_eq!(v["turns"], json!({ "running": 3, "max": 8 }));
         assert_eq!(v["memory"], json!({ "totalBytes": 100, "freeBytes": 40 }));
         assert_eq!(v["disk"], json!({ "totalBytes": 1000, "freeBytes": 250 }));
@@ -185,12 +191,25 @@ mod tests {
             Some((5, 9)),
             None,
             None,
+            None,
         );
         assert_eq!(v["turns"], json!({ "running": 0, "max": null }));
+        // 모르면 칸을 빼지 않고 null 로 싣는다.
+        assert_eq!(v.get("mixedTurns"), Some(&Value::Null));
         for k in ["platform", "memory", "disk", "waitReasons"] {
             assert!(v.get(k).is_none(), "{k}");
         }
-        let v = build("t", "linux", 0, None, &cap(None, None), None, None, None);
+        let v = build(
+            "t",
+            "linux",
+            0,
+            None,
+            &cap(None, None),
+            None,
+            None,
+            None,
+            None,
+        );
         assert_eq!(v["platform"], "linux");
         assert!(v.get("disk").is_none());
     }
@@ -205,6 +224,7 @@ mod tests {
             &cap(Some(2), Some(1)),
             Some((2, 1)),
             Some(&[]),
+            Some(false),
             Some(vec![json!({ "name": "x", "defined": false })]),
         );
         assert_eq!(v["mcp"], json!([{ "name": "x", "defined": false }]));
@@ -218,6 +238,7 @@ mod tests {
                 "disk",
                 "mcp",
                 "memory",
+                "mixedTurns",
                 "platform",
                 "startedAt",
                 "turns",

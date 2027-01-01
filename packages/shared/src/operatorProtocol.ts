@@ -326,6 +326,8 @@ export function parseOperatorStatus(value: unknown): OperatorStatus | null {
     const sent = new Set<unknown>(v.waitReasons.slice(0, MAX_WAIT_REASONS).map((r: unknown) => (known.has(r) ? r : 'other')));
     out.waitReasons = WAIT_REASONS.filter((r) => sent.has(r));
   }
+  // null 은 「기기가 모른다」, 없음은 「옛 기기」다 — 둘을 가른다.
+  if (typeof v.mixedTurns === 'boolean' || v.mixedTurns === null) out.mixedTurns = v.mixedTurns;
   if (Array.isArray(v.runners)) {
     const runners: { agentId: string; turns: number }[] = [];
     for (const r of v.runners.slice(0, MAX_STATUS_AGENTS)) {

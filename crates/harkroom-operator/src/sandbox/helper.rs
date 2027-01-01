@@ -165,6 +165,7 @@ pub fn serve(
         told_partial: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
     });
+    h.place.mark_boxed().map_err(|_| "bad_state")?;
     say(&mut *lock(&h.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
     {
         let h = h.clone();

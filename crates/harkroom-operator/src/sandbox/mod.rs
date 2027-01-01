@@ -39,5 +39,13 @@ pub mod plan;
 #[cfg(target_os = "linux")]
 pub mod run;
 
+/// 계정 정보에 적힌 홈과 그 안의 장부 폴더. 이름으로 다시 찾지 않는다 — 스레드가 여럿인 쪽이 부른다.
+#[cfg(target_os = "linux")]
+pub fn home_and_books() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let home = place::home()?;
+    let books = place::books_in(&home);
+    Some((home, books))
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
