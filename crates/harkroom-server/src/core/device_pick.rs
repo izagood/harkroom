@@ -170,7 +170,7 @@ const DEVICE_OF_SQL: &str =
     "select coalesce(first_operator_id, id)::text from operator where id = $1::uuid";
 
 /// 정해 둔 기기 — 지금 주인이 정한 줄만.
-const PREFS_SQL: &str = "select p.thread_root_id is not null, p.device_id::text, p.only from agent_device_pref p \
+const PREFS_SQL: &str = "select p.thread_root_id is not null, p.device_id::text, p.only_here from agent_device_pref p \
        join agent_config g on g.account_id = p.agent_id and g.owner_account_id = p.set_by \
       where p.agent_id = $1::uuid and (p.thread_root_id is null or p.thread_root_id = $2::uuid)";
 
@@ -852,7 +852,7 @@ pub async fn set_pref(
     .await?;
     if let Some(p) = pick {
         sqlx::query(
-            "insert into agent_device_pref (agent_id, thread_root_id, device_id, only, set_by) \
+            "insert into agent_device_pref (agent_id, thread_root_id, device_id, only_here, set_by) \
              values ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid)",
         )
         .bind(agent)

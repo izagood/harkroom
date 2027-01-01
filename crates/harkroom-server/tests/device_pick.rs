@@ -349,12 +349,8 @@ async fn a_move_fires_only_after_a_normal_end() {
         .await;
         run(&x.pool, "insert into agent_wake(account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now())", &[&x.bot, &x.ch, &line]).await;
         x.pick(&line, &[&x.b], Some(&lease.lease_id)).await;
-        let state = || {
-            one(
-                &x.pool,
-                "select case when fired_at is not null then 'fired' when canceled_at is not null then 'canceled' else 'waiting' end from agent_wake where message_id = $1::uuid",
-                std::slice::from_ref(&line.as_str()),
-            )
+        let state = || async {
+            one(&x.pool, "select case when fired_at is not null then 'fired' when canceled_at is not null then 'canceled' else 'waiting' end from agent_wake where message_id = $1::uuid", &[&line]).await
         };
         wake_loop::sweep(&x.pool).await.unwrap();
         assert_eq!(state().await, "waiting");

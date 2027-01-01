@@ -1,7 +1,7 @@
 -- 355 — 턴이 돌 기기 고르기(`HARKROOM_DEVICE_PICK`, 기본 꺼짐). 두 표를 더한다.
 --
 -- - `agent_device_pref`: 에이전트의 주인이 정해 둔 기기. `thread_root_id` 가 비면 에이전트의 기본 기기, 있으면 그 스레드의 기기다.
---   `only` 는 「여기서만」 이다 — 목록 길이로 미루어 짐작하지 않는 별도 칸이고, 기기는 늘 하나다.
+--   `only_here` 는 「여기서만」 이다 — 목록 길이로 미루어 짐작하지 않는 별도 칸이고, 기기는 늘 하나다.
 --   `set_by` 가 지금 주인이 아니면 그 줄은 쓰지 않는다(주인이 바뀌면 앞 주인의 설정은 따르지 않는다).
 -- - `turn_device_pick`: 부름 하나(에이전트, 부른 글)가 갈 기기의 차례 있는 목록. 앞에서부터 켜져 있는 첫 기기로 간다.
 --   `hold_lease_id` 는 기기를 옮기는 예약이 기다리는 임대다 — 그 임대가 정상으로 끝나야 예약이 울린다.
@@ -15,7 +15,7 @@ create table if not exists agent_device_pref (
   agent_id       uuid not null references account(id) on delete cascade,
   thread_root_id uuid references message(id) on delete cascade,
   device_id      uuid not null,
-  only           boolean not null default false,
+  only_here      boolean not null default false,
   set_by         uuid not null references account(id) on delete cascade,
   updated_at     timestamptz not null default now()
 );
