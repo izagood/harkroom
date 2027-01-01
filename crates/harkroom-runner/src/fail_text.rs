@@ -138,6 +138,10 @@ pub fn box_helper_notice(code: &str) -> String {
         "box_not_started" => {
             "bubblewrap(bwrap)은 있지만 이 기기에서 샌드박스가 시작되지 않습니다. 기기의 보안 설정(AppArmor 등)이 막고 있는지 확인한 뒤 다시 불러 주세요"
         }
+        "no_limits" => {
+            "이 기기에서 샌드박스의 메모리와 프로세스 수 상한을 걸 수 없습니다. 사용자 systemd가 있어야 합니다. \
+             이 기기에서 systemctl --user status 가 되는지 확인하고, 안 되면 sudo loginctl enable-linger <사용자 이름> 을 실행한 뒤 다시 불러 주세요"
+        }
         "bad_plan" => {
             "이 에이전트의 작업 폴더나 도구 폴더를 샌드박스에서 쓸 수 없습니다. 작업 폴더가 홈 전체나 시스템 폴더이면 홈 안에 따로 만든 폴더로 바꾼 뒤 다시 불러 주세요"
         }

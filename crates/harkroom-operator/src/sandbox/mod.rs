@@ -15,11 +15,13 @@
 //! | `plan.rs` | 상자에 무엇이 보이나 |
 //! | `guard.rs` | 작업 폴더의 보호 이름과 git 설정을 쓰기 금지로 묶고, 막느라 만든 빈 자리를 치운다 |
 //! | `place.rs` | 그 장부를 두는 곳. OS 사용자마다 하나 |
+//! | `limits.rs` | 상자 하나와 상자 전체가 쓰는 메모리·작업 수의 상한(systemd scope) |
 //! | `filter.rs` | 시스템 콜 거르기(유닉스 소켓, 커널 열쇠 묶음 등) |
 //!
 //! ## 지키는 것
 //! - 도우미가 없거나 상자가 안 뜨면 명령은 **실패**한다. 상자 없이 대신 돌리지 않는다.
 //! - 상자에 보이는 것은 적은 것뿐이다. 홈은 통째로 안 보이고, 네트워크는 없다.
+//! - 상한을 걸지 못하는 기기에서는 상자를 띄우지 않는다.
 //! - 셸이 정할 수 있는 것은 표 번호 하나뿐이다. 폴더·도구·환경은 도우미를 띄운 쪽이 정한다.
 
 pub mod tickets;
@@ -32,6 +34,8 @@ mod filter;
 mod guard;
 #[cfg(target_os = "linux")]
 pub mod helper;
+#[cfg(target_os = "linux")]
+pub mod limits;
 #[cfg(target_os = "linux")]
 mod place;
 #[cfg(target_os = "linux")]
