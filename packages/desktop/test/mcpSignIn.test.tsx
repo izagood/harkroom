@@ -15,6 +15,7 @@ const BASE = 'https://c.example.com';
 const def = (name: string, target: string, over: Record<string, unknown> = {}) => ({
   name, source: 'operator', transport: 'http', target, args: [], envKeys: [], headerKeys: [], oauth: false, auth: { state: 'none' }, ...over,
 });
+const locked = (b: HTMLElement) => b.getAttribute('aria-disabled') === 'true';
 const JIRA = def('jira', 'https://mcp.atlassian.com/v2/mcp');
 const SLACK = def('slack', 'https://mcp.slack.com/mcp', { oauth: true });
 const DOCS = def('docs', 'https://docs.example.com/mcp', { oauth: true });
@@ -76,9 +77,39 @@ describe('외부 도구 — 이 맥 칸', () => {
     setup(['jira'], [JIRA], { refuse });
     render(<McpServersSection />);
     const button = await screen.findByTestId('agent-mcp-auth-start-jira');
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(locked(button)).toBe(false));
     fireEvent.click(button);
     expect(await screen.findByText(text)).toBeTruthy();
+  });
+
+  it('오류는 누른 도구의 칸 안에만 보이고, 다시 누르면 앞 오류를 지운다', async () => {
+    const over: Parameters<typeof setup>[2] = { refuse: 'internal: 다른 까닭' };
+    setup(['docs', 'jira'], [DOCS, JIRA], over);
+    render(<McpServersSection />);
+    const button = await screen.findByTestId('agent-mcp-auth-start-jira');
+    await waitFor(() => expect(locked(button)).toBe(false));
+    fireEvent.click(button);
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByTestId('mcp-server-local-jira').contains(alert)).toBe(true);
+    expect(alert.textContent).toContain('✕');
+    over.refuse = undefined;
+    fireEvent.click(button);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('기다리는 중'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['고칠 수 있는 정의', {}],
+    ['고칠 수 없는 정의(~/.claude.json)', { source: 'claude' }],
+  ])('로그인을 시작해 [로그인] 이 사라져도 초점은 그 칸에 남는다 (%s)', async (_, more) => {
+    setup(['docs'], [{ ...DOCS, ...more }]);
+    render(<McpServersSection />);
+    const button = await screen.findByTestId('agent-mcp-auth-start-docs');
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByTestId('agent-mcp-auth-start-docs')).toBeNull());
+    expect(screen.getByTestId('mcp-server-local-docs').contains(document.activeElement)).toBe(true);
   });
 
   it.each([false, true])('jira 는 로그인이 없으면 「로그인 필요」와 [로그인] 을 보인다 (서버 로그인 기능 %s)', async (serverLogin) => {
@@ -168,7 +199,7 @@ describe('서버 로그인 상태를 처음부터 못 읽었다', () => {
     render(<McpServersSection />);
     expect(await screen.findByTestId('agent-mcp-auth-start-docs')).toBeTruthy();
     expect(screen.getByTestId('agent-mcp-auth-jira').textContent).toContain('로그인됨');
-    expect((screen.getByTestId('agent-mcp-auth-start-docs') as HTMLButtonElement).disabled).toBe(false);
+    expect(locked(screen.getByTestId('agent-mcp-auth-start-docs'))).toBe(false);
   });
 
   it('다른 기기 칸도 「상태 모름」이고 접힌 줄에 손볼 기기로 적지 않는다', async () => {
@@ -219,17 +250,33 @@ describe('서버 로그인을 쓰지 않는다고 확인된 뒤에만 이 기기
     setup(['slack', 'jira', 'docs'], [SLACK, JIRA, DOCS], { serverLogin: () => new Promise((r) => { answer = r; }) });
     render(<McpServersSection />);
     await screen.findByTestId('agent-mcp-auth-start-docs');
-    expect(startButton('docs').disabled).toBe(false);
+    expect(locked(startButton('docs'))).toBe(false);
     for (const name of ['slack', 'jira']) {
-      expect(startButton(name).disabled).toBe(true);
+      expect(locked(startButton(name))).toBe(true);
       expect(startButton(name).title).toContain('확인하는 중');
       fireEvent.click(startButton(name));
     }
     expect(starts()).toEqual([]);
     answer(view());
-    await waitFor(() => expect(startButton('jira').disabled).toBe(false));
+    await waitFor(() => expect(locked(startButton('jira'))).toBe(false));
     fireEvent.click(startButton('jira'));
     await waitFor(() => expect(starts()).toHaveLength(1));
+  });
+
+  it('첫 답이 늦으면 막힌 까닭을 글자로도 보이고, 답이 오면 지운다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answer!: (v: unknown) => void;
+    setup(['jira', 'docs'], [JIRA, DOCS], { serverLogin: () => new Promise((r) => { answer = r; }) });
+    render(<McpServersSection />);
+    await screen.findByTestId('agent-mcp-auth-start-jira');
+    expect(screen.queryByTestId('mcp-cell-lock-jira')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1_500);
+    const note = await screen.findByTestId('mcp-cell-lock-jira');
+    expect(note.textContent).toContain('확인하는 중');
+    expect(startButton('jira').getAttribute('aria-describedby')).toBe(note.id);
+    expect(screen.queryByTestId('mcp-cell-lock-docs')).toBeNull();
+    answer(view());
+    await waitFor(() => expect(screen.queryByTestId('mcp-cell-lock-jira')).toBeNull());
   });
 
   it('첫 답이 오기 전에는 로그인된 칸의 「다시 로그인」도 누를 수 없다', async () => {
@@ -263,14 +310,22 @@ describe('서버 로그인을 쓰지 않는다고 확인된 뒤에만 이 기기
     setup(['jira'], [JIRA], over);
     render(<McpServersSection />);
     await screen.findByTestId('mcp-login-jira');
-    expect(startButton('jira').disabled).toBe(false);
+    expect(locked(startButton('jira'))).toBe(false);
+    startButton('jira').focus();
     over.serverLogin = 'down';
     await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() => expect(startButton('jira').disabled).toBe(true));
+    await waitFor(() => expect(locked(startButton('jira'))).toBe(true));
     expect(startButton('jira').title).toContain('읽지 못했다');
+    // 막혀도 키보드 초점은 그 버튼에 남는다. 까닭은 위 서버 로그인 줄이 말하므로 칸에 되풀이하지 않는다.
+    expect(startButton('jira').disabled).toBe(false);
+    expect(document.activeElement).toBe(startButton('jira'));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(screen.queryByTestId('mcp-cell-lock-jira')).toBeNull();
+    fireEvent.click(startButton('jira'));
+    expect(starts()).toEqual([]);
     over.serverLogin = true;
     await vi.advanceTimersByTimeAsync(10_500);
-    await waitFor(() => expect(startButton('jira').disabled).toBe(false));
+    await waitFor(() => expect(locked(startButton('jira'))).toBe(false));
   });
 
   it('답이 간격보다 늦어도 버리지 않는다 — 앞 물음이 끝난 뒤에 다시 묻는다', async () => {
@@ -310,7 +365,7 @@ describe('서버 로그인을 쓰지 않는다고 확인된 뒤에만 이 기기
     expect(asked).toBe(1);
     setup(['jira'], [JIRA], { serverLogin: async () => { asked += 1; throw new ApiError(404, 'unknown', 'HTTP 404'); } });
     render(<McpServersSection />);
-    await waitFor(() => expect(startButton('jira').disabled).toBe(false));
+    await waitFor(() => expect(locked(startButton('jira'))).toBe(false));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(asked).toBe(2);
   });

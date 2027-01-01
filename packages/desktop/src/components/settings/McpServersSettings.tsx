@@ -13,7 +13,7 @@
  * 지우기는 두 갈래다(시안 D2): 「이 맥에서 지우기」(칸의 ⋯, 이 맥의 정의와 토큰)와 「커뮤니티에서 삭제」(머리의 ⋯,
  * 모든 멤버의 모든 operator 에서 이름이 빠진다). 자리가 범위를 말한다.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentView, McpServerRow, OperatorView } from '@harkroom/shared';
 import type { OperatorMcpEntry } from '@harkroom/shared/daemonProtocol';
 import { hasOperatorLocalSurface, listLocalMcpServers, removeLocalMcpServer } from '../../lib/operatorLocal';
@@ -73,6 +73,9 @@ function editable(entry: OperatorMcpEntry): boolean {
 
 const BTN = 'shrink-0 rounded-row border border-border px-2 py-0.5 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50';
 const BTN_PRI = 'shrink-0 rounded-row border border-fg bg-fg px-2 py-0.5 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
+const BTN_LOCKED = 'shrink-0 cursor-not-allowed rounded-row border border-fg bg-fg px-2 py-0.5 text-meta font-medium text-surface opacity-50';
+/** 막힌 까닭을 글자로 보이기까지 기다리는 시간. */
+const LOCK_NOTE_MS = 1_000;
 
 /** 로그인 상태의 모양 — 색을 가려도 갈린다. 아직 안 한 것(`need`)과 잘못된 것(`bad`)의 모양은 에이전트 화면과 같다. */
 const AUTH_SHAPE = { ok: '✓', wait: '…', need: '!', bad: '✕', unknown: '?' } as const;
@@ -99,7 +102,7 @@ function withTail(items: MenuItem[], tail: MenuItem[]): MenuItem[] {
 /** D11 재료 — 내 다른 operator 하나와 그 operator 의 이 이름 상태. */
 interface SlotPeer { label: string; state: RemoteMcpState; agents: string[] | null }
 
-function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, slotPeers, baseUrl, tailItems, onDefine, onEdit, onRemove, onChanged, onError }: {
+function LocalCell({ row, entry, loginUnknown, loginLock, lockChecking, collapsed, agentsOn, slotPeers, baseUrl, tailItems, onDefine, onEdit, onRemove, onChanged }: {
   row: McpServerRow;
   /**
    * 토큰 칸 상한이 있는 프리셋(`tokenSlots`)일 때만 — 내 다른 operator 들의 이 이름 상태. 같은 지문으로 인증돼 있으면
@@ -112,6 +115,8 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
   loginUnknown: boolean;
   /** 지금 이 기기에서 로그인을 시작하면 안 된다([`signInLocked`]) — 그 까닭. 시작해도 되면 `null`. */
   loginLock: string | null;
+  /** 잠긴 까닭이 첫 답을 기다리는 것인가 — 못 읽은 것이면 `false`. */
+  lockChecking: boolean;
   collapsed: boolean;
   /** 이 operator 에서 이 서버를 켠 에이전트 — 정의가 없는데 켠 에이전트가 있으면 [이 맥에 추가] 를 채운 색으로(시안 v2 §2). */
   agentsOn: string[] | null;
@@ -121,12 +126,15 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
   onEdit: (entry: OperatorMcpEntry) => void;
   onRemove: (entry: OperatorMcpEntry) => void;
   onChanged: () => void;
-  onError: (message: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const names = useActiveStore(selectAccountNames);
-  const { waiting, signIn: rawSignIn, signOut } = useMcpSignIn(row.name, onChanged, onError);
+  /** 로그인·해제가 실패한 까닭 — 누른 칸 안에 보인다. 상태가 바뀌면 지난 이야기라 지운다. */
+  const [authError, setAuthError] = useState<string | null>(null);
+  const authState = entry?.auth?.state;
+  useEffect(() => { setAuthError(null); }, [authState]);
+  const { waiting, signIn: rawSignIn, signOut } = useMcpSignIn(row.name, onChanged, setAuthError);
   const defLabel = entry?.transport === 'stdio' ? t('mcpServers.cell.command') : collapsed ? t('mcpServers.cell.defHere') : t('mcpServers.cell.def');
 
   // D11: 이 맥 정의의 Client ID 지문(오퍼레이터와 같은 식). 지문이 같은 다른 operator 가 인증돼 있으면 묻고 연다.
@@ -149,6 +157,24 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
   const signIn = () => { if (locked) return; if (clashing.length > 0) setAskClash(true); else rawSignIn(); };
   // 물어보는 사이에 상태를 못 읽게 됐으면 창을 닫는다 — 열어 두면 [그래도] 로 시작할 수 있다.
   useEffect(() => { if (locked) setAskClash(false); }, [locked]);
+  // 막힌 까닭은 답이 늦을 때만 글자로 보인다 — 보통은 곧 풀려, 바로 보이면 줄이 깜박인다.
+  const lockNoteId = useId();
+  const [lockSlow, setLockSlow] = useState(false);
+  useEffect(() => {
+    setLockSlow(false);
+    if (!locked) return;
+    const timer = setTimeout(() => setLockSlow(true), LOCK_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [locked]);
+  // 초점이 있던 버튼이 사라지면(고칠 수 없는 정의는 [편집] 으로 바뀌지 않는다) 칸이 초점을 받는다 — 화면 맨 앞으로 빠지지 않게.
+  const cellRef = useRef<HTMLDivElement>(null);
+  const buttonsFocused = useRef(false);
+  useLayoutEffect(() => {
+    const cell = cellRef.current;
+    if (!buttonsFocused.current || !cell || cell.contains(cell.ownerDocument.activeElement)) return;
+    buttonsFocused.current = false;
+    if (cell.ownerDocument.activeElement === cell.ownerDocument.body) cell.focus();
+  });
 
   if (!entry) {
     return (
@@ -199,6 +225,8 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
   })();
 
   const signInNeeded = needsSignIn(entry) && !waiting && !unsure;
+  /** 못 읽는 동안의 까닭은 바로 위 서버 로그인 줄이 말한다 — 첫 답을 기다리는 동안만 여기에 적는다. */
+  const showLockNote = signInNeeded && lockSlow && lockChecking;
   const canEditHere = editable(entry);
   const items: MenuItem[] = [];
   if (remote && st && st.state !== 'pending' && !signInNeeded && !unsure) items.push({ label: st.state === 'none' ? t('agents.mcp.auth.start') : t('agents.mcp.auth.again'), onSelect: signIn, disabled: locked, detail: loginLock ?? undefined });
@@ -207,7 +235,7 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
   if (entry.source === 'operator') items.push({ label: t('mcpServers.cell.removeHere'), onSelect: () => onRemove(entry), separatorBefore: items.length > 0 });
 
   return (
-    <div className="flex items-start gap-3" data-testid={`mcp-server-local-${row.name}`}>
+    <div ref={cellRef} tabIndex={-1} className="flex items-start gap-3" data-testid={`mcp-server-local-${row.name}`}>
       <div className="min-w-0 flex-1 text-meta">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="min-w-16 text-fg-muted">{defLabel}</span>
@@ -238,10 +266,18 @@ function LocalCell({ row, entry, loginUnknown, loginLock, collapsed, agentsOn, s
             </span>
           </div>
         )}
+        {showLockNote && <p id={lockNoteId} className="mt-1 break-keep text-fg-muted" data-testid={`mcp-cell-lock-${row.name}`}>{loginLock}</p>}
+        {authError && (
+          <p role="alert" className="mt-1 break-keep text-danger [overflow-wrap:anywhere]" data-testid={`mcp-cell-auth-error-${row.name}`}>
+            <span aria-hidden="true" className="font-semibold">✕ </span><span>{authError}</span>
+          </p>
+        )}
       </div>
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex shrink-0 items-center gap-1" onFocus={() => { buttonsFocused.current = true; }} onBlur={() => { buttonsFocused.current = false; }}>
         {signInNeeded
-          ? <button type="button" className={BTN_PRI} data-testid={`agent-mcp-auth-start-${row.name}`} disabled={locked} title={loginLock ?? undefined} onClick={signIn}>
+          ? <button type="button" className={locked ? BTN_LOCKED : BTN_PRI} data-testid={`agent-mcp-auth-start-${row.name}`}
+              // `disabled` 는 초점을 빼앗는다 — 누름은 `signIn` 이 막는다.
+              aria-disabled={locked || undefined} aria-describedby={showLockNote ? lockNoteId : undefined} title={loginLock ?? undefined} onClick={signIn}>
               {st?.state === 'none' ? t('agents.mcp.auth.start') : t('agents.mcp.auth.again')}</button>
           : canEditHere && <button type="button" className={BTN} data-testid={`mcp-cell-primary-${row.name}`} onClick={() => onEdit(entry)}>{t('mcpServers.cell.edit')}</button>}
         <MenuButton items={withTail(items, tailItems)} label={t('mcpServers.cell.menu', { name: row.name })} testid={`mcp-cell-menu-${row.name}`} />
@@ -577,12 +613,12 @@ export function McpServersSection() {
                     <RemoteCell row={row} state={remoteMcpState(cell.op!, row.name)} agentsOn={cell.agents} loginUnknown={signInUnknown(row.name, logins)} />
                   ) : (
                     <LocalCell row={row} entry={cell.entry} loginUnknown={signInUnknown(row.name, logins)}
-                      loginLock={signInLocked(row.name, logins) ? t(logins.stale ? 'mcpLogin.unknownNote' : 'mcpLogin.checkingNote') : null} collapsed={collapsed} agentsOn={cell.agents} slotPeers={slotPeersOf(row)} baseUrl={baseUrl}
+                      loginLock={signInLocked(row.name, logins) ? t(logins.stale ? 'mcpLogin.unknownNote' : 'mcpLogin.checkingNote') : null} lockChecking={!logins.stale} collapsed={collapsed} agentsOn={cell.agents} slotPeers={slotPeersOf(row)} baseUrl={baseUrl}
                       tailItems={collapsed ? headItems : []}
                       onDefine={() => { setError(null); setDialog({ kind: 'define', row }); }}
                       onEdit={(entry) => { setError(null); setDialog({ kind: 'edit', row, entry }); }}
                       onRemove={(entry) => { setError(null); setRemovingLocal(entry); }}
-                      onChanged={reloadLocal} onError={setError} />
+                      onChanged={reloadLocal} />
                   );
                   const lit = flash === row.name && flashOp === cell.key;
                   // 접힌 모양도 자식 자리(이름 칸, 본문)를 같게 둔다 — 다른 기기가 오프라인이 되어 접혀도 도는 로그인 확인이 끊기지 않는다.
