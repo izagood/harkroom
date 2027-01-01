@@ -1,6 +1,7 @@
 /** 내 모든 기기의 사용량 — 응답 읽기, 합치기, 상태, 새로고침 셈. 모바일의 `provider_usage_test.dart` 와 같은 규칙을 잰다. */
 import { describe, expect, it } from 'vitest';
-import { boardReadAt, buildPools, judge, localFailure, parseAllUsage, pressNote, refreshView, type AllUsage, type RefreshState } from '../src/lib/allUsage';
+import { boardReadAt, buildPools, judge, localFailure, localLimits, parseAllUsage, pressNote, refreshView, type AllUsage, type RefreshState } from '../src/lib/allUsage';
+import type { ProviderAccountUsage } from '../src/lib/providerUsage';
 import { findTwins } from '../src/components/settings/usageBoard';
 import { acct, dev, iso, NOW, payload, pool } from './helpers/allUsageData';
 
@@ -21,6 +22,12 @@ describe('응답 읽기', () => {
   });
   it('이 기기의 실패 낱말을 서버의 낱말로 바꾼다', () => {
     expect(['unauthorized', 'no-credentials', 'http-429', 'timeout', 'network', 'cli-error', 'http-500', null].map(localFailure)).toEqual(['signed_out', 'signed_out', 'rate_limited', 'timeout', 'network', 'other', 'other', null]);
+  });
+  it('모델 이름은 오퍼레이터가 붙인 「 weekly」를 떼고 읽는다 — 이 기기가 직접 잰 값과 같은 이름이 된다', () => {
+    const u = read([dev('d1', { pools: [pool('c1', 'work', [acct('a', { fable: 30 })])] })]);
+    const window = { usedPercent: 30, resetsAtMs: null };
+    const here = localLimits({ account: 'a', session: null, weekly: null, extra: [{ label: 'Fable weekly', window }], fetchedAtMs: NOW } as unknown as ProviderAccountUsage);
+    expect([u.devices[0]!.pools[0]!.accounts[0]!.limits, here].map((l) => l.find((x) => x.kind === 'model')?.model)).toEqual(['Fable', 'Fable']);
   });
   it('이상한 칸은 버리고 나머지를 읽는다 — %는 0~100 으로 자른다', () => {
     const u = read([{ nope: 1 }, dev('d1', { pools: [pool('c1', 'work', [acct('a', { session: 250 }), { label: 'x' }])] })]);

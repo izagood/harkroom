@@ -278,8 +278,9 @@ describe('이 기기의 연결 상자', () => {
     expect(within(box).getAllByText('Studio-A')).toHaveLength(2);
     expect(twin.closest('[data-testid^="usage-remote-"]')!.textContent).toContain('Studio-A');
     expect(screen.getAllByText(/같은 구독일 수 있다/)).toHaveLength(1);
-    // 이 기기에 없는 계정의 줄은 어느 기기의 것인지 말한다. 이 기기에 계정이 없는 상자(night)는 앞 그대로다.
-    expect(screen.getAllByText('d2에만').map((x) => x.closest('[data-testid^="usage-remote-"]')!.getAttribute('data-testid'))).toEqual(['usage-remote-c1/g2']);
+    // 이 기기의 번호를 모르니 「에만」이라고 하지 않고 기기 이름만 적는다. 이 기기에 계정이 없는 상자(night)는 앞 그대로다.
+    expect(screen.queryByText('d2에만')).toBeNull();
+    expect(within(screen.getByTestId('usage-remote-c1/g2')).getByText('d2')).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe('✓ 여유 2! 곧 참 1✕ 다 씀 1'));
   });
   it('이 기기의 값이 서버에 있으면 이름이 같아도 다른 구독이다 — 표시하지 않고 모두 센다', async () => {
@@ -357,7 +358,7 @@ describe('이 기기의 연결 상자', () => {
     expect(rows).toHaveLength(Object.keys(sides).length);
     for (const [key, side] of Object.entries(sides)) expect(within(screen.getByTestId(`usage-remote-${key}`)).getByText(/^d2/).textContent).toBe(side);
   });
-  it('이름으로만 견준 줄에는 다른 연결 이름이 남고, 번호가 없는 다른 계정은 「에만」이라고 하지 않는다', async () => {
+  it('이름으로만 견준 줄에는 다른 연결 이름이 남고, 번호가 없는 다른 계정은 「에만」 없이 기기 이름만 적는다', async () => {
     machine([], []);
     const tauri = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): Promise<unknown> } }).__TAURI_INTERNALS__;
     const base = tauri.invoke;
@@ -368,9 +369,43 @@ describe('이 기기의 연결 상자', () => {
     render(<ProviderAccountsSettings />);
     const row = await screen.findByTestId('usage-remote-c2/g1');
     await waitFor(() => expect(within(row).getByText('d2 · 이 기기의 계정과 같은 구독일 수 있다 · work 연결과 같은 구독')).toBeTruthy());
-    expect(screen.getByTestId('usage-remote-c2/dd2/y').textContent).not.toContain('d2');
+    expect(within(screen.getByTestId('usage-remote-c2/dd2/y')).getByText(/d2/).textContent).toBe('d2');
     act(() => usePrefsStore.getState().setLocale('en'));
     expect(within(row).getByText('d2 · May be the same subscription as on this device · Same subscription as work')).toBeTruthy();
+  });
+  it('이 기기 계정 가운데 번호를 모르는 것이 있으면 어느 줄에도 「에만」을 적지 않는다', async () => {
+    let b: number | undefined;
+    machine([signedIn('a', 'Alpha'), signedIn('b', 'Beta')], [read('a', 34), read('b', 20)]);
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1 }), acct('b', { label: 'Beta', group: b })])] }), dev('d2', { pools: [pool('c1', 'work', [acct('z', { label: 'Zeta', group: 9 })])] })]));
+    render(<ProviderAccountsSettings />);
+    const far = await screen.findByTestId('usage-remote-c1/g9');
+    await waitFor(() => expect(within(far).getByText(/d2/).textContent).toBe('d2'));
+    expect(screen.getByTestId('connection-box').textContent).not.toContain('에만');
+    b = 2; changed();
+    await waitFor(() => expect(within(far).getByText(/d2/).textContent).toBe('d2에만'));
+    expect(screen.getAllByText('이 기기에만')).toHaveLength(2);
+  });
+  it('모델 칸의 머리글은 「주간」이 한 번이고, 이 기기가 한 계정만 새로 재도 사라지지 않는다', async () => {
+    const model = (account: string, ago: number) => ({ ...read(account, 20), extra: [{ label: 'Fable weekly', window: w(40) }], fetchedAtMs: Date.now() - ago * 60_000 });
+    const usage = [model('a', 9), model('b', 9)];
+    machine([signedIn('a', 'Alpha'), signedIn('b', 'Beta')], usage);
+    setup(() => payload([
+      dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1, weekly: 5, fable: 30 }), acct('b', { label: 'Beta', group: 2, weekly: 5, fable: 30 })])] }),
+      dev('d2', { pools: [pool('c1', 'work', [acct('z', { label: 'Zeta', group: 9, weekly: 5, fable: 30 })])] })]));
+    render(<ProviderAccountsSettings />);
+    await screen.findByText('Zeta');
+    const line = screen.getByTestId('claude-account-work-a');
+    await waitFor(() => expect(line.textContent).toContain('30%'));
+    const head = () => screen.getByTestId('usage-columns').textContent;
+    expect(head()).toContain('Fable 주간');
+    expect(head()).not.toContain('weekly');
+    usage[0] = model('a', 0);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(line.textContent).toContain('40%'));
+    expect(head()).toContain('Fable 주간');
+    act(() => usePrefsStore.getState().setLocale('en'));
+    expect(head()).toContain('Fable weekly');
+    expect(head()).not.toContain('weekly weekly');
   });
   it('이 기기에 없는 계정이 다른 기기 여럿에 있으면 모두 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [read('a', 34)]);

@@ -429,7 +429,7 @@ void main() {
       await tester.pump();
       expect(_says('model-7'), findsOneWidget);
       expect(_says('model-8'), findsNothing);
-      expect(_says('쓰는 에이전트: writer, scout'), findsOneWidget);
+      expect(_says('이 키에 연결된 에이전트: writer, scout'), findsOneWidget);
       await tester.tap(find.text('3개 더 보기'));
       await tester.pump();
       expect(_says('model-10'), findsOneWidget);
@@ -471,7 +471,7 @@ void main() {
       inOrder([...top, '90일이 지난']);
       await tester.tap(_says('Anthropic API 키'));
       await tester.pump();
-      inOrder([...top, 'm  ', '토큰 기록이 없는 턴 2번', '쓰는 에이전트: writer', '90일이 지난']);
+      inOrder([...top, 'm  ', '토큰 기록이 없는 턴 2번', '이 키에 연결된 에이전트: writer', '90일이 지난']);
       handle.dispose();
     });
 
