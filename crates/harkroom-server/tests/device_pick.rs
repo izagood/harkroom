@@ -163,23 +163,23 @@ async fn setup() -> Option<X> {
             .await,
         );
     }
-    // 줄이 하나도 없는 에이전트는 배정된 기기에서 돈다.
+    // 두 기기에 다 있는 풀 줄 하나 — 도는 기기는 줄에서 정해진다.
+    let line = one(
+        p,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('dp-pool', 'pool', '{claude-code}', $1::uuid, 'claude-code', 'dp') returning id::text",
+        &[&ops[0]],
+    )
+    .await;
     for op in &ops[..2] {
-        run(p, "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid) on conflict do nothing", &[&bot, op]).await;
-        let line = one(
-            p,
-            "insert into exec_credential(owner_account_id, kind, name, operator_id) \
-             values ($1::uuid, 'local', $2, $2::uuid) returning id::text",
-            &[&owner, op],
-        )
-        .await;
-        run(
-            p,
-            "insert into agent_exec_credential(agent_id, credential_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
-            &[&bot, &line, &owner],
-        )
-        .await;
+        run(p, "insert into credential_presence(credential_id, operator_id, usable, capacity) values ($1::uuid, $2::uuid, 1, 1)", &[&line, op]).await;
     }
+    run(
+        p,
+        "insert into agent_exec_credential(agent_id, credential_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&bot, &line, &owner],
+    )
+    .await;
     let foreign = ops.pop().unwrap();
     let b = ops.pop().unwrap();
     let a = ops.pop().unwrap();
