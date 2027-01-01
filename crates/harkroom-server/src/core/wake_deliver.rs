@@ -16,8 +16,8 @@
 //!   ack 를 놓친 행(구독이 밀렸거나 오퍼레이터가 답하지 않음)은 `pending` 으로 남고, inbox 가 읽히면 거울의 `CLOSE_SQL` 이 닫는다.
 //! - **바로 보내기**: 풀 에이전트의 `inbox.updated` 가 오면 주기를 기다리지 않고 훑는다([`Hint`]). 그 이벤트는 깨움 행과 같은
 //!   트랜잭션에서 outbox 로 나가므로 들었을 때는 행이 이미 커밋돼 있다. 몰려도 훑기 한 번으로 합치고([`HINT_DEBOUNCE`]) 사이를
-//!   [`HINT_MIN_GAP`] 보다 좁히지 않는다 — 조회는 깨움 수와 상관없이 초당 한 번 아래고, 이 일꾼 하나가 차례로 하니 쓰는 연결도 늘지
-//!   않는다. 주기 훑기는 놓친 것을 줍는 안전망으로 그대로 돈다.
+//!   [`HINT_MIN_GAP`] 보다 좁히지 않는다(앞 훑기가 **끝난** 때부터) — 훑기는 깨움 수와 상관없이 초당 한 번 아래고, 이 일꾼 하나가 차례로
+//!   하니 한꺼번에 쓰는 연결도 늘지 않는다. 주기 훑기는 놓친 것을 줍는 안전망으로 그대로 돈다.
 //! - 권한([`WAKE_DELIVER_PRIVILEGES`])이 없으면 띄우지 않는다(한 줄 남기고 꺼진다). 떴으면 `core: wake delivery on` 한 줄을 남긴다.
 //! - 관측(N4-4) — 동작은 그대로 두고 측정([`super::measure`], 켜져 있을 때만)에 적는다. 글 내용은 싣지 않는다.
 //!   보낸 프레임마다 [`KIND_WAKE_FRAME_SENT`], 보낸 뒤 [`UNACKED_AFTER_SECS`] 초가 지나도 그 행이 `pending` 인 쌍은 한 번
@@ -34,7 +34,7 @@ use tokio::sync::broadcast;
 pub const WAKE_DELIVER_INTERVAL: Duration = Duration::from_secs(15);
 /// 이벤트를 들은 뒤 이만큼 모았다가 훑는다 — 글 하나가 여럿을 깨우면 이벤트도 여럿이다.
 pub const HINT_DEBOUNCE: Duration = Duration::from_millis(50);
-/// 이벤트로 훑는 사이의 최소 간격.
+/// 이벤트로 훑는 사이의 최소 간격 — 앞 훑기가 끝난 때부터 잰다.
 pub const HINT_MIN_GAP: Duration = Duration::from_secs(1);
 /// 한 번에 보는 최대 행 수. [`PENDING_SQL`] 의 `limit` 과 같아야 한다(시험이 본다).
 pub const DELIVER_BATCH: i64 = 200;
@@ -383,7 +383,15 @@ impl Hint {
         self.due
     }
 
-    /// 지금 훑는다(이벤트로든 주기로든) — 기다리던 훑기를 걷는다.
+    /// 훑고 나서 그 끝을 적는다(이벤트로든 주기로든). 간격을 끝난 때부터 재야 DB 가 느릴 때 쉬지 않고 이어 훑지 않는다.
+    /// 훑는 동안 온 이벤트는 구독에 쌓여 있다가 그 뒤에 읽히므로 잃지 않는다.
+    pub async fn sweep<T>(&mut self, run: impl Future<Output = T>) -> T {
+        let out = run.await;
+        self.swept(Instant::now());
+        out
+    }
+
+    /// 훑기가 지금 끝났다 — 기다리던 훑기를 걷는다.
     pub fn swept(&mut self, now: Instant) {
         self.due = None;
         self.last = Some(now);
@@ -464,14 +472,12 @@ pub fn spawn(write: PgPool, hub: OperatorHub, events: super::events::Hub, every:
                     Err(broadcast::error::RecvError::Closed) => inbox_open = false,
                 },
                 _ = tokio::time::sleep_until(hint.due().unwrap_or_else(Instant::now).into()), if hint.due().is_some() => {
-                    hint.swept(Instant::now());
-                    if deliver(&write, &hub, &mut sent, Instant::now()).await.is_err() {
+                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now())).await.is_err() {
                         eprintln!("core: wake delivery (hinted) failed");
                     }
                 }
                 _ = tick.tick() => {
-                    hint.swept(Instant::now());
-                    if deliver(&write, &hub, &mut sent, Instant::now()).await.is_err() {
+                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now())).await.is_err() {
                         eprintln!("core: wake delivery sweep failed");
                     }
                     // MO2a 그림자: 허용 표로 골랐다면 어느 기기에 더·덜 보냈을지 잰다(보낸 것은 그대로).
@@ -531,6 +537,22 @@ mod tests {
         // 주기 훑기가 먼저 돌면 기다리던 것도 걷힌다.
         h.swept(t0 + Duration::from_secs(4));
         assert_eq!(h.due(), None);
+    }
+
+    /// 훑기가 간격보다 오래 걸려도 끝난 뒤 간격만큼 쉰다.
+    #[tokio::test]
+    async fn the_gap_is_measured_from_the_end_of_a_slow_sweep() {
+        let mut h = Hint::default();
+        h.note(Instant::now());
+        let end = h
+            .sweep(async {
+                tokio::time::sleep(HINT_MIN_GAP + Duration::from_millis(200)).await;
+                Instant::now()
+            })
+            .await;
+        assert_eq!(h.due(), None);
+        h.note(Instant::now());
+        assert!(h.due().is_some_and(|d| d >= end + HINT_MIN_GAP));
     }
 
     #[test]
