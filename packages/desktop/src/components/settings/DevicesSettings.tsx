@@ -89,6 +89,19 @@ type LocalStatus =
   | { kind: 'none' }
   | { kind: 'registered'; operatorId: string | null };
 
+/** 다시 등록했는데 서버가 앞 등록을 바꾸지 않았다 — 앞 등록이 지금 어떤가. 확인하지 못하면 남아 있다고도 지워졌다고도 하지 않는다. */
+async function earlierRegistration(id: string | null): Promise<'gone' | 'kept' | 'unsure'> {
+  if (!id) return 'unsure';
+  try {
+    const state = await getController().api.operatorState(id);
+    if (state === 'revoked') return 'gone';
+    if (state === 'active') return 'kept';
+    // `null` 은 상태를 말하지 않는 옛 서버다 — 목록에는 살아 있는 등록만 있다.
+    if (state === null && (await getController().operators()).some((o) => o.id === id)) return 'kept';
+  } catch { /* 등록은 이미 됐다 — 확인만 못 했다 */ }
+  return 'unsure';
+}
+
 function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister }: {
   onOpenSection?: (id: SectionId) => void;
   onCount(n: number | null): void;
@@ -195,24 +208,25 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const [busy, setBusy] = useState(false);
   const [registerError, setRegisterError] = useState<string | null>(null);
   /**
-   * 등록의 결과. `replaced` 면 서버가 앞 등록을 없애고 배정을 옮겼다. `kept` 면 없애지 않았다(`replaces` 를
-   * 모르는 옛 서버) — 앞 등록이 접속 권한째 남으므로 직접 지우라고 말한다.
+   * 등록의 결과. `replaced` 면 서버가 앞 등록을 없애고 배정을 옮겼다. 아니면 앞 등록이 어떻게 됐는지 서버에 물어 가른다:
+   * `gone` 이미 지워져 있었다(배정은 옮겨지지 않는다) · `kept` 접속 권한째 남아 있어 직접 지우라고 말한다 · `unsure` 모른다.
    */
-  const [done, setDone] = useState<{ kind: 'new' | 'kept'; name: string } | { kind: 'replaced'; moved: number } | null>(null);
+  const [done, setDone] = useState<{ kind: 'new' | 'gone' | 'kept' | 'unsure'; name: string } | { kind: 'replaced'; moved: number } | null>(null);
   const [confirmingAgain, setConfirmingAgain] = useState(false);
   const isRegistered = local.kind === 'registered';
   // 오퍼레이터가 **아예 안 떴다** — 등록은 그 뒤의 일이다. 등록 대신 다시 시작을 권한다.
   const startFailed = startupIssue?.kind === 'start' && !isRegistered;
 
   const registerHere = async () => {
-    const wasRegistered = isRegistered;
+    const before = local;
     setRegisterError(null); setDone(null); setBusy(true);
     try {
       const minted = await getController().operatorRegisterCode();
       const baseUrl = getController().api?.baseUrl;
       if (!baseUrl) throw new Error(t('devices.noServer'));
       const out = await registerLocalOperator(baseUrl, minted.code);
-      setDone(out.replaced ? { kind: 'replaced', moved: out.replaced.movedAssignments } : { kind: wasRegistered ? 'kept' : 'new', name: out.name });
+      setDone(out.replaced ? { kind: 'replaced', moved: out.replaced.movedAssignments }
+        : { kind: before.kind === 'registered' ? await earlierRegistration(before.operatorId) : 'new', name: out.name });
       void loadLocal(); reload(); reloadAgents();
     } catch (e) {
       setRegisterError(errorText(e, t));
@@ -305,12 +319,18 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           {canRegister && <Button testId="device-register-retry" disabled={busy || hereChecking} onClick={askOrRegister}>{t(busy ? 'devices.registering' : 'devices.retry')}</Button>}
         </ErrorBand>
       )}
-      {done && done.kind !== 'kept' && (
+      {(done?.kind === 'replaced' || done?.kind === 'new') && (
         <p role="status" data-testid="device-registered" className="mb-3.5 text-fg">
           <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { count: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
         </p>
       )}
       {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
+      {(done?.kind === 'gone' || done?.kind === 'unsure') && (
+        <div role="status" data-testid={`device-${done.kind}`} className="mb-3.5 break-keep text-fg">
+          <Mark kind="ok">{t('devices.registered', { name: done.name })}</Mark>
+          <p className="text-meta text-fg-muted">{t(done.kind === 'gone' ? 'devices.goneNote' : 'devices.unsureNote')}</p>
+        </div>
+      )}
 
       {adding && <AddDevicePanel onClose={onCloseAdd} uploads={uploadsAfterRegister} />}
 

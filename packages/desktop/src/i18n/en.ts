@@ -239,6 +239,8 @@ export const en = {
   'devices.registered': "{name} registered",
   'devices.replaced': { one: 'Registered again. Moved {count} agent to the new registration.', other: 'Registered again. Moved {count} agents to the new registration.' },
   'devices.kept': "Registered again, but the earlier registration is still there",
+  'devices.goneNote': "The earlier registration had already been deleted. Any agents assigned to it were not moved, so assign them to this device again.",
+  'devices.unsureNote': "Couldn't check whether the earlier registration is still there. If it's listed under Other devices, delete it, then assign any agents that weren't moved to this device again.",
   'devices.keptNote': "The earlier registration can still connect and its agents were not moved. Delete it under Other devices, then assign the agents to this device again.",
   'devices.here': "This device",
   'devices.others': "Other devices",

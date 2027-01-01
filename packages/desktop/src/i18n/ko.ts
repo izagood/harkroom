@@ -94,6 +94,8 @@ export const ko = {
   'devices.registered': "{name} 등록됨",
   'devices.replaced': "다시 등록했다. 에이전트 {count}개를 새 등록으로 옮겼다.",
   'devices.kept': "다시 등록했지만 앞의 등록이 남아 있다",
+  'devices.goneNote': "앞의 등록은 이미 지워져 있었다. 거기에 배정된 에이전트는 옮겨지지 않았으니, 있으면 이 기기에 다시 배정한다.",
+  'devices.unsureNote': "앞의 등록이 남아 있는지는 확인하지 못했다. 「다른 기기」에 앞의 등록이 있으면 지우고, 옮겨지지 않은 에이전트는 이 기기에 다시 배정한다.",
   'devices.keptNote': "앞의 등록은 아직 접속할 수 있고 배정도 옮겨지지 않았다. 「다른 기기」에서 앞의 등록을 지우고, 에이전트를 이 기기에 다시 배정한다.",
   'devices.here': "이 기기",
   'devices.others': "다른 기기",

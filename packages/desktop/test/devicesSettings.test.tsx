@@ -32,6 +32,7 @@ function fakeController(operators: OperatorView[] = [], { agents = [], rows = []
     listAgents: vi.fn(async () => agents),
     api: {
       baseUrl: 'https://example.com',
+      operatorState: vi.fn(async (_id: string): Promise<'active' | 'revoked' | 'unknown' | null> => null),
       execCredentials: vi.fn(async () => lines),
       deleteExecCredential: vi.fn(async (id: string) => { lines = lines.filter((r) => r.id !== id); }),
     },
@@ -234,6 +235,25 @@ describe('이 기기', () => {
     await menu('op-7', '다시 등록');
     fireEvent.click(screen.getByTestId('confirm-ok'));
     expect((await screen.findByTestId('device-kept')).textContent).toContain('앞의 등록은 아직 접속할 수 있고');
+  });
+
+  it.each([
+    ['revoked', 'device-gone', '이미 지워져 있었다'],
+    ['active', 'device-kept', '아직 접속할 수 있고'],
+    ['unknown', 'device-unsure', '확인하지 못했다'],
+    [null, 'device-unsure', '확인하지 못했다'],
+    ['실패', 'device-unsure', '확인하지 못했다'],
+  ] as const)('목록에 없는 기기를 다시 등록하면 앞 등록의 상태(%s)대로 말한다', async (state, testId, text) => {
+    tauri(true, { operatorId: 'op-8', name: 'this-mac', baseUrl: 'https://example.com', replaced: null });
+    const c = fakeController([]);
+    c.api.operatorState.mockImplementation(async () => { if (state === '실패') throw new Error('503'); return state; });
+    render(<DevicesSettings />);
+    fireEvent.click(await screen.findByTestId('device-register-again'));
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    expect((await screen.findByTestId(testId)).textContent).toContain(text);
+    expect(c.api.operatorState).toHaveBeenCalledWith('op-7');
+    if (state !== 'active') expect(document.body.textContent).not.toContain('아직 접속할 수 있');
+    expect(screen.queryByTestId('device-register-failed')).toBeNull();
   });
 
   it('로컬 설정을 못 읽으면 사유와 함께 알 수 없다고 말한다', async () => {
