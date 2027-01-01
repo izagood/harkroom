@@ -1,5 +1,5 @@
 //! 처음 요청한 스레드의 진행 읽기(`core/thread_progress.rs`)를 실제 Postgres 와 HTTP 로 본다: 다른 스레드의 도는 턴 · 도는 턴이 없을 때의 기다림 ·
-//! 못 보는 채널의 가리기 · 지워진 것 · 꺼짐. 읽기 풀은 모듈이 적은 권한(`PRIVILEGES`)만 가진 역할이다 — 모자라면 500 으로 드러난다.
+//! 도는 턴의 위쪽 스레드 · 못 보는 채널의 가리기 · 지워진 것 · 꺼짐. 읽기 풀은 모듈이 적은 권한(`PRIVILEGES`)만 가진 역할이다 — 모자라면 500 으로 드러난다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 mod common;
 
@@ -193,6 +193,82 @@ impl T {
             &[agent, channel, thread, &self.epoch],
         )
         .await;
+    }
+
+    /// 권한용 일 — 부모가 없으면 사람이 그 스레드에서 시킨 뿌리 일, 있으면 `job` 이 세운 하위 일이다.
+    async fn work(
+        &self,
+        who: &str,
+        channel: &str,
+        thread: &str,
+        under: Option<(&str, &Job)>,
+    ) -> String {
+        sqlx::query_scalar(
+            "insert into auth_work(id, root_id, parent_id, requester_account_id, source_message_id, channel_id, thread_root_id, \
+                 assignee_account_id, delegation_id) \
+             select n.id, coalesce((select p.root_id from auth_work p where p.id = $5::uuid), n.id), $5::uuid, $4::uuid, $3::uuid, $2::uuid, \
+                 $3::uuid, $1::uuid, $6::uuid from (select gen_random_uuid() as id) n returning id::text",
+        )
+        .bind(who)
+        .bind(channel)
+        .bind(thread)
+        .bind(&self.human)
+        .bind(under.map(|u| u.0))
+        .bind(under.map(|u| u.1.id.as_str()))
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 그 일을 하는 턴 — 산 임대와 도는 세션.
+    async fn working(&self, agent: &str, channel: &str, thread: &str, work: &str) {
+        let operator = self
+            .one("insert into operator(owner_account_id, name, token_hash) values ($1::uuid, gen_random_uuid()::text, gen_random_uuid()::text) returning id::text", &[&self.human])
+            .await;
+        self.run(
+            "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, expires_at, auth_work_id) \
+             values (gen_random_uuid()::text, $1::uuid, $2::uuid, $4::uuid, $3::uuid, $4::uuid, now() + interval '1 hour', $5::uuid)",
+            &[agent, &operator, channel, thread, work],
+        )
+        .await;
+        self.turn(agent, channel, thread).await;
+    }
+
+    /// 도는 턴을 모두 끝낸다.
+    async fn stop(&self) {
+        self.run("delete from agent_session_live", &[]).await;
+        self.run(
+            "update secret_turn_lease set ended_at = now() where ended_at is null",
+            &[],
+        )
+        .await;
+    }
+
+    /// 처음 스레드를 못 찾은 위임으로 바꾼다.
+    async fn lose_origin(&self, j: &Job) {
+        self.run(
+            "update team_delegation set origin_channel_id = null, origin_root_id = null, origin_requester_id = null, origin_via = null where id = $1::uuid",
+            &[&j.id],
+        )
+        .await;
+    }
+
+    async fn block(&self, j: &Job, place: &str, stage: &str) {
+        self.run(
+            "insert into delegation_block(delegation_id, place, stage) values ($1::uuid, $2, $3)",
+            &[&j.id, place, stage],
+        )
+        .await;
+    }
+
+    /// 스레드 `root` 의 답과, 그 채널 목록에 선 상태.
+    async fn at(&self, channel: &str, root: &str) -> (Value, Value) {
+        let path = format!("/threads/{root}/progress");
+        let auth = [("authorization", "Bearer tp-human")];
+        let (s, _, b) = common::send(&self.base, Method::GET, &path, &auth, "").await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let list = self.channel_get(channel).await.1["threads"][root].clone();
+        (serde_json::from_str(&b).unwrap(), list)
     }
 
     async fn pr(&self, j: &Job, number: i32, state: &str) {
@@ -672,5 +748,206 @@ async fn the_channel_list_says_one_state_per_thread() {
     .await;
     let v = t.channel_get(&t.home).await.1;
     assert_eq!(v["threads"][&other], Value::Null, "{v}");
+    t.over().await;
+}
+
+/// 처음 → 중간 → 하위로 넘긴 일: 하위 턴이 도는 동안 처음과 중간 스레드에 다 보이고, 끝나면 처음에는 기다림이 남고 중간에서는 사라진다.
+/// 위임이 처음 스레드를 못 찾았어도(예약·카드 답으로 깬 턴이 넘긴 일) 같다.
+#[tokio::test]
+async fn a_running_turn_is_seen_from_every_thread_above_it() {
+    let Some(t) = T::new("on").await else { return };
+    let (mid, low) = (
+        t.channel("tp-mid", "public").await,
+        t.channel("tp-low", "public").await,
+    );
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&mid).await;
+    let middle = t.work(&t.bot, &mid, &a.thread, Some((&top, &a))).await;
+    let b = t.job(&low).await;
+    t.lose_origin(&b).await;
+    let helper = t.one("insert into account(handle, display_name, kind) values ('tp-helper', 'tp-helper', 'agent') returning id::text", &[]).await;
+    t.run(
+        "update team_delegation set lead_account_id = $2::uuid where id = $1::uuid",
+        &[&b.id, &t.bot],
+    )
+    .await;
+    t.run("update team_delegation_item set delegate_account_id = $2::uuid where delegation_id = $1::uuid", &[&b.id, &helper]).await;
+    let bottom = t.work(&helper, &low, &b.thread, Some((&middle, &b))).await;
+    assert_eq!(t.at(&mid, &a.thread).await, (empty(), Value::Null));
+
+    t.working(&helper, &low, &b.thread, &bottom).await;
+    for (channel, root) in [(&t.home, &t.root), (&mid, &a.thread)] {
+        let (v, list) = t.at(channel, root).await;
+        assert_eq!(v["turns"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["turns"][0]["agentAccountId"], json!(helper));
+        assert_eq!(v["turns"][0]["threadRootId"], json!(b.thread));
+        assert_eq!(list, "working");
+    }
+    // 도는 스레드 자신의 턴은 `turns` 길의 몫이다.
+    assert_eq!(t.at(&low, &b.thread).await, (empty(), Value::Null));
+    // 지워진 작업 스레드의 턴은 어디에도 없다.
+    t.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&b.thread],
+    )
+    .await;
+    assert_eq!(t.at(&mid, &a.thread).await, (empty(), Value::Null));
+    t.run(
+        "update message set deleted_at = null where id = $1::uuid",
+        &[&b.thread],
+    )
+    .await;
+
+    t.stop().await;
+    let (v, list) = t.at(&t.home, &t.root).await;
+    assert_eq!(
+        (&v["turns"], &v["waits"][0]["kind"]),
+        (&json!([]), &json!("agent")),
+        "{v}"
+    );
+    assert_eq!(list, "waiting");
+    assert_eq!(t.at(&mid, &a.thread).await, (empty(), Value::Null));
+    t.over().await;
+}
+
+/// 담당이 보고한 뒤 맡긴 쪽이 작업 스레드에서 정리하는 동안도 처음 스레드에 보인다.
+#[tokio::test]
+async fn tidying_up_after_the_report_is_seen() {
+    let Some(t) = T::new("on").await else { return };
+    let work = t.channel("tp-work", "public").await;
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let j = t.job(&work).await;
+    t.work(&t.bot, &work, &j.thread, Some((&top, &j))).await;
+    t.finish(&j, "reported").await;
+    assert_eq!(t.read().await, empty());
+    t.working(&t.lead, &work, &j.thread, &top).await;
+    let v = t.read().await;
+    assert_eq!(v["turns"][0]["agentAccountId"], json!(t.lead), "{v}");
+    assert_eq!(t.state().await, "working");
+    t.stop().await;
+    assert_eq!(t.read().await, empty());
+    t.over().await;
+}
+
+/// 일의 턴이 돌면 그 일의 막힘은 빠지고, 멈추면 돌아온다. 같은 스레드의 다른 일은 그 턴 때문에 바뀌지 않는다.
+#[tokio::test]
+async fn a_block_steps_aside_only_for_its_own_turn() {
+    let Some(t) = T::new("on").await else { return };
+    let work = t.channel("tp-work", "public").await;
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&work).await;
+    let fixing = t.work(&t.bot, &work, &a.thread, Some((&top, &a))).await;
+    t.pr(&a, 7, "open").await;
+    t.finish(&a, "reported").await;
+    t.block(&a, "pr:o/secret-repo#7:checks", "checks").await;
+    assert_eq!(t.read().await["waits"][0]["blocked"]["stage"], "checks");
+    assert_eq!(t.state().await, "stuck");
+
+    t.working(&t.bot, &work, &a.thread, &fixing).await;
+    let v = t.read().await;
+    assert_eq!(
+        (&v["waits"][0]["kind"], &v["waits"][0]["blocked"]),
+        (&json!("checks"), &Value::Null),
+        "{v}"
+    );
+    assert_eq!(v["turns"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(t.state().await, "working");
+
+    // 같은 작업 스레드에서 같은 담당이 맡은, 다른 요청의 일 — 그 일의 턴은 돌지 않는다.
+    let other = t.post(&t.home, None, &t.human, "user", "other").await;
+    let other_top = t.work(&t.lead, &t.home, &other, None).await;
+    let b = t.job(&work).await;
+    t.run("update team_delegation set origin_root_id = $2::uuid, thread_root_id = $3::uuid where id = $1::uuid", &[&b.id, &other, &a.thread]).await;
+    t.work(&t.bot, &work, &a.thread, Some((&other_top, &b)))
+        .await;
+    let (v, list) = t.at(&t.home, &other).await;
+    assert_eq!(
+        (&v["turns"], &v["waits"][0]["kind"]),
+        (&json!([]), &json!("agent")),
+        "{v}"
+    );
+    assert_eq!(list, "waiting");
+    t.block(&b, &format!("agent:{}@x", t.bot), "agent").await;
+    assert_eq!(t.at(&t.home, &other).await.1, "stuck");
+    assert_eq!(t.state().await, "working");
+
+    t.stop().await;
+    assert_eq!(t.read().await["waits"][0]["blocked"]["stage"], "checks");
+    assert_eq!(t.state().await, "stuck");
+    // 맡긴 쪽이 그 스레드에서 살피는 동안도 막힘이 아니다.
+    t.working(&t.lead, &work, &a.thread, &top).await;
+    assert_eq!(t.state().await, "working");
+    assert_eq!(t.at(&t.home, &other).await.1, "stuck");
+    t.over().await;
+}
+
+/// 못 보는 채널에서 턴이 돌고 멈추는 것은 처음 스레드에서도 중간 스레드에서도 드러나지 않는다.
+#[tokio::test]
+async fn a_hidden_turn_changes_nothing_above_it() {
+    let Some(t) = T::new("on").await else { return };
+    let (mid, hidden) = (
+        t.channel("tp-mid", "public").await,
+        t.channel("tp-hidden", "private").await,
+    );
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&mid).await;
+    let middle = t.work(&t.bot, &mid, &a.thread, Some((&top, &a))).await;
+    let b = t.job(&hidden).await;
+    let bottom = t
+        .work(&t.bot, &hidden, &b.thread, Some((&middle, &b)))
+        .await;
+    t.block(&b, &format!("agent:{}@x", t.bot), "agent").await;
+    for done in [false, true] {
+        if done {
+            t.finish(&a, "reported").await;
+            t.finish(&b, "reported").await;
+        }
+        let still = (t.at(&t.home, &t.root).await, t.at(&mid, &a.thread).await);
+        assert_eq!(still.1, (empty(), Value::Null));
+        assert_eq!(still.0.0["elsewhere"], !done);
+        t.working(&t.bot, &hidden, &b.thread, &bottom).await;
+        let running = (t.at(&t.home, &t.root).await, t.at(&mid, &a.thread).await);
+        assert_eq!(running, still, "끝난 일: {done}");
+        t.stop().await;
+    }
+    // 볼 수 있게 되면 보인다.
+    t.working(&t.bot, &hidden, &b.thread, &bottom).await;
+    t.run(
+        "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+        &[&hidden, &t.human],
+    )
+    .await;
+    assert_eq!(t.state().await, "working");
+    assert_eq!(t.at(&mid, &a.thread).await.1, "working");
+    t.over().await;
+}
+
+/// 부모 줄이 없거나 서로 물려 있어도 답이 끝나고, 거기까지 찾은 스레드와 위임에 적힌 처음 스레드에는 보인다.
+#[tokio::test]
+async fn broken_and_looped_parents_end() {
+    let Some(t) = T::new("on").await else { return };
+    let (mid, low) = (
+        t.channel("tp-mid", "public").await,
+        t.channel("tp-low", "public").await,
+    );
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&mid).await;
+    let middle = t.work(&t.bot, &mid, &a.thread, Some((&top, &a))).await;
+    let b = t.job(&low).await;
+    let bottom = t.work(&t.bot, &low, &b.thread, Some((&middle, &b))).await;
+    t.working(&t.bot, &low, &b.thread, &bottom).await;
+    for parent in [&bottom, &t.root] {
+        t.run(
+            "update auth_work set parent_id = $2::uuid where id = $1::uuid",
+            &[&middle, parent],
+        )
+        .await;
+        let both = async { (t.state().await, t.at(&mid, &a.thread).await.1) };
+        let got = tokio::time::timeout(std::time::Duration::from_secs(10), both).await;
+        assert_eq!(
+            got.expect("끝나지 않음"),
+            (json!("working"), json!("working"))
+        );
+    }
     t.over().await;
 }
