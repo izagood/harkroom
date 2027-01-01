@@ -170,7 +170,7 @@ fn the_environment_and_other_processes_are_not_visible() {
     let Some(r) = room() else { return };
     let (_, out) = r.sh(
         "env | cut -d= -f1 | sort | tr '\\n' ' '; for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/environ; done | tr ' ' '\\n' \
-         | grep -c CARGO; tr '\\0' ' ' < /proc/1/cmdline; ls /proc/self/fd | wc -l",
+         | grep -cE 'CARGO|XDG_|INVOCATION'; tr '\\0' ' ' < /proc/1/cmdline; ls /proc/self/fd | wc -l",
     );
     assert!(
         out.starts_with("HOME LOGNAME PATH PWD SHELL SHLVL TMPDIR USER _ 0\n"),
@@ -574,6 +574,26 @@ fn a_box_killed_while_it_starts_is_gone() {
     assert!(r.names().is_empty(), "{:?}", r.names());
 }
 
+/// `root` 안의 것을 열어 둔 다른 프로세스의 수.
+fn holders(root: &Path) -> usize {
+    let me = std::process::id().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|p| p.file_name() != *me)
+        .filter_map(|p| std::fs::read_dir(p.path().join("fd")).ok())
+        .filter_map(|mut fds| {
+            fds.find(|f| {
+                let link = f
+                    .as_ref()
+                    .ok()
+                    .and_then(|f| std::fs::read_link(f.path()).ok());
+                link.is_some_and(|l| l.starts_with(root))
+            })
+        })
+        .count()
+}
+
 /// 명령은 띄운 프로세스가 있는 동안에만 돈다. 이 시험 파일을 다시 띄워 그 프로세스로 쓴다.
 #[test]
 fn a_command_runs_only_while_its_starter_is_there() {
@@ -613,6 +633,96 @@ fn a_command_runs_only_while_its_starter_is_there() {
     }
     std::thread::sleep(Duration::from_secs(1));
     assert!(!r.ws.join("late").exists());
+    // 뜨다 만 것도 남지 않는다.
+    let end = Instant::now() + Duration::from_secs(5);
+    while holders(&r.root) > 0 {
+        assert!(Instant::now() < end, "{}", holders(&r.root));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 메모리를 `mib` 만큼 쥐는 명령.
+fn take(mib: u64) -> String {
+    format!(
+        "x=$(head -c {} /dev/zero | tr '\\0' a); echo ${{#x}}",
+        mib << 20
+    )
+}
+
+#[test]
+fn a_box_over_its_memory_ends_alone_and_says_why() {
+    let Some(r) = room() else { return };
+    let mut small = r.plan();
+    small.limits.memory = 96 << 20;
+    let place = r.place();
+    std::thread::scope(|t| {
+        let other = t.spawn(|| r.sh("sleep 2; echo fine"));
+        std::thread::sleep(Duration::from_millis(500));
+        let e = sh_in(&small, &place, &r.ws, &take(200)).unwrap_err();
+        assert_eq!(e.code(), "over_memory");
+        assert!(!other.is_finished(), "겹쳐 돌아야 한다");
+        assert_eq!(other.join().unwrap(), (0, "fine\n".into()));
+    });
+    let (code, out) = sh_in(&small, &place, &r.ws, "echo next").unwrap();
+    assert_eq!((code, out.as_str()), (0, "next\n"));
+}
+
+#[test]
+fn what_is_in_the_temporary_folders_counts_as_memory() {
+    let Some(r) = room() else { return };
+    let mut small = r.plan();
+    small.limits.memory = 128 << 20;
+    let place = r.place();
+    let run = |c: &str| sh_in(&small, &place, &r.ws, c);
+    // 하나하나는 상한 안이다.
+    let (_, out) = run(&take(20)).unwrap();
+    assert_eq!(out, format!("{}\n", 20 << 20));
+    let fill = "for d in /tmp /var/tmp ~; do head -c 31M /dev/zero > $d/f || echo full; done";
+    assert_eq!(run(fill).unwrap(), (0, String::new()));
+    assert_eq!(
+        run("head -c 40M /dev/zero > /tmp/f || echo full")
+            .unwrap()
+            .1
+            .lines()
+            .last(),
+        Some("full"),
+        "폴더마다 상한의 1/4"
+    );
+    // 함께면 넘는다.
+    let e = run(&format!("{fill}; {}", take(20))).unwrap_err();
+    assert_eq!(e.code(), "over_memory");
+}
+
+#[test]
+fn a_box_over_its_task_count_ends_and_says_why() {
+    let Some(r) = room() else { return };
+    let mut small = r.plan();
+    small.limits.tasks = 40;
+    let run = |n: u32| {
+        let c = format!("for i in $(seq {n}); do sleep 0.3 & done; wait");
+        sh_in(&small, &r.place(), &r.ws, &c)
+    };
+    assert_eq!(run(10).unwrap(), (0, String::new()));
+    assert_eq!(run(60).unwrap_err().code(), "over_tasks");
+}
+
+#[test]
+fn a_box_whose_limits_are_not_in_place_does_not_run() {
+    let Some(r) = room() else { return };
+    let mut odd = r.plan();
+    // 전체 상한이 기기에 걸린 값과 다르다.
+    odd.limits.all += 1 << 20;
+    let e = sh_in(&odd, &r.place(), &r.ws, "touch ran").unwrap_err();
+    assert_eq!(e.code(), "no_limits");
+    assert!(r.names().is_empty(), "{:?}", r.names());
+}
+
+#[test]
+fn the_box_cannot_see_or_change_its_limits() {
+    let Some(r) = room() else { return };
+    let (_, out) = r.sh("grep -c cgroup /proc/self/mounts; ls -d /sys; cat /proc/self/cgroup");
+    assert!(out.starts_with("0\n") && out.ends_with("0::/\n"), "{out}");
+    assert!(!out.lines().any(|l| l == "/sys"), "{out}");
 }
 
 #[test]
@@ -756,6 +866,26 @@ fn the_helper_runs_a_ticket_and_refuses_everything_else() {
         client::run(GOOD, &h.socket, &mut out, &mut err),
         client::FAILED
     );
+}
+
+#[test]
+fn the_helper_ends_a_box_over_its_limit_and_keeps_going() {
+    let Some(r) = room() else { return };
+    let h = help(
+        &r,
+        "[ -e again ] && exit 5; touch again; for i in $(seq 1100); do sleep 20 & done 2>/dev/null; wait; touch late",
+    );
+    let (mut out, mut err) = (Shared::default(), Shared::default());
+    let at = Instant::now();
+    assert_eq!(
+        client::run(GOOD, &h.socket, &mut out, &mut err),
+        client::ENDED
+    );
+    assert!(at.elapsed() < Duration::from_secs(15), "{:?}", at.elapsed());
+    assert_eq!(client::run(GOOD, &h.socket, &mut out, &mut err), 5);
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+    assert_eq!(r.names(), ["again"]);
 }
 
 #[test]
