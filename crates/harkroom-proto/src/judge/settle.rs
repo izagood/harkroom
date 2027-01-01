@@ -8,10 +8,13 @@
 //! | 모름 | 문 없는 상자 | 하네스의 검사가 있으면 거기, 없으면 거절 | 거절 |
 //! | 판정하지 못함 | 모름과 같음 | 모름과 같음 | 거절 |
 //!
+//! 허락은 답한 그 물음에만 쓴다. 다른 물음이거나 근거가 미치는 곳을 넘는 일이면([`super::Allow::covers`]) 판정하지 못한 것과 같다.
+//! 고치지 않는 턴에서는 읽기인지 모르는 일도 거절한다.
+//!
 //! 상자가 없는 하네스에서는 셸의 「상자」가 하네스 자신의 검사([`Do::LeaveToHarness`])가 되고, 그것도 없으면 거절이다.
 //! 카드의 답을 기다리는 칸은 없다 — 카드를 세우면 바로 돌아온다.
 
-use super::ask::{Act, Backstop, Can, Lane};
+use super::ask::{Act, Ask, Backstop, Can};
 use super::verdict::{CardDraft, Pin, Reach, Verdict};
 use serde::Serialize;
 
@@ -59,7 +62,12 @@ fn refuse(why: &str) -> Do {
 }
 
 /// 답을 할 일로 바꾼다.
-pub fn settle(act: &Act, lane: &Lane, can: &Can, answer: Result<Verdict, NoAnswer>) -> Do {
+pub fn settle(ask: &Ask, answer: Result<Verdict, NoAnswer>) -> Do {
+    let Ask { act, lane, can, .. } = ask;
+    let answer = match answer {
+        Ok(Verdict::Allow(allow)) if !allow.covers(ask) => Err(NoAnswer),
+        other => other,
+    };
     match answer {
         Ok(Verdict::Deny { why, instead }) => Do::Refuse { why, instead },
         Ok(Verdict::AskHuman(card)) => Do::AskAndGoOn { card },
@@ -78,15 +86,17 @@ pub fn settle(act: &Act, lane: &Lane, can: &Can, answer: Result<Verdict, NoAnswe
     }
 }
 
-/// 고치는 일이거나, 고칠 수 있는 일인가. 셸은 무엇을 할지 모른다.
+/// 고치는 일이거나, 고칠 수 있는 일인가. 셸·MCP·하위 에이전트와 모르는 도구는 무엇을 할지 모른다.
 fn writes(act: &Act) -> bool {
     match act {
-        Act::Shell(_) | Act::Write { .. } | Act::Send { .. } | Act::Wrapper { .. } => true,
-        Act::Read { .. }
-        | Act::Search { .. }
+        Act::Shell(_)
+        | Act::Write { .. }
+        | Act::Send { .. }
+        | Act::Wrapper { .. }
         | Act::Mcp { .. }
         | Act::Delegate { .. }
-        | Act::Unknown { .. } => false,
+        | Act::Unknown { .. } => true,
+        Act::Read { .. } | Act::Search { .. } => false,
     }
 }
 
