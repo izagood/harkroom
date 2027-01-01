@@ -146,11 +146,15 @@ struct Here {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Here {
-    fn look(&mut self, find: impl Fn() -> Option<Homes>) {
-        if !self.on || self.mix.as_ref().is_some_and(|m| m.sure) {
+    fn seeking(&self) -> bool {
+        self.on && self.mix.as_ref().is_none_or(|m| !m.sure)
+    }
+
+    fn put(&mut self, at: Homes) {
+        // 찾는 사이 다른 쪽이 먼저 넣었다.
+        if !self.seeking() {
             return;
         }
-        let Some(at) = find() else { return };
         let found = TurnMix::new(at);
         if self.mix.as_ref().is_some_and(|m| m.open == found.open) {
             self.mix.as_mut().expect("방금 봤다").sure = found.sure;
@@ -170,22 +174,32 @@ impl Here {
     }
 }
 
+fn lock(here: &Mutex<Here>) -> MutexGuard<'_, Here> {
+    here.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 아직 찾지 못했으면 찾아 넣고, 잠근 채 돌려준다. 찾는 동안은 잠그지 않는다 — 계정을 묻는 데 오래 걸리는 기기가 있다.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn look(here: &Mutex<Here>, find: impl Fn() -> Option<Homes>) -> MutexGuard<'_, Here> {
+    let found = if lock(here).seeking() { find() } else { None };
+    let mut h = lock(here);
+    if let Some(at) = found {
+        h.put(at);
+    }
+    h
+}
+
 /// 켜지 않았으면(시험) 아무것도 적지 않는다.
 static HERE: Mutex<Here> = Mutex::new(Here {
     on: false,
     mix: None,
 });
 
-fn here() -> MutexGuard<'static, Here> {
-    HERE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// 프로세스에 한 번.
 #[cfg(target_os = "linux")]
 pub fn enable() {
-    let mut h = here();
-    h.on = true;
-    h.look(crate::sandbox::home_and_books);
+    lock(&HERE).on = true;
+    let h = look(&HERE, crate::sandbox::home_and_books);
     if let Some(m) = &h.mix {
         // 이 프로세스가 놓친 턴은 아직 없다.
         m.lost.store(false, Ordering::Relaxed);
@@ -197,7 +211,7 @@ pub fn enable() {}
 
 /// 러너의 물음에 답한 뒤 부른다.
 pub fn note(req: &RunnerLinkRequest, res: &RunnerLinkResponse) {
-    if let Some(m) = &here().mix {
+    if let Some(m) = &lock(&HERE).mix {
         m.note(req, res);
     }
 }
@@ -205,9 +219,7 @@ pub fn note(req: &RunnerLinkRequest, res: &RunnerLinkResponse) {
 /// 박동에 싣는 값. `None` 은 모름이다.
 #[cfg(target_os = "linux")]
 pub fn mixed_now() -> Option<bool> {
-    let mut h = here();
-    h.look(crate::sandbox::home_and_books);
-    h.mixed(SystemTime::now())
+    look(&HERE, crate::sandbox::home_and_books).mixed(SystemTime::now())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -364,25 +376,56 @@ mod tests {
         let (b, real) = fresh("account");
         std::fs::remove_dir(a.join("books")).unwrap();
         mark(&real.boxed).unwrap();
-        let mut h = Here {
+        let here = Mutex::new(Here {
             on: true,
             mix: None,
-        };
-        h.look(|| None);
-        assert_eq!(h.mixed(now()), Some(false));
+        });
+        assert_eq!(look(&here, || None).mixed(now()), Some(false));
         // `HOME` 으로 찾았고 거기에 장부가 없다 — 도우미는 다른 홈을 보고 있을 수 있다.
-        h.look(|| Some(at(&a, false)));
-        assert_eq!(h.mixed(now()), None);
+        assert_eq!(look(&here, || Some(at(&a, false))).mixed(now()), None);
         std::fs::create_dir(a.join("books")).unwrap();
-        assert_eq!(h.mixed(now()), Some(false));
-        h.look(|| Some(at(&b, true)));
+        assert_eq!(look(&here, || None).mixed(now()), Some(false));
+        let h = look(&here, || Some(at(&b, true)));
         assert_eq!(h.mixed(now()), None, "앞서 시작한 밖의 턴을 모른다");
         let m = h.mix.as_ref().unwrap();
         m.note(&ask(TURN_SLOTS_PATH, json!({"key": "a"})), &reply(200));
         assert_eq!(h.mixed(now()), Some(true));
-        h.look(|| panic!("찾은 뒤에는 묻지 않는다"));
+        drop(h);
+        drop(look(&here, || panic!("찾은 뒤에는 묻지 않는다")));
         for d in [a, b] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// 홈을 찾는 데 오래 걸려도, 그사이 턴의 물음에 답하는 쪽은 기다리지 않는다.
+    #[test]
+    fn a_slow_lookup_does_not_hold_up_a_turn() {
+        let (d, _) = fresh("slow");
+        let here = Mutex::new(Here {
+            on: true,
+            mix: None,
+        });
+        let (asked, asking) = std::sync::mpsc::channel();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let answered = Mutex::new(answered);
+        let free = std::thread::scope(|s| {
+            s.spawn(|| {
+                drop(look(&here, || {
+                    asked.send(()).unwrap();
+                    let _ = answered.lock().unwrap().recv();
+                    Some(at(&d, true))
+                }));
+            });
+            asking.recv().unwrap();
+            let free = here.try_lock().is_ok();
+            answer.send(()).unwrap();
+            free
+        });
+        assert!(free, "찾는 동안 잠겨 있다");
+        assert!(!lock(&here).seeking());
+        // 늦게 온 답은 먼저 찾은 것을 바꾸지 않는다.
+        lock(&here).put(at(&d.join("late"), false));
+        assert!(!lock(&here).seeking());
+        let _ = std::fs::remove_dir_all(d);
     }
 }
