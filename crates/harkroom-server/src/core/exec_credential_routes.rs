@@ -373,29 +373,34 @@ pub async fn set_preference(
     raw: Bytes,
 ) -> Response {
     use super::run_pick as rp;
-    let done = async {
-        let owner = super::exec_combo::human(&me, &auth)?;
-        super::exec_combo::uuid(&agent_id, "agentId")?;
-        if !rp::on(&agent_id) {
-            return Ok(None);
+    // 정하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let done = async {
+            let owner = super::exec_combo::human(&me, &auth)?;
+            super::exec_combo::uuid(&agent_id, "agentId")?;
+            if !rp::on(&agent_id) {
+                return Ok(None);
+            }
+            let kind = body_json(&raw).and_then(|b| parse_preference(&b))?;
+            if !rp::set_kind(&st.write, owner, &agent_id, kind).await? {
+                return Err(ComboError::Forbidden);
+            }
+            Ok(Some(kind))
         }
-        let kind = body_json(&raw).and_then(|b| parse_preference(&b))?;
-        if !rp::set_kind(&st.write, owner, &agent_id, kind).await? {
-            return Err(ComboError::Forbidden);
+        .await;
+        match done {
+            Ok(Some(kind)) => {
+                let detail = json!({ "kind": kind.map(rp::Kind::tag) });
+                let action = "exec.credential.preference_set";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(None) => preference_off(),
+            Err(e) => fail(e),
         }
-        Ok(Some(kind))
-    }
-    .await;
-    match done {
-        Ok(Some(kind)) => {
-            let detail = json!({ "kind": kind.map(rp::Kind::tag) });
-            let action = "exec.credential.preference_set";
-            audit(&st, &parts, &me, action, &agent_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(None) => preference_off(),
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 본문은 `kind` 한 칸이다. `null` 은 「정하지 않음」이고, 칸이 없으면 받지 않는다.

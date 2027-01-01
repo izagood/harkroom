@@ -166,7 +166,9 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
-        Some(StartupGuide::Refused(_)) => return Ok((Err(xc::Denial::TurnPick), None, false)),
+        Some(StartupGuide::Refused(_) | StartupGuide::Held) => {
+            return Ok((Err(xc::Denial::TurnPick), None, false));
+        }
         Some(StartupGuide::Exhausted(rows, multi, ch)) => exhausted = Some((rows, multi, ch)),
         _ => {}
     }

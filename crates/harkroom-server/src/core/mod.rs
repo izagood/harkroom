@@ -329,6 +329,7 @@ pub mod stop_record;
 pub mod stuck_card;
 pub mod switch_trial;
 pub mod switches;
+pub mod terminal_boot;
 pub mod text_mention_wake;
 pub mod thread_continuation;
 pub mod thread_credential;
