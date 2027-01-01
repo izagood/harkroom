@@ -2779,6 +2779,7 @@ class StringsKo implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} 가 {agentId} 의 권한 요청을 승인했다(책임자 아님) · {kind} {target} · 설정 › 에이전트에서 거둘 수 있다 · {ownerId}',
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 하크룸({version})이 이 서버의 최소 버전({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
+        'system.operator.sandboxMixed': '기기 「{operatorName}」에 샌드박스 없이 도는 일이 섞이기 시작했다. 샌드박스는 에이전트가 자기 작업 폴더 밖을 고치지 못하게 막는데, 샌드박스 없이 도는 일은 다른 일의 작업 폴더도 고칠 수 있다. 고장이 아니고, 따로 할 것도 없다. 이 기기에 대해서는 다시 알리지 않는다.',
         'system.runDevice.added': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀은 없다 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
         'system.runDevice.addedSecrets': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: {secrets} · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
         'system.runDevice.addedOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',

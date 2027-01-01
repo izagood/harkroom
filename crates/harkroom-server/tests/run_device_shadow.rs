@@ -1316,3 +1316,91 @@ async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
     let n = "select count(*)::text from message where author_id = $1::uuid";
     assert_eq!(one(&pool, n, &[&fresh]).await, "0");
 }
+
+/// 일이 섞이기 시작한 기기는 주인에게 한 번만 알린다 — 멱등 열쇠가 지워진 뒤에도, 기기를 다시 등록해도.
+#[tokio::test]
+async fn the_owner_hears_once_about_a_mixed_device() {
+    use harkroom_server::core::decide_owner_notice::OWNER_NOTICE_PRIVILEGES;
+    use harkroom_server::core::mixed_device_notice::{I18N_KEY, NOTICE_PRIVILEGES, check};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    for need in [OWNER_NOTICE_PRIVILEGES, NOTICE_PRIVILEGES] {
+        let missing = harkroom_server::write::missing_in(&pool, need, &[])
+            .await
+            .unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    let me = human(&pool, "mdn-me").await;
+    let other = human(&pool, "mdn-other").await;
+    let box_ = device(&pool, &me, "mdn-box").await;
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    // (받는 사람, 글쓴이, 본문, 번역 열쇠)
+    let told = async || -> Vec<(String, String, String, String)> {
+        sqlx::query_as(
+            "select x.account_id::text, m.author_id::text, m.body, m.meta->'i18n'->>'key' \
+               from message m join channel c on c.id = m.channel_id and c.kind = 'dm' \
+               join channel_member x on x.channel_id = c.id and x.account_id <> m.author_id \
+              where m.kind = 'system' and m.meta ? 'operatorMixed' order by m.seq",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    // 주인의 켜진 에이전트가 없으면 미룬다 — 남의 에이전트나 꺼진 에이전트로 말하지 않는다.
+    let theirs = agent(&pool, "mdn-theirs", &other).await;
+    assign(&pool, &theirs, &box_, &me).await;
+    let off = agent(&pool, "mdn-off", &me).await;
+    assign(&pool, &off, &box_, &me).await;
+    let disable = "update account set disabled_at = now() where id = $1::uuid";
+    run(&pool, disable, &[&off]).await;
+    assert!(!check(&st, &box_).await.unwrap());
+    assert!(told().await.is_empty());
+
+    // 생기면 알린다. 한꺼번에 봐도 한 줄이다.
+    let mine = agent(&pool, "mdn-mine", &me).await;
+    assign(&pool, &mine, &box_, &me).await;
+    let (r1, r2) = tokio::join!(check(&st, &box_), check(&st, &box_));
+    assert!(r1.unwrap() && r2.unwrap());
+    let got = told().await;
+    assert_eq!(got.len(), 1);
+    assert_eq!((&got[0].0, &got[0].1), (&me, &mine));
+    assert!(got[0].2.contains("mdn-box"));
+    assert_eq!(got[0].3, I18N_KEY);
+
+    // 멱등 열쇠가 보존 기간이 지나 지워져도, 같은 기기를 다시 등록해도 또 알리지 않는다.
+    run(&pool, "delete from idempotency_key", &[]).await;
+    assert!(check(&st, &box_).await.unwrap());
+    let again = device(&pool, &me, "mdn-again").await;
+    let first = "update operator set first_operator_id = $2::uuid where id = $1::uuid";
+    run(&pool, first, &[&again, &box_]).await;
+    assign(&pool, &mine, &again, &me).await;
+    assert!(check(&st, &again).await.unwrap());
+    assert_eq!(told().await.len(), 1);
+
+    // 다른 기기는 따로 한 번. 폐기된 기기는 알리지 않는다.
+    let (next, gone) = (
+        device(&pool, &me, "mdn-next").await,
+        device(&pool, &me, "mdn-gone").await,
+    );
+    run(
+        &pool,
+        "update operator set revoked_at = now() where id = $1::uuid",
+        &[&gone],
+    )
+    .await;
+    assign(&pool, &mine, &gone, &me).await;
+    assert!(check(&st, &gone).await.unwrap());
+    assign(&pool, &mine, &next, &me).await;
+    assert!(check(&st, &next).await.unwrap());
+    let got = told().await;
+    assert_eq!(got.len(), 2);
+    assert!(got[1].2.contains("mdn-next"));
+}

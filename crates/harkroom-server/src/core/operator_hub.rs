@@ -1094,6 +1094,9 @@ impl OperatorHub {
                             Instant::now(),
                         ));
                     }
+                    if st.get("mixedTurns") == Some(&Value::Bool(true)) {
+                        super::mixed_device_notice::heard(id);
+                    }
                     st.insert("receivedAt".into(), json!(now_iso()));
                     entry.status = Some(Value::Object(st));
                 }

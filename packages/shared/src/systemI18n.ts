@@ -97,6 +97,7 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
   'system.operator.outdated': ['operatorName', 'version', 'min'],
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  'system.operator.sandboxMixed': ['operatorName'],
   // 새로 돌 수 있게 된 기기(`crates/harkroom-server/src/core/run_device_notice.rs`) — secrets 는 쉼표로 이은 비밀 이름, others 는 다른 사람이 허락한 비밀 수.
   'system.runDevice.added': ['agentId', 'operatorName'],
   'system.runDevice.addedSecrets': ['agentId', 'operatorName', 'secrets'],

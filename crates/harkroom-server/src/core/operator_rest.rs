@@ -150,7 +150,18 @@ pub(super) fn json_text(body: String) -> Response {
         .into_response()
 }
 
-/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. MCP 칸은 주인에게만(viewer 가 없으면 그대로).
+/// 박동에서 기기 주인만 보는 칸(`mcp`·`mixedTurns`)을 남에게는 뺀다. viewer 가 없으면 그대로다.
+fn for_viewer(mut status: Value, owner: &str, viewer: Option<&str>) -> Value {
+    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
+        && v != owner
+    {
+        m.remove("mcp");
+        m.remove("mixedTurns");
+    }
+    status
+}
+
+/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. 주인에게만 보내는 칸은 [`for_viewer`] 가 뺀다.
 fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
     let parsed: Value = serde_json::from_str(row).unwrap_or(Value::Null);
     let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
@@ -158,12 +169,7 @@ fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
         .get("ownerAccountId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let mut status = core.hub.status(id).unwrap_or(Value::Null);
-    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
-        && v != owner
-    {
-        m.remove("mcp");
-    }
+    let status = for_viewer(core.hub.status(id).unwrap_or(Value::Null), owner, viewer);
     let head = row.strip_suffix('}').unwrap_or(row);
     format!(
         r#"{head},"online":{},"status":{status}}}"#,
@@ -719,6 +725,17 @@ pub async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_only_status_fields_are_dropped_for_others() {
+        let status = json!({ "turns": { "running": 1 }, "mcp": [], "mixedTurns": true });
+        assert_eq!(for_viewer(status.clone(), "u1", Some("u1")), status);
+        assert_eq!(for_viewer(status.clone(), "u1", None), status);
+        assert_eq!(
+            for_viewer(status, "u1", Some("u2")),
+            json!({ "turns": { "running": 1 } })
+        );
+    }
 
     #[test]
     fn label_normalize_matches_shared_cases() {
