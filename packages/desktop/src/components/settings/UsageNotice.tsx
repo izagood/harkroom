@@ -73,8 +73,9 @@ export function UsageProgress({ view, state, here, onReread, onRetry }: {
   const t = useT();
   const locale = useLocale();
   const { total, done, reading, bands, outdated } = view;
-  const lastRead = (id: string) => {
-    const at = bands.find((b) => b.device.id === id)!.device.pools.flatMap((p) => p.accounts).map((a) => a.readAt).filter((x) => x !== null);
+  const lastRead = ({ device, kind }: RefreshView['bands'][number]) => {
+    // 모두 실패한 기기에서 로그인 풀린 계정의 시각을 쓰면 실패한 값이 실제보다 새것처럼 보인다.
+    const at = device.pools.flatMap((p) => p.accounts).filter((a) => kind !== 'all' || a.failure !== 'signed_out').map((a) => a.readAt).filter((x) => x !== null);
     return at.length ? usageTime(Math.max(...at), state.now, locale, t) : null;
   };
   // 새로 읽은 기기가 하나도 없는 것과 일부가 빠진 것을 갈라 말한다. 계정만 빠진 기기는 읽은 것이다.
@@ -83,9 +84,10 @@ export function UsageProgress({ view, state, here, onReread, onRetry }: {
     <>
       {reading && <p role="status" data-testid="usage-progress" className="mb-3 font-medium text-state-active"><span aria-hidden="true">◌ </span>{t('allUsage.progress', { done, total })}</p>}
       {result && <p role="status" data-testid="usage-result" className="mb-2 text-meta text-fg">{result}</p>}
-      {bands.map(({ device, kind, count }) => {
+      {bands.map((band) => {
+        const { device, kind, count } = band;
         const name = deviceName(device, here, t);
-        const at = kind === 'accounts' ? null : lastRead(device.id);
+        const at = kind === 'accounts' ? null : lastRead(band);
         return (
           <div key={device.id} data-testid={`usage-band-${device.id}`} className="mb-2 flex flex-wrap items-center justify-between gap-2 break-keep rounded-card border border-warning-border px-3.5 py-2">
             <span className="min-w-0 flex-[1_1_220px] text-fg [overflow-wrap:anywhere]">

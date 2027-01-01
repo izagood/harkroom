@@ -124,11 +124,11 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 400));
 }
 
-Future<AppState> _show(WidgetTester tester, UsageServer server, {String locale = 'ko', double width = 375}) async {
+Future<AppState> _show(WidgetTester tester, UsageServer server, {UsageServer? second, String locale = 'ko', double width = 375}) async {
   tester.view.physicalSize = Size(width, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final app = (await tester.runAsync(() => _open(server)))!;
+  final app = (await tester.runAsync(() => _open(server, second: second)))!;
   await tester.pumpWidget(_host(app, UsageScreen(clock: () => usageNow), locale: locale));
   await _settle(tester);
   return app;
@@ -550,6 +550,24 @@ void main() {
       final left = server.reads;
       await tester.pump(const Duration(seconds: 30));
       expect(server.reads, left);
+    });
+
+    testWidgets('다른 커뮤니티로 옮기면 앞 계정의 누른 직후 한 줄이 걷힌다', (tester) async {
+      final first = UsageServer([dev('mac', state: 'done')], needsNotice: false)
+        ..onPress = () => _pressed({'mac': 'done'});
+      final second = UsageServer([dev('other', state: 'done')], needsNotice: false);
+      final app = await _show(tester, first, second: second);
+      await tester.runAsync(app.refreshUsage);
+      await _settle(tester);
+      expect(_says('방금 읽었다'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await app.switchTo(app.communities.last.key);
+        await app.loadProviderUsage();
+      });
+      await _settle(tester);
+      expect(app.providerUsage!.devices.single.name, 'other');
+      expect(find.byKey(const Key('usage-note')), findsNothing);
     });
 
     test('다른 커뮤니티로 옮긴 뒤 늦게 온 새로고침 답은 버린다', () async {
