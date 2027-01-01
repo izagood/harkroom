@@ -7,8 +7,8 @@
 //! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
 //! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
 use crate::assignments::{
-    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN,
-    PERSONAL_ON_FOREIGN, Sig, SpawnError, SpawnResult, Task,
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN, Sig,
+    SpawnError, SpawnResult, Task,
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
@@ -641,6 +641,8 @@ impl Worker {
         if !lock(&self.live).is(&def.agent_id, seq) {
             return;
         }
+        // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 앞서 받은 정의로 띄우지 않는다.
+        self.rec.hold(&def.agent_id);
         let local = self.consent(&def, local);
         self.apply(def, local, seq);
     }
@@ -667,27 +669,24 @@ impl Worker {
         if def.runner_pool {
             local.pool = true;
         }
-        // 큐에서 기다리는 사이 연결이 바뀌었으면 지난 연결의 배정이다 — 띄우지 않는다. 다시 붙으면 서버가 다시 보낸다.
-        let (here, dropped) = {
+        // 기기 주인을 기다릴 수 있다 — 아래의 「아직 유효한가」보다 먼저 잰다.
+        let refused = self.rec.refusal(&def);
+        // 기다리는 사이 연결이 바뀌었으면 지난 연결의 배정이다 — 띄우지 않는다. 다시 붙으면 서버가 다시 보낸다.
+        // 그 사이 풀렸거나 더 새 배정이 왔을 수도 있다 — 넣기 직전에 잠금을 쥔 채 본다(잠금은 `synced` → `live` 순서).
+        let (here, dropped, now) = {
             let st = lock(&self.synced);
             let (here, dropped) = match &st.keep {
                 Some(keep) => (keep.contains(&agent_id), !keep.contains(&agent_id)),
                 None => (st.defs.contains(&seq), false),
             };
-            if here {
-                self.rec.confirm(&agent_id);
-            }
-            (here, dropped)
-        };
-        // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
-        let now = {
             let live = lock(&self.live);
             let now = live.seqs.get(&agent_id).copied();
-            if here && now == Some(seq) {
+            if here && now == Some(seq) && refused.is_none() {
+                self.rec.confirm(&def, &local);
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), Accepted::of(&def));
             }
-            now
+            (here, dropped, now)
         };
         if !here || now != Some(seq) {
             // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
@@ -701,13 +700,22 @@ impl Worker {
             }
             return;
         }
-        match self.rec.on_assign(&self.base_url, def.clone(), Some(local)) {
+        if let Some(reason) = refused {
+            if reason == OWNER_UNKNOWN {
+                // 잠깐 못 읽었을 수 있다 — 도는 러너는 그대로 둔다.
+                self.rec.drop_replaced(&agent_id);
+                self.owner_wait.insert(agent_id.clone(), (def, seq));
+            } else {
+                // 로컬 동의가 없을 때와 같다 — 도는 러너는 턴을 마치고 내려간다.
+                self.rec.on_unassign(&self.base_url, &agent_id, true);
+            }
+            self.refused(agent_id, reason.into());
+            return;
+        }
+        match self.rec.start(&self.base_url, def, Some(local)) {
             Ok(AssignOutcome::Refused(reason)) => {
-                if reason == OWNER_UNKNOWN {
-                    self.owner_wait.insert(agent_id.clone(), (def, seq));
-                } else if reason == PERSONAL_ON_FOREIGN {
-                    self.rec.drop_replaced(&agent_id);
-                }
+                // 띄우지 못했다 — 재는 동안 미룬 띄우기가 있으면 잃지 않게 한다.
+                self.rec.release_held();
                 self.refused(agent_id, reason);
             }
             Ok(_) => {}
