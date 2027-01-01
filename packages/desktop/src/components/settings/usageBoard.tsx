@@ -39,11 +39,16 @@ export function sharedPools(b: UsageBoard, group: number | null, poolId: string,
     .sort((x, y) => at(x.id) - at(y.id)).map((p) => (p.harness === b.pools.find((q) => q.id === poolId)?.harness ? p.name : `${p.name} · ${serviceName(p.harness ?? '')}`));
 }
 
-export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate, twin = false): string | null {
+/** 이 기기의 계정과 한 상자에 선 다른 기기의 줄이 이 기기의 계정과 어떤 사이인가: 번호가 같다 · 이름만 같다 · 이 기기에는 없다. */
+export type RowMark = 'same' | 'maybe' | 'only';
+const MARK = { same: 'allUsage.sameHere', maybe: 'allUsage.maybeSame', only: 'allUsage.onlyOn' } as const;
+
+export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate, mark?: RowMark): string | null {
   if (!row) return null;
-  const same = sharedPools(b, row.group, poolId, true)[0];
+  // 이 기기의 계정과 같은 구독이라고 이미 적은 줄에는 다른 연결 이름을 겹쳐 적지 않는다 — 말풍선에 나온다.
+  const same = mark === 'same' ? undefined : sharedPools(b, row.group, poolId, true)[0];
   const names = () => [...new Set(row.sources.map((s) => deviceName(s.device, b.here, t)))].join(', ');
-  const parts = [twin ? t('allUsage.maybeSame', { device: names() }) : row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
+  const parts = [mark ? t(MARK[mark], { device: names() }) : row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
   return parts.length ? parts.join(' · ') : null;
 }
 
@@ -87,7 +92,7 @@ export function findTwins(unmatched: readonly (string | null | undefined)[], oth
 }
 
 /** 다른 기기에만 있는 계정의 줄들. */
-export function RemoteRows({ board, pool, rows, twins }: { board: UsageBoard; pool: UsagePoolView; rows: readonly UsageRow[]; twins?: ReadonlySet<UsageRow> }) {
+export function RemoteRows({ board, pool, rows, marks }: { board: UsageBoard; pool: UsagePoolView; rows: readonly UsageRow[]; marks?: ReadonlyMap<UsageRow, RowMark> }) {
   const t = useT();
   const locale = useLocale();
   return (
@@ -98,10 +103,12 @@ export function RemoteRows({ board, pool, rows, twins }: { board: UsageBoard; po
         const failure = [...r.sources].sort((a, b) => (b.account.readAt ?? 0) - (a.account.readAt ?? 0))[0]!.account.failure;
         const why = r.status === 'signedOut' ? t('allUsage.signInOn', { device: deviceName(at.device, board.here, t) })
           : r.limits.length > 0 ? null : failure ? t('allUsage.readFailed', { reason: failText(failure, t) }) : t('allUsage.noReading');
+        // 「옛 값」은 상태 아래에 시각이 이미 선다.
+        const missed = !r.notUpdated || r.readAt === null ? null : r.status === 'stale' ? t('allUsage.notUpdatedStale') : t('allUsage.notUpdated', { time: usageTime(r.readAt, board.now, locale, t) });
         return (
           <UsageLine key={r.key} testId={`usage-remote-${r.key}`} name={name} title={name} status={r.status} until={r.until} limits={r.limits} readAt={r.readAt} readers={r.readers} now={board.now} here={board.here} why={why} failure={failure}
             busy={r.sources.some((s) => s.device.refresh?.state === 'reading')} sharedWith={sharedPools(board, r.group, pool.id)}
-            side={[sideOf(board, r, pool.id, t, twins?.has(r)), r.notUpdated && r.readAt !== null && t('allUsage.notUpdated', { time: usageTime(r.readAt, board.now, locale, t) })].filter(Boolean).join(' · ') || null} />
+            side={[sideOf(board, r, pool.id, t, marks?.get(r)), missed].filter(Boolean).join(' · ') || null} />
         );
       })}
     </>

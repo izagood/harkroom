@@ -64,8 +64,8 @@ import { serviceName } from './serviceName';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
-import { localFailure, localLimits, type ShownStatus } from '../../lib/allUsage';
-import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type UsageBoard } from './usageBoard';
+import { localFailure, localLimits, type ShownStatus, type UsageRow } from '../../lib/allUsage';
+import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type RowMark, type UsageBoard } from './usageBoard';
 import { DeviceChips, PoolAvailable, UsageLine } from './UsageRows';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
 import { useLocale, useT } from '../../i18n/useT';
@@ -372,7 +372,13 @@ export function HarnessAccountsSection({ spec, page }: {
     const byName = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
     const groups = new Set(b.mine.flatMap((m) => groupOf(m) ?? []));
     const same = b.others.filter((o) => o.group !== null && groups.has(o.group));
-    return { ...b, byName, marked: new Set([...byName.marked, ...same]), counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
+    // 「{기기}에만」은 이 기기에 계정이 있는 상자에서만 적는다. 번호가 없는 줄은 이 기기에 없다고 말할 수 없다.
+    const only = board!.here !== null && b.mine.length > 0;
+    const marks = new Map(b.others.flatMap((o): [UsageRow, RowMark][] => {
+      const mark = same.includes(o) ? 'same' : byName.marked.has(o) ? 'maybe' : only && o.group !== null ? 'only' : null;
+      return mark ? [[o, mark]] : [];
+    }));
+    return { ...b, byName, marks, counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
   }) ?? null;
   // 번호가 같은 줄은 열쇠가 같아 맨 위에서 저절로 한 번만 센다 — 이름으로 뺀 줄만 표시한다.
   const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
@@ -822,7 +828,7 @@ export function HarnessAccountsSection({ spec, page }: {
               </div>
             );
           })}
-          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} twins={box.marked} />}
+          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} marks={box.marks} />}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
             <div className="flex flex-wrap items-baseline gap-x-2 px-3.5 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
               <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: nameOfOpened(pool.accounts, terminalOpened) })}</span>

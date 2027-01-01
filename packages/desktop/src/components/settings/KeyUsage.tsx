@@ -133,7 +133,7 @@ export function KeyUsageCard({ testId, title, tags, sub, row, loading, now, user
         </div>
         {row === null
           // 이름이 윗줄을 쓰는 배치에서는 막대가 오른쪽 위의 ⋯ 바로 아래에 온다 — 닿지 않게 띄운다.
-          ? <div className="col-span-full min-h-[1lh] pt-1.5 @min-[760px]:col-span-5 @min-[760px]:pt-0">{loading && <div aria-hidden="true" className="h-2.5 animate-pulse rounded-full bg-border motion-reduce:animate-none" />}</div>
+          ? <div className="col-span-full min-h-[1lh] pt-2.5 @min-[760px]:col-span-5 @min-[760px]:pt-0">{loading && <div aria-hidden="true" className="h-2.5 animate-pulse rounded-full bg-border motion-reduce:animate-none" />}</div>
           : (
             <>
               {models.length > 0 ? <Numbers n={sumTokens(models)} strong /> : (
