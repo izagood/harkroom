@@ -78,6 +78,7 @@ describe('ConnectorsSection', () => {
     const form = screen.getByTestId('connector-form');
     const key = within(form).getByLabelText('키') as HTMLSelectElement;
     expect([...key.options].map((o) => o.value)).toEqual(['', 's1']);
+    expect(form.textContent).toContain('「AI 연결」에서 넣은 키는 나오지 않는다.');
     const [name, url] = within(form).getAllByRole('textbox');
     fireEvent.change(name!, { target: { value: 'lab-api' } });
     fireEvent.change(url!, { target: { value: 'https://api.example.internal' } });
