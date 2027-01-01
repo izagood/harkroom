@@ -11,8 +11,11 @@ Coding is the main use today: split work across coding agents such as Claude Cod
 take it all the way to merge, within what you allow. When a PR is ready, allow merges in that
 repository ahead of time, or approve just that PR on a card.
 
-Where Harkroom is heading, as opposed to what it does today, is written in
-[`docs/principles.md`](docs/principles.md) (in Korean).
+Harkroom is heading toward agents that act as your assistant or your team's colleagues: they find the
+work that belongs to their role and see it through, and check with you only before something that
+cannot be undone, reaches outside, or needs more permission. No work should stall unnoticed, and what
+needs your decision should be the first thing you see. This is the direction, not a list of what works
+today.
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.

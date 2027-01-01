@@ -13,11 +13,11 @@ Thank you for your interest in contributing to harkroom! This document outlines 
 
 2. Make your changes and commit them with descriptive messages.
 
-3. Push your branch and create a pull request against `main`.
+3. Push your branch and create a pull request against `main`. Issues and pull requests can be written in Korean or English.
 
 4. Ensure all CI checks pass before requesting review.
 
-5. After CI is green, merge the PR with a merge commit (`gh pr merge <n> --merge --delete-branch`). This repository keeps the branch history rather than squashing.
+5. After CI is green and the PR has been reviewed, a maintainer squash-merges it, so each PR becomes one commit on `main`.
 
 ### Waiting for CI before merging
 
@@ -70,14 +70,27 @@ Types:
 - `test`: Adding or updating tests
 - `chore`: Maintenance tasks
 
+### Commit email
+
+Commit metadata in a public repository is permanent, so CI rejects a PR when a commit's author,
+committer or `Co-authored-by` email is not on its allow list. Use your GitHub noreply address, which is
+shown under GitHub **Settings → Emails**:
+
+```sh
+git config user.email "<id>+<username>@users.noreply.github.com"
+```
+
+If the check fails on commits you already made, set the address and rewrite them:
+
+```sh
+git rebase -x 'git commit --amend --no-edit --reset-author' origin/main
+```
+
 ## Language Convention
 
-**All comments and commit messages must be in Korean.** This includes:
-- Code comments
-- Commit titles and bodies
-- GitHub PR titles and descriptions
+**Issues and pull requests are welcome in Korean or English**, including titles and descriptions.
 
-This repository uses Korean as the primary language for human communication. Do not use CJK characters (Chinese, Japanese, Korean) other than Korean in any text content. To verify:
+**Code comments and commit messages are in Korean**, the primary language of this repository. Do not use CJK characters (Chinese, Japanese, Korean) other than Korean in any text content. To verify:
 
 ```sh
 # Check for non-Korean CJK in recent commits
@@ -92,12 +105,22 @@ git ls-files -o --exclude-standard | xargs grep -lnP '[\x{4e00}-\x{9fff}\x{3040}
 
 ## CI Checks
 
-The CI pipeline (see `.github/workflows/ci.yml`) runs:
+These workflows under `.github/workflows/` run on every PR:
 
-1. **Type check**: `pnpm typecheck` — verifies TypeScript types across all packages
-2. **Tests**: `pnpm test` — runs all unit and integration tests
+| Workflow | What it checks |
+|---|---|
+| `ci.yml` | `pnpm typecheck` and `pnpm test`, the install script, browser tests against a freshly built server, desktop builds on Linux and macOS, and Rust checks on Windows |
+| `rust-crates.yml` | `cargo fmt`, `clippy` and tests for each crate, and the server's database tests |
+| `migration-risk.yml` | New migrations that could lock a large table for a long time. See [`docs/migrations.md`](docs/migrations.md) |
+| `pr-guard.yml` | Commit emails, secrets in the PR's commits, and images or real server addresses in the PR description |
 
-Both checks must pass for PRs to be merged.
+`mobile.yml` also runs when a PR touches `apps/mobile/` or the crates it uses. A few other workflows run
+only when their own files change.
+
+All checks that run on your PR should pass before it is merged.
+
+**Do not put images in the PR description.** Attachments in a public repository stay reachable after
+you delete them, so `pr-guard.yml` rejects them. Describe a visual change in words instead.
 
 ### A green local typecheck does not mean CI will pass
 
@@ -288,9 +311,7 @@ makes the app send or require a new field, raise the floor by hand and add the r
 
 ## Getting Help
 
-- Open an issue for bug reports or feature requests
-- Use discussions for questions
-- Read `docs/principles.md` (in Korean) for where Harkroom is heading; when another document disagrees about
-  direction, that one wins
+- Open an issue for bug reports, feature requests or questions
+- Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md)
 - Check the design document at `docs/design.md` for architecture details, and `docs/work-model.md` for how
   agents work today

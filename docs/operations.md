@@ -2,7 +2,7 @@
 
 - 기준일: 2026-09-01
 - 대상: self-host 운영자(docker compose 기준)
-- 성격: [`design.md`](design.md)가 설계, [`roadmap.md`](roadmap.md)가 현황이라면 이 문서는 **손으로 밟는 절차**다.
+- 성격: [`design.md`](design.md)가 설계라면 이 문서는 **손으로 밟는 절차**다.
 
 ## 1. 무엇이 어디에 사는가
 
@@ -231,8 +231,7 @@ AVCS_BASE_URL=https://your-avcs-server.example.com
 **예전에는 이 워커가 avcs 객체를 채널 메시지로도 만들었다.** `intent` 를 스레드 뿌리로
 세우고 `operation`·`decision`·`evidence` 를 그 아래 답글로, `checkpoint`·`release`·finalize
 를 채널 메시지로 붙였다. #534 가 그것을 걷어냈다 — harkroom 의 자리는 제안을 **보는 화면**
-(협업 탭)이고, 제안을 대화로 바꿔 흘려보내는 것은 그 자리가 아니었다. 근거는
-[`desktop-collab.html`](desktop-collab.html) 에 있다.
+(협업 탭)이고, 제안을 대화로 바꿔 흘려보내는 것은 그 자리가 아니었다.
 
 운영자가 알아야 할 결과는 이것이다:
 
