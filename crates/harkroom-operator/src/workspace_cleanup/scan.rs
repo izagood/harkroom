@@ -184,6 +184,13 @@ fn read_in_box(dir: &str, a: &[&str]) -> ExecResult {
     }
 }
 
+/// 저장소의 설정 파일이 모두 보통 파일이거나 없는가. 모르면 false.
+#[cfg(target_os = "linux")]
+fn config_is_plain(dir: &str) -> bool {
+    crate::sandbox::git::find(Path::new(dir))
+        .is_ok_and(|r| r.config_is_plain().is_ok_and(|plain| plain))
+}
+
 /// 샌드박스에는 다른 worktree 의 폴더가 없어 git 이 모두 사라진 것(`prunable`)으로 적는다. 여기서 다시 보고, 서로를 가리키는 것만 남긴다.
 #[cfg(target_os = "linux")]
 fn own_worktrees(repo: &str, list: Vec<PorcelainWorktree>) -> Option<Vec<PorcelainWorktree>> {
@@ -210,6 +217,11 @@ fn read_in_box(_: &str, _: &[&str]) -> ExecResult {
         stdout: String::new(),
         stderr: "no_box".into(),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn config_is_plain(_: &str) -> bool {
+    false
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -262,9 +274,12 @@ pub(super) fn git_args(a: &[&str]) -> Vec<String> {
 
 /// 저장소 설정에 `-c` 로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 worktree 는
 /// 「주인 확인 불가」로 보고 검사·지우기를 하지 않는다. 설정 읽기는 그 칸을 부르지 않는다.
-/// 샌드박스에서 읽을 때는 다른 파일을 부르는 칸(`include`·`includeIf`)도 센다.
+/// 샌드박스에서 읽을 때는 다른 파일을 부르는 칸(`include`·`includeIf`)도 세고, 설정 파일이 보통 파일이 아니어도 true 다.
 pub fn has_runnable_git_config(deps: &ScanDeps, path: &str) -> bool {
     let boxed = (deps.boxed)();
+    if boxed && !config_is_plain(path) {
+        return true;
+    }
     let names = if boxed {
         "^(filter|include|includeif)\\."
     } else {

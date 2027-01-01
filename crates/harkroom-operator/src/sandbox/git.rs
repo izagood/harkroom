@@ -91,6 +91,8 @@ pub struct Repo {
     store: PathBuf,
     /// worktree 면 본체의 `.git`.
     main: Option<OwnedFd>,
+    /// worktree 면 본체의 `.git/worktrees/<이름>`.
+    entry: Option<OwnedFd>,
 }
 
 impl Repo {
@@ -101,6 +103,34 @@ impl Repo {
     /// 객체와 ref 가 있는 `.git` 폴더.
     pub fn store(&self) -> &Path {
         &self.store
+    }
+
+    /// git 이 읽는 이 저장소의 설정 파일이 모두 보통 파일이거나 없는가. 링크는 따라가지 않는다.
+    pub fn config_is_plain(&self) -> io::Result<bool> {
+        let own;
+        let store = match &self.main {
+            Some(fd) => fd,
+            None => {
+                own = open_at(Some(&self.root_fd), OsStr::new(".git"), DIR)?;
+                &own
+            }
+        };
+        let worktree = self.entry.as_ref().map(|e| (e, "config.worktree"));
+        for (at, name) in [(store, "config"), (store, "config.worktree")]
+            .into_iter()
+            .chain(worktree)
+        {
+            match open_at(Some(at), OsStr::new(name), libc::O_PATH) {
+                Ok(fd) => {
+                    if !File::from(fd).metadata()?.is_file() {
+                        return Ok(false);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -185,6 +215,7 @@ pub fn find(dir: &Path) -> Result<Repo, GitError> {
             return Ok(Repo {
                 store: root.join(".git"),
                 main: None,
+                entry: None,
                 dir,
                 root,
                 root_fd,
@@ -213,6 +244,7 @@ pub fn find(dir: &Path) -> Result<Repo, GitError> {
         return Ok(Repo {
             store: store.to_path_buf(),
             main: Some(main),
+            entry: Some(entry),
             dir,
             root,
             root_fd,

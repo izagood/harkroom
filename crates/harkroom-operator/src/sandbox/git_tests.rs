@@ -391,10 +391,8 @@ fn the_cleaner_sees_the_same_in_the_box() {
     assert_eq!(look(|| true), plain);
 }
 
-/// 다른 파일을 부르는 설정이 있으면 어디서 읽든 남긴다.
-#[test]
-fn a_worktree_whose_config_names_other_files_is_kept() {
-    let Some(r) = room() else { return };
+/// `filter` 속성이 걸린 저장소와 worktree, 그 worktree 를 지우는 항목, 그 `filter` 를 정한 설정.
+fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
     let main = repo(&r.root.join("main"), "mine");
     std::fs::write(main.join(".gitattributes"), "* filter=x\n").unwrap();
     out(&main, &["add", "."]);
@@ -402,8 +400,6 @@ fn a_worktree_whose_config_names_other_files_is_kept() {
     let wt = worktree(&main, &r.root.join("wt"), "b");
     let ran = r.root.join("ran");
     let body = format!("[filter \"x\"]\n\tclean = touch {}; cat\n", ran.display());
-    std::fs::write(main.join("shared.cfg"), &body).unwrap();
-    std::fs::write(r.root.join("far.cfg"), &body).unwrap();
     let head = out(&wt, &["rev-parse", "HEAD"]);
     let item = CleanupItem {
         repo: Some(main.to_str().unwrap().into()),
@@ -416,6 +412,16 @@ fn a_worktree_whose_config_names_other_files_is_kept() {
         }),
         ..CleanupItem::blank(wt.to_str().unwrap(), CleanupKind::Worktree)
     };
+    (main, wt, item, body)
+}
+
+/// 다른 파일을 부르는 설정이 있으면 어디서 읽든 남긴다.
+#[test]
+fn a_worktree_whose_config_names_other_files_is_kept() {
+    let Some(r) = room() else { return };
+    let (main, _, item, body) = filtered(&r);
+    std::fs::write(main.join("shared.cfg"), &body).unwrap();
+    std::fs::write(r.root.join("far.cfg"), &body).unwrap();
     let config = main.join(".git/config");
     let before = std::fs::read_to_string(&config).unwrap();
     let far = r.root.join("far.cfg");
@@ -435,7 +441,50 @@ fn a_worktree_whose_config_names_other_files_is_kept() {
         }
         std::fs::write(&config, &before).unwrap();
     }
-    assert!(!ran.exists());
+    assert!(!r.root.join("ran").exists());
+}
+
+/// 설정 파일이 보통 파일이 아니면 어디서 읽든 남긴다.
+#[test]
+fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
+    let Some(r) = room() else { return };
+    let (main, _, item, body) = filtered(&r);
+    out(&main, &["config", "extensions.worktreeConfig", "true"]);
+    let store = main.join(".git");
+    let config = store.join("config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let far = r.root.join("far.cfg");
+    for to in [&far, &main.join("shared.cfg")] {
+        std::fs::write(to, format!("{before}{body}")).unwrap();
+    }
+    let own = store.join("worktrees/wt/config.worktree");
+    for boxed in [(|| false) as fn() -> bool, || true] {
+        let p = ports(&r, boxed);
+        assert_eq!(p.check(&item, &HashSet::new()), None);
+        let kept = |what: &str| {
+            let got = p.check(&item, &HashSet::new());
+            assert!(got.is_some(), "{} {what}", boxed());
+            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+        };
+        for to in [far.as_path(), Path::new("../shared.cfg")] {
+            std::fs::remove_file(&config).unwrap();
+            symlink(to, &config).unwrap();
+            kept("config");
+            std::fs::remove_file(&config).unwrap();
+            std::fs::write(&config, &before).unwrap();
+        }
+        symlink(&far, &own).unwrap();
+        kept("config.worktree");
+        std::fs::remove_file(&own).unwrap();
+        // 보통 파일이면 있어도 된다.
+        std::fs::write(&own, "[core]\n\tbare = false\n").unwrap();
+        assert_eq!(p.check(&item, &HashSet::new()), None);
+        std::fs::remove_file(&own).unwrap();
+    }
+    // 본체의 것은 샌드박스에서 읽을 때만 본다.
+    symlink(&far, store.join("config.worktree")).unwrap();
+    assert!(ports(&r, || true).check(&item, &HashSet::new()).is_some());
+    assert!(!r.root.join("ran").exists());
 }
 
 /// 샌드박스로 읽어야 하는데 못 읽으면 밖의 git 을 부르지 않는다.
