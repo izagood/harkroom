@@ -17,6 +17,7 @@
 //! 소유자의 멈추기는 닫는다.
 
 use super::audience::audience_for;
+use super::device_pick::Lean;
 use super::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, channel_is_dm, iso_ms,
     now_ms, post_in_tx,
@@ -410,6 +411,8 @@ struct WakeRow<'a> {
     thread: &'a str,
     /// 멈춘 턴에 지정한 연결 — 이 줄로 옮겨 단다. 못 옮기면 줄도 서지 않는다.
     pick: Option<&'a super::run_pick::Held>,
+    /// 멈춘 턴의 부름에 적힌 기기 목록 — 이 줄로 옮겨 적는다. 못 옮기면 줄도 서지 않는다.
+    devices: Option<&'a super::device_pick::Written>,
 }
 
 impl BeforeCommit for WakeRow<'_> {
@@ -430,6 +433,9 @@ impl BeforeCommit for WakeRow<'_> {
                 .await?;
             if let Some(held) = self.pick {
                 super::run_pick::carry_to(tx, self.agent, self.thread, held, line_id).await?;
+            }
+            if let Some(w) = self.devices {
+                w.carry_to(tx, self.agent, line_id).await?;
             }
             super::principal_shadow::stamp_wait_line(tx, line_id, self.agent, self.cause).await;
             Ok(None)
@@ -478,24 +484,38 @@ pub async fn schedule_picked(
 ) -> sqlx::Result<Scheduled> {
     let mut conn = st.write.acquire().await?;
     let work = super::wake_origin::stopped_work(&mut conn, agent, cause, thread).await;
+    let devices = super::device_pick::written(&mut conn, agent, thread, cause).await?;
+    let lean =
+        super::device_pick::lean(&mut conn, agent, thread, devices.as_ref(), work.as_deref())
+            .await?;
     // 대기 줄은 사람별로 하나다 — 다른 사람의 턴이 걸어 둔 줄에 이 턴의 일을 얹지 않는다. 일이 다르면 걸린 예약의 일을 비운다.
-    let pending: bool =
-        match super::wake_origin::lean_on_wait(&mut conn, agent, thread, work.as_deref()).await {
-            Some(p) => p,
-            None => {
-                sqlx::query_scalar(PENDING_SQL)
-                    .bind(agent)
-                    .bind(thread)
-                    .fetch_one(&mut *conn)
-                    .await?
+    // 기기 목록이 다른 부름끼리도 줄을 나눠 쓰지 않는다.
+    let pending: bool = match &lean {
+        Lean::Own => false,
+        Lean::Line(_) => true,
+        Lean::Any => {
+            match super::wake_origin::lean_on_wait(&mut conn, agent, thread, work.as_deref()).await
+            {
+                Some(p) => p,
+                None => {
+                    sqlx::query_scalar(PENDING_SQL)
+                        .bind(agent)
+                        .bind(thread)
+                        .fetch_one(&mut *conn)
+                        .await?
+                }
             }
-        };
+        }
+    };
     if pending {
         // 시킨 사람 잇기 — 걸려 있는 줄이 이 턴의 일까지 잇게 되므로, 두 턴의 값이 다르거나 모르면 줄의 값을 비운다.
         super::principal_shadow::merge_wait_line(&mut conn, agent, thread, cause).await;
         if let Some(held) = pick {
-            super::run_pick::carry_to_waiting(&mut conn, agent, thread, held, work.as_deref())
-                .await?;
+            use super::run_pick::{carry_to, carry_to_waiting};
+            match &lean {
+                Lean::Line(l) => carry_to(&mut conn, agent, thread, held, l).await?,
+                _ => carry_to_waiting(&mut conn, agent, thread, held, work.as_deref()).await?,
+            }
         }
         return Ok(Scheduled::AlreadyWaiting);
     }
@@ -541,6 +561,7 @@ pub async fn schedule_picked(
         work: work.as_deref(),
         thread,
         pick,
+        devices: devices.as_ref(),
     };
     let origin = Origin {
         ui: None,
