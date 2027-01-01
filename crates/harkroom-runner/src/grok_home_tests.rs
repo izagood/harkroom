@@ -85,9 +85,12 @@ fn account_home_links_only_that_login_and_keeps_other_trusted_folders() {
     std::fs::create_dir_all(d.0.join("ws2")).unwrap();
     p.ensure(&p.home, &d.0.join("ws2"), None).unwrap();
     p.ensure(&p.home, &d.0.join("ws"), None).unwrap();
+    // Windows 의 `read_link` 는 앞머리(`\\?\`)를 떼고 준다 — 가리키는 파일로 견준다.
+    let link = p.home.join("auth.json");
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_eq!(
-        std::fs::read_link(p.home.join("auth.json")).unwrap(),
-        acct.join("auth.json")
+        std::fs::canonicalize(&link).unwrap(),
+        std::fs::canonicalize(acct.join("auth.json")).unwrap()
     );
     let trust = std::fs::read_to_string(p.home.join("trusted_folders.toml")).unwrap();
     assert_eq!(trust.matches("trusted = true").count(), 2);
