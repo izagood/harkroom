@@ -1,0 +1,602 @@
+//! 턴이 쓸 연결 고르기(migration 336)를 실제 Postgres 로 본다 — 지정은 다음 부름 하나에만, 선호 종류는 단계보다 먼저, 「꼭 이 연결로」 는 멈춤.
+//! 스위치·단계 고르기는 프로세스 전역이라 시험 하나로 둔다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use axum::http::Method;
+use harkroom_server::auth::{Account, AuthPools, hash_token};
+use harkroom_server::core::agent_combo_credential::{self as cc, Answer, Startup};
+use harkroom_server::core::agent_exec_credential::Chosen;
+use harkroom_server::core::agent_secret_reveal as reveal;
+use harkroom_server::core::exec_combo_routes::ExecComboState;
+use harkroom_server::core::mcp::{msg_post::answer_fail, turn_credential};
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::turn_lease::{Issue, Issued, issue};
+use harkroom_server::core::{
+    cred_tier as ct, exec_credential_routes, lease_pick as lp, run_pick, switches,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+#[path = "common/mod.rs"]
+mod common;
+
+async fn one(pool: &PgPool, sql: &str, args: &[&str]) -> String {
+    let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+async fn run(pool: &PgPool, sql: &str, args: &[&str]) {
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
+    for a in args {
+        q = q.bind(*a);
+    }
+    q.execute(pool).await.unwrap();
+}
+
+struct X {
+    pool: PgPool,
+    write: PgPool,
+    st: reveal::AgentSecretRevealState,
+    owner: String,
+    other: String,
+    bot: String,
+    ch: String,
+    op: String,
+}
+
+impl X {
+    /// `by` 가 `root` 스레드(없으면 새 글)에서 에이전트를 부른다. 앞 부름은 모두 끝난 것으로 닫는다.
+    async fn call(&self, root: Option<&str>, by: &str) -> String {
+        run(
+            &self.pool,
+            "update wake set state = 'done' where account_id = $1::uuid",
+            &[&self.bot],
+        )
+        .await;
+        run(
+            &self.pool,
+            "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid and ended_at is null",
+            &[&self.bot],
+        )
+        .await;
+        let m: String = sqlx::query_scalar(
+            "insert into message(channel_id, author_id, body, kind, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'hi', 'user', $3::uuid) returning id::text",
+        )
+        .bind(&self.ch)
+        .bind(by)
+        .bind(root)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        self.wake(&m).await;
+        m
+    }
+
+    async fn wake(&self, m: &str) {
+        run(
+            &self.pool,
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+             values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+            &[&self.bot, m],
+        )
+        .await;
+    }
+
+    /// 같은 글로 다시 깨운다 — 오류로 끝난 부름을 다시 띄울 때.
+    async fn again(&self, m: &str) {
+        run(&self.pool, "update secret_turn_lease set ended_at = now(), created_at = now() - interval '5 minutes' where agent_id = $1::uuid and ended_at is null", &[&self.bot]).await;
+        run(
+            &self.pool,
+            "delete from wake where message_id = $1::uuid",
+            &[m],
+        )
+        .await;
+        self.wake(m).await;
+    }
+
+    async fn issued(&self, cause: &str) -> Issued {
+        match issue(&self.pool, &self.bot, &self.op, cause, None)
+            .await
+            .unwrap()
+        {
+            Issue::Ok(i) => i,
+            other => panic!("lease not issued: {other:?}"),
+        }
+    }
+
+    /// 기동 답과 턴 답 — 둘이 같은 줄이어야 한다. (줄 id 또는 거절 코드, 스레드 줄)
+    async fn turn(&self, root: &str, cause: &str) -> (String, Option<&'static str>) {
+        let start = match cc::startup_credential(&self.st, &self.bot, &self.op, Some(root))
+            .await
+            .unwrap()
+        {
+            Startup::Chosen(Ok(c)) => id_of(&c),
+            Startup::Chosen(Err(d)) => d.code().into(),
+        };
+        let i = self.issued(cause).await;
+        let answer = match cc::turn_credential_as_owner(
+            &self.st,
+            &self.bot,
+            &self.op,
+            &i.lease_id,
+            &i.token,
+        )
+        .await
+        .unwrap()
+        {
+            Answer::Chosen(c) => id_of(&c),
+            Answer::Refused(d) => d.code().into(),
+            _ => "other".into(),
+        };
+        assert_eq!(start, answer, "기동 답과 턴 답이 갈렸다");
+        let route = match i.pick.as_deref() {
+            Some(lp::LeasePick::Noted { route, .. }) => route.as_ref().map(|r| r.tag()),
+            _ => None,
+        };
+        (answer, route)
+    }
+
+    fn me(&self) -> Account {
+        Account {
+            id: self.bot.clone(),
+            handle: "rp-bot".into(),
+            display_name: "rp-bot".into(),
+            kind: "agent".into(),
+            is_admin: false,
+            role: "member".into(),
+            status: "online".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        }
+    }
+
+    async fn tool(&self, args: Value, cause: &str) -> String {
+        turn_credential::answer(&self.pool, &self.write, &self.me(), &args, Some(cause))
+            .await
+            .expect("tool answer")
+    }
+
+    async fn switch(&self, value: &str) {
+        run(&self.pool, "insert into switch_value (key, scope, value) values ('HARKROOM_RUN_PICK', 'all', $1) on conflict (key, scope) do update set value = excluded.value", &[value]).await;
+        switches::reload(&self.pool).await.unwrap();
+    }
+
+    async fn limit(&self, line: &str) {
+        run(
+            &self.pool,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+             values ($1::uuid, $2::uuid, 'quota', now() + interval '10 minutes', now())",
+            &[line, &self.op],
+        )
+        .await;
+    }
+
+    async fn unlimit(&self) {
+        run(&self.pool, "delete from exec_credential_limit", &[]).await;
+    }
+
+    async fn picks(&self) -> String {
+        one(
+            &self.pool,
+            "select count(*)::text from turn_run_pick where agent_id = $1::uuid",
+            &[&self.bot],
+        )
+        .await
+    }
+
+    /// 러너가 올리는 실패 글 — 선 글의 본문.
+    async fn fail(&self, root: &str) -> String {
+        self.fail_from(root, None, None).await
+    }
+
+    async fn fail_from(&self, root: &str, cause: Option<&str>, turn: Option<&str>) -> String {
+        let post = PostState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+            implicit_ok: true,
+        };
+        let args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
+                           "waitUntil": "2999-01-01T00:00:00+09:00", "code": "provider_lane", "laneCode": "combo_unusable" });
+        let out = answer_fail(&post, &self.me(), &args, cause, turn, true)
+            .await
+            .expect("failure post");
+        assert!(!out.contains("\"isError\":true"), "{out}");
+        one(
+            &self.pool,
+            "select body from message where thread_root_id = $1::uuid and author_id = $2::uuid and meta->>'kind' = 'failure' order by seq desc limit 1",
+            &[root, &self.bot],
+        )
+        .await
+    }
+}
+
+impl X {
+    /// 이 스레드의 마지막 실패 글에 실린 멈춤 재료.
+    async fn stop_meta(&self, root: &str) -> Value {
+        sqlx::query_scalar(
+            "select coalesce(meta->'failure'->'turnPick', 'null'::jsonb) from message \
+              where thread_root_id = $1::uuid and author_id = $2::uuid and meta->>'kind' = 'failure' order by seq desc limit 1",
+        )
+        .bind(root)
+        .bind(&self.bot)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn waits(&self) -> String {
+        one(
+            &self.pool,
+            "select count(*)::text from agent_wake where account_id = $1::uuid and canceled_at is null",
+            &[&self.bot],
+        )
+        .await
+    }
+}
+
+fn id_of(c: &Chosen) -> String {
+    match c {
+        Chosen::Pool { id, .. } | Chosen::Key { id, .. } => id.clone(),
+        Chosen::Local { id } => id.clone().unwrap_or_default(),
+    }
+}
+
+async fn human(p: &PgPool, handle: &str, role: &str) -> String {
+    let id = one(
+        p,
+        "insert into account(handle, display_name, kind, login_id, role, is_admin) \
+         values ($1, $1, 'human', $1, $2, $2 = 'admin') returning id::text",
+        &[handle, role],
+    )
+    .await;
+    run(
+        p,
+        "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+        &[&hash_token(handle), &id],
+    )
+    .await;
+    id
+}
+
+async fn setup() -> Option<X> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    // 도구와 선호 쓰기는 운영 역할로 돌린다 — 권한이 빠지면 여기서 걸린다.
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(w) => PgPool::connect(&w).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
+    let missing = harkroom_server::write::missing_in(&write, run_pick::RUN_PICK_PRIVILEGES, &[])
+        .await
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    run_pick::enable();
+    let st = reveal::load_state(pool.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    let p = &pool;
+    let owner = human(p, "rp-owner", "member").await;
+    let other = human(p, "rp-other", "member").await;
+    human(p, "rp-admin", "admin").await;
+    let bot = one(p, "insert into account(handle, display_name, kind) values ('rp-bot', 'rp-bot', 'agent') returning id::text", &[]).await;
+    run(
+        p,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&bot, &owner],
+    )
+    .await;
+    let ch = one(
+        p,
+        "insert into channel(name, kind) values ('rp', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    for who in [&bot, &owner, &other] {
+        run(
+            p,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+            &[&ch, who],
+        )
+        .await;
+    }
+    let op = one(
+        p,
+        "insert into operator(owner_account_id, name, token_hash, last_seen_at) \
+         values ($1::uuid, 'rp', 'rp-hash', now()) returning id::text",
+        &[&owner],
+    )
+    .await;
+    Some(X {
+        pool,
+        write,
+        st,
+        owner,
+        other,
+        bot,
+        ch,
+        op,
+    })
+}
+
+impl X {
+    async fn pool_line(&self, name: &str, tier: &str, position: &str) -> String {
+        let p = &self.pool;
+        let id = one(
+            p,
+            "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name, owner_account_id) \
+             values ($1, 'pool', array['claude-code'], $2::uuid, 'claude-code', $1, $3::uuid) returning id::text",
+            &[name, &self.op, &self.owner],
+        )
+        .await;
+        run(
+            p,
+            "insert into credential_presence(credential_id, operator_id, usable, capacity) values ($1::uuid, $2::uuid, 4, 4)",
+            &[&id, &self.op],
+        )
+        .await;
+        run(
+            p,
+            "insert into agent_exec_credential_set(agent_id) values ($1::uuid) on conflict do nothing",
+            &[&self.bot],
+        )
+        .await;
+        run(
+            p,
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
+             values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid)",
+            &[&self.bot, &id, position, tier, &self.owner],
+        )
+        .await;
+        id
+    }
+}
+
+#[tokio::test]
+async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
+    // 스위치는 처음 읽힐 때 한 번만 읽힌다 — nextest 는 시험마다 프로세스가 따로다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+
+    // ── 0. 꺼져 있으면 도구는 거절하고, 표에 줄이 있어도 고르기는 예전 그대로다.
+    let root = x.call(None, &x.owner).await;
+    let set = |line: &str, required: bool| json!({ "threadRootId": root, "credentialId": line, "required": required });
+    assert!(
+        x.tool(set(&last, false), &root)
+            .await
+            .contains("run_pick_off")
+    );
+    run_pick::set_turn(&x.pool, &x.bot, &root, &last, true, None, true)
+        .await
+        .unwrap();
+    assert_eq!(x.turn(&root, &root).await.0, first);
+    run(&x.pool, "delete from turn_run_pick", &[]).await;
+    x.switch("on").await;
+
+    // ── 1. 지정한 턴 자신은 바뀌지 않고, 다음 부름이 그 줄로 돈다. 같은 부름을 다시 띄워도 같다.
+    let c0 = x.call(Some(&root), &x.owner).await;
+    let out = x.tool(set(&last, false), &c0).await;
+    assert!(!out.contains("\"isError\":true"), "{out}");
+    assert!(!out.contains("rp-hash"), "{out}");
+    assert_eq!(x.turn(&root, &c0).await.0, first, "지정한 턴 자신");
+    let c1 = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c1).await, (last.clone(), None));
+    x.again(&c1).await;
+    assert_eq!(x.turn(&root, &c1).await.0, last, "같은 부름을 다시 띄움");
+    // 그다음 부름은 평소 차례다 — 지정은 사라진다.
+    let c2 = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c2).await.0, first);
+    assert_eq!(x.picks().await, "0");
+
+    // ── 2. 주인이 아닌 사람이 시킨 턴은 첫 단계 밖의 줄을 지정하지 못한다. 첫 단계의 줄은 된다.
+    let c3 = x.call(Some(&root), &x.other).await;
+    assert!(
+        x.tool(set(&last, false), &c3)
+            .await
+            .contains("credential_tier_owner_only")
+    );
+    assert_eq!(x.picks().await, "0");
+    let ok = x.tool(set(&first, false), &c3).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    // 거두기.
+    x.tool(json!({ "threadRootId": root, "credentialId": null }), &c3)
+        .await;
+    assert_eq!(x.picks().await, "0");
+    // 허용 목록에 없는 줄.
+    let stranger = one(&x.pool, "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name, owner_account_id) values ('rp-x', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'rp-x', $2::uuid) returning id::text", &[&x.op, &x.owner]).await;
+    let c4 = x.call(Some(&root), &x.owner).await;
+    assert!(
+        x.tool(set(&stranger, false), &c4)
+            .await
+            .contains("credential_not_allowed")
+    );
+
+    // ── 3. 표시가 없으면 다른 줄로 넘기고 한 줄을 남긴다.
+    x.tool(set(&last, false), &c4).await;
+    x.limit(&last).await;
+    let c5 = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c5).await, (first.clone(), Some("turn_miss")));
+
+    // ── 4. 「꼭 이 연결로」 면 멈추고 까닭이 선다. 그 실패로 지정도 끝난다.
+    x.tool(set(&last, true), &c5).await;
+    let c6 = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c6).await.0, "combo_unusable");
+    let body = x.fail(&root).await;
+    assert!(
+        body.contains("「rp-last」") && body.contains("사용 한도"),
+        "{body}"
+    );
+    assert_eq!(x.picks().await, "0");
+    assert_eq!(
+        x.stop_meta(&root).await,
+        json!({ "name": "rp-last", "miss": "limited" })
+    );
+    assert_eq!(
+        x.waits().await,
+        "0",
+        "멈춘 부름은 기다렸다 다시 뜨지 않는다"
+    );
+    assert_eq!(
+        x.fail(&root).await,
+        "러너 글",
+        "지정이 없으면 러너 글 그대로"
+    );
+    assert_eq!(x.stop_meta(&root).await, Value::Null);
+    assert_eq!(x.waits().await, "1", "지정이 없는 한도 실패는 기다린다");
+    x.unlimit().await;
+
+    // ── 4-1. 다른 스레드에서 불린 턴과 불린 글을 모르는 턴은 지정도 거두기도 못 하고, 실패 글로도 지정을 끝내지 못한다.
+    let clear = json!({ "threadRootId": root, "credentialId": null });
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, true), &c).await;
+    let far = x.call(None, &x.owner).await;
+    for args in [set(&first, false), clear.clone()] {
+        assert!(x.tool(args.clone(), &far).await.contains("other_thread"));
+        let none = turn_credential::answer(&x.pool, &x.write, &x.me(), &args, None).await;
+        assert!(none.unwrap().contains("other_thread"));
+    }
+    assert_eq!(x.fail_from(&root, Some(&far), None).await, "러너 글");
+    let turn = Some("00000000-0000-4000-8000-000000000003");
+    assert_eq!(x.fail_from(&root, None, turn).await, "러너 글");
+    assert_eq!(x.picks().await, "1");
+
+    // ── 4-2. 주인이 시킨 턴의 지정은 다른 사람이 시킨 턴이 덮거나 거두지 못한다. 주인이 시킨 턴은 된다.
+    let guest = x.call(Some(&root), &x.other).await;
+    for args in [set(&first, false), clear.clone()] {
+        assert!(x.tool(args, &guest).await.contains("owner_pick"));
+    }
+    let kept = run_pick::next_turn(&x.pool, &x.bot, &root).await.unwrap();
+    assert_eq!(
+        kept.map(|p| (p.credential_id, p.required)),
+        Some((Some(last.clone()), true))
+    );
+    // 그 턴이 지정을 쓰고 나면 자기 다음 턴을 지정할 수 있다.
+    assert_eq!(x.turn(&root, &guest).await.0, last);
+    let ok = x.tool(set(&first, false), &guest).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    let c = x.call(Some(&root), &x.owner).await;
+    let ok = x.tool(clear, &c).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    assert_eq!(x.picks().await, "0");
+
+    // ── 4-3. 7일 안에 쓰이지 않은 지정은 「꼭 이 연결로」 여도 없는 것이다. 쓴 지정은 오래돼도 같은 부름을 따른다.
+    let age = "update turn_run_pick set set_at = now() - interval '8 days'";
+    x.tool(set(&last, true), &c).await;
+    run(&x.pool, age, &[]).await;
+    let next = run_pick::next_turn(&x.pool, &x.bot, &root).await.unwrap();
+    assert_eq!(next, None);
+    let late = x.call(Some(&root), &x.other).await;
+    assert_eq!(x.turn(&root, &late).await.0, first);
+    assert_eq!(x.picks().await, "0", "기한이 지난 지정은 임대가 지운다");
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, true), &c).await;
+    run(&x.pool, age, &[]).await;
+    let guest = x.call(Some(&root), &x.other).await;
+    let ok = x.tool(set(&first, false), &guest).await;
+    assert!(!ok.contains("\"isError\":true"), "{ok}");
+    let c = x.call(Some(&root), &x.owner).await;
+    x.tool(set(&last, false), &c).await;
+    let used = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &used).await.0, last);
+    run(&x.pool, age, &[]).await;
+    x.again(&used).await;
+    assert_eq!(x.turn(&root, &used).await.0, last);
+
+    // ── 5. 연결이 지워져도 「꼭 이 연결로」 는 다른 줄로 넘어가지 않는다.
+    let gone = x.pool_line("rp-gone", "1", "2").await;
+    x.tool(set(&gone, true), &c6).await;
+    let c7 = x.call(Some(&root), &x.owner).await;
+    run(
+        &x.pool,
+        "delete from exec_credential where id = $1::uuid",
+        &[&gone],
+    )
+    .await;
+    assert_eq!(x.turn(&root, &c7).await.0, "combo_unusable");
+    assert!(x.fail(&root).await.contains("지정한 연결"));
+
+    // ── 6. 사람이 스레드의 연결을 골라 두었으면 지정하지 않는다.
+    run(&x.pool, "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) values ($1::uuid, $2::uuid, $3::uuid, 'human')", &[&root, &x.bot, &first]).await;
+    assert!(
+        x.tool(set(&first, false), &c7)
+            .await
+            .contains("thread_pinned")
+    );
+
+    preference(&x).await;
+}
+
+/// 선호 종류 — 주인만 바꾸고, 꺼지면 409, 에이전트의 자격으로는 못 바꾼다.
+async fn preference(x: &X) {
+    run(
+        &x.pool,
+        "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')",
+        &[&hash_token("rp-bot-token"), &x.bot],
+    )
+    .await;
+    let app = exec_credential_routes::routes(
+        ExecComboState {
+            write: x.write.clone(),
+            trust: Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
+        },
+        AuthPools {
+            read: x.pool.clone(),
+            write: Some(x.pool.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        false,
+        false,
+        true,
+    )
+    .router;
+    let base = format!("http://{}", common::serve(app).await);
+    let path = format!("/exec/agents/{}/credential-preference", x.bot);
+    let send = |who: &'static str, method: Method, body: String| {
+        let (base, path) = (base.clone(), path.clone());
+        async move {
+            let bearer = format!("Bearer {who}");
+            let headers = [
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+            ];
+            let (s, _, b) = common::send(&base, method, &path, &headers, &body).await;
+            (s.as_u16(), b)
+        }
+    };
+    let put = |who: &'static str, kind: Value| {
+        let r = send(who, Method::PUT, json!({ "kind": kind }).to_string());
+        async move { r.await.0 }
+    };
+    let get = |who: &'static str| send(who, Method::GET, String::new());
+    for who in ["rp-other", "rp-admin", "rp-bot-token"] {
+        assert_eq!(put(who, json!("api_key")).await, 403, "{who}");
+    }
+    assert_eq!(put("rp-owner", json!("key")).await, 400);
+    assert_eq!(put("rp-owner", json!("api_key")).await, 204);
+    for (who, code) in [("rp-owner", 200), ("rp-admin", 200), ("rp-other", 403)] {
+        assert_eq!(get(who).await.0, code, "{who}");
+    }
+    let v: Value = serde_json::from_str(&get("rp-owner").await.1).unwrap();
+    assert_eq!(
+        v,
+        json!({ "kind": "api_key", "allowed": { "subscription": 2, "api_key": 0 } })
+    );
+    // 그 종류의 줄이 없으면 단계 차례로 돌고 한 줄을 남긴다.
+    let root = x.call(None, &x.owner).await;
+    assert_eq!(x.turn(&root, &root).await.1, Some("kind_miss"));
+    assert_eq!(put("rp-owner", Value::Null).await, 204);
+    assert!(get("rp-owner").await.1.contains("\"kind\":null"));
+    x.switch("off").await;
+    assert_eq!(get("rp-owner").await.0, 409);
+    assert_eq!(put("rp-owner", json!("api_key")).await, 409);
+}

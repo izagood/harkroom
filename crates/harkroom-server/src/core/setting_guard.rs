@@ -105,6 +105,7 @@ mod tests {
         "POST /channels/{id}/members",
         "DELETE /channels/{id}/members/{accountId}",
         "POST /channels/{id}/teams/{teamId}/add",
+        "PUT /exec/agents/{agentId}/credential-preference",
         "PUT /exec/agents/{agentId}/credential-tiers",
         "PUT /exec/agents/{agentId}/credentials/order",
         "PUT /exec/agents/{agentId}/credentials/tiers",
