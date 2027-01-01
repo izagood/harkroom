@@ -22,55 +22,61 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// 이보다 오래된 임시 파일은 앞 실행이 남긴 잔해로 보고 치운다(받는 시한보다 길다).
 const STALE_AFTER: Duration = Duration::from_secs(3600);
 
-/// (`std::env::consts` 의 OS, 아키텍처) → 공식 파일의 플랫폼 이름과 해시.
-const BUILDS: [(&str, &str, &str, &str); 4] = [
+/// (`std::env::consts` 의 OS, 아키텍처) → 공식 파일의 플랫폼 이름·해시·바이트 수(누르기 전에 적을 크기).
+const BUILDS: [(&str, &str, &str, &str, u64); 4] = [
     (
         "macos",
         "aarch64",
         "macos-aarch64",
         "f2bcda2e0fa5c9a0606d3e52f75ffe0956ee2c999265bbe5273b42c9e0cbf5c0",
+        359_693_392,
     ),
     (
         "macos",
         "x86_64",
         "macos-x86_64",
         "456d45b25db31e9e6ff8213c37c5d1bf81b79467b6ac039e38d57063c8ffa830",
+        373_172_176,
     ),
     (
         "linux",
         "x86_64",
         "linux-x86_64",
         "096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc",
+        367_875_576,
     ),
     (
         "linux",
         "aarch64",
         "linux-aarch64",
         "a862c2ddf80a818b03730a5077725f46fbe5cc1d1869e0194ceececde086ffc1",
+        330_345_392,
     ),
 ];
 
-/// 이 기기의 공식 파일 — 주소와 해시. 공식 판이 없는 기기면 `None`.
+/// 이 기기에 받을 공식 파일. 하크룸이 아직 설치를 지원하지 않는 기기면 `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Build {
     pub url: String,
     pub sha256: &'static str,
+    pub bytes: u64,
 }
 
 pub fn build_for(os: &str, arch: &str) -> Option<Build> {
     BUILDS
         .iter()
-        .find(|(o, a, _, _)| *o == os && *a == arch)
-        .map(|(_, _, platform, sha256)| Build {
+        .find(|(o, a, _, _, _)| *o == os && *a == arch)
+        .map(|(_, _, platform, sha256, bytes)| Build {
             url: format!("{BASE_URL}/agent-host-{GROK_VERSION}-{platform}"),
             sha256,
+            bytes: *bytes,
         })
 }
 
 /// 설치 실패 — 화면은 이 코드로만 문구를 고른다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallError {
-    /// 공식 판이 없는 기기.
+    /// 하크룸이 아직 설치를 지원하지 않는 기기.
     Unsupported,
     /// 못 받았다.
     Network,
@@ -242,12 +248,13 @@ impl GrokInstall {
             .is_some_and(|v| harkroom_accounts::grok_version_supported(&v))
     }
 
-    /// 화면에 주는 상태. `state`: missing·old·ready·installing·failed.
+    /// 화면에 주는 상태. `state`: missing·old·ready·installing·failed. `present` = 어느 판이든 `grok` 이 있다(실패 뒤에도 남는다).
     pub fn status(&self) -> Value {
         let mut out = json!({
             "supported": self.build.is_some(),
             "targetVersion": GROK_VERSION,
             "source": self.build.as_ref().map(|b| b.url.as_str()),
+            "downloadBytes": self.build.as_ref().map(|b| b.bytes),
         });
         let phase = *self.phase();
         if let Phase::Installing { got, total } = phase {
@@ -258,6 +265,7 @@ impl GrokInstall {
         }
         let version = self.found().map(|p| (self.version)(&p));
         let ok = matches!(&version, Some(Some(v)) if harkroom_accounts::grok_version_supported(v));
+        out["present"] = json!(version.is_some());
         out["state"] = json!(match (&version, phase) {
             _ if ok => "ready",
             (_, Phase::Failed(_)) => "failed",

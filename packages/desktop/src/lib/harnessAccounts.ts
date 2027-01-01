@@ -76,7 +76,11 @@ export interface HarnessInstallStatus {
   targetVersion?: string;
   /** 받을 주소. */
   source?: string | null;
-  /** 이 기기용 공식 파일이 있는가. */
+  /** 받을 파일의 크기 — 누르기 전에 적는다. */
+  downloadBytes?: number | null;
+  /** 판과 상관없이 `grok` 이 있는가. */
+  present?: boolean;
+  /** 하크룸이 이 기기에 설치할 수 있는가. */
   supported: boolean;
   receivedBytes?: number;
   totalBytes?: number | null;

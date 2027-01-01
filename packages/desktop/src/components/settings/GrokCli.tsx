@@ -62,8 +62,10 @@ const FAILED: Record<string, MessageKey> = { network: 'grok.failed', disk: 'grok
 
 function found(s: HarnessInstallStatus): { key: MessageKey; version: string } {
   if (s.version) return { key: 'grok.old', version: s.version };
-  return { key: s.state === 'old' ? 'grok.unreadable' : 'grok.missing', version: '' };
+  return { key: s.state === 'old' || s.present ? 'grok.unreadable' : 'grok.missing', version: '' };
 }
+
+const megabytes = (bytes: number): string => `${Math.round(bytes / 1_000_000)}MB`;
 
 /** 설정 칸의 한 줄. `quiet` 은 꼭 깔지 않아도 되는 자리(API 키)다 — 단추가 으뜸이 아니고, 있으면 줄을 세우지 않는다. */
 export function GrokCliRow({ cli, quiet = false }: { cli: GrokCli; quiet?: boolean }) {
@@ -96,10 +98,10 @@ export function GrokCliRow({ cli, quiet = false }: { cli: GrokCli; quiet?: boole
         </div>
         {s.state === 'failed' && <RowNote testId="grok-install-failed">{t(FAILED[s.error ?? ''] ?? 'grok.failedFile')}</RowNote>}
         {cli.refused !== null && !busy && s.state !== 'ready' && <RowNote testId="grok-install-refused">{errorText(cli.refused, t)}</RowNote>}
-        {quiet && <p className="text-fg">{t('grok.keyNeedsCli')}</p>}
+        {quiet && <p className="text-fg">{t(s.supported ? 'grok.keyNeedsCli' : 'grok.keyOnly')}</p>}
         {s.state !== 'ready' && (s.supported ? (
           <>
-            {!busy && <p className="text-fg-muted">{t('grok.installNote')}</p>}
+            {!busy && s.downloadBytes && <p className="text-fg-muted">{t('grok.installNote', { size: megabytes(s.downloadBytes) })}</p>}
             {s.source && <code data-testid="grok-source" className="block break-all font-mono text-fg">{s.source}</code>}
           </>
         ) : <p className="text-fg-muted">{t('grok.unsupported')}</p>)}

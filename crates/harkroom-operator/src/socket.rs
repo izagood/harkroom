@@ -1338,7 +1338,7 @@ impl ServerState {
                     let g = self.grok_install()?;
                     if !g.ready() {
                         return Err(bad(format!(
-                            "grok {} 이 이 기기에 없다 — 먼저 설치한다",
+                            "grok {} 이 이 기기에 없다 — 설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다.",
                             harkroom_accounts::GROK_VERSION
                         )));
                     }

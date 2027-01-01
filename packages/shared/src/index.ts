@@ -4655,7 +4655,7 @@ export function installHint(binary: string | undefined | null): string | null {
     case 'omp':
       return 'oh-my-pi 18.12.6 을 설치하라(러너는 그 판만 받는다): https://github.com/can1357/oh-my-pi/releases/tag/v18.12.6';
     case 'grok':
-      return '설정 › AI 연결에서 Grok 을 설치하라(러너는 2.0.31 만 받는다)';
+      return '설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다. 러너는 2.0.31 만 받는다';
     case 'node':
       // 사이드카가 셔뱅(`#!/usr/bin/env node`)이라 **`node` 가 없으면 러너 자체가 안 뜬다.**
       // harkroom 가 동봉하지 않는 것 셋 중 하나다.

@@ -32,6 +32,7 @@ fn build(body: &[u8]) -> Build {
     Build {
         url: "https://x.ai/cli/unified/agent-host-test".into(),
         sha256: Box::leak(sha(body).into_boxed_str()),
+        bytes: body.len() as u64,
     }
 }
 
@@ -154,6 +155,14 @@ fn an_old_grok_on_path_is_reported_as_old_and_not_ready() {
         (&json!("old"), &json!("1.4.2"))
     );
     assert!(!g.ready());
+    assert_eq!(s["downloadBytes"], BODY.len() as u64);
+    // 설치가 실패해도 있던 것이 「없다」로 바뀌지 않는다.
+    assert_eq!(g.install(), Err(InstallError::Network));
+    let s = g.status();
+    assert_eq!(
+        (&s["state"], &s["present"]),
+        (&json!("failed"), &json!(true))
+    );
     // 전용 폴더의 것이 PATH 의 옛 판보다 먼저다.
     harkroom_os::privfs::create_dir_all_private(&g.bin_dir()).unwrap();
     std::fs::write(g.bin_dir().join("grok"), "new").unwrap();
@@ -196,6 +205,7 @@ fn start_runs_once_and_reports_failure() {
         (&s["state"], &s["error"]),
         (&json!("failed"), &json!("network"))
     );
+    assert_eq!(s["present"], false);
 }
 
 #[test]
@@ -206,6 +216,7 @@ fn a_device_without_an_official_build_is_unsupported() {
         b.url,
         "https://x.ai/cli/unified/agent-host-2.0.31-macos-aarch64"
     );
+    assert_eq!(b.bytes, 359_693_392);
     let root = Root::new();
     let g = GrokInstall::with(
         root.0.clone(),

@@ -11,7 +11,7 @@ import { ProviderAccountsSettings } from './ProviderAccountsSettings';
 const CLAUDE = { harness: 'claude', runnerHarness: 'claude-code', login: 'codePaste', usage: 'claudeOauth' };
 const GROK = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
 const SOURCE = 'https://x.ai/cli/unified/agent-host-2.0.31-macos-aarch64';
-const base = { supported: true, targetVersion: '2.0.31', source: SOURCE };
+const base = { supported: true, targetVersion: '2.0.31', source: SOURCE, downloadBytes: 359_693_392 };
 
 let pools: { name: string; accounts: unknown[] }[];
 let status: HarnessInstallStatus | Error;
@@ -87,6 +87,7 @@ describe('Grok 구독 로그인 칸', () => {
     const box = await chooser();
     expect(await within(box).findByText('이 기기에 없다')).toBeTruthy();
     expect(within(box).getByTestId('grok-source').textContent).toBe(SOURCE);
+    expect(box.textContent).toContain('약 360MB를 받아');
     expect(start().disabled).toBe(true);
     expect(sent('Install')).toHaveLength(0);
     fireEvent.click(within(box).getByRole('button', { name: '설치' }));
@@ -102,7 +103,9 @@ describe('Grok 구독 로그인 칸', () => {
     [{ state: 'old' }, '이 기기에 있지만 판을 읽지 못했다', '2.0.31 설치'],
     [{ state: 'failed', error: 'network' }, '인터넷 연결을 확인하고', '다시 시도'],
     [{ state: 'failed', error: 'disk' }, '디스크 공간을 확인하고', '다시 시도'],
-    [{ state: 'failed', error: 'checksum' }, '받은 파일이 올바르지 않아', '다시 시도'],
+    [{ state: 'failed', error: 'checksum' }, '하크룸이 확인한 것과 다르거나 실행되지 않는다', '다시 시도'],
+    [{ state: 'failed', error: 'network', present: false }, '이 기기에 없다', '다시 시도'],
+    [{ state: 'failed', error: 'network', present: true }, '이 기기에 있지만 판을 읽지 못했다', '다시 시도'],
   ] as const)('%o', async (over, text, button) => {
     status = { ...base, ...over };
     const box = await chooser();
@@ -111,11 +114,15 @@ describe('Grok 구독 로그인 칸', () => {
     expect(start().disabled).toBe(true);
   });
 
-  it('공식 파일이 없는 기기에는 설치 단추가 없다', async () => {
+  it('설치를 지원하지 않는 기기에는 설치 단추가 없고, 키 칸은 깔라고 하지 않는다', async () => {
     status = { state: 'missing', supported: false, source: null };
     const box = await chooser();
-    await waitFor(() => expect(box.textContent).toContain('하크룸이 설치할 수 없다'));
+    await waitFor(() => expect(box.textContent).toContain('하크룸은 아직 이 기기에 Grok CLI를 설치할 수 없다.'));
     expect(within(box).queryByTestId('grok-install')).toBeNull();
+    fireEvent.click(screen.getByTestId('grok-use-key'));
+    const form = await screen.findByTestId('ai-key-add');
+    expect(await within(form).findByText('키는 지금 넣을 수 있다.')).toBeTruthy();
+    expect(form.textContent).not.toContain('설치해야 한다');
   });
 
   it('상태를 못 읽으면 줄을 세우지 않고 막지도 않는다', async () => {
