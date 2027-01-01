@@ -201,7 +201,7 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
                 <span className="mt-0.5 block text-warning" data-testid={`tool-allow-uncapped-${rule}`}>{t(canRenew ? 'toolAllow.uncappedWarning' : 'toolAllow.uncappedRevoke')}</span>
               )}
               {looksCardGranted(g) && (
-                <span className="ml-2 whitespace-nowrap rounded-row bg-accent-surface px-1 text-accent-text" data-testid={`tool-allow-card-${rule}`}>{t('toolAllow.viaCard')}</span>
+                <span className="ml-2 inline-block whitespace-nowrap rounded-row bg-accent-surface px-1 text-accent-text" data-testid={`tool-allow-card-${rule}`}>{t('toolAllow.viaCard')}</span>
               )}
             </span>
             <span className="flex gap-2 sm:justify-end">

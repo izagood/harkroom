@@ -135,7 +135,7 @@ describe('명령 허용 줄', () => {
       expect(r.className.split(/\s+/)).toEqual(expect.arrayContaining(['col-span-full', 'grid-cols-subgrid']));
       expect(r.className).not.toContain('grid-cols-[');
     }
-    expect(screen.getByText('카드로').className).toContain('whitespace-nowrap');
+    expect(screen.getByText('카드로').className.split(/\s+/)).toEqual(expect.arrayContaining(['inline-block', 'whitespace-nowrap']));
   });
 
   it('만료 없이 남은 위험 규칙 줄은 경고를 띄우고 [30일로] 를 준다(security 지적 2)', async () => {
