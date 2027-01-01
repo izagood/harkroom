@@ -1,0 +1,40 @@
+                                                                                                                        
+  /w/project                                                                                 105 / 200k │ [Dashboard]  
+                                                                                                                        
+                                                                                                                        
+     ❯ PROBE-CALL turn 0 한글                                                                                9:03 PM    
+       긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄                 
+       abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef …              
+                                                                                                                        
+                                                                                                                        
+     ◆ Harkroom Message Post                                                                                            
+                                                                                                                        
+     FAKE ANSWER DONE                                                                                        9:04 PM    
+                                                                                                                        
+     Worked for 8.6s                                                                                                    
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │ ❯                                                                                                                │  
+  ╰──────────────────────────────────────────────────────────────────────────── grok-harkroom-lane · always-approve ─╯  
+                                                                                                                        
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                        [unified]  
+                                                                                                                        

@@ -14,7 +14,6 @@
 //!
 //! 작업 폴더 신뢰는 `trusted_folders.toml` 에 미리 적는다(적지 않으면 확인창이 입력칸을 덮는다).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -59,8 +58,8 @@ pub struct GrokLane<'a> {
     pub model: &'a str,
 }
 
-pub fn source_grok_dir(env: &BTreeMap<String, String>, home: &Path) -> PathBuf {
-    env.get("GROK_HOME")
+pub fn source_grok_dir(grok_home: Option<&str>, home: &Path) -> PathBuf {
+    grok_home
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".grok"))

@@ -443,7 +443,10 @@ fn main() {
             }),
             lane: provider_lane,
             mcp_config_path: maker.config().mcp_config_path.clone(),
-            login_dir: harkroom_runner::grok_home::source_grok_dir(&env, &maker.config().home),
+            login_dir: harkroom_runner::grok_home::source_grok_dir(
+                env.get("GROK_HOME").map(String::as_str),
+                &maker.config().home,
+            ),
         });
         // omp 러너 전용 홈(o2, 정본 `main.ts` 388) — HOME·agentdir·오버레이·빈 cwd 를 한 루트에 둔다(저장소 설정을 신뢰를 묻지
         // 않고 읽기 때문이다). 루트는 lane 폴더와 같은 검사를 지나야 쓴다. 실패하면 뜨지 않는다 — 사람 `~/.omp` 로 돌지 않게.

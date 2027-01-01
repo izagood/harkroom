@@ -281,3 +281,24 @@ fn line_probes_match_ts() {
         }
     }
 }
+
+/// grok 2.0.31 실물 화면(러너가 지은 홈 + 가짜 모델). `❯` 는 여섯 장 모두에 보인다 — 준비·끝의 표지가 아니다.
+#[test]
+fn grok_screens_are_read_by_token_gauge_not_by_prompt_mark() {
+    for (name, want) in [
+        ("starting", "busy"),
+        ("ready", "idle"),
+        ("working", "busy"),
+        ("answered", "idle"),
+        ("resumed-loading", "busy"),
+        ("resumed-ready", "idle"),
+    ] {
+        let text = fx(&format!("grok-2.0.31-{name}.txt"));
+        assert!(text.contains('❯'), "{name}");
+        assert_eq!(
+            classify_screen(&text, facts_for(Harness::Grok)).as_str(),
+            want,
+            "{name}"
+        );
+    }
+}
