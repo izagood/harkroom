@@ -43,13 +43,18 @@ pub mod plan;
 #[cfg(target_os = "linux")]
 pub mod run;
 
-/// 계정 정보에 적힌 홈과 그 안의 장부 폴더. 계정 서버를 쓰는 기기가 번호로는 모른다고 하면 `HOME` 을 본다 — 이름으로 찾는
-/// 부름은 스레드가 여럿이면 쓸 수 없다. 읽고 표시만 하는 쪽이 쓴다.
+/// 이 기기의 홈과 장부 폴더를 찾는다. 도우미([`place::books_dir`])와 같은 차례로 찾고, 그래도 없으면 `HOME` 을 본다. 읽고 표시만 하는
+/// 쪽이 쓴다.
 #[cfg(target_os = "linux")]
-pub fn home_and_books() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let home = place::home().or_else(|| std::fs::canonicalize(std::env::var_os("HOME")?).ok())?;
+pub fn home_and_books() -> Option<crate::turn_mix::Homes> {
+    let env = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    let account = place::home().or_else(|| {
+        place::home_after_name(&env("USER").or_else(|| env("LOGNAME")).unwrap_or_default())
+    });
+    let sure = account.is_some();
+    let home = account.or_else(|| std::fs::canonicalize(std::env::var_os("HOME")?).ok())?;
     let books = place::books_in(&home);
-    Some((home, books))
+    Some(crate::turn_mix::Homes { home, books, sure })
 }
 
 #[cfg(all(test, target_os = "linux"))]

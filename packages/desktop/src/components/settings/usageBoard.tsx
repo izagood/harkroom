@@ -39,16 +39,17 @@ export function sharedPools(b: UsageBoard, group: number | null, poolId: string,
     .sort((x, y) => at(x.id) - at(y.id)).map((p) => (p.harness === b.pools.find((q) => q.id === poolId)?.harness ? p.name : `${p.name} · ${serviceName(p.harness ?? '')}`));
 }
 
-/** 이 기기의 계정과 한 상자에 선 다른 기기의 줄이 이 기기의 계정과 어떤 사이인가: 번호가 같다 · 이름만 같다 · 이 기기에는 없다. */
-export type RowMark = 'same' | 'maybe' | 'only';
+/** 이 기기의 계정과 한 상자에 선 다른 기기의 줄이 이 기기의 계정과 어떤 사이인가: 번호가 같다 · 이름만 같다 · 이 기기에는 없다 · 견줄 번호가 없어 모른다(기기 이름만 적는다). */
+export type RowMark = 'same' | 'maybe' | 'only' | 'device';
 const MARK = { same: 'allUsage.sameHere', maybe: 'allUsage.maybeSame', only: 'allUsage.onlyOn' } as const;
 
-export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate, mark?: RowMark): string | null {
+/** `sure` 가 거짓이면 견줄 번호가 모자라 「에만」이라고 할 수 없다. */
+export function sideOf(b: UsageBoard, row: UsageRow | null, poolId: string, t: Translate, mark?: RowMark, sure = true): string | null {
   if (!row) return null;
   // 이 기기의 계정과 같은 구독이라고 이미 적은 줄에는 다른 연결 이름을 겹쳐 적지 않는다 — 말풍선에 나온다.
   const same = mark === 'same' ? undefined : sharedPools(b, row.group, poolId, true)[0];
   const names = () => [...new Set(row.sources.map((s) => deviceName(s.device, b.here, t)))].join(', ');
-  const parts = [mark ? t(MARK[mark], { device: names() }) : row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
+  const parts = [mark === 'device' ? names() : mark ? t(MARK[mark], { device: names() }) : sure && row.onlyOn && t('allUsage.onlyOn', { device: deviceName(row.onlyOn, b.here, t) }), same && t('allUsage.sameAs', { pool: same })].filter(Boolean);
   return parts.length ? parts.join(' · ') : null;
 }
 

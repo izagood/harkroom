@@ -1185,7 +1185,7 @@ class StringsKo implements Strings {
   @override
   String get usageReread => '다시 읽기';
   @override
-  String usageNotUpdated(String? time) => time == null ? '새로 읽지 못함' : '새로 읽지 못함 · $time 값';
+  String usageNotUpdated(String? time) => time == null ? '새로\u00a0읽지\u00a0못함' : '새로\u00a0읽지\u00a0못함 · $time 값';
   @override
   String usageOutdated(String device) => '$device의 하크룸을 업데이트하면 여기서 새로 읽을 수 있다';
   @override
@@ -1403,7 +1403,7 @@ class StringsKo implements Strings {
   @override
   String keyUsageTitleHost(String host) => '$host의 API 키';
   @override
-  String keyUsageUsedBy(String names) => '쓰는 에이전트: $names';
+  String keyUsageUsedBy(String names) => '이 키에 연결된 에이전트: $names';
   @override
   String get savedTitle => '저장된 메시지';
   @override
