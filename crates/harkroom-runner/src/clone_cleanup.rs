@@ -224,6 +224,42 @@ pub fn sweep(base: &Path) {
     if left {
         sweep_trash(base);
     }
+    sweep_refs(base);
+}
+
+/// 폴더 없이 남은 시작 목록을 치운다 — 남으면 그 스레드는 정리할 때마다 살피지 못한 복제로 읽힌다.
+fn sweep_refs(base: &Path) {
+    let Some(records) = records_dir(&base.join("x")) else {
+        return;
+    };
+    for e in fs::read_dir(records).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(name) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".refs"))
+            .filter(|n| n.ends_with("-git"))
+        else {
+            continue;
+        };
+        let root = base.join(name);
+        let Ok(one) = lock_file(&root) else { continue };
+        if one.try_lock().is_ok() && gone_everywhere(base, name) == Some(true) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// `name` 폴더가 `base` 에도 그 옆의 폴더들에도 없는가 — 옆에 있는 다른 뿌리도 같은 `thread-clones/` 를 쓴다. 모르겠으면 `None`.
+fn gone_everywhere(base: &Path, name: &str) -> Option<bool> {
+    let base = fs::canonicalize(base).ok()?;
+    for e in fs::read_dir(base.parent()?).ok()? {
+        match fs::symlink_metadata(e.ok()?.path().join(name)) {
+            Ok(_) => return Some(false),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(true)
 }
 
 fn sweep_trash(base: &Path) {
