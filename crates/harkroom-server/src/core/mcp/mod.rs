@@ -53,6 +53,7 @@ pub mod route;
 pub mod search;
 pub mod settings;
 pub mod skill_propose;
+pub mod switch_change;
 pub mod switch_trial;
 pub mod thread_chain;
 pub mod thread_decision;
@@ -189,6 +190,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t(turn_credential::NAME, W, false),
     // 돌 수 있는 기기 읽기. 스위치 `HARKROOM_DEVICE_PICK` 이 `on` 일 때만 목록에 실린다([`device_list`]).
     t(device_list::NAME, R, false),
+    // 스위치를 바꾸는 사람 카드 청하기. 장치 `HARKROOM_SWITCH_CARD` 가 켜졌을 때만 목록에 실린다([`switch_change`]).
+    t(switch_change::NAME, W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

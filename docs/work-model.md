@@ -167,7 +167,7 @@ head 만의 1회 승인은 따로 남는다. 판정은 감사 `repo.merge.checke
 - 표의 줄은 env 를 이긴다. 서버는 표를 프로세스 안 사본으로 쥐고 기동 때 · 30초마다 · 표가 바뀌었다는 알림(`harkroom_switch`)이 올 때 다시 읽는다 — 파드를 다시 띄우지 않고 바뀐다.
 - 등록부에 없는 키의 줄과, 그 스위치가 받는 값이 아닌 글자의 줄은 없는 줄로 본다(env 로 넘어간다). env 도 받는 값이 아니면 기본값이다.
 - 표가 비어 있으면 env 만 읽던 때와 같다. 되돌리기는 줄 지우기다. 표를 읽지 못하면(표·권한 없음) 기동 로그에 `switch table off — env only` 가 남고 env 만으로 돈다.
-- env 는 프로세스에서 한 번 읽는다. 표에 쓰는 길은 아래 스위치 시험 하나다.
+- env 는 프로세스에서 한 번 읽는다. 표에 쓰는 길은 아래 스위치 시험과 스위치 카드 둘이다.
 
 **스위치 시험** — 에이전트가 스위치를 시험 계정에게만 먼저 켜 보고, 서버가 통과로 판정하면 전체에 켜는 장치다(`core/switch_trial.rs`).
 
@@ -184,6 +184,28 @@ head 만의 1회 승인은 따로 남는다. 판정은 감사 `repo.merge.checke
 | `HARKROOM_SWITCH_TRIAL` | 꺼짐 | `on` 이면 스위치 시험 장치(도구 `switch.trial` 과 판정 루프)를 켠다. 기동 때 한 번 읽는다 — 스위치 표로는 못 바꾼다. 쓰기 역할에 시험 장치의 권한(`switch_trial` SELECT·INSERT·UPDATE, `switch_value` SELECT·INSERT·UPDATE·DELETE, `measure_event` 읽기, `agent_wake` INSERT)이 없으면 켜지지 않고 기동 로그에 `switch trial off` 가 남는다 |
 | `HARKROOM_SWITCH_TRIAL_OPENERS` | 없음 | 시험을 열 수 있는 에이전트 목록 — 쉼표로 가른 계정 id(16개까지). 비어 있으면 아무도 시험을 열 수 없다 |
 | `HARKROOM_SWITCH_TRIAL_ACCOUNTS` | 없음 | 시험 계정 목록 — 쉼표로 가른 에이전트 계정 id(16개까지). 비어 있으면 어떤 시험도 열 수 없다 |
+
+**스위치 카드** — 에이전트가 청하고 사람이 카드를 눌러 스위치를 바꾸는 길이다(`core/switch_card.rs`).
+
+- 에이전트는 `switch.change` 로 청한다: `canary`(정한 에이전트에만, 16개·14일까지), `on`(전체에 켜기), `off`(전체에서 끄기). 누르기 전에는 아무것도 바뀌지 않는다.
+- 누르는 사람은 그 에이전트의 소유자이면서 워크스페이스 역할이 `owner` 인 사람이다. 앱에 로그인한 세션만 된다.
+- 바꿀 수 있는 스위치와 앞뒤 순서는 코드의 표(`switch_order::ROWS`)에 있다. 앞 스위치가 켜져 있어야 켤 수 있고, 기대는 스위치가 켜져 있으면 함께 끄거나 먼저 꺼야 한다.
+- 카드를 세운 뒤 이어진 스위치의 값이 바뀌었거나 카드 글이 고쳐졌으면 바꾸지 않고 카드를 닫는다.
+- `canary` 는 그 에이전트가 한 일에만 전체 값보다 먼저 통하고, 끝나는 시각이 지나면 없는 것이 된다. 스위치를 전체로 켜거나 끄면 그 스위치의 `canary` 는 걷힌다.
+- `off` 는 줄을 지우지 않고 기본값을 적는다 — env 값으로 돌아가지 않는다.
+- 이 장치가 켜져 있으면 순서 표에서 서로 묶인 스위치와 `canary` 중인 스위치는 시험을 열 수 없다.
+
+| 스위치 | 기본 | 하는 일 |
+|---|---|---|
+| `HARKROOM_SWITCH_CARD` | 꺼짐 | `on` 이면 스위치 카드(도구 `switch.change`)와 `canary` 읽기를 켠다. 기동 때 한 번 읽는다. 청할 수 있는 에이전트는 `HARKROOM_SWITCH_TRIAL_OPENERS` 와 같다. 쓰기 역할에 `switch_canary` SELECT·INSERT·UPDATE·DELETE, `switch_request` SELECT·INSERT, `switch_value` SELECT·INSERT·UPDATE, `switch_trial` SELECT 가, 읽기 역할에 `switch_canary` SELECT 가 있어야 한다. 없으면 기동 로그에 까닭이 남고 청하기가 거절된다. 끄면 `canary` 는 바로 멈추고, 카드로 적은 전체 값은 남는다. 껐다가 다시 켤 때는 아래 절차를 먼저 한다 |
+
+**스위치 카드를 껐다가 다시 켜는 절차.** 끈 동안에도 `switch_canary` 의 줄은 표에 남아 있고, 다시 켜면 만료 전인 줄이 도로 적용된다. 그래서 켜기 전에 비운다.
+
+1. 모든 서버가 `HARKROOM_SWITCH_CARD` 없이(또는 `off` 로) 떠 있는지 배포 설정으로 확인한다. 기동 로그에 `switch cards on` 줄이 없어야 한다.
+2. 남은 줄을 본다: `select key, account_id, value, expires_at from switch_canary;`
+3. 비운다: `delete from switch_canary;`
+4. `select count(*) from switch_canary;` 가 0 인지 보고 `HARKROOM_SWITCH_CARD=on` 으로 다시 띄운다.
+5. 에이전트별로 먼저 켜 둘 것이 있으면 카드를 새로 청한다.
 
 ## 4. 계획판 — 스레드마다 공개 계획 한 장
 
