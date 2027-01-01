@@ -174,6 +174,17 @@ describe('턴에 지정한 연결 · 선호 종류', () => {
     }
   });
 
+  it('구독과 API 키 사이를 넘었으면 까닭 뒤에 적는다', () => {
+    const toKey = { crossed: { from: 'subscription', to: 'api_key' } };
+    const toSub = { crossed: { from: 'api_key', to: 'subscription' } };
+    expect(systemText(turn(toKey), accounts, ko)).toBe('qa-cc-sub: 이번 턴에 고른 「team key」 대신 「main」(으)로 돎 — 까닭: 한도·로그인·모델 서버 연결 중 하나가 막힘 · 구독에서 API 키로 넘어감');
+    expect(systemText(turn(toSub), accounts, en)).toContain(' · moved from an API key to a subscription');
+    expect(systemText(kind(toSub), accounts, ko)).toBe('qa-cc-sub: 선호하는 API 키 대신 「main」(으)로 돎 — 까닭: 허용된 API 키 없음 · API 키에서 구독으로 넘어감');
+    for (const crossed of [null, { from: 'pool', to: 'key' }, { from: 'api_key', to: 'api_key' }]) {
+      expect(systemText(turn({ crossed }), accounts, ko)).toBeNull();
+    }
+  });
+
   it('재료가 틀리면 본문으로 물러난다', () => {
     for (const m of [turn({ miss: 'other' }), turn({ from: undefined }), turn({ from: { name: 7 } }), kind({ prefKind: 'key' }), kind({ to: null })]) {
       expect(systemText(m, accounts, ko)).toBeNull();

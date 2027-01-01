@@ -116,7 +116,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         multi,
                     )
                     .await?;
-                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽거나 못 적으면 위에서 읽은 것을 쓴다.
+                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽으면 지정이 없는 것으로 보지 않고 기다린다.
                     if super::run_pick::on(t.agent_id) {
                         let mut inner = sp.begin().await?;
                         match super::run_pick::take_for_lease(
@@ -130,9 +130,12 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                             Ok(turn) => {
                                 inner.commit().await?;
                                 pref.turn = turn;
+                                pref.unread = false;
                             }
                             Err(e) => {
                                 inner.rollback().await?;
+                                pref.turn = None;
+                                pref.unread = true;
                                 eprintln!(
                                     "front: turn credential pick failed ({})",
                                     crate::db_trace::kind(&e)
@@ -320,8 +323,13 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
     })
 }
 
-/// 커밋 뒤 — 빈 칸이면 그 길을 세고(X0), 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(요청 밖, 실패는 로그 한 줄).
-pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
+/// 지정·선호를 비켜 간 줄이 서기를 기다리는 가장 긴 시간. 넘으면 줄은 뒤에서 마저 서고 임대 답이 나간다.
+const LINE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 커밋 뒤 — 빈 칸이면 그 길을 세고(X0), 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(실패는 로그 한 줄).
+/// 지정한 연결·선호 종류를 비켜 간 줄은 **기다린다**([`super::cred_route::Route::before_start`]) — 부르는 쪽은 이 뒤에 임대를 답하므로,
+/// 줄이 선 다음에 턴이 일을 시작한다. 그 밖의 줄은 요청 밖에서 선다.
+pub async fn after_commit(t: &Turn<'_>, pick: LeasePick) {
     match pick {
         LeasePick::Gap { cause, sub } => {
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
@@ -336,9 +344,13 @@ pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
             };
             let (agent, lease) = (t.agent_id.to_owned(), t.lease_id.to_owned());
             let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
-            rt.spawn(async move {
+            let first = route.before_start();
+            let line = rt.spawn(async move {
                 super::cred_route::announce(&agent, &lease, &channel, &root, &route).await;
             });
+            if first && tokio::time::timeout(LINE_WAIT, line).await.is_err() {
+                eprintln!("front: credential route line is slow — the turn starts before it");
+            }
         }
         LeasePick::Noted { route: None, .. } => {}
     }

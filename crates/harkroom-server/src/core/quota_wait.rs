@@ -407,6 +407,9 @@ struct WakeRow<'a> {
     cause: Option<&'a str>,
     /// 멈춘 턴의 일([`super::wake_origin::stopped_work`]).
     work: Option<&'a str>,
+    thread: &'a str,
+    /// 멈춘 턴에 지정한 연결 — 이 줄로 옮겨 단다. 못 옮기면 줄도 서지 않는다.
+    pick: Option<&'a super::run_pick::Held>,
 }
 
 impl BeforeCommit for WakeRow<'_> {
@@ -425,14 +428,16 @@ impl BeforeCommit for WakeRow<'_> {
                 .bind(self.work)
                 .execute(&mut **tx)
                 .await?;
+            if let Some(held) = self.pick {
+                super::run_pick::carry_to(tx, self.agent, self.thread, held, line_id).await?;
+            }
             super::principal_shadow::stamp_wait_line(tx, line_id, self.agent, self.cause).await;
             Ok(None)
         })
     }
 }
 
-/// 대기 줄 + 예약 행. 줄이 올라갔으면 `true`, 이미 걸려 있어 올리지 않았으면 `false`.
-/// 작성자는 그 에이전트다(목적 루프의 다시 부름 줄과 같다) — 사람 글 갈래를 타지 않고, 깨어난 턴은 사람 턴으로 읽히지 않는다.
+/// [`schedule_line`] — 줄이 올라갔으면 `true`, 이미 걸려 있어 올리지 않았으면 `false`.
 pub async fn schedule(
     st: &PostState,
     channel: &str,
@@ -447,8 +452,7 @@ pub async fn schedule(
     ))
 }
 
-/// [`schedule`] 의 결말을 셋으로 가른 것 — 「이미 걸림」과 「줄이 안 섬」을 구분해야 하는 자리(실패 글을 건너뛸지 정하는 곳)가 쓴다.
-/// 줄과 예약 행은 한 tx 다([`WakeRow`]) — 예약 행을 못 쓰면 줄도 서지 않고 `Err` 다(부르는 쪽은 실패 글을 그대로 세운다).
+/// [`schedule_picked`] — 지정한 연결이 없는 턴.
 pub async fn schedule_line(
     st: &PostState,
     channel: &str,
@@ -456,6 +460,21 @@ pub async fn schedule_line(
     agent: &str,
     w: Wait,
     cause: Option<&str>,
+) -> sqlx::Result<Scheduled> {
+    schedule_picked(st, channel, thread, agent, w, cause, None).await
+}
+
+/// 대기 줄 + 예약 행. 작성자는 그 에이전트다(목적 루프의 다시 부름 줄과 같다) — 사람 글 갈래를 타지 않고, 깨어난 턴은 사람 턴으로 읽히지 않는다.
+/// 줄과 예약 행은 한 tx 다([`WakeRow`]) — 예약 행을 못 쓰면 줄도 서지 않고 `Err` 다(부르는 쪽은 실패 글을 그대로 세운다).
+/// `pick` 은 멈춘 턴에 지정한 연결이다 — 같은 tx 에서 그 줄로 옮겨 달고, 이미 걸린 줄에 기대면 그 줄로 옮긴다.
+pub async fn schedule_picked(
+    st: &PostState,
+    channel: &str,
+    thread: &str,
+    agent: &str,
+    w: Wait,
+    cause: Option<&str>,
+    pick: Option<&super::run_pick::Held>,
 ) -> sqlx::Result<Scheduled> {
     let mut conn = st.write.acquire().await?;
     let work = super::wake_origin::stopped_work(&mut conn, agent, cause, thread).await;
@@ -474,6 +493,10 @@ pub async fn schedule_line(
     if pending {
         // 시킨 사람 잇기 — 걸려 있는 줄이 이 턴의 일까지 잇게 되므로, 두 턴의 값이 다르거나 모르면 줄의 값을 비운다.
         super::principal_shadow::merge_wait_line(&mut conn, agent, thread, cause).await;
+        if let Some(held) = pick {
+            super::run_pick::carry_to_waiting(&mut conn, agent, thread, held, work.as_deref())
+                .await?;
+        }
         return Ok(Scheduled::AlreadyWaiting);
     }
     drop(conn);
@@ -516,6 +539,8 @@ pub async fn schedule_line(
         wake_at: &wake_at,
         cause,
         work: work.as_deref(),
+        thread,
+        pick,
     };
     let origin = Origin {
         ui: None,

@@ -10,6 +10,9 @@
 //!   「구독 먼저」가 없고, 표도 읽지 않는다.
 //! - 지정은 그 스레드의 다음 부름 하나에 쓴다. 임대를 낼 때 그 부름의 글을 적고([`use_for_lease`]), 같은 부름을 다시 띄우면 같은
 //!   지정을 따른다. 그 부름의 깨움이 닫히면 끝난 지정이다. 지정을 적은 턴 자신은 따르지 않는다.
+//! - 한도에 닿은 턴의 지정은 그 턴을 이을 대기 줄로 옮겨 단다([`carry_to`]·[`carry_to_waiting`]) — 한도가 풀려 이어지는 턴도 같은 부름이다.
+//!   기다리는 동안 새로 온 부름은 그 지정을 쓰지도 지우지도 않는다.
+//! - 지정을 못 읽으면 없는 것으로 보지 않고 턴을 시작하지 않는다([`super::cred_tier::Pref::unread`]).
 //! - 7일 안에 쓰이지 않은 지정은 없는 것으로 본다(「꼭 이 연결로」 도 같다). 쓴 지정은 그 부름이 닫힐 때까지 간다.
 //! - 「꼭 이 연결로」(`required`)인데 못 쓰면 턴을 띄우지 않고 실패 글에 까닭을 적는다([`fail_body`]). 그 연결을 지금 쓸 수 있는 다른
 //!   기기가 있으면 그 기기를 기다린다. 표시가 없으면 아래 차례로 고르고 한 줄을 남긴다([`super::cred_route`]).
@@ -31,6 +34,7 @@ pub const RUN_PICK_PRIVILEGES: &[(&str, &str)] = &[
     ("agent_credential_pref", "DELETE"),
     ("wake", "SELECT"),
     ("secret_turn_lease.cause_message_id", "SELECT"),
+    ("agent_wake", "SELECT"),
     ("audit_log", "INSERT"),
 ];
 
@@ -122,6 +126,26 @@ macro_rules! fresh {
     };
 }
 
+/// 쓴 부름이 아직 울리지 않은 한도 대기 줄인가 — 그 줄이 깨울 턴이 이 지정을 쓴다.
+macro_rules! parked {
+    () => {
+        "exists (select 1 from agent_wake k where k.account_id = p.agent_id and k.message_id = p.used_cause_id \
+           and k.fired_at is null and k.canceled_at is null)"
+    };
+}
+
+/// 대기 줄이 울렸지만 그 턴의 임대가 아직 없나 — 그 사이 다른 부름의 임대가 지정을 지우지 않게 한다.
+macro_rules! rung {
+    () => {
+        concat!(
+            "(exists (select 1 from agent_wake k where k.account_id = p.agent_id and k.message_id = p.used_cause_id \
+               and k.canceled_at is null) and ",
+            open_wake!("p.used_cause_id"),
+            ")"
+        )
+    };
+}
+
 /// 임대 밖(문지기·기동 답)에서 읽는 살아 있는 지정 — 아직 안 썼고 적은 턴이 끝났거나, 쓴 부름이 아직 열려 있다.
 const LIVE: &str = concat!(
     "((p.used_cause_id is null and ",
@@ -186,19 +210,39 @@ async fn load_for_lease(
     Ok(row.map(turn_pick))
 }
 
-/// 임대가 따를 지정을 읽고 쓴 것으로 적는다. 하나라도 실패하면 부르는 쪽이 저장점을 되돌린다 — 임대는 그래도 나간다.
+/// 임대가 따를 지정을 읽고 쓴 것으로 적는다. 못 읽으면 `Err` 다 — 부르는 쪽은 턴을 시작하지 않는다. 읽었는데 못 적은 것은 저장점만
+/// 되돌리고 읽은 지정을 그대로 따른다.
 pub async fn take_for_lease(
     conn: &mut sqlx::PgConnection,
     agent: &str,
     root: &str,
     lease: &str,
 ) -> sqlx::Result<Option<TurnPick>> {
-    let turn = load_for_lease(&mut *conn, agent, root, lease).await?;
-    use_for_lease(conn, agent, root, lease).await?;
+    use sqlx::Connection as _;
+    let mut sp = conn.begin().await?;
+    let turn = match load_for_lease(&mut sp, agent, root, lease).await {
+        Ok(t) => t,
+        Err(e) => {
+            sp.rollback().await?;
+            return Err(e);
+        }
+    };
+    sp.commit().await?;
+    let mut sp = conn.begin().await?;
+    match use_for_lease(&mut sp, agent, root, lease).await {
+        Ok(()) => sp.commit().await?,
+        Err(e) => {
+            sp.rollback().await?;
+            eprintln!(
+                "front: turn credential pick not marked as used ({})",
+                crate::db_trace::kind(&e)
+            );
+        }
+    }
     Ok(turn)
 }
 
-/// 임대가 나간다 — 지정을 이 부름이 쓴 것으로 적는다. 앞 부름이 쓴 지정이면 끝난 것이라 지운다. 기한이
+/// 임대가 나간다 — 지정을 이 부름이 쓴 것으로 적는다. 앞 부름이 쓴 지정이면 끝난 것이라 지운다(한도 대기 줄이 쥔 것은 남긴다). 기한이
 /// 지난 지정도 지운다. 발급 tx 안에서 부르므로 임대가
 /// 되돌려지면(기다림) 쓴 것도 되돌려진다.
 async fn use_for_lease(
@@ -223,7 +267,11 @@ async fn use_for_lease(
           where l.id = $3::uuid and p.agent_id = $1::uuid and p.thread_root_id = $2::uuid \
             and case when p.used_cause_id is null then not ",
         fresh!(),
-        " else p.used_cause_id <> l.cause_message_id end"
+        " else p.used_cause_id <> l.cause_message_id and not ",
+        parked!(),
+        " and not ",
+        rung!(),
+        " end"
     ))
     .bind(agent)
     .bind(root)
@@ -297,8 +345,8 @@ pub async fn in_thread(pool: &sqlx::PgPool, cause: &str, root: &str) -> sqlx::Re
     .await
 }
 
-/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 기한 안의 안 쓴 주인 쪽 지정을
-/// 다른 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
+/// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 기한 안의 안 쓴 주인 쪽 지정이나
+/// 한도 대기 줄이 쥔 주인 쪽 지정을 다른 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
 pub async fn set_turn(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -314,8 +362,11 @@ pub async fn set_turn(
          on conflict (agent_id, thread_root_id) do update set credential_id = excluded.credential_id, \
            required = excluded.required, set_cause_id = excluded.set_cause_id, set_by_owner = excluded.set_by_owner, \
            used_cause_id = null, set_at = now() \
-         where excluded.set_by_owner or not p.set_by_owner or p.used_cause_id is not null or not ",
-        fresh!()
+         where excluded.set_by_owner or not p.set_by_owner or (p.used_cause_id is not null and not ",
+        parked!(),
+        ") or (p.used_cause_id is null and not ",
+        fresh!(),
+        ")"
     ))
     .bind(agent)
     .bind(root)
@@ -368,19 +419,26 @@ pub async fn next_turn(
     Ok(row.map(turn_pick))
 }
 
-/// 실패한 턴의 지정. 턴이 끝났으므로 지정도 끝낸다.
+/// 실패한 턴의 지정.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spent {
     pub required: bool,
-    /// 임대를 받은 적이 있나 — 없으면 시작하지 못한 턴이다.
+    /// 임대를 받은 적이 있나 — 없으면 시작하지 못한 턴이다. 대기 줄로 옮겨 온 지정은 쓴 것으로 적혀 있어도 임대가 없을 수 있다.
     pub started: bool,
     /// 연결의 이름(지워졌으면 없다).
     pub name: Option<String>,
     pub credential_id: Option<String>,
+    pub held: Held,
 }
 
-/// 이 스레드의 턴이 실패로 끝났다 — 살아 있는 지정을 지우고 돌려준다. 꺼져 있으면 아무것도 하지 않는다.
-pub async fn spend_on_fail(
+/// 실패한 턴이 쥔 지정 한 줄 — 그 사이 다른 부름의 것이 됐으면 건드리지 않도록 쓴 부름으로 가리킨다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    used_cause: Option<String>,
+}
+
+/// 이 스레드에서 실패한 턴의 살아 있는 지정을 읽는다. 꺼져 있으면 읽지 않는다. 끝내기는 [`end`], 잇기는 [`carry_to`] 다.
+pub async fn live_on_fail(
     pool: &sqlx::PgPool,
     agent: &str,
     root: &str,
@@ -389,22 +447,90 @@ pub async fn spend_on_fail(
         return Ok(None);
     }
     let sql = format!(
-        "with d as (delete from turn_run_pick p where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {LIVE} \
-           returning p.required, p.used_cause_id is not null as started, p.credential_id) \
-         select d.required, d.started, c.name, d.credential_id::text from d left join exec_credential c on c.id = d.credential_id"
+        "select p.required, \
+                p.used_cause_id is not null and exists (select 1 from secret_turn_lease l \
+                  where l.agent_id = p.agent_id and l.cause_message_id = p.used_cause_id), \
+                c.name, p.credential_id::text, p.used_cause_id::text \
+           from turn_run_pick p left join exec_credential c on c.id = p.credential_id \
+          where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {LIVE}"
     );
-    let row: Option<(bool, bool, Option<String>, Option<String>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(agent)
-            .bind(root)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.map(|(required, started, name, credential_id)| Spent {
-        required,
-        started,
-        name,
-        credential_id,
-    }))
+    type Row = (bool, bool, Option<String>, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(agent)
+        .bind(root)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(
+        |(required, started, name, credential_id, used_cause)| Spent {
+            required,
+            started,
+            name,
+            credential_id,
+            held: Held { used_cause },
+        },
+    ))
+}
+
+/// 실패한 턴의 지정을 끝낸다.
+pub async fn end(pool: &sqlx::PgPool, agent: &str, root: &str, held: &Held) -> sqlx::Result<()> {
+    sqlx::query(
+        "delete from turn_run_pick where agent_id = $1::uuid and thread_root_id = $2::uuid \
+           and used_cause_id is not distinct from $3::uuid",
+    )
+    .bind(agent)
+    .bind(root)
+    .bind(held.used_cause.as_deref())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 지정을 방금 세운 대기 줄 `line` 로 옮겨 단다 — 그 줄이 깨운 턴이 같은 부름으로 이 지정을 따른다. 줄과 예약을 쓰는 tx 안에서 부른다.
+pub async fn carry_to(
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    root: &str,
+    held: &Held,
+    line: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "update turn_run_pick set used_cause_id = $4::uuid where agent_id = $1::uuid and thread_root_id = $2::uuid \
+           and used_cause_id is not distinct from $3::uuid",
+    )
+    .bind(agent)
+    .bind(root)
+    .bind(held.used_cause.as_deref())
+    .bind(line)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// 이미 걸려 있는 대기 줄에 기댄 턴의 지정 — 그 줄로 옮겨 단다. 줄은 사람의 갈래마다 하나라, 이 턴의 일(`work`)이 기댄 줄을 고른다
+/// (일이 달라 비운 줄 포함, [`super::wake_origin::lean_on_wait`]).
+pub async fn carry_to_waiting(
+    conn: &mut sqlx::PgConnection,
+    agent: &str,
+    root: &str,
+    held: &Held,
+    work: Option<&str>,
+) -> sqlx::Result<()> {
+    let line: Option<String> = sqlx::query_scalar(
+        "select k.message_id::text from agent_wake k join message m on m.id = k.message_id \
+          where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
+            and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait' \
+          order by k.auth_work_id is not distinct from $3::uuid desc, k.auth_work_id is null desc, k.wake_at \
+          limit 1",
+    )
+    .bind(agent)
+    .bind(root)
+    .bind(work)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match line {
+        Some(l) => carry_to(conn, agent, root, held, &l).await,
+        None => Ok(()),
+    }
 }
 
 /// 까닭의 말.

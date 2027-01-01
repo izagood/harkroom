@@ -1,5 +1,6 @@
 //! 턴이 쓸 연결 고르기(migration 336)를 실제 Postgres 로 본다 — 지정은 다음 부름 하나에만, 선호 종류는 단계보다 먼저, 「꼭 이 연결로」 는 멈춤.
-//! 스위치·단계 고르기는 프로세스 전역이라 시험 하나로 둔다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! 스위치·단계 고르기는 프로세스 전역이다 — 시험마다 프로세스와 DB 가 따로라야 한다(`scripts/db-tests.sh`).
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 use axum::http::Method;
 use harkroom_server::auth::{Account, AuthPools, hash_token};
 use harkroom_server::core::agent_combo_credential::{self as cc, Answer, Startup};
@@ -358,6 +359,224 @@ impl X {
         .await;
         id
     }
+}
+
+impl X {
+    /// 그 줄을 다음 턴에 지정한다.
+    async fn pick(&self, root: &str, line: &str, required: bool, cause: &str) -> String {
+        let args = json!({ "threadRootId": root, "credentialId": line, "required": required });
+        self.tool(args, cause).await
+    }
+
+    /// 러너가 시작한 턴을 한도로 접는다. `code` 가 `rate_limited` 면 429 다.
+    async fn hit_limit(&self, root: &str, cause: &str, code: Option<&str>) -> String {
+        let post = PostState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+            implicit_ok: true,
+        };
+        let mut args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": true, "mentionId": cause });
+        match code {
+            Some(c) => args["code"] = json!(c),
+            None => args["waitUntil"] = json!("2999-01-01T00:00:00+09:00"),
+        }
+        answer_fail(&post, &self.me(), &args, None, None, true)
+            .await
+            .expect("answer")
+    }
+
+    /// 걸려 있는 대기 줄.
+    async fn line(&self) -> String {
+        one(
+            &self.pool,
+            "select message_id::text from agent_wake where account_id = $1::uuid and fired_at is null and canceled_at is null",
+            &[&self.bot],
+        )
+        .await
+    }
+
+    /// 한도가 풀려 대기 줄이 울린다 — 앞 부름은 모두 끝났다.
+    async fn fire(&self, line: &str) {
+        for sql in [
+            "update wake set state = 'done' where account_id = $1::uuid",
+            "update secret_turn_lease set ended_at = now() where agent_id = $1::uuid and ended_at is null",
+            "update agent_wake set fired_at = now() where account_id = $1::uuid and fired_at is null",
+        ] {
+            run(&self.pool, sql, &[&self.bot]).await;
+        }
+        self.wake(line).await;
+    }
+}
+
+/// 한도에 닿은 턴을 대기 줄이 이어도 지정은 그대로다 — 구독 한도와 429 둘 다.
+#[tokio::test]
+async fn a_pick_follows_its_call_through_a_limit() {
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    for code in [None, Some("rate_limited")] {
+        let root = x.call(None, &x.owner).await;
+        x.pick(&root, &last, true, &root).await;
+        let c = x.call(Some(&root), &x.owner).await;
+        assert_eq!(x.turn(&root, &c).await.0, last);
+        x.hit_limit(&root, &c, code).await;
+        let line = x.line().await;
+        assert_eq!(x.picks().await, "1", "{code:?}");
+
+        // 기다리는 동안 온 새 부름은 평소 차례로 돌고, 지정은 남는다. 다른 사람이 시킨 턴은 그 지정을 덮지 못한다.
+        let guest = x.call(Some(&root), &x.other).await;
+        assert_eq!(x.turn(&root, &guest).await.0, first);
+        assert!(
+            x.pick(&root, &first, false, &guest)
+                .await
+                .contains("owner_pick")
+        );
+        assert_eq!(x.picks().await, "1");
+
+        // 한도가 풀리면 지정한 줄로 잇는다. 또 한도에 닿으면 다음 줄로 다시 옮긴다.
+        x.fire(&line).await;
+        assert_eq!(x.turn(&root, &line).await.0, last, "{code:?}");
+        x.hit_limit(&root, &line, code).await;
+        let again = x.line().await;
+        assert_ne!(again, line);
+
+        // 이어진 턴이 그 줄을 못 쓰면 다른 줄로 넘기지 않고 멈춘다.
+        x.limit(&last).await;
+        x.fire(&again).await;
+        assert_eq!(x.turn(&root, &again).await.0, "combo_unusable");
+        assert!(x.fail(&root).await.contains("「rp-last」"));
+        assert_eq!(x.picks().await, "0");
+        x.unlimit().await;
+    }
+
+    // 표시가 없는 지정도 같이 옮긴다.
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, false, &root).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+    x.hit_limit(&root, &c, None).await;
+    let line = x.line().await;
+
+    // 이미 걸린 대기 줄에 기댄 턴의 지정도 그 줄로 간다. 주인이 시킨 턴은 쥔 지정을 덮을 수 있다.
+    let c = x.call(Some(&root), &x.owner).await;
+    x.pick(&root, &last, true, &c).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+    x.hit_limit(&root, &c, None).await;
+    assert_eq!(x.line().await, line, "대기 줄은 하나다");
+    x.limit(&last).await;
+    x.fire(&line).await;
+    assert_eq!(x.turn(&root, &line).await.0, "combo_unusable");
+    x.unlimit().await;
+}
+
+/// 이어질 턴이 없으면 지정은 실패와 함께 끝난다. 멈춘 글에는 429 표지가 있어도 대기 줄이 없다.
+#[tokio::test]
+async fn a_pick_ends_when_nothing_will_resume_the_call() {
+    // SAFETY: 위와 같다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "off") };
+    let Some(x) = setup().await else { return };
+    x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, true, &root).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+    x.hit_limit(&root, &c, None).await;
+    assert_eq!((x.picks().await, x.waits().await), ("0".into(), "0".into()));
+
+    // 시작하지 못한 「꼭 이 연결로」 턴.
+    run(&x.pool, "insert into switch_value (key, scope, value) values ('HARKROOM_QUOTA_WAIT', 'all', 'on') on conflict (key, scope) do update set value = excluded.value", &[]).await;
+    switches::reload(&x.pool).await.unwrap();
+    x.pick(&root, &last, true, &c).await;
+    x.limit(&last).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    let out = x.hit_limit(&root, &c, Some("rate_limited")).await;
+    assert!(!out.contains("waiting"), "{out}");
+    assert_eq!(
+        x.stop_meta(&root).await,
+        json!({ "name": "rp-last", "miss": "limited" })
+    );
+    assert_eq!((x.picks().await, x.waits().await), ("0".into(), "0".into()));
+}
+
+/// 지정을 못 읽으면 없는 것으로 보지 않는다 — 임대를 내지 않고, 읽히면 지정대로 돈다.
+#[tokio::test]
+async fn an_unreadable_pick_does_not_start_the_turn() {
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, true, &root).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    let hide = "alter table turn_run_pick rename to turn_run_pick_hidden";
+    let show = "alter table turn_run_pick_hidden rename to turn_run_pick";
+    let try_issue = || issue(&x.pool, &x.bot, &x.op, &c, None);
+    run(&x.pool, hide, &[]).await;
+    let got = try_issue().await.unwrap();
+    assert!(matches!(got, Issue::TierWait { .. }), "{got:?}");
+    // 스위치가 꺼져 있으면 읽지 않으므로 그대로 돈다.
+    x.switch("off").await;
+    let free = x.call(None, &x.owner).await;
+    assert_eq!(x.turn(&free, &free).await.0, first);
+    x.switch("on").await;
+    // 사람이 스레드에 고른 연결은 지정보다 앞이라, 그 줄로 돌 수 있으면 지정을 몰라도 된다.
+    let chip = x.call(None, &x.owner).await;
+    run(&x.pool, "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) values ($1::uuid, $2::uuid, $3::uuid, 'human')", &[&chip, &x.bot, &last]).await;
+    assert_eq!(x.turn(&chip, &chip).await.0, last);
+
+    // 임대가 나간 뒤 턴 답에서 못 읽어도 다른 줄로 돌지 않는다.
+    let c = x.call(Some(&root), &x.owner).await;
+    run(&x.pool, show, &[]).await;
+    x.limit(&last).await;
+    let i = x.issued(&c).await;
+    x.unlimit().await;
+    run(&x.pool, hide, &[]).await;
+    let a = cc::turn_credential_as_owner(&x.st, &x.bot, &x.op, &i.lease_id, &i.token).await;
+    assert!(matches!(a.unwrap(), Answer::Refused(d) if d.reason() == "turn_pick"));
+    run(&x.pool, show, &[]).await;
+    x.again(&c).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+}
+
+/// 지정을 비켜 간 줄은 임대 답보다 먼저 선다.
+#[tokio::test]
+async fn the_handover_line_stands_before_the_lease_is_answered() {
+    let Some(x) = setup().await else { return };
+    harkroom_server::core::cred_line::enable_line(PostState {
+        read: x.pool.clone(),
+        write: x.pool.clone(),
+        implicit_ok: true,
+    });
+    x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, false, &root).await;
+    x.limit(&last).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    let i = x.issued(&c).await;
+    let turn = lp::Turn {
+        lease_id: &i.lease_id,
+        agent_id: &x.bot,
+        operator_id: &x.op,
+        channel_id: &i.channel_id,
+        thread_root_id: &i.thread_root_id,
+    };
+    lp::after_commit(&turn, *i.pick.clone().unwrap()).await;
+    let body = one(
+        &x.pool,
+        "select coalesce(max(body), '') from message where thread_root_id = $1::uuid and meta->'credRoute'->>'route' = 'turn_miss'",
+        &[&root],
+    )
+    .await;
+    assert!(body.contains("「rp-last」 대신 「rp-first」"), "{body}");
+    assert!(!body.contains("넘어감"), "둘 다 구독이다: {body}");
 }
 
 #[tokio::test]

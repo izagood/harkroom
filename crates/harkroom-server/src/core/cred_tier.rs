@@ -1385,6 +1385,9 @@ pub enum StartupGuide {
     Exhausted(Vec<TierRow>, bool, String),
     /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다 — 다른 줄을 판정하지 않는다.
     Refused(Miss),
+    /// 턴 답인데 지정 때문에 기다려야 한다(「꼭 이 연결로」 의 줄이 다른 기기에만 있음 · 지정을 못 읽음). 임대가 이미 나가 기다릴 수
+    /// 없으므로 거절한다 — 정한 줄로 대신 돌지 않는다.
+    Held,
 }
 
 /// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
@@ -1425,12 +1428,20 @@ pub async fn startup_guide(
         return Ok(None);
     };
     let pref = load_pref_or_none(&mut c, agent_id, root, multi).await?;
+    let tier = pick_with(&rows, &pref, operator_id, Some(&channel)).0;
+    let held = lease_channel.is_some() && matches!(tier, Tier::Wait { .. });
+    if held && pref.unread {
+        return Ok(Some(StartupGuide::Held));
+    }
     // H4 — 하네스는 줄 하네스 판(`multi`)에서만 싣는다. 아니면 늘 기본 하네스라 오퍼레이터의 정의 하네스와 같다(답 모양 그대로).
     if let Some((c, h)) = guide_with_harness(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::Line(c, multi.then_some(h))));
     }
-    if let Tier::Refused(m) = pick_with(&rows, &pref, operator_id, Some(&channel)).0 {
+    if let Tier::Refused(m) = tier {
         return Ok(Some(StartupGuide::Refused(m)));
+    }
+    if held && pref.turn.as_ref().is_some_and(|t| t.required) {
+        return Ok(Some(StartupGuide::Held));
     }
     if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::WaitOffDevice { t_star }));
@@ -1497,6 +1508,9 @@ pub struct Pref {
     pub kind: Option<Kind>,
     /// 같은 단계 안에서 구독을 먼저 쓴다. 위 둘과 함께 스위치가 켜졌을 때만 참이다.
     pub sub_first: bool,
+    /// 이 턴의 지정을 못 읽었다 — 있는지 모르므로 없는 것으로 보고 고르지 않는다. 사람이 스레드에 고른 줄로 돌 수 있을 때만 시작하고,
+    /// 아니면 기다린다. 스위치가 켜졌을 때만 참이다.
+    pub unread: bool,
 }
 
 impl Pref {
@@ -1505,6 +1519,7 @@ impl Pref {
             && self.harness.is_none()
             && self.turn.is_none()
             && self.kind.is_none()
+            && !self.unread
     }
 }
 
@@ -1664,6 +1679,10 @@ fn pick_below(
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> (Tier, PrefOut) {
+    if pref.unread {
+        let t_star = rows.iter().map(|r| r.tier).min().unwrap_or(1);
+        return (Tier::Wait { t_star }, PrefOut::Unset);
+    }
     let Some(turn) = &pref.turn else {
         return pick_kind(rows, pref, operator_id, lease_channel);
     };
@@ -1844,51 +1863,52 @@ pub async fn load_pref(
     };
     // 꺼져 있으면 표를 읽지 않는다.
     let sub_first = run_pick::on(agent_id);
-    let (turn, kind) = if sub_first {
-        load_run_pick(conn, agent_id, thread_root_id).await?
-    } else {
-        (None, None)
-    };
-    Ok(Pref {
+    let mut pref = Pref {
         credential_id,
         harness,
-        turn,
-        kind,
         sub_first,
-    })
+        ..Pref::default()
+    };
+    if sub_first {
+        load_run_pick(conn, agent_id, thread_root_id, &mut pref).await?;
+    }
+    Ok(pref)
 }
 
-/// 턴 지정과 선호 종류. 저장점을 따로 둔다 — 못 읽어도 사람이 스레드에 고른 연결은 남는다.
+/// 턴 지정과 선호 종류를 `pref` 에 채운다. 저장점을 따로 둔다 — 못 읽어도 사람이 스레드에 고른 연결은 남는다. 지정을 못 읽으면
+/// [`Pref::unread`] 이고, 선호 종류만 못 읽으면 정하지 않은 것으로 본다.
 async fn load_run_pick(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
     thread_root_id: &str,
-) -> sqlx::Result<(Option<TurnPick>, Option<Kind>)> {
+    pref: &mut Pref,
+) -> sqlx::Result<()> {
     use sqlx::Connection as _;
     let mut sp = conn.begin().await?;
+    pref.unread = true;
     let read = async {
-        let turn = run_pick::load_live(&mut sp, agent_id, thread_root_id).await?;
-        Ok::<_, sqlx::Error>((turn, run_pick::load_kind(&mut sp, agent_id).await?))
+        pref.turn = run_pick::load_live(&mut sp, agent_id, thread_root_id).await?;
+        pref.unread = false;
+        pref.kind = run_pick::load_kind(&mut sp, agent_id).await?;
+        Ok::<_, sqlx::Error>(())
     }
     .await;
     match read {
-        Ok(v) => {
-            sp.commit().await?;
-            Ok(v)
-        }
+        Ok(()) => sp.commit().await,
         Err(e) => {
             sp.rollback().await?;
             eprintln!(
                 "front: turn credential pick read failed ({})",
                 crate::db_trace::kind(&e)
             );
-            Ok((None, None))
+            Ok(())
         }
     }
 }
 
 /// [`load_pref`] 를 안쪽 저장점에서 읽는다 — 읽기가 실패해도 바깥 tx(임대 발급)를 깨뜨리지 않고 선호 없음으로 간다.
-/// 임대 발급·문지기·기동 답이 모두 이것을 써서, 읽기 실패 때도 셋이 같은 답(선호 없음)을 낸다.
+/// 임대 발급·문지기·기동 답이 모두 이것을 써서, 읽기 실패 때도 셋이 같은 답을 낸다. 연결 고르기가 켜져 있으면 지정도 못 읽은 것이라
+/// 선호 없음이 아니라 [`Pref::unread`] 다.
 pub async fn load_pref_or_none(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -1908,7 +1928,10 @@ pub async fn load_pref_or_none(
                 "front: credential preference read failed ({})",
                 crate::db_trace::kind(&e)
             );
-            Ok(Pref::default())
+            Ok(Pref {
+                unread: run_pick::on(agent_id),
+                ..Pref::default()
+            })
         }
     }
 }
@@ -2088,6 +2111,30 @@ mod tests {
         assert_eq!(go(&rows, &p), (some("k"), PrefOut::TurnHit));
         p.credential_id = Some("j".into());
         assert_eq!(go(&rows, &p), (some("j"), PrefOut::Hit));
+    }
+
+    #[test]
+    fn an_unread_turn_pick_waits_unless_the_chip_line_works() {
+        let rows = [row("p", "pool", 1), api("k", 2)];
+        let unread = Pref {
+            sub_first: true,
+            unread: true,
+            ..Pref::default()
+        };
+        let wait = Tier::Wait { t_star: 1 };
+        assert_eq!(pick_with(&rows, &unread, OP, None).0, wait);
+        assert_eq!(
+            gate_of(Some(Mode::On), Some(&wait)),
+            Gate::Wait { t_star: 1 }
+        );
+        assert!(!unread.is_empty());
+        let chip = Pref {
+            credential_id: some("k"),
+            ..unread
+        };
+        assert_eq!(go(&rows, &chip), (some("k"), PrefOut::Hit));
+        let rows = [row("p", "pool", 1), limited(api("k", 2))];
+        assert_eq!(pick_with(&rows, &chip, OP, None).0, wait);
     }
 
     #[test]
