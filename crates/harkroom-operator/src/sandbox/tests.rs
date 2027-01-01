@@ -594,6 +594,145 @@ fn holders(root: &Path) -> usize {
         .count()
 }
 
+/// 이 스레드와 그 자식에 아무것도 막지 않는 거르개를 하나 더 건다.
+fn add_filter() {
+    let allow = [libc::sock_filter {
+        code: (libc::BPF_RET | libc::BPF_K) as u16,
+        jt: 0,
+        jf: 0,
+        k: libc::SECCOMP_RET_ALLOW,
+    }];
+    let prog = libc::sock_fprog {
+        len: 1,
+        filter: allow.as_ptr().cast_mut(),
+    };
+    // SAFETY: 살아 있는 지역 값을 넘긴다. 부른 스레드에만 걸린다.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        let on = libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog);
+        assert_eq!(on, 0);
+    }
+}
+
+fn status_line(text: &str, key: &str) -> Option<u32> {
+    text.lines()
+        .find_map(|l| l.strip_prefix(key))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// 이미 거르개가 걸린 기기에서도 상자가 뜨고, 1번까지 준비된 뒤에 알린다.
+#[test]
+fn the_box_waits_for_its_first_process_under_any_number_of_filters() {
+    let Some(r) = room() else { return };
+    let fake = r.root.join("first");
+    // 1번 대신 `fake` 를 보게 한 시작 글을, 거르개 `more` 개를 더 건 스레드에서 돌린다.
+    type Say<'a> = &'a (dyn Fn(u32) -> String + Sync);
+    let enter = |more: usize, first: Say, then: Say| {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                (0..more).for_each(|_| add_filter());
+                let me = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+                let mine = status_line(&me, "Seccomp_filters:").unwrap();
+                std::fs::write(&fake, first(mine)).unwrap();
+                let (mut gate, inside) = UnixStream::pair().unwrap();
+                let n = std::os::fd::AsRawFd::as_raw_fd(&inside);
+                let text = run::ENTER.replace("/proc/1/status", fake.to_str().unwrap());
+                let mut c = std::process::Command::new("/bin/bash");
+                c.args(["--noprofile", "--norc", "-c", &text, "box"]).args([
+                    &n.to_string(),
+                    "",
+                    "/bin/true",
+                ]);
+                // SAFETY: 자식에서 async-signal-safe 한 부름만 한다.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut c, move || {
+                        libc::fcntl(n, libc::F_SETFD, 0);
+                        Ok(())
+                    });
+                }
+                let mut child = c.spawn().unwrap();
+                drop(inside);
+                let mut b = [0u8; 1];
+                let wait = |g: &UnixStream, ms| g.set_read_timeout(Some(Duration::from_millis(ms)));
+                wait(&gate, 300).unwrap();
+                let early = gate.read_exact(&mut b).is_ok();
+                std::fs::write(&fake, then(mine)).unwrap();
+                wait(&gate, 5000).unwrap();
+                let told = early || gate.read_exact(&mut b).is_ok();
+                let _ = gate.write_all(b"go\n");
+                (early, told, child.wait().unwrap().code())
+            })
+            .join()
+            .unwrap()
+        })
+    };
+    let line = |n: u32| format!("Name:\tbwrap\nSeccomp:\t2\nSeccomp_filters:\t{n}\nx:\t9\n");
+    for more in [1, 2] {
+        let got = enter(more, &|n| line(n - 1), &line);
+        assert_eq!(got, (false, true, Some(0)), "{more}");
+        // 수를 모르면 알리지 않는다.
+        let bare = |_| "Seccomp:\t2\n".to_string();
+        let (early, _, _) = enter(more, &bare, &line);
+        assert!(!early, "{more}");
+    }
+    // 진짜 상자도 거르개가 있든 없든 뜬다.
+    for more in [0, 1] {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                (0..more).for_each(|_| add_filter());
+                assert_eq!(r.sh("echo ok"), (0, "ok\n".into()), "{more}");
+            });
+        });
+    }
+}
+
+/// 묶음을 한 번에 끝내지 못하는 커널에서도 띄운 쪽이 손을 떼면 안에 남는 것이 없다.
+#[test]
+fn nothing_is_left_when_the_group_is_ended_one_by_one() {
+    use super::limits::{SLICE, user_systemd};
+    let Some(r) = room() else { return };
+    let path = |n: &str| r.root.join(n).to_str().unwrap().to_string();
+    let inner = format!(
+        "for i in 1 2 3 4 5; do setsid sleep 300 9<{0} & done; exec sleep 300 9<{0}",
+        path("mark")
+    );
+    std::fs::write(path("mark"), "").unwrap();
+    std::fs::write(path("args"), format!("/bin/bash\0-c\0{inner}\0")).unwrap();
+    let text = run::LAUNCH
+        .replace("cgroup.kill", "cgroup.no-such-file")
+        .replace("ARGS", "10")
+        .replace("HOLD", "11")
+        .replace("SLICE", SLICE)
+        .replace("SELF", "12");
+    std::fs::write(path("script"), text).unwrap();
+    let mut c = user_systemd("systemd-run").unwrap();
+    c.args(r.plan().limits.scope_args())
+        .args(["/bin/bash", "--noprofile", "--norc", "-c"])
+        .arg(format!(
+            "exec 10<{} 11<&0 12</dev/null 0</dev/null; exec /bin/bash --noprofile --norc {}",
+            path("args"),
+            path("script")
+        ))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let hold = child.stdin.take();
+    let mark = r.root.join("mark");
+    let wait_for = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while holders(&mark) != n && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        holders(&mark)
+    };
+    let before = wait_for(6);
+    drop(hold);
+    let after = wait_for(0);
+    let _ = child.wait();
+    assert_eq!((before, after), (6, 0));
+}
+
 /// 명령은 띄운 프로세스가 있는 동안에만 돈다. 이 시험 파일을 다시 띄워 그 프로세스로 쓴다.
 #[test]
 fn a_command_runs_only_while_its_starter_is_there() {
@@ -886,6 +1025,17 @@ fn the_helper_ends_a_box_over_its_limit_and_keeps_going() {
     h.input.shutdown(std::net::Shutdown::Both).unwrap();
     assert_eq!(h.done.join().unwrap(), Ok(()));
     assert_eq!(r.names(), ["again"]);
+}
+
+/// 시작한 때를 적지 못해도 턴은 돈다.
+#[test]
+fn a_turn_runs_even_when_its_start_cannot_be_noted() {
+    let Some(r) = room() else { return };
+    drop(r.place());
+    std::fs::create_dir(r.state.join(crate::turn_mix::BOXED_FILE)).unwrap();
+    let h = help(&r, "echo ok");
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
 }
 
 #[test]

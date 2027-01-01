@@ -32,7 +32,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
-    GetFileInformationByHandle, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    GetFileInformationByHandle, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -391,6 +391,16 @@ pub fn create_dir_private(dir: &Path) -> io::Result<()> {
     let sa = sd.attrs();
     let w = wide(dir);
     if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 {
+        return Err(last_err());
+    }
+    Ok(())
+}
+
+/// `from` 을 `to` 로 옮긴다. `to` 에 무엇이든(빈 폴더·링크도) 있으면 덮지 않고 실패한다.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: 둘 다 NUL 로 끝나는 살아 있는 경로다.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
         return Err(last_err());
     }
     Ok(())

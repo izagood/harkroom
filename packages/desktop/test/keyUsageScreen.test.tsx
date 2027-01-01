@@ -91,7 +91,7 @@ describe('꺼짐 · 옛 서버 · 읽기 실패', () => {
     if (button) await screen.findByRole('button', { name: button });
     expect(numbers()).toHaveLength(0);
     expect(within(await card()).getByRole('button', { name: 'Anthropic API 키 접기' })).toBeTruthy();
-    expect((await card()).textContent).toContain('쓰는 에이전트: writer');
+    expect((await card()).textContent).toContain('이 키에 연결된 에이전트: writer');
   });
 });
 
@@ -254,7 +254,7 @@ describe('수와 줄', () => {
     const lines = within(box).getAllByTestId('key-usage-model').map((m) => m.textContent);
     expect(lines.map((l) => /^(m-large|m-small|모델 이름 모름)/.exec(l!)?.[1])).toEqual(['m-large', 'm-small', '모델 이름 모름']);
     expect(lines[1]).toContain('출력 3.9천');
-    expect(box.textContent).toContain('쓰는 에이전트: writer');
+    expect(box.textContent).toContain('이 키에 연결된 에이전트: writer');
   });
   it('토큰 기록이 없는 턴만 있으면 0 이 아니라 그렇다고 적는다', async () => {
     setup((d) => keyUsage(d, [usageKey('k1', [], { turnsWithoutTokens: 12 })]));

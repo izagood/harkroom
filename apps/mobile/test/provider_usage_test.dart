@@ -126,6 +126,13 @@ void main() {
     expect(b.total, 1);
   });
 
+  test('모델 이름은 오퍼레이터가 붙인 「 weekly」를 떼고 읽는다', () {
+    final usage = ProviderUsage.fromJson({
+      'devices': [device('mac', pools: [pool('work', [account('a', model: 30)])])],
+    });
+    expect(usage.devices.single.pools.single.accounts.single.limits.single.model, 'Fable');
+  });
+
   test('모양이 틀린 응답은 그 조각만 버린다', () {
     for (final junk in <Object?>[null, 'x', 3, <Object?>[null, 1, <String, Object?>{}]]) {
       expect(ProviderUsage.fromJson({'devices': junk}).devices, isEmpty);

@@ -65,11 +65,14 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ?
 const time = (v: unknown): number | null => { const n = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(n) ? n : null; };
 const int = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : null);
 
+/** 모델별 한도의 이름은 오퍼레이터가 `Fable weekly` 꼴로 보낸다 — 직접 잰 값도, 서버를 거친 값도 같다. 「주간」은 화면의 문구가 붙인다. */
+const modelName = (label: string): string => label.replace(/ weekly$/, '');
+
 function limit(v: unknown, kind: UsageLimit['kind']): UsageLimit[] {
   const o = obj(v);
   const pct = o?.usedPercent;
   if (!o || typeof pct !== 'number' || !Number.isFinite(pct)) return [];
-  const model = text(o.label) ?? undefined;
+  const model = text(o.label) ? modelName(text(o.label)!) : undefined;
   if (kind === 'model' && !model) return [];
   return [{ kind, percent: Math.min(100, Math.max(0, pct)), resetsAt: time(o.resetsAt), ...(model ? { model } : {}) }];
 }
@@ -158,8 +161,7 @@ export function localLimits(u: ProviderAccountUsage | null): UsageLimit[] {
   if (!u || u.error) return [];
   const one = (w: { usedPercent: number; resetsAtMs: number | null } | null | undefined, kind: UsageLimit['kind'], model?: string): UsageLimit[] =>
     (w ? [{ kind, percent: w.usedPercent, resetsAt: w.resetsAtMs, ...(model ? { model } : {}) }] : []);
-  // 모델별 창의 이름은 오퍼레이터가 `Fable weekly` 꼴로 보낸다.
-  return [...one(u.session, 'session'), ...one(u.weekly, 'weekly'), ...(u.extra ?? []).flatMap((x) => one(x.window, 'model', x.label.replace(/ weekly$/, '')))];
+  return [...one(u.session, 'session'), ...one(u.weekly, 'weekly'), ...(u.extra ?? []).flatMap((x) => one(x.window, 'model', modelName(x.label)))];
 }
 
 // ── 합치기 ─────────────────────────────────────────────────────────────────
