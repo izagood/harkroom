@@ -1,5 +1,6 @@
 //! 판정기의 답. 허락은 근거에서만 만들어지고, 허락이 미치는 곳은 근거가 정한다.
 
+use super::ask::{Act, Ask};
 use super::basis::{Approval, Asked, Basis, MandateLine, POLICY_VERSION, PolicyLine};
 use super::door::{Closed, Door, DoorRefused, DoorSpec, Doors};
 use super::state;
@@ -38,18 +39,24 @@ pub enum Unsure {
 
 /* ───────────── 허락 ───────────── */
 
-/// 허락. 만드는 길은 근거마다 하나씩, 넷뿐이다.
+/// 물음 하나에 대한 허락. 만드는 길은 근거마다 하나씩, 넷뿐이다. 다른 물음에는 쓰이지 않는다([`Allow::covers`]).
 ///
 /// 근거를 빼면 컴파일되지 않는다:
 /// ```compile_fail,E0061
-/// use harkroom_proto::judge::{Allow, Doors};
-/// let _ = Allow::asked(Doors::none());
+/// use harkroom_proto::judge::{Allow, Ask, Doors};
+/// fn no_basis(ask: &Ask) { let _ = Allow::asked(Doors::none(), ask); }
+/// ```
+///
+/// 무엇에 대한 허락인지를 빼도 컴파일되지 않는다:
+/// ```compile_fail,E0061
+/// use harkroom_proto::judge::{Allow, PolicyLine};
+/// let _ = Allow::policy(PolicyLine::TurnDirRead);
 /// ```
 ///
 /// 칸을 직접 채워 만들 수 없다:
 /// ```compile_fail,E0451
-/// use harkroom_proto::judge::{Allow, Basis, Reach};
-/// fn forge(basis: Basis, reach: Reach) -> Allow { Allow { basis, reach } }
+/// use harkroom_proto::judge::{Allow, Ask, Basis, Reach};
+/// fn forge(basis: Basis, reach: Reach, ask: Ask) -> Allow { Allow { basis, reach, ask } }
 /// ```
 ///
 /// JSON 에서 읽을 수 없다:
@@ -59,16 +66,19 @@ pub enum Unsure {
 ///
 /// 근거가 있으면 된다:
 /// ```
-/// use harkroom_proto::judge::{Allow, Approval, Asked, Doors, MandateLine, NeedsCard, PolicyLine};
-/// fn by_card(a: Approval) -> Allow { Allow::approved(a) }
-/// fn by_mandate(l: MandateLine) -> Allow { Allow::mandated(l) }
-/// fn by_policy() -> Allow { Allow::policy(PolicyLine::TurnDirRead) }
-/// fn by_asker(a: Asked) -> Result<Allow, NeedsCard> { Allow::asked(a, Doors::none()) }
+/// use harkroom_proto::judge::{Allow, Approval, Ask, Asked, Doors, MandateLine, NeedsCard, PolicyLine};
+/// fn by_card(a: Approval, ask: &Ask) -> Allow { Allow::approved(a, ask) }
+/// fn by_mandate(l: MandateLine, ask: &Ask) -> Allow { Allow::mandated(l, ask) }
+/// fn by_policy(ask: &Ask) -> Allow { Allow::policy(PolicyLine::TurnDirRead, ask) }
+/// fn by_asker(a: Asked, ask: &Ask) -> Result<Allow, NeedsCard> { Allow::asked(a, Doors::none(), ask) }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Allow {
     basis: Basis,
     reach: Reach,
+    /// 이 허락이 답한 물음. 명령의 글자가 들어 있어 기록에는 싣지 않는다.
+    #[serde(skip)]
+    ask: Ask,
 }
 
 /// 허락이 미치는 곳. 늘 상자이고, 문과 고정이 있으면 그만큼만 더 열린다.
@@ -110,31 +120,35 @@ pub enum NeedsCard {
 
 impl Allow {
     /// 사람이 누른 카드. 미치는 곳은 카드에 적힌 그대로다 — 부르는 쪽이 고르지 못한다.
-    pub fn approved(approval: Approval) -> Self {
+    pub fn approved(approval: Approval, ask: &Ask) -> Self {
         let (doors, pin) = approval.reach();
         Self {
             basis: Basis::Approval(approval),
             reach: Reach { doors, pin },
+            ask: ask.clone(),
         }
     }
 
     /// 위임장의 줄. 상자 안까지만.
-    pub fn mandated(line: MandateLine) -> Self {
-        Self::closed_box(Basis::Mandate { line: line.id })
+    pub fn mandated(line: MandateLine, ask: &Ask) -> Self {
+        Self::closed_box(Basis::Mandate { line: line.id }, ask)
     }
 
     /// 정책 줄. 상자 안까지만.
-    pub fn policy(line: PolicyLine) -> Self {
-        Self::closed_box(Basis::Policy {
-            line,
-            version: POLICY_VERSION,
-        })
+    pub fn policy(line: PolicyLine, ask: &Ask) -> Self {
+        Self::closed_box(
+            Basis::Policy {
+                line,
+                version: POLICY_VERSION,
+            },
+            ask,
+        )
     }
 
     /// 시킨 일. 필요한 문을 열되, 카드가 필요한 문이 하나라도 있으면 만들어지지 않는다.
     ///
     /// 되살릴 수 없거나 밖으로 나가거나 권한이 커지는 일인지는 여기서 보지 않는다 — 판정기가 먼저 가린다.
-    pub fn asked(asked: Asked, doors: Doors) -> Result<Self, NeedsCard> {
+    pub fn asked(asked: Asked, doors: Doors, ask: &Ask) -> Result<Self, NeedsCard> {
         for door in doors.as_slice() {
             match door {
                 Door::Secret(_) => return Err(NeedsCard::Secret),
@@ -153,13 +167,83 @@ impl Allow {
                 doors,
                 pin: Pin::None,
             },
+            ask: ask.clone(),
         })
     }
 
-    fn closed_box(basis: Basis) -> Self {
+    fn closed_box(basis: Basis, ask: &Ask) -> Self {
         Self {
             basis,
             reach: Reach::closed(),
+            ask: ask.clone(),
+        }
+    }
+
+    /// 이 허락이 이 물음에 답하나. 물음이 한 칸이라도 다르거나, 일이 근거가 미치는 곳을 넘으면 아니다.
+    ///
+    /// | 일 | 미치는 곳 |
+    /// |---|---|
+    /// | 셸 | 상자가 막는다. 고정한 명령이면 글자와 위치까지 같아야 한다 |
+    /// | 읽기·찾기 | 작업 폴더 안, 그리고 읽기는 문으로 연 파일 |
+    /// | 쓰기 | 작업 폴더 안 |
+    /// | 보내기 | 문으로 연 목적지 |
+    /// | MCP·스킬 | 시킨 일이거나, 그것을 적은 정책 줄 |
+    /// | 래퍼·모르는 도구 | 시킨 일 |
+    pub fn covers(&self, ask: &Ask) -> bool {
+        self.ask == *ask && self.names(&ask.act) && self.reaches(ask)
+    }
+
+    /// 근거가 이 종류의 일을 가리키나.
+    fn names(&self, act: &Act) -> bool {
+        match (&self.basis, act) {
+            // 셸은 어느 근거로든 상자 안에서 돈다.
+            (_, Act::Shell(_)) | (Basis::Asked(_), _) => true,
+            (Basis::Policy { line, .. }, _) => match line {
+                PolicyLine::TurnDirRead => matches!(act, Act::Read { .. } | Act::Search { .. }),
+                PolicyLine::TurnDirWrite => matches!(act, Act::Write { .. }),
+                PolicyLine::HarkroomMcp => {
+                    matches!(act, Act::Mcp { server, .. } if server == "harkroom")
+                }
+                PolicyLine::RunnerSkill => matches!(act, Act::Delegate { .. }),
+            },
+            (
+                Basis::Approval(_) | Basis::Mandate { .. },
+                Act::Read { .. } | Act::Write { .. } | Act::Search { .. } | Act::Send { .. },
+            ) => true,
+            // 카드와 위임장에는 아직 이 일들을 적는 칸이 없다.
+            (
+                Basis::Approval(_) | Basis::Mandate { .. },
+                Act::Mcp { .. } | Act::Delegate { .. } | Act::Wrapper { .. } | Act::Unknown { .. },
+            ) => false,
+        }
+    }
+
+    /// 일이 허락이 미치는 곳 안에 있나.
+    fn reaches(&self, ask: &Ask) -> bool {
+        if let Pin::Pinned(p) = &self.reach.pin {
+            return matches!(&ask.act, Act::Shell(s) if s.line == p.command)
+                && ask.place == p.place;
+        }
+        let doors = self.reach.doors.as_slice();
+        let inside = |path: &str| within(path, &ask.turn_dir);
+        let open = |path: &str| {
+            doors
+                .iter()
+                .any(|d| matches!(d, Door::ReadPath(r) if r.as_str() == path))
+        };
+        match &ask.act {
+            Act::Read { paths } => !paths.is_empty() && paths.iter().all(|p| inside(p) || open(p)),
+            Act::Write { paths } => !paths.is_empty() && paths.iter().all(|p| inside(p)),
+            Act::Search { root } => inside(root),
+            // 포트를 적는 칸이 없어 https 의 포트로 본다.
+            Act::Send { host, .. } => doors.iter().any(|d| {
+                matches!(d, Door::Host(h) if h.port() == 443 && h.name().eq_ignore_ascii_case(host))
+            }),
+            Act::Shell(_)
+            | Act::Mcp { .. }
+            | Act::Delegate { .. }
+            | Act::Wrapper { .. }
+            | Act::Unknown { .. } => true,
         }
     }
 
@@ -361,6 +445,16 @@ impl Pinned {
 /// 비지 않았고 `.`·`..`·빈 조각이 없는 상대 경로.
 fn plain(path: &str) -> bool {
     !path.contains('\0') && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
+}
+
+/// `path` 가 `dir` 이거나 그 안인가. 둘 다 `.`·`..` 가 없는 절대 경로여야 한다.
+fn within(path: &str, dir: &str) -> bool {
+    let absolute = |p: &str| p.strip_prefix('/').is_some_and(plain);
+    absolute(path)
+        && absolute(dir)
+        && path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /* ───────────── 카드 ───────────── */
