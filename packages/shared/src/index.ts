@@ -4879,6 +4879,10 @@ export interface OperatorStatus {
    * 도는 턴은 어느 이유로도 끊기지 않는다.
    */
   waitReasons?: OperatorWaitReason[];
+  /**
+   * 최근 24시간 안에 샌드박스 안의 턴과 밖의 턴이 모두 시작된 기기인가. null = 기기가 알아내지 못했다, **없음** = 이 칸을 안 싣는 옛 오퍼레이터.
+   */
+  mixedTurns?: boolean | null;
   /** 에이전트별 러너가 돌리는 턴 수. */
   runners?: { agentId: string; turns: number }[];
   credentials?: { kind: 'claude' | 'codex' | 'mcp' | 'gh'; name: string; state: OperatorCredentialState; agentIds: string[] }[];

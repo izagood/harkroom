@@ -1215,6 +1215,7 @@ pub fn spawn_server_link(
         let base_url = base_url.clone();
         Box::new(move || crate::mcp_status::collect(&frames.mcp_names(), &base_url, mcp.as_ref()?))
     };
+    crate::turn_mix::enable();
     crate::status_beat::spawn(
         link.clone(),
         crate::turn_slots::TurnSlots::process(),

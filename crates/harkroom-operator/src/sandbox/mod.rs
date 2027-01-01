@@ -39,5 +39,14 @@ pub mod plan;
 #[cfg(target_os = "linux")]
 pub mod run;
 
+/// 계정 정보에 적힌 홈과 그 안의 장부 폴더. 계정 서버를 쓰는 기기가 번호로는 모른다고 하면 `HOME` 을 본다 — 이름으로 찾는
+/// 부름은 스레드가 여럿이면 쓸 수 없다. 읽고 표시만 하는 쪽이 쓴다.
+#[cfg(target_os = "linux")]
+pub fn home_and_books() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let home = place::home().or_else(|| std::fs::canonicalize(std::env::var_os("HOME")?).ok())?;
+    let books = place::books_in(&home);
+    Some((home, books))
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
