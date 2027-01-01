@@ -170,6 +170,24 @@ fn whatever_sits_at_the_git_dir_is_never_replaced() {
     assert!(list_names(&home.join("init")).is_empty());
 }
 
+/// 만들다 만 폴더는 오래된 것만 치운다.
+#[cfg(unix)]
+#[test]
+fn only_old_half_made_repositories_are_swept() {
+    let root = tmpdir();
+    let home = root.0.join("omp-home");
+    ensure_omp_home(&home, &Map::new()).unwrap();
+    for name in ["old", "young"] {
+        fs::create_dir_all(home.join("init").join(name).join(".git")).unwrap();
+    }
+    fs::File::open(home.join("init/old"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60))
+        .unwrap();
+    ensure_omp_thread(&home, "t", path_env().as_deref()).unwrap();
+    assert_eq!(list_names(&home.join("init")), ["young"]);
+}
+
 /// 확인과 옮기기 사이에 생긴 것도 덮지 않는다.
 #[test]
 fn moving_into_place_never_replaces() {

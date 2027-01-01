@@ -79,6 +79,8 @@ pub const OMP_LANE_PROVIDER: &str = "harkroom-lane";
 
 /// `git init` 시한(정본 `timeout: 15_000`).
 pub const GIT_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// `init/` 아래 폴더를 남은 것으로 보는 나이.
+const INIT_STALE: Duration = Duration::from_secs(60 * 60);
 
 /// 기록 오류 문구 상한 — 채팅 한 줄 몫(security B3c 낮음 「omp 기록 오류 문구 짧게」, 정본은 자르지 않는다).
 pub const RECORDED_ERROR_MAX_BYTES: usize = 1024;
@@ -414,6 +416,7 @@ fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result
     }
     let root = omp_home.join("init");
     ensure_private_dir(&root)?;
+    sweep_stale_init(&root);
     let fresh = root.join(random_hex8().map_err(|e| fail(e.to_string()))?);
     harkroom_os::privfs::create_dir_private(&fresh).map_err(|e| fail(e.to_string()))?;
     let done = git_init(&fresh, path_env).map_err(&fail).and_then(|()| {
@@ -422,6 +425,16 @@ fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result
     });
     let _ = fs::remove_dir_all(&fresh);
     done
+}
+
+/// 만들다 죽은 러너가 남긴 폴더를 치운다. 만드는 일은 `GIT_INIT_TIMEOUT` 안에 끝나므로 한 시간 지난 것은 주인이 없다.
+fn sweep_stale_init(root: &Path) {
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        let age = e.metadata().and_then(|m| m.modified()).ok();
+        if age.and_then(|t| t.elapsed().ok()) > Some(INIT_STALE) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// `git init -q --template= <dir>` — env 는 PATH 만, 출력은 버린다, 시한을 넘기면 죽인다.
