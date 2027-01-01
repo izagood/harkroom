@@ -509,7 +509,13 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 return Err("grok API 키 연결은 터미널로 열 수 없다".to_string());
             }
             g.ensure(&g.home, Path::new(&rec.workspace_dir), None)
-                .map_err(|_| "grok 홈을 맞추지 못했다".to_string())?;
+                .map_err(|e| {
+                    if e == crate::grok_home::PROJECT_CONFIG_CODE {
+                        crate::grok_home::PROJECT_CONFIG_NOTICE.to_string()
+                    } else {
+                        "grok 홈을 맞추지 못했다".to_string()
+                    }
+                })?;
             Some(g.home)
         } else {
             None
