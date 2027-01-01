@@ -431,6 +431,7 @@ TESTS=(
   turn_settle
   turn_cancel
   cancel_requester
+  terminal_boot
   health
   scheduled
   stale
@@ -632,6 +633,7 @@ TESTS=(
   runner_device
   switch_value
   switch_trial
+  switch_card
   use_grant_schema
   use_grant_revoke
   use_grant_write
