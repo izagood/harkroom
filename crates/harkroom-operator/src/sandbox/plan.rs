@@ -73,6 +73,8 @@ pub struct Plan {
     pub limits: Limits,
     tools: Vec<PathBuf>,
     env: Vec<(String, String)>,
+    /// 작업 폴더를 경로로 묶는가. 아니면 띄우는 쪽이 연 폴더를 준다.
+    by_path: bool,
 }
 
 /// 링크를 푼 절대 경로인가.
@@ -120,7 +122,23 @@ impl Plan {
             limits: Limits::here().map_err(|_| PlanError::Memory)?,
             tools: tools.to_vec(),
             env: env.to_vec(),
+            by_path: true,
         })
+    }
+
+    /// 하크룸이 스스로 읽기만 하는 상자. 작업 폴더는 띄우는 쪽이 연 것으로 묶고, 환경 변수는 여기 적힌 것만 든다.
+    pub(super) fn reading(
+        workspace: &Path,
+        home: &Path,
+        env: &[(&str, &str)],
+    ) -> Result<Self, PlanError> {
+        let mut p = Self::new(workspace, home, true, &[], &[])?;
+        p.env = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        p.by_path = false;
+        Ok(p)
     }
 
     /// 명령이 시작할 폴더. 작업 폴더 안이어야 한다.
@@ -183,12 +201,14 @@ impl Plan {
         for t in self.tools.iter().filter(|t| !t.starts_with("/usr")) {
             a.push(&[&"--ro-bind", t, t]);
         }
-        let bind = if self.read_only {
-            "--ro-bind"
-        } else {
-            "--bind"
-        };
-        a.push(&[&bind, &self.workspace, &self.workspace]);
+        if self.by_path {
+            let bind = if self.read_only {
+                "--ro-bind"
+            } else {
+                "--bind"
+            };
+            a.push(&[&bind, &self.workspace, &self.workspace]);
+        }
         for (k, v) in [
             ("HOME", HOME),
             ("USER", "box"),

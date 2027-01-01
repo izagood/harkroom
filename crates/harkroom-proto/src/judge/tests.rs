@@ -10,6 +10,24 @@ fn role(n: u8) -> Value {
     json!({ "id": uid(n), "version": 1 })
 }
 
+fn ask() -> Ask {
+    Ask {
+        act: Act::Shell(ShellAct { line: "x".into() }),
+        place: "/work/app".into(),
+        turn_dir: "/work".into(),
+        lane: Lane {
+            harness: "h".into(),
+            credential: Credential::ApiKey,
+            mode: Mode::Auto,
+        },
+        can: Can {
+            backstop: Backstop::Box,
+            wait_secs: 0,
+            rewrite: true,
+        },
+    }
+}
+
 /// 사람이 곧장 시킨 일.
 fn work_facts() -> Value {
     json!({
@@ -139,7 +157,7 @@ fn root_judged_role_and_handed_roles_are_kept_apart() {
     assert_eq!(handed, [uid(10), uid(11)]);
 
     // 기록에도 셋이 따로 남는다.
-    let out = serde_json::to_value(Allow::asked(a, Doors::none()).unwrap()).unwrap();
+    let out = serde_json::to_value(Allow::asked(a, Doors::none(), &ask()).unwrap()).unwrap();
     assert_eq!(out["basis"]["root"]["id"], uid(2));
     assert_eq!(out["basis"]["judgedRole"]["id"], uid(12));
     assert_eq!(out["basis"]["handed"]["roles"][0]["id"], uid(10));
@@ -256,7 +274,7 @@ fn unrecorded_root_is_treated_as_having_outside_text() {
     // 서버가 「없음」이라고 적었어도 믿지 않는다.
     assert_eq!(a.outside(), Outside::Unknown);
     assert_eq!(
-        Allow::asked(a, doors(json!([host("new")]))),
+        Allow::asked(a, doors(json!([host("new")])), &ask()),
         Err(NeedsCard::NewHostWithOutside)
     );
 
@@ -274,7 +292,7 @@ fn unrecorded_root_is_treated_as_having_outside_text() {
 fn unknown_outside_answers_the_same_as_yes() {
     let answer = |outside: &str, seen: &str| {
         let a = asked(with(role_facts(), "outside", json!(outside))).unwrap();
-        Allow::asked(a, doors(json!([host(seen)]))).err()
+        Allow::asked(a, doors(json!([host(seen)])), &ask()).err()
     };
     for seen in ["registry", "read_known", "new", "never heard"] {
         let yes = answer("yes", seen);
@@ -335,7 +353,7 @@ fn connection_opens_only_when_everything_is_known() {
             for risk in ["by_person", "not_chosen", "?"] {
                 let d = doors(json!([conn(view, access, risk)]));
                 let a = asked(work_facts()).unwrap();
-                match Allow::asked(a, d) {
+                match Allow::asked(a, d, &ask()) {
                     Ok(_) => open.push(format!("{view} {access} {risk}")),
                     Err(e) => assert_eq!(e, NeedsCard::Connection),
                 }
@@ -621,11 +639,11 @@ fn unknown_doors_are_refused() {
 fn secret_opens_only_with_a_card() {
     let d = doors(json!([secret()]));
     assert_eq!(
-        Allow::asked(asked(work_facts()).unwrap(), d.clone()),
+        Allow::asked(asked(work_facts()).unwrap(), d.clone(), &ask()),
         Err(NeedsCard::Secret)
     );
     let a = approval(json!({ "kind": "doors", "doors": [secret()] })).unwrap();
-    let allow = Allow::approved(a);
+    let allow = Allow::approved(a, &ask());
     assert_eq!(allow.reach().doors(), &d);
     assert_eq!(allow.reach().pin(), &Pin::None);
 }
@@ -634,9 +652,9 @@ fn secret_opens_only_with_a_card() {
 fn bases_that_do_not_name_doors_open_none() {
     let line = serde_json::from_value(json!({ "id": uid(50) })).unwrap();
     for allow in [
-        Allow::approved(approval(json!({ "kind": "box" })).unwrap()),
-        Allow::mandated(line),
-        Allow::policy(PolicyLine::TurnDirWrite),
+        Allow::approved(approval(json!({ "kind": "box" })).unwrap(), &ask()),
+        Allow::mandated(line, &ask()),
+        Allow::policy(PolicyLine::TurnDirWrite, &ask()),
     ] {
         assert!(allow.reach().doors().is_empty(), "{allow:?}");
         assert_eq!(allow.reach().pin(), &Pin::None, "{allow:?}");
@@ -662,7 +680,7 @@ fn unknown_approval_scope_is_refused() {
 #[test]
 fn approved_command_opens_nothing_by_default() {
     let a = approval(json!({ "kind": "command", "pin": pin() })).unwrap();
-    let allow = Allow::approved(a);
+    let allow = Allow::approved(a, &ask());
     assert!(allow.reach().doors().is_empty());
     let Pin::Pinned(p) = allow.reach().pin() else {
         panic!("not pinned");

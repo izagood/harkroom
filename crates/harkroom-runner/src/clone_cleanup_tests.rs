@@ -369,3 +369,36 @@ fn a_half_removed_folder_is_finished_later() {
     fs::create_dir_all(f.base.join("harkroom-a-11111111-git.removing/x")).unwrap();
     f.deletes();
 }
+
+/// 샌드박스로 읽는 기기에서 못 읽으면 남긴다. 진짜 오퍼레이터가 있으면 그것으로도 본다(`HARKROOM_TEST_OPERATOR`).
+#[cfg(unix)]
+#[test]
+fn clones_are_inspected_through_the_operator_where_boxes_are_used() {
+    use crate::box_git::FORCED;
+    let f = fx("boxed");
+    FORCED.set(Some("/dev/null".into()));
+    assert!(inspect(&f.root, &f.refs, LIMIT).is_err());
+    if let Some(p) = std::env::var_os("HARKROOM_TEST_OPERATOR") {
+        FORCED.set(Some(p.into()));
+        assert_eq!(inspect(&f.root, &f.refs, LIMIT), Ok(()));
+        let clean = crate::workdir_mark::mark(std::slice::from_ref(&f.root));
+        fs::write(f.root.join("new"), "x").unwrap();
+        assert_eq!(
+            inspect(&f.root, &f.refs, LIMIT),
+            Err("커밋하지 않은 변경이 있다")
+        );
+        let dirty = crate::workdir_mark::mark(std::slice::from_ref(&f.root));
+        FORCED.set(None);
+        assert_eq!(
+            dirty,
+            crate::workdir_mark::mark(std::slice::from_ref(&f.root))
+        );
+        assert!(clean.is_some() && clean != dirty);
+        fs::remove_file(f.root.join("new")).unwrap();
+        assert_eq!(
+            clean,
+            crate::workdir_mark::mark(std::slice::from_ref(&f.root))
+        );
+    }
+    FORCED.set(None);
+}

@@ -783,6 +783,7 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
     let store = maker.store();
     let (send_c, ws_store, del_store) =
         (Arc::clone(clients), Arc::clone(&store), Arc::clone(&store));
+    harkroom_runner::box_git::install(cfg.operator_bin.clone().into());
     // N2 — 작업 폴더 지문의 범위: 그 턴이 실제로 쓰는 작업 폴더 + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
     harkroom_runner::workdir_mark::install(maker.mark_resolver());
     let (del_root, del_base) = (accounts_root.clone(), base.clone());
