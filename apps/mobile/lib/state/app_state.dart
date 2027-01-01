@@ -3580,6 +3580,12 @@ class AppState extends ChangeNotifier {
     return _decideLoads[key] ?? DecideLoad.none;
   }
 
+  /// 답이 있고, 누름이 거절된 뒤라면 그 뒤에 새로 받은 것이다.
+  bool decideFresh(String agentId, String channelId, {String? requestId}) {
+    final key = _decideKey(agentId, channelId, requestId);
+    return decideChecks.containsKey(key) && !_decideDoubt.contains(key);
+  }
+
   /// 다시 묻고 그 답을 준다. 못 받으면 null. 늦게 온 옛 답은 버린다.
   /// 뒤에서 다시 묻다(앱으로 돌아옴·카드 바뀜) 실패하면 앞 답을 그대로 둔다 — 판정은 누를 때 서버가 한다. [doubt] 는 누름이 거절된 뒤다.
   Future<DecideCheck?> recheckDecide(String agentId, String channelId, {String? requestId, bool doubt = false}) async {
