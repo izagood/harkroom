@@ -2842,6 +2842,9 @@ class StringsKo implements Strings {
   String runDeviceVia(String names) => ' · 돌게 만든 연결: $names';
 
   @override
+  String runDeviceNamed(String kind, String name) => '$kind 「$name」';
+
+  @override
   Map<String, String> get runDeviceConnection => const {'pool': '구독', 'key': 'API 키', 'local': '기기 로그인'};
 
   @override

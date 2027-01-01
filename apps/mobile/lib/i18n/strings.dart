@@ -1986,6 +1986,7 @@ abstract class Strings {
 
   /// 새 기기 알림의 연결 조각과 종류 이름. 데스크톱 `runDevice.via`·`execCred.kind.*` 와 같다.
   String runDeviceVia(String names);
+  String runDeviceNamed(String kind, String name);
   Map<String, String> get runDeviceConnection;
 
   /// 턴에 지정한 연결의 이름(따옴표째) · 지정한 뒤 지워진 연결. 데스크톱 `credRoute.pickNamed`·`credRoute.pickUnnamed` 와 같다.

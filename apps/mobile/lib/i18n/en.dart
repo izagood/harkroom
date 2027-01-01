@@ -2839,6 +2839,9 @@ class StringsEn implements Strings {
   String runDeviceVia(String names) => ' · Connections that run it there: $names';
 
   @override
+  String runDeviceNamed(String kind, String name) => '$kind “$name”';
+
+  @override
   Map<String, String> get runDeviceConnection => const {'pool': 'Subscription', 'key': 'API key', 'local': 'Device login'};
 
   @override

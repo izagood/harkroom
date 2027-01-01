@@ -282,7 +282,9 @@ String runDeviceVia(MessageRow message, Strings t) {
     final kind = c is Map ? t.runDeviceConnection[c['kind']] : null;
     final name = c is Map ? c['name'] : null;
     if (kind == null || (name != null && _routeText(name) == null)) return '';
-    names.add(name == null ? kind : '$kind ${_routeText(name)}');
+    // AI 도구 이름은 종류와 이름이 같은 연결이 또 있을 때만 서버가 싣는다.
+    final tool = _routeText((c as Map)['tool']);
+    names.add((name == null ? kind : t.runDeviceNamed(kind, _routeText(name)!)) + (tool == null ? '' : ' ($tool)'));
   }
   return t.runDeviceVia(names.join(', '));
 }

@@ -81,12 +81,12 @@ pub const SECRETS_SQL: &str = "select s.name, bool_or(s.owner_account_id = $3::u
         and (g.operator_id = o.id or (g.operator_id is null and s.owner_account_id = o.owner_account_id)) \
       group by s.name order by s.name";
 
-/// 에이전트(`$1`)가 기기(`$2`)에서 돌 수 있는 근거인 연결 — (종류, 이름, 풀 이름). 연결을 정하지 않은 에이전트는 0줄이다.
+/// 에이전트(`$1`)가 기기(`$2`)에서 돌 수 있는 근거인 연결 — (종류, 이름, 풀 이름, AI 도구). AI 도구는 하나로 정해진 연결만 있다. 연결을 정하지 않은 에이전트는 0줄이다.
 pub const CONNECTIONS_SQL: &str = concat!(
     super::run_device::run_device_ctes!("a.id = $1::uuid"),
-    " select distinct c.kind, c.name, c.pool_name \
+    " select distinct c.kind, c.name, c.pool_name, case when cardinality(c.harnesses) = 1 then c.harnesses[1] end \
         from basis b join exec_credential c on c.id = b.cred_id \
-       where b.operator_id = $2::uuid and b.awake order by 1, 2, 3"
+       where b.operator_id = $2::uuid and b.awake order by 1, 2, 3, 4"
 );
 
 static POST: OnceLock<PostState> = OnceLock::new();
@@ -182,6 +182,9 @@ fn plain(s: &str) -> String {
 pub struct Connection {
     pub kind: String,
     pub name: Option<String>,
+    /// AI 도구의 이름 — 종류와 이름만으로는 갈리지 않는 연결에만 있다([`tell_apart`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 /// 연결을 「쓰는 차례」 화면과 같은 이름으로 부른다(순수, 데스크톱 `lib/execLineName.ts`). 서버가 지은 이름이면 풀 이름이나 주소로 바꾸고,
@@ -209,7 +212,37 @@ pub fn connection(kind: &str, name: &str, pool: Option<&str>) -> Connection {
     Connection {
         kind: kind.to_owned(),
         name: shown.map(plain).filter(|n| !n.is_empty()),
+        tool: None,
     }
+}
+
+/// AI 도구를 「쓰는 차례」의 칩과 같은 이름으로 부른다(데스크톱 `serviceName`). 상표라 번역하지 않는다.
+fn tool_name(harness: &str) -> String {
+    match harness {
+        "claude-code" => "Claude".to_owned(),
+        "codex" => "ChatGPT".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "kilo" => "Kilo".to_owned(),
+        "pi" => "Pi".to_owned(),
+        "omp" => "OMP".to_owned(),
+        other => plain(other),
+    }
+}
+
+/// 종류와 이름이 같고 AI 도구가 다른 연결이 또 있으면 AI 도구 이름을 붙인다(순수). 나머지는 그대로다.
+pub fn tell_apart(connections: Vec<(Connection, Option<String>)>) -> Vec<Connection> {
+    connections
+        .iter()
+        .map(|(c, harness)| {
+            let twin = connections
+                .iter()
+                .any(|(o, h)| o.kind == c.kind && o.name == c.name && h != harness);
+            Connection {
+                tool: harness.as_deref().filter(|_| twin).map(tool_name),
+                ..c.clone()
+            }
+        })
+        .collect()
 }
 
 /// 본문의 연결 조각 — 적을 연결이 없으면 빈 글이다.
@@ -225,9 +258,13 @@ fn via(connections: &[Connection]) -> String {
                 "key" => "API 키",
                 _ => "기기 로그인",
             };
-            c.name
-                .as_ref()
-                .map_or_else(|| kind.to_owned(), |n| format!("{kind} {n}"))
+            let name = c.name.as_ref().map(|n| format!(" 「{n}」"));
+            let tool = c.tool.as_ref().map(|t| format!(" ({t})"));
+            format!(
+                "{kind}{}{}",
+                name.unwrap_or_default(),
+                tool.unwrap_or_default()
+            )
         })
         .collect();
     format!(" · 돌게 만든 연결: {}", all.join(", "))
@@ -329,15 +366,17 @@ pub async fn check(post: &PostState, agent: &str) -> sqlx::Result<()> {
                 .bind(owner)
                 .fetch_all(&mut *held)
                 .await?;
-            let through: Vec<(String, String, Option<String>)> = sqlx::query_as(CONNECTIONS_SQL)
-                .bind(agent)
-                .bind(device)
-                .fetch_all(&mut *held)
-                .await?;
-            let through: Vec<Connection> = through
-                .iter()
-                .map(|(kind, name, pool)| connection(kind, name, pool.as_deref()))
+            let through: Vec<(String, String, Option<String>, Option<String>)> =
+                sqlx::query_as(CONNECTIONS_SQL)
+                    .bind(agent)
+                    .bind(device)
+                    .fetch_all(&mut *held)
+                    .await?;
+            let through = through
+                .into_iter()
+                .map(|(kind, name, pool, tool)| (connection(&kind, &name, pool.as_deref()), tool))
                 .collect();
+            let through = tell_apart(through);
             let others = opens.iter().filter(|(_, mine)| !mine).count();
             let mine: Vec<String> = opens
                 .into_iter()
@@ -493,10 +532,27 @@ mod tests {
             connection("local", "claude-code login 60797c", None),
         ];
         let (body, meta) = notice_line("id", "bot", "op", "mac", &all, &[], 0);
-        assert!(body.contains("돌 수 있다 · 돌게 만든 연결: 구독 work, 기기 로그인 · 그 기기"));
+        assert!(body.contains("돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기"));
         assert_eq!(
             meta["runDevice"]["connections"],
             json!([{ "kind": "pool", "name": "work" }, { "kind": "local", "name": null }])
+        );
+        // 종류와 이름이 같고 AI 도구가 다를 때만 AI 도구 이름을 붙인다.
+        let pool = |name: &str, tool: &str| (connection("pool", name, None), Some(tool.to_owned()));
+        let all = tell_apart(vec![
+            pool("default", "claude-code"),
+            pool("default", "codex"),
+            pool("work", "codex"),
+            pool("same", "codex"),
+            pool("same", "codex"),
+        ]);
+        let (body, meta) = notice_line("id", "bot", "op", "mac", &all, &[], 0);
+        assert!(body.contains(
+            "연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 구독 「work」, 구독 「same」, 구독 「same」 ·"
+        ));
+        assert_eq!(
+            meta["runDevice"]["connections"][1],
+            json!({ "kind": "pool", "name": "default", "tool": "ChatGPT" })
         );
         // 연결을 정하지 않은 에이전트면 그 말이 없다.
         let (body, _) = notice_line("id", "bot", "op", "mac", &[], &[], 0);

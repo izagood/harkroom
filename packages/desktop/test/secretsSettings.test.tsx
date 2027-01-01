@@ -424,14 +424,15 @@ describe('정지된 부여 다시 허락', () => {
     expect(within(dlg).queryByTestId('secret-reapprove-default-differs')).toBeNull();
   });
 
-  it('새 기본 기기의 이름을 못 찾으면 「다른 기기」라고 말한다', async () => {
+  it('새 기본 기기의 이름을 못 찾으면 이름 없이 말한다', async () => {
     setup({ ...machines, listAgents: vi.fn(async () => [{ id: 'agent-1', assignment: { agentId: 'agent-1', operatorId: 'op-9' } }]),
       listSecretGrants: vi.fn(async () => [paused()]) });
     render(<SecretsSettings />);
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    expect((await within(dlg).findByTestId('secret-reapprove-default-differs')).textContent).toContain('지금 기본 기기인 다른 기기에서는');
+    expect((await within(dlg).findByTestId('secret-reapprove-default-differs')).textContent)
+      .toBe('지금 기본 기기에서는 이 허락으로 비밀을 받지 못한다. 거기서도 쓰려면 [거두기]를 누르고 다시 준다.');
   });
 
   it('더한 기기를 빼서 멈춘 줄은 까닭을 코드가 아니라 말로 보인다', async () => {

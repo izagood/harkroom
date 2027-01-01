@@ -121,8 +121,10 @@ void main() {
       extra: {'runDevice': {'connections': connections}},
     );
     final both = [{'kind': 'pool', 'name': 'work'}, {'kind': 'local', 'name': null}];
-    expect(systemText(line('added', {}, both), accounts, ko), contains('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 work, 기기 로그인 · 그 기기에서'));
-    expect(systemText(line('added', {}, both), accounts, en), contains('“mac” · Connections that run it there: Subscription work, Device login · No secrets'));
+    expect(systemText(line('added', {}, both), accounts, ko), contains('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기에서'));
+    expect(systemText(line('added', {}, both), accounts, en), contains('“mac” · Connections that run it there: Subscription “work”, Device login · No secrets'));
+    final twins = [{'kind': 'pool', 'name': 'default', 'tool': 'Claude'}, {'kind': 'pool', 'name': 'default', 'tool': 'ChatGPT'}, {'kind': 'local', 'name': null, 'tool': 'Claude'}];
+    expect(systemText(line('added', {}, twins), accounts, ko), contains('연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 기기 로그인 (Claude) ·'));
     for (final bad in [null, <Object>[], [{'kind': 'other', 'name': 'x'}], [{'kind': 'pool', 'name': 7}], [null]]) {
       expect(systemText(line('added', {}, bad), accounts, ko), contains('「mac」에서도 돌 수 있다 · 그 기기에서'));
     }

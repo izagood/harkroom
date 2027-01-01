@@ -200,7 +200,7 @@ export function LineModelRow({ agentId, row, name, harness, options, agentDefaul
   };
   return (
     <div data-testid={`line-model-${row.id}`} role="group" aria-label={t('lineModel.group', { name })}
-      className="basis-full space-y-1 rounded-row bg-surface-sunken px-3 py-2">
+      className={`basis-full space-y-1 rounded-row bg-surface-sunken px-3 py-2 ${inCard ? 'not-first:mt-2' : ''}`}>
       {missing}
       <LineModelFields name={name} model={model} effort={effort} models={models} emptyLabel={unset ? empty : undefined} disabled={saving}
         onModel={(v) => { setModel(v); setNote(null); }} onEffort={(v) => { setEffort(v); setNote(null); }} />

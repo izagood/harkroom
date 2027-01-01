@@ -45,8 +45,10 @@ describe('systemText', () => {
       kind: 'system', meta: { runDevice: { connections }, i18n: { key: `system.runDevice.${key}`, args: { agentId: 'a1', operatorName: 'mac', ...more } } },
     }) as Pick<MessageRow, 'kind' | 'meta'>;
     const both = [{ kind: 'pool', name: 'work' }, { kind: 'local', name: null }];
-    expect(systemText(line('added', {}, both), accounts, tKo)).toContain('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 work, 기기 로그인 · 그 기기에서');
-    expect(systemText(line('added', {}, both), accounts, tEn)).toContain('“mac” · Connections that run it there: Subscription work, Device login · No secrets');
+    expect(systemText(line('added', {}, both), accounts, tKo)).toContain('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기에서');
+    expect(systemText(line('added', {}, both), accounts, tEn)).toContain('“mac” · Connections that run it there: Subscription “work”, Device login · No secrets');
+    const twins = [{ kind: 'pool', name: 'default', tool: 'Claude' }, { kind: 'pool', name: 'default', tool: 'ChatGPT' }, { kind: 'local', name: null, tool: 'Claude' }];
+    expect(systemText(line('added', {}, twins), accounts, tKo)).toContain('연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 기기 로그인 (Claude) ·');
     // 옛 줄이거나 모양이 틀리면 그 말만 뺀다.
     for (const bad of [undefined, [], [{ kind: 'other', name: 'x' }], [{ kind: 'pool', name: 7 }], [null]]) {
       expect(systemText(line('added', {}, bad), accounts, tKo)).toContain('「mac」에서도 돌 수 있다 · 그 기기에서');

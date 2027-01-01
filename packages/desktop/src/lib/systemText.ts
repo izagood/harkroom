@@ -240,12 +240,14 @@ function runDeviceVia(message: Pick<MessageRow, 'meta'>, t: Translate): string {
   const list = tag?.connections;
   if (!Array.isArray(list) || list.length === 0 || list.length > VIA_MAX) return '';
   const names: string[] = [];
-  for (const c of list as ({ kind?: unknown; name?: unknown } | null)[]) {
+  for (const c of list as ({ kind?: unknown; name?: unknown; tool?: unknown } | null)[]) {
     if (typeof c?.kind !== 'string' || !Object.hasOwn(CONNECTION_KIND, c.kind)) return '';
     const kind = t(CONNECTION_KIND[c.kind]!);
     const name = routeText(c.name);
     if (c.name !== null && name === null) return '';
-    names.push(name === null ? kind : `${kind} ${name}`);
+    // AI 도구 이름은 종류와 이름이 같은 연결이 또 있을 때만 서버가 싣는다.
+    const tool = routeText(c.tool);
+    names.push((name === null ? kind : t('runDevice.named', { kind, name })) + (tool ? ` (${tool})` : ''));
   }
   return t('runDevice.via', { names: names.join(', ') });
 }

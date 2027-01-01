@@ -1063,7 +1063,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
   // 읽는 동안은 「…」 — 「처음에 준 기기」가 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
   const machineName = machine === null ? '…' : machine.op?.name ?? t('secrets.reapproveMachineUnknown');
   const otherDefault = machine && grant.operatorId && defaultId && defaultId !== grant.operatorId
-    ? machine.ops.find((o) => o.id === defaultId)?.name ?? t('secrets.machineOther') : null;
+    ? machine.ops.find((o) => o.id === defaultId)?.name ?? '' : null;
   const [pre, post] = (grant.operatorId
     ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
@@ -1095,8 +1095,8 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
             </>
           )}
         </p>
-        {otherDefault && (
-          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</p>
+        {otherDefault !== null && (
+          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{otherDefault ? t('secrets.reapproveDefaultDiffers', { machine: otherDefault }) : t('secrets.reapproveDefaultDiffersUnknown')}</p>
         )}
       </div>
       <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>
