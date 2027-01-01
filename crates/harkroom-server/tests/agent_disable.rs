@@ -1216,6 +1216,41 @@ async fn undo_meanwhile_wins_over_a_rest() {
     }
 }
 
+/// 쉬게 하기·되돌리기 요청이 저장한 뒤에 끊겨도 기기에 보내는 데까지 간다.
+#[tokio::test]
+async fn rest_and_undo_finish_after_the_request_is_dropped() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let bot = &w.agents[0];
+    let (mut w1, _) = hello(&w.base, &w.ops[0].1).await;
+    let (mut w2, _) = hello(&w.base, &w.ops[1].1).await;
+
+    for (path, want) in [("stop", "unassign"), ("stop/undo", "assign")] {
+        // 저장과 감사는 지나가고, 받을 기기를 읽는 자리에서 선다.
+        let hold = lock(
+            pool,
+            "lock table agent_operator_allow in access exclusive mode",
+        )
+        .await;
+        let (base, sess) = (w.base.clone(), w.sess.clone());
+        let path = format!("/accounts/agents/{bot}/{path}");
+        let call =
+            tokio::spawn(async move { req(&base, Method::POST, &path, Some(&sess), "").await });
+        wait_true(pool, WAITING, "agent_operator_allow").await;
+        call.abort();
+        let _ = call.await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        hold.rollback().await.unwrap();
+        for (name, ws) in [("배정된 기기", &mut w1), ("더한 기기", &mut w2)] {
+            let f = quiet(ws).await;
+            let last = f.iter().rev().find(|x| x["agentId"] == json!(bot));
+            let last = last.unwrap_or_else(|| panic!("{name}, {want}: 아무것도 안 옴"));
+            assert_eq!(last["type"], json!(want), "{name}: {f:?}");
+        }
+    }
+}
+
 /// 정의를 보낸 뒤의 읽기가 한 번 실패해도 묶음 끝은 나간다. 다시 해 보는 사이 기기가 다시 붙었으면 옛 묶음을 새 연결에 보내지 않는다.
 #[tokio::test]
 async fn resync_retries_reads_after_the_definitions() {
