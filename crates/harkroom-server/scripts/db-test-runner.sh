@@ -49,7 +49,9 @@ export HARKROOM_TEST_DATABASE_URL="$base/$db"
 table="$(grants_for "$name")"
 if [ -n "$table" ]; then
   role="rw_${name:0:40}_${suffix}"
-  admin -c "create role \"$role\" login password '$role' nosuperuser nocreatedb nocreaterole nobypassrls connection limit 8" \
+  # 한도는 sqlx 풀 기본 최대(10)보다 크게 둔다 — 그보다 작으면 동시에 쓰는 시험이 가끔 한도에 걸리고, sqlx 는 새 연결만 다시 시도하다 시한에 끝난다.
+  # 시험 하나가 최대 22(관리자 풀 10 + 쓰기 12), 넷이 같이 돌아(`.config/nextest.toml`) 88 — Postgres 기본 `max_connections` 100 안이다.
+  admin -c "create role \"$role\" login password '$role' nosuperuser nocreatedb nocreaterole nobypassrls connection limit 12" \
     -c "grant pg_read_all_data to \"$role\""
   arr="${table}[@]"
   sql=""

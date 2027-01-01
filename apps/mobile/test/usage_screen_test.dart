@@ -407,10 +407,10 @@ void main() {
       expect(inBand('blind', 'blind 사용량을 읽지 못함'), findsOneWidget);
       expect(inBand('part', '계정 1개를 새로 읽지 못함'), findsOneWidget);
       expect(_says('5대 중 2대'), findsOneWidget);
-      expect(_says('Behind  새로 읽지 못함'), findsOneWidget);
+      expect(_says('Behind  새로\u00a0읽지\u00a0못함'), findsOneWidget);
       expect(_says('옛 값  11:20'), findsOneWidget);
       expect(_says('11:20 값'), findsNothing, reason: '「옛 값」이 적은 시각을 앞에서 또 적지 않는다');
-      expect(_says('Acc-blind  새로 읽지 못함 · 13:51 값'), findsOneWidget);
+      expect(_says('Acc-blind  새로\u00a0읽지\u00a0못함 · 13:51 값'), findsOneWidget);
       expect(_says('✕ quiet'), findsOneWidget);
       expect(_says('✕ part'), findsNothing, reason: '일부만 못 읽은 기기의 연결 머리에는 표시하지 않는다');
       expect(find.byKey(const Key('usage-band-mac')), findsNothing);

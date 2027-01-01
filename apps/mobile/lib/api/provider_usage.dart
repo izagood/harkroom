@@ -41,7 +41,8 @@ class UsageLimit {
     final o = _map(v);
     final pct = o?['usedPercent'];
     if (o == null || pct is! num || !pct.isFinite) return null;
-    final model = _text(o['label']);
+    // 오퍼레이터가 `Fable weekly` 꼴로 보낸다. 「주간」은 화면의 문구가 붙인다.
+    final model = _text(o['label'])?.replaceFirst(RegExp(r' weekly$'), '');
     if (kind == UsageLimitKind.model && model == null) return null;
     return UsageLimit(
       kind: kind,

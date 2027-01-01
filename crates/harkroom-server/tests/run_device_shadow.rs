@@ -1404,3 +1404,55 @@ async fn the_owner_hears_once_about_a_mixed_device() {
     assert_eq!(got.len(), 2);
     assert!(got[1].2.contains("mdn-next"));
 }
+
+/// 박동이 잇달아 와도 확인은 하나만 돈다. 미룬 기기는 간격을 두고 다시 본다.
+#[tokio::test]
+async fn beats_do_not_pile_up_checks_of_a_mixed_device() {
+    use harkroom_server::core::mixed_device_notice::{check, enable, heard};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let me = human(&pool, "mdq-me").await;
+    let (a, b) = (
+        device(&pool, &me, "mdq-a").await,
+        device(&pool, &me, "mdq-b").await,
+    );
+    let st = PostState {
+        read: pool.clone(),
+        write: pool.clone(),
+        implicit_ok: true,
+    };
+    // 처음 한 번에만 생기는 것(연결 등)을 먼저 만들어 둔다.
+    assert!(!check(&st, &a).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    enable(st);
+    let tasks = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = tasks();
+    for _ in 0..500 {
+        heard(&a);
+        heard(&b);
+    }
+    assert_eq!(tasks(), before + 1);
+    let idle = async || {
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if tasks() == before {
+                return;
+            }
+        }
+        panic!("확인이 끝나지 않는다: {before} -> {}", tasks());
+    };
+    idle().await;
+    // 방금 본 기기는 간격이 지나야 다시 보고, 그 사이 밀린 다른 기기는 본다.
+    heard(&a);
+    assert_eq!(tasks(), before);
+    heard(&b);
+    assert_eq!(tasks(), before + 1);
+    idle().await;
+}

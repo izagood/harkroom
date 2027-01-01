@@ -372,13 +372,14 @@ export function HarnessAccountsSection({ spec, page }: {
     const byName = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
     const groups = new Set(b.mine.flatMap((m) => groupOf(m) ?? []));
     const same = b.others.filter((o) => o.group !== null && groups.has(o.group));
-    // 「{기기}에만」은 이 기기에 계정이 있는 상자에서만 적는다. 번호가 없는 줄은 이 기기에 없다고 말할 수 없다.
-    const only = board!.here !== null && b.mine.length > 0;
+    // 이 기기에 계정이 있는 상자에서는 다른 기기의 줄에 늘 기기 이름을 적는다. 「에만」은 그 줄과 이 기기 계정의 번호를 모두 알 때만이다.
+    const sure = b.mine.every((m) => groupOf(m) !== null);
+    const mixed = board!.here !== null && b.mine.length > 0;
     const marks = new Map(b.others.flatMap((o): [UsageRow, RowMark][] => {
-      const mark = same.includes(o) ? 'same' : byName.marked.has(o) ? 'maybe' : only && o.group !== null ? 'only' : null;
+      const mark = same.includes(o) ? 'same' : byName.marked.has(o) ? 'maybe' : !mixed ? null : sure && o.group !== null ? 'only' : 'device';
       return mark ? [[o, mark]] : [];
     }));
-    return { ...b, byName, marks, counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
+    return { ...b, byName, marks, sure, counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
   }) ?? null;
   // 번호가 같은 줄은 열쇠가 같아 맨 위에서 저절로 한 번만 센다 — 이름으로 뺀 줄만 표시한다.
   const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
@@ -767,7 +768,7 @@ export function HarnessAccountsSection({ spec, page }: {
               return (
                 <UsageLine key={a.name} testId={`${tid}-account-${pool.name}-${a.name}`} {...v} status={status} now={board.now} here={board.here} busy={busy}
                   title={label} name={<span data-testid={`${tid}-account-label-${pool.name}-${a.name}`} className={teamTone(a)}>{label}</span>}
-                  side={[dup || !a.status.loggedIn || !a.status.email ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t)].filter(Boolean).join(' · ') || null}
+                  side={[dup || !a.status.loggedIn || !a.status.email ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t, undefined, box?.sure)].filter(Boolean).join(' · ') || null}
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
                   failure={localFailure(pu?.error)}
                   why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />

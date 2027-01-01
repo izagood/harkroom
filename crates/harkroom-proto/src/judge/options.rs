@@ -78,6 +78,37 @@ pub(super) fn full_names(words: &[Word], long: &[&str]) -> Vec<Word> {
     words.iter().map(full).collect()
 }
 
+/// 다른 프로그램이 채우는 자리를 적는 꼴. 셸이 채우는 자리처럼 읽히고, 줄에는 나오지 않는 글자가 들었다.
+pub(super) const ITEM: &str = "${\u{1}item}";
+/// 그 가운데 이 기기의 경로로 채우는 자리.
+pub(super) const FOUND: &str = "${\u{1}found}";
+
+/// `place` 가 든 낱말을 셸이 채우는 값처럼 읽히게 바꾼다.
+pub(super) fn fill(words: &[Word], place: &str, with: &str) -> Vec<Word> {
+    let full = |w: &Word| {
+        let mut w = w.clone();
+        if !place.is_empty() && w.text.contains(place) {
+            w.text = w.text.replace(place, with);
+            w.open = true;
+        }
+        w
+    };
+    words.iter().map(full).collect()
+}
+
+/// 셸이 채우지만 늘 이 기기의 경로인가.
+pub(super) fn is_here(value: &str) -> bool {
+    ["$PWD", "${PWD}", "$(pwd)", "`pwd`", FOUND]
+        .iter()
+        .filter_map(|here| value.strip_prefix(here))
+        .any(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// 줄에 옵션만 있나.
+pub(super) fn only_options(words: &[Word]) -> bool {
+    words.iter().all(|w| w.text.starts_with('-'))
+}
+
 /// 옵션과 이름 자리로 나눈 낱말들.
 pub(super) struct Args<'a> {
     pub names: Vec<&'a str>,
