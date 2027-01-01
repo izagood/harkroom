@@ -37,6 +37,7 @@
 use super::agent_exec_credential::{Chosen, Denial, Row, Source, judge};
 use super::cred_limit::Limit;
 use super::cred_line::Over;
+use super::run_pick::{self, Kind, TurnPick};
 
 /// 스위치 환경 변수.
 pub const SWITCH_ENV: &str = "HARKROOM_CRED_TIER";
@@ -170,6 +171,8 @@ pub enum Tier {
     Wait { t_star: i16 },
     /// 쓸 줄이 어느 단계에도 없다.
     Exhausted,
+    /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다 — 다른 줄로 넘기지 않는다([`super::run_pick`]).
+    Refused(Miss),
 }
 
 impl Tier {
@@ -178,6 +181,7 @@ impl Tier {
             Tier::Use { .. } => "use",
             Tier::Wait { .. } => "wait",
             Tier::Exhausted => "exhausted",
+            Tier::Refused(_) => "refused",
         }
     }
 }
@@ -309,6 +313,32 @@ pub fn pick_in(
     lease_channel: Option<&str>,
     harness: Option<&str>,
 ) -> (Tier, Option<Result<(), Miss>>) {
+    pick_ranked(rows, operator_id, lease_channel, harness, false)
+}
+
+/// 두 줄 가운데 먼저 쓸 것(순수) — `sub_first` 면 구독이 API 키보다 먼저고, 그다음은 점수다.
+fn ahead(
+    rows: &[TierRow],
+    sub_first: bool,
+    (i, s): (usize, f64),
+    best: Option<(usize, f64)>,
+) -> bool {
+    let sub = |i: usize| sub_first && Kind::of(&rows[i]) == Some(Kind::Subscription);
+    best.is_none_or(|(b, bs)| match (sub(i), sub(b)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => s > bs,
+    })
+}
+
+/// [`pick_in`] — `sub_first` 면 `T*` 안에서 구독을 API 키보다 먼저 본다. 단계는 그대로다.
+fn pick_ranked(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+    harness: Option<&str>,
+    sub_first: bool,
+) -> (Tier, Option<Result<(), Miss>>) {
     // `T*` 는 기기와 무관하게 정한다(security B1) — 이 기기 판정(`fit`)은 아래 고르기 반복에만 쓴다.
     let t_star = match t_star_of(rows, operator_id, lease_channel) {
         Some(Ok(t)) => t,
@@ -341,10 +371,10 @@ pub fn pick_in(
             continue;
         }
         let s = score(r);
-        if best.is_none_or(|(_, b)| s > b) {
+        if ahead(rows, sub_first, (i, s), best) {
             best = Some((i, s));
         }
-        if want && best_h.is_none_or(|(_, b)| s > b) {
+        if want && ahead(rows, sub_first, (i, s), best_h) {
             best_h = Some((i, s));
         }
     }
@@ -377,6 +407,7 @@ pub fn pick_in(
             .filter(|(i, r)| {
                 r.tier == t_star
                     && r.row.harness == last
+                    && (!sub_first || Kind::of(r) == Kind::of(&rows[bi]))
                     && fit[*i].is_some()
                     && r.here
                     && r.limited_here.is_none()
@@ -439,7 +470,7 @@ pub fn event(
             over.is_some(),
         ),
         Tier::Wait { t_star } => (None, Some(*t_star), false),
-        Tier::Exhausted => (None, None, false),
+        Tier::Exhausted | Tier::Refused(_) => (None, None, false),
     };
     super::measure::Event {
         kind: KIND_SHADOW,
@@ -947,22 +978,27 @@ pub fn guide_with_harness(
         Tier::Use {
             chosen, harness, ..
         } => Some((chosen, harness)),
-        Tier::Exhausted => None,
+        Tier::Exhausted | Tier::Refused(_) => None,
         Tier::Wait { t_star } => {
-            let mut best: Option<(Chosen, &str, f64)> = None;
+            let scope = wait_scope(rows, pref, operator_id, lease_channel);
+            let mut best: Option<(Chosen, &str, f64, bool)> = None;
             for r in rows {
-                if r.tier != t_star || !r.here || r.limited_here.is_some() {
+                if !scope.covers(r) || r.tier != t_star || !r.here || r.limited_here.is_some() {
                     continue;
                 }
                 let Some(c) = fits(r, operator_id, lease_channel) else {
                     continue;
                 };
                 let s = score(r);
-                if best.as_ref().is_none_or(|(_, _, b)| s > *b) {
-                    best = Some((c, r.row.harness.as_str(), s));
+                let sub = pref.sub_first && Kind::of(r) == Some(Kind::Subscription);
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, _, b, bsub)| (sub && !bsub) || (sub == *bsub && s > *b))
+                {
+                    best = Some((c, r.row.harness.as_str(), s, sub));
                 }
             }
-            best.map(|(c, h, _)| (c, h.to_owned()))
+            best.map(|(c, h, _, _)| (c, h.to_owned()))
         }
     }
 }
@@ -1047,6 +1083,58 @@ pub async fn mismatch_now(
     .await?
     .unwrap_or_default();
     Ok(mismatch_of(&rows, channel_id))
+}
+
+/// 실패 글에 적을, 턴에 지정한 줄을 못 쓰는 까닭. 살아 있는 지정이 없거나 지금은 쓸 수 있으면 `None`. 기기를 가리지 않는 물음이라 그 줄이
+/// 있던 기기의 한도(기기마다 다르다)는 표지를 따로 본다.
+pub async fn turn_miss_now(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    thread_root_id: &str,
+    channel_id: &str,
+) -> sqlx::Result<Option<Miss>> {
+    let multi = multi_of(mode(), harness_pick_enabled());
+    let mut c = pool.acquire().await?;
+    let pref = load_pref_or_none(&mut c, agent_id, thread_root_id, multi).await?;
+    let Some(turn) = pref.turn else {
+        return Ok(None);
+    };
+    let Some(id) = turn.credential_id else {
+        return Ok(Some(Miss::NotListed));
+    };
+    let rows = load_with(
+        &mut c,
+        agent_id,
+        thread_root_id,
+        NO_DEVICE,
+        channel_id,
+        multi,
+    )
+    .await?
+    .unwrap_or_default();
+    let Some(r) = rows.iter().find(|r| r.row.id.as_deref() == Some(&id)) else {
+        return Ok(Some(Miss::NotListed));
+    };
+    if r.misfit.is_some() {
+        return Ok(Some(Miss::Model));
+    }
+    if judged(r, device_of(r, NO_DEVICE), Some(channel_id)).is_none() {
+        return Ok(Some(Miss::NoHarness));
+    }
+    if r.anywhere {
+        return Ok(None);
+    }
+    let limited: bool = sqlx::query_scalar(
+        "select exists (select 1 from exec_credential_limit where credential_id = $1::uuid and until > now())",
+    )
+    .bind(&id)
+    .fetch_one(&mut *c)
+    .await?;
+    Ok(Some(if limited {
+        Miss::Limited
+    } else {
+        Miss::NotHere
+    }))
 }
 
 const NO_DEVICE: &str = "00000000-0000-0000-0000-000000000000";
@@ -1295,6 +1383,8 @@ pub enum StartupGuide {
     WaitOffDevice { t_star: i16 },
     /// 어느 단계도 못 쓴다 — 부르는 쪽이 정한 줄을 판정한 뒤 이 재료로 마무리한다([`settle_exhausted`]). 둘째 값은 줄 하네스 판인가.
     Exhausted(Vec<TierRow>, bool, String),
+    /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다 — 다른 줄을 판정하지 않는다.
+    Refused(Miss),
 }
 
 /// 기동 답의 채널 — 스레드 뿌리 글의 채널(임대 발급은 임대의 채널을 쓴다. 키 부여의 채널 조건이 같아야 둘이 맞는다).
@@ -1338,6 +1428,9 @@ pub async fn startup_guide(
     // H4 — 하네스는 줄 하네스 판(`multi`)에서만 싣는다. 아니면 늘 기본 하네스라 오퍼레이터의 정의 하네스와 같다(답 모양 그대로).
     if let Some((c, h)) = guide_with_harness(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::Line(c, multi.then_some(h))));
+    }
+    if let Tier::Refused(m) = pick_with(&rows, &pref, operator_id, Some(&channel)).0 {
+        return Ok(Some(StartupGuide::Refused(m)));
     }
     if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::WaitOffDevice { t_star }));
@@ -1398,11 +1491,20 @@ pub async fn threadless_guide(
 pub struct Pref {
     pub credential_id: Option<String>,
     pub harness: Option<String>,
+    /// 에이전트가 이 턴에 지정한 줄([`super::run_pick`]).
+    pub turn: Option<TurnPick>,
+    /// 사람이 정한 에이전트의 선호 종류.
+    pub kind: Option<Kind>,
+    /// 같은 단계 안에서 구독을 먼저 쓴다. 위 둘과 함께 스위치가 켜졌을 때만 참이다.
+    pub sub_first: bool,
 }
 
 impl Pref {
     pub fn is_empty(&self) -> bool {
-        self.credential_id.is_none() && self.harness.is_none()
+        self.credential_id.is_none()
+            && self.harness.is_none()
+            && self.turn.is_none()
+            && self.kind.is_none()
     }
 }
 
@@ -1445,6 +1547,14 @@ pub enum PrefOut {
     Hit,
     /// 선호를 못 써서 단계 규칙으로 골랐다.
     Miss(Miss),
+    /// 턴에 지정한 줄로 돈다.
+    TurnHit,
+    /// 턴에 지정한 줄을 못 써서 아래 차례로 골랐다.
+    TurnMiss(Miss),
+    /// 선호 종류의 줄로 돈다.
+    KindHit,
+    /// 선호 종류를 못 써서 단계 규칙으로 골랐다.
+    KindMiss(Miss),
 }
 
 /// 선호 ⓪(순수) — 선호에 맞는 줄 중 이 기기에서 지금 쓸 수 있고 바쁘지 않은 줄의 점수 1등. 없으면 까닭.
@@ -1516,7 +1626,6 @@ pub fn pick_with(
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> (Tier, PrefOut) {
-    let harness = pref.harness.as_deref();
     if pref.credential_id.is_some() {
         return match prefer(rows, pref, operator_id, lease_channel) {
             Ok(index) => {
@@ -1534,19 +1643,173 @@ pub fn pick_with(
                     PrefOut::Hit,
                 )
             }
-            Err(m) => (
-                pick_in(rows, operator_id, lease_channel, harness).0,
-                PrefOut::Miss(m),
-            ),
+            Err(m) => {
+                let (tier, out) = pick_below(rows, pref, operator_id, lease_channel);
+                // 칩이 빗나간 뒤에도 턴 지정이 정했으면 그쪽을 알린다.
+                let out = match out {
+                    PrefOut::TurnHit | PrefOut::TurnMiss(_) => out,
+                    _ => PrefOut::Miss(m),
+                };
+                (tier, out)
+            }
         };
     }
-    let (tier, h) = pick_in(rows, operator_id, lease_channel, harness);
+    pick_below(rows, pref, operator_id, lease_channel)
+}
+
+/// 칩 아래의 차례(순수) — 턴 지정 → 선호 종류 → 단계 규칙. 앞의 둘이 없으면 단계 규칙 그대로다.
+fn pick_below(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> (Tier, PrefOut) {
+    let Some(turn) = &pref.turn else {
+        return pick_kind(rows, pref, operator_id, lease_channel);
+    };
+    // 스레드 모델의 하네스는 보지 않는다 — 에이전트가 줄을 콕 집었고, 하네스는 그 줄의 것이다.
+    let asked = Pref {
+        credential_id: turn.credential_id.clone(),
+        ..Pref::default()
+    };
+    let miss = if asked.credential_id.is_none() {
+        Miss::NotListed
+    } else {
+        match prefer(rows, &asked, operator_id, lease_channel) {
+            Ok(index) => {
+                return (
+                    Tier::Use {
+                        index,
+                        chosen: fits(&rows[index], operator_id, lease_channel)
+                            .expect("prefer checked fit"),
+                        harness: rows[index].row.harness.clone(),
+                        t_star: rows[index].tier,
+                        over: None,
+                    },
+                    PrefOut::TurnHit,
+                );
+            }
+            Err(m) => m,
+        }
+    };
+    if !turn.required {
+        let (tier, _) = pick_kind(rows, pref, operator_id, lease_channel);
+        return (tier, PrefOut::TurnMiss(miss));
+    }
+    // 그 줄을 쓸 수 있는 기기가 켜져 있으면(이 기기의 자리가 찼을 때 포함) 그 자리를 기다린다.
+    let waits = rows.iter().find(|r| {
+        turn.credential_id.is_some()
+            && r.row.id == turn.credential_id
+            && r.anywhere
+            && fits_anywhere(r, operator_id, lease_channel).is_some()
+    });
+    let tier = match waits {
+        Some(r) => Tier::Wait { t_star: r.tier },
+        None => Tier::Refused(miss),
+    };
+    (tier, PrefOut::TurnMiss(miss))
+}
+
+/// 선호 종류의 줄만 놓고 단계 규칙으로 고른다(순수). 그 종류의 줄이 어디서도 못 쓰는 것이면 까닭 — 부르는 쪽이 전체에서 다시 고른다.
+/// 그 종류의 줄을 다른 기기만 쓸 수 있으면 단계 규칙처럼 기다린다.
+fn within_kind(
+    rows: &[TierRow],
+    kind: Kind,
+    harness: Option<&str>,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Result<Tier, Miss> {
+    let (at, sub): (Vec<usize>, Vec<TierRow>) = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| Kind::of(r) == Some(kind))
+        .map(|(i, r)| (i, r.clone()))
+        .unzip();
+    if sub.is_empty() {
+        return Err(Miss::NotListed);
+    }
+    match pick_ranked(&sub, operator_id, lease_channel, harness, false).0 {
+        Tier::Use {
+            index,
+            chosen,
+            harness,
+            t_star,
+            over,
+        } => Ok(Tier::Use {
+            index: at[index],
+            chosen,
+            harness,
+            t_star,
+            over,
+        }),
+        Tier::Exhausted if sub.iter().any(|r| r.limited_here.is_some()) => Err(Miss::Limited),
+        Tier::Exhausted if sub.iter().any(|r| r.misfit.is_some()) => Err(Miss::Model),
+        Tier::Exhausted => Err(Miss::NotHere),
+        t => Ok(t),
+    }
+}
+
+fn pick_kind(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> (Tier, PrefOut) {
+    let harness = pref.harness.as_deref();
+    let missed = match pref.kind {
+        None => None,
+        Some(k) => match within_kind(rows, k, harness, operator_id, lease_channel) {
+            Ok(t) => return (t, PrefOut::KindHit),
+            Err(m) => Some(m),
+        },
+    };
+    let (tier, h) = pick_ranked(rows, operator_id, lease_channel, harness, pref.sub_first);
+    if let Some(m) = missed {
+        return (tier, PrefOut::KindMiss(m));
+    }
     let out = match h {
         None => PrefOut::Unset,
         Some(Ok(())) => PrefOut::Hit,
         Some(Err(m)) => PrefOut::Miss(m),
     };
     (tier, out)
+}
+
+/// 기다림이 어느 줄을 기다리나(순수) — 「꼭 이 연결로」면 그 줄, 선호 종류를 쓸 수 있으면 그 종류, 아니면 그 단계의 모든 줄.
+enum WaitScope<'a> {
+    Line(Option<&'a str>),
+    Kind(Kind),
+    Any,
+}
+
+impl WaitScope<'_> {
+    fn covers(&self, r: &TierRow) -> bool {
+        match self {
+            WaitScope::Line(id) => r.row.id.as_deref() == *id,
+            WaitScope::Kind(k) => Kind::of(r) == Some(*k),
+            WaitScope::Any => true,
+        }
+    }
+}
+
+fn wait_scope<'a>(
+    rows: &[TierRow],
+    pref: &'a Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> WaitScope<'a> {
+    if let Some(t) = pref.turn.as_ref().filter(|t| t.required) {
+        return WaitScope::Line(t.credential_id.as_deref());
+    }
+    match pref.kind {
+        Some(k)
+            if within_kind(rows, k, pref.harness.as_deref(), operator_id, lease_channel)
+                .is_ok() =>
+        {
+            WaitScope::Kind(k)
+        }
+        _ => WaitScope::Any,
+    }
 }
 
 /// 선호를 읽는다. `turn` 고정은 선호가 아니다(D3). 하네스 선호는 하네스 집합 판(`multi`)에서만 본다 — 첫 하네스 하나로
@@ -1579,10 +1842,49 @@ pub async fn load_pref(
     } else {
         None
     };
+    // 꺼져 있으면 표를 읽지 않는다.
+    let sub_first = run_pick::on(agent_id);
+    let (turn, kind) = if sub_first {
+        load_run_pick(conn, agent_id, thread_root_id).await?
+    } else {
+        (None, None)
+    };
     Ok(Pref {
         credential_id,
         harness,
+        turn,
+        kind,
+        sub_first,
     })
+}
+
+/// 턴 지정과 선호 종류. 저장점을 따로 둔다 — 못 읽어도 사람이 스레드에 고른 연결은 남는다.
+async fn load_run_pick(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+) -> sqlx::Result<(Option<TurnPick>, Option<Kind>)> {
+    use sqlx::Connection as _;
+    let mut sp = conn.begin().await?;
+    let read = async {
+        let turn = run_pick::load_live(&mut sp, agent_id, thread_root_id).await?;
+        Ok::<_, sqlx::Error>((turn, run_pick::load_kind(&mut sp, agent_id).await?))
+    }
+    .await;
+    match read {
+        Ok(v) => {
+            sp.commit().await?;
+            Ok(v)
+        }
+        Err(e) => {
+            sp.rollback().await?;
+            eprintln!(
+                "front: turn credential pick read failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            Ok((None, None))
+        }
+    }
 }
 
 /// [`load_pref`] 를 안쪽 저장점에서 읽는다 — 읽기가 실패해도 바깥 tx(임대 발급)를 깨뜨리지 않고 선호 없음으로 간다.
@@ -1688,7 +1990,143 @@ mod tests {
         Pref {
             credential_id: id.map(Into::into),
             harness: h.map(Into::into),
+            ..Pref::default()
         }
+    }
+
+    fn api(id: &str, tier: i16) -> TierRow {
+        key_row(id, tier)
+    }
+
+    fn turn(id: &str, required: bool) -> Pref {
+        Pref {
+            turn: Some(TurnPick {
+                credential_id: Some(id.into()),
+                required,
+            }),
+            sub_first: true,
+            ..Pref::default()
+        }
+    }
+
+    fn liking(kind: Kind) -> Pref {
+        Pref {
+            kind: Some(kind),
+            sub_first: true,
+            ..Pref::default()
+        }
+    }
+
+    fn go(rows: &[TierRow], p: &Pref) -> (Option<String>, PrefOut) {
+        let (t, out) = pick_with(rows, p, OP, None);
+        (picked(&t), out)
+    }
+
+    fn some(id: &str) -> Option<String> {
+        Some(id.into())
+    }
+
+    #[test]
+    fn a_subscription_goes_before_a_key_only_within_the_tier() {
+        let mut busy = row("p", "pool", 1);
+        busy.leases = 1;
+        let on = Pref {
+            sub_first: true,
+            ..Pref::default()
+        };
+        let rows = [api("k", 1), busy.clone()];
+        assert_eq!(go(&rows, &on), (some("p"), PrefOut::Unset));
+        // 단계가 다르면 사람이 정한 단계가 먼저다.
+        let mut later = busy;
+        later.tier = 2;
+        assert_eq!(go(&[api("k", 1), later], &on).0, some("k"));
+        // 키만 허용됐으면 그 키로 돈다.
+        assert_eq!(go(&[api("k", 1)], &on), (some("k"), PrefOut::Unset));
+        // 스위치가 꺼져 있으면 점수뿐이다 — 예전 고르기와 같다.
+        assert_eq!(
+            pick_with(&rows, &Pref::default(), OP, None).0,
+            pick_in(&rows, OP, None, None).0
+        );
+    }
+
+    #[test]
+    fn the_last_tool_does_not_pull_a_key_over_a_subscription() {
+        let mut k = api("k", 1);
+        k.row.harness = "codex".into();
+        k.last_harness = Some("codex".into());
+        let mut p = row("p", "pool", 1);
+        p.last_harness = Some("codex".into());
+        let on = Pref {
+            sub_first: true,
+            ..Pref::default()
+        };
+        assert_eq!(go(&[k, p], &on).0, some("p"));
+    }
+
+    #[test]
+    fn a_kind_preference_comes_before_the_tier_and_falls_back() {
+        let rows = [row("p", "pool", 1), api("k", 2)];
+        let key = liking(Kind::ApiKey);
+        assert_eq!(go(&rows, &key), (some("k"), PrefOut::KindHit));
+        let rows = [row("p", "pool", 1), limited(api("k", 2))];
+        assert_eq!(
+            go(&rows, &key),
+            (some("p"), PrefOut::KindMiss(Miss::Limited))
+        );
+        let rows = [row("p", "pool", 1)];
+        assert_eq!(
+            go(&rows, &key),
+            (some("p"), PrefOut::KindMiss(Miss::NotListed))
+        );
+    }
+
+    #[test]
+    fn a_turn_pick_beats_the_kind_and_loses_to_the_chip() {
+        let rows = [row("p", "pool", 1), api("k", 1), api("j", 1)];
+        let mut p = turn("k", false);
+        p.kind = Some(Kind::Subscription);
+        assert_eq!(go(&rows, &p), (some("k"), PrefOut::TurnHit));
+        p.credential_id = Some("j".into());
+        assert_eq!(go(&rows, &p), (some("j"), PrefOut::Hit));
+    }
+
+    #[test]
+    fn a_missed_turn_pick_hands_over_unless_it_is_required() {
+        let rows = [row("p", "pool", 1), limited(api("k", 1))];
+        assert_eq!(
+            go(&rows, &turn("k", false)),
+            (some("p"), PrefOut::TurnMiss(Miss::Limited))
+        );
+        let refused = |rows: &[TierRow], p: &Pref| pick_with(rows, p, OP, None).0;
+        assert_eq!(
+            refused(&rows, &turn("k", true)),
+            Tier::Refused(Miss::Limited)
+        );
+        // 목록에서 빠졌거나 지워진 줄.
+        assert_eq!(
+            refused(&rows, &turn("gone", true)),
+            Tier::Refused(Miss::NotListed)
+        );
+        let mut deleted = turn("k", true);
+        deleted.turn.as_mut().unwrap().credential_id = None;
+        assert_eq!(refused(&rows, &deleted), Tier::Refused(Miss::NotListed));
+    }
+
+    #[test]
+    fn a_required_pick_waits_for_a_device_that_can_run_it() {
+        let mut away = api("k", 2);
+        away.here = false;
+        let rows = [row("p", "pool", 1), away.clone()];
+        assert_eq!(
+            pick_with(&rows, &turn("k", true), OP, None).0,
+            Tier::Wait { t_star: 2 }
+        );
+        away.anywhere = false;
+        let rows = [row("p", "pool", 1), away];
+        assert!(matches!(
+            pick_with(&rows, &turn("k", true), OP, None).0,
+            Tier::Refused(_)
+        ));
     }
 
     #[test]
@@ -2009,6 +2447,7 @@ mod tests {
         let pref = Pref {
             credential_id: Some("p".into()),
             harness: None,
+            ..Pref::default()
         };
         assert_eq!(
             with_no_busy(false, || prefer(&rows, &pref, OP, None)),
@@ -2434,6 +2873,7 @@ mod tests {
         let pref = Pref {
             credential_id: Some("p".into()),
             harness: None,
+            ..Pref::default()
         };
         let (t, out) = pick_with(&rows, &pref, OP, None);
         assert_eq!(picked(&t).as_deref(), Some("k"));
@@ -2444,6 +2884,7 @@ mod tests {
         let pref = Pref {
             credential_id: None,
             harness: Some("claude-code".into()),
+            ..Pref::default()
         };
         let (_, out) = pick_with(&[unfit(row("p", "pool", 1)), other], &pref, OP, None);
         assert_eq!(out, PrefOut::Miss(Miss::Model));

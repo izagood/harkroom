@@ -21,7 +21,7 @@ import { useMcpSignIn } from './McpLocalAuth';
 import { McpServerLogin, useMcpLogins } from './McpServerLogin';
 import { isServerLoginTool } from '../../lib/mcpServerLogin';
 import { Button } from './primitives';
-import { Tag } from './rows';
+import { Mark, Tag } from './rows';
 import { McpServerDialog, clientIdTail, type McpDialogMode } from './McpServerDialog';
 import { presetForName } from '../../lib/mcpPresets';
 import { localNeedsLogin, remoteNeedsLogin, remoteNeedsSignIn, signInLocked, signInUnknown } from '../../lib/mcpSignIn';
@@ -36,6 +36,7 @@ import { useLocale, useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
 import { useLocalOperatorId } from '../../lib/useLocalOperatorId';
+import { agentDeviceIds } from '../../lib/agentDevices';
 import { takeMcpFocus } from '../../lib/mcpFocus';
 import { clientIdFingerprint, remoteMcpState, useActiveBaseUrl, useOwnedOperators, type RemoteMcpState } from '../../lib/mcpRemote';
 import { operatorDisplayName } from '../../lib/operatorName';
@@ -50,7 +51,7 @@ export interface McpOperatorCell {
   op?: OperatorView;
   /** 그 operator 의 정의. 없으면 「정의 없음」. */
   entry: OperatorMcpEntry | undefined;
-  /** 그 operator 에 배정됐고 이 서버를 켠 에이전트 이름. `null` = 모른다(목록을 못 읽음). */
+  /** 그 operator 에서 돌고(기본 기기·더한 기기) 이 서버를 켠 에이전트 이름. `null` = 모른다(목록을 못 읽음). */
   agents: string[] | null;
 }
 
@@ -431,6 +432,43 @@ function OtherDevices({ name, count, troubles, forceOpen, children }: {
   );
 }
 
+type DeviceLogin = 'ok' | 'relogin' | 'none' | 'unknown';
+
+/** 기기마다 로그인하는 도구의 상태 하나. `here` 는 문장 안에서 이 기기를 부르는 이름이다. 손볼 기기가 있으면 그것이 먼저다. 로그인이 없는 도구(명령·정의 없음)면 `null`. */
+export function deviceLoginSummary(cells: McpOperatorCell[], name: string, here: string): { state: DeviceLogin; ok: string[]; relogin: string[] } | null {
+  const seen = cells.flatMap((c): { label: string; state: DeviceLogin }[] => {
+    const label = c.local ? here : c.label;
+    if (c.local) {
+      const auth = c.entry?.auth?.state;
+      if (!c.entry || c.entry.transport === 'stdio' || !auth) return [];
+      if (auth === 'ok') return [{ label, state: 'ok' }];
+      if (auth === 'rejected' || auth === 'expired' || auth === 'error') return [{ label, state: 'relogin' }];
+      return localNeedsLogin(c.entry) || auth === 'pending' ? [{ label, state: 'none' }] : [];
+    }
+    const st = remoteMcpState(c.op!, name);
+    if (st.kind !== 'defined') return st.kind === 'missing' ? [] : [{ label, state: 'unknown' }];
+    const { transport, auth } = st.entry;
+    if (transport === 'stdio' || !auth) return [];
+    if (auth === 'ok') return [{ label, state: 'ok' }];
+    if (auth === 'rejected' || auth === 'expired' || auth === 'error') return [{ label, state: 'relogin' }];
+    return remoteNeedsLogin(st.entry) || auth === 'pending' ? [{ label, state: 'none' }] : [];
+  });
+  // 상태를 모르는 기기만 있으면 로그인이 있는 도구인지도 모른다.
+  if (!seen.some((s) => s.state !== 'unknown')) return null;
+  const state = (['relogin', 'ok', 'none'] as const).find((k) => seen.some((s) => s.state === k)) ?? 'unknown';
+  const at = (k: DeviceLogin) => seen.filter((s) => s.state === k).map((s) => s.label);
+  return { state, ok: at('ok'), relogin: at('relogin') };
+}
+
+function DeviceLoginState({ summary: { state, ok, relogin } }: { summary: NonNullable<ReturnType<typeof deviceLoginSummary>> }) {
+  const t = useT();
+  // 로그인된 기기가 남아 있으면 어느 기기 이야기인지 말한다 — 아니면 괜찮은 이 기기까지 풀린 것으로 읽힌다.
+  const word = state !== 'relogin' || ok.length === 0 ? t(`mcpLogin.state.${state}`)
+    : relogin.length === 1 ? t('mcpLogin.state.reloginOn', { device: relogin[0]! }) : t('mcpLogin.state.reloginOnMany', { n: relogin.length });
+  return state === 'ok' ? <Mark kind="ok">{word}</Mark> : state === 'relogin' ? <Mark kind="off">{word}</Mark>
+    : <span className="text-meta font-medium text-fg-muted"><span aria-hidden="true">{state === 'none' ? '◌' : '?'} </span>{word}</span>;
+}
+
 export function McpServersSection() {
   const t = useT();
   const me = useActiveStore((s) => s.me);
@@ -457,16 +495,17 @@ export function McpServersSection() {
    */
   const localOperatorId = useLocalOperatorId();
   const [agents, setAgents] = useState<AgentView[] | null>(null);
+  const [agentsTick, setAgentsTick] = useState(0);
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => getController().listAgents())
       .then((rows) => { if (live) setAgents(rows); }).catch(() => { if (live) setAgents(null); });
     return () => { live = false; };
-  }, []);
+  }, [agentsTick]);
   const onAt = (operatorId: string, name: string): string[] | null => {
     if (!agents) return null;
     return agents
-      .filter((a) => a.assignment?.operatorId === operatorId && (a.mcpServers ?? []).includes(name))
+      .filter((a) => agentDeviceIds(a).includes(operatorId) && (a.mcpServers ?? []).includes(name))
       .map((a) => a.displayName || a.handle);
   };
   const onHere = (name: string): string[] | null => (typeof localOperatorId === 'string' ? onAt(localOperatorId, name) : null);
@@ -487,6 +526,8 @@ export function McpServersSection() {
   /** 내가 책임자인 것만 — 서버 로그인 토큰은 그 에이전트에만 간다. */
   const mineOn = (name: string) =>
     agents ? agents.filter((a) => a.ownerAccountId === me?.id && (a.mcpServers ?? []).includes(name)).map((a) => ({ id: a.id, name: a.displayName || a.handle })) : null;
+  /** 처음 연결한 뒤 켬·끔을 고를 내 에이전트. 바꿀 권한이 없으면 고르게 하지 않는다. */
+  const myAgents = canEdit && agents ? agents.filter((a) => a.ownerAccountId === me?.id) : [];
   /** 이름을 켠 에이전트 전부(어느 operator 든) — 커뮤니티 삭제는 모든 operator 에서 이름이 빠진다. */
   const onAnywhere = (name: string): string[] | null =>
     agents ? agents.filter((a) => (a.mcpServers ?? []).includes(name)).map((a) => a.displayName || a.handle) : null;
@@ -561,11 +602,21 @@ export function McpServersSection() {
   const slotPeersOf = (row: McpServerRow): SlotPeer[] => (presetForName(row.name)?.tokenSlots
     ? remotes.map((op) => ({ label: operatorDisplayName(op), state: remoteMcpState(op, row.name), agents: onAt(op.id, row.name) }))
     : []);
+  /** 이 도구가 정의된 기기가 있나. 상태를 모르는 기기가 있으면 `null` — 없다고 하지 않는다. */
+  const onSomeDevice = (cells: McpOperatorCell[], name: string): boolean | null => {
+    const kinds = cells.map((c) => (c.local ? (c.entry ? 'defined' : 'missing') : remoteMcpState(c.op!, name).kind));
+    if (kinds.includes('defined')) return true;
+    return local !== null && owned !== null && kinds.every((k) => k === 'missing') ? false : null;
+  };
   /** 원격 칸 안내는 원격 칸이 처음 나오는 줄에 한 번만(시안 D10). */
   const isSilent = (op: OperatorView, name: string) => ['unknown', 'offline'].includes(remoteMcpState(op, name).kind);
   /** 어느 도구의 상태도 모르는 기기 — 도구마다 되풀이하지 않고 목록 아래에 한 번만 적는다. */
   const allSilent = onDevices.length > 0 ? remotes.filter((op) => onDevices.every((row) => isSilent(op, row.name))) : [];
   const firstRemoteRow = onDevices.find((row) => remotes.some((op) => !isSilent(op, row.name)))?.name;
+  /** 옮겨 오기 안내 — 기기에서 쓰고 있는 서버 로그인 도구가 하나라도 남았을 때만 선다. */
+  const serverTools = loginView ? registry.map((r) => r.name).filter(isServerLoginTool) : [];
+  const moved = serverTools.filter((n) => byServer(n) && loginView!.logins.some((l) => l.provider === n));
+  const toMove = serverTools.filter((n) => !byServer(n) && onSomeDevice(registry.filter((r) => r.name === n).flatMap(cellsOf), n) === true);
   const canAdd = canEdit || (hasOperatorLocalSurface() && registry.length > 0);
 
   return (
@@ -578,6 +629,12 @@ export function McpServersSection() {
           )}
         </div>
         <p className="mb-2 break-keep text-meta text-fg-muted" data-testid="mcp-servers-description">{registry.some((r) => byServer(r.name)) ? t(onDevices.length > 0 ? 'mcpLogin.descriptionMixed' : 'mcpLogin.description') : remotes.length > 0 ? t('mcpServers.descriptionOperators') : t('mcpServers.descriptionHere')}</p>
+        {toMove.length > 0 && (
+          <div className="mb-3 break-keep rounded-card border border-border bg-state-active-surface px-4 py-3" data-testid="mcp-login-move">
+            <p className="font-semibold text-fg">{moved.length > 0 ? t('mcpLogin.move.some', { n: moved.length, all: moved.length + toMove.length }) : t('mcpLogin.move.none')}</p>
+            <p className="text-meta text-fg-muted">{moved.length > 0 ? t('mcpLogin.move.someNote', { tools: toMove.join(' · ') }) : t('mcpLogin.move.noneNote')}</p>
+          </div>
+        )}
         <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">
           {rows === null && <p className="px-4 py-3 text-meta text-fg-muted">{t('mcpServers.loading')}</p>}
           {rows === 'error' && <p role="alert" className="px-4 py-3 text-meta text-danger">{t('mcpServers.listFailed')}</p>}
@@ -585,6 +642,9 @@ export function McpServersSection() {
           {registry.map((row) => {
             const tool = loginView && isServerLoginTool(row.name) ? row.name : null;
             const all = byServer(row.name) ? [] : cellsOf(row);
+            /** 기기에서 로그인하는 도구 — 서버 로그인이 있는 서버에서만 그 차이를 말한다. */
+            const summary = loginView && !isServerLoginTool(row.name) ? deviceLoginSummary(all, row.name, t('mcpLogin.onDevice.here')) : null;
+            const users = summary ? onAnywhere(row.name) ?? [] : [];
             // 상태를 모르는 기기는 칸을 세우지 않는다. 링크로 찾아온 칸은 그대로 세운다.
             const hidden = all.filter((c) => c.op && !(flash === row.name && flashOp === c.key) && isSilent(c.op, row.name));
             const cells = all.filter((c) => !hidden.includes(c));
@@ -598,15 +658,29 @@ export function McpServersSection() {
             return (
               <div key={row.name} className={`flex flex-col gap-2 px-4 py-3 transition-colors ${rowLit ? 'bg-accent-surface' : ''}`}
                 data-testid={`mcp-server-${row.name}`} data-flash={rowLit ? 'true' : undefined}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0">
-                    <span className="font-medium text-fg">{row.name}</span>{' '}
-                    {!byServer(row.name) && <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
+                {!tool && <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span className="font-medium text-fg">{row.name}</span>
+                    {summary ? <DeviceLoginState summary={summary} /> : <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
+                    {summary && <Tag>{t('mcpLogin.onDevice.tag')}</Tag>}
                   </span>
-                  {!collapsed && !tool && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
-                </div>
+                  {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}
+                </div>}
+                {summary && (
+                  <div className="flex flex-col gap-1 break-keep text-meta" data-testid={`mcp-device-login-${row.name}`}>
+                    <span className="text-fg-muted">{summary.ok.length > 0 ? t('mcpLogin.onDevice.where', { devices: summary.ok.join(' · '), tool: row.name }) : t('mcpLogin.onDevice.nowhere')}</span>
+                    {users.length > 0 && (
+                      <span className="flex flex-wrap items-center gap-1">
+                        <span className="mr-1 text-fg-muted">{t('mcpLogin.agents', { count: users.length })}</span>
+                        {users.map((name, i) => <Tag key={`${i}:${name}`} wrap>{name}</Tag>)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {tool && loginView && <McpServerLogin tool={tool} logins={logins} view={loginView} devices={owned}
-                  localOperatorId={localOperatorId === 'unknown' ? null : localOperatorId} agents={mineOn(tool)} headItems={headItems} onEnded={reloadLocal} />}
+                  localOperatorId={localOperatorId === 'unknown' ? null : localOperatorId} agents={mineOn(tool)} headItems={headItems} onEnded={reloadLocal}
+                  migrates={onSomeDevice(all, tool)}
+                  personal={row.credentialKind === 'personal'} pickable={myAgents} onAgentsChanged={() => setAgentsTick((n) => n + 1)} />}
                 {(() => {
                 const drawCell = (cell: McpOperatorCell) => {
                   const body = !cell.local ? (
@@ -661,7 +735,7 @@ export function McpServersSection() {
               </div>
             );
           })}
-          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => a.assignment?.operatorId === op.id && onDevices.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
+          {allSilent.length > 0 && <div className="px-4 py-3"><SilentDevices testId="mcp-silent" devices={allSilent} agentsOn={(op) => agents?.filter((a) => agentDeviceIds(a).includes(op.id) && onDevices.some((r) => (a.mcpServers ?? []).includes(r.name))).length ?? 0} /></div>}
         </div>
       </section>
 

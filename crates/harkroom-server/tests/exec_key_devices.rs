@@ -307,7 +307,7 @@ impl Env {
                 Tier::Use { chosen, .. } if chosen.id() == Some(&self.sub) => "sub",
                 Tier::Use { .. } => "other",
                 Tier::Wait { .. } => "wait",
-                Tier::Exhausted => "none",
+                Tier::Exhausted | Tier::Refused(_) => "none",
             });
         }
         assert_eq!(got[0], got[1]);
