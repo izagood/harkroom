@@ -717,7 +717,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       // 등록 중인 키로 모델 목록 받기: 주소와 키 **문자열**뿐이다. 주소는 오퍼레이터가 다시 보고(https, 정해진 경로 하나), 답은 이름 목록이나
       // 정해진 코드뿐이다(`key_models.rs`).
       expect(commands.find((c) => c.fn === 'operator_key_models_fetch')!.webviewParams.sort()).toEqual(['key: String', 'provider_url: String']);
-      // 오퍼레이터 로컬 설정(스펙 2026-09-20 §3): 웹뷰가 넘기는 것은 서버 URL·에이전트 id 와
+      // 오퍼레이터 로컬 설정: 웹뷰가 넘기는 것은 서버 URL·에이전트 id 와
       // 작업 디렉터리 **문자열**뿐이다. 파일은 데몬이 쓰고, 프로그램·인자를 고를 자리가 없다.
       const setLocal = commands.find((c) => c.fn === 'operator_agent_set')!;
       expect(setLocal.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String', 'config: serde_json::Value']);
@@ -727,7 +727,7 @@ describe('러너 spawn Rust 커맨드는 웹뷰에 프로그램·인자 선택�
       expect(setLane.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String', 'lane: serde_json::Value']);
       const removeLocal = commands.find((c) => c.fn === 'operator_agent_remove')!;
       expect(removeLocal.webviewParams.sort()).toEqual(['agent_id: String', 'base_url: String']);
-      // 이 머신의 MCP 정의(스펙 §6): 이름 문자열과 정의 JSON. 그 JSON 에 **stdio command 를 실을 수
+      // 이 머신의 MCP 정의: 이름 문자열과 정의 JSON. 그 JSON 에 **stdio command 를 실을 수
       // 없다** — 오퍼레이터가 http·sse 만 받는다(`readOperatorMcpSetPayload`, localMcp.test.ts).
       const setMcp = commands.find((c) => c.fn === 'operator_mcp_set')!;
       expect(setMcp.webviewParams.sort()).toEqual(['definition: serde_json::Value', 'name: String']);

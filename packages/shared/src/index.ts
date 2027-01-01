@@ -27,7 +27,7 @@ export interface AccountView {
   kind: 'human' | 'agent';
   isAdmin: boolean;
   /**
-   * 역할 — 누가 권한을 줄 수 있나만 정한다(스펙 2026-09-20 §6 (1)). `isAdmin` 은
+   * 역할 — 누가 권한을 줄 수 있나만 정한다. `isAdmin` 은
    * `role in owner|admin` 과 항상 같다(마이그레이션 055 의 check). 행위 자체는 역할이 아니라
    * grant·소유가 정한다.
    */
@@ -94,7 +94,7 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
  * (design.md §4).
  *
  * **이 목록에 들어가는 기준은 하나다: 실물 CLI 로 첫 턴 + resume 왕복이 도는 것을 봤는가**
- * (`packages/agent/README.md` harness 절, spec §10 "수용" 층).
+ * (`packages/agent/README.md` harness 절).
  *
  * codex 는 2026-09-04 codex-cli 0.153.2 실물 검증에서 첫 exec → 같은 세션 id 의 resume 두 번,
  * 그리고 격리 CODEX_HOME 을 쓴 대화형 resume 까지 완주했다. 대화형 CLI 가
@@ -151,7 +151,7 @@ export const MENTION_PERMISSIONS = ['auto', 'readonly'] as const;
 export type MentionPermission = (typeof MENTION_PERMISSIONS)[number];
 
 /** UI 에서 등록·수정하는 에이전트의 정의. null 은 'harness 기본값 사용'이다. */
-/** 누가 이 에이전트를 깨울 수 있나(스펙 2026-09-20 §6). 좁히기는 자유, 넓히기는 일방통행으로 막힌다. */
+/** 누가 이 에이전트를 깨울 수 있나. 좁히기는 자유, 넓히기는 일방통행으로 막힌다. */
 export const INVOKE_SCOPES = ['owner', 'list', 'channel', 'community'] as const;
 export type InvokeScope = typeof INVOKE_SCOPES[number];
 /** 무슨 자격증명을 쥐나. `personal` ⟺ `invokeScope === 'owner'` (양방향 불변식). */
@@ -162,14 +162,14 @@ export interface AgentConfig {
   instructions: string;
   harness: AgentHarness;
   /**
-   * 누가 깨울 수 있나(스펙 2026-09-20 §6). `owner_account_id` 는 설정·터미널·배정의 소유이고,
+   * 누가 깨울 수 있나. `owner_account_id` 는 설정·터미널·배정의 소유이고,
    * 이것은 **호출**의 범위다 — 둘을 한 컬럼이 겸하던 것이 요구 4(내 에이전트는 실행 쪽에선
    * 사실이고 호출 쪽에선 아직 아니다)의 뿌리였다. 기본 `community` 가 현행 동작이다.
    */
   invokeScope: InvokeScope;
   /**
    * 무슨 자격증명을 쥐나. `personal` 이면 소유자만 부를 수 있어야 하고(불변식), 소유자 자신의
-   * 오퍼레이터에만 배정된다(§7 교차 불변식). 기본 `none`.
+   * 오퍼레이터에만 배정된다 — 남의 기기에 개인 자격증명이 가지 않게 서버와 오퍼레이터가 따로 확인한다. 기본 `none`.
    */
   credentialScope: CredentialScope;
   model: string | null;
@@ -222,10 +222,10 @@ export interface AgentConfig {
 }
 
 export interface AgentView extends AccountView, AgentConfig {
-  /** 어느 오퍼레이터가 이 에이전트를 돌리는가(스펙 2026-09-20 §3). null 은 미배정 — 첫 판의 기본값이다. */
+  /** 어느 오퍼레이터가 이 에이전트를 돌리는가. null 은 미배정 — 첫 판의 기본값이다. */
   assignment: AgentAssignmentView | null;
   /**
-   * 오퍼레이터가 마지막으로 배정을 **거절한** 사유(스펙 §7 재검사·§6 MCP 정의 부재). 러너가 뜨면
+   * 오퍼레이터가 마지막으로 배정을 **거절한** 사유(자격증명 범위 재검사·MCP 정의 부재). 러너가 뜨면
    * 지워진다. 서버 메모리의 사실이라 재시작하면 없다 — 없음과 null 을 가르지 않는다.
    */
   runnerRefusal?: { reason: string; at: string } | null;
@@ -272,7 +272,7 @@ export interface AgentView extends AccountView, AgentConfig {
    * 주의: `networkAccess` 를 켜면 그 턴의 명령이 같은 OS 계정이 읽을 수 있는 파일(토큰 포함)을 밖으로 보낼 수 있다.
    */
   codexSandbox?: { networkAccess: boolean; writableRoots: string[] } | null;
-  /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합(스펙 §6). 정의는 오퍼레이터 머신에 있다. */
+  /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합. 정의는 오퍼레이터 머신에 있다. */
   mcpServers: string[];
   /**
    * 하네스 집합(migration 244 `agent_harness`) — 첫 칸이 기본 하네스(`harness`), 뒤가 더 돌릴 수 있는 하네스. 목록
@@ -287,7 +287,7 @@ export interface AgentView extends AccountView, AgentConfig {
   runnerDevices?: { operatorId: string; version: string }[];
 }
 
-/** MCP 레지스트리 한 줄(스펙 2026-09-20 §6). 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */
+/** MCP 레지스트리 한 줄. 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */
 export interface McpServerRow {
   name: string;
   credentialKind: 'community' | 'personal';
@@ -2034,7 +2034,7 @@ export const REPORT_MAX_NEXT = 4;
  * **모르는 `meta` 는 평문으로 흘린다.**
  *
  * `checks` 가 비면 `null` 이다: 형식을 안 지킨 보고는 **조용히 사라져** 본문만 남는다.
- * 계획서가 "형식을 안 지키면 조용히 사라지는 설계가 필수"라고 적은 그 자리다.
+ * 빈 상자만 남으면 화면이 요약 품질에 끌려다니기 때문이다.
  */
 export function readReportMeta(
   meta: Record<string, unknown> | null | undefined,
@@ -2810,7 +2810,7 @@ export interface DmView {
    * 이 DM 에서 **마지막으로 말이 오간 시각**. 삭제된 메시지는 세지 않고, 말이 하나도 없으면
    * `null` 이다.
    *
-   * 정본 문서 `docs/desktop-rail.html` 2단계가 요구한 **"최근순 한 목록"** 의 근거다.
+   * 레일 개편 2단계가 요구한 **"최근순 한 목록"** 의 근거다.
    * 문서: *"`DIRECT MESSAGES` 와 `AGENTS` 두 묶음을 최근순 한 목록으로."* 그 정렬 근거가
    * 화면에 없었다 — `DmView` 는 `{ id, memberIds }` 뿐이었고 서버는 `order by
    * c.created_at`(**만들어진** 순서)을 줬다.
@@ -3497,7 +3497,7 @@ export type WsServerEvent =
   | { type: 'agent_team.changed'; teamId: string; audience: 'all' | string[] }
   // 담기/해제/상태 변경(#219). 본인의 소켓에만 온다.
   | { type: 'saved.changed'; messageId: string; state: 'open' | 'done' | null; accountId: string }
-  /** 오퍼레이터가 등록·폐기·접속·단절됐다(스펙 2026-09-20 §4). 목록을 다시 읽으라는 신호다. */
+  /** 오퍼레이터가 등록·폐기·접속·단절됐다. 목록을 다시 읽으라는 신호다. */
   | { type: 'operator.changed'; operatorId: string; audience: 'all' | string[] }
   /**
    * 내 기기의 구독 사용량이나 「사용량 올리기」가 바뀌었다. **신호뿐이다** — 값과 이름은 싣지 않고 기기 주인에게만 간다.
@@ -3509,9 +3509,9 @@ export type WsServerEvent =
   /** 새로고침이 시작됐다(`asked`·`offline`)거나 기기 하나의 새로고침이 바뀌었다(`state`). 화면은 다시 부르기만 하면 된다. */
   | { type: 'usage.changed'; operatorId?: undefined; refresh: { n: number; asked: string[]; offline: string[] }; audience: string[] }
   | { type: 'usage.changed'; operatorId: string; refresh: { n: number; state: string }; audience: string[] }
-  /** 에이전트의 배정이 바뀌었다(§3). 화면은 그 에이전트 하나만 다시 읽는다. */
+  /** 에이전트의 배정이 바뀌었다. 화면은 그 에이전트 하나만 다시 읽는다. */
   | { type: 'agent_assignment.changed'; agentId: string; audience: 'all' }
-  /** grant 나 역할이 바뀌었다(§6). 그 계정의 화면 게이트가 다시 서야 한다. */
+  /** grant 나 역할이 바뀌었다. 그 계정의 화면 게이트가 다시 서야 한다. */
   | { type: 'grant.changed'; accountId: string; audience: 'all' | string[] }
   /**
    * 링크 미리보기가 준비됐다(#215). 가져오기는 비동기라 메시지가 먼저 뜨고 카드가 뒤에
@@ -3729,9 +3729,9 @@ export function skillGroupOf(skill: WorkspaceSkillView): SkillGroupId {
 }
 
 /**
- * ── Phase 2 attach: 러너 PTY ↔ 서버 ↔ 데스크탑 xterm 릴레이 (스펙 §5) ──
+ * ── Phase 2 attach: 러너 PTY ↔ 서버 ↔ 데스크탑 xterm 릴레이 ──
  *
- * 이 절의 타입이 **불투명 우체국**(스펙 §2)의 계약이다. 바이트는 항상 `data: string`
+ * 이 절의 타입이 **불투명 우체국**(서버는 내용을 열지 않고 나르기만 한다)의 계약이다. 바이트는 항상 `data: string`
  * (base64) 로만 오간다 — 서버는 봉투(JSON)를 열어 `sessionId` 만 읽고 `data` 는
  * **절대 디코드하지 않는다.** 디코드하면 잘린 UTF-8 이 U+FFFD 로 치환되고 ANSI
  * 이스케이프가 깨져 xterm 이 화면을 재구성하지 못한다(`packages/agent/src/pty.ts`
@@ -3943,7 +3943,7 @@ export interface AgentTurnRequester {
 export type AgentSessionState = 'running' | 'ended' | 'runner-offline';
 
 /**
- * 러너가 다룰 줄 아는 개입 능력(#346, 스펙 §5-2 결정 2). `announce` 에 실려 서버가
+ * 러너가 다룰 줄 아는 개입 능력(#346). `announce` 에 실려 서버가
  * 구/신 러너를 가른다:
  * - `'input'` 이 없으면 서버는 그 러너로 `input` 을 포워딩하지 않고 뷰어에 `writer:false`
  *   만 내린다 — 구 러너에서 타이핑이 "고장"이 아니라 "안 열림"으로 보이게.
@@ -3975,7 +3975,7 @@ export type RelayRunnerFrame =
   /** ring buffer 재생(서버의 `replay.request` 에 대한 답). 빈 버퍼도 빈 문자열로 답한다. */
   | { type: 'replay'; sessionId: string; data: string }
   /**
-   * `interactive.open` 에 대한 응답(#337, 스펙 §5-2 결정 4). `created` 가 false 면 이미
+   * `interactive.open` 에 대한 응답(#337). `created` 가 false 면 이미
    * 돌고 있던 턴(멘션이든 인터랙티브든)의 세션을 그대로 준 것이다 — 서버는 이 sessionId 로
    * attach 티켓을 발급한다. 같은 소켓의 `session.started` 가 항상 이 프레임보다 먼저
    * 도착하므로(순서 보장), 서버가 이 응답을 받는 시점에 세션 조회는 성립한다.
@@ -4057,7 +4057,7 @@ export type RelayServerFrame =
   | { type: 'resize'; sessionId: string; cols: number; rows: number }
   /**
    * 이 세션을 보는 뷰어 수의 변동(#337). 러너의 인터랙티브 고아 회수가 읽는다 —
-   * exit 없이 viewer 가 0 이 되면 유예 뒤 SIGTERM(스펙 §5-2 결정 5). 패널 닫힘·소켓
+   * exit 없이 viewer 가 0 이 되면 유예 뒤 SIGTERM. 패널 닫힘·소켓
    * 단절·앱 강제종료가 서버 관점에서 전부 이 하나("viewer 소멸")로 수렴하므로, 명시적
    * 종료 프레임은 두지 않는다.
    */
@@ -4077,7 +4077,7 @@ export type RelayServerFrame =
    */
   | { type: 'local.view'; sessionId: string; viewKey: string; granted: boolean }
   /**
-   * 사람이 스스로 터미널을 연다(#337, 스펙 §5-2 결정 4). 세션이 아니라 **스레드**를
+   * 사람이 스스로 터미널을 연다(#337). 세션이 아니라 **스레드**를
    * 가리킨다 — 세션이 아직 없을 수 있고, 없으면 러너가 만든다. `requestId` 로
    * `interactive.opened`/`interactive.error` 와 상관된다. `openedByHandle` 은 조종 중
    * 유예 통지("지금 {handle} 이 직접 조종 중")의 재료다.
@@ -4104,7 +4104,7 @@ export type AttachServerFrame =
   | { type: 'output'; data: string }
   | { type: 'status'; state: AgentSessionState }
   /**
-   * 이 뷰어가 지금 **writer 인가**(스펙 §5-2 결정 2). attach 인가(붙어도 되는가)는 여전히
+   * 이 뷰어가 지금 **writer 인가**. attach 인가(붙어도 되는가)는 여전히
    * 티켓이 운반하지만, 쓰기 **차례**는 서버 허브가 산다: **마지막으로 attach 한 뷰어가
    * writer** 이고 나머지는 읽기 전용이다 — 소유자와 admin 이 동시에 붙어도 바이트가 섞이는
    * 상태 자체가 생기지 않는다(잠금 장치 대신 이 규칙 하나다). 새 뷰어가 붙으면 이전
@@ -4157,7 +4157,7 @@ export type AttachServerFrame =
  * 실제로 그랬다 — 원인이 무엇이든 "다른 창이 입력 중"이라고 적혀서, 아무도 안 붙은 멘션
  * 턴에서 없는 사람을 만들어 냈다.
  *
- * - `'other-writer'` — 더 최근에 붙은 창이 차례를 가져갔다(스펙 §5-2 결정 2).
+ * - `'other-writer'` — 더 최근에 붙은 창이 차례를 가져갔다.
  * - `'observe-only'` — 이 턴의 stdin 이 프롬프트 파일이라 PTY 로 넣은 입력이 자식에게
  *   닿지 않는다(#369, `AgentSessionView.acceptsInput`). 진행 중인 멘션 턴이 여기다.
  * - `'runner-outdated'` — 러너가 `input` 능력을 선언하지 않았거나 붙어 있지 않다(#346).
@@ -4170,8 +4170,7 @@ export type WriterDeniedReason = 'other-writer' | 'observe-only' | 'runner-outda
 /**
  * 뷰어 → 서버 프레임(#315). 사람이 그 터미널에 친 바이트다.
  *
- * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(위 `AttachServerFrame`, 스펙 §5-2
- * 결정 2). attach 인가는 소유자·admin 으로 좁혀져 있고(티켓 발급 시 `checkOwnerOrAdmin`),
+ * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(위 `AttachServerFrame`). attach 인가는 소유자·admin 으로 좁혀져 있고(티켓 발급 시 `checkOwnerOrAdmin`),
  * 그 안에서 누가 지금 치는가는 "마지막 attach 가 writer" 규칙 하나다 — writer 가 아닌
  * 뷰어의 input 은 서버가 조용히 버린다(화면이 아니라 서버가 진짜 게이트다).
  *
@@ -4184,7 +4183,7 @@ export type AttachClientFrame =
    * 이 뷰어의 패널 크기(#335). PTY 가 이 크기가 된다.
    *
    * **writer 의 폭이 정답이다**(#335 의 "소유자의 폭"이 writer 규칙(#346) 위에서 갱신된
-   * 표현이다 — 스펙 §5: "resize 는 writer 를 따른다"). 근거는 그대로 하나다 — **읽기
+   * 표현이다: "resize 는 writer 를 따른다"). 근거는 그대로 하나다 — **읽기
    * 전용은 아무것도 바꾸지 않는다.** 붙은 사람 중 가장 좁은 폭에 맞추면 읽기 전용 창을
    * 줄이는 것만으로 writer 의 작업 환경이 좁아지고, 그러면 그 창은 더 이상 읽기 전용이
    * 아니다. 러너 하나에 크기 하나이고, 그 하나를 정하는 주체는 지금의 writer 다.
@@ -4655,7 +4654,7 @@ export function installHint(binary: string | undefined | null): string | null {
 }
 
 /**
- * 협업 탭이 읽는 것(`GET /collab/proposals`, `docs/hub-seat.md` 0단계).
+ * 협업 탭이 읽는 것(`GET /collab/proposals`).
  *
  * **정본은 서버의 `avcs/proposals.ts` 다** — 이 선언은 그 값이 wire 를 건너온 모양이고,
  * 라우트가 자기 응답을 이 타입으로 못박아(`collabRoutes.ts`) 둘이 갈라지면 빌드가 깨진다.
@@ -4803,7 +4802,7 @@ export interface MeView extends AccountView {
 }
 
 /**
- * 오퍼레이터 — 사람의 기기(스펙 2026-09-20 §3). 서버에 outbound WS 로 붙어 능력을 등록하고
+ * 오퍼레이터 — 사람의 기기. 서버에 outbound WS 로 붙어 능력을 등록하고
  * 배정을 받아 러너를 띄우는 프로세스다. 계정이 아니라 계정에 속한다.
  */
 export interface OperatorView {
@@ -4944,7 +4943,7 @@ export interface HarnessModel {
   efforts?: string[];
 }
 
-/** 에이전트 → 오퍼레이터 배정(§3). 에이전트당 하나. */
+/** 에이전트 → 오퍼레이터 배정. 에이전트당 하나. */
 export interface AgentAssignmentView {
   agentId: string;
   operatorId: string;

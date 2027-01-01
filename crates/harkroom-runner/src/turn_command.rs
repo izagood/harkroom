@@ -376,7 +376,7 @@ pub fn build_turn_command(
         provider_lane,
         post_tool_since_seq: o.post_tool_since_seq,
     };
-    // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(spec §7).
+    // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(argv 는 같은 기기의 다른 프로세스가 볼 수 있다).
     let gh = lane_gh_config_dir(
         h,
         provider_lane,

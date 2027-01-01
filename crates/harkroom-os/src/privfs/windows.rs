@@ -1,4 +1,4 @@
-//! Windows 비공개 파일·폴더. 유닉스 `unix.rs` 와 같은 이름·시그니처를 낸다. 설계: internal#8 §5.
+//! Windows 비공개 파일·폴더. 유닉스 `unix.rs` 와 같은 이름·시그니처를 낸다.
 //!
 //! - 0700 폴더·0600 파일 → **만드는 순간** 보호 DACL(내 SID + SYSTEM, 상속 끊음)을 `SECURITY_ATTRIBUTES` 로 싣는다.
 //! - `O_NOFOLLOW` → `FILE_FLAG_OPEN_REPARSE_POINT` 로 열고, **연 핸들**의 속성으로 reparse point 를 거절한다.
@@ -131,7 +131,7 @@ pub fn current_user_sid_string() -> io::Result<String> {
 }
 
 /// 토큰이 승격(관리자)인가. 승격으로 만든 객체의 소유자는 Administrators 그룹이 되어 소유자 확인이 어긋난다 —
-/// 시작부가 이 값을 보고 실행을 거부한다(설계 §5.1).
+/// 시작부가 이 값을 보고 실행을 거부한다.
 pub fn is_elevated() -> io::Result<bool> {
     let info = token_info(TokenElevation)?;
     let e = unsafe { &*info.as_ptr::<TOKEN_ELEVATION>() };
@@ -346,7 +346,7 @@ pub fn open_read_owned_private(path: &Path) -> io::Result<fs::File> {
 /// 단일 실행 lock 파일을 **공유 없이**(share 0) 연다 — 없으면 비공개 DACL 로 만든다. 다른 프로세스가 이미 쥐고 있으면
 /// `Ok(None)`(그 프로세스가 살아 있다는 뜻 — 프로세스가 죽으면 OS 가 핸들을 닫아 lock 이 풀린다). 돌려받은 파일을
 /// 쥐고 있는 동안이 lock 이다. reparse point 는 따라가지 않고 연 핸들에서 거절하며, 일반 파일이고 소유자가 나이며 DACL 이
-/// 나·SYSTEM 에게만 열렸는지 본다(이미 있던 파일도). 설계: internal#8 §2.1.
+/// 나·SYSTEM 에게만 열렸는지 본다(이미 있던 파일도).
 pub fn open_lock_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
     let sd = PrivateSd::new(false)?;
     let sa = sd.attrs();

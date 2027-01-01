@@ -76,7 +76,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   const [profileAccountId, setProfileAccountId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => sidebarStorage.loadCollapsed());
   /**
-   * 레일이 고른 칸(정본 문서 `docs/desktop-rail.html` 1단계). **레일 안이 아니라 여기서
+   * 레일이 고른 칸(레일 개편 1단계). **레일 안이 아니라 여기서
    * 든다** — 레일과 사이드바가 같은 값을 봐야 하고, 둘 중 하나가 가지면 다른 쪽이 그것을
    * 되받는 배선이 생긴다. 형제 둘의 공통 부모가 이 화면이다.
    *
@@ -375,7 +375,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     <SavedListProvider active={railPanel === 'saved'}>
     <div data-testid="workspace" className="flex h-full text-body">
       {/*
-        레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
+        레일은 **사이드바 밖**이다: 사이드바 안에 넣으면 사이드바를 접는
         순간(폭 0) 레일까지 함께 사라져, 칸을 바꾸려면 먼저 사이드바를 펴야 한다. 커뮤니티
         전환기도 이 레일 맨 위 타일이라(`CommunitySwitcher`, 2026-09-30 레일 통합) 같은
         이유로 접기와 무관하게 남는다. 예전의 별도 `CommunityRail`(56px)은 없어졌다.
