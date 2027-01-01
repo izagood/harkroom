@@ -7,8 +7,8 @@
 //! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
 //! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
 use crate::assignments::{
-    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN, Sig,
-    SpawnError, SpawnResult, Task,
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN,
+    PERSONAL_ON_FOREIGN, Sig, SpawnError, SpawnResult, Task,
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
@@ -667,20 +667,32 @@ impl Worker {
         if def.runner_pool {
             local.pool = true;
         }
+        // 큐에서 기다리는 사이 연결이 바뀌었으면 지난 연결의 배정이다 — 띄우지 않는다. 다시 붙으면 서버가 다시 보낸다.
+        let (here, dropped) = {
+            let st = lock(&self.synced);
+            let (here, dropped) = match &st.keep {
+                Some(keep) => (keep.contains(&agent_id), !keep.contains(&agent_id)),
+                None => (st.defs.contains(&seq), false),
+            };
+            if here {
+                self.rec.confirm(&agent_id);
+            }
+            (here, dropped)
+        };
         // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
         let now = {
             let live = lock(&self.live);
             let now = live.seqs.get(&agent_id).copied();
-            if now == Some(seq) {
+            if here && now == Some(seq) {
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), Accepted::of(&def));
             }
             now
         };
-        if now != Some(seq) {
+        if !here || now != Some(seq) {
             // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
             // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
-            if now.is_none() {
+            if now.is_none() || (dropped && now == Some(seq)) {
                 self.pending.remove(&agent_id);
                 if local.auto {
                     self.rec.on_unassign(&self.base_url, &agent_id, true);
@@ -693,6 +705,8 @@ impl Worker {
             Ok(AssignOutcome::Refused(reason)) => {
                 if reason == OWNER_UNKNOWN {
                     self.owner_wait.insert(agent_id.clone(), (def, seq));
+                } else if reason == PERSONAL_ON_FOREIGN {
+                    self.rec.drop_replaced(&agent_id);
                 }
                 self.refused(agent_id, reason);
             }
@@ -911,9 +925,17 @@ impl AssignmentFrames {
                         }
                         Job::DropUnsynced => {
                             // 그 사이 온 배정은 남길 것에 들어 있다. 연결이 바뀌었으면 다음 묶음에서 다시 본다.
-                            let keep = lock(&worker.synced).keep.clone();
+                            // 확인 표시는 잠금을 쥔 채 한다 — 그 사이 끊긴 연결의 묶음으로 확인하지 않게.
+                            let keep = {
+                                let st = lock(&worker.synced);
+                                if let Some(keep) = &st.keep {
+                                    worker.rec.confirm_all(keep);
+                                }
+                                st.keep.clone()
+                            };
                             if let Some(keep) = keep {
                                 worker.rec.retain_assigned(&keep);
+                                worker.rec.release_held();
                             }
                         }
                         Job::Flush(done) => {
@@ -965,9 +987,12 @@ impl AssignmentFrames {
         rx.recv_timeout(timeout).is_ok()
     }
 
-    /// 연결이 열리거나 끊겼다 — 받음 표지를 지운다(지난 연결의 목록으로 회수하지 않는다).
+    /// 연결이 열리거나 끊겼다 — 받음 표지를 지운다(지난 연결의 목록으로 회수하지 않는다). 가진 배정은 이번 연결에서
+    /// 다시 확인될 때까지 새 러너를 띄우지 않는다.
     pub fn reset_synced(&self) {
-        *lock(&self.synced) = SyncedState::default();
+        let mut st = lock(&self.synced);
+        *st = SyncedState::default();
+        self.reconciler.link_reset();
     }
 
     /// 이번 연결의 「남길 것」. 아직 못 받았으면(옛 서버 포함) None.
