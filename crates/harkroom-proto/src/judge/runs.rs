@@ -1,7 +1,7 @@
 //! 글이나 파일을 다루는 프로그램이 옵션이나 스크립트로 다른 명령을 돌리는가. 세는 데만 쓴다([`super::needs`]).
 //!
 //! 읽지 못한 스크립트는 「돌린다」로 센다.
-use super::options::{Args, Spec};
+use super::options::{Args, Spec, full_names};
 use crate::shell_scan::Word;
 
 /// 셸이 채우는 자리를 바꿔 적는 글자.
@@ -60,13 +60,6 @@ const GIT_REBASE: Risky = Risky {
     long: &["--exec"],
     other: &[],
 };
-const GIT_TOOL: Risky = Risky {
-    program: "difftool",
-    short: "x",
-    values: "t",
-    long: &["--extcmd"],
-    other: &[],
-};
 const GIT_GREP: Risky = Risky {
     program: "grep",
     short: "O",
@@ -76,6 +69,39 @@ const GIT_GREP: Risky = Risky {
 };
 /// 저쪽이나 이쪽에서 돌릴 프로그램을 받는 옵션.
 const GIT_PACK: Risky = long_only("", &["--upload-pack", "--receive-pack", "--exec"], &[]);
+const GIT_CLONE: Spec = Spec {
+    short: "ucbjo",
+    long: &["--upload-pack", "--config", "--template"],
+    switches: ("", &[]),
+};
+const GIT_CONFIG: Spec = Spec {
+    short: "f",
+    long: &[
+        "--file",
+        "--blob",
+        "--type",
+        "--default",
+        "--comment",
+        "--value",
+        "--url",
+    ],
+    switches: ("", &[]),
+};
+/// 옵션만 보면 되는 하위 명령. 여기 없으면 다른 명령을 돌릴 수 있는 것으로 본다 — 별칭도 그렇다.
+#[rustfmt::skip]
+const GIT_SUBS: &[&str] = &[
+    "add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr",
+    "check-ignore", "check-ref-format", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit",
+    "commit-tree", "config", "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree",
+    "fetch", "fetch-pack", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "help",
+    "index-pack", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "merge-file",
+    "merge-tree", "mktag", "mktree", "mv", "name-rev", "notes", "pack-objects", "pack-refs", "prune", "pull",
+    "push", "range-diff", "read-tree", "rebase", "reflog", "remote", "repack", "replace", "request-pull",
+    "rerere", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "send-pack", "shortlog", "show",
+    "show-branch", "show-ref", "sparse-checkout", "stage", "stash", "status", "stripspace", "submodule",
+    "switch", "symbolic-ref", "tag", "unpack-objects", "update-index", "update-ref", "var", "verify-commit",
+    "verify-pack", "verify-tag", "version", "whatchanged", "worktree", "write-tree",
+];
 
 #[rustfmt::skip]
 const GIT: Spec = Spec {
@@ -86,8 +112,10 @@ const GIT: Spec = Spec {
 /// 프로그램을 가리키지 않는 git 설정. 여기 없으면 다른 명령을 돌릴 수 있는 것으로 본다.
 #[rustfmt::skip]
 const GIT_PLAIN_CONFIG: &[&str] = &[
-    "user.", "author.", "committer.", "color.", "advice.", "column.", "log.", "gc.", "pack.", "fetch.",
-    "push.", "pull.", "safe.", "protocol.version", "init.defaultbranch", "commit.gpgsign", "tag.gpgsign",
+    "user.", "author.", "committer.", "color.", "advice.", "column.", "log.", "pack.", "fetch.", "push.",
+    "safe.", "pull.rebase", "pull.ff", "gc.auto", "gc.autodetach", "gc.autopacklimit", "gc.pruneexpire",
+    "gc.reflogexpire", "gc.reflogexpireunreachable", "gc.worktreepruneexpire", "gc.packrefs",
+    "gc.writecommitgraph", "gc.aggressivedepth", "gc.aggressivewindow", "protocol.version", "init.defaultbranch", "commit.gpgsign", "tag.gpgsign",
     "core.quotepath", "core.autocrlf", "core.longpaths", "core.filemode", "core.abbrev", "core.ignorecase",
     "merge.conflictstyle", "rebase.autostash", "submodule.recurse", "diff.renames", "diff.algorithm",
     "http.version", "http.postbuffer", "http.lowspeedlimit", "http.lowspeedtime",
@@ -96,7 +124,7 @@ const GIT_PLAIN_CONFIG: &[&str] = &[
 #[rustfmt::skip]
 const AWK: Spec = Spec {
     short: "FvfeEil",
-    long: &["--field-separator", "--assign", "--file", "--source", "--exec", "--include", "--load"],
+    long: &["--file", "--source", "--exec", "--include", "--load", "--field-separator", "--assign"],
     switches: ("", &[]),
 };
 const SED: Spec = Spec {
@@ -105,7 +133,13 @@ const SED: Spec = Spec {
     switches: ("", &[]),
 };
 
-pub(super) fn runs_another(base: &str, words: &[Word]) -> bool {
+/// `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
+pub(super) fn runs_another(base: &str, words: &[Word], more: bool) -> bool {
+    let listed = matches!(base, "awk" | "gawk" | "sed") || RISKY.iter().any(|r| r.program == base);
+    if more && listed && words.iter().all(|w| w.text.starts_with('-')) {
+        // 스크립트나 옵션이 뒤에 붙을 수 있다.
+        return true;
+    }
     match base {
         "awk" | "gawk" => awk(words),
         "sed" => sed(words),
@@ -155,6 +189,9 @@ impl Risky {
 pub(super) fn git(words: &[Word], more: bool) -> bool {
     let mut at = 0;
     while let Some(o) = super::options::option(&words[at..], &GIT) {
+        if o.name == "--exec-path" && o.value.is_some() {
+            return true;
+        }
         let config = matches!(o.name, "c" | "--config-env");
         if config && !o.value.is_some_and(|(v, _)| plain_config(v)) {
             return true;
@@ -166,20 +203,59 @@ pub(super) fn git(words: &[Word], more: bool) -> bool {
     };
     let first = rest.iter().find(|w| !w.text.starts_with('-'));
     let first = first.map(|w| w.text.as_str());
+    let outside = || rest.iter().any(|w| w.text.starts_with("ext::"));
     sub.open
+        || !GIT_SUBS.contains(&sub.text.as_str())
         || match sub.text.as_str() {
             "bisect" => first == Some("run"),
-            "submodule" => first == Some("foreach"),
-            "filter-branch" => true,
+            "submodule" => first == Some("foreach") || outside(),
             "rebase" => GIT_REBASE.used(rest),
-            "difftool" => GIT_TOOL.used(rest),
             "grep" => GIT_GREP.used(rest),
-            "fetch" | "pull" | "clone" | "push" | "ls-remote" | "archive" | "fetch-pack"
-            | "send-pack" => {
-                GIT_PACK.used(rest) || rest.iter().any(|w| w.text.starts_with("ext::"))
+            "config" => git_config(rest, more),
+            "clone" | "init" => git_clone(rest) || outside(),
+            "remote" => outside(),
+            "fetch" | "pull" | "push" | "ls-remote" | "archive" | "fetch-pack" | "send-pack" => {
+                GIT_PACK.used(rest) || outside()
             }
             _ => false,
         }
+}
+
+/// 다른 프로그램이나, 그것이 든 틀을 받는가.
+fn git_clone(words: &[Word]) -> bool {
+    let words = full_names(words, GIT_CLONE.long);
+    let a = Args::read(&words, &GIT_CLONE);
+    a.opts.iter().any(|o| match o.name {
+        "u" | "--upload-pack" => true,
+        "c" | "--config" => !o.value.is_some_and(|(v, _)| plain_config(v)),
+        "--template" => o.value != Some(("", false)),
+        _ => false,
+    })
+}
+
+/// 프로그램을 가리킬 수 있는 설정을 적는가.
+fn git_config(words: &[Word], more: bool) -> bool {
+    let a = Args::read(words, &GIT_CONFIG);
+    let reads = |n: &str| {
+        n.starts_with("--get") || n.starts_with("--unset") || matches!(n, "-l" | "--list")
+    };
+    if a.opts.iter().any(|o| reads(o.name)) {
+        return false;
+    }
+    let names = match a.names.first() {
+        Some(&("get" | "list" | "unset" | "edit" | "remove-section")) => return false,
+        Some(&"rename-section") => return true,
+        Some(&"set") => &a.names[1..],
+        _ => &a.names[..],
+    };
+    if a.has(&["--rename-section"]) {
+        return true;
+    }
+    match names {
+        [] => more,
+        [key] => more && !plain_config(key),
+        [key, value, ..] => !plain_config(&format!("{key}={value}")),
+    }
 }
 
 fn plain_config(set: &str) -> bool {
@@ -245,6 +321,7 @@ fn is_filled(text: &str) -> bool {
 }
 
 fn awk(words: &[Word]) -> bool {
+    let words = &full_names(words, AWK.long);
     let a = Args::read(words, &AWK);
     // 스크립트나 확장이 파일에 있다.
     if a.has(&[
@@ -294,6 +371,11 @@ fn awk_runs(text: &str) -> bool {
             continue;
         }
         match x {
+            // 다음 줄로 이어진다.
+            '\\' if c.get(at + 1) == Some(&'\n') => {
+                at += 2;
+                continue;
+            }
             '#' => {
                 at += c[at..].iter().take_while(|x| **x != '\n').count();
                 continue;
@@ -307,8 +389,13 @@ fn awk_runs(text: &str) -> bool {
                     .take_while(|x| x.is_ascii_alphanumeric() || **x == '_');
                 let end = at + name.count();
                 let word: String = c[at..end].iter().collect();
-                let next = c[end..].iter().find(|x| !x.is_whitespace());
-                if word == "system" && next == Some(&'(') {
+                let mut next = end;
+                while c.get(next).is_some_and(|x| x.is_whitespace())
+                    || c[next..].starts_with(&['\\', '\n'])
+                {
+                    next += 1;
+                }
+                if word == "system" && c.get(next) == Some(&'(') {
                     return true;
                 }
                 at = end;
@@ -346,6 +433,7 @@ fn sed(words: &[Word]) -> bool {
         .filter(|w| !w.text.starts_with("-i"))
         .cloned()
         .collect();
+    let words = full_names(&words, SED.long);
     let a = Args::read(&words, &SED);
     if a.has(&["f", "--file"]) {
         return true;
@@ -431,14 +519,78 @@ fn sed_reads(c: &[char]) -> Option<bool> {
             }
             'a' | 'i' | 'c' => {
                 at = to(at, "\n");
-                while at < c.len() && c[..at].ends_with(&['\\']) {
+                // `\\` 가 홀수일 때만 다음 줄로 이어진다.
+                while at < c.len()
+                    && c[..at].iter().rev().take_while(|x| **x == '\\').count() % 2 == 1
+                {
                     at = to(at + 1, "\n");
                 }
             }
             'r' | 'R' | 'w' | 'W' | '#' => at = to(at, "\n"),
-            ':' | 'b' | 't' | 'T' | 'l' | 'L' | 'q' | 'Q' => at = to(at, "\n;}"),
+            // 이름은 빈칸에서 끝나고, 그 뒤에 다음 명령이 올 수 있다.
+            ':' | 'b' | 't' | 'T' => {
+                while matches!(c.get(at), Some(' ' | '\t')) {
+                    at += 1;
+                }
+                at = to(at, " \t\r\n;}");
+            }
+            'l' | 'L' | 'q' | 'Q' => at = to(at, "\n;}"),
             'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'n' | 'N' | 'p' | 'P' | 'x' | 'z' | '=' | 'F' => {}
             _ => return None,
         }
     }
+}
+
+/// tar 가 다른 기기에서 읽거나 적는 묶음(`이름:경로`)을 받는가.
+pub(super) fn tar_remote(words: &[Word]) -> bool {
+    const TAR: Spec = Spec {
+        short: "fbCgHKLNTVXIF",
+        long: &["--file", "--directory"],
+        switches: ("", &[]),
+    };
+    let words = full_names(words, TAR.long);
+    if words.iter().any(|w| w.text == "--force-local") {
+        return false;
+    }
+    let away = |v: &str| {
+        v.split_once(':')
+            .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
+    };
+    // 옛 꼴은 첫 낱말의 글자 차례대로 값이 뒤에 온다.
+    let old = words.first().filter(|w| !w.text.starts_with('-'));
+    let old = old.and_then(|w| {
+        let valued = w.text.chars().filter(|c| TAR.short.contains(*c));
+        words
+            .get(1 + valued.take_while(|c| *c != 'f').count())
+            .filter(|_| w.text.contains('f'))
+    });
+    let a = Args::read(&words, &TAR);
+    let files = a.opts.iter().filter(|o| matches!(o.name, "f" | "--file"));
+    files.filter_map(|o| o.value).any(|(v, _)| away(v)) || old.is_some_and(|w| away(&w.text))
+}
+
+/// 이 환경 변수의 값이 돌릴 프로그램이나 그 설정을 가리키는가. `set` 은 `이름=값` 이다.
+pub(super) fn names_a_program(set: &str) -> bool {
+    #[rustfmt::skip]
+    const TOOLS: &[&str] = &[
+        "GIT_SSH_COMMAND", "GIT_SSH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF",
+        "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "PAGER", "MANPAGER", "BAT_PAGER", "EDITOR", "VISUAL",
+    ];
+    #[rustfmt::skip]
+    const SETTINGS: &[&str] = &[
+        "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "BASH_ENV", "ZDOTDIR", "PROMPT_COMMAND", "LESSOPEN", "LESSCLOSE",
+        "TAR_OPTIONS", "RIPGREP_CONFIG_PATH", "RSYNC_RSH", "KUBECTL_EXTERNAL_DIFF", "HELM_PLUGINS", "LD_PRELOAD",
+        "LD_AUDIT", "LD_LIBRARY_PATH", "AWKPATH", "AWKLIBPATH",
+    ];
+    let Some((name, value)) = set.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    if TOOLS.contains(&name) {
+        return !matches!(value, "" | "cat" | "true" | ":");
+    }
+    !value.is_empty()
+        && (SETTINGS.contains(&name) || name.starts_with("DYLD_") || name.starts_with("GIT_CONFIG"))
+        && !(name.starts_with("GIT_CONFIG") && value == "/dev/null")
+        && !(name == "GIT_CONFIG_NOSYSTEM")
 }
