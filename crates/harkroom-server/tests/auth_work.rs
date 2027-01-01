@@ -8160,6 +8160,114 @@ async fn a_later_revoke_or_a_denied_card_closes() {
     assert_eq!(now().await, "pushed");
 }
 
+/// 「그만」 처럼 통째로 무르는 말은 앞에 시킨 머지가 없어도 닫고, 그 뒤에 새로 일을 시키면 풀린다. 카드에 머지하지 말라고 답한 것도 읽는다.
+#[tokio::test]
+async fn a_plain_stop_and_a_card_answer_close_too() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let now = async || x.asked(&x.bot, &l, "feat/x").await;
+    assert_eq!(now().await, "pushed");
+    x.say(&x.a, Some(&head), "그만").await;
+    assert_eq!(now().await, "told_not");
+    for body in ["@aw-bot 고마워", "@aw-bot 됐어?", "진행해"] {
+        x.say(&x.a, Some(&head), body).await;
+        assert_eq!(now().await, "told_not", "{body}");
+    }
+    x.say(&x.a, Some(&head), "@aw-bot 진행해").await;
+    assert_eq!(now().await, "pushed");
+
+    let card = async |body: &str, label: &str, who: &str| -> String {
+        let card = x.ask(&head, &head).await;
+        x.run(
+            "update message set body = $2, meta = jsonb_set(meta::jsonb, '{ask,options,0,label}', to_jsonb($3::text)) where id = $1::uuid",
+            &[&card, body, label],
+        )
+        .await;
+        x.answer(&card, &x.a.0.id).await;
+        x.run(
+            "update message set meta = jsonb_set(meta::jsonb, '{ask,answeredBy}', to_jsonb($2::text)) where id = $1::uuid",
+            &[&card, who],
+        )
+        .await;
+        card
+    };
+    let (a, b) = (x.a.0.id.as_str(), x.b.0.id.as_str());
+    // 다른 사람의 답, 머지하라는 답, 머지와 무관한 카드는 막지 않는다. 머지하라는 답도 시킨 말은 아니다.
+    card("머지할까요?", "머지하지 않기", b).await;
+    card("o/r#7 머지할까요?", "o/r#7 머지해", a).await;
+    card("기본값을 바꿀까요?", "바꾸지 않기", a).await;
+    assert_eq!(now().await, "pushed");
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "not_ours");
+    for (body, label) in [
+        ("어떻게 할까요?", "머지하지 않기"),
+        ("o/r#7 머지할까요?", "하지 않기"),
+    ] {
+        card(body, label, a).await;
+        assert_eq!(now().await, "told_not", "{label}");
+        x.say(&x.a, Some(&head), "@aw-bot o/r#7 머지해").await;
+        assert_eq!(now().await, "pushed", "{label}");
+    }
+    // 직접 쓴 답도 읽는다.
+    let c = card("어떻게 할까요?", "진행", a).await;
+    assert_eq!(now().await, "pushed");
+    x.run(
+        "update message set meta = jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', '\"__text__\"'), '{ask,answeredText}', '\"머지는 내가 할게\"') where id = $1::uuid",
+        &[&c],
+    )
+    .await;
+    assert_eq!(now().await, "told_not");
+}
+
+/// 이어진 줄이 없던 머지 허락도 거두면 닫는다 — 다시 허락할 때까지. 거둔 때는 지우는 것과 같은 트랜잭션에 남는다.
+#[tokio::test]
+async fn a_revoked_grant_without_a_line_closes_until_granted_again() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (_, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let now = async || x.asked(&x.bot, &l, "feat/x").await;
+    let drop = async |who: &Account| {
+        x.run(
+            "delete from account_grant where account_id = $1::uuid and capability = 'repo.merge'",
+            &[&who.id],
+        )
+        .await
+    };
+    // 다른 에이전트의 허락, 다른 저장소의 허락은 상관없다.
+    x.grant(&second).await;
+    drop(&second).await;
+    x.grant(&x.bot).await;
+    x.run(
+        "update account_grant set scope = 'repo:o/other' where account_id = $1::uuid",
+        &[&x.bot.id],
+    )
+    .await;
+    drop(&x.bot).await;
+    assert_eq!(now().await, "pushed");
+
+    let mut tx = x.pool.begin().await.unwrap();
+    x.grant(&x.bot).await;
+    sqlx::query("delete from account_grant where account_id = $1::uuid")
+        .bind(&x.bot.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(now().await, "pushed");
+    for scope in ["repo:o/r", "repo:o/*"] {
+        x.run(
+            "update account_grant set scope = $2 where account_id = $1::uuid",
+            &[&x.bot.id, scope],
+        )
+        .await;
+        drop(&x.bot).await;
+        assert_eq!(now().await, "grant_revoked", "{scope}");
+        x.grant(&x.bot).await;
+        assert_eq!(now().await, "pushed", "{scope}");
+    }
+}
+
 /// 공개이거나 비공개인지 모르는 저장소는, 이 head·이 대상 브랜치의 살아 있는 OK 기록이 있어야 한다. 머지하는 에이전트 자신의 기록은 세지 않는다.
 #[tokio::test]
 async fn a_public_repo_needs_the_review_of_this_head() {
