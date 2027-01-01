@@ -75,13 +75,23 @@ fn ask(repo: &Path, boxed: bool, args: &[&str]) -> std::io::Result<Output> {
     }
 }
 
-/// 지정한 폴더가 커밋에 없는 것이 맞는지 샌드박스에서 본다. 커밋을 읽지 못해 모르는 것이면 오류다.
+/// 지정한 폴더가 커밋에 없는 것이 맞는지 샌드박스에서 본다. 커밋에 있거나, 커밋을 읽지 못해 모르는 것이면 오류다.
 fn surely_absent(repo: &Path) -> Result<(), String> {
-    let code = |args: &[&str]| ask(repo, true, args).ok().and_then(|o| o.status.code());
-    match code(&["ls-tree", "HEAD", "./"]) {
-        Some(0) => Ok(()),
+    let said = |args: &[&str]| {
+        let o = ask(repo, true, args).ok()?;
+        Some((o.status.code()?, o.stdout.is_empty()))
+    };
+    match said(&["ls-tree", "HEAD", "./"]) {
+        Some((0, true)) => Ok(()),
+        Some((0, false)) => Err(format!("{} 가 커밋에 있는지 읽지 못했다", repo.display())),
         // 커밋이 아직 없다.
-        _ if code(&["rev-parse", "--verify", "--quiet", "HEAD"]) == Some(1) => Ok(()),
+        _ if matches!(
+            said(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+            Some((1, _))
+        ) =>
+        {
+            Ok(())
+        }
         _ => Err(format!("{} 의 커밋을 읽지 못했다", repo.display())),
     }
 }

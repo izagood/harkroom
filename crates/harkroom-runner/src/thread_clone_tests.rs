@@ -519,3 +519,55 @@ fn a_source_that_is_not_whole_is_refused_in_the_box() {
         }
     });
 }
+
+/// 폴더가 커밋에 있는지 읽지 못하면 오류다. 시험용 오퍼레이터는 첫 답만 오류로 끝내고 나머지는 git 에 넘긴다.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_could_not_be_read_is_an_error() {
+    use crate::box_git::FORCED;
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx("once");
+    let op = f.top.join("operator");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *HEAD:./) [ -e '{0}/asked' ] || {{ : >'{0}/asked'; exit 125; }};; esac
+[ "$1" = box-git ] || exit 125
+cd "$3" && shift 3 && exec git "$@"
+"#,
+        f.top.display()
+    );
+    fs::write(&op, script).unwrap();
+    fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir(f.src.join("new")).unwrap();
+    let ask = |at: &Path| {
+        let _ = fs::remove_file(f.top.join("asked"));
+        FORCED.set(Some(op.clone()));
+        let made = thread_folder(at, &f.dir, true);
+        FORCED.set(None);
+        assert!(f.top.join("asked").exists());
+        assert!(!f.dir.exists() && !f.beside(PARTIAL).exists());
+        made
+    };
+    for at in [f.src.clone(), f.src.join("sub")] {
+        let why = ask(&at).unwrap_err();
+        assert!(why.contains("커밋에 있는지"), "{why}");
+    }
+    assert_eq!(ask(&f.src.join("new")).unwrap(), Made::NotIsolable);
+}
+
+/// 만들 폴더의 이름이 링크여도 풀지 않는다. 윗폴더의 링크만 푼다.
+#[cfg(unix)]
+#[test]
+fn only_the_parent_of_the_new_folder_is_resolved() {
+    use crate::box_git::FORCED;
+    use std::os::unix::fs::symlink;
+    let f = fx("place");
+    let real = fs::canonicalize(&f.top).unwrap();
+    fs::create_dir(real.join("up")).unwrap();
+    symlink(real.join("up"), real.join("alias")).unwrap();
+    symlink(&f.src, real.join("up/new")).unwrap();
+    FORCED.set(Some("/dev/null".into()));
+    let got = real_place(&real.join("alias/new"));
+    FORCED.set(None);
+    assert_eq!(got.unwrap(), real.join("up/new"));
+}

@@ -248,6 +248,16 @@ fn not_copied(name: &str, to: &str) -> String {
     format!("[workspace] {name} 은 {to} 를 가리켜 복제에 옮기지 않았다(커밋은 그대로 있다)")
 }
 
+/// 만들 폴더의 경로. 샌드박스는 링크가 끼지 않은 경로만 묶으므로 그때는 윗폴더까지의 링크를 푼다. 폴더 이름 자체는 풀지 않는다.
+fn real_place(tmp: &Path) -> Result<PathBuf, String> {
+    let (true, Some(up), Some(name)) = (crate::box_git::needed(), tmp.parent(), tmp.file_name())
+    else {
+        return Ok(tmp.to_path_buf());
+    };
+    let up = fs::canonicalize(up).map_err(|e| format!("{} 를 열지 못했다: {e}", up.display()))?;
+    Ok(up.join(name))
+}
+
 /// `tmp` 에 복제하고 시작 목록의 내용을 돌려준다. 가져온 것이 원본과 다르면 `None`.
 fn copy(until: Instant, repo: &Path, tmp: &Path) -> Result<Option<String>, String> {
     let line = |s: String| s.trim_end_matches(['\n', '\r']).to_string();
@@ -260,10 +270,8 @@ fn copy(until: Instant, repo: &Path, tmp: &Path) -> Result<Option<String>, Strin
     )?);
     let want = refs_of(until, source)?;
 
+    let tmp = &real_place(tmp)?;
     fs::create_dir(tmp).map_err(|e| format!("{} 를 만들지 못했다: {e}", tmp.display()))?;
-    // 샌드박스는 링크가 끼지 않은 경로만 묶는다.
-    let tmp =
-        &fs::canonicalize(tmp).map_err(|e| format!("{} 를 열지 못했다: {e}", tmp.display()))?;
     let new = At::New(tmp);
     let format = if head.len() == 64 { "sha256" } else { "sha1" };
     let format = format!("--object-format={format}");

@@ -629,3 +629,15 @@ fn a_new_folder_is_the_only_place_that_is_written() {
     let got = git::build(&inside, Some(&main), &a, LIMIT);
     assert!(matches!(got, Err(GitError::Refused)));
 }
+
+#[test]
+fn what_git_says_is_marked_line_by_line_and_cut() {
+    assert_eq!(
+        git::log_lines(b"fatal: a\n[x] b\r\tc\x1b[0m\n\n"),
+        "git: fatal: a\ngit: [x] b\ngit: ?c?[0m\n"
+    );
+    assert_eq!(git::log_lines(b""), "");
+    let long = [&vec![b'a'; 2 * git::MAX_LOG][..], b"\nlast\n"].concat();
+    let said = git::log_lines(&long);
+    assert!(said.ends_with("a\ngit: last\n") && said.len() < git::MAX_LOG + 20);
+}

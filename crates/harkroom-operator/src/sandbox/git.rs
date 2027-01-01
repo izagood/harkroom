@@ -33,6 +33,8 @@ const BUILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// `.git` 파일과 `gitdir` 파일의 크기 상한.
 const MAX_LINK: u64 = 8192;
+/// 로그에 남기는 git 오류 글의 상한.
+pub(super) const MAX_LOG: usize = 4096;
 
 const PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
 
@@ -475,9 +477,19 @@ pub fn build_main(args: Vec<OsString>) -> i32 {
         let from = (!from.is_empty()).then(|| Path::new(from));
         let limit = limit_of(limit, BUILD_LIMIT)?;
         let said = build(Path::new(dir), from, &texts(rest)?, limit)?;
-        io::stderr().write_all(&said.stderr)?;
+        io::stderr().write_all(log_lines(&said.stderr).as_bytes())?;
         Ok(said)
     })
+}
+
+/// 로그에 남길 git 의 오류 글. 끝의 [`MAX_LOG`] 바이트만 두고, 줄마다 `git: ` 을 붙인다.
+pub(super) fn log_lines(said: &[u8]) -> String {
+    let tail = &said[said.len().saturating_sub(MAX_LOG)..];
+    String::from_utf8_lossy(tail)
+        .split(['\n', '\r'])
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| format!("git: {}\n", l.replace(char::is_control, "?")))
+        .collect()
 }
 
 fn texts(args: &[OsString]) -> Result<Vec<String>, GitError> {
