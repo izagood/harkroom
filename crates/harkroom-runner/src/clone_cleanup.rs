@@ -97,9 +97,28 @@ pub fn kind_of(root: &Path) -> Kind {
     }
 }
 
+/// 잠금 파일 — 버릴 때 **풀고** 닫는다.
+///
+/// 닫기만 하면 늦게 풀릴 수 있다. 다른 스레드가 그때 막 띄운 자식은 제 프로그램으로 바뀌기 전까지 이 파일을 함께 열고 있고,
+/// 잠금은 연 쪽이 모두 닫아야 풀린다.
+pub(crate) struct LockFile(File);
+
+impl std::ops::Deref for LockFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// 러너 프로세스끼리의 잠금 파일. 폴더마다 나뉘도록 이름의 해시로 [`LOCKS`] 개 가운데 하나를 고른다 — 지우지 않으므로 늘지 않게 한다.
 /// 해시가 같은 다른 폴더는 함께 기다린다.
-fn lock_file(root: &Path) -> std::io::Result<File> {
+fn lock_file(root: &Path) -> std::io::Result<LockFile> {
     let dir = records_dir(root).ok_or(ErrorKind::InvalidInput)?;
     let name = root.file_name().ok_or(ErrorKind::InvalidInput)?;
     let hash = Sha256::digest(name.as_encoded_bytes());
@@ -109,10 +128,11 @@ fn lock_file(root: &Path) -> std::io::Result<File> {
         .truncate(false)
         .write(true)
         .open(dir.join(format!("lock-{n}")))
+        .map(LockFile)
 }
 
 /// 러너 프로세스끼리의 잠금 — 쥐고 있는 동안이 잠금이다.
-pub(crate) fn lock_records(root: &Path) -> std::io::Result<File> {
+pub(crate) fn lock_records(root: &Path) -> std::io::Result<LockFile> {
     let f = lock_file(root)?;
     f.lock()?;
     Ok(f)
