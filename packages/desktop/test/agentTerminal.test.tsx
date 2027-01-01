@@ -104,7 +104,7 @@ describe('#141-4 진입점은 소유자에게만 렌더된다', () => {
     useAppStore.getState().set({ me: acc('u2', 'stranger') });
     const { container } = render(<TerminalChip account={agent('a1', 'forge', 'u1')} message={chipMsg} />);
     // 부재를 본다. `disabled` 버튼을 찾는 방식으로 쓰면 "비활성으로 보여 주기"가 통과한다 —
-    // 그것은 남의 러너 셸이 여기 있다는 사실을 새게 하므로 스펙 §5 의 요구가 아니다.
+    // 그것은 남의 러너 셸이 여기 있다는 사실을 새게 하므로 요구와 어긋난다.
     expect(container.innerHTML).toBe('');
     expect(screen.queryByRole('button')).toBeNull();
   });
@@ -372,7 +372,7 @@ describe('#337 인터랙티브 열기 — 세션이 없으면 패널이 스스�
 
 /**
  * #315·#346 — 사람이 이 패널에 타이핑한다. 쓰기 차례는 서버의 `writer` 프레임이 정한다
- * (스펙 §5-2 결정 2 — 마지막 attach 가 writer). 화면 쪽이 지켜야 하는 것 세 가지:
+ * (마지막 attach 가 writer). 화면 쪽이 지켜야 하는 것 세 가지:
  *   1. writer 통지를 받은 창의 타이핑만 소켓으로 나간다.
  *   2. 통지가 **한 번도 안 오면**(구 서버) 아무것도 보내지 않는다 — 4방향 호환의 절반.
  *   3. 강등(writer:false)이 오면 그 순간부터 다시 보내지 않고, 왜인지가 화면에 있다.
@@ -420,7 +420,7 @@ describe('#315 writer 인 창만 친다 — 차례는 서버가 정한다', () =
   it('writer 프레임이 한 번도 안 오면(구 서버) 아무것도 보내지 않는다', async () => {
     const { sinkOpts } = await mountPanel();
     // 통지 없이 바로 친다 — 구 서버는 writer 프레임을 모르고, 그때 보낸 input 은 서버가
-    // 해석하지 못한다. 보내지 않는 것이 "자연스러운 읽기 전용 저하"다(스펙 §5-2 결정 2).
+    // 해석하지 못한다. 보내지 않는 것이 "자연스러운 읽기 전용 저하"다.
     await act(async () => { sinkOpts()!.onInput!('hello\r'); });
     expect(FakeSocket.last!.sent).toEqual([]);
   });
@@ -505,7 +505,7 @@ describe('#335 writer 의 폭이 PTY 폭이 되고, 읽기 전용 창의 폭은 
     const { refit } = await mountPanel();
     expect(refit).not.toHaveBeenCalled();
     await act(async () => { FakeSocket.last!.deliver({ type: 'writer', writer: true, resize: true, reason: null }); });
-    // 스펙 §5 "attach 시 writer 의 크기로 resize" — 이 재보고가 없으면 PTY 가 이전
+    // "attach 시 writer 의 크기로 resize" — 이 재보고가 없으면 PTY 가 이전
     // writer(또는 spawn 기본값)의 크기로 남는다.
     expect(refit).toHaveBeenCalledTimes(1);
     // 강등은 재보고할 것이 없다.
@@ -746,7 +746,7 @@ describe('#141 배선 — Workspace 에서 칩을 눌러 패널이 열린다', (
 /**
  * #339 — 칩·패널은 스레드에 스코프된다.
  *
- * 세션은 (에이전트, 스레드)당 하나라(스펙 §5), 같은 에이전트가 스레드 여럿에서 동시에
+ * 세션은 (에이전트, 스레드)당 하나라, 같은 에이전트가 스레드 여럿에서 동시에
  * 턴을 돌 수 있다. 예전 상태(`terminalAgentId` 하나)에서는 패널이 에이전트 일치만 보고
  * **임의의 첫 세션**에 붙었다 — A 스레드에서 눌렀는데 B 스레드의 PTY 가 열렸다. 여기서
  * 지키는 것은 두 문장이다: 칩은 눌린 메시지의 스레드 세션을 고르고, 다른 스레드의

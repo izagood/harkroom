@@ -132,7 +132,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .to_string(),
     };
     // 관리자(승격)로 뜨면 만드는 폴더·파일·pipe 의 소유자가 Administrators 가 되어 소유자 확인이 어긋난다 — 자리를
-    // 잡기 전에 거부한다(설계 §5.1). 못 재면 닫힌 쪽(거부)이다.
+    // 잡기 전에 거부한다. 못 재면 닫힌 쪽(거부)이다.
     #[cfg(windows)]
     if !matches!(harkroom_os::privfs::is_elevated(), Ok(false)) {
         return (

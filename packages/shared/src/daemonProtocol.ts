@@ -135,7 +135,7 @@ export const REQUEST_TYPES = [
   'accountsUsage',
   'accountsInstall',
   'accountsInstallStatus',
-  // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
+  // ── 오퍼레이터 로컬 설정 ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의
   // 것이다. 앱은 여기로 넣고 뺀다 — 계정 풀과 같은 이유로 웹뷰가 파일을 직접 만지지 않는다.
@@ -144,10 +144,10 @@ export const REQUEST_TYPES = [
   'operatorAgentRemove',
   // 전용 제공사 경로(provider lane, `providerLane.ts`). base URL·비밀 **이름**만 오간다 — 값은 보관소에 있다. 사람이 앱에서만 정한다.
   'operatorAgentProviderLaneSet',
-  // 등록(스펙 §3). 앱이 발급한 코드를 이 머신의 오퍼레이터에 넘기면 오퍼레이터가 claim 을 대신
+  // 등록. 앱이 발급한 코드를 이 머신의 오퍼레이터에 넘기면 오퍼레이터가 claim 을 대신
   // 하고 곧바로 그 커뮤니티에 붙는다 — 사람이 터미널을 열거나 오퍼레이터를 다시 띄울 일이 없다.
   'operatorRegister',
-  // 이 머신의 MCP 정의(스펙 2026-09-20 §6). 서버 레지스트리에는 이름만 있고 정의·토큰은
+  // 이 머신의 MCP 정의. 서버 레지스트리에는 이름만 있고 정의·토큰은
   // `operator/mcp-servers.json` 에 있다 — 그 파일의 writer 도 오퍼레이터 하나다. 목록은
   // env·headers 의 **값을 싣지 않는다**(키만) — 웹뷰가 토큰을 되읽을 길을 만들지 않는다.
   'operatorMcpList',

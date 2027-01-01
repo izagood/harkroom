@@ -37,7 +37,7 @@ import type { Message } from './types';
  *
  * ## 영어를 새로 설계한 자리 — 번역이 아니다
  *
- * 정본 문서 셋이 어휘를 **한국어로** 정했다. 그것을 영어로 옮기는 것은 낱말 대치가
+ * 화면 시안 셋이 어휘를 **한국어로** 정했다. 그것을 영어로 옮기는 것은 낱말 대치가
  * 아니라 뜻을 다시 세우는 일이라, 고른 이유를 여기 남긴다.
  *
  * | 한국어 | 영어 | 왜 |
@@ -4274,7 +4274,7 @@ export const en = {
   'ask.stuck.ended.resolved': '✓ No longer blocked',
   'ask.stuck.ended.over': 'Closed — the task ended',
   'ask.stuck.resolvedLine': '✓ No longer blocked',
-  /** 호출 범위 밖(스펙 2026-09-20 §6). 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
+  /** 호출 범위 밖. 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
   'message.mentionDenied': 'Did not call {handles} — outside who may invoke them. Ask the owner of that agent.',
   /** 호출 권한 재설계 4단계 — 에이전트 글이 막힌 이유(`mentionDeniedPrincipal`). 상한 숫자는 서버 값이라 넣지 않는다. */
   'message.mentionDeniedNone': 'Did not call {handles} — no person started this turn, so there is no one\'s access to borrow. A person can call them directly.',
@@ -4565,7 +4565,7 @@ export const en = {
   // `MessageItem`·`GallerySettings`). `waitChain` 머리말의 근거가 그대로 걸린다: 화면
   // 이름을 골랐으면 나머지 셋이 남의 키를 부른다.
   //
-  // 이름을 `speech` 로 두는 것은 이 저장소가 이미 쓰는 말이다 — 정본 문서의 *"여덟 가지
+  // 이름을 `speech` 로 두는 것은 이 저장소가 이미 쓰는 말이다 — 화면 시안의 *"여덟 가지
   // 말"* 이고, 갤러리가 그 구획을 `gallery.speech.*` 로 부른다.
   //
   // ## `gallery.speech.*` 와 섞지 마라 — **설명 / 그 말 자신**
@@ -5779,7 +5779,7 @@ export const en = {
   // - **`{label}`(커뮤니티 이름) · 이니셜** — 데이터다
   // ---------------------------------------------------------------------------
 
-  // ── 변경 제안 화면 (docs/hub-seat.md) ──
+  // ── 변경 제안 화면 ──
   'collab.title': 'Proposals',
   'collab.loading': 'Loading proposals',
   'collab.loadFailed': 'Couldn’t load proposals',
@@ -6837,7 +6837,7 @@ export const en = {
   // ---------------------------------------------------------------------------
 
   /**
-   * 설정 › Operators(스펙 2026-09-20 §3). 러너를 띄우는 것은 앱이 아니라 오퍼레이터라,
+   * 설정 › Operators. 러너를 띄우는 것은 앱이 아니라 오퍼레이터라,
    * 사람이 앱에서 하는 일은 등록·보기·폐기뿐이다. 코드는 한 번만 보이므로 초대 토큰과
    * 같은 어조로 말한다.
    */
@@ -6845,7 +6845,7 @@ export const en = {
   'operators.online': 'Connected',
   'operators.offline': 'Disconnected',
 
-  /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
+  /** 에이전트 상세의 배정. 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
   // 에이전트의 역할 — 적어 두기만 한다(`RoleSection`).
   'role.heading': 'Role',
   'role.recordOnly': 'Record only',

@@ -1,5 +1,5 @@
 -- 사람이 멈춘 턴의 일에 취소가 적혔는지 감사 기록과 견준다(core/auth_work_shadow.rs 의 STOPS_SQL). 읽기만 한다.
--- $1 부터 $2 앞까지의 감사 줄 agent.turn.canceled 를 갈래마다 센다. 읽는 법은 docs/work-model.md 에 있다.
+-- $1 부터 $2 앞까지의 감사 줄 agent.turn.canceled 를 갈래마다 센다. 먼저 볼 것은 unmarked 와 missing 이다.
 --
 -- - repeat: 사람이 같은 세션을 다시 멈춘 줄. 첫 줄만 견준다.
 -- - by_delegation: 에이전트가 멈췄거나 아래로 전한 멈춤. 취소는 위임의 결말로 읽으므로 여기서 견주지 않는다.

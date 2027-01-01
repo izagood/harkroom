@@ -91,7 +91,7 @@ pub mod claude {
         }
     }
 
-    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다(spec §7).
+    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다.
     pub fn mcp(mcp_config_path: &str) -> Vec<String> {
         v(&["--mcp-config", mcp_config_path, "--strict-mcp-config"])
     }

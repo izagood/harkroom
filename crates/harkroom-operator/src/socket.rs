@@ -452,7 +452,7 @@ impl ServerState {
     }
 
     /// `operatorShutdown` 요청의 끝을 배선한다(한 번만). `serve` 가 건다 — 부르면 accept 를 멈추고 오퍼레이터를 내린다.
-    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다(설계 §7 #7). 유닉스에서도 같은 요청이
+    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다. 유닉스에서도 같은 요청이
     /// 되지만 지금 앱은 그대로 SIGTERM 을 쓴다.
     pub fn set_shutdown_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
         let _ = self.shutdown_hook.set(hook);
@@ -1595,7 +1595,7 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                         }
                     }
                     // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
-                    // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
+                    // 이 분기를 지나지 않는다(러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
                     // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
                     Ok((id, ty, _)) if ty == "operatorShutdown" => {
                         match state.shutdown_hook.get() {

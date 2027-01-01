@@ -703,7 +703,7 @@ async fn harness_accounts_request(
     .await
 }
 
-// 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력). 웹뷰가 넘기는 것은 서버 URL·에이전트 id·
+// 오퍼레이터 로컬 설정. 웹뷰가 넘기는 것은 서버 URL·에이전트 id·
 // 작업 디렉터리 문자열뿐이고 파일은 데몬이 쓴다 — `runnerShellScope.test.ts` 의 경계 그대로.
 #[tauri::command]
 async fn operator_register(
@@ -1441,7 +1441,7 @@ mod tests {
             pgid,
             own_pgid(),
             "자식의 PGID({pgid})가 이 테스트 프로세스의 PGID({})와 같다 — \
-             setsid 가 빠졌거나 깨졌다는 뜻이다. 이것이 §5(앱 종료와 러너 생존이 무관하다)가 \
+             setsid 가 빠졌거나 깨졌다는 뜻이다. 이것이 「앱 종료와 러너 생존이 무관하다」가 \
              다시 우연이 되는 그 실패다.",
             own_pgid()
         );

@@ -1,5 +1,5 @@
 //! PTY 실행의 Windows 쪽 — ConPTY(W3b). 유닉스 `unix.rs` 와 같은 겉(`spawn_pty`·`PtyHandle`·`PtyProcess`·
-//! `read_until_closed_or_stopped`)을 둔다. 설계는 internal W1 설계서 §3(ConPTY)·§4.1(턴 Job)이다.
+//! `read_until_closed_or_stopped`)을 둔다.
 //!
 //! - 띄우기: 비상속 관 둘 → `CreatePseudoConsole` → `STARTUPINFOEX` 에 PSEUDOCONSOLE 속성만 →
 //!   `CreateProcessW(절대 경로, bInheritHandles=FALSE, SUSPENDED)` → 턴 Job 에 넣기 → `ResumeThread`.
@@ -42,7 +42,7 @@ use crate::proctree::tree::win::{Job, KILLED_EXIT};
 const TERMINATED_EXIT: u32 = 143;
 
 /// `command` 를 `path` 로 풀어 띄울 자리를 돌려준다. 유닉스 execvp 규칙 대신 [`crate::exe::resolve_launch_win`] 규칙이다
-/// (W1 설계 §3.3 + W4): 이름에 `\\`·`/` 가 있으면 절대 경로만, PATH 는 `;` 로 나누고 빈·상대 항목은 버린다, `PATHEXT` 는
+/// (W4): 이름에 `\\`·`/` 가 있으면 절대 경로만, PATH 는 `;` 로 나누고 빈·상대 항목은 버린다, `PATHEXT` 는
 /// 믿지 않고 `.exe`·`.com` 과 npm `.cmd` shim 만 본다. shim 은 cmd.exe 로 띄우지 않고 그 대상(`node.exe <스크립트>`)을 띄운다.
 pub fn resolve_launch(command: &str, path: Option<&str>) -> Option<crate::exe::Launch> {
     crate::exe::resolve_launch(command, path)
@@ -183,7 +183,7 @@ pub struct PtyProcess {
 
 impl PtyProcess {
     /// 자식이 끝날 때까지 막는다. 끝나면 ConPTY 를 닫아 출력 관에 EOF 가 오게 한다 — 그 사이 읽기 스레드가 남은 출력을
-    /// 비운다(W1 §3.2: 옛 「종료 대기 → Close → 남은 출력 읽기」 순서는 교착이 나서 버렸다).
+    /// 비운다(옛 「종료 대기 → Close → 남은 출력 읽기」 순서는 교착이 나서 버렸다).
     pub fn wait(self) -> io::Result<PtyExit> {
         let h = self.process.as_raw_handle() as HANDLE;
         // SAFETY: 우리가 쥔 살아 있는 프로세스 손잡이다.
