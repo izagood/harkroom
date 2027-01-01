@@ -295,14 +295,14 @@ pub fn open_rows_sql(counts: bool) -> &'static str {
          from fails f join message m on m.id = f.id
        union all
        select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
-              left(coalesce(case when p.kind in ('secret', 'api', 'setting') then
+              left(coalesce(case when p.kind in {kinds} then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = p.card_message_id) end, p.target), {TEXT_MAX}),
               p.kind, p.reason, p.id
          from perms p
          left join message pm on pm.id = p.card_message_id and pm.channel_id = p.channel_id and pm.deleted_at is null
        union all
        select 'lapsed', l.card_message_id, l.thread_root_id, l.channel_id, l.agent_id, l.expires_at, null,
-              left(coalesce(case when l.kind in ('secret', 'api', 'setting') then
+              left(coalesce(case when l.kind in {kinds} then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = l.card_message_id) end, l.target), {TEXT_MAX}),
               l.kind, l.reason, l.id
          from lapsed l
@@ -318,6 +318,7 @@ pub fn open_rows_sql(counts: bool) -> &'static str {
             rows.meta::text, rows.text, rows.status, rows.reason, rows.perm_id::text
        from rows",
             ctes = open_ctes(counts),
+            kinds = crate::owner_card_kinds!(),
             iso = crate::iso!("rows.created_at"),
         )
     })

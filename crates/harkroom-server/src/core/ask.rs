@@ -925,6 +925,13 @@ pub async fn answer(
     if let Some(r) = gate(&st, &me.id, &id, &message).await {
         return r;
     }
+    // 스위치를 바꾸는 카드의 승인은 이 길 하나다 — 표 쓰기와 카드 답이 한 트랜잭션이다.
+    if let Answer::Option(o) = &ans
+        && let super::decide_routes::Taken::Done(r) =
+            super::switch_card::answer(&st, &me, &auth, &message, o).await
+    {
+        return r;
+    }
     // 0-1 ⑤ — 권한 카드에 선택지로 온 답 중 TS 가 쓰기 없이 거절하는 꼴(사람 세션 아님·요청 줄 없음·모르는 선택지).
     if let Answer::Option(o) = &ans
         && let super::decide_routes::Taken::Done(r) =
