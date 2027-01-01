@@ -54,6 +54,8 @@ struct Stored {
     entry: TurnKeyEntry,
     /// 러너가 알린 그 턴의 작업 폴더. 옛 러너는 싣지 않는다.
     workspace: Option<String>,
+    /// 셸 명령이 샌드박스에서 도는 턴이라고 러너가 알렸다.
+    boxed: bool,
     digest: [u8; 32],
     at: u64,
 }
@@ -235,6 +237,11 @@ impl TurnKeyLedger {
             .get("workspace")
             .and_then(Value::as_str)
             .filter(|w| w.len() <= WORKSPACE_MAX && std::path::Path::new(w).is_absolute());
+        // 아는 꼴이 아니면 샌드박스 턴으로 본다 — 내주지 않는 쪽이다.
+        let boxed = !matches!(
+            obj.get("boxed"),
+            None | Some(Value::Null | Value::Bool(false))
+        );
         let keys = obj.get("keys").and_then(Value::as_object);
         let bridge = keys.and_then(|k| k.get("bridge")).and_then(Value::as_str);
         let shell = keys.and_then(|k| k.get("shell")).and_then(Value::as_str);
@@ -278,6 +285,7 @@ impl TurnKeyLedger {
                         cause: cause.clone(),
                     },
                     workspace: workspace.map(str::to_owned),
+                    boxed,
                     digest: d,
                     at,
                 },
@@ -288,7 +296,16 @@ impl TurnKeyLedger {
             .entry(runner_id.to_string())
             .or_default()
             .insert(turn_id, digests);
-        Some(answer(req, 200, json!({ "ok": true })))
+        // 러너는 이 답으로 이 오퍼레이터가 표시를 아는지 본다.
+        Some(answer(
+            req,
+            200,
+            if boxed {
+                json!({ "ok": true, "boxed": true })
+            } else {
+                json!({ "ok": true })
+            },
+        ))
     }
 
     /// 열쇠 원값으로 찾는다. 모르거나 수명을 넘겼으면 `None`.
@@ -314,6 +331,15 @@ impl TurnKeyLedger {
         let s = self.by_digest.get(digest)?;
         let fresh = (self.now)().saturating_sub(s.at) <= TURN_KEY_MAX_AGE_MS;
         s.workspace.as_deref().filter(|_| fresh)
+    }
+
+    /// 셸 명령이 샌드박스에서 도는 턴인가 — 러너가 relay 로 알린 값이다. 열쇠가 남아 있는 동안 답한다.
+    pub fn boxed(&self, runner_id: &str, turn_id: &str) -> bool {
+        self.by_runner
+            .get(runner_id)
+            .and_then(|t| t.get(turn_id)?.first())
+            .and_then(|d| self.by_digest.get(d))
+            .is_some_and(|s| s.boxed)
     }
 
     /// 러너가 잊혔다 — 그 러너의 열쇠를 전부 지운다.
@@ -434,6 +460,33 @@ mod tests {
         }
         clock.store(2_000 + TURN_KEY_MAX_AGE_MS, Ordering::SeqCst);
         assert_eq!(l.workspace("r", "t1"), None);
+    }
+
+    #[test]
+    fn a_boxed_turn_is_what_the_runner_said() {
+        let (mut l, _) = ledger();
+        let mut put = |turn: &str, n: u8, boxed: Option<Value>| {
+            let key = |c: u8| format!("{c:064x}");
+            let mut body = json!({"turnId": turn, "keys": {"bridge": key(n), "shell": key(n + 1)}});
+            if let Some(b) = boxed {
+                body["boxed"] = b;
+            }
+            match l.maybe_handle("r", &fwd(TURN_KEYS_PATH, body), RunnerLinkKind::Relay) {
+                Some(RunnerLinkResponse::HttpResponse { status, body, .. }) => {
+                    assert_eq!(status, 200);
+                    serde_json::from_str::<Value>(&body).unwrap()["boxed"] == true
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!put("none", 10, None));
+        assert!(!put("no", 20, Some(json!(false))));
+        assert!(put("yes", 30, Some(json!(true))));
+        assert!(put("odd", 40, Some(json!("false"))));
+        for (turn, want) in [("none", false), ("no", false), ("yes", true), ("odd", true)] {
+            assert_eq!(l.boxed("r", turn), want, "{turn}");
+        }
+        assert!(!l.boxed("other", "yes"));
     }
 
     #[test]

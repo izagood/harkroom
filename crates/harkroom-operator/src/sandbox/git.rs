@@ -388,3 +388,46 @@ pub fn main(args: Vec<OsString>) -> i32 {
         BOX_FAILED
     })
 }
+
+/// `box-git-here <git 인자…>`. 지금 폴더의 저장소를 읽는다 — 샌드박스 턴의 하네스가 PATH 에서 만나는 `git` 이 이것을 부른다.
+///
+/// 인자는 묶을 저장소를 바꾸지 않는다. 표준 입력은 git 이 읽겠다고 한 때만 기다린다 — 하네스가 열어 둔 채 둘 수 있다.
+pub fn here_main(args: Vec<OsString>) -> i32 {
+    let run = || -> Result<Said, GitError> {
+        let args = args
+            .iter()
+            .map(|a| a.to_str().map(String::from).ok_or(GitError::Refused))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut stdin = Vec::new();
+        if reads_stdin(&args) {
+            io::stdin().take(MAX_OUTPUT + 1).read_to_end(&mut stdin)?;
+            if stdin.len() as u64 > MAX_OUTPUT {
+                return Err(GitError::TooMuch);
+            }
+        }
+        let dir = std::env::current_dir()?;
+        read_repo(find(&dir)?, &args, &stdin, LIMIT)
+    };
+    let said = run().and_then(|s| {
+        io::stdout().write_all(&s.stdout)?;
+        io::stdout().flush()?;
+        Ok(s.code)
+    });
+    match said {
+        Ok(code) => code,
+        Err(GitError::NoRepo) => {
+            eprintln!("fatal: not a git repository (or any of the parent directories): .git");
+            128
+        }
+        Err(e) => {
+            eprintln!("harkroom: git 을 돌리지 않았습니다 ({})", e.code());
+            BOX_FAILED
+        }
+    }
+}
+
+fn reads_stdin(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a.starts_with("--stdin") || a.starts_with("--batch") || a == "--pathspec-from-file=-"
+    })
+}

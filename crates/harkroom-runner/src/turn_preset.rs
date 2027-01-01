@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, MentionPermission};
 use crate::turn_rules::{
-    self, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS, MERGE_DENY_RULES,
-    PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES, SETTINGS_SELF_EDIT_DENY_RULES,
-    TurnRulesError,
+    self, BOXED_DENY_TOOLS, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS,
+    MERGE_DENY_RULES, PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES,
+    SETTINGS_SELF_EDIT_DENY_RULES, TurnRulesError,
 };
 
 /// TS `TurnMode`.
@@ -59,6 +59,7 @@ pub struct RuleArgs<'a> {
     pub claude_config_dir: Option<&'a str>,
     pub command_hook: bool,
     pub provider_lane: bool,
+    pub boxed: bool,
     pub post_tool_since_seq: Option<i64>,
 }
 
@@ -163,6 +164,9 @@ pub mod claude {
         out.extend(SETTINGS_SELF_EDIT_DENY_RULES.iter().map(|s| s.to_string()));
         out.extend(turn_rules::config_settings_deny_rules(a.claude_config_dir));
         out.extend(MENTION_DENY_TOOLS.iter().map(|s| s.to_string()));
+        if a.boxed {
+            out.extend(BOXED_DENY_TOOLS.iter().map(|s| s.to_string()));
+        }
         if a.provider_lane {
             out.extend(LANE_DENY.iter().map(|s| s.to_string()));
         }

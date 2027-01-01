@@ -146,6 +146,8 @@ pub mod turn_env_plan;
 pub mod turn_failure;
 pub mod turn_files;
 pub mod turn_gate;
+#[cfg(unix)]
+pub mod turn_git;
 pub mod turn_guard;
 pub mod turn_io;
 pub mod turn_lane_first;

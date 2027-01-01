@@ -110,6 +110,8 @@ pub const POST_TOOLS: &[&str] = &[
 /// - `Workflow`: auto 모드에서도 매번 사용자 확인을 묻는다(사용자가 명시로 고른 때만 쓰는 도구) — 무인 턴에서는
 ///   그 확인이 gate 로 잡혀 사람이 답할 때까지 턴이 선다. 병렬 일은 `Agent` 로 한다.
 pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion", "Workflow"];
+/// 샌드박스 턴에서 더 빼는 내장 도구. 하네스의 git 이 읽기 전용이라 worktree 를 만들지 못한다.
+pub const BOXED_DENY_TOOLS: &[&str] = &["EnterWorktree"];
 
 pub const MERGE_DENY_RULES: &[&str] = &[
     "Bash(gh pr merge:*)",
@@ -428,9 +430,41 @@ fn with_plan_plugin_off(settings: Option<&str>) -> Result<String, TurnRulesError
     Ok(Value::Object(base).to_string())
 }
 
-/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다.
-pub fn plan_plugin_off_args() -> Vec<String> {
-    let off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+/// `--settings` 의 `env.PATH`. 계정 설정의 같은 칸을 이긴다.
+pub fn with_path(mut args: Vec<String>, path: Option<&str>) -> Result<Vec<String>, TurnRulesError> {
+    let Some(path) = path else {
+        return Ok(args);
+    };
+    let at = match args.iter().rposition(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => i + 1,
+        _ => {
+            args.extend(["--settings".to_string(), "{}".into()]);
+            args.len() - 1
+        }
+    };
+    let mut base = parse_object(Some(&args[at]))?;
+    let mut env = match base.get("env") {
+        Some(Value::Object(e)) => e.clone(),
+        _ => Map::new(),
+    };
+    env.insert("PATH".into(), path.into());
+    base.insert("env".into(), Value::Object(env));
+    args[at] = Value::Object(base).to_string();
+    Ok(args)
+}
+
+/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다. 원 턴이 정한
+/// PATH([`with_path`])는 그대로 잇는다.
+pub fn plan_plugin_off_args(turn_args: &[String]) -> Vec<String> {
+    let mut off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+    let path = turn_args
+        .iter()
+        .rposition(|a| a == "--settings")
+        .and_then(|i| serde_json::from_str::<Value>(turn_args.get(i + 1)?).ok())
+        .and_then(|v| v.pointer("/env/PATH").cloned());
+    if let Some(p) = path {
+        off["env"] = json!({ "PATH": p });
+    }
     vec!["--settings".into(), off.to_string()]
 }
 
@@ -441,7 +475,7 @@ pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRu
         Some(i) if i + 1 < args.len() => {
             args[i + 1] = with_plan_plugin_off(Some(&args[i + 1]))?;
         }
-        _ => args.extend(plan_plugin_off_args()),
+        _ => args.extend(plan_plugin_off_args(&[])),
     }
     Ok(args)
 }
