@@ -528,7 +528,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           {notice.text}
         </p>
       )}
-      <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t(onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
+      <p className="mt-2 max-w-[68ch] break-keep text-meta text-fg-subtle">{t(onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
       {clearing && (
         <ConfirmDialog
           title={t('agents.devices.clearBaseTitle')}

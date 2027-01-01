@@ -478,6 +478,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const [operators, setOperators] = useState<OperatorView[] | 'error' | null>(null);
   const [assigning, setAssigning] = useState(false);
+  /** 기본 기기를 비울지 묻는 중인 에이전트 — 다른 에이전트로 옮기면 묻던 것이 남지 않게 id 로 둔다. */
+  const [clearingBase, setClearingBase] = useState<{ agentId: string; error: string | null } | null>(null);
   /** 「도는 기기」 목록이 기본 기기까지 보이는 동안은 같은 기기를 두 칸에서 말하지 않는다. */
   const [devicesListed, setDevicesListed] = useState(false);
   /**
@@ -2924,12 +2926,28 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <button
                           className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
                           disabled={assigning || busy}
-                          onClick={() => void unassign()}
+                          onClick={() => setClearingBase({ agentId: selected.id, error: null })}
                         >
-                          {t('agents.assignment.unassign')}
+                          {t('agents.devices.clearBase')}
                         </button>
                       )}
                     </div>
+                  )}
+                  {/* 이 고르개는 더한 기기 목록을 못 읽을 때 선다 — 없다고 단정하지 않고 늘 묻는다(서버가 더한 기기도 함께 지운다). */}
+                  {clearingBase?.agentId === selected.id && (
+                    <ConfirmDialog
+                      title={t('agents.devices.clearBaseTitle')}
+                      detail={t('agents.devices.clearBaseDetailUnknown')}
+                      detailKind="note"
+                      confirmLabel={t('agents.devices.clearBase')}
+                      cancelLabel={t('agents.devices.addCancel')}
+                      danger
+                      busy={assigning}
+                      error={clearingBase.error}
+                      onConfirm={() => void unassign().then((failed) =>
+                        setClearingBase((prev) => (prev?.agentId === selected.id ? (failed ? { ...prev, error: failed } : null) : prev)))}
+                      onCancel={() => setClearingBase(null)}
+                    />
                   )}
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
                   </>)}
