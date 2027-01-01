@@ -2,10 +2,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { useActiveStore } from '../src/state/communities';
-import { setController, type Controller } from '../src/state/controller';
+import { getController, setController, type Controller } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { DevicesSettings } from '../src/components/settings/DevicesSettings';
+import { RemovedDevices } from '../src/components/settings/RemovedDevices';
 import { unrevokedCount, type McpLoginsView, type RemovedToken } from '../src/lib/mcpServerLogin';
 import { stampLabel } from '../src/lib/day';
 import { acc } from './helpers/fakeApi';
@@ -40,7 +41,8 @@ describe('지운 기기', () => {
     [{}, '토큰을 취소하는 중…', false],
     [{ state: 'done' as const, tries: null }, '✓ 토큰을 취소했다', false],
     [{ state: 'expired' as const, tries: null }, '✓ 토큰이 만료됐다', false],
-    [{ until: later(-1), tries: 3 }, '✓ 토큰이 만료됐다', false],
+    // 이 컴퓨터의 시계로는 지났어도 서버가 만료로 적기 전에는 통할 수 있다고 본다.
+    [{ until: later(-1), tries: 3 }, '✕ 토큰을 취소하지 못했다', true],
     [{ tries: 2 }, '✕ 토큰을 취소하지 못했다앞서 준 slack 토큰이 최대', true],
     [{ tries: 2, loginEnded: true }, '✕ 토큰을 취소하지 못했다', false],
   ])('도구의 상태(%o)를 말하고, 끊을 연결이 있을 때만 단추를 둔다', async (extra, said, button) => {
@@ -48,7 +50,7 @@ describe('지운 기기', () => {
     render(<DevicesSettings />);
     expect(await text('slack')).toContain(said);
     expect(screen.queryByTestId('removed-disconnect-op-1-slack') !== null).toBe(button);
-    expect(unrevokedCount(view)).toBe('tries' in extra && (extra.tries ?? 0) > 0 && !('until' in extra) ? 1 : 0);
+    expect(unrevokedCount(view)).toBe((extra as Partial<RemovedToken>).tries ? 1 : 0);
   });
 
   it('연결을 끊었는데도 취소하지 못했으면 그렇게 말한다', async () => {
@@ -95,6 +97,39 @@ describe('지운 기기', () => {
     // 단추가 사라진 뒤에도 초점은 이 칸에 남는다.
     await waitFor(() => expect(screen.queryByTestId('removed-disconnect-op-1-slack')).toBeNull());
     expect(document.activeElement).toBe(screen.getByTestId('removed-devices'));
+  });
+
+  it('커뮤니티나 계정이 바뀌어 다시 읽으면 열어 둔 확인창을 닫는다', () => {
+    const v = logins({ removed: removed([token('slack', { tries: 2 })]) });
+    const ui = (x: McpLoginsView | null) => <RemovedDevices view={x} justRemoved={null} onShown={vi.fn()} onChanged={vi.fn()} />;
+    const { rerender } = render(ui(v));
+    fireEvent.click(screen.getByTestId('removed-disconnect-op-1-slack'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    rerender(ui({ ...v }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    rerender(ui(null));
+    rerender(ui(v));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('메뉴와 본문이 한 번 읽은 것을 함께 쓴다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      view = logins({ removed: removed([token('slack', { tries: 2 })]) });
+      const read = vi.fn(async () => view);
+      setController({ ...getController(), api: { ...getController().api, mcpLogins: read } } as unknown as Controller);
+      render(<SettingsScreen initialSection="operators" onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+      await screen.findByTestId('removed-op-1-slack');
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(read).toHaveBeenCalledTimes(2);
+      // 다른 화면에 갔다 오면 기다리지 않고 새로 읽는다.
+      fireEvent.click(screen.getByTestId('settings-nav-appearance'));
+      fireEvent.click(screen.getByTestId('settings-nav-operators'));
+      await screen.findByTestId('removed-op-1-slack');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
   });
 
   it('기기를 지우면 칸이 서고 그리로 내린다', async () => {

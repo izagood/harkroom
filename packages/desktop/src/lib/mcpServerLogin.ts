@@ -17,10 +17,9 @@ export type ServerLoginTool = (typeof SERVER_LOGIN_TOOLS)[number];
 /** 지운 기기가 받았던 호출용 토큰의 취소. `tries` 는 취소를 기다리는 동안만 있다. `loginEnded` = 그 로그인의 연결도 끊었다. */
 export interface RemovedToken { provider: string; state: 'wait' | 'done' | 'expired'; until: string; tries: number | null; loginEnded: boolean }
 
-/** 기다리는 사이 수명이 다했으면 만료로 본다 — 서버가 적기 전에도 이미 통하지 않는다. */
+/** 만료는 서버가 적었을 때만 말한다 — 이 컴퓨터의 시계가 빠르면 아직 통하는 토큰을 통하지 않는다고 하게 된다. */
 export function tokenRevokeState(x: RemovedToken): 'waiting' | 'done' | 'expired' | 'failing' {
   if (x.state !== 'wait') return x.state;
-  if (Date.parse(x.until) <= Date.now()) return 'expired';
   return (x.tries ?? 0) > 0 ? 'failing' : 'waiting';
 }
 
@@ -65,7 +64,7 @@ const invoke = (cmd: string, args: Record<string, unknown>): Promise<unknown> =>
 
 /** 흐름이 끝난 까닭 — 화면이 글로 옮긴다. */
 export class McpLoginError extends Error {
-  constructor(readonly code: 'port_in_use' | 'timeout' | 'cancelled' | 'denied' | 'bad_address' | 'failed') { super(code); }
+  constructor(readonly code: 'port_in_use' | 'timeout' | 'cancelled' | 'denied' | 'bad_address' | 'still_stopping' | 'failed') { super(code); }
 }
 const LISTEN_CODES = ['port_in_use', 'timeout', 'cancelled', 'denied'] as const;
 function listenError(e: unknown): McpLoginError {
@@ -82,6 +81,8 @@ export type LoginPhase =
 const CLEAR_WAIT_MS = 60_000;
 const CLEAR_POLL_MS = 2_000;
 const UNDO_TRIES = 3;
+/** 앞 흐름이 되돌리기를 끝내기까지 기다리는 상한. */
+const PREVIOUS_WAIT_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => { setTimeout(r, ms); });
 
 export interface LoginRun {
@@ -144,12 +145,21 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
   const flows = running.get(api) ?? new Map<ServerLoginTool, { ending(): boolean; end: Promise<boolean> }>();
   running.set(api, flows);
   const before = flows.get(tool);
+  /** 앞 흐름이 끝나기 전에 이 흐름이 물러났다 — 다음 흐름이 앞 흐름의 끝까지 이어서 기다린다. */
+  let unfinished: Promise<boolean> | null = null;
 
   const run = async () => {
-    // 앞 흐름이 되돌리지 못한 「사용」은 이 흐름이 이어받아, 브라우저를 열기 전에 끝나면 끈다.
-    let turnedOn = before?.ending() ? await before.end : false;
+    let turnedOn = false;
     try {
-      alive();
+      if (before?.ending()) {
+        unfinished = before.end;
+        // 그만두면 `forced` 도 풀린다.
+        const left = await Promise.race([before.end, forced, sleep(PREVIOUS_WAIT_MS)]);
+        // 앞 흐름이 되돌리지 못한 「사용」은 이 흐름이 이어받아, 브라우저를 열기 전에 끝나면 끈다.
+        if (typeof left === 'boolean') { unfinished = null; turnedOn = left; }
+        alive();
+        if (unfinished) throw new McpLoginError('still_stopping');
+      }
       let at: number;
       try {
         port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
@@ -188,7 +198,7 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
     }
   };
   const done = run();
-  const flow = { ending: () => ending, end: done.then(() => false, () => undone === 'failed') };
+  const flow = { ending: () => ending, end: done.then(() => false, () => unfinished ?? undone === 'failed') };
   flows.set(tool, flow);
   void flow.end.then(() => { if (flows.get(tool) === flow) flows.delete(tool); });
   return { done, cancel: () => { stopped = true; ending = true; goOn(); close(); }, goOn: () => goOn(), undone: () => undone };

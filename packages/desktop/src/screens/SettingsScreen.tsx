@@ -19,7 +19,7 @@ import { AutomationsSettings } from '../components/settings/AutomationsSettings'
 import { SettingChangesSettings, useSettingChangesShown } from '../components/settings/SettingChangesSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
-import { useMcpLogins } from '../components/settings/McpServerLogin';
+import { SharedMcpLogins, useMcpLogins } from '../components/settings/McpServerLogin';
 import { unrevokedCount } from '../lib/mcpServerLogin';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
 import { getController } from '../state/controller';
@@ -58,7 +58,8 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
 }) {
   const t = useT();
   const cleanupWarn = useCleanupWarnCount();
-  const unrevoked = unrevokedCount(useMcpLogins().view);
+  const logins = useMcpLogins();
+  const unrevoked = unrevokedCount(logins.view);
   const deviceWarns: [number, MessageKey][] = [[cleanupWarn, 'devices.tab.stuck'], [unrevoked, 'devices.removed.warn']];
   const settingChangesShown = useSettingChangesShown();
   const [skillsToConfirm, setSkillsToConfirm] = useSkillsToConfirm();
@@ -205,6 +206,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           </div>
         </aside>
 
+        <SharedMcpLogins value={logins}>
         <main key={communityId} inert={menuOpen} className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface">
           {section === 'profile' && <ProfileSettings onSignOut={onSignOut} />}
           {section === 'notifications' && <NotificationSettings />}
@@ -239,6 +241,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>
+        </SharedMcpLogins>
       </div>
     </div>
   );

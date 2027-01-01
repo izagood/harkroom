@@ -307,7 +307,7 @@ impl Env {
                 Tier::Use { chosen, .. } if chosen.id() == Some(&self.sub) => "sub",
                 Tier::Use { .. } => "other",
                 Tier::Wait { .. } => "wait",
-                Tier::Exhausted => "none",
+                Tier::Exhausted | Tier::Refused(_) => "none",
             });
         }
         assert_eq!(got[0], got[1]);
@@ -1050,15 +1050,15 @@ async fn an_entered_key_needs_a_chosen_device() {
     let two_id = e.second().await;
     e.choose(&[&e.a]).await.unwrap();
     run(&e.pool, "update secret set exec_entered = true", &[]).await;
-    // 지킴이 서지 못한 서버도 기기는 본다.
-    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
-    exec_key_guard::enable();
     let guarded = "403 exec_entered";
-    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, OK));
-    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(guarded, OFF));
+    // 지킴이 서지 못한 서버도 이름 길은 기기를 본다. 외부 API 연결은 지킴·기기와 상관없이 늘 막는다.
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, guarded));
+    exec_key_guard::enable();
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, guarded));
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(guarded, guarded));
     let drop = "delete from agent_exec_credential where credential_id = $1::uuid";
     run(&e.pool, drop, &[&e.key]).await;
-    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, OFF));
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, guarded));
     run(&e.pool, "update secret set exec_entered = false", &[]).await;
     assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
 }
