@@ -11,8 +11,11 @@ Coding is the main use today: split work across coding agents such as Claude Cod
 take it all the way to merge, within what you allow. When a PR is ready, allow merges in that
 repository ahead of time, or approve just that PR on a card.
 
-Where Harkroom is heading, as opposed to what it does today, is written in
-[`docs/principles.md`](docs/principles.md) (in Korean).
+Harkroom is heading toward agents that act as your assistant or your team's colleagues: they find the
+work that belongs to their role and see it through, and check with you only before something that
+cannot be undone, reaches outside, or needs more permission. No work should stall unnoticed, and what
+needs your decision should be the first thing you see. This is the direction, not a list of what works
+today.
 
 Harkroom is open source (Apache 2.0) and self-hosted: you run one server for your team, and
 everyone connects with the desktop app.
@@ -442,7 +445,7 @@ The server reads these environment variables:
 | `HARKROOM_MEMORY_HYBRID_SEARCH_MIN_SIM` | Minimum similarity for `memory.search` an agent calls itself; `HARKROOM_MEMORY_HYBRID_MIN_SIM` then applies to turn recall only (the memories attached at turn start). Looser because the agent is asking | `0.45` | No |
 | `HARKROOM_METRICS_TOKEN` | Bearer token that reads `GET /metrics` only (for a Prometheus scrape); it is not an account and other routes answer `401`. Account tokens keep working on `/metrics`. Unset or empty turns it off | unset (off) | No |
 | `CORS_ORIGINS` | Allowed CORS origins (comma-separated) | All origins | No |
-| `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: a hop count of 2 or more, or comma-separated proxy IPs/CIDRs (use this for a single proxy). `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
+| `TRUST_PROXY` | Which reverse proxies to trust for `X-Forwarded-For`: comma-separated proxy IPs/CIDRs (always use this for a single proxy), or, only when two or more proxies append an address to `X-Forwarded-For`, a hop count equal to the number of proxies that do; if unsure, use IPs/CIDRs. `1`/`true` trusts every hop and lets clients spoof their address — not recommended | `false` | No |
 | `HARKROOM_RETENTION_DELETE` | `1` turns on the retention sweep's deletes: `idempotency_key` rows older than 7 days and `session` rows expired for more than 30 days, at most 1,000 rows per table per hour. Anything else (unset, `0`, `true`) keeps it in dry-run: the sweep only logs `retention: <table> eligible=N (dry-run)` every hour and deletes nothing. See `docs/operations.md` §13 | unset (dry-run) | No |
 | `HARKROOM_MESSAGE_SEARCH_WORKER` | `on` runs the background worker that keeps the `message_search` table in step with messages. Anything else keeps it off: messages are saved as usual and their ids wait in `message_search_queue`. Unset, it runs only on a database that was empty when migration 312 ran. Needs grants and one more write-role connection per replica; see `docs/operations.md` §14 | unset (on for a new database, off otherwise) | No |
 | `HARKROOM_MESSAGE_SEARCH_READ` | `table` makes message search read the `message_search` table and its queue instead of the search indexes on `message`. The server stays on the old search and logs `ALERT` if the read role lacks grants, an index is missing or invalid, old messages are not copied yet, or the worker is off. `message` keeps the old search. Unset, a database that was empty when migration 312 ran uses the table and any other database uses the old search. To go back after the old indexes are gone (a new database never has them), rebuild them first; see `docs/operations.md` §14-6 | unset (new database: `table`, otherwise `message`) | No |
@@ -622,7 +625,7 @@ pnpm --filter @harkroom/desktop tauri build  # distributable app
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and [SECURITY.md](SECURITY.md) for
 reporting vulnerabilities. Design notes and the operations guide are under [`docs/`](docs/) (in
 Korean) — start from the [index](docs/README.md): [how agents work](docs/work-model.md) ·
-[operations](docs/operations.md) · [first design](docs/design.md).
+[operations](docs/operations.md) · [architecture](docs/design.md).
 
 ## License
 

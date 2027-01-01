@@ -7,7 +7,7 @@
 //!   - PATCH: `requireAccount` → 403 → 경로 id(400 `invalid_request`) → 없거나 남의 것 404 `not_found`(admin 도) →
 //!     본문(400 `bad_request`) → 주소 정규화 → `checkAuth` → 한 트랜잭션에서 UPDATE + grant 멈춤 → 감사
 //!     `connector.updated` → 멈춘 grant 의 계정마다 `grant.changed` → 200 `{connector, suspendedGrants}`.
-//! - 비밀은 **id 로만** 가리킨다(주인·종류 검사). 값은 읽지도 봉하지도 않는다 — 봉인은 `secret_writes` 몫이다.
+//! - 비밀은 **id 로만** 가리킨다(주인·종류 검사, 「키 넣기」 비밀이면 400 `exec_entered`). 값은 읽지도 봉하지도 않는다 — 봉인은 `secret_writes` 몫이다.
 //! - 주소 칸(`baseUrl`·`tokenUrl`)은 JS `trim` 짝([`js_trim`]) 뒤 `url` 크레이트(WHATWG + IDNA)로 정규화한다 — node
 //!   `new URL()` 과 같은 결과다. 안쪽에 제어 문자·유니코드 공백이 남은 꼴은 같다고 보장하지 못해 400(`bad_base_url`·
 //!   `bad_token_url`)으로 거절한다.
@@ -61,6 +61,7 @@ pub const CONNECTORS_UPSERT_PRIVILEGES: &[(&str, &str)] = &[
     ("secret.id", "SELECT"),
     ("secret.owner_account_id", "SELECT"),
     ("secret.kind", "SELECT"),
+    ("secret.exec_entered", "SELECT"),
     ("account_grant.account_id", "SELECT"),
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
@@ -565,7 +566,8 @@ pub fn check_auth_pure(a: &AuthFields) -> AuthCheck {
     }
 }
 
-const SECRET_SQL: &str = "select owner_account_id::text, kind from secret where id = $1::uuid";
+const SECRET_SQL: &str =
+    "select owner_account_id::text, kind, exec_entered from secret where id = $1::uuid";
 
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다(CI clippy 1.99).
 async fn check_auth(
@@ -577,14 +579,19 @@ async fn check_auth(
         AuthCheck::Bad(s, c, m) => Ok(Some(json_err(s, c, m))),
         AuthCheck::Ok => Ok(None),
         AuthCheck::NeedSecret(id) => {
-            let row: Option<(String, String)> = sqlx::query_as(SECRET_SQL)
+            let row: Option<(String, String, bool)> = sqlx::query_as(SECRET_SQL)
                 .bind(&id)
                 .fetch_optional(pool)
                 .await?;
             Ok(match row {
-                Some((owner, _)) if owner != me => Some(no_secret()),
+                Some((owner, _, _)) if owner != me => Some(no_secret()),
                 None => Some(no_secret()),
-                Some((_, kind)) if kind != "text" => Some(json_err(
+                Some((_, _, true)) => Some(json_err(
+                    StatusCode::BAD_REQUEST,
+                    "exec_entered",
+                    "「AI 연결」에서 넣은 키는 그 연결에만 쓴다 — API 연결에 쓸 키는 비밀로 따로 넣는다",
+                )),
+                Some((_, kind, _)) if kind != "text" => Some(json_err(
                     StatusCode::BAD_REQUEST,
                     "bad_secret",
                     "헤더에 붙일 비밀은 텍스트 종류여야 한다",

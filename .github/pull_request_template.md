@@ -1,5 +1,6 @@
 <!--
-PR 제목·본문은 한국어로 쓴다(CONTRIBUTING.md 「Language Convention」).
+PR 제목·본문은 한국어나 영어로 쓴다(CONTRIBUTING.md 「Language Convention」).
+You can write the PR title and description in English or Korean.
 제목 형식: type(scope): 설명 (#이슈번호)   예) fix(desktop): 스레드 패널이 닫히지 않는다 (#123)
 -->
 
@@ -13,7 +14,8 @@ PR 제목·본문은 한국어로 쓴다(CONTRIBUTING.md 「Language Convention�
 
 ## 검증
 
-<!-- 실제로 돌린 것만 적는다. 화면이 바뀌면 스크린샷을 붙인다 -->
+<!-- 실제로 돌린 것만 적는다. 화면이 바뀌면 무엇이 달라졌는지 글로 적는다.
+본문에 이미지·첨부를 넣으면 `pr-guard` 체크가 실패한다 -->
 
 - [ ] 바꾼 패키지의 타입체크: `cd packages/<p> && npx tsc -p .`
 - [ ] 바꾼 패키지의 테스트 전체: `pnpm --filter @harkroom/<p> test`
@@ -42,5 +44,5 @@ PR 제목·본문은 한국어로 쓴다(CONTRIBUTING.md 「Language Convention�
 
 - [ ] 새 화면 문구는 i18n 키로 넣고 `en.ts`·`ko.ts` 를 둘 다 채웠다
 - [ ] 앱이 서버의 새 기능에 기대면 `MIN_SERVER_VERSION` 을 올렸다(`packages/shared/src/compat.ts`) — 해당 없으면 지운다
-- [ ] 로그·스크린샷에 토큰·비밀번호가 없다
+- [ ] 본문과 로그에 토큰·비밀번호가 없다
 - [ ] `.gitleaks.toml`·`.gitleaksignore` 를 바꿨다면 security 검토를 받았다(비밀 검사는 base 의 설정으로 돈다) — 해당 없으면 지운다

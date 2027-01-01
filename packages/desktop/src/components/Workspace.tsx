@@ -43,6 +43,7 @@ import { ChannelDirectory } from './ChannelDirectory';
 import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
 import { appChordYields } from '../lib/appChord';
+import { noteRailPanel, takePlace } from '../lib/idleUpdate';
 import { historyShortcut } from '../lib/historyShortcut';
 
 const reloginNotWired: ReloginDone = async () => { throw new Error('relogin is not wired'); };
@@ -124,6 +125,21 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
     useActiveStore.getState().set({ myTurnOpen: false, proposalsOpen: false });
   }, []);
   useEffect(leavePane, [channelRevealSeq, leavePane]);
+
+  // 쓰지 않을 때의 자동 업데이트(`lib/idleUpdate.ts`)가 다시 띄웠으면 보던 자리로 돌아간다. 위 effect 가 첫 실행에 본문을
+  // 비우므로 그 **뒤에** 둔다.
+  useEffect(() => { noteRailPanel(railPanel); }, [railPanel]);
+  useEffect(() => {
+    const place = takePlace();
+    if (!place) return;
+    setRailPanel(place.railPanel);
+    if (place.myTurnOpen || place.proposalsOpen) {
+      useActiveStore.getState().set({ myTurnOpen: place.myTurnOpen, proposalsOpen: place.proposalsOpen });
+    }
+    if (place.channelId && place.threadRootId) {
+      void getController().openThread(place.threadRootId, { channelId: place.channelId }).catch(() => undefined);
+    }
+  }, []);
 
   /**
    * 같은 규칙의 옆 칸(스레드·터미널) 쪽. 넓은 창에서는 옆에 서므로 본문을 그대로 두지만, 이 화면이 옆 칸을 **덮고 있으면**
@@ -357,7 +373,7 @@ export function Workspace({ onLogout, onOpenSettings, onRelogin = reloginNotWire
   return (
     /* 저장 화면은 사이드바의 목록과 본문의 읽기 칸이 **같은 목록**을 본다 — 둘의 공통 부모가 여기다. */
     <SavedListProvider active={railPanel === 'saved'}>
-    <div className="flex h-full text-body">
+    <div data-testid="workspace" className="flex h-full text-body">
       {/*
         레일은 **사이드바 밖**이다(정본 문서 1단계): 사이드바 안에 넣으면 사이드바를 접는
         순간(폭 0) 레일까지 함께 사라져, 칸을 바꾸려면 먼저 사이드바를 펴야 한다. 커뮤니티

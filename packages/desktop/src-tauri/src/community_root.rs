@@ -452,6 +452,11 @@ pub fn roots_to_retire_on_switch(app_data_root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// 색인에 적힌 커뮤니티 뿌리 전부. 색인이 깨졌으면 오류다 — 아는 만큼만 돌려주면 빠진 것을 「없음」으로 읽는다.
+pub fn all_roots(app_data_root: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(read_index(app_data_root)?.communities.values().map(|e| PathBuf::from(&e.root)).collect())
+}
+
 /// 뿌리 디렉터리를 쓸 수 있게 한다 — 토큰·소켓을 쓰기 **전에** 부른다(security P1-n2, P2a 지적).
 /// `ensureCommunityRootDir` 와 같은 기준: 새 뿌리는 0700, 이미 있으면 심링크 아님·디렉터리·내 소유, 넓으면 좁힌다.
 /// 옛 자리는 만들지도 권한을 바꾸지도 않고 확인만 한다.
