@@ -4,14 +4,15 @@
 //!   끝날 때마다 값이 바뀐다.
 //! - 안의 턴은 도우미가 **다 뜬 뒤에** 스스로 적는다(`sandbox/helper.rs`). 뜨지 못한 것은 안의 턴으로 남지 않는다.
 //! - 밖의 턴은 오퍼레이터가 적는다: 러너의 자리 물음에 답할 때, 물음에 `"boxed": true` 가 없으면 밖이다. 옛 러너도 밖이다.
-//! - 자리는 계정 정보에 적힌 홈이다. 커뮤니티마다 오퍼레이터가 따로 떠도 한 기기에서 같은 것을 본다. 누구의 턴인지는 적지 않는다.
+//! - 자리는 계정 정보에 적힌 홈이다. 찾지 못하면 박동마다 다시 찾는다. 커뮤니티마다 오퍼레이터가 따로 떠도 한 기기에서 같은 것을 본다. 누구의 턴인지는 적지 않는다.
 //! - 알리기만 한다. 적거나 읽지 못하면 `None`(모름)이고 턴은 그대로 돈다.
 //! - 샌드박스는 리눅스에만 있다. 다른 기기는 늘 「섞이지 않음」이고 파일도 쓰지 않는다.
 
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use harkroom_proto::p1::{RunnerLinkRequest, RunnerLinkResponse};
@@ -26,14 +27,31 @@ pub const BOXED_FILE: &str = "last-boxed";
 /// `~/.harkroom-agent` 안의 파일.
 const OPEN_FILE: &str = "last-open-turn";
 
-/// 지금을 적는다.
-pub fn mark(path: &Path) -> io::Result<()> {
-    harkroom_os::privfs::open_truncate_private(path)?.set_modified(SystemTime::now())
+/// 표시 파일을 쓸 수 있게 연다. 보통 파일이 아니면 오류다 — 링크를 따라가지 않고, 여는 데서 기다리지 않는다.
+fn open_mark(path: &Path, create: bool) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.write(true).create(create).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = o.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(f)
 }
 
-/// [`WINDOW`] 안에 적혔는가. 앞으로의 시각은 방금으로 읽는다.
+/// 지금을 적는다.
+pub fn mark(path: &Path) -> io::Result<()> {
+    open_mark(path, true)?.set_modified(SystemTime::now())
+}
+
+/// [`WINDOW`] 안에 적혔는가. 앞으로의 시각은 방금으로 읽는다. 적을 수 없는 자리면 오류다 — 적지 못한 턴이 있을 수 있다.
 fn recent(path: &Path, now: SystemTime) -> io::Result<bool> {
-    match std::fs::symlink_metadata(path).and_then(|m| m.modified()) {
+    match open_mark(path, false).and_then(|f| f.metadata()?.modified()) {
         Ok(at) => Ok(now.duration_since(at).is_ok_and(|d| d < WINDOW) || at > now),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -63,19 +81,30 @@ fn starts_open_turn(req: &RunnerLinkRequest, res: &RunnerLinkResponse) -> bool {
     body["boxed"] != true && body["key"] != BG_KEY
 }
 
+/// 표시를 두는 곳.
+pub struct Homes {
+    pub home: PathBuf,
+    /// 샌드박스의 장부 폴더.
+    pub books: PathBuf,
+    /// 계정 정보에서 찾았다. 아니면 도우미는 다른 홈을 볼 수 있다.
+    pub sure: bool,
+}
+
 pub struct TurnMix {
     open: PathBuf,
     boxed: PathBuf,
+    /// [`Homes::sure`] 가 아니면 장부 폴더가 있을 때만 믿는다.
+    sure: bool,
     /// 마지막으로 적는 데 실패했다.
     lost: AtomicBool,
 }
 
 impl TurnMix {
-    /// `home` 은 계정 정보의 홈, `books` 는 샌드박스의 장부 폴더다.
-    pub fn new(home: &Path, books: &Path) -> Self {
+    pub fn new(at: Homes) -> Self {
         Self {
-            open: home.join(".harkroom-agent").join(OPEN_FILE),
-            boxed: books.join(BOXED_FILE),
+            open: at.home.join(".harkroom-agent").join(OPEN_FILE),
+            boxed: at.books.join(BOXED_FILE),
+            sure: at.sure,
             lost: AtomicBool::new(false),
         }
     }
@@ -97,7 +126,8 @@ impl TurnMix {
         let boxed = recent(&self.boxed, now).ok()?;
         // 안의 턴이 없으면 밖의 턴을 못 적었어도 섞이지 않았다.
         if !boxed {
-            return Some(false);
+            let known = self.sure || self.boxed.parent().is_some_and(Path::is_dir);
+            return known.then_some(false);
         }
         let open = recent(&self.open, now).ok()?;
         if !open && self.lost.load(Ordering::Relaxed) {
@@ -107,16 +137,59 @@ impl TurnMix {
     }
 }
 
-/// 켜지 않았으면(시험) 아무것도 적지 않는다. 안쪽 `None` 은 홈을 찾지 못한 것이다 — 샌드박스도 그 홈이 없으면 뜨지 못한다.
-static MIX: OnceLock<Option<TurnMix>> = OnceLock::new();
+/// 이 프로세스의 표시. 계정 정보에서 홈을 찾을 때까지 다시 찾는다.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Here {
+    on: bool,
+    mix: Option<TurnMix>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Here {
+    fn look(&mut self, find: impl Fn() -> Option<Homes>) {
+        if !self.on || self.mix.as_ref().is_some_and(|m| m.sure) {
+            return;
+        }
+        let Some(at) = find() else { return };
+        let found = TurnMix::new(at);
+        if self.mix.as_ref().is_some_and(|m| m.open == found.open) {
+            self.mix.as_mut().expect("방금 봤다").sure = found.sure;
+            return;
+        }
+        // 그동안 밖에서 시작한 턴은 이 자리에 없다.
+        found.lost.store(true, Ordering::Relaxed);
+        self.mix = Some(found);
+    }
+
+    fn mixed(&self, now: SystemTime) -> Option<bool> {
+        match &self.mix {
+            Some(m) => m.mixed(now),
+            // 홈이 없으면 샌드박스도 뜨지 못한다. 모름으로 알리면 샌드박스를 쓰지 않는 기기에도 표시가 선다.
+            None => self.on.then_some(false),
+        }
+    }
+}
+
+/// 켜지 않았으면(시험) 아무것도 적지 않는다.
+static HERE: Mutex<Here> = Mutex::new(Here {
+    on: false,
+    mix: None,
+});
+
+fn here() -> MutexGuard<'static, Here> {
+    HERE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// 프로세스에 한 번.
 #[cfg(target_os = "linux")]
 pub fn enable() {
-    MIX.get_or_init(|| {
-        let (home, books) = crate::sandbox::home_and_books()?;
-        Some(TurnMix::new(&home, &books))
-    });
+    let mut h = here();
+    h.on = true;
+    h.look(crate::sandbox::home_and_books);
+    if let Some(m) = &h.mix {
+        // 이 프로세스가 놓친 턴은 아직 없다.
+        m.lost.store(false, Ordering::Relaxed);
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -124,21 +197,22 @@ pub fn enable() {}
 
 /// 러너의 물음에 답한 뒤 부른다.
 pub fn note(req: &RunnerLinkRequest, res: &RunnerLinkResponse) {
-    if let Some(Some(m)) = MIX.get() {
+    if let Some(m) = &here().mix {
         m.note(req, res);
     }
 }
 
 /// 박동에 싣는 값. `None` 은 모름이다.
+#[cfg(target_os = "linux")]
 pub fn mixed_now() -> Option<bool> {
-    if cfg!(not(target_os = "linux")) {
-        return Some(false);
-    }
-    match MIX.get()? {
-        Some(m) => m.mixed(SystemTime::now()),
-        // 안의 턴이 있을 수 없는 기기다. 모름으로 알리면 샌드박스를 쓰지 않는 기기에도 표시가 선다.
-        None => Some(false),
-    }
+    let mut h = here();
+    h.look(crate::sandbox::home_and_books);
+    h.mixed(SystemTime::now())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mixed_now() -> Option<bool> {
+    Some(false)
 }
 
 #[cfg(test)]
@@ -146,11 +220,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn at(d: &Path, sure: bool) -> Homes {
+        Homes {
+            home: d.to_path_buf(),
+            books: d.join("books"),
+            sure,
+        }
+    }
+
     fn fresh(name: &str) -> (PathBuf, TurnMix) {
         let d = std::env::temp_dir().join(format!("hk-mix-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("books")).unwrap();
-        let m = TurnMix::new(&d, &d.join("books"));
+        let m = TurnMix::new(at(&d, true));
         (d, m)
     }
 
@@ -238,5 +320,69 @@ mod tests {
         m.note(&ask(TURN_SLOTS_PATH, json!({"key": "a"})), &reply(200));
         assert_eq!(m.mixed(SystemTime::now()), Some(true));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 표시 자리에 보통 파일이 아닌 것이 있으면 건드리지도 기다리지도 않고 「모름」이 된다.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_plain_file_is_a_mark() {
+        use std::os::unix::ffi::OsStrExt;
+        let (d, m) = fresh("plain");
+        let other = d.join("other");
+        std::fs::write(&other, "mine").unwrap();
+        let put: [&dyn Fn(); 3] = [
+            &|| std::os::unix::fs::symlink(&other, &m.boxed).unwrap(),
+            &|| {
+                let p = std::ffi::CString::new(m.boxed.as_os_str().as_bytes()).unwrap();
+                // SAFETY: NUL 로 끝나는 경로다.
+                assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
+            },
+            &|| std::fs::create_dir(&m.boxed).unwrap(),
+        ];
+        for (i, put) in put.iter().enumerate() {
+            put();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let path = m.boxed.clone();
+            std::thread::spawn(move || tx.send(mark(&path).is_err()));
+            let refused = rx.recv_timeout(Duration::from_secs(5));
+            assert_eq!(refused, Ok(true), "{i}");
+            assert_eq!(m.mixed(SystemTime::now()), None, "{i}");
+            let _ = std::fs::remove_file(&m.boxed);
+            let _ = std::fs::remove_dir(&m.boxed);
+        }
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
+        mark(&m.boxed).unwrap();
+        assert_eq!(m.mixed(SystemTime::now()), Some(false));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 홈은 찾을 때까지 다시 찾는다. 그 전의 일은 모르는 것으로 둔다.
+    #[test]
+    fn the_home_is_looked_up_again_until_the_account_has_one() {
+        let now = SystemTime::now;
+        let (a, _) = fresh("env");
+        let (b, real) = fresh("account");
+        std::fs::remove_dir(a.join("books")).unwrap();
+        mark(&real.boxed).unwrap();
+        let mut h = Here {
+            on: true,
+            mix: None,
+        };
+        h.look(|| None);
+        assert_eq!(h.mixed(now()), Some(false));
+        // `HOME` 으로 찾았고 거기에 장부가 없다 — 도우미는 다른 홈을 보고 있을 수 있다.
+        h.look(|| Some(at(&a, false)));
+        assert_eq!(h.mixed(now()), None);
+        std::fs::create_dir(a.join("books")).unwrap();
+        assert_eq!(h.mixed(now()), Some(false));
+        h.look(|| Some(at(&b, true)));
+        assert_eq!(h.mixed(now()), None, "앞서 시작한 밖의 턴을 모른다");
+        let m = h.mix.as_ref().unwrap();
+        m.note(&ask(TURN_SLOTS_PATH, json!({"key": "a"})), &reply(200));
+        assert_eq!(h.mixed(now()), Some(true));
+        h.look(|| panic!("찾은 뒤에는 묻지 않는다"));
+        for d in [a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
