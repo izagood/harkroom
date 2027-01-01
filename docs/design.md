@@ -1,16 +1,9 @@
 # harkroom — 설계 문서
 
-- 지향점: [`principles.md`](principles.md) — 하크룸이 가려는 곳의 정본. 이 문서와 어긋나면 그쪽이 우선이다
+- 지향점: 루트 [`README.md`](../README.md) 의 첫 절. 이 문서와 어긋나면 그쪽이 우선이다
 - 날짜: 2026-08-31
 - 상태: 초안 — 2026-08 의 첫 설계다. 에이전트를 부르고 깨우는 방식, 맡은 일의 끝맺음, 실행 자리는 그 뒤로 바뀌었고 [`work-model.md`](work-model.md) 가 지금 모습을 적는다. 문서 전체의 색인은 [`README.md`](README.md)
 - 관련: avcs self-hosted 프로토콜 스펙 (별도 공개 예정, 이 설계의 외부 계약)
-- 데스크탑 디자인 언어: [`desktop-design-directions.html`](desktop-design-directions.html) — 말의 종류와 수신자, 세 방향. 구현 계획은 [`plans/2026-09-05-desktop-design-language.md`](plans/2026-09-05-desktop-design-language.md)
-- 에이전트 얼굴과 설정: [`desktop-agent-identity.html`](desktop-agent-identity.html) — 아바타·프로필·답글 스택과 설정 › 에이전트 재설계
-- 나머지 여덟 곳: [`desktop-remaining-gaps.html`](desktop-remaining-gaps.html) — 위 두 문서를 적용한 뒤 남는 사이드바 · 앱 전체 규칙 · 화면 제안
-- 레일: [`desktop-rail.html`](desktop-rail.html) — 사이드바 옆에 좁은 레일을 내고 DM · 에이전트를 옮긴다
-- 설정 › 에이전트 카드와 팀: [`desktop-agent-cards.html`](desktop-agent-cards.html) — 세로 카드 · 러너 버전 · 팀을 같은 카드로
-- 협업 탭: [`desktop-collab.html`](desktop-collab.html) — harkroom 가 avcs hub 자리에 선다(제안 트리 · 상태 · 결정). 상태는 avcs-server 의 `GET /reduced` 가 준다(0.7.0)
-- 허브 자리(제안 · 승인 · 배달): [`hub-seat.md`](hub-seat.md) — 위 문서가 "범위 밖"으로 남긴 칸. `repo` 레코드(`linked`/`hosted`) · 서명된 decision → `POST /integrate` · 배달 대상 N개, 그리고 네 서비스 도그푸딩 루프
 
 ## 0. 이 문서가 말하는 시점 — 목표 설계와 현재 구현
 
@@ -51,7 +44,7 @@
     앱은 소켓으로 요청하고 daemon 이 띄운다(그래서 앱이 죽어도 러너가 산다). 러너 자체도
     소스가 아니라 앱과 함께 배포되는 **단일 번들**(Tauri 사이드카)이다. 서버가 아무것도
     안 띄운다는 성질은 이 갈림에도 그대로다.
-  - 스펙 [2026-09-20](specs/2026-09-20-operator-and-permissions-design.md): 그 daemon 이
+  - 2026-09-20 의 오퍼레이터 설계: 그 daemon 이
     **오퍼레이터**가 됐고, 띄우라고 말하는 쪽이 **앱에서 서버로** 옮겨 갔다. 앱은 러너를
     띄우지도 PAT 를 쥐지도 않는다 — 사람이 앱에서 하는 일은 오퍼레이터를 등록하고
     에이전트를 거기에 **배정**하는 것뿐이고, 오퍼레이터가 서버에 outbound WS 로 붙어 그
@@ -67,7 +60,7 @@
   점유(lease), 구조화된 의도(intent), 충돌 해결 기록(decision) — 을 avcs가 주고,
   harkroom는 그것을 대화 UI로 드러낸다
   - **지금의 지향점은 다르다.** avcs 연동은 하크룸의 존재 이유가 아니라 여러 기능 중 하나다. 하크룸이
-    무엇인지는 [`principles.md`](principles.md) 가 적는다.
+    무엇인지는 루트 [`README.md`](../README.md) 가 적는다.
 
 ## 2. 아키텍처
 
@@ -154,8 +147,8 @@ MVP 제외: cli, 모바일, 웹 UI, 상주 에이전트 러너.
 
 오퍼레이터(옛 이름 daemon, 지금은 `crates/harkroom-operator`)는 뒤늦게 생긴 패키지이고, 그 공백 때문에 *"에이전트
 관리는 daemon 이 하니 에이전트에 관한 통지도 daemon 이 중계하면 되지 않나"* 라는 물음이
-반복됐다. 앞 판본의 답은 *"daemon 은 서버를 모르고 서버는 daemon 을 모른다"* 였고, 스펙
-[2026-09-20](specs/2026-09-20-operator-and-permissions-design.md) §8 이 그 결정 **하나**를
+반복됐다. 앞 판본의 답은 *"daemon 은 서버를 모르고 서버는 daemon 을 모른다"* 였고,
+2026-09-20 의 오퍼레이터 설계가 그 결정 **하나**를
 뒤집었다 — 근거 셋에 각각 답하면서.
 
 | 층 | 무엇의 주인인가 | 누구에게 말하나 |
@@ -228,7 +221,6 @@ repo 바인딩 채널마다 투영 워커가 avcs 서버의 object-log를 커서
 정렬해야 하는데 메시지에는 그 축이 없다). 이 객체들을 보는 자리는 **협업 탭**이고, 그 탭은
 avcs 로그를 `avcs/client.ts`(`fetchSince`·`waitForChange`)로 직접 읽는다 — 중간에 메시지로
 바꿔 두면 같은 사실이 두 곳에 다른 모양으로 있게 되고 채팅 쪽 사본이 원본을 가린다.
-정본은 [`desktop-collab.html`](desktop-collab.html) 이다.
 
 `lease` 만 남긴 이유도 같은 판단에서 나온다. 누가 어떤 경로를 언제까지 잡고 있는지는
 avcs 로그를 처음부터 접어야 알 수 있는 **상태값**이고, 그 접기를 서버에서 한 번 해 두는
@@ -470,8 +462,9 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
   동시에 CPU 소진 벡터이기 때문이다. `/ws-ticket`이 넉넉한 이유는 재연결 폭풍이 정상 동작이라
   여기서 막으면 네트워크가 불안한 클라이언트가 영구히 못 붙는다. 발화·조회는 건드리지 않는다
   (에이전트가 정상적으로 많이 부른다). 한계: **카운터는 인스턴스 로컬이고 재시작으로 리셋된다**
-  (인스턴스 1개 전제). 앞단 프록시를 두면 `TRUST_PROXY=1`을 켜야 실제 클라이언트 주소로
-  계수된다 — 안 켜면 주소별 제한이 주소 하나로 합쳐진다(`operations.md` §9).
+  (인스턴스 1개 전제). 앞단 프록시를 두면 `TRUST_PROXY`를 줘야 실제 클라이언트 주소로
+  계수된다 — 안 켜면 주소별 제한이 주소 하나로 합쳐진다(`operations.md` §9). 프록시가 하나면 그 프록시의 IP나
+  CIDR만 쓴다. hop 수는 프록시가 둘 이상일 때만, 실제 프록시 개수와 똑같이 쓴다.
   반대로 **프록시가 없는데 켜면 헤더 위조로 리밋을 무한히 우회할 수 있다**(요청마다 다른
   `X-Forwarded-For`를 보내면 매번 새 버킷이다). 그래서 기본값은 끔이고, 끈 상태에서 헤더가
   무시되는 것을 테스트로 고정했다.

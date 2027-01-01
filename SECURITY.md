@@ -47,7 +47,8 @@ If you are self-hosting harkroom, please observe the following security practice
 ### Network Security
 
 - Run behind a reverse proxy with TLS termination
-- Use `TRUST_PROXY=1` only when behind a trusted reverse proxy
+- Behind a single reverse proxy, set `TRUST_PROXY` to that proxy's IP or CIDR. Use a hop count only when there are two or more proxies, and set it to exactly that number. Do not use `1` or `true`: they trust every hop, so clients can spoof their address
+- Without a reverse proxy, leave `TRUST_PROXY` unset
 - Keep Node.js and Docker updated to the latest stable versions
 
 ## Security Updates
