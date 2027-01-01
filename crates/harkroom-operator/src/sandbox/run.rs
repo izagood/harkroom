@@ -114,11 +114,12 @@ pub struct Running {
 /// - 상자가 끝난 뒤에도 사건 수를 읽을 수 있게 scope 를 붙들어 둔다. 메모리가 모자라면 상자 쪽이 먼저 죽게 점수를 올린다.
 ///   메모리가 넘치면 systemd 도 scope 에 종료 신호를 보내므로 그 신호는 무시한다.
 /// - 띄운 쪽이 관을 놓거나 죽으면 scope 에 남은 것을 모두 끝낸다. 막 뜨던 `bwrap` 은 띄운 쪽이 죽어도 혼자 남을 수 있다.
-///   `cgroup.kill` 이 없는 커널(5.14 전)에서는 하나씩 죽인다.
-const LAUNCH: &str = r#"mapfile -d '' -t -u ARGS argv
+///   `cgroup.kill` 이 없는 커널(5.14 전)에서는 지킴이만 남을 때까지 하나씩 죽인다.
+pub(super) const LAUNCH: &str = r#"mapfile -d '' -t -u ARGS argv
 ( trap '' TERM HUP; for f in /proc/$BASHPID/fd/*; do f=${f##*/}; [ "$f" = HOLD ] || eval "exec $f>&-"; done; read -r -u HOLD
 read -r c </proc/self/cgroup; c=/sys/fs/cgroup/${c#0::/}
-case $c in */SLICE/*.scope) echo 1 >"$c/cgroup.kill"; while read -r p; do kill -9 "$p"; done <"$c/cgroup.procs";; esac ) &
+case $c in */SLICE/*.scope) echo 1 >"$c/cgroup.kill"
+for ((i = 0; i < 100; i++)); do left=; while read -r p; do [ "$p" = "$BASHPID" ] || { kill -9 "$p"; left=1; }; done <"$c/cgroup.procs"; [ "$left" ] || break; done;; esac ) &
 echo 500 2>/dev/null >/proc/self/oom_score_adj
 exec SELF<&- ARGS<&- HOLD<&-
 exec -c "${argv[@]}"
@@ -134,10 +135,13 @@ pub enum What<'a> {
 /// 상자의 준비가 끝나기를 기다려 알리고, 띄운 쪽의 답을 받은 뒤에만 물려받은 fd 를 닫고 명령으로 넘어간다.
 /// 답 없이 끊기거나 준비가 끝나지 않으면 끝낸다. 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 그 밖에 닫을 번호들이다.
 ///
-/// 준비가 끝난 것은 1번의 거르개로 안다. 10ms 씩 쉬며 [`READY_WAIT`] 보다 짧게 본다.
-const ENTER: &str = r#"for ((i = 0; ; i++)); do
-while read -r k v; do [ "$k" = Seccomp: ] && break; done </proc/1/status
-[ "$v" = 2 ] && break
+/// 준비가 끝난 것은 1번의 거르개 수가 이 글의 것과 같아진 것으로 안다 — 이 글은 거르개가 모두 걸린 뒤에 돌고, 물려받은 거르개가
+/// 있으면 둘 다에 더해진다. 수를 알려 주지 않는 커널(5.9 전)에서는 시작하지 않는다. 10ms 씩 쉬며 [`READY_WAIT`] 보다 짧게 본다.
+pub(super) const ENTER: &str = r#"n=; while read -r k v; do [ "$k" = Seccomp_filters: ] && n=$v; done </proc/self/status
+[ "${n:-0}" -gt 0 ] || exit 125
+for ((i = 0; ; i++)); do
+while read -r k v; do [ "$k" = Seccomp_filters: ] && break; done </proc/1/status
+[ "$v" = "$n" ] && break
 [ "$i" -lt 800 ] || exit 125
 read -r -t 0.01 -u "$1" go; [ $? -gt 128 ] || exit 125
 done
