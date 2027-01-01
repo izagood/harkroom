@@ -2,7 +2,7 @@
 
 use super::ask::{Act, Ask};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 경로를 풀지 못했다. 이 물음은 판정하지 못한 것으로 다룬다. 경로의 글자는 싣지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,8 @@ fn real(path: &Path) -> Result<String, NotResolved> {
     if !path.is_absolute() {
         return Err(NotResolved);
     }
+    // 끝의 `/` 와 `.` 를 떼어 같은 자리를 한 꼴로 본다.
+    let path = &path.components().collect::<PathBuf>();
     let found = match path.canonicalize() {
         Ok(found) => found,
         Err(e) if e.kind() == ErrorKind::NotFound => {

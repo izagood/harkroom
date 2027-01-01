@@ -67,6 +67,8 @@ fn paths_become_the_real_place() {
         ("file", "turn/file"),
         ("sub/../file", "turn/file"),
         ("new", "turn/new"),
+        ("new/", "turn/new"),
+        ("./new/.", "turn/new"),
         ("new/deep/er", "turn/new/deep/er"),
         ("near/new", "turn/sub/new"),
         ("door/file", "out/file"),
@@ -84,7 +86,10 @@ fn what_cannot_be_resolved_makes_no_question() {
     let d = Dir::new("none");
     symlink(d.at("out/later"), d.at("turn/later")).unwrap();
     symlink(d.at("turn/loop"), d.at("turn/loop")).unwrap();
-    for path in ["", "later", "later/x", "loop", "file/x", "new/../x"] {
+    for path in [
+        "", "later", "later/", "later/.", "later//", "later/x", "loop", "loop/", "file/x",
+        "new/../x",
+    ] {
         assert_eq!(d.write(path), Err(NotResolved), "{path}");
     }
     for change in [
@@ -95,6 +100,11 @@ fn what_cannot_be_resolved_makes_no_question() {
         let mut ask = d.ask(Act::Read { paths: vec![] });
         change(&mut ask);
         assert_eq!(ask.on_disk(), Err(NotResolved));
+    }
+    for end in ["", "/", "/."] {
+        let mut ask = d.ask(Act::Read { paths: vec![] });
+        ask.turn_dir = d.at("turn/later") + end;
+        assert_eq!(ask.on_disk(), Err(NotResolved), "{end}");
     }
 }
 
