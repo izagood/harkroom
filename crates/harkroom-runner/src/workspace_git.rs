@@ -1,4 +1,5 @@
-//! avcs 가 없는 기기의 작업 폴더 — 지정한 저장소의 git worktree 를 스레드마다 하나씩 만든다.
+//! avcs 가 없는 기기의 작업 폴더 — 지정한 저장소의 git worktree 를 스레드마다 하나씩 만든다(스위치를 켜면 복제 —
+//! [`crate::thread_clone`]).
 //!
 //! - 왜 지정한 폴더에서 바로 돌지 않나: 스레드 여럿이 한 폴더를 같이 쓰면 서로의 파일을 덮어쓰고, 턴 준비가 작업 폴더의
 //!   `.claude/settings*.json` 을 지우므로(`skills_sync::scrub_workspace_settings`) 사람의 설정이 사라진다.
@@ -141,8 +142,22 @@ fn remove_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// `repo`(지정한 폴더)의 스레드용 worktree 를 `dir` 에 준비한다. 이미 있으면 그것을 쓴다.
-pub fn thread_worktree(repo: &Path, dir: &Path) -> Result<Made, String> {
+/// worktree 를 만든다. `making` = 만드는 동안만 있는 표.
+fn make_worktree(repo: &Path, dir: &Path, making: &Path) -> Result<(), String> {
+    std::fs::write(making, "").map_err(|e| format!("{} 를 쓰지 못했다: {e}", making.display()))?;
+    if let Err(e) = check_out(repo, dir) {
+        // 못 치우면 표가 남아 다음 턴이 치운다.
+        if remove_dir(dir).is_ok() {
+            let _ = std::fs::remove_file(making);
+        }
+        return Err(e);
+    }
+    std::fs::remove_file(making).map_err(|e| format!("{} 를 지우지 못했다: {e}", making.display()))
+}
+
+/// `repo`(지정한 폴더)의 스레드용 폴더를 `dir` 에 준비한다. 이미 있으면 worktree 든 복제든 그것을 쓴다. 새로 만들 때 `clone` 이면
+/// 복제([`crate::thread_clone`]), 아니면 worktree 다.
+pub fn thread_folder(repo: &Path, dir: &Path, clone: bool) -> Result<Made, String> {
     let _one = making();
     crate::clone_cleanup::note_use_locked(dir)?;
     // 만드는 동안만 있는 표 — 도중에 러너가 죽으면 남아서, 다음 턴이 만들다 만 폴더를 완성된 것으로 집지 않는다.
@@ -151,6 +166,9 @@ pub fn thread_worktree(repo: &Path, dir: &Path) -> Result<Made, String> {
     let making = PathBuf::from(making);
     if std::fs::symlink_metadata(&making).is_ok() {
         remove_dir(dir)?;
+        // 표도 치운다 — 이 자리에 복제가 서면 다음 턴이 만들다 만 것으로 읽는다.
+        std::fs::remove_file(&making)
+            .map_err(|e| format!("{} 를 지우지 못했다: {e}", making.display()))?;
     }
     let exists = std::fs::symlink_metadata(dir).is_ok();
     let prefix = match git(repo, &[], &["rev-parse", "--show-prefix"]) {
@@ -175,17 +193,19 @@ pub fn thread_worktree(repo: &Path, dir: &Path) -> Result<Made, String> {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("{} 를 만들지 못했다: {e}", parent.display()))?;
         }
-        std::fs::write(&making, "")
-            .map_err(|e| format!("{} 를 쓰지 못했다: {e}", making.display()))?;
-        if let Err(e) = check_out(repo, dir) {
-            // 못 치우면 표가 남아 다음 턴이 치운다.
-            if remove_dir(dir).is_ok() {
-                let _ = std::fs::remove_file(&making);
-            }
-            return Err(e);
+        crate::clone_cleanup::drop_stale_refs(dir)?;
+        let partial = clone && crate::thread_clone::partial(repo)?;
+        if partial {
+            eprintln!(
+                "[workspace] {} 는 부분 복제(--filter)라 따로 복제하지 못한다 — worktree 를 쓴다",
+                repo.display()
+            );
         }
-        std::fs::remove_file(&making)
-            .map_err(|e| format!("{} 를 지우지 못했다: {e}", making.display()))?;
+        if clone && !partial {
+            crate::thread_clone::make(repo, dir)?;
+        } else {
+            make_worktree(repo, dir, &making)?;
+        }
     }
     let at = if prefix.is_empty() {
         dir.to_path_buf()
@@ -199,7 +219,7 @@ pub fn thread_worktree(repo: &Path, dir: &Path) -> Result<Made, String> {
 }
 
 /// 나만 읽는(0700) 폴더로 만든다 — 이미 있으면 권한을 맞춘다.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {

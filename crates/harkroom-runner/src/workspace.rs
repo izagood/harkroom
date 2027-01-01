@@ -5,7 +5,8 @@
 //! - 정의에 `workingDir` 가 없으면 `<뿌리>/<이름>` 을 만들어 쓴다. 있으면 avcs 워크스페이스를 그 자리에 투영한다
 //!   (`avcs workspace project <이름> --out <폴더>`, cwd = 저장소). 이미 있는 폴더면 다시 부르지 않는다. 저장소가 avcs 가 아니면
 //!   (`not an AVCS repo`) 격리 없이 저장소 폴더를 쓴다. 그 밖의 실패·폴더 자리에 파일이 있는 경우는 오류다.
-//! - avcs 가 이 기기에 없으면(README: 선택 사항) 스레드마다 그 저장소의 git worktree `<뿌리>/<이름>-git` 을 쓴다. git 으로 나눌 수
+//! - avcs 가 이 기기에 없으면(README: 선택 사항) 스레드마다 그 저장소의 git worktree `<뿌리>/<이름>-git` 을 쓴다(`HARKROOM_THREAD_CLONE=1` 이면
+//!   그 자리에 저장소를 따로 복제한다 — [`crate::thread_clone`]). git 으로 나눌 수
 //!   없는 폴더면 지정한 폴더를 그대로 쓴다([`crate::workspace_git`]).
 
 use std::collections::HashMap;
@@ -101,8 +102,8 @@ pub fn resolve_workspace_dir(
 
 /// avcs 가 없는 기기의 작업 폴더.
 fn without_avcs(repo: &Path, git_dir: &Path) -> Result<PathBuf, String> {
-    use crate::workspace_git::{Made, thread_worktree};
-    match thread_worktree(repo, git_dir)? {
+    use crate::workspace_git::{Made, thread_folder};
+    match thread_folder(repo, git_dir, crate::thread_clone::enabled())? {
         Made::Dir(d) => Ok(d),
         Made::NotIsolable => {
             eprintln!(

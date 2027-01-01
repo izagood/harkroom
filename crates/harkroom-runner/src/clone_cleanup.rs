@@ -42,9 +42,10 @@ pub fn thread_root(base: &Path, workspace_dir: &Path) -> Option<PathBuf> {
     Some(base.join(rel.components().next()?))
 }
 
-/// 시작 목록이 있는 폴더 — 작업 폴더 뿌리 옆 `thread-clones/`.
-fn records_dir(root: &Path) -> Option<PathBuf> {
-    Some(root.parent()?.parent()?.join("thread-clones"))
+/// 시작 목록이 있는 폴더 — 작업 폴더 뿌리의 실제 자리 옆 `thread-clones/`.
+pub(crate) fn records_dir(root: &Path) -> Option<PathBuf> {
+    let base = fs::canonicalize(root.parent()?).ok()?;
+    Some(base.parent()?.join("thread-clones"))
 }
 
 /// 복제 폴더 `root` 의 시작 목록.
@@ -92,7 +93,7 @@ pub fn kind_of(root: &Path) -> Kind {
 }
 
 /// 러너 프로세스끼리의 잠금 — 쥐고 있는 동안이 잠금이다.
-fn lock_records(root: &Path) -> std::io::Result<File> {
+pub(crate) fn lock_records(root: &Path) -> std::io::Result<File> {
     let dir = records_dir(root).ok_or(ErrorKind::InvalidInput)?;
     let f = fs::OpenOptions::new()
         .create(true)
@@ -116,6 +117,20 @@ pub(crate) fn note_use_locked(root: &Path) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(fail(e)),
     }
+}
+
+/// 폴더 없이 남은 시작 목록을 치운다(지우거나 만들다 러너가 죽은 자리) — 남겨 두면 같은 이름으로 새로 만든 worktree 가 복제로 읽힌다.
+/// 부르는 쪽이 만들기 잠금을 쥐고 있고, 폴더가 없다.
+pub(crate) fn drop_stale_refs(root: &Path) -> Result<(), String> {
+    let Some(refs) = refs_file(root).filter(|p| fs::symlink_metadata(p).is_ok()) else {
+        return Ok(());
+    };
+    let fail = |e: std::io::Error| format!("{} 를 치우지 못했다: {e}", refs.display());
+    let _one = lock_records(root).map_err(fail)?;
+    if fs::symlink_metadata(root).is_ok() {
+        return Ok(()); // 기다리는 사이 다른 러너가 만들었다.
+    }
+    fs::remove_file(&refs).map_err(fail)
 }
 
 /// [`note_use_locked`] 를 만들기 잠금부터 잡고 한다(세션 기록의 폴더를 그대로 쓰는 길).
@@ -181,7 +196,7 @@ fn sweep_trash(base: &Path) {
 
 // ── 살피기 ───────────────────────────────────────────────────────────────────
 
-fn safe_command() -> Command {
+pub(crate) fn safe_command() -> Command {
     let mut c = Command::new("git");
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("GIT_") {
@@ -214,7 +229,7 @@ fn git(root: &Path, args: &[&str], stdin: Stdio, limit: Duration) -> Result<Vec<
 }
 
 fn run(mut c: Command, limit: Duration) -> Result<Vec<u8>, Why> {
-    match crate::pi_home::run_tree(&mut c, MAX_OUTPUT, limit) {
+    match crate::pi_home::run_tree(c.stderr(Stdio::null()), MAX_OUTPUT, limit) {
         Ok((s, out)) if s.success() => Ok(out),
         _ => Err("git 이 저장소를 읽지 못했다"),
     }
@@ -391,6 +406,7 @@ fn known(key: &str, value: &str) -> bool {
         | "commit.gpgsign"
         | "tag.gpgsign" => true,
         "core.bare" => value == "false",
+        "extensions.objectformat" => matches!(value, "sha1" | "sha256"),
         "core.filemode" => cfg!(windows) || value == "true",
         "core.symlinks" => cfg!(windows) || value == "true",
         "remote.origin.url" => value.is_empty() || remote_host_url(value),
