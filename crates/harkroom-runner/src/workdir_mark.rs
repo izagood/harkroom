@@ -71,7 +71,11 @@ pub fn git_env() -> [(&'static str, &'static str); 6] {
     ]
 }
 
+/// 샌드박스를 쓰는 기기에서는 거기서 읽는다([`crate::box_git`]).
 pub(crate) fn git_cmd(dir: &Path, args: &[&str]) -> Command {
+    if let Some(c) = crate::box_git::command(dir, crate::box_git::LIMIT, args) {
+        return c;
+    }
     let mut c = Command::new("git");
     c.args(SAFE_GIT_ARGS)
         .arg("-C")
@@ -86,6 +90,17 @@ pub(crate) fn git_cmd(dir: &Path, args: &[&str]) -> Command {
 fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = git_cmd(dir, args).output().ok()?;
     out.status.success().then_some(out.stdout)
+}
+
+/// 샌드박스로 읽는 기기인데 읽지 못하는 폴더인가 — 저장소가 아닌 것과 다르다.
+fn unreadable(dir: &Path) -> bool {
+    let probe = ["rev-parse", "--show-toplevel"];
+    crate::box_git::command(dir, crate::box_git::LIMIT, probe).is_some_and(|mut c| {
+        !matches!(
+            c.stdout(Stdio::null()).status().map(|s| s.code()),
+            Ok(Some(c)) if c != crate::box_git::FAILED
+        )
+    })
 }
 
 /// 저장소 설정에 인자로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 폴더에서는 git 을 더
@@ -125,7 +140,8 @@ fn feed(h: &mut Sha256, dir: &Path) -> bool {
     h.update([0]);
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) else {
         h.update(b"-\0");
-        return true;
+        // 없는 폴더도 「없음」이다.
+        return !dir.exists() || !unreadable(dir);
     };
     if has_runnable_git_config(dir) {
         return false;

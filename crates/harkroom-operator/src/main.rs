@@ -131,6 +131,12 @@ fn main() {
         Some("box-helper") => {
             std::process::exit(harkroom_operator::sandbox::helper::main());
         }
+        // 에이전트가 쓰는 저장소를 읽는 git. 러너가 부른다.
+        #[cfg(target_os = "linux")]
+        Some("box-git") => {
+            let rest = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::sandbox::git::main(rest));
+        }
         #[cfg(target_os = "linux")]
         Some("box-run") => {
             use harkroom_operator::sandbox::client;

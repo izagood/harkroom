@@ -16,9 +16,9 @@ use super::plan::{Plan, PlanError};
 use super::run::{self, BoxError, What};
 use super::{client, guard, helper};
 
-struct Room {
-    root: PathBuf,
-    home: PathBuf,
+pub(super) struct Room {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
     ws: PathBuf,
     state: PathBuf,
 }
@@ -30,7 +30,7 @@ impl Drop for Room {
 }
 
 /// 가짜 홈 안에 작업 폴더가 있는 방.
-fn room() -> Option<Room> {
+pub(super) fn room() -> Option<Room> {
     let mut raw = [0u8; 8];
     harkroom_os::rand::fill(&mut raw).unwrap();
     let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();

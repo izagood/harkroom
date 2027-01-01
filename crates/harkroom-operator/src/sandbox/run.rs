@@ -162,7 +162,21 @@ pub fn start(
     if place.workspace() != plan.workspace {
         return Err(PlanError::Workspace.into());
     }
-    begin(plan, cwd, what, Some((place, release)))
+    begin(plan, cwd, what, Some((place, release)), Vec::new(), None)
+}
+
+/// 읽기 전용 상자를 띄운다. `binds` 는 미리 연 폴더들이고 `stdin` 은 명령이 읽을 것이다.
+pub(super) fn start_reading(
+    plan: &Plan,
+    cwd: &Path,
+    what: What<'_>,
+    binds: Vec<Pin>,
+    stdin: &[u8],
+) -> Result<Running, BoxError> {
+    if !plan.read_only || binds.iter().any(|b| !b.read_only) {
+        return Err(PlanError::Workspace.into());
+    }
+    begin(plan, cwd, what, None, binds, Some(sealed(stdin)?))
 }
 
 /// `keep` 이 없으면 읽기 전용 상자만 띄운다.
@@ -171,18 +185,20 @@ fn begin(
     cwd: &Path,
     what: What<'_>,
     keep: Option<(&Arc<Place>, &[String])>,
+    binds: Vec<Pin>,
+    stdin: Option<OwnedFd>,
 ) -> Result<Running, BoxError> {
     plan.check_cwd(cwd)?;
     let bwrap = limits::find_tool("bwrap").ok_or(BoxError::NoBwrap)?;
     let seccomp = sealed(&filter::program().ok_or(BoxError::NoFilter)?)?;
     let (guard, pins, hidden) = if plan.read_only {
-        (None, Vec::new(), Vec::new())
+        (None, binds, Vec::new())
     } else {
         let (place, release) = keep.ok_or(PlanError::Workspace)?;
         let (g, p, h) = guard::prepare(place, release)?;
         (Some(g), p, h)
     };
-    let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden);
+    let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden, stdin);
     match started {
         Ok(Started {
             child,
@@ -239,6 +255,7 @@ struct Started {
     hold: io::PipeWriter,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch(
     plan: &Plan,
     cwd: &Path,
@@ -247,6 +264,7 @@ fn launch(
     seccomp: OwnedFd,
     pins: &[Pin],
     hidden: &[String],
+    stdin: Option<OwnedFd>,
 ) -> Result<Started, BoxError> {
     let mut args = plan.base_args(cwd);
     let mut add = |items: &[&dyn AsRef<OsStr>]| {
@@ -344,7 +362,7 @@ fn launch(
     cmd.args(plan.limits.scope_args());
     cmd.args(["/bin/bash", "--noprofile", "--norc"]);
     cmd.arg(format!("/proc/self/fd/{}", script.as_raw_fd()));
-    cmd.stdin(Stdio::null())
+    cmd.stdin(stdin.map_or_else(Stdio::null, Stdio::from))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let pass: Vec<RawFd> = keep
@@ -492,7 +510,14 @@ pub fn probe() -> Result<(), BoxError> {
         if !plan.limits.set_all() {
             return Err(BoxError::NoLimits);
         }
-        let mut r = begin(&plan, &dir, What::Fixed(&["/bin/true"]), None)?;
+        let mut r = begin(
+            &plan,
+            &dir,
+            What::Fixed(&["/bin/true"]),
+            None,
+            Vec::new(),
+            None,
+        )?;
         drop((r.child.stdout.take(), r.child.stderr.take()));
         match r.wait()? {
             0 => Ok(()),
