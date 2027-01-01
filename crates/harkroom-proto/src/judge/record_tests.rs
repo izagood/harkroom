@@ -23,15 +23,26 @@ fn can(backstop: Backstop, rewrite: bool) -> Can {
     }
 }
 
-fn unsure() -> Result<Verdict, NoAnswer> {
+fn ask(act: &Act, mode: Mode, can: Can) -> Ask {
+    Ask {
+        act: act.clone(),
+        place: "/w".into(),
+        turn_dir: "/w".into(),
+        lane: lane(mode),
+        can,
+    }
+}
+
+fn unsure(_: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Unsure {
         why: Unsure::Unread,
     })
 }
 
-fn allowed() -> Result<Verdict, NoAnswer> {
+fn allowed(ask: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Allow(Box::new(Allow::policy(
         PolicyLine::TurnDirRead,
+        ask,
     ))))
 }
 
@@ -46,22 +57,20 @@ fn wrapper() -> Act {
 
 #[test]
 fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
-    let go = |b, rewrite, answer| {
-        settle(&shell(), &lane(Mode::Auto), &can(b, rewrite), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |b, rewrite, answer: Answer| {
+        let ask = ask(&shell(), Mode::Auto, can(b, rewrite));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer), allowed] {
-        assert_eq!(go(Backstop::Box, true, answer()), "box");
-        assert_eq!(go(Backstop::Box, false, answer()), "refuse");
-        assert_eq!(go(Backstop::Classifier, true, answer()), "harness");
-        assert_eq!(go(Backstop::OwnSandbox, true, answer()), "harness");
-        assert_eq!(go(Backstop::Unknown, true, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer), allowed] {
+        assert_eq!(go(Backstop::Box, true, answer), "box");
+        assert_eq!(go(Backstop::Box, false, answer), "refuse");
+        assert_eq!(go(Backstop::Classifier, true, answer), "harness");
+        assert_eq!(go(Backstop::OwnSandbox, true, answer), "harness");
+        assert_eq!(go(Backstop::Unknown, true, answer), "refuse");
     }
     let Do::RunInBox { reach } = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Box, true),
+        &ask(&shell(), Mode::Auto, can(Backstop::Box, true)),
         Err(NoAnswer),
     ) else {
         panic!("not a box");
@@ -73,17 +82,16 @@ fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
 #[test]
 fn a_command_pinned_to_a_copy_never_runs_without_a_box() {
     let closed = Closed::new("/home/u", []).unwrap();
-    let facts = serde_json::from_value(json!({
+    let facts: ApprovalFacts = serde_json::from_value(json!({
         "id": "11111111-1111-4111-8111-111111111111",
         "scope": { "kind": "command", "pin": { "command": "x", "place": "/w", "filesDigest": "a".repeat(64) } },
     }))
     .unwrap();
-    let allow = Allow::approved(Approval::from_server(facts, &closed).unwrap());
+    let approval = Approval::from_server(facts, &closed).unwrap();
     let go = |b| {
-        let v = Verdict::Allow(Box::new(allow.clone()));
-        settle(&shell(), &lane(Mode::Auto), &can(b, true), Ok(v))
-            .name()
-            .to_owned()
+        let ask = ask(&shell(), Mode::Auto, can(b, true));
+        let v = Verdict::Allow(Box::new(Allow::approved(approval.clone(), &ask)));
+        settle(&ask, Ok(v)).name()
     };
     assert_eq!(go(Backstop::Box), "box");
     assert_eq!(go(Backstop::Classifier), "refuse");
@@ -98,27 +106,27 @@ fn other_tools_and_wrappers_are_refused_when_nobody_judged() {
     let write = Act::Write {
         paths: vec!["/w/a".into()],
     };
-    let go = |act: &Act, mode, b, answer| {
-        settle(act, &lane(mode), &can(b, true), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |act: &Act, mode, b, answer: Answer| {
+        let ask = ask(act, mode, can(b, true));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer)] {
-        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer)] {
+        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer), "refuse");
         assert_eq!(
-            go(&read, Mode::Auto, Backstop::Classifier, answer()),
+            go(&read, Mode::Auto, Backstop::Classifier, answer),
             "harness"
         );
         for b in [Backstop::Box, Backstop::Classifier, Backstop::OwnSandbox] {
-            assert_eq!(go(&wrapper(), Mode::Auto, b, answer()), "refuse");
+            assert_eq!(go(&wrapper(), Mode::Auto, b, answer), "refuse");
         }
     }
-    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed()), "proceed");
+    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed), "proceed");
     for mode in [Mode::ReadOnly, Mode::Unknown] {
         for act in [&write, &shell(), &wrapper()] {
-            assert_eq!(go(act, mode, Backstop::Box, allowed()), "refuse");
+            assert_eq!(go(act, mode, Backstop::Box, allowed), "refuse");
         }
-        assert_eq!(go(&read, mode, Backstop::Box, allowed()), "proceed");
+        assert_eq!(go(&read, mode, Backstop::Box, allowed), "proceed");
     }
 }
 
@@ -130,9 +138,7 @@ fn a_card_never_makes_the_turn_wait() {
     };
     let v = Verdict::AskHuman(card.clone());
     let done = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Unknown, false),
+        &ask(&shell(), Mode::Auto, can(Backstop::Unknown, false)),
         Ok(v),
     );
     assert_eq!(done, Do::AskAndGoOn { card });

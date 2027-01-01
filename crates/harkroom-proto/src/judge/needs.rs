@@ -954,21 +954,23 @@ pub fn sketch(
         Verdict::AskHuman(c) => Some(c.why),
         _ => None,
     };
-    let act = settle(
-        &Act::Shell(ShellAct {
+    let asked = super::ask::Ask {
+        act: Act::Shell(ShellAct {
             line: String::new(),
         }),
-        &Lane {
+        place: String::new(),
+        turn_dir: String::new(),
+        lane: Lane {
             harness: String::new(),
             credential: Credential::Unknown,
             mode: Mode::Auto,
         },
-        &Can {
+        can: Can {
             backstop: Backstop::Box,
             wait_secs: 0,
             rewrite: true,
         },
-        Ok(verdict),
-    );
+    };
+    let act = settle(&asked, Ok(verdict));
     Sketch { act, card }
 }

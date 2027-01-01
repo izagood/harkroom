@@ -15,7 +15,7 @@ use super::owners::OwnerRecord;
 use super::{
     CleanupPr, ObservedWorktree, PrState, REBUILDABLE_DIRS, normalize_cleanup_path, safe_target,
 };
-use crate::local_merge::{Exec, iso_from_ms};
+use crate::local_merge::{Exec, ExecResult, iso_from_ms};
 use harkroom_proto::p1::{RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -123,6 +123,110 @@ pub struct ScanDeps {
     /// 지우면 안 되는 자리(security c5 조건 2) — 홈, `.harkroom-agent`, claude/codex 계정 뿌리, 앱 데이터 폴더.
     /// 후보가 이 중 하나와 **같거나 그 조상**이면 후보로 올리지 않는다. 실제 경로(canonicalize)로 넣는다.
     pub protected: Vec<String>,
+    /// 저장소를 샌드박스에서 읽는가. 부를 때마다 묻는다([`boxes_used`]).
+    pub boxed: fn() -> bool,
+}
+
+/// 이 기기에서 샌드박스를 쓴 적이 있는가. 샌드박스는 리눅스에만 있다.
+pub fn boxes_used() -> bool {
+    #[cfg(target_os = "linux")]
+    return harkroom_os::boxes::used();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// 샌드박스에서 읽지 못했을 때의 종료 코드. 밖에서 대신 읽지 않는다.
+pub const BOX_FAILED: i32 = 125;
+
+impl ScanDeps {
+    /// `dir` 의 저장소를 읽는다. 청소기의 읽기는 모두 이것을 쓴다.
+    pub(crate) fn read(&self, dir: &str, a: &[&str]) -> ExecResult {
+        self.read_as((self.boxed)(), dir, a)
+    }
+
+    fn read_as(&self, boxed: bool, dir: &str, a: &[&str]) -> ExecResult {
+        if boxed {
+            return read_in_box(dir, a);
+        }
+        let mut all = vec!["-C", dir];
+        all.extend_from_slice(a);
+        (self.exec)(&self.git_path, &git_args(&all), &git_env(&self.home))
+    }
+
+    /// 그 저장소가 아는 worktree 들. 첫째가 main 이다. 읽지 못하면 `None`.
+    pub(super) fn worktrees(&self, repo: &str) -> Option<Vec<PorcelainWorktree>> {
+        let r = self.read(repo, &["worktree", "list", "--porcelain"]);
+        if r.code != 0 {
+            return None;
+        }
+        let list = parse_worktree_porcelain(&r.stdout);
+        if (self.boxed)() {
+            return own_worktrees(repo, list);
+        }
+        Some(list)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_in_box(dir: &str, a: &[&str]) -> ExecResult {
+    use crate::sandbox::git;
+    match git::read(Path::new(dir), &args(a), &[], git::LIMIT) {
+        Ok(s) => ExecResult {
+            code: s.code,
+            stdout: String::from_utf8_lossy(&s.stdout).into_owned(),
+            stderr: String::new(),
+        },
+        Err(e) => ExecResult {
+            code: BOX_FAILED,
+            stdout: String::new(),
+            stderr: e.code().into(),
+        },
+    }
+}
+
+/// 저장소의 설정 파일이 모두 보통 파일이거나 없는가. 모르면 false.
+#[cfg(target_os = "linux")]
+fn config_is_plain(dir: &str) -> bool {
+    crate::sandbox::git::find(Path::new(dir))
+        .is_ok_and(|r| r.config_is_plain().is_ok_and(|plain| plain))
+}
+
+/// 샌드박스에는 다른 worktree 의 폴더가 없어 git 이 모두 사라진 것(`prunable`)으로 적는다. 여기서 다시 보고, 서로를 가리키는 것만 남긴다.
+#[cfg(target_os = "linux")]
+fn own_worktrees(repo: &str, list: Vec<PorcelainWorktree>) -> Option<Vec<PorcelainWorktree>> {
+    let own = crate::sandbox::git::find(Path::new(repo)).ok()?;
+    let mut out = Vec::new();
+    for (i, mut w) in list.into_iter().enumerate() {
+        if i > 0 {
+            let same = crate::sandbox::git::find(Path::new(&w.path))
+                .is_ok_and(|r| r.root() == Path::new(&w.path) && r.store() == own.store());
+            if !same {
+                continue;
+            }
+            w.prunable = false;
+        }
+        out.push(w);
+    }
+    Some(out)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_in_box(_: &str, _: &[&str]) -> ExecResult {
+    ExecResult {
+        code: BOX_FAILED,
+        stdout: String::new(),
+        stderr: "no_box".into(),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn config_is_plain(_: &str) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_worktrees(_: &str, _: Vec<PorcelainWorktree>) -> Option<Vec<PorcelainWorktree>> {
+    None
 }
 
 pub(super) fn git_env(home: &str) -> Vec<(String, String)> {
@@ -170,12 +274,18 @@ pub(super) fn git_args(a: &[&str]) -> Vec<String> {
 
 /// 저장소 설정에 `-c` 로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 worktree 는
 /// 「주인 확인 불가」로 보고 검사·지우기를 하지 않는다. 설정 읽기는 그 칸을 부르지 않는다.
+/// 샌드박스에서 읽을 때는 다른 파일을 부르는 칸(`include`·`includeIf`)도 세고, 설정 파일이 보통 파일이 아니어도 true 다.
 pub fn has_runnable_git_config(deps: &ScanDeps, path: &str) -> bool {
-    let r = (deps.exec)(
-        &deps.git_path,
-        &git_args(&["-C", path, "config", "--get-regexp", "^filter\\."]),
-        &git_env(&deps.home),
-    );
+    let boxed = (deps.boxed)();
+    if boxed && !config_is_plain(path) {
+        return true;
+    }
+    let names = if boxed {
+        "^(filter|include|includeif)\\."
+    } else {
+        "^filter\\."
+    };
+    let r = deps.read_as(boxed, path, &["config", "--get-regexp", names]);
     r.code != 1
 }
 
@@ -223,12 +333,8 @@ pub fn pr_head_is_ours(
     if !pr.bytes().all(|b| b.is_ascii_hexdigit()) || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
-    (deps.exec)(
-        &deps.git_path,
-        &git_args(&["-C", path, "merge-base", "--is-ancestor", pr, h]),
-        &git_env(&deps.home),
-    )
-    .code
+    deps.read(path, &["merge-base", "--is-ancestor", pr, h])
+        .code
         == 0
 }
 
@@ -268,24 +374,14 @@ pub fn scan_repo(
     repo: &str,
     owners: &HashMap<String, OwnerRecord>,
 ) -> Vec<ObservedWorktree> {
-    let env = git_env(&deps.home);
-    let r = (deps.exec)(
-        &deps.git_path,
-        &git_args(&["-C", repo, "worktree", "list", "--porcelain"]),
-        &env,
-    );
-    if r.code != 0 {
+    let Some(list) = deps.worktrees(repo) else {
         return Vec::new();
-    }
-    let mut list = parse_worktree_porcelain(&r.stdout).into_iter();
+    };
+    let mut list = list.into_iter();
     let Some(main) = list.next() else {
         return Vec::new();
     };
-    let origin = (deps.exec)(
-        &deps.git_path,
-        &git_args(&["-C", &main.path, "remote", "get-url", "origin"]),
-        &env,
-    );
+    let origin = deps.read(&main.path, &["remote", "get-url", "origin"]);
     let slug = (origin.code == 0)
         .then(|| github_slug(&origin.stdout))
         .flatten();
@@ -355,16 +451,9 @@ pub fn repo_of_worktree(deps: &ScanDeps, path: &str) -> Option<String> {
     if !std::fs::symlink_metadata(path).ok()?.is_dir() {
         return None;
     }
-    let r = (deps.exec)(
-        &deps.git_path,
-        &git_args(&[
-            "-C",
-            path,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ]),
-        &git_env(&deps.home),
+    let r = deps.read(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     );
     if r.code != 0 {
         return None;
@@ -377,26 +466,11 @@ pub fn repo_of_worktree(deps: &ScanDeps, path: &str) -> Option<String> {
 
 /// TS `lastActivityAt` — HEAD 커밋 시각·HEAD reflog mtime·`<path>/.git` mtime 중 가장 늦은 것. 하나도 못 읽으면 None.
 pub fn last_activity_at(deps: &ScanDeps, path: &str) -> Option<String> {
-    let env = git_env(&deps.home);
-    let r = (deps.exec)(
-        &deps.git_path,
-        &git_args(&["-C", path, "log", "-1", "--format=%cI", "HEAD"]),
-        &env,
-    );
+    let r = deps.read(path, &["log", "-1", "--format=%cI", "HEAD"]);
     let commit = (r.code == 0)
         .then(|| crate::turn_leases::parse_iso_ms(r.stdout.trim()))
         .flatten();
-    let g = (deps.exec)(
-        &deps.git_path,
-        &git_args(&[
-            "-C",
-            path,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-        ]),
-        &env,
-    );
+    let g = deps.read(path, &["rev-parse", "--path-format=absolute", "--git-dir"]);
     let reflog = (g.code == 0 && !g.stdout.trim().is_empty())
         .then(|| {
             std::fs::symlink_metadata(Path::new(g.stdout.trim()).join("logs").join("HEAD"))
@@ -421,11 +495,9 @@ pub fn only_rebuildable_ignored(deps: &ScanDeps, path: &str) -> bool {
     if has_runnable_git_config(deps, path) {
         return false;
     }
-    let r = (deps.exec)(
-        &deps.git_path,
-        &git_args(&[
-            "-C",
-            path,
+    let r = deps.read(
+        path,
+        &[
             "status",
             // 서브모듈 안으로 들어가지 않는다(그 저장소의 설정은 검사 밖이다).
             "--ignore-submodules=all",
@@ -433,8 +505,7 @@ pub fn only_rebuildable_ignored(deps: &ScanDeps, path: &str) -> bool {
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
-        ]),
-        &git_env(&deps.home),
+        ],
     );
     if r.code != 0 {
         return false;

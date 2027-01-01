@@ -16,9 +16,9 @@ use super::plan::{Plan, PlanError};
 use super::run::{self, BoxError, What};
 use super::{client, guard, helper};
 
-struct Room {
-    root: PathBuf,
-    home: PathBuf,
+pub(super) struct Room {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
     ws: PathBuf,
     state: PathBuf,
 }
@@ -30,7 +30,7 @@ impl Drop for Room {
 }
 
 /// 가짜 홈 안에 작업 폴더가 있는 방.
-fn room() -> Option<Room> {
+pub(super) fn room() -> Option<Room> {
     let mut raw = [0u8; 8];
     harkroom_os::rand::fill(&mut raw).unwrap();
     let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -640,9 +640,11 @@ fn the_box_waits_for_its_first_process_under_any_number_of_filters() {
                 let mut c = std::process::Command::new("/bin/bash");
                 c.args(["--noprofile", "--norc", "-c", &text, "box"]).args([
                     &n.to_string(),
-                    "",
+                    "0",
                     "/bin/true",
                 ]);
+                // 묶음 목록이 비었다.
+                c.stdin(std::process::Stdio::null());
                 // SAFETY: 자식에서 async-signal-safe 한 부름만 한다.
                 unsafe {
                     std::os::unix::process::CommandExt::pre_exec(&mut c, move || {
