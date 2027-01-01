@@ -640,6 +640,56 @@ async fn a_pick_ends_when_nothing_will_resume_the_call() {
     assert_eq!((x.picks().await, x.waits().await), ("0".into(), "0".into()));
 }
 
+/// 자동 전환에서 뺀 하네스의 줄을 지정했으면 「꼭 이 연결로」가 아니어도, 임대가 나간 뒤 그 줄의 기기가 켜졌을 때 정한 줄로 돌지 않는다.
+#[tokio::test]
+async fn a_pick_that_never_switches_does_not_fall_back_after_the_lease() {
+    let Some(x) = setup().await else { return };
+    x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    let away = one(
+        &x.pool,
+        "insert into operator(owner_account_id, name, token_hash, last_seen_at) \
+         values ($1::uuid, 'rp-away', 'rp-away-hash', now() - interval '1 hour') returning id::text",
+        &[&x.owner],
+    )
+    .await;
+    for sql in [
+        "update agent_config set harness = 'grok' where account_id = $1::uuid",
+        "update exec_credential set harnesses = array['grok'], pool_harness = 'grok' where kind = 'pool' and $1::uuid is not null",
+    ] {
+        run(&x.pool, sql, &[&x.bot]).await;
+    }
+    for sql in [
+        "update exec_credential set operator_id = $2::uuid where id = $1::uuid",
+        "update credential_presence set operator_id = $2::uuid where credential_id = $1::uuid",
+    ] {
+        run(&x.pool, sql, &[&last, &away]).await;
+    }
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    run_pick::set_turn(&x.pool, &x.bot, &root, &last, false, None, true)
+        .await
+        .unwrap();
+    let c = x.call(Some(&root), &x.owner).await;
+    let i = x.issued(&c).await;
+    let answer = async || {
+        let a = cc::turn_credential_as_owner(&x.st, &x.bot, &x.op, &i.lease_id, &i.token).await;
+        match a.unwrap() {
+            Answer::Refused(d) => d.reason().to_owned(),
+            Answer::Chosen(c) => id_of(&c),
+            _ => "other".into(),
+        }
+    };
+    assert_eq!(answer().await, "turn_pick");
+    run(
+        &x.pool,
+        "update operator set last_seen_at = now() where id = $1::uuid",
+        &[&away],
+    )
+    .await;
+    assert_eq!(answer().await, "turn_pick");
+}
+
 /// 지정을 못 읽으면 없는 것으로 보지 않는다 — 임대를 내지 않고, 읽히면 지정대로 돈다.
 #[tokio::test]
 async fn an_unreadable_pick_does_not_start_the_turn() {

@@ -372,6 +372,11 @@ fn no_switch_line(rows: &[TierRow], id: Option<&str>) -> Option<usize> {
         .position(|r| id.is_some() && no_switch(r) && r.row.id.as_deref() == id)
 }
 
+/// 못 써도 다른 줄로 넘기지 않는 턴 지정인가 — 「꼭 이 연결로」이거나 전환에서 뺀 하네스의 줄이다.
+fn stays(rows: &[TierRow], turn: &TurnPick) -> bool {
+    turn.required || no_switch_line(rows, turn.credential_id.as_deref()).is_some()
+}
+
 /// 칩·턴 지정이 빗나간 뒤 선호 종류와 단계 규칙이 볼 줄의 자리(`None` 이면 전부). 고르기와 기다림 안내가 같이 쓴다.
 /// 칩이 고른 줄이 전환에서 뺀 하네스면 그 줄 하나다. 칩이나 턴이 고른 줄이 한도면 그런 줄을 모두 뺀다. 그 밖에는 [`switchable`] 이다 —
 /// 선호 종류로 거르기 **전의** 목록으로 정하므로, 종류를 거르고 남은 첫 줄이 그런 줄이 되어 넘어가는 일이 없다.
@@ -1468,7 +1473,7 @@ pub enum StartupGuide {
     Exhausted(Vec<TierRow>, bool, String),
     /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다 — 다른 줄을 판정하지 않는다.
     Refused(Miss),
-    /// 턴 답인데 지정 때문에 기다려야 한다(「꼭 이 연결로」 의 줄이 다른 기기에만 있음 · 지정을 못 읽음). 임대가 이미 나가 기다릴 수
+    /// 턴 답인데 지정 때문에 기다려야 한다(다른 줄로 넘기지 않는 지정([`stays`])의 줄이 다른 기기에만 있음 · 지정을 못 읽음). 임대가 이미 나가 기다릴 수
     /// 없으므로 거절한다 — 정한 줄로 대신 돌지 않는다.
     Held,
 }
@@ -1523,7 +1528,7 @@ pub async fn startup_guide(
     if let Tier::Refused(m) = tier {
         return Ok(Some(StartupGuide::Refused(m)));
     }
-    if held && pref.turn.as_ref().is_some_and(|t| t.required) {
+    if held && pref.turn.as_ref().is_some_and(|t| stays(&rows, t)) {
         return Ok(Some(StartupGuide::Held));
     }
     if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
@@ -1920,9 +1925,7 @@ fn wait_lines(
     lease_channel: Option<&str>,
 ) -> Vec<usize> {
     let chip_own = no_switch_line(rows, pref.credential_id.as_deref()).is_some();
-    if let Some(t) = pref.turn.as_ref().filter(|t| {
-        !chip_own && (t.required || no_switch_line(rows, t.credential_id.as_deref()).is_some())
-    }) {
+    if let Some(t) = pref.turn.as_ref().filter(|t| !chip_own && stays(rows, t)) {
         return (0..rows.len())
             .filter(|&i| rows[i].row.id == t.credential_id)
             .collect();
