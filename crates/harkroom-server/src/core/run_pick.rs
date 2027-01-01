@@ -106,6 +106,8 @@ pub struct TurnPick {
     pub credential_id: Option<String>,
     /// 꼭 이 연결로.
     pub required: bool,
+    /// 에이전트 주인이 시킨 턴이 지정했나.
+    pub by_owner: bool,
 }
 
 impl TurnPick {
@@ -184,15 +186,18 @@ const FOR_LEASE: &str = concat!(
 
 fn pick_sql(cond: &str) -> String {
     format!(
-        "select p.credential_id::text, p.required from turn_run_pick p \
+        "select p.credential_id::text, p.required, p.set_by_owner from turn_run_pick p \
           where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {cond}"
     )
 }
 
-fn turn_pick((credential_id, required): (Option<String>, bool)) -> TurnPick {
+type PickRow = (Option<String>, bool, bool);
+
+fn turn_pick((credential_id, required, by_owner): PickRow) -> TurnPick {
     TurnPick {
         credential_id,
         required,
+        by_owner,
     }
 }
 
@@ -202,7 +207,7 @@ pub async fn load_live(
     agent: &str,
     root: &str,
 ) -> sqlx::Result<Option<TurnPick>> {
-    let row: Option<(Option<String>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(pick_sql(LIVE)))
+    let row: Option<PickRow> = sqlx::query_as(sqlx::AssertSqlSafe(pick_sql(LIVE)))
         .bind(agent)
         .bind(root)
         .fetch_optional(conn)
@@ -217,13 +222,12 @@ async fn load_for_lease(
     root: &str,
     lease: &str,
 ) -> sqlx::Result<Option<TurnPick>> {
-    let row: Option<(Option<String>, bool)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(pick_sql(FOR_LEASE)))
-            .bind(agent)
-            .bind(root)
-            .bind(lease)
-            .fetch_optional(conn)
-            .await?;
+    let row: Option<PickRow> = sqlx::query_as(sqlx::AssertSqlSafe(pick_sql(FOR_LEASE)))
+        .bind(agent)
+        .bind(root)
+        .bind(lease)
+        .fetch_optional(conn)
+        .await?;
     Ok(row.map(turn_pick))
 }
 
@@ -428,8 +432,8 @@ pub async fn next_turn(
     agent: &str,
     root: &str,
 ) -> sqlx::Result<Option<TurnPick>> {
-    let row: Option<(Option<String>, bool)> = sqlx::query_as(concat!(
-        "select p.credential_id::text, p.required from turn_run_pick p \
+    let row: Option<PickRow> = sqlx::query_as(concat!(
+        "select p.credential_id::text, p.required, p.set_by_owner from turn_run_pick p \
           where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.used_cause_id is null and ",
         fresh!()
     ))

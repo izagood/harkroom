@@ -606,6 +606,7 @@ mod tests {
             turn: Some(crate::core::run_pick::TurnPick {
                 credential_id: Some("a".into()),
                 required: false,
+                by_owner: false,
             }),
             ..Pref::default()
         };
