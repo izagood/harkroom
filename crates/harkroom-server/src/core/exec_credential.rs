@@ -1144,7 +1144,11 @@ async fn allow_add_wide_harness(
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
     let grant = super::exec_key_central::key_grant(account, auth);
-    match allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide, grant).await? {
+    let by = (
+        actor,
+        super::shared_instructions::human_session(account, auth),
+    );
+    match allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide, grant, by).await? {
         Ok(added) => {
             tx.commit().await?;
             Ok(added)
@@ -1223,16 +1227,25 @@ pub async fn allow_add_in(
     wide: bool,
 ) -> Result<bool, sqlx::Error> {
     let grant = super::exec_key_central::KeyGrant::Denied;
-    Ok(
-        allow_add_in_harness(tx, actor, agent_id, credential_id, wide, grant)
-            .await?
-            .is_ok(),
+    Ok(allow_add_in_harness(
+        tx,
+        actor,
+        agent_id,
+        credential_id,
+        wide,
+        grant,
+        (actor, false),
     )
+    .await?
+    .is_ok())
 }
 
 /// [`allow_add_in`] 과 같고, 「키 넣기」로 만든 줄이 **새로** 들면 그 비밀의 부여를 같은 tx 에서 세운다. 부여를 세울 수 없으면
 /// (`grant`, 비밀 주인이 아님, 멈춰 있던 부여) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
 /// 않는다(거두었거나 멈춘 부여를 되살리지 않는다).
+///
+/// 새 하네스가 들면 정의가 바뀐 것과 같다 — 켠 MCP 도구를 [`halt`](super::mcp_login_hand::halt) 에 맡긴다. `by` 는 바꾸는 이와
+/// 그 요청이 사람의 로그인 세션인지다.
 pub async fn allow_add_in_harness(
     tx: &mut sqlx::PgConnection,
     actor: &str,
@@ -1240,6 +1253,7 @@ pub async fn allow_add_in_harness(
     credential_id: &str,
     wide: bool,
     grant: super::exec_key_central::KeyGrant,
+    by: (&str, bool),
 ) -> Result<Result<Added, AddRefused>, sqlx::Error> {
     use super::exec_key_central::{ENTERED_LINE_SQL, KeyGrant, grant_in};
     use super::grant_keep;
@@ -1304,6 +1318,9 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    if new_harness.is_some() {
+        super::mcp_login_hand::halt(&mut *tx, agent_id, by.0, by.1).await?;
+    }
     let reason = super::agent_harness::SUSPEND_REASON;
     let stopped = super::grant_pause::stopped_in(&mut *tx, agent_id, reason).await;
     Ok(Ok(Added {
