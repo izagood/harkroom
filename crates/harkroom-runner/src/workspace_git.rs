@@ -11,18 +11,39 @@
 //!   읽힐 수 있어, 파일을 꺼내기 전에 **꺼낼 그 worktree 안에서** 끌 이름을 읽는다([`check_out`]).
 //! - `.git` 이 있는데 git 이 저장소로 못 읽으면 「나눌 수 없다」가 아니라 오류다 — 설정이 깨졌다고 격리를 풀지 않는다.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use crate::workdir_mark::{SAFE_GIT_ARGS, git_env};
 
-/// 만들기는 한 번에 하나 — 같은 스레드의 두 턴(멘션·터미널)이 겹쳐 반쯤 꺼낸 폴더를 집지 않는다.
-static MAKING: Mutex<()> = Mutex::new(());
+/// 지금 만들거나 내주거나 지우는 중인 스레드 폴더.
+static MAKING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static MADE: Condvar = Condvar::new();
+/// 한 저장소에 worktree 를 등록하는 일은 겹치지 않게 한다.
+static WORKTREES: Mutex<()> = Mutex::new(());
 
-/// 만들기 잠금 — 폴더를 턴에 내주거나 지우는 쪽이 쥔다.
-pub(crate) fn making() -> std::sync::MutexGuard<'static, ()> {
-    MAKING.lock().unwrap_or_else(|p| p.into_inner())
+/// 폴더 하나의 만들기 잠금. 떨어지면 푼다.
+pub(crate) struct Making(PathBuf);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut all = MAKING.lock().unwrap_or_else(|p| p.into_inner());
+        all.remove(&self.0);
+        MADE.notify_all();
+    }
+}
+
+/// 만들기 잠금 — 스레드 폴더 `root` 를 턴에 내주거나 지우는 쪽이 쥔다. 같은 폴더는 한 번에 하나라, 같은 스레드의 두 턴(멘션·터미널)이
+/// 겹쳐 반쯤 꺼낸 폴더를 집지 않는다. 다른 폴더는 기다리지 않는다.
+pub(crate) fn making(root: &Path) -> Making {
+    let all = MAKING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = MADE
+        .wait_while(all, |all| all.contains(root))
+        .unwrap_or_else(|p| p.into_inner());
+    all.insert(root.to_path_buf());
+    Making(root.to_path_buf())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +165,7 @@ fn remove_dir(dir: &Path) -> Result<(), String> {
 
 /// worktree 를 만든다. `making` = 만드는 동안만 있는 표.
 fn make_worktree(repo: &Path, dir: &Path, making: &Path) -> Result<(), String> {
+    let _one = WORKTREES.lock().unwrap_or_else(|p| p.into_inner());
     std::fs::write(making, "").map_err(|e| format!("{} 를 쓰지 못했다: {e}", making.display()))?;
     if let Err(e) = check_out(repo, dir) {
         // 못 치우면 표가 남아 다음 턴이 치운다.
@@ -158,7 +180,7 @@ fn make_worktree(repo: &Path, dir: &Path, making: &Path) -> Result<(), String> {
 /// `repo`(지정한 폴더)의 스레드용 폴더를 `dir` 에 준비한다. 이미 있으면 worktree 든 복제든 그것을 쓴다. 새로 만들 때 `clone` 이면
 /// 복제([`crate::thread_clone`]), 아니면 worktree 다.
 pub fn thread_folder(repo: &Path, dir: &Path, clone: bool) -> Result<Made, String> {
-    let _one = making();
+    let _one = making(dir);
     crate::clone_cleanup::note_use_locked(dir)?;
     // 만드는 동안만 있는 표 — 도중에 러너가 죽으면 남아서, 다음 턴이 만들다 만 폴더를 완성된 것으로 집지 않는다.
     let mut making = dir.as_os_str().to_owned();
