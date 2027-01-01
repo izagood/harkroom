@@ -6589,6 +6589,8 @@ export const en = {
   // A turn that did not start because it had to use one connection — the ✕ sits in the gutter.
   'credRoute.stop': '{agent}: this turn didn\'t start — it had to run on “{name}” only, and that can\'t be used because {why}. Call again to run in the usual order',
   'credRoute.stopUnnamed': '{agent}: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because {why}. Call again to run in the usual order',
+  'credRoute.stopPicked': '{agent}: this turn didn\'t start — “{name}”, the connection chosen for it, can\'t be used because {why}. Call again to run in the usual order',
+  'credRoute.stopPickedUnnamed': '{agent}: this turn didn\'t start — the connection chosen for it can\'t be used because {why}. Call again to run in the usual order',
   'credRoute.pick.not_listed': 'it is not on the allowed list',
   'credRoute.pick.kindNotListed': 'no connection of that kind ({kind}) is allowed',
   'credRoute.pick.no_harness': 'this agent\'s AI tool can\'t use it',

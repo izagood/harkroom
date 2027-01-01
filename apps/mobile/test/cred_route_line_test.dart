@@ -171,7 +171,23 @@ void main() {
     expect(turnPickStopText(stop({'name': 'team key', 'miss': 'not_here'}), accounts, ko),
         'qa-cc-sub: 이번 턴을 시작하지 않음 — 꼭 「team key」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: 지금 켜진 기기에서 쓸 수 없음. 다시 부르면 평소 순서대로 돎');
     expect(turnPickStopText(stop({'name': null, 'miss': null}), accounts, ko), contains('까닭: 그 연결을 제때 받지 못함'));
-    for (final bad in [null, {'name': 'team key', 'miss': 'later'}, {'name': 3, 'miss': null}]) {
+    // 표시가 없던 지정이면 「꼭」 정했다고 적지 않는다.
+    final named = stop({'name': 'team key', 'miss': 'not_here', 'required': false});
+    final gone = stop({'name': null, 'miss': null, 'required': false});
+    expect(turnPickStopText(named, accounts, ko),
+        'qa-cc-sub: 이번 턴을 시작하지 않음 — 이 턴에 고른 「team key」 연결을 쓸 수 없음. 까닭: 지금 켜진 기기에서 쓸 수 없음. 다시 부르면 평소 순서대로 돎');
+    expect(turnPickStopText(gone, accounts, ko),
+        'qa-cc-sub: 이번 턴을 시작하지 않음 — 이 턴에 고른 연결을 쓸 수 없음. 까닭: 그 연결을 제때 받지 못함. 다시 부르면 평소 순서대로 돎');
+    for (final m in [named, gone]) {
+      expect(turnPickStopText(m, accounts, en), allOf(contains('the connection chosen for it'), isNot(contains('had to run'))));
+    }
+    expect(turnPickStopText(stop({'name': 'team key', 'miss': null, 'required': true}), accounts, ko), contains('꼭 「team key」'));
+    for (final bad in [
+      null,
+      {'name': 'team key', 'miss': 'later'},
+      {'name': 3, 'miss': null},
+      {'name': 'team key', 'miss': null, 'required': 'no'},
+    ]) {
       expect(turnPickStopText(stop(bad), accounts, ko), isNull);
     }
   });

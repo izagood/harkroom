@@ -550,7 +550,7 @@ async fn a_refusal_without_its_call_ends_only_an_unused_pick() {
     assert_eq!(x.fail_from(&root, None, None, Some(turn)).await, "러너 글");
     assert_eq!(x.picks().await, "1");
     let body = x.fail_from(&root, None, None, None).await;
-    assert!(body.contains("「rp-last」"), "{body}");
+    assert!(body.contains("꼭 「rp-last」"), "{body}");
     assert_eq!(
         x.stop_meta(&root).await,
         json!({ "name": "rp-last", "miss": "limited" })
@@ -729,12 +729,12 @@ async fn only_a_pick_that_never_switches_explains_an_unmarked_refusal() {
     assert_eq!(x.turn(&root, &c).await.0, "combo_unusable");
     let body = x.fail(&root, &c).await;
     assert!(
-        body.contains("「rp-last」") && body.contains("사용 한도"),
+        body.contains("「rp-last」") && body.contains("사용 한도") && !body.contains('꼭'),
         "{body}"
     );
     assert_eq!(
         x.stop_meta(&root).await,
-        json!({ "name": "rp-last", "miss": "limited" })
+        json!({ "name": "rp-last", "miss": "limited", "required": false })
     );
     assert_eq!((x.picks().await, x.waits().await), ("0".into(), "0".into()));
 

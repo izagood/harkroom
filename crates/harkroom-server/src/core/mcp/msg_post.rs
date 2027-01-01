@@ -742,6 +742,8 @@ struct PickStop {
     credential: Option<String>,
     name: Option<String>,
     miss: Option<crate::core::cred_tier::Miss>,
+    /// 「꼭 이 연결로」 표시가 있었는가.
+    required: bool,
 }
 
 /// 실패한 턴에 지정된 연결을 어떻게 할까.
@@ -796,10 +798,11 @@ async fn turn_pick_failed(
             return Ok(None);
         }
         Ok::<_, sqlx::Error>(Some(PickEnd::Stop(PickStop {
-            body: run_pick::fail_body(s.name.as_deref(), miss),
+            body: run_pick::fail_body(s.name.as_deref(), miss, s.required),
             credential: s.credential_id,
             name: s.name,
             miss,
+            required: s.required,
         })))
     };
     read.await.unwrap_or_else(|e| {
@@ -838,18 +841,19 @@ fn fail_wait(f: &FailArgs, keep_code: bool) -> Option<crate::core::quota_wait::W
     )
 }
 
-/// 앱이 「꼭 이 연결로」 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
-/// 까닭은 이것 하나라 모델 짝 재료는 뺀다.
+/// 앱이 지정한 연결 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
+/// 「꼭 이 연결로」 표시가 없던 지정에만 `required: false` 를 싣는다. 까닭은 이것 하나라 모델 짝 재료는 뺀다.
 fn put_turn_pick(meta: &mut Map<String, Value>, stop: &PickStop) {
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         failure.remove("modelMismatch");
-        failure.insert(
-            "turnPick".into(),
-            serde_json::json!({
-                "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
-                "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
-            }),
-        );
+        let mut v = serde_json::json!({
+            "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
+            "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
+        });
+        if !stop.required {
+            v["required"] = Value::Bool(false);
+        }
+        failure.insert("turnPick".into(), v);
     }
 }
 
