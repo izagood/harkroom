@@ -557,20 +557,13 @@ pub(crate) async fn reveal_with(
             deny!(RevealDenial::ExecEntered);
         }
     }
-    // 키 줄에 이은 비밀은 그 키를 쓸 기기로 고른 곳에서만 이름으로 열린다. 줄에 잇지 않은 비밀은 걸리지 않는다.
+    // 키로 쓰는 비밀은 그 키를 쓸 기기로 고른 곳에서만 이름으로 열린다. 키가 아닌 비밀은 걸리지 않는다.
     // 도는 기기를 줄에서 정하면 실행 자격 길도 본다 — 그 키는 기기를 안 고른 부여만으로 열리지 않는다.
     if matches!(sel, Sel::Name(_)) || super::run_device::on() {
         use super::exec_line_device as ld;
-        match ld::secret_blocked(&st.write, agent_id, &s.id, operator_id).await {
-            Ok(false) => {}
-            Ok(true) if ld::enforced() => {
-                log("denied", Some(ld::DENY_REASON), None).await?;
-                return Ok(Revealed::Denied(RevealDenial::WrongOperator));
-            }
-            Ok(true) => ld::note_would_deny(agent_id, operator_id, None, "name"),
-            // 막는 값이면 못 읽은 것을 통과로 읽지 않는다.
-            Err(e) if ld::enforced() => return Err(e),
-            Err(_) => eprintln!("core: exec key device shadow read failed"),
+        if ld::secret_denied(&st.write, agent_id, &s.id, operator_id, "name").await? {
+            log("denied", Some(ld::DENY_REASON), None).await?;
+            return Ok(Revealed::Denied(RevealDenial::WrongOperator));
         }
     }
     if s.expired == Some(true) {
