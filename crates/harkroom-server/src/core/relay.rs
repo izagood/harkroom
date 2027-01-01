@@ -1216,6 +1216,26 @@ impl RelayHub {
             .is_some_and(|r| r.caps.contains("cancel_ack"))
     }
 
+    /// 그 에이전트의 러너가 하나라도 붙어 있는가.
+    pub fn has_runner(&self, agent: &str) -> bool {
+        self.lock()
+            .conns_of
+            .get(agent)
+            .is_some_and(|c| !c.is_empty())
+    }
+
+    /// 터미널을 열 줄 안다고 알린 러너가 붙어 있는가 — 갓 붙은 러너는 첫 announce 전까지 아니다.
+    pub fn can_open_interactive(&self, agent: &str) -> bool {
+        let s = self.lock();
+        s.conns_of.get(agent).is_some_and(|cs| {
+            cs.iter().any(|c| {
+                s.runners
+                    .get(c)
+                    .is_some_and(|r| r.caps.contains("interactive"))
+            })
+        })
+    }
+
     /// TS `openInteractive`.
     pub async fn open_interactive(
         &self,

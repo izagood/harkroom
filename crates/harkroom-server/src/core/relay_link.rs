@@ -542,6 +542,10 @@ impl RelayLink {
         }
     }
 
+    pub fn operators(&self) -> &OperatorHub {
+        &self.ops
+    }
+
     pub fn relay(&self) -> &RelayHub {
         &self.relay
     }

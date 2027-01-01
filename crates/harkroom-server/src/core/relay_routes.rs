@@ -72,6 +72,8 @@ pub struct RelayCore {
     pub allowed_origins: Option<Vec<String>>,
     pub timing: Timing,
     pub interactive_timeout: Duration,
+    /// 내려간 풀 러너를 띄워 기다리는 시한([`super::terminal_boot`]).
+    pub boot_timeout: Duration,
     pub settle: SettleCancel,
     sockets: Mutex<HashMap<u64, Sock>>,
     workers: Arc<AtomicUsize>,
@@ -97,6 +99,7 @@ impl RelayCore {
             allowed_origins,
             timing,
             interactive_timeout: INTERACTIVE_OPEN_TIMEOUT,
+            boot_timeout: super::terminal_boot::BOOT_TIMEOUT,
             settle,
             sockets: Mutex::new(HashMap::new()),
             workers: Arc::new(AtomicUsize::new(0)),
@@ -691,6 +694,82 @@ pub async fn cancel(
     r
 }
 
+/// 그 에이전트가 돌 수 있는 기기 — 꺼 둔 에이전트는 없다. 도는 기기를 줄에서 정하면 그 셈이고, 아니면 배정된 기기다.
+async fn boot_devices(pool: &PgPool, agent: &str) -> Result<Vec<String>, sqlx::Error> {
+    if let Some(rows) = super::run_device::devices_now(&[agent.to_owned()]).await? {
+        return Ok(rows.into_iter().map(|(_, d)| d).collect());
+    }
+    sqlx::query_scalar(
+        "select s.operator_id::text from agent_assignment s \
+           join account a on a.id = s.agent_id and a.disabled_at is null \
+          where s.agent_id = $1::uuid",
+    )
+    .bind(agent)
+    .fetch_all(pool)
+    .await
+}
+
+fn no_runner() -> Response {
+    json_err(
+        StatusCode::NOT_FOUND,
+        "no_runner",
+        "러너가 접속해 있지 않다 — 이 에이전트의 러너를 먼저 띄워라",
+    )
+}
+
+/// 러너가 없으면 띄운다([`super::terminal_boot`]). 열기로 넘어가도 되면 `None`, 아니면 그 답. **권한을 본 뒤에만 부른다.**
+async fn boot_runner(
+    core: &RelayCore,
+    me: &Account,
+    agent: &str,
+    channel: &str,
+    thread: &str,
+) -> Option<Response> {
+    use super::terminal_boot::{Boot, ensure};
+    if core.link.relay().has_runner(agent) {
+        return None;
+    }
+    // 프레임에 싣는 id 는 모양이 맞는 것만. 아니면 예전처럼 「러너 없음」이다.
+    if ![agent, channel, thread]
+        .iter()
+        .all(|s| super::wake_deliver::is_uuid_shaped(s))
+    {
+        return Some(no_runner());
+    }
+    let devices = match boot_devices(&core.pool, agent).await {
+        Ok(d) => d,
+        Err(_) => return Some(internal()),
+    };
+    let boot = ensure(
+        core.link.relay(),
+        core.link.operators(),
+        agent,
+        channel,
+        thread,
+        &devices,
+        core.boot_timeout,
+    )
+    .await;
+    match boot {
+        Boot::Ready => {}
+        Boot::NoDevice | Boot::Refused => return Some(no_runner()),
+        Boot::Full | Boot::Timeout => {
+            return Some(json_err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "runner_timeout",
+                "러너가 제때 응답하지 않았다 — 러너 로그를 확인해라",
+            ));
+        }
+    }
+    // 기다리는 사이 소유자가 바뀌었을 수 있다 — 여는 때의 권한으로 다시 본다.
+    match check_owner_or_admin(&core.pool, me, agent).await {
+        Ok(v) => admit(INTERACTIVE_DOOR, v)
+            .err()
+            .map(|(st, code, msg)| json_err(st, code, msg)),
+        Err(_) => Some(internal()),
+    }
+}
+
 /// POST `/agent-sessions/interactive`.
 pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
@@ -726,6 +805,9 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         Err(_) => return internal(),
     }
     core.link.settled(&agent).await;
+    if let Some(r) = boot_runner(&core, &me, &agent, &channel, &thread).await {
+        return r;
+    }
     let out = core
         .link
         .relay()
@@ -743,13 +825,7 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
             session_id,
             created,
         } => (session_id, created),
-        InteractiveOutcome::NoRunner => {
-            return json_err(
-                StatusCode::NOT_FOUND,
-                "no_runner",
-                "러너가 접속해 있지 않다 — 이 에이전트의 러너를 먼저 띄워라",
-            );
-        }
+        InteractiveOutcome::NoRunner => return no_runner(),
         InteractiveOutcome::RunnerOutdated => {
             return json_err(
                 StatusCode::CONFLICT,
