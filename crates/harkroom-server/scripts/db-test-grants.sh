@@ -540,6 +540,7 @@ TESTS=(
   wake_source
   wake_orphan_close
   wake_redeliver
+  wake_hint
   objective
   wait_basis
   objective_loop
