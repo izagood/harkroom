@@ -289,9 +289,12 @@ fn turning_it_off_finishes_a_half_done_revoke_only() {
 /// 기록을 지우지 못하면 지울 때까지 다시 하고, 그동안은 막아 둔다 — 새로 한 로그인을 지우지 않게.
 #[test]
 fn a_half_done_revoke_is_retried_until_the_record_is_gone() {
-    for answer in [Asked::Later { partly: true }, Asked::Done(true)] {
+    for (tag, answer) in [
+        ("partly", Asked::Later { partly: true }),
+        ("done", Asked::Done(true)),
+    ] {
         for off in [200, 404] {
-            let mut w = world(&format!("retry{off}{answer:?}"), answer);
+            let mut w = world(&format!("retry-{tag}{off}"), answer);
             let store = w.dir.join("mcp-oauth.json");
             let old = w.text("mcp-oauth.json");
             // 공급자에 묻는 사이 파일이 못 읽게 된다.
