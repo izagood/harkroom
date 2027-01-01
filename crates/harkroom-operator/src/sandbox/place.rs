@@ -6,6 +6,7 @@
 //!   모두 풀려 있을 때만 옮긴다.
 //! - 도우미가 사는 동안 `<열쇠>.use` 를 함께 쥔다. 쓰이고 있는 작업 폴더의 안이나 위는 새 작업 폴더가 될 수 없다.
 //!   같은 폴더는 여럿이 함께 쓴다.
+//! - 치울 것이 적힌 장부(`*.made`·`*.absent`)가 남아 있으면 `*.use` 도 남는다 — 어느 작업 폴더의 것인지는 거기에만 적혀 있다.
 //! - `*.use` 를 만들고 지우고 쥐는 일은 모두 `all` 을 쥔 채 한다. 그래서 지운 파일을 누가 쥐고 있는 일이 없다.
 
 use std::ffi::{CStr, CString, OsStr};
@@ -14,6 +15,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const DIR: &str = ".harkroom-box";
 const VERSION: &[u8] = b"1\n";
@@ -124,12 +126,13 @@ pub(super) fn replace(p: &Path, content: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, p)
 }
 
-/// 쥔 작업 폴더 하나. 떨어지면 놓는다.
+/// 쥔 작업 폴더 하나. 떨어지거나 [`Place::leave`] 를 부르면 놓는다.
 pub struct Place {
     ws: PathBuf,
     dir: PathBuf,
     key: String,
     using: File,
+    left: AtomicBool,
 }
 
 impl Place {
@@ -169,6 +172,7 @@ impl Place {
             dir: dir.to_path_buf(),
             key,
             using,
+            left: AtomicBool::new(false),
         })
     }
 
@@ -180,17 +184,26 @@ impl Place {
     pub(super) fn file(&self, kind: &str) -> PathBuf {
         self.dir.join(format!("{}.{kind}", self.key))
     }
-}
 
-impl Drop for Place {
-    fn drop(&mut self) {
+    /// 놓고, 마지막이면 표시를 치운다. 다른 스레드가 아직 이것을 들고 있어도 된다. 도는 상자가 없을 때 부르고, 뒤에는 상자를 띄우지 않는다.
+    pub fn leave(&self) {
+        if self.left.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let Ok(_all) = lock_all(&self.dir) else {
             return;
         };
         let _ = self.using.unlock();
         if self.using.try_lock().is_ok() {
             forget(&self.dir, &self.key);
+            let _ = self.using.unlock();
         }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 
@@ -247,12 +260,13 @@ fn look_at_others(dir: &Path, key: &str, ws: &Path) -> Result<(), PlaceError> {
     Ok(())
 }
 
-/// 아무도 안 쓰는 작업 폴더의 표시를 지운다. 치울 것이 적힌 장부는 남긴다. `all` 을 쥔 채 부른다.
+/// 아무도 안 쓰는 작업 폴더의 표시를 지운다. 치울 것이 적힌 장부가 있으면 모두 남긴다. `all` 을 쥔 채 부른다.
 fn forget(dir: &Path, key: &str) {
     let file = |kind: &str| dir.join(format!("{key}.{kind}"));
-    if !file("made").exists() && !file("absent").exists() {
-        let _ = fs::remove_file(file("running"));
-        let _ = fs::remove_file(file("lock"));
+    if file("made").exists() || file("absent").exists() {
+        return;
     }
-    let _ = fs::remove_file(file("use"));
+    for kind in ["running", "lock", "use"] {
+        let _ = fs::remove_file(file(kind));
+    }
 }

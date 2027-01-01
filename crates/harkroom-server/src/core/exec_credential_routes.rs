@@ -51,21 +51,26 @@ pub async fn create_credential(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match xc::create_credential(&st.write, &me, &auth, &input).await {
-        Ok(id) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.credential.created",
-                &id,
-                json!({ "name": input.name(), "kind": input.kind() }),
-            )
-            .await;
-            json_ok(StatusCode::CREATED, json!({ "id": id }))
+    // 만들기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::create_credential(&st.write, &me, &auth, &input).await {
+            Ok(id) => {
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.credential.created",
+                    &id,
+                    json!({ "name": input.name(), "kind": input.kind() }),
+                )
+                .await;
+                json_ok(StatusCode::CREATED, json!({ "id": id }))
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 풀 줄 이름 바꾸기 — 감사에는 id·종류만 싣는다(옛·새 줄 이름도, 풀 이름도 싣지 않는다).
@@ -83,21 +88,26 @@ pub async fn rename_credential(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match xc::rename_credential(&st.write, &me, &auth, &id, &name).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.credential.renamed",
-                &id,
-                json!({ "kind": "pool" }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::rename_credential(&st.write, &me, &auth, &id, &name).await {
+            Ok(()) => {
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.credential.renamed",
+                    &id,
+                    json!({ "kind": "pool" }),
+                )
+                .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn delete_credential(
@@ -246,9 +256,14 @@ pub async fn set_default(
     Path((agent_id, credential_id)): Path<(String, String)>,
     parts: Parts,
 ) -> Response {
-    let res = xc::set_default(&st.write, &me, &auth, &agent_id, &credential_id).await;
-    let action = "exec.credential.default_set";
-    allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+    // 정하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let res = xc::set_default(&st.write, &me, &auth, &agent_id, &credential_id).await;
+        let action = "exec.credential.default_set";
+        allow_done(&st, &parts, &me, action, &agent_id, &credential_id, res).await
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 연결 줄의 모델 정하기 — 에이전트 주인만([`super::line_model::set`]).
@@ -264,18 +279,24 @@ pub async fn set_model(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    let pick = (model.as_deref(), effort.as_deref());
-    match lm::set(&st.write, &me, &auth, &agent_id, &credential_id, pick).await {
-        Ok(Ok(())) => {
-            super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
-            let detail = json!({ "credentialId": credential_id, "model": model, "effort": effort });
-            let action = "exec.credential.model_set";
-            audit(&st, &parts, &me, action, &agent_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 정하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let pick = (model.as_deref(), effort.as_deref());
+        match lm::set(&st.write, &me, &auth, &agent_id, &credential_id, pick).await {
+            Ok(Ok(())) => {
+                super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
+                let detail =
+                    json!({ "credentialId": credential_id, "model": model, "effort": effort });
+                let action = "exec.credential.model_set";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(Err((code, msg))) => crate::directory::json_err(StatusCode::BAD_REQUEST, code, &msg),
+            Err(e) => fail(e),
         }
-        Ok(Err((code, msg))) => crate::directory::json_err(StatusCode::BAD_REQUEST, code, &msg),
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
@@ -293,21 +314,26 @@ pub async fn set_order(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match xc::set_order(&st.write, &me, &auth, &agent_id, &ids).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.credential.order_set",
-                &agent_id,
-                json!({ "count": ids.len() }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::set_order(&st.write, &me, &auth, &agent_id, &ids).await {
+            Ok(()) => {
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.credential.order_set",
+                    &agent_id,
+                    json!({ "count": ids.len() }),
+                )
+                .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// X7 — 단계 편집이 열려 있나: 단계 고르기가 `on` 일 때만. 꺼짐·shadow 에서는 단계가 고르기에 쓰이지 않으므로
@@ -357,26 +383,31 @@ pub async fn set_tiers(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
-        Ok(order) => {
-            let set: Vec<_> = ids
-                .iter()
-                .zip(&tiers)
-                .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
-                .collect();
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.credential.tiers_set",
-                &agent_id,
-                json!({ "tiers": set, "order": order }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
+    // 쓰기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
+            Ok(order) => {
+                let set: Vec<_> = ids
+                    .iter()
+                    .zip(&tiers)
+                    .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
+                    .collect();
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.credential.tiers_set",
+                    &agent_id,
+                    json!({ "tiers": set, "order": order }),
+                )
+                .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// P3(s46) — 단계 그룹 읽기 `{ "groups": [[id, …], …] }`(그룹 순서 = 단계 순서). 문은 X7 단계 읽기와 같다.
@@ -413,26 +444,31 @@ pub async fn set_tier_groups(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
-        Ok(order) => {
-            let set: Vec<_> = ids
-                .iter()
-                .zip(&tiers)
-                .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
-                .collect();
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.credential.tier_groups_set",
-                &agent_id,
-                json!({ "tiers": set, "order": order }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
+    // 쓰기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match xc::set_tiers(&st.write, &me, &auth, &agent_id, &ids, &tiers).await {
+            Ok(order) => {
+                let set: Vec<_> = ids
+                    .iter()
+                    .zip(&tiers)
+                    .map(|(id, t)| json!({ "credentialId": id, "tier": t }))
+                    .collect();
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.credential.tier_groups_set",
+                    &agent_id,
+                    json!({ "tiers": set, "order": order }),
+                )
+                .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// AG1 — 줄 상태 읽기. 판정은 [`super::exec_line_status`] 가 한다. 기기 판정이 켜져 있을 때만(`On`) 기기를 본다 —

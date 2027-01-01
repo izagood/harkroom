@@ -25,7 +25,7 @@ const REFERENCE: &str = "with r as (
          or (r.meta->'ask'->'to'->>'kind' = 'account' and r.meta->'ask'->'to'->>'accountId' = $1::text))
   ), fails as (
     select r.* from r
-     where $2::boolean and r.meta->>'kind' = 'failure' and r.created_at > now() - interval '7 days'
+     where $2::boolean and r.meta->>'kind' = 'failure' and r.meta->'failure'->>'code' is distinct from 'canceled' and r.created_at > now() - interval '7 days'
        and not exists (
          select 1 from message x
           where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
@@ -659,4 +659,115 @@ async fn cards_and_failures_come_from_the_index_without_losing_any() {
         let plan = plan.join("\n");
         assert!(plan.contains("message_ask_failure_created_idx"), "{plan}");
     }
+}
+
+/// 첫 글이 실패 글보다 뒤 차례(`seq`)여도 같은 판정이다 — 서버 알림 줄이면 막힌 줄이 남고, 그 에이전트의 보통 진행 글이면 내려간다.
+/// 서버는 알림 줄을 답글로만 세운다. `fails` 가 첫 글과 답글을 따로 보므로 두 자리의 조건이 갈리지 않게 지킨다.
+#[tokio::test]
+async fn a_server_line_as_the_first_post_keeps_a_failure_listed() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0001-000000000001', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"quietLine\":{\"minutes\":40,\"hidden\":true}}'),
+        ('00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"stuckResolved\":{\"cardId\":\"k\"}}'),
+        ('00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress', '{}');
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta)
+        select channel_id, id, author_id, 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}' from message order by id;
+      insert into inbox(account_id, message_id, reason)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message where thread_root_id is not null;
+      update message set seq = default where thread_root_id is null;").await;
+    let late: i64 = sqlx::query_scalar(
+        "select count(*) from message f join message r on r.id = f.thread_root_id where r.seq > f.seq",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(late, 3, "첫 글이 실패 글보다 뒤여야 한다");
+    let body = open_body(&pool, ME, true, false).await.unwrap();
+    let mut roots: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "blocked")
+        .map(|i| &i["threadRootId"].as_str().unwrap()[35..])
+        .collect();
+    roots.sort();
+    assert_eq!(roots, ["1", "2"]);
+}
+
+/// 글이 많은 스레드에 실패가 여럿 섞인 모양 — 옛 판정과 같은 줄이 서고, 실패마다 스레드를 통째로 읽지 않는다.
+#[tokio::test]
+async fn long_threads_with_many_failures_match_and_stay_cheap() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // 스레드 60개 × 글 300개. 스레드마다 풀어 주는 글(진행·보고·같은 쓴 이)이 드문 정도가 달라, 안 풀린 실패와 풀린 실패가 섞인다.
+    exec(&pool, "
+      select setseed(0.11);
+      create table t as select g, gen_random_uuid() as id,
+             case when g % 10 = 0 then '00000000-0000-0000-0000-0000000000c2'::uuid else '00000000-0000-0000-0000-0000000000c1'::uuid end as ch
+        from generate_series(1, 60) g;
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select id, ch, '00000000-0000-0000-0000-0000000000a1', 'root', 'user', now() - interval '9 days' from t;
+      create table x as select gen_random_uuid() as id, t.g, t.id as root, ch, n, now() - interval '8 days' + n * interval '38 minutes' as at,
+             random() as k, random() as who, random() as d, random() as inb
+        from t, generate_series(1, 300) n;
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at, deleted_at)
+        select id, ch, root,
+               case when k < 0.1 and who < 0.5 then '00000000-0000-0000-0000-0000000000b1'::uuid
+                    when k < 0.1 then '00000000-0000-0000-0000-0000000000b2'::uuid
+                    when who < g * 0.0003 then '00000000-0000-0000-0000-0000000000b1'::uuid
+                    else '00000000-0000-0000-0000-0000000000a1'::uuid end,
+               repeat('m', 400), case when k > 1 - g * 0.0002 then 'progress' else 'user' end,
+               case when k < 0.07 then '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'::jsonb
+                    when k < 0.09 then '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\",\"code\":\"canceled\"}}'
+                    when k < 0.1 then '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"answeredWith\":\"ok\"}}'
+                    when k < 0.1 + g * 0.0001 then '{\"kind\":\"report\"}' else '{}' end,
+               at, case when d < 0.05 then now() end
+          from x order by at, g;
+      insert into inbox(account_id, message_id, reason, created_at)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention', at from x where k < 0.1 and inb < 0.8 or g % 3 = 0 and inb < 0.02;
+      insert into thread_status(root_id, status, emoji, updated_at)
+        select id, (array['stuck', 'waiting', 'running', 'done'])[1 + g % 4], 'x', now() - interval '1 day' from t;
+      analyze;").await;
+    let want = sorted(reference(&pool, ME, true).await);
+    let body = open_body(&pool, ME, true, true).await.unwrap();
+    assert_eq!(body["truncated"], json!(false), "자르면 견줄 수 없다");
+    assert_eq!(reduced(&body), want);
+    let blocked = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "blocked" && !i["messageId"].is_null())
+        .count();
+    let all: i64 = sqlx::query_scalar(
+        "select count(*) from message where meta->>'kind' = 'failure' and deleted_at is null and created_at > now() - interval '7 days'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(blocked > 10 && all > 800, "자료가 비었다: {blocked}/{all}");
+
+    // 실패 글 수 × 스레드 길이만큼 읽으면 수십만 블록이 된다. 표 전체의 몇 배 안에 머물러야 한다.
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "set plan_cache_mode = force_generic_plan; prepare cheap as {}",
+        harkroom_server::inbox_today::open_rows_sql(false)
+    )))
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "explain (analyze, buffers, format json) execute cheap('{ME}', true)"
+    )))
+    .persistent(false)
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    let top = &plan[0]["Plan"];
+    let touched =
+        top["Shared Hit Blocks"].as_i64().unwrap() + top["Shared Read Blocks"].as_i64().unwrap();
+    assert!(touched < 20_000, "읽은 블록 {touched}: {plan}");
 }

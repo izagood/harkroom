@@ -212,6 +212,10 @@ impl Helper {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = super::guard::clean_leftovers(&self.place);
+        // 소켓을 받는 스레드가 이 값을 끝까지 들고 있어, 떨어지기를 기다리지 않고 놓는다. 아직 도는 상자가 있으면 프로세스가 끝날 때 풀린다.
+        if self.boxes.load(Ordering::SeqCst) == 0 {
+            self.place.leave();
+        }
     }
 
     fn stopping(&self) -> bool {
