@@ -5,21 +5,18 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::filter;
 use super::guard::{self, Guard, GuardError, Pin};
+use super::limits::{self, Meter, Over};
 use super::place::Place;
 use super::plan::{HOME, Plan, PlanError};
-
-/// `bwrap` 을 찾는 자리. `PATH` 는 보지 않는다 — 턴이 바꿀 수 있는 값이다.
-const BWRAP: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"];
 
 /// 죽일 때 `bwrap` 이 안쪽의 번호를 말하기를 기다리는 시간. 보통 몇 ms 안에 온다.
 const KILL_WAIT: Duration = Duration::from_secs(2);
@@ -38,6 +35,10 @@ pub enum BoxError {
     Unpinnable(String),
     /// `bwrap` 이 명령을 시작하지 못했다.
     NotStarted,
+    /// 이 기기에서 메모리와 작업 수의 상한을 걸 수 없다.
+    NoLimits,
+    /// 상한을 넘어 끝냈다.
+    Over(Over),
     Io(io::Error),
 }
 
@@ -50,6 +51,10 @@ impl BoxError {
             Self::Plan(_) => "bad_plan",
             Self::Unpinnable(_) => "protected_name_not_plain",
             Self::NotStarted => "box_not_started",
+            Self::NoLimits => "no_limits",
+            Self::Over(Over::Memory) => "over_memory",
+            Self::Over(Over::Tasks) => "over_tasks",
+            Self::Over(Over::Machine) => "machine_memory",
             Self::Io(_) => "box_io",
         }
     }
@@ -74,17 +79,8 @@ impl From<GuardError> for BoxError {
     }
 }
 
-/// 관리자(root)만 바꿀 수 있는 `bwrap`.
-pub fn find_bwrap() -> Option<PathBuf> {
-    BWRAP.iter().map(PathBuf::from).find(|p| {
-        std::fs::metadata(p).is_ok_and(|m| {
-            m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.mode() & 0o111 != 0
-        })
-    })
-}
-
 /// 내용을 담은 이름 없는 파일. 자식이 처음부터 읽게 되감아 둔다.
-fn sealed(content: &[u8]) -> io::Result<OwnedFd> {
+pub(super) fn sealed(content: &[u8]) -> io::Result<OwnedFd> {
     let name = CString::new("box").expect("NUL 없음");
     // SAFETY: NUL 로 끝나는 이름이다.
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
@@ -105,7 +101,28 @@ pub struct Running {
     /// `status` 에서 이미 읽은 것.
     said: Vec<u8>,
     guard: Option<Guard>,
+    meter: Option<Meter>,
+    /// 놓으면 [`LAUNCH`] 의 지킴이가 끝나고 scope 가 사라진다.
+    hold: Option<io::PipeWriter>,
 }
+
+/// scope 안에서 `bwrap` 으로 넘어간다. 앞의 세 번호는 이 글, 인자 목록, 지킴이가 기다릴 관이다.
+///
+/// 명령과 경로는 인자 목록 파일로만 받는다 — `systemd-run` 의 명령줄에 두면 기기의 로그에 남거나 `$` 가 풀릴 수 있다.
+///
+/// 지킴이(괄호 안)가 하는 일은 둘이다.
+/// - 상자가 끝난 뒤에도 사건 수를 읽을 수 있게 scope 를 붙들어 둔다. 메모리가 모자라면 상자 쪽이 먼저 죽게 점수를 올린다.
+///   메모리가 넘치면 systemd 도 scope 에 종료 신호를 보내므로 그 신호는 무시한다.
+/// - 띄운 쪽이 관을 놓거나 죽으면 scope 에 남은 것을 모두 끝낸다. 막 뜨던 `bwrap` 은 띄운 쪽이 죽어도 혼자 남을 수 있다.
+///   `cgroup.kill` 이 없는 커널(5.14 전)에서는 하나씩 죽인다.
+const LAUNCH: &str = r#"mapfile -d '' -t -u ARGS argv
+( trap '' TERM HUP; for f in /proc/$BASHPID/fd/*; do f=${f##*/}; [ "$f" = HOLD ] || eval "exec $f>&-"; done; read -r -u HOLD
+read -r c </proc/self/cgroup; c=/sys/fs/cgroup/${c#0::/}
+case $c in */SLICE/*.scope) echo 1 >"$c/cgroup.kill"; while read -r p; do kill -9 "$p"; done <"$c/cgroup.procs";; esac ) &
+echo 500 2>/dev/null >/proc/self/oom_score_adj
+exec SELF<&- ARGS<&- HOLD<&-
+exec -c "${argv[@]}"
+"#;
 
 /// 상자에서 돌 것.
 pub enum What<'a> {
@@ -151,7 +168,7 @@ fn begin(
     keep: Option<(&Arc<Place>, &[String])>,
 ) -> Result<Running, BoxError> {
     plan.check_cwd(cwd)?;
-    let bwrap = find_bwrap().ok_or(BoxError::NoBwrap)?;
+    let bwrap = limits::find_tool("bwrap").ok_or(BoxError::NoBwrap)?;
     let seccomp = sealed(&filter::program().ok_or(BoxError::NoFilter)?)?;
     let (guard, pins, hidden) = if plan.read_only {
         (None, Vec::new(), Vec::new())
@@ -162,15 +179,33 @@ fn begin(
     };
     let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden);
     match started {
-        Ok((child, status, gate)) => {
+        Ok(Started {
+            child,
+            status,
+            mut gate,
+            hold,
+        }) => {
             let mut r = Running {
                 child,
                 status,
                 said: Vec::new(),
                 guard,
+                meter: None,
+                hold: Some(hold),
             };
-            if !let_in(gate) {
+            if !is_ready(&mut gate) {
                 // 까닭은 `wait` 이 가린다.
+                r.kill();
+                return Ok(r);
+            }
+            // 명령을 시작하기 전에 본다.
+            r.meter = plan.limits.check(r.child.id());
+            if r.meter.is_none() {
+                r.kill();
+                let _ = r.wait();
+                return Err(BoxError::NoLimits);
+            }
+            if gate.write_all(b"go\n").is_err() {
                 r.kill();
             }
             Ok(r)
@@ -179,19 +214,24 @@ fn begin(
             if let Some(g) = guard {
                 let _ = g.finish();
             }
-            Err(e.into())
+            Err(e)
         }
     }
 }
 
-/// 상자 안이 준비됐다고 알리면 명령을 시작하게 한다. 알리지 않고 끝났거나 너무 늦으면 `false`.
+/// 상자 안이 준비됐다고 알리기를 기다린다. 알리지 않고 끝났거나 너무 늦으면 `false`.
 ///
-/// 이 순서라야 [`Plan::base_args`] 의 `--die-with-parent` 가 안팎에 모두 걸린 뒤에 명령이 돈다.
-fn let_in(mut gate: UnixStream) -> bool {
+/// 이 뒤에 명령을 시작하게 해야 [`Plan::base_args`] 의 `--die-with-parent` 가 안팎에 모두 걸린 뒤에 명령이 돈다.
+fn is_ready(gate: &mut UnixStream) -> bool {
     let mut b = [0u8; 1];
-    gate.set_read_timeout(Some(READY_WAIT)).is_ok()
-        && gate.read_exact(&mut b).is_ok()
-        && gate.write_all(b"go\n").is_ok()
+    gate.set_read_timeout(Some(READY_WAIT)).is_ok() && gate.read_exact(&mut b).is_ok()
+}
+
+struct Started {
+    child: Child,
+    status: File,
+    gate: UnixStream,
+    hold: io::PipeWriter,
 }
 
 fn launch(
@@ -202,7 +242,7 @@ fn launch(
     seccomp: OwnedFd,
     pins: &[Pin],
     hidden: &[String],
-) -> io::Result<(Child, File, UnixStream)> {
+) -> Result<Started, BoxError> {
     let mut args = plan.base_args(cwd);
     let mut add = |items: &[&dyn AsRef<OsStr>]| {
         args.extend(items.iter().map(|i| i.as_ref().to_owned()));
@@ -257,36 +297,55 @@ fn launch(
     }
     let packed = sealed(&packed)?;
 
-    let mut cmd = Command::new(bwrap);
-    cmd.arg("--args").arg(packed.as_raw_fd().to_string());
-    cmd.args([
-        "--",
-        "/bin/bash",
-        "--noprofile",
-        "--norc",
-        "-c",
-        ENTER,
-        "box",
-    ]);
-    cmd.arg(inside.as_raw_fd().to_string());
-    cmd.arg(to_close.join(" "));
+    let packed_no = packed.as_raw_fd().to_string();
+    let inside_no = inside.as_raw_fd().to_string();
+    let to_close = to_close.join(" ");
+    let bash = ["/bin/bash", "--noprofile", "--norc", "-c"];
+    let mut argv: Vec<&[u8]> = vec![bwrap.as_os_str().as_bytes()];
+    argv.extend(["--args", &packed_no, "--"].map(str::as_bytes));
+    argv.extend(bash.map(str::as_bytes));
+    argv.extend([ENTER, "box", &inside_no, &to_close].map(str::as_bytes));
     match what {
         What::Shell(c) => {
-            cmd.args(["/bin/bash", "--noprofile", "--norc", "-c", c]);
+            argv.extend(bash.map(str::as_bytes));
+            argv.push(c.as_bytes());
         }
-        What::Fixed(argv) => {
-            cmd.args(argv);
-        }
+        What::Fixed(items) => argv.extend(items.iter().map(|i| i.as_bytes())),
     }
-    cmd.env_clear()
-        .current_dir("/")
-        .stdin(Stdio::null())
+    let mut list = Vec::new();
+    for a in argv {
+        // 목록은 NUL 로 나눈다. 명령에 들어 있으면 인자가 늘어난다.
+        if a.contains(&0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        }
+        list.extend_from_slice(a);
+        list.push(0);
+    }
+    let list = sealed(&list)?;
+    let (held, hold) = io::pipe()?;
+    let held: OwnedFd = held.into();
+    // 글 안에 제 번호가 들어가므로 빈 파일을 먼저 만든다.
+    let script = File::from(sealed(b"")?);
+    let text = LAUNCH
+        .replace("ARGS", &list.as_raw_fd().to_string())
+        .replace("HOLD", &held.as_raw_fd().to_string())
+        .replace("SLICE", limits::SLICE)
+        .replace("SELF", &script.as_raw_fd().to_string());
+    (&script).write_all(text.as_bytes())?;
+    (&script).rewind()?;
+    let script: OwnedFd = script.into();
+
+    let mut cmd = limits::user_systemd("systemd-run").ok_or(BoxError::NoLimits)?;
+    cmd.args(plan.limits.scope_args());
+    cmd.args(["/bin/bash", "--noprofile", "--norc"]);
+    cmd.arg(format!("/proc/self/fd/{}", script.as_raw_fd()));
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let pass: Vec<RawFd> = keep
         .iter()
         .chain(pins.iter().map(|p| &p.source))
-        .chain([&seccomp, &status_w, &packed, &inside])
+        .chain([&seccomp, &status_w, &packed, &inside, &list, &held, &script])
         .map(AsRawFd::as_raw_fd)
         .collect();
     // SAFETY: 자식에서 async-signal-safe 한 부름만 한다. fd 들은 spawn 이 돌아올 때까지 살아 있다.
@@ -306,7 +365,12 @@ fn launch(
         });
     }
     let child = cmd.spawn()?;
-    Ok((child, File::from(OwnedFd::from(status_r)), gate))
+    Ok(Started {
+        child,
+        status: File::from(OwnedFd::from(status_r)),
+        gate,
+        hold,
+    })
 }
 
 /// `pid` 가 아직 `parent` 의 자식이면 죽인다. 번호가 다시 쓰였어도 남의 프로세스는 건드리지 않는다.
@@ -345,6 +409,11 @@ impl Running {
         self.guard.as_ref().is_some_and(|g| g.partial)
     }
 
+    /// 상한을 넘었으면 그 까닭.
+    pub fn over(&self) -> Option<Over> {
+        self.meter.as_ref().and_then(Meter::over)
+    }
+
     /// 상자를 죽인다. 거두기([`Running::wait`]) 전에만 부른다.
     ///
     /// 막 뜨는 `bwrap` 은 자신만 죽이면 안쪽 프로세스가 살아남을 수 있다. 안쪽의 번호를 받아 함께 죽인다.
@@ -377,18 +446,23 @@ impl Running {
         let _ = self.child.kill();
     }
 
-    /// 끝난 코드. 상자를 정리한 뒤 돌아온다. 명령이 시작도 못 했으면 [`BoxError::NotStarted`].
+    /// 끝난 코드. 상자를 정리한 뒤 돌아온다. 명령이 시작도 못 했으면 [`BoxError::NotStarted`], 상한을 넘었으면 [`BoxError::Over`].
     pub fn wait(mut self) -> Result<i32, BoxError> {
         let waited = self.child.wait();
         // 쓰는 쪽은 `bwrap` 뿐이라 끝난 뒤에는 바로 끝까지 읽힌다.
         let _ = self.status.read_to_end(&mut self.said);
         let text = String::from_utf8_lossy(&self.said).into_owned();
+        let over = self.over();
+        drop(self.hold.take());
         if let Some(g) = self.guard.take() {
             g.finish()?;
         }
         let status = waited?;
         if !text.contains("\"child-pid\"") {
             return Err(BoxError::NotStarted);
+        }
+        if let Some(over) = over {
+            return Err(BoxError::Over(over));
         }
         use std::os::unix::process::ExitStatusExt;
         if !text.contains("\"exit-code\"") && status.code().is_some() {
@@ -400,7 +474,7 @@ impl Running {
     }
 }
 
-/// 이 기기에서 상자가 실제로 뜨는가. `bwrap` 이 있어도 배포판 설정이 막으면 안 뜬다.
+/// 이 기기에서 상자가 상한을 걸고 실제로 뜨는가. `bwrap` 이 있어도 배포판 설정이 막으면 안 뜬다.
 pub fn probe() -> Result<(), BoxError> {
     let mut raw = [0u8; 8];
     harkroom_os::rand::fill(&mut raw)?;
@@ -410,6 +484,9 @@ pub fn probe() -> Result<(), BoxError> {
     let run = || {
         // 도구를 열지 않으므로 홈은 이 폴더를 품지 않는 아무 곳이면 된다.
         let plan = Plan::new(&dir, Path::new("/usr"), true, &[], &[])?;
+        if !plan.limits.set_all() {
+            return Err(BoxError::NoLimits);
+        }
         let mut r = begin(&plan, &dir, What::Fixed(&["/bin/true"]), None)?;
         drop((r.child.stdout.take(), r.child.stderr.take()));
         match r.wait()? {
