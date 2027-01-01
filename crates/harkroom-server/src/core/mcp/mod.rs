@@ -52,6 +52,7 @@ pub mod route;
 pub mod search;
 pub mod settings;
 pub mod skill_propose;
+pub mod switch_change;
 pub mod switch_trial;
 pub mod thread_chain;
 pub mod thread_decision;
@@ -186,6 +187,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("settings.change", W, false),
     // 자기 다음 턴의 연결 지정. 스위치 `HARKROOM_RUN_PICK` 이 켜졌을 때만 목록에 실린다([`turn_credential`]).
     t(turn_credential::NAME, W, false),
+    // 스위치를 바꾸는 사람 카드 청하기. 장치 `HARKROOM_SWITCH_CARD` 가 켜졌을 때만 목록에 실린다([`switch_change`]).
+    t(switch_change::NAME, W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

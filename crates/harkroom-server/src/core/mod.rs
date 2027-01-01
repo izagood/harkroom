@@ -327,6 +327,8 @@ pub mod step_up_open;
 pub mod step_work;
 pub mod stop_record;
 pub mod stuck_card;
+pub mod switch_card;
+pub mod switch_order;
 pub mod switch_trial;
 pub mod switches;
 pub mod text_mention_wake;
