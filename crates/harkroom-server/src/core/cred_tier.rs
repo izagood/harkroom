@@ -1823,6 +1823,7 @@ mod tests {
         let grok = |id: &str, kind: &str, tier| {
             let mut r = row(id, kind, tier);
             r.row.harness = "grok".into();
+            r.row.pool_harness = Some("grok".into());
             r
         };
         let limit = |r: &mut TierRow| {

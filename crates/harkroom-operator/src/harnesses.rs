@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn nothing_without_path_or_files() {
         let v = run(None, &[], &[]);
-        assert_eq!(v.as_object().unwrap().len(), 6);
+        assert_eq!(v.as_object().unwrap().len(), HARNESS_BINARIES.len());
         for (h, _) in HARNESS_BINARIES {
             assert_eq!(v[h], json!({"installed": false, "loggedIn": false}), "{h}");
         }
