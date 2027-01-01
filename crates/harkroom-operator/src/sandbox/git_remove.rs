@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    DIR, GitError, Pin, Repo, SAFE_GIT_ARGS, Said, What, find, find_tool, finish, open_at,
+    DELETE_REF, DIR, GitError, Pin, REMOVE_WORKTREE, Repo, SAFE_GIT_ARGS, Said, What, find,
+    find_tool, finish, open_at,
 };
 use super::{open_dir, plan_for, run};
 
@@ -113,8 +114,14 @@ impl Store {
     }
 
     /// `workspace` 에서 git 을 돌린다. `own` 은 저장소 밖에 더 묶을 것이다.
-    fn run(self, workspace: &Path, own: Option<Pin>, args: &[&str]) -> Result<Said, GitError> {
-        let end = Instant::now() + LIMIT;
+    fn run(
+        self,
+        workspace: &Path,
+        own: Option<Pin>,
+        args: &[&str],
+        limit: Duration,
+    ) -> Result<Said, GitError> {
+        let end = Instant::now() + limit;
         let git = find_tool("git").ok_or(GitError::NoGit)?;
         let at = self.at.to_str().ok_or(GitError::Refused)?;
         let mut argv = vec![git.to_str().ok_or(GitError::NoGit)?];
@@ -180,9 +187,15 @@ impl Removal {
             if other == name {
                 continue;
             }
-            // 폴더가 아닌 것은 worktree 가 아니다.
-            if let Ok(fd) = open_at(Some(&entries), &other, DIR) {
-                s.pin(Path::new("worktrees").join(&other), fd, true);
+            match open_at(Some(&entries), &other, DIR) {
+                Ok(fd) => s.pin(Path::new("worktrees").join(&other), fd, true),
+                // 폴더가 아닌 것은 worktree 가 아니다. 그 사이 없어졌을 수도 있다.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(Self {
@@ -195,20 +208,25 @@ impl Removal {
     }
 
     pub(crate) fn run(self) -> Result<(), GitError> {
+        self.run_for(LIMIT)
+    }
+
+    pub(crate) fn run_for(self, limit: Duration) -> Result<(), GitError> {
         let own = Pin {
             source: self.root_fd.try_clone()?,
             dest: self.root.clone(),
             read_only: false,
         };
         let target = self.root.to_str().ok_or(GitError::Refused)?;
-        let said = self
-            .store
-            .run(&self.root, Some(own), &["worktree", "remove", target]);
+        let args = [&REMOVE_WORKTREE[..], &[target]].concat();
+        let said = self.store.run(&self.root, Some(own), &args, limit);
         // 지울 폴더가 묶인 자리라 git 은 다 지우고도 오류로 끝난다. 종료 코드 대신 남은 것을 본다.
-        match left(&self.entries, &self.name, &self.root_fd)? {
-            (false, false) => rmdir(&self.root, &self.root_fd),
-            (true, true) => Err(said.err().unwrap_or(GitError::Kept)),
-            _ => Err(GitError::Partly),
+        match (left(&self.entries, &self.name, &self.root_fd), said) {
+            (Ok((false, false)), _) => rmdir(&self.root, &self.root_fd),
+            (_, Err(e)) if e.cut_short() => Err(e),
+            (Ok((true, true)), said) => Err(said.err().unwrap_or(GitError::Kept)),
+            (Ok(_), _) => Err(GitError::Partly),
+            (Err(e), _) => Err(e),
         }
     }
 }
@@ -282,9 +300,8 @@ impl BranchDeletion {
 
     pub(crate) fn run(self, branch: &str, old: &str) -> Result<bool, GitError> {
         let name = format!("refs/heads/{branch}");
-        let said = self
-            .store
-            .run(&self.root, None, &["update-ref", "-d", &name, old])?;
+        let args = [&DELETE_REF[..], &[&name, old]].concat();
+        let said = self.store.run(&self.root, None, &args, LIMIT)?;
         Ok(said.code == 0)
     }
 }

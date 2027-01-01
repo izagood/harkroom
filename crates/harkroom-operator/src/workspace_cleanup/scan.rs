@@ -196,6 +196,11 @@ pub(super) fn remove_in_box(
     if let Err(e) = git::remove_worktree(Path::new(repo), Path::new(path)) {
         if matches!(e, GitError::Partly) {
             eprintln!("작업 폴더 청소: 일부만 지웠다 — {path}");
+        } else if e.cut_short() {
+            eprintln!(
+                "작업 폴더 청소: 지우다가 멈췄다({}). 일부는 지워졌을 수 있다 — {path}",
+                e.code()
+            );
         }
         return Err(format!("git worktree remove: {}", e.code()));
     }
@@ -293,6 +298,13 @@ pub const SAFE_GIT_ARGS: [&str; 7] = [
     "-c",
     "log.showSignature=false",
 ];
+
+/// worktree 를 지우는 git 인자. 뒤에 경로를 붙인다. `--force` 없이: 변경이 있으면 git 이 거절한다.
+pub const REMOVE_WORKTREE: [&str; 4] =
+    ["-c", "status.showUntrackedFiles=all", "worktree", "remove"];
+
+/// ref 를 지우는 git 인자. 뒤에 ref 와 지금 값을 붙인다. 값이 다르면 git 이 거절한다.
+pub const DELETE_REF: [&str; 3] = ["update-ref", "--no-deref", "-d"];
 
 /// git 인자 — 앞에 `SAFE_GIT_ARGS` 를 붙인다. 청소기의 git 호출은 모두 이것을 쓴다.
 pub(super) fn git_args(a: &[&str]) -> Vec<String> {

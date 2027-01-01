@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::git::{self, BranchDeletion, GitError, Removal};
 use super::git_tests::{fifo, filtered, out, ports, repo, worktree};
@@ -92,6 +93,29 @@ fn a_worktree_with_changes_or_a_lock_stays() {
         assert_eq!(all(d, &[]), before);
         head(d);
     }
+}
+
+#[test]
+fn a_new_file_keeps_the_worktree() {
+    let Some(r) = room() else { return };
+    let (main, wt, _) = three(&r);
+    out(&main, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(wt.join("new"), "x").unwrap();
+    let before = all(&wt, &[]);
+    let got = git::remove_worktree(&main, &wt);
+    assert!(matches!(got, Err(GitError::Kept)), "{got:?}");
+    assert_eq!(all(&wt, &[]), before);
+}
+
+#[test]
+fn only_the_named_ref_goes() {
+    let Some(r) = room() else { return };
+    let (main, wt, _) = three(&r);
+    let old = head(&wt);
+    out(&main, &["symbolic-ref", "refs/heads/l", "refs/heads/c"]);
+    assert!(git::delete_branch(&main, "l", &old).unwrap());
+    assert!(!main.join(".git/refs/heads/l").exists());
+    assert_eq!(out(&main, &["rev-parse", "refs/heads/c"]), old);
 }
 
 #[test]
@@ -230,6 +254,26 @@ fn a_command_in_the_box_reaches_only_what_is_removed() {
     assert!(!r.root.join("ran").exists() && !main.join("x").exists());
     let p = ports(&r, || true);
     assert!(p.check(&item, &Default::default()).is_some());
+}
+
+/// 시한으로 끝난 지우기는 그렇게 답한다.
+#[test]
+fn a_removal_that_runs_out_of_time_says_so() {
+    let Some(r) = room() else { return };
+    let (main, wt, _, _) = filtered(&r);
+    let found = Removal::open(&main, &wt).unwrap();
+    let store = main.join(".git/config");
+    let config = std::fs::read_to_string(&store).unwrap();
+    std::fs::write(
+        &store,
+        format!("{config}[filter \"x\"]\n\tclean = sleep 60\n"),
+    )
+    .unwrap();
+    std::fs::write(wt.join("sub/a"), "a").unwrap();
+    let got = found.run_for(Duration::from_secs(1));
+    assert!(matches!(got, Err(GitError::TimedOut)), "{got:?}");
+    assert!(got.unwrap_err().cut_short() && !GitError::Kept.cut_short());
+    assert!(wt.join("sub/a").exists());
 }
 
 #[test]

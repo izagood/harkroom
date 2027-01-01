@@ -24,7 +24,7 @@ use super::guard::Pin;
 use super::limits::find_tool;
 use super::plan::Plan;
 use super::run::{self, BoxError, What};
-use crate::workspace_cleanup::scan::{BOX_FAILED, SAFE_GIT_ARGS};
+use crate::workspace_cleanup::scan::{BOX_FAILED, DELETE_REF, REMOVE_WORKTREE, SAFE_GIT_ARGS};
 
 /// 호출 하나의 시한.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -67,6 +67,14 @@ pub enum GitError {
 }
 
 impl GitError {
+    /// 시한이나 상한으로 도중에 끝냈는가.
+    pub fn cut_short(&self) -> bool {
+        matches!(
+            self,
+            Self::TimedOut | Self::TooMuch | Self::Box(BoxError::Over(_))
+        )
+    }
+
     /// 로그에 적는 낱말. 경로는 싣지 않는다.
     pub fn code(&self) -> &'static str {
         match self {
