@@ -8170,7 +8170,12 @@ async fn a_plain_stop_and_a_card_answer_close_too() {
     assert_eq!(now().await, "pushed");
     x.say(&x.a, Some(&head), "그만").await;
     assert_eq!(now().await, "told_not");
-    for body in ["@aw-bot 고마워", "@aw-bot 됐어?", "진행해"] {
+    for body in [
+        "@aw-bot 고마워",
+        "@aw-bot 됐어?",
+        "@aw-bot 됐어 그만",
+        "진행해",
+    ] {
         x.say(&x.a, Some(&head), body).await;
         assert_eq!(now().await, "told_not", "{body}");
     }
@@ -8219,6 +8224,31 @@ async fn a_plain_stop_and_a_card_answer_close_too() {
     assert_eq!(now().await, "told_not");
 }
 
+/// 머지를 말한 짧은 글은 아는 꼴이 아니면 닫는다. 권한 요청이 온다는 말은 닫지 않는다.
+#[tokio::test]
+async fn a_short_word_about_merging_closes_unless_it_is_known() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let now = async || x.asked(&x.bot, &l, "feat/x").await;
+    for (body, want) in [
+        ("@aw-bot 아직도 머지 권한 요청 오고 있어", "pushed"),
+        ("@aw-bot 빨리 머지하자", "pushed"),
+        ("머지는 내 확인 후에", "told_not"),
+        ("@aw-bot PR만 올려", "told_not"),
+        ("이 작업 멈춰", "told_not"),
+    ] {
+        let m = x.say(&x.a, Some(&head), body).await;
+        assert_eq!(now().await, want, "{body}");
+        x.run(
+            "update message set deleted_at = now() where id = $1::uuid",
+            &[&m],
+        )
+        .await;
+    }
+    assert_eq!(now().await, "pushed");
+}
+
 /// 이어진 줄이 없던 머지 허락도 거두면 닫는다 — 다시 허락할 때까지. 거둔 때는 지우는 것과 같은 트랜잭션에 남는다.
 #[tokio::test]
 async fn a_revoked_grant_without_a_line_closes_until_granted_again() {
@@ -8263,6 +8293,15 @@ async fn a_revoked_grant_without_a_line_closes_until_granted_again() {
         .await;
         drop(&x.bot).await;
         assert_eq!(now().await, "grant_revoked", "{scope}");
+        // 시킨 사람이 아닌 사람이 다시 허락한 것은 풀지 못한다.
+        x.grant(&x.bot).await;
+        x.run(
+            "update account_grant set granted_by = $2::uuid where account_id = $1::uuid",
+            &[&x.bot.id, &x.b.0.id],
+        )
+        .await;
+        assert_eq!(now().await, "grant_revoked", "{scope}");
+        drop(&x.bot).await;
         x.grant(&x.bot).await;
         assert_eq!(now().await, "pushed", "{scope}");
     }

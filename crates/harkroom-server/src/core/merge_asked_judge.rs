@@ -43,6 +43,7 @@ pub const ASKED_JUDGE_PRIVILEGES: &[(&str, &str)] = &[
     ("account_grant.capability", "SELECT"),
     ("account_grant.scope", "SELECT"),
     ("account_grant.granted_at", "SELECT"),
+    ("account_grant.granted_by", "SELECT"),
 ];
 
 static OWNERS: OnceLock<Vec<String>> = OnceLock::new();
@@ -147,11 +148,13 @@ const LINES_SQL: &str = "select \
                     and lower(l.limits->>'ghUser') is distinct from lower($4)), false) \
        from mandate_line l where l.mandate_id = $1::uuid and l.cap = 'merge' and lower(l.scope) in ($2, $3)";
 
-/// 에이전트 `$1` 의 `$2`(저장소)·`$3`(그 주인 전부) 머지 허락을 거둔 때가, 그 뒤에 다시 준 허락이나 위임장 `$4` 의 살아 있는 줄보다 늦은가.
+/// 에이전트 `$1` 의 `$2`(저장소)·`$3`(그 주인 전부) 머지 허락을 거둔 때가, 시킨 사람 `$5` 가 그 뒤에 다시 준 허락이나 위임장 `$4` 의 살아 있는
+/// 줄보다 늦은가. 다른 사람이 준 것은 풀지 못한다.
 const TAKEN_SQL: &str = "select coalesce(max(v.revoked_at) >= greatest(\
-       (select max(g.granted_at) from account_grant g where g.account_id = $1::uuid and g.capability = 'repo.merge' and lower(g.scope) in ($2, $3)), \
+       (select max(g.granted_at) from account_grant g where g.account_id = $1::uuid and g.capability = 'repo.merge' and lower(g.scope) in ($2, $3) \
+           and g.granted_by = $5::uuid), \
        (select max(l.created_at) from mandate_line l where l.mandate_id = $4::uuid and l.cap = 'merge' and lower(l.scope) in ($2, $3) \
-           and l.revoked_at is null), \
+           and l.revoked_at is null and l.granted_by = $5::uuid), \
        '-infinity'::timestamptz), false) \
        from merge_grant_revoked v where v.agent_id = $1::uuid and v.scope in ($2, $3)";
 
@@ -376,6 +379,7 @@ async fn decide(
         .bind(&scope)
         .bind(&owner_scope)
         .bind(&mandate)
+        .bind(&requester)
         .fetch_one(&mut *tx)
         .await?;
     if taken {
