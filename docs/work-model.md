@@ -197,7 +197,15 @@ head 만의 1회 승인은 따로 남는다. 판정은 감사 `repo.merge.checke
 
 | 스위치 | 기본 | 하는 일 |
 |---|---|---|
-| `HARKROOM_SWITCH_CARD` | 꺼짐 | `on` 이면 스위치 카드(도구 `switch.change`)와 `canary` 읽기를 켠다. 기동 때 한 번 읽는다. 청할 수 있는 에이전트는 `HARKROOM_SWITCH_TRIAL_OPENERS` 와 같다. 쓰기 역할에 `switch_canary` SELECT·INSERT·UPDATE·DELETE, `switch_request` SELECT·INSERT, `switch_value` SELECT·INSERT·UPDATE, `switch_trial` SELECT 가, 읽기 역할에 `switch_canary` SELECT 가 있어야 한다. 없으면 기동 로그에 까닭이 남고 청하기가 거절된다. 끄면 `canary` 는 바로 멈추고, 카드로 적은 전체 값은 남는다 |
+| `HARKROOM_SWITCH_CARD` | 꺼짐 | `on` 이면 스위치 카드(도구 `switch.change`)와 `canary` 읽기를 켠다. 기동 때 한 번 읽는다. 청할 수 있는 에이전트는 `HARKROOM_SWITCH_TRIAL_OPENERS` 와 같다. 쓰기 역할에 `switch_canary` SELECT·INSERT·UPDATE·DELETE, `switch_request` SELECT·INSERT, `switch_value` SELECT·INSERT·UPDATE, `switch_trial` SELECT 가, 읽기 역할에 `switch_canary` SELECT 가 있어야 한다. 없으면 기동 로그에 까닭이 남고 청하기가 거절된다. 끄면 `canary` 는 바로 멈추고, 카드로 적은 전체 값은 남는다. 껐다가 다시 켤 때는 아래 절차를 먼저 한다 |
+
+**스위치 카드를 껐다가 다시 켜는 절차.** 끈 동안에도 `switch_canary` 의 줄은 표에 남아 있고, 다시 켜면 만료 전인 줄이 도로 적용된다. 그래서 켜기 전에 비운다.
+
+1. 모든 서버가 `HARKROOM_SWITCH_CARD` 없이(또는 `off` 로) 떠 있는지 배포 설정으로 확인한다. 기동 로그에 `switch cards on` 줄이 없어야 한다.
+2. 남은 줄을 본다: `select key, account_id, value, expires_at from switch_canary;`
+3. 비운다: `delete from switch_canary;`
+4. `select count(*) from switch_canary;` 가 0 인지 보고 `HARKROOM_SWITCH_CARD=on` 으로 다시 띄운다.
+5. 에이전트별로 먼저 켜 둘 것이 있으면 카드를 새로 청한다.
 
 ## 4. 계획판 — 스레드마다 공개 계획 한 장
 

@@ -57,6 +57,15 @@ pub fn is_kind(kind: &str) -> bool {
     )
 }
 
+/// [`is_kind`] 의 종류를 SQL `in` 목록으로 적은 것 — 종류를 빼거나 고르는 SQL 은 모두 이것을 쓴다.
+/// 둘이 어긋나면 `tests/switch_card.rs` 의 `the_sql_list_matches_is_kind` 가 실패한다.
+#[macro_export]
+macro_rules! owner_card_kinds {
+    () => {
+        "('secret', 'api', 'setting', 'switch')"
+    };
+}
+
 /// 글의 meta 가 이 종류의 카드인가.
 pub fn is_card(meta: &Value) -> bool {
     meta.pointer("/permissionRequest/kind")

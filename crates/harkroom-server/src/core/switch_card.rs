@@ -351,6 +351,12 @@ async fn check(conn: &mut PgConnection, agent: &str, op: &Op) -> Result<(Checked
 
 // ───────────────────────── 카드 세우기 ─────────────────────────
 
+/// 보이지 않거나 글 방향을 바꾸는 글자인가.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+}
+
 /// 까닭 글을 한 줄로 다듬는다. 링크나 부름이 될 수 있는 글자는 받지 않는다.
 pub fn clean_reason(raw: &str) -> Result<String, &'static str> {
     let one = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -358,7 +364,7 @@ pub fn clean_reason(raw: &str) -> Result<String, &'static str> {
     if one.chars().count() > MAX_REASON {
         return Err("reason is too long");
     }
-    let bad = |c: char| c.is_control() || "[]<>`*_#|\\@".contains(c);
+    let bad = |c: char| c.is_control() || unseen(c) || "[]<>`*_#|\\@".contains(c);
     if low.contains("://") || low.contains("www.") || one.chars().any(bad) {
         return Err("reason takes plain words only: no links, mentions or markup");
     }
@@ -466,14 +472,18 @@ async fn card_digest(conn: &mut PgConnection, card: &str) -> sqlx::Result<Option
         .await
 }
 
+/// 기다리는 카드는 아직 누를 수 있는 것만 센다 — 글이 지워졌거나 답·닫힘이 있으면 아니다([`CARD_OPEN_SQL`] 과 같은 조건).
 /// 이 에이전트의 같은 변경 카드 · 한 시간 안에 거절된 같은 변경 · 기다리는 카드 수(끄기는 빼고).
 const STANDING_SQL: &str = "select \
-       (array_agg(p.card_message_id::text) filter (where p.status = 'pending' and p.expires_at > now() \
+       (array_agg(p.card_message_id::text) filter (where p.status = 'pending' and p.expires_at > now() and m.id is not null \
           and s.op - 'until' = $2::jsonb - 'until' and s.before_digest = $3))[1], \
        coalesce(bool_or(p.status = 'denied' and p.decided_at > now() - interval '1 hour' \
           and s.op - 'until' = $2::jsonb - 'until'), false), \
-       count(*) filter (where p.status = 'pending' and p.expires_at > now() and s.op->>'op' <> 'off') \
-     from switch_request s join permission_request p on p.id = s.request_id where s.agent_id = $1::uuid";
+       count(*) filter (where p.status = 'pending' and p.expires_at > now() and m.id is not null and s.op->>'op' <> 'off') \
+     from switch_request s join permission_request p on p.id = s.request_id \
+     left join message m on m.id = p.card_message_id and m.deleted_at is null \
+       and m.meta->'ask'->>'answeredWith' is null and m.meta->'ask'->>'closedAt' is null \
+    where s.agent_id = $1::uuid";
 
 /// 청하는 턴.
 #[derive(Debug, Clone, Copy)]
@@ -1057,6 +1067,9 @@ mod tests {
             "@someone",
             "www.x.example",
             "`x`",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{2066}b",
         ] {
             assert!(clean_reason(bad).is_err(), "{bad}");
         }

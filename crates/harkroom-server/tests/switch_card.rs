@@ -674,3 +674,116 @@ async fn with_the_device_off_the_new_tables_are_never_touched() {
     .unwrap();
     assert_eq!(press(&x, &x.a.1, &plain, "approve_once").await.0, 200);
 }
+
+/// 전용 길로만 허락하는 종류의 SQL 목록과 `is_kind` 가 같다 — 표가 받는 종류 전부로 견준다.
+#[tokio::test]
+async fn the_sql_list_matches_is_kind() {
+    let Some((x, _)) = world().await else { return };
+    let kinds: Vec<(String, bool)> = sqlx::query_as(concat!(
+        "select k, k in ",
+        harkroom_server::owner_card_kinds!(),
+        " from (select (regexp_matches(pg_get_constraintdef(oid), '''([a-z_]+)''', 'g'))[1] as k \
+            from pg_constraint where conname = 'permission_request_kind_check') s"
+    ))
+    .fetch_all(&x.pool)
+    .await
+    .unwrap();
+    for want in ["tool", "merge", "setting", "switch"] {
+        assert!(kinds.iter().any(|(k, _)| k == want), "{want} {kinds:?}");
+    }
+    for (kind, listed) in kinds {
+        let is = harkroom_server::core::owner_ask::is_kind(&kind);
+        assert_eq!(listed, is, "{kind}");
+    }
+}
+
+/// 다른 권한 카드와 함께 열려 있으면 「승인」 글은 그 다른 카드만 정한다.
+#[tokio::test]
+async fn a_written_approval_picks_the_other_card() {
+    use harkroom_server::core::chat_approval_apply::apply;
+    use harkroom_server::core::chat_approval_pick::PostedMsg;
+    let Some((x, m)) = world().await else { return };
+    let ours = raise(&x, &m, on(OWNER_ASK.key)).await;
+    let other: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, kind, body, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'user', 'p', $3::jsonb, $4::uuid) returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&x.bot.id)
+    .bind(
+        json!({ "kind": "ask", "permissionRequest": { "kind": "command" }, "ask": { "prompt": "p",
+            "to": { "kind": "account", "accountId": x.a.0.id },
+            "options": [{ "id": "approve_once", "label": "a" }, { "id": "deny", "label": "d" }] } })
+        .to_string(),
+    )
+    .bind(&m)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    x.run(
+        "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, expires_at) \
+         values ($1::uuid, 'command', 'kubectl --kubeconfig /k/config --context c1 get pods', 'r', $2::uuid, $3::uuid, $4::uuid, now() + interval '1 hour')",
+        &[&x.bot.id, &x.ch, &m, &other],
+    )
+    .await;
+    // 글은 카드보다 뒤에 선다.
+    let said = async |body: &str| {
+        let (id, seq, created_ms): (String, i64, i64) = sqlx::query_as(
+            "insert into message(channel_id, author_id, kind, body, thread_root_id) \
+             values ($1::uuid, $2::uuid, 'user', $3, $4::uuid) \
+             returning id::text, seq, floor(extract(epoch from created_at) * 1000)::bigint",
+        )
+        .bind(&x.ch)
+        .bind(&x.a.0.id)
+        .bind(body)
+        .bind(&m)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let msg = PostedMsg {
+            id,
+            channel_id: x.ch.clone(),
+            thread_root_id: Some(m.clone()),
+            seq,
+            created_ms,
+        };
+        apply(&asks(&x, &x.pool), &x.st, &msg, body, &x.a.0.id).await;
+    };
+    said("승인").await;
+    assert_eq!(status(&x, &other).await, "granted");
+    assert_eq!(status(&x, &ours).await, "pending");
+    // 스위치 카드만 남았으면 글로는 아무것도 정해지지 않는다.
+    said("승인").await;
+    assert_eq!(status(&x, &ours).await, "pending");
+    untouched(&x).await;
+}
+
+/// 카드 글을 지웠거나 카드가 닫혔으면 같은 변경을 다시 청할 때 새 카드가 선다. 켜기와 끄기 둘 다 그렇다.
+#[tokio::test]
+async fn a_deleted_or_closed_card_no_longer_waits() {
+    let Some((x, m)) = world().await else { return };
+    let off = json!({ "op": "off", "key": PRINCIPAL_ASK.key });
+    for change in [on(OWNER_ASK.key), off] {
+        let mut card = raise(&x, &m, change.clone()).await;
+        for gone in [
+            "update message set deleted_at = now() where id = $1::uuid",
+            "update message set meta = jsonb_set(meta::jsonb, '{ask,closedAt}', '\"2027-01-01T00:00:00.000Z\"') where id = $1::uuid",
+        ] {
+            let again = call(&x, &m, change.clone()).await;
+            assert_eq!(again["alreadyWaiting"], true, "{again}");
+            x.run(gone, &[&card]).await;
+            let next = call(&x, &m, change.clone()).await;
+            assert_ne!(next["alreadyWaiting"], true, "{next}");
+            let new = next["cardMessageId"].as_str().unwrap().to_owned();
+            assert_ne!(new, card);
+            card = new;
+        }
+        assert_eq!(
+            count(&x, "select count(*) from switch_value where value = 'on'").await,
+            2
+        );
+        assert_eq!(press(&x, &x.a.1, &card, "approve_once").await.0, 200);
+        x.run("delete from switch_value where key = $1", &[OWNER_ASK.key])
+            .await;
+    }
+}

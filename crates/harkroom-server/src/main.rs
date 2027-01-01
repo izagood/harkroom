@@ -3195,7 +3195,7 @@ async fn main() {
         }
         _ => None,
     };
-    // 사람 카드로 스위치를 바꾸는 길(352) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절되고 스위치 읽기는 그대로다.
+    // 사람 카드로 스위치를 바꾸는 길(353) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절되고 스위치 읽기는 그대로다.
     if harkroom_server::core::switch_card::device_on() {
         use harkroom_server::core::switch_card;
         let (tables, sequences) = switch_card::needed();
