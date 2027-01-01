@@ -7161,6 +7161,7 @@ export const en = {
   'agents.mcp.auth.start': 'Sign in',
   'agents.mcp.auth.again': 'Sign in again',
   'agents.mcp.auth.failed': 'could not start sign-in: {reason}',
+  'agents.mcp.auth.serverLogin': 'this tool uses server sign-in. If you just chose “Stop using server sign-in”, try again in a moment.',
   'agents.mcp.auth.note': 'Sign in once and every agent on this machine uses the same token, whichever account in the pool it runs on. Takes effect from the next turn.',
   'agents.mcp.preset': 'Server',
   'agents.mcp.custom': 'Other (enter manually)',
