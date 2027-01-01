@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
- * **타이포를 4단으로 고정한다** — 정본 문서 `docs/desktop-design-directions.html` 의 공통
+ * **타이포를 4단으로 고정한다** — 화면 시안의 공통
  * 위생 항목("타이포 4단 · 회색 3단 · 강조 1색").
  *
  * ```
@@ -218,7 +218,7 @@ const ALLOWED: { file: string; contains: string; why: string }[] = [
   {
     file: 'components/settings/TeamDetail.tsx',
     contains: '<Identity account={accounts[m.accountId]} className="h-8 w-8 text-sm" variant="avatar" />',
-    why: '같은 h-8 짝 — 팀 상세의 팀원 줄 얼굴(`docs/desktop-agent-cards.html` 4단계)',
+    why: '같은 h-8 짝 — 팀 상세의 팀원 줄 얼굴(에이전트 카드 개편 4단계)',
   },
   {
     file: 'components/Profile.tsx',
@@ -475,8 +475,8 @@ describe('타이포 다섯 단 (title 20 / name 17 / body 15 / sub 13 / meta 12)
     const tokens = themeTypeTokens();
     expect(
       Object.keys(tokens).sort(),
-      '`src/index.css` 의 `--text-*` 가 표의 다섯과 다르다. 단을 늘리는 것은 문서\n'
-      + '(`docs/desktop-design-directions.html` 의 위생 항목)를 함께 고치는 일이다.',
+      '`src/index.css` 의 `--text-*` 가 표의 다섯과 다르다. 단을 늘리려면\n'
+      + '이 표와 그 단을 쓰는 화면을 함께 고쳐라.',
     ).toEqual(['body', 'meta', 'name', 'sub', 'title']);
 
     // 값도 잰다 — 이름만 맞고 `--text-body: 14px` 이면 표의 단이 아니다.

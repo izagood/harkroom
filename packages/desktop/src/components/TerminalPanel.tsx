@@ -16,7 +16,7 @@ import { resyncOperatorRelay } from '../lib/operatorLink';
 import type { GateItem } from '../state/appStore';
 
 /**
- * 진행 중인 에이전트 터미널 패널(#141 Phase 2, 스펙 §5).
+ * 진행 중인 에이전트 터미널 패널(#141 Phase 2).
  *
  * **채널 레이아웃에 심지 않았다.** `#189`(앱 안 터미널 패널이 어디서 도는가)가 아직 열려
  * 있어서, 지금 채널 안에 터미널을 넣으면 그 결정이 코드로 먼저 굳는다. 오른쪽에서 열리는
@@ -32,7 +32,7 @@ import type { GateItem } from '../state/appStore';
  * 바이트를 넣을 수 있는 주체뿐이다. 이 패널이 그 값을 읽기 시작하면 그때부터 화면이
  * 모드에 관여할 길이 생긴다.
  *
- * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(스펙 §5-2 결정 2 — 마지막 attach 가
+ * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(마지막 attach 가
  * writer). 이 패널은 그 통지를 그대로 들고만 있는다: writer 가 아니면 입력을 보내지 않고
  * 그 사실을 글로 적는다 — 눌러도 아무 일이 없는 입력창이 최악이다. 프레임이 한 번도
  * 안 오는 구 서버에서는 자연스럽게 읽기 전용으로 남는다.
@@ -133,7 +133,7 @@ export function TerminalPanel({ fill = false, embedded = false, covered = false 
   const [state, setState] = useState<AgentSessionState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /**
-   * 지금 이 창이 **writer 인가**(스펙 §5-2 결정 2). 서버가 `writer` 프레임으로 알려 준
+   * 지금 이 창이 **writer 인가**. 서버가 `writer` 프레임으로 알려 준
    * 값을 그대로 들고 있는다 — 화면이 차례 판정을 다시 하지 않는다. `null` 은 "아직 통지가
    * 없다"이고(구 서버에서는 영원히 null = 읽기 전용), `false` 는 "다른 창이 차례다"다.
    */
@@ -329,7 +329,7 @@ export function TerminalPanel({ fill = false, embedded = false, covered = false 
           // 폭의 주인이면 자기 패널로, 아니면 서버가 알려 준 PTY 크기로 그린다(터미널 T2).
           // 크기를 아직 모르면(구 서버) 지금처럼 자기 패널로 둔다.
           sink?.follow?.(turn.resize ? null : ptySizeRef.current);
-          // 폭 주인이 된 직후 자기 크기를 한 번 보고한다(스펙 §5 "attach 시 writer 의
+          // 폭 주인이 된 직후 자기 크기를 한 번 보고한다("attach 시 writer 의
           // 크기로 resize"). 그 전의 fit 은 위 가드가 버렸으므로, 여기서 다시 재지 않으면
           // PTY 가 이전 주인(또는 spawn 기본값)의 크기로 남는다. **`writer` 가 아니라
           // `resize` 를 본다**(#369) — 관찰 전용 창도 폭의 주인이다.

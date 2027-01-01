@@ -11,7 +11,7 @@
 //! - 1회 승인으로 지난 머지는 두 길을 견주지 않는다(`approval`) — 그 길은 일과 무관하게 남는다.
 //! - 판정 밖에서 돈다: [`merge_shadow`] 는 다른 연결에서 읽기만 하고, 실패는 `error` 한 줄과 로그(오류 종류만)로 삼킨다.
 //! - 기록에는 id 와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
-//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(읽는 법은 `docs/work-model.md`).
+//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(갈래의 뜻은 그 SQL 파일 머리에 있다).
 use super::mandate_line_match::{self, MergeAction};
 use serde_json::{Value, json};
 use sqlx::PgPool;

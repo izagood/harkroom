@@ -300,7 +300,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     ? message.meta.mentionChainLimit
     : null;
   /**
-   * **호출 범위 밖이라 막힌 부름**(스펙 2026-09-20 §6, `meta.mentionDenied`). `chainCapped` 와
+   * **호출 범위 밖이라 막힌 부름**(`meta.mentionDenied`). `chainCapped` 와
    * 같은 규율 — 서버가 적은 것을 그대로 읽는다. 이 줄이 없으면 소유자 전용 에이전트를 남이
    * 부른 자리는 "아무 일도 없었다"로 보이고, 그 사람은 러너를 의심한다.
    */
@@ -348,7 +348,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * **`#396` 이 이 구분을 놓쳤다.** 두 자리를 `replyCount !== null` / `=== null` 로 갈라
    * 두어, 서버가 실제로 주는 `0` 이 **양쪽 어디에도 맞지 않았다** — 답글 요약이 `0 replies`
    * 를 그리고 툴바 진입점은 사라져, 문서가 위반 예시로 지목한 그 글자가 스레드로 가는
-   * **유일한** 길이 돼 있었다(`docs/desktop-design-directions.pdf` 5쪽,
+   * **유일한** 길이 돼 있었다(화면 규칙
    * *위생 — 자리를 비운다* · *"0은 그리지 않는다"*).
    *
    * 그래서 판정을 **여기 한 곳**에 두고 두 자리가 이것의 참/거짓으로만 갈린다.
@@ -380,7 +380,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   /**
    * 채널 요약 줄의 상태(Task 6 Step 2). 서버가 실어 준 집계로 판정한다 — 답글은 스레드를
    * 열 때만 로드되므로 여기서 메시지 배열로 판정하면 **열어 보지 않은 스레드가 전부
-   * '끝남'** 이 된다(계획서가 경계한 거짓말).
+   * '끝남'** 이 된다(열어 보지 않은 것을 끝났다고 말하는 거짓말).
    *
    * 생존은 `connected` 가 false 면 '모른다'다 — `ThreadPanel` 과 같은 규약.
    */
@@ -815,7 +815,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
 
             아바타가 사람과 같아진 뒤(#465)로 🤖 는 같은 말을 두 번 하는 것이었고,
             종류·소유자·하네스는 프로필(#475)이 답한다 — 그 자리가 생기기 전까지
-            이 배지를 붙잡아 뒀던 이유가 그것이었다(계획서 Task 12 의 유예).
+            이 배지를 붙잡아 뒀던 이유가 그것이었다.
 
             덤으로 강조색도 하나 회수된다(#488 B2): 이 배지는 `bg-accent-surface
             text-accent` 라 **에이전트 이름마다 강조가 하나씩** 서 있었다.
@@ -1026,7 +1026,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             <Attachments attachments={message.attachments} from={inThread ? 'thread' : 'channel'} message={message} />
             {/*
-              **집합 호출의 결과**(정본 문서). 리액션·답글 요약보다 **앞**에 둔다: 이 줄은
+              **집합 호출의 결과**. 리액션·답글 요약보다 **앞**에 둔다: 이 줄은
               내가 방금 부른 것의 결과라 본문에 붙어 읽혀야 하고, 아래의 둘은 그 뒤에 남들이
               붙인 것이다. 덜 깼을 때만 스스로 렌더한다 — 조건을 여기 두지 않는 이유는
               `WakeRow` 와 같다: 종류로 갈리는 판정은 그것을 아는 한 곳에 둔다.

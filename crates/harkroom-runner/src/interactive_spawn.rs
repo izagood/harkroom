@@ -28,7 +28,7 @@ use crate::turn_command::{TurnCommandOptions, build_turn_command};
 use crate::turn_preset::{TurnMode, chrome_turn_for, preassigns_session_id};
 use crate::turn_registry::SharedControl;
 
-/// 뷰어가 없을 때 회수까지의 유예(스펙 §5-2 결정 5).
+/// 뷰어가 없을 때 회수까지의 유예.
 pub const ORPHAN_GRACE: Duration = Duration::from_secs(60);
 /// SIGTERM 뒤 SIGKILL 까지.
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -238,7 +238,7 @@ fn extra_mcp_for(
     })
 }
 
-/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다(스파이크 §2). 판정할 길이 없는 하네스는
+/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다. 판정할 길이 없는 하네스는
 /// 「안 생김」으로 둔다: 같은 id 로 첫 턴을 다시 시도하는 쪽이다.
 fn session_materialized(
     harness: AgentHarness,

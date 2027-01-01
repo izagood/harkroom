@@ -631,7 +631,7 @@ fn lifecycle_reply(
     })
 }
 
-/// 백그라운드 회차가 쓸 수 있는 도구 — TS `BG_ALLOWED_TOOLS`(설계 5절). 이 밖은 회차 상태를 보기 전에 거절한다.
+/// 백그라운드 회차가 쓸 수 있는 도구 — TS `BG_ALLOWED_TOOLS`. 이 밖은 회차 상태를 보기 전에 거절한다.
 pub const BG_ALLOWED_TOOLS: &[&str] = &[
     "memory.get",
     "memory.list",
