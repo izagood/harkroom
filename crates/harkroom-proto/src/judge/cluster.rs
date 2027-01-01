@@ -125,9 +125,11 @@ const KUBECTL: Spec = Spec {
 };
 #[rustfmt::skip]
 const HELM: Spec = Spec {
-    short: "fn",
+    short: "fnos",
     long: &[
-        "--repo", "--values", "--set-file",
+        "--repo", "--values", "--set-file", "--set", "--set-string", "--set-json", "--set-literal", "--version",
+        "--timeout", "--description", "--username", "--password", "--show-only", "--output", "--post-renderer",
+        "--post-renderer-args", "--labels", "--history-max", "--keyring", "--destination", "--max",
         "--burst-limit", "--color", "--kube-apiserver", "--kube-as-group", "--kube-as-user", "--kube-ca-file",
         "--kube-context", "--kube-tls-server-name", "--kube-token", "--kubeconfig", "--namespace", "--qps",
         "--registry-config", "--repository-cache", "--repository-config",
@@ -357,17 +359,40 @@ pub(super) fn fetched<'a>(
     let kustomize = !helm && a.name(0) == Some("kustomize");
     let mut from: Vec<_> = opts
         .filter_map(|o| Some((o.name, o.value?)))
-        .filter(|(name, (v, _))| {
-            v.contains("://") || matches!(*name, "k" | "--kustomize") && is_remote(v)
+        .filter(|(name, (v, open))| {
+            // `--set-file 이름=값`.
+            let v = match *name {
+                "--set-file" => v.split_once('=').map_or(*v, |(_, v)| v),
+                _ => v,
+            };
+            v.contains("://")
+                || (*open && is_filled(v))
+                || matches!(*name, "k" | "--kustomize") && is_remote(v)
         })
         .map(|(_, v)| v)
         .collect();
-    let named = words.iter().filter(|w| {
-        a.names.contains(&w.text.as_str())
-            && ((helm && is_url(&w.text)) || (kustomize && is_remote(&w.text)))
-    });
-    from.extend(named.map(|w| (w.text.as_str(), w.open)));
+    // 차트는 맨 뒤의 이름이다.
+    #[rustfmt::skip]
+    let charts = ["template", "install", "upgrade", "pull", "fetch", "show", "inspect", "lint", "package"];
+    let chart = (helm && a.name(0).is_some_and(|s| charts.contains(&s))) || kustomize;
+    let last = a.names.len() - usize::from(!a.names.is_empty());
+    let named = a
+        .names
+        .iter()
+        .zip(&a.open)
+        .enumerate()
+        .filter(|(at, (w, open))| {
+            (helm && is_url(w))
+                || (kustomize && is_remote(w))
+                || (chart && *at > 0 && *at == last && **open && is_filled(w))
+        });
+    from.extend(named.map(|(_, (w, open))| (*w, *open)));
     (from, runs)
+}
+
+/// 처음부터 셸이 채우는 값 — 무엇의 주소인지 모른다.
+fn is_filled(value: &str) -> bool {
+    value.starts_with(['$', '`'])
 }
 
 /// 낱말 전체가 주소인가. `이름=https://…` 는 넣는 값이다.

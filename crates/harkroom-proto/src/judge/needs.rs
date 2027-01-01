@@ -403,6 +403,7 @@ impl Reader {
                 self.n.blind = true;
                 return;
             }
+            self.n.blind |= is_assignment(&first.text) && runs::names_a_program(&first.text);
             if is_assignment(&first.text)
                 || (!first.quoted
                     && matches!(
@@ -524,7 +525,23 @@ impl Reader {
             b if RUNNERS.contains(&b) || INSTALLERS.contains(&b) => self.n.blind = true,
             // 파일을 바로 돌린다.
             _ if path.contains('/') && !is_system(path) => self.n.blind = true,
-            b => self.n.blind |= !PLAIN.contains(&b) || runs::runs_another(b, words),
+            "alias" => {
+                // 뒤에 이 이름으로 부를 명령이다.
+                for (_, run) in words.iter().filter_map(|w| w.text.split_once('=')) {
+                    self.line(run, depth + 1);
+                }
+                self.n.blind |= words.iter().any(|w| w.open);
+            }
+            "export" | "declare" | "typeset" | "local" | "readonly" => {
+                self.n.blind |= args.iter().any(|a| runs::names_a_program(a));
+            }
+            b => {
+                self.n.blind |= !PLAIN.contains(&b) || runs::runs_another(b, words, more);
+                if b == "tar" && runs::tar_remote(words) {
+                    self.n.hosts.fresh += 1;
+                    self.n.send_open = true;
+                }
+            }
         }
     }
 

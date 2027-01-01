@@ -933,3 +933,154 @@ fn a_usual_typed_manifest_reads_as_before() {
     assert_eq!(of_kind(both, "Role"), Reconciler::Named);
     assert_eq!(of("kubectl apply -f -").reconciler, Reconciler::File);
 }
+
+#[test]
+fn an_option_written_short_or_late_is_still_read() {
+    let lines = [
+        "sed --expr='1e ./x' a",
+        "sed --expr p --expr '1e ./x' a",
+        "sed --fil=s a",
+        "sed ':a e ./x' a",
+        "sed 'ba;1e ./x' a",
+        "sed 'a foo\\\\\n1e ./x' a",
+        "gawk --sour='BEGIN { system(\"x\") }'",
+        "gawk --fi=x a",
+        "awk 'BEGIN{system\\\n(\"x\")}'",
+        "awk 'BEGIN{ # a \\\nsystem(\"x\")}'",
+        "ls | xargs sed",
+        "ls | xargs awk",
+        "ls | xargs tar",
+        "ls | xargs rg -l",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "sed --expression='s/a/b/' --line-length=3 a",
+        "sed --quiet '1p' a",
+        "sed ':a;N;$!ba;s/\\n/ /g' a",
+        "sed 'a foo\\\n1e ./x' a",
+        "sed '/a/b end; s/a/b/; :end' a",
+        "awk '/a/ \\\n{ print }' a",
+        "ls | xargs sed -i 's/a/b/'",
+        "ls | xargs awk '{ print $1 }'",
+        "ls | xargs tar czf a.tgz",
+        "ls | xargs rg a",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_is_plain_only_where_we_know_it() {
+    let lines = [
+        "git --exec-path=./x status",
+        "git clone -u ./x a b",
+        "git clone -qu ./x a b",
+        "git clone --upload ./x a b",
+        "git clone -c core.sshCommand=./x a b",
+        "git clone --config=core.sshCommand=./x a b",
+        "git clone --conf core.sshCommand=./x a b",
+        "git clone --template=./x a b",
+        "git init --template ./x",
+        "git remote add a 'ext::./x'",
+        "git config alias.x '!./x'",
+        "git config set alias.x '!./x'",
+        "git config --global --add core.hooksPath ./x",
+        "git config -f a core.fsmonitor ./x",
+        "git config \"$K\" a",
+        "git config --rename-section a alias",
+        "git x",
+        "git mergetool",
+        "git difftool",
+        "git hook run a",
+        "git for-each-repo --config=a x",
+        "git send-email --sendmail-cmd=./x a",
+        "git -c gc.recentObjectsHook=./x gc",
+        "git -c pull.twohead=x pull",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git --exec-path",
+        "git -c gc.auto=0 status",
+        "git init -b main",
+        "git config user.name a",
+        "git config --global init.defaultBranch main",
+        "git config --get alias.x",
+        "git config core.hooksPath",
+        "git config --unset core.hooksPath",
+        "git config --list --show-origin",
+        "git config list",
+        "git worktree add ../a b",
+        "git rev-parse HEAD",
+        "git stash list",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+    let fetched = [
+        "git clone --depth 1 -b main https://git.example.com/o/r",
+        "git clone -c user.name=a https://git.example.com/o/r",
+        "git -c pull.rebase=true pull",
+    ];
+    assert_eq!(wrong(&fetched, |n| !n.blind), [""; 0]);
+}
+
+#[test]
+fn a_variable_can_name_the_program_to_run() {
+    let lines = [
+        "GIT_SSH_COMMAND=./x git fetch",
+        "GIT_PAGER=./x git log",
+        "env GIT_EXTERNAL_DIFF=./x git diff",
+        "BASH_ENV=./x bash -c ls",
+        "LD_PRELOAD=./x ls",
+        "export GIT_SSH_COMMAND=./x; git fetch",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a GIT_CONFIG_VALUE_0=b git status",
+        "alias ls=./x",
+        "alias a=\"$X\"",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "GIT_PAGER=cat git log",
+        "GIT_EDITOR=true git rebase --continue",
+        "GIT_CONFIG_GLOBAL=/dev/null git status",
+        "A=1 ENV=dev ls",
+        "export A=1",
+        "alias",
+        "alias ll='ls -l' la='ls -a'",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn an_address_filled_by_the_shell_is_a_new_host() {
+    let lines = [
+        "helm template a \"$C\"",
+        "helm upgrade --install a \"$C\" --set b=c --version 1",
+        "helm template a ./c -f \"$V\"",
+        "helm template a ./c --set-file b=\"$V\"",
+        "kubectl kustomize \"$D\"",
+        "kubectl apply -f \"$F\"",
+        "tar -cf host:/a.tar b",
+        "tar cf host:/a.tar b",
+        "tar cbf 20 host:/a.tar b",
+        "tar -c --file=host:/a.tar b",
+    ];
+    assert_eq!(wrong(&lines, |n| n.hosts.fresh == 1), [""; 0]);
+    let near = [
+        "helm template \"$NAME\" ./c --set a=\"$B\"",
+        "helm template a ./c -f \"envs/$E.yaml\"",
+        "kubectl kustomize \"overlays/$E\"",
+        "tar -cf a.tar b:c",
+        "tar -cf ./a:b.tar c",
+        "tar --force-local -cf a:b.tar c",
+        "tar xzf a.tgz",
+    ];
+    assert_eq!(wrong(&near, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn many_different_words_are_read_once() {
+    let started = std::time::Instant::now();
+    let words: String = (0..11_000).map(|n| format!("{n:x} ")).collect();
+    for base in ["helm", "kubectl", "git config", "sed"] {
+        of(&format!("{base} {words}"));
+    }
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 5);
+}
