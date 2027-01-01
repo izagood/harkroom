@@ -1416,7 +1416,10 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
                 fail_as(e.storage_full(), e.notice())
             })?;
-            crate::skills_sync::scrub_workspace_settings(ws);
+            crate::skills_sync::scrub_workspace_settings(ws).map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail_as(e.storage_full(), e.notice())
+            })?;
         }
         // codex 턴 직전 준비(c1, 정본 `syncCodexAuth` → `sweepCodexRules`) — 로그인 링크는 실패해도 가고, 규칙 지우기 실패는 띄우지 않는다.
         if self.harness == crate::adapter::AgentHarness::Codex

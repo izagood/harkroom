@@ -61,10 +61,7 @@ impl From<io::Error> for PlaceError {
 /// 찾고 다시 묻는다. 그 답은 쓰지 않는다 — 자리는 늘 번호로 찾은 홈이라, 이름이 틀려도 다른 자리가 되지 않는다.
 pub fn books_dir(user: &str) -> Result<PathBuf, PlaceError> {
     let home = home()
-        .or_else(|| {
-            look_up_name(user);
-            home()
-        })
+        .or_else(|| home_after_name(user))
         .ok_or(PlaceError::NoHome)?;
     Ok(books_in(&home))
 }
@@ -78,29 +75,38 @@ pub(super) fn home() -> Option<PathBuf> {
     fs::canonicalize(home_of_uid()?).ok()
 }
 
-fn look_up_name(user: &str) {
-    if let Ok(name) = CString::new(user) {
-        // SAFETY: NUL 로 끝나는 이름이다. 돌려받은 자리는 읽지 않는다. 도우미가 다른 스레드를 만들기 전에만 부른다.
-        unsafe { libc::getpwnam(name.as_ptr()) };
-    }
+/// 이름으로 한 번 찾은 뒤 번호로 다시 묻는다.
+pub(super) fn home_after_name(user: &str) -> Option<PathBuf> {
+    let name = CString::new(user).ok()?;
+    entry(|e, buf, len, found| {
+        // SAFETY: NUL 로 끝나는 이름이고, 나머지는 `entry` 가 준 살아 있는 값들이다.
+        unsafe { libc::getpwnam_r(name.as_ptr(), e, buf, len, found) }
+    });
+    home()
 }
 
 fn home_of_uid() -> Option<PathBuf> {
+    entry(|e, buf, len, found| {
+        // SAFETY: `entry` 가 준 살아 있는 값들이다.
+        unsafe { libc::getpwuid_r(libc::getuid(), e, buf, len, found) }
+    })
+}
+
+/// 계정 정보의 한 줄을 `ask` 로 찾아 그 홈을 돌려준다.
+fn entry(
+    ask: impl Fn(
+        *mut libc::passwd,
+        *mut libc::c_char,
+        libc::size_t,
+        *mut *mut libc::passwd,
+    ) -> libc::c_int,
+) -> Option<PathBuf> {
     let mut buf = vec![0u8; 4096];
     loop {
         // SAFETY: 0 으로 채운 값이 올바른 값이다.
         let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
         let mut found = std::ptr::null_mut();
-        // SAFETY: 살아 있는 지역 값들이고 버퍼의 크기를 함께 넘긴다.
-        let r = unsafe {
-            libc::getpwuid_r(
-                libc::getuid(),
-                &mut entry,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &mut found,
-            )
-        };
+        let r = ask(&mut entry, buf.as_mut_ptr().cast(), buf.len(), &mut found);
         if r == libc::ERANGE && buf.len() < 1 << 20 {
             buf.resize(buf.len() * 2, 0);
             continue;

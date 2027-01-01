@@ -384,6 +384,7 @@ pub fn delete_thread(
     busy: &dyn Fn() -> bool,
 ) -> DeleteOutcome {
     use crate::clone_cleanup::{Kind, delete_clone, kind_of, thread_root};
+    crate::clone_cleanup::sweep(workspace_base_dir);
     let Some(rec) = store.get(key) else {
         return DeleteOutcome::Absent;
     };

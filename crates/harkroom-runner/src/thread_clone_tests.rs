@@ -335,3 +335,76 @@ fn only_plain_remote_addresses_are_kept() {
         assert_eq!(clean_url(bad), None, "{bad}");
     }
 }
+
+/// 한 스레드의 폴더를 만드는 동안 다른 스레드는 제 폴더를 바로 받는다.
+#[test]
+fn another_thread_does_not_wait_for_a_clone() {
+    let f = fx("apart");
+    f.folder(&f.src, true).unwrap();
+    let busy = f.dir.with_file_name("harkroom-a-11111111-git");
+    let making = crate::workspace_git::making(&busy);
+    let one = lock_records(&busy).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| tx.send(f.folder(&f.src, true)));
+        let got = rx.recv_timeout(Duration::from_secs(20));
+        drop((making, one));
+        assert!(got.expect("기다렸다").is_ok());
+    });
+}
+
+/// 같은 폴더는 먼저 만들던 쪽이 끝난 뒤에 받는다.
+#[test]
+fn the_same_folder_is_handed_out_one_at_a_time() {
+    let f = fx("same-one");
+    let making = crate::workspace_git::making(&f.dir);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| tx.send(f.folder(&f.src, true)));
+        let early = rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        drop(making);
+        let got = rx.recv_timeout(Duration::from_secs(60));
+        assert!(!early && got.is_ok_and(|g| g.is_ok()));
+    });
+}
+
+/// 만들다 만 폴더는 그 스레드의 턴이 다시 오지 않아도 치워진다. 지금 만드는 중인 것과 비슷한 이름은 둔다.
+#[test]
+fn unfinished_clones_are_swept_unless_someone_is_making_them() {
+    let f = fx("sweep");
+    f.folder(&f.src, true).unwrap();
+    let base = f.dir.parent().unwrap();
+    let left = f.beside(PARTIAL);
+    for d in [&left, &base.join("mine.cloning")] {
+        fs::create_dir_all(d.join("x")).unwrap();
+    }
+    let one = lock_records(&f.dir).unwrap();
+    crate::clone_cleanup::sweep(base);
+    assert!(left.join("x").exists());
+    drop(one);
+    crate::clone_cleanup::sweep(base);
+    let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(f.left(), [name(&f.dir), "mine.cloning".into()]);
+}
+
+/// 시한은 폴더 하나를 만드는 일 전체의 것이다. 넘으면 남는 것이 없다.
+#[test]
+fn the_time_limit_covers_the_whole_clone() {
+    let f = fx("limit");
+    fs::create_dir_all(f.dir.parent().unwrap()).unwrap();
+    assert!(make_within(&f.src, &f.dir, Duration::ZERO).is_err());
+    assert!(f.left().is_empty(), "{:?}", f.left());
+    make_within(&f.src, &f.dir, LIMIT).unwrap();
+}
+
+/// 로컬 브랜치를 가리키는 원격 추적 ref 는 옮기지 않고 이름을 로그에 적는다.
+#[test]
+fn a_remote_ref_that_points_at_a_local_branch_is_named() {
+    let f = fx("pointer");
+    let name = "refs/remotes/origin/mine";
+    sh(&f.src, &["symbolic-ref", name, "refs/heads/side"]);
+    f.folder(&f.src, true).unwrap();
+    assert!(!sh(&f.dir, &ALL).contains(name));
+    let line = not_copied(name, "refs/heads/side");
+    assert!(line.contains(name) && line.contains("refs/heads/side"));
+}

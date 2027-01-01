@@ -211,8 +211,9 @@ fn remove_link_or_file(path: &Path) -> io::Result<()> {
 ///
 /// 권한은 서버 grant → argv 로만 들어와야 한다. 에이전트가 지난 턴에 셸로 `.claude/settings*.json` 을 써 두면 그 allow 가
 /// 다음 턴부터 산다. `.claude` 자체가 링크면 그 너머 사람의 설정을 지우지 않도록 **링크만** 지운다(security n1).
-/// 디렉터리·링크여도 턴을 죽이지 않는다(security n2). 지운 경로들을 돌려준다.
-pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
+/// 설정 자리가 폴더면 지우지 않고 같은 `.claude` 안의 다른 이름으로 옮긴다 — 안에 든 것은 사본을 남기지 않은 사람의 파일일 수 있다.
+/// 옮기지 못하면 `Err` — 턴을 띄우지 않는다. 링크는 링크만 지운다. 지우거나 옮긴 원래 경로들을 돌려준다.
+pub fn scrub_workspace_settings(workspace_dir: &Path) -> Result<Vec<PathBuf>, FolderInTheWay> {
     let mut removed = Vec::new();
     let dir = workspace_dir.join(".claude");
     match fs::symlink_metadata(&dir) {
@@ -222,22 +223,33 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
                 "[workspace] 작업 폴더의 .claude 가 링크였다 — 링크만 지웠다: {}",
                 dir.display()
             );
-            return vec![dir];
+            return Ok(vec![dir]);
         }
         Ok(m) if m.is_dir() => {}
-        _ => return removed,
+        _ => return Ok(removed),
     }
     for name in ["settings.json", "settings.local.json"] {
         let path = dir.join(name);
-        if fs::symlink_metadata(&path).is_err() {
-            continue;
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => {
+                move_folder_aside(&path)?;
+                removed.push(path);
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) => continue,
         }
-        match rm_rf(&path) {
+        match remove_link_or_file(&path) {
             Ok(()) => {
                 eprintln!(
                     "[workspace] 작업 폴더의 {name} 을 지웠다 — 권한은 서버 승인으로만 들어온다: {}",
                     path.display()
                 );
+                removed.push(path);
+            }
+            // 살핀 뒤 폴더로 바뀌었다.
+            Err(_) if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) => {
+                move_folder_aside(&path)?;
                 removed.push(path);
             }
             Err(e) => eprintln!(
@@ -246,7 +258,59 @@ pub fn scrub_workspace_settings(workspace_dir: &Path) -> Vec<PathBuf> {
             ),
         }
     }
-    removed
+    Ok(removed)
+}
+
+/// 설정 자리의 폴더를 다른 이름으로 옮기지 못했다 — 턴을 띄우지 않는다.
+#[derive(Debug)]
+pub struct FolderInTheWay {
+    at: PathBuf,
+    why: io::Error,
+}
+
+impl std::fmt::Display for FolderInTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} 이 폴더인데 다른 이름으로 옮기지 못했다: {}",
+            self.at.display(),
+            self.why
+        )
+    }
+}
+
+impl FolderInTheWay {
+    /// 스레드와 터미널에 보일 문장. 경로와 오류 원문은 싣지 않는다.
+    pub fn notice(&self) -> &'static str {
+        "작업 폴더의 .claude 안 설정 파일 자리에 폴더가 있는데 다른 이름으로 옮기지 못해 띄우지 않았다. 이 기기에서 settings.json 과 settings.local.json 이 폴더인지, .claude 폴더에 쓸 수 있는지 확인한 뒤 다시 시도해 주세요"
+    }
+
+    pub fn storage_full(&self) -> bool {
+        crate::disk_full::is_storage_full(&self.why)
+    }
+}
+
+/// 같은 폴더 안에서 `<이름>.folder` 로, 그 이름이 있으면 `<이름>.folder-<새 id>` 로 옮긴다.
+fn move_folder_aside(path: &Path) -> Result<(), FolderInTheWay> {
+    let fail = |why| FolderInTheWay {
+        at: path.to_path_buf(),
+        why,
+    };
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".folder");
+    // 빈 폴더 위로의 rename 은 그것을 덮으므로, 없는 것이 분명한 이름으로만 옮긴다.
+    let first = fs::symlink_metadata(path.with_file_name(&name));
+    if !first.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        name.push(format!("-{}", crate::link::random_uuid()));
+    }
+    let to = path.with_file_name(&name);
+    fs::rename(path, &to).map_err(fail)?;
+    eprintln!(
+        "[workspace] 작업 폴더의 설정 자리에 폴더가 있어 이름을 바꿨다: {} → {}",
+        path.display(),
+        to.display()
+    );
+    Ok(())
 }
 
 /// [`sync_skills`] 의 고름.

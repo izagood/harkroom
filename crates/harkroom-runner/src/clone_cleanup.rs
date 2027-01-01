@@ -14,6 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use sha2::{Digest, Sha256};
+
+use crate::thread_clone::PARTIAL;
 use crate::workdir_mark::{SAFE_GIT_ARGS, git_env};
 
 /// 이만큼 안 쓴 폴더만 지운다. 오퍼레이터는 며칠 쉰 스레드만 지워 달라고 하므로, 그보다 새로 쓴 흔적은 다른 러너의 턴이다.
@@ -24,6 +27,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 500_000;
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 const TRASH: &str = ".removing";
+/// 러너 프로세스끼리의 잠금 파일 수.
+const LOCKS: u16 = 256;
 
 /// 남기는 까닭(러너 로그에 적는다).
 pub type Why = &'static str;
@@ -92,14 +97,23 @@ pub fn kind_of(root: &Path) -> Kind {
     }
 }
 
-/// 러너 프로세스끼리의 잠금 — 쥐고 있는 동안이 잠금이다.
-pub(crate) fn lock_records(root: &Path) -> std::io::Result<File> {
+/// 러너 프로세스끼리의 잠금 파일. 폴더마다 나뉘도록 이름의 해시로 [`LOCKS`] 개 가운데 하나를 고른다 — 지우지 않으므로 늘지 않게 한다.
+/// 해시가 같은 다른 폴더는 함께 기다린다.
+fn lock_file(root: &Path) -> std::io::Result<File> {
     let dir = records_dir(root).ok_or(ErrorKind::InvalidInput)?;
-    let f = fs::OpenOptions::new()
+    let name = root.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let hash = Sha256::digest(name.as_encoded_bytes());
+    let n = u16::from_be_bytes([hash[0], hash[1]]) % LOCKS;
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("lock"))?;
+        .open(dir.join(format!("lock-{n}")))
+}
+
+/// 러너 프로세스끼리의 잠금 — 쥐고 있는 동안이 잠금이다.
+pub(crate) fn lock_records(root: &Path) -> std::io::Result<File> {
+    let f = lock_file(root)?;
     f.lock()?;
     Ok(f)
 }
@@ -138,7 +152,7 @@ pub fn note_use(base: &Path, workspace_dir: &Path) -> Result<(), String> {
     let Some(root) = thread_root(base, workspace_dir) else {
         return Ok(());
     };
-    let _making = crate::workspace_git::making();
+    let _making = crate::workspace_git::making(&root);
     note_use_locked(&root)
 }
 
@@ -152,7 +166,6 @@ fn last_used(refs: &Path) -> Option<SystemTime> {
 
 /// 복제 폴더를 지운다. `busy` = 지금 그 스레드의 턴이 도는가. `forget` 은 폴더가 자리에서 빠진 직후(잠금 안) 부른다.
 pub fn delete_clone(root: &Path, busy: &dyn Fn() -> bool, forget: &dyn Fn()) -> Result<(), Why> {
-    sweep_trash(root.parent().ok_or("뿌리를 모른다")?);
     let refs = refs_file(root).ok_or("뿌리를 모른다")?;
     let used = last_used(&refs).ok_or("시작 목록을 읽지 못했다")?;
     if busy()
@@ -167,7 +180,7 @@ pub fn delete_clone(root: &Path, busy: &dyn Fn() -> bool, forget: &dyn Fn()) -> 
     trash.push(TRASH);
     let trash = PathBuf::from(trash);
     {
-        let _making = crate::workspace_git::making();
+        let _making = crate::workspace_git::making(root);
         let _one = lock_records(root).map_err(|_| "잠금을 잡지 못했다")?;
         if busy() || last_used(&refs) != Some(used) {
             return Err("살피는 사이 턴이 시작됐다");
@@ -182,7 +195,37 @@ pub fn delete_clone(root: &Path, busy: &dyn Fn() -> bool, forget: &dyn Fn()) -> 
     Ok(())
 }
 
-/// 지우다 만 것(러너가 도중에 죽음)을 마저 지운다.
+/// 만들거나 지우다 만 것(러너가 도중에 죽음)을 마저 지운다. 러너가 뜰 때와 스레드를 지울 때 부른다.
+pub fn sweep(base: &Path) {
+    sweep_trash(base);
+    let mut left = false;
+    for e in fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(root) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(PARTIAL))
+            .filter(|n| n.ends_with("-git"))
+            .map(|n| base.join(n))
+        else {
+            continue;
+        };
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // 잠금을 쥔 쪽이 있으면 지금 만드는 중이다 — 기다리지 않고 둔다.
+        let Ok(one) = lock_file(&root) else { continue };
+        if one.try_lock().is_err() {
+            continue;
+        }
+        let mut trash = root.into_os_string();
+        trash.push(TRASH);
+        left |= fs::rename(e.path(), trash).is_ok();
+    }
+    if left {
+        sweep_trash(base);
+    }
+}
+
 fn sweep_trash(base: &Path) {
     let end = format!("-git{TRASH}");
     for e in fs::read_dir(base).into_iter().flatten().flatten() {

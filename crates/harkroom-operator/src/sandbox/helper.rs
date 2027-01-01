@@ -166,7 +166,8 @@ pub fn serve(
         told_partial: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
     });
-    h.place.mark_boxed().map_err(|_| "bad_state")?;
+    // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
+    let _ = h.place.mark_boxed();
     say(&mut *lock(&h.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
     {
         let h = h.clone();

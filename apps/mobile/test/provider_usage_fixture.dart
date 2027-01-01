@@ -26,7 +26,7 @@ Map<String, Object?> account(
         'session': _limit(session, 150),
         'weekly': _limit(weekly, weeklyResetIn),
         'modelWeekly': [
-          if (model != null) {..._limit(model, 4000)!, 'label': 'Fable'},
+          if (model != null) {..._limit(model, 4000)!, 'label': 'Fable weekly'},
         ],
       },
       'failure': failure,

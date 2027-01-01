@@ -1182,7 +1182,7 @@ class StringsEn implements Strings {
   @override
   String get usageReread => 'Read again';
   @override
-  String usageNotUpdated(String? time) => time == null ? 'Not updated' : 'Not updated · from $time';
+  String usageNotUpdated(String? time) => time == null ? 'Not\u00a0updated' : 'Not\u00a0updated · from $time';
   @override
   String usageOutdated(String device) => 'Update Harkroom on $device to refresh it from here';
   @override
@@ -1400,7 +1400,7 @@ class StringsEn implements Strings {
   @override
   String keyUsageTitleHost(String host) => 'API key for $host';
   @override
-  String keyUsageUsedBy(String names) => 'Used by: $names';
+  String keyUsageUsedBy(String names) => 'Agents connected to this key: $names';
   @override
   String get savedTitle => 'Saved messages';
   @override

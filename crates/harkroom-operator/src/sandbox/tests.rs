@@ -888,6 +888,17 @@ fn the_helper_ends_a_box_over_its_limit_and_keeps_going() {
     assert_eq!(r.names(), ["again"]);
 }
 
+/// 시작한 때를 적지 못해도 턴은 돈다.
+#[test]
+fn a_turn_runs_even_when_its_start_cannot_be_noted() {
+    let Some(r) = room() else { return };
+    drop(r.place());
+    std::fs::create_dir(r.state.join(crate::turn_mix::BOXED_FILE)).unwrap();
+    let h = help(&r, "echo ok");
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+}
+
 #[test]
 fn leaving_the_shell_side_kills_the_box() {
     let Some(r) = room() else { return };

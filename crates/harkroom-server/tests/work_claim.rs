@@ -14,7 +14,7 @@ struct Db {
     w: PgPool,
 }
 
-/// 쓰기 역할은 연결 수가 묶여 있다(`scripts/db-test-runner.sh` 의 `connection limit 8`) — 동시 잡기 시험이 연결을 여럿 쓰므로 풀 크기를 한도 아래로 둔다.
+/// 쓰기 역할은 연결 수가 묶여 있다(`scripts/db-test-runner.sh` 의 `connection limit 12`) — 동시 잡기 시험이 연결을 여럿 쓰므로 풀 크기를 한도 아래로 둔다.
 const WRITE_POOL_MAX: u32 = 6;
 
 async fn db() -> Option<Db> {
