@@ -162,14 +162,73 @@ fn uuid_of(o: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 기기를 옮기는 예약에 덧붙는 한 줄 — 이 턴의 일을 몰라 다음 턴에 잇지 못할 때. 짐작해서 채우지 않는다.
+const NOT_LINKED: &str = "시킨 사람을 잇지 못했다";
+
+/// 옮길 기기 — 예약 줄에 이어 적는다.
+struct Move {
+    devices: Vec<String>,
+    owner: String,
+    /// 지금 도는 턴의 임대. 이것이 정상으로 끝나야 예약이 울린다.
+    lease: String,
+}
+
+/// `devices` 가 온 예약의 판정. `Ok(None)` 은 `devices` 가 없거나 꺼져 있는 것(지금 동작).
+async fn moving(
+    st: &PostState,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Result<Result<Option<Move>, String>, sqlx::Error> {
+    use crate::core::device_pick::{self as dp, Mode, Refusal};
+    if dp::mode(&me.id) != Some(Mode::On) {
+        return Ok(Ok(None));
+    }
+    let list = match dp::parse_list(args) {
+        Ok(None) => return Ok(Ok(None)),
+        Ok(Some(l)) => l,
+        Err(m) => return Ok(Err(err("bad_request", m))),
+    };
+    let no = |r: Refusal| Ok(Err(err(r.code(), r.message())));
+    let Some(owner) = dp::owner_asked(&st.write, &me.id, cause, &me.id).await? else {
+        return no(Refusal::NotOwner);
+    };
+    let thread = args.get("threadRootId").and_then(Value::as_str);
+    let devices = match dp::check(&st.write, &me.id, thread, &list).await? {
+        Ok(d) => d,
+        Err(r) => return no(r),
+    };
+    let mut c = st.write.acquire().await?;
+    let lease = match cause.filter(|c| is_uuid(c)) {
+        Some(cause) => dp::running_lease(&mut c, &me.id, cause).await?,
+        None => None,
+    };
+    Ok(match lease {
+        Some(lease) => Ok(Some(Move {
+            devices,
+            owner,
+            lease,
+        })),
+        None => Err(err(
+            "no_running_turn",
+            "the running turn is not known, so the next turn cannot wait for it to end",
+        )),
+    })
+}
+
 /// zod `inputSchema` 를 그대로 받는 인자만 `Some`(틀린 꼴 → TS 가 검증 오류를 낸다).
 fn parse(args: &Value) -> Option<Args> {
+    parse_from(args, WAKE_MIN_SEC)
+}
+
+/// [`parse`] — `min` 은 `notBeforeSec` 의 하한이다. 기기를 옮기는 예약은 지금 턴이 끝나기를 기다리므로 하한이 없다.
+fn parse_from(args: &Value, min: i64) -> Option<Args> {
     let Value::Object(o) = args else { return None };
     let channel = uuid_of(o, "channelId")?;
     let thread = uuid_of(o, "threadRootId")?;
     // zod `number().int()` — JS 수라 `60.0` 도 정수다.
     let n = o.get("notBeforeSec")?.as_f64()?;
-    if n.fract() != 0.0 || n < WAKE_MIN_SEC as f64 || n > WAKE_MAX_SEC as f64 {
+    if n.fract() != 0.0 || n < min as f64 || n > WAKE_MAX_SEC as f64 {
         return None;
     }
     let reason = o.get("reason")?.as_str()?;
@@ -355,6 +414,7 @@ async fn schedule_tx(
     message_id: &str,
     wake_at: &str,
     cause: Option<&str>,
+    moving: Option<&Move>,
 ) -> Result<(String, Vec<String>), sqlx::Error> {
     let mut tx = st.write.begin().await?;
     let target = report
@@ -387,6 +447,20 @@ async fn schedule_tx(
         q = q.bind(w);
     }
     let id: String = q.fetch_one(&mut *tx).await?;
+    if let Some(m) = moving {
+        crate::core::device_pick::write(
+            &mut tx,
+            me,
+            message_id,
+            &m.devices,
+            &m.owner,
+            me,
+            Some(&m.lease),
+        )
+        .await?;
+        // 다음 턴도 이 턴을 시킨 사람의 턴이다 — 대기 줄에 옮겨 적는다.
+        crate::core::principal_shadow::stamp_wait_line(&mut tx, message_id, me, cause).await;
+    }
     let mut signal = wake_preempt::Preempted::default();
     let mut replaced = Vec::new();
     if a.watch {
@@ -449,7 +523,21 @@ pub async fn answer(
     turn: Option<&str>,
     operator: bool,
 ) -> Option<String> {
-    let a = parse(args)?;
+    let moving = match moving(st, me, args, cause.filter(|_| operator))
+        .await
+        .ok()?
+    {
+        Ok(m) => m,
+        Err(refused) => return Some(refused),
+    };
+    let mut a = match &moving {
+        Some(_) => parse_from(args, 0)?,
+        None => parse(args)?,
+    };
+    // 옮기는 예약은 턴이 끝나면 바로 울린다. 하한(60초)까지의 값은 「바로」다.
+    if moving.is_some() && a.not_before_sec <= WAKE_MIN_SEC {
+        a.not_before_sec = 0;
+    }
     // P2a D1 — 이 턴의 작업(쪼개기 `on`·오퍼레이터를 거친 원인 글일 때만, 아니면 `''` = 옛 동작). 내 열린 작업만 고른다.
     let key = crate::core::work_scope::turn_work(
         &st.read,
@@ -513,8 +601,18 @@ pub async fn answer(
         before_commit: None,
         service_call: false,
     };
+    let mut body = a.reason.clone();
+    if moving.is_some() {
+        let mut c = st.write.acquire().await.ok()?;
+        if crate::core::wake_origin::handed_work(&mut c, &me.id, chain_cause)
+            .await
+            .is_none()
+        {
+            body = format!("{body}\n{NOT_LINKED}");
+        }
+    }
     let post = PostBody {
-        body: a.reason.clone(),
+        body,
         attachment_ids: vec![],
         thread_root: Some(a.thread.clone()),
         also_in_channel: false,
@@ -555,6 +653,7 @@ pub async fn answer(
         &message_id,
         &wake_at,
         chain_cause,
+        moving.as_ref(),
     )
     .await
     else {
@@ -570,10 +669,33 @@ pub async fn answer(
     } else {
         format!(",\"replaced\":[{}]", replaced.join(","))
     };
+    let moved = match &moving {
+        None => String::new(),
+        Some(m) => {
+            crate::core::device_pick::audit_pick(
+                &st.write,
+                me,
+                &me.id,
+                &m.owner,
+                &message_id,
+                &m.devices,
+                "turn.wake",
+            )
+            .await;
+            format!(
+                ",\"move\":{}",
+                json!({
+                    "devices": m.devices,
+                    "when": "after this turn ends normally",
+                    "before": "the next turn starts in a new session on that device: push your commits and write the handoff first, and stop the commands you left running here — they may keep running after this turn",
+                })
+            )
+        }
+    };
     // 행 글자는 순서를 지킨 채 공백만 걷는다 — jsonb 글자(`"id" : …`)가 아니라 TS `JSON.stringify(row)` 와 같은 꼴.
     let row = super::respond::minify(&row);
     Some(super::respond::text_result(&format!(
-        "{{\"wake\":{wake},\"message\":{row}{replaced}}}"
+        "{{\"wake\":{wake},\"message\":{row}{replaced}{moved}}}"
     )))
 }
 

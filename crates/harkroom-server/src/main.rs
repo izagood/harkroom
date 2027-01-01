@@ -4867,6 +4867,18 @@ async fn main() {
             ),
         }
     }
+    // 턴이 돌 기기 고르기(355) — 표·권한이 없으면 스위치 `HARKROOM_DEVICE_PICK` 을 켜도 돌지 않는다. `HARKROOM_RUN_DEVICE` 도 켜져야 한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::device_pick;
+        match write::missing_in(w, device_pick::DEVICE_PICK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => device_pick::enable(),
+            Ok(m) => eprintln!("front: device pick not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: device pick not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;

@@ -18,6 +18,7 @@ pub mod bg_complete;
 pub mod bg_write;
 pub mod db_retry;
 pub mod delegate_gate;
+pub mod device_list;
 pub mod disposal;
 pub mod grant_delegate;
 pub mod grant_writes;
@@ -186,6 +187,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t("settings.change", W, false),
     // 자기 다음 턴의 연결 지정. 스위치 `HARKROOM_RUN_PICK` 이 켜졌을 때만 목록에 실린다([`turn_credential`]).
     t(turn_credential::NAME, W, false),
+    // 돌 수 있는 기기 읽기. 스위치 `HARKROOM_DEVICE_PICK` 이 `on` 일 때만 목록에 실린다([`device_list`]).
+    t(device_list::NAME, R, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

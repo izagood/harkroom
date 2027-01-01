@@ -258,7 +258,7 @@ pub async fn deliver(
     // X4a-2 깨움 대상 고르기 — 단계 고르기가 `on` 이면 잡기·발급과 같은 문지기(`T_o = T*`)가 여는 기기에만 보낸다.
     // 기다림인 기기는 깨워도 그 일을 잡지 못한다(잡기가 건너뛰고 발급이 409). 이번 훑기 안에서 (에이전트, 스레드, 기기)마다 한 번 본다.
     let tier_on = super::cred_tier::mode() == Some(super::cred_tier::Mode::On);
-    let mut gates: HashMap<(String, String, String), bool> = HashMap::new();
+    let mut gates: HashMap<(String, String, String, bool), bool> = HashMap::new();
     let mut n = 0;
     for (id, agent, message, channel, root, work, reason, operator) in rows {
         let key = (id, operator);
@@ -271,12 +271,16 @@ pub async fn deliver(
             }
             continue;
         }
+        // 이 부름이 갈 기기가 아니면 보내지 않는다 — 부름마다 다를 수 있어 글로 본다. `sent` 에 넣지 않으므로 다음 훑기에서 다시 본다.
+        let Some(pinned) = pick_go(pool, &agent, &root, &message, &key.1).await else {
+            continue;
+        };
         if tier_on {
-            let gk = (agent.clone(), root.clone(), key.1.clone());
+            let gk = (agent.clone(), root.clone(), key.1.clone(), pinned);
             let go = match gates.get(&gk) {
                 Some(g) => *g,
                 None => {
-                    let g = tier_go(pool, &agent, &root, &key.1, &channel).await;
+                    let g = tier_go(pool, &agent, &root, &key.1, &channel, pinned).await;
                     gates.insert(gk, g);
                     g
                 }
@@ -305,18 +309,60 @@ pub async fn deliver(
     Ok(n)
 }
 
+/// 이 부름을 이 기기에 보내도 되나([`super::device_pick`]) — 되면 이 기기로 정해졌는지, 아니면 `None`. 꺼져 있으면 연결도 빌리지 않는다.
+async fn pick_go(
+    pool: &PgPool,
+    agent: &str,
+    thread: &str,
+    message: &str,
+    operator: &str,
+) -> Option<bool> {
+    use super::device_pick::{self as dp, Call, Place};
+    if dp::mode(agent).is_none() {
+        return Some(false);
+    }
+    let res = async {
+        let mut c = pool.acquire().await?;
+        dp::gate(
+            &mut c,
+            Place::WakeSend,
+            agent,
+            thread,
+            Call::Message(message),
+            operator,
+        )
+        .await
+    }
+    .await;
+    match res {
+        Ok(g) => g.go().then(|| g.pinned()),
+        Err(e) => {
+            eprintln!("core: wake device gate failed: {e}");
+            None
+        }
+    }
+}
+
 /// 깨움을 이 기기에 보내도 되나(단계 `on` 일 때만 부른다) — [`super::cred_tier::gate_with`] 가 [`Go`](super::cred_tier::Gate::Go) 일 때만.
 /// 읽기가 실패하면 보내지 않는다(깨움은 알림일 뿐이고 잡기 정본은 pull 이다 — 닫는 쪽) — 로그 한 줄.
-async fn tier_go(pool: &PgPool, agent: &str, thread: &str, operator: &str, channel: &str) -> bool {
+async fn tier_go(
+    pool: &PgPool,
+    agent: &str,
+    thread: &str,
+    operator: &str,
+    channel: &str,
+    pinned: bool,
+) -> bool {
     let res = async {
         let mut conn = pool.acquire().await?;
-        super::cred_tier::gate_with(
+        super::cred_tier::gate_pinned(
             &mut conn,
             Some(super::cred_tier::Mode::On),
             agent,
             thread,
             operator,
             channel,
+            pinned,
         )
         .await
     }

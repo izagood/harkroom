@@ -85,6 +85,7 @@ pub const SERVED: &[&str] = &[
     "settings.change",
     // 자기 다음 턴의 연결 지정 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
     super::turn_credential::NAME,
+    super::device_list::NAME,
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -285,7 +286,8 @@ pub async fn answer(
             .is_some_and(|v| v.as_f64() != Some(0.0));
         let leasing = args.get("lease").is_some();
         // 접기·수령 풀이 있으면 빈 즉답 폴도 여기서 — `tools::answer` 는 쓰지 않는다.
-        if versioned || waiting || leasing || writes.inbox_poll_write.is_some() {
+        let by_device = crate::core::device_pick::mode(&me.id).is_some();
+        if versioned || waiting || leasing || by_device || writes.inbox_poll_write.is_some() {
             let write = match (versioned, writes.runner_version.as_ref()) {
                 (false, _) => None,
                 (true, Some(w)) => Some(w),
@@ -303,7 +305,17 @@ pub async fn answer(
             };
             let fold = writes.inbox_poll_write.as_ref();
             return Some(
-                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args).await,
+                super::inbox_poll::answer_full(
+                    read,
+                    write,
+                    hub,
+                    lease,
+                    fold,
+                    me,
+                    args,
+                    operator_id,
+                )
+                .await,
             );
         }
     }
