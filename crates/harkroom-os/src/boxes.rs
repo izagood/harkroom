@@ -5,7 +5,6 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const DIR: &str = ".harkroom-box";
 
@@ -25,21 +24,9 @@ pub fn find_home() -> Option<(PathBuf, bool)> {
 }
 
 /// 샌드박스 안의 턴이 이 기기에서 한 번이라도 뜬 적이 있는가. 장부 폴더는 첫 턴보다 먼저 생기고 지워지지 않는다.
-/// 있는지 모르면 `true` 다. 홈이 없으면 샌드박스도 뜨지 못한다. 한 번 `true` 였으면 이 프로세스에서는 계속 `true` 다.
+/// 있는지 모르면 `true` 다. 홈이 없으면 샌드박스도 뜨지 못한다.
 pub fn used() -> bool {
-    static SEEN: AtomicBool = AtomicBool::new(false);
-    seen(&SEEN, || find_home().is_some_and(|(h, _)| used_in(&h)))
-}
-
-fn seen(before: &AtomicBool, look: impl FnOnce() -> bool) -> bool {
-    if before.load(Ordering::SeqCst) {
-        return true;
-    }
-    let now = look();
-    if now {
-        before.store(true, Ordering::SeqCst);
-    }
-    now
+    find_home().is_some_and(|(h, _)| used_in(&h))
 }
 
 fn used_in(home: &Path) -> bool {
@@ -113,13 +100,5 @@ mod tests {
         fs::write(d.join("file"), b"").unwrap();
         assert!(used_in(&d.join("file")));
         let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn once_used_stays_used() {
-        let s = AtomicBool::new(false);
-        assert!(!seen(&s, || false));
-        assert!(seen(&s, || true));
-        assert!(seen(&s, || false));
     }
 }
