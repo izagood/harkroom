@@ -10,7 +10,7 @@ use super::ask::{Act, Backstop, Can, Credential, Lane, Mode, ShellAct};
 use super::basis::Outside;
 use super::cluster::{cluster, deployer, fetched, worse};
 use super::door::{DoorRefused, Host, Seen, SendCap};
-use super::options::{Opt, Spec, option};
+use super::options::{FOUND, ITEM, Opt, Spec, fill, is_here, only_options, option};
 use super::runs;
 use super::settle::{Do, settle};
 use super::state;
@@ -336,6 +336,10 @@ impl Reader {
             if is_dash_c(text) {
                 match words.get(at + 1) {
                     Some(w) if !w.open => self.line(&w.text, depth + 1),
+                    Some(w) if [ITEM, FOUND].iter().any(|i| w.text.contains(i)) => {
+                        self.n.blind = true;
+                        self.line(&w.text, depth + 1);
+                    }
                     _ => self.n.blind = true,
                 }
                 return;
@@ -416,6 +420,9 @@ impl Reader {
             if let Some((_, spec)) = WRAPPERS.iter().find(|(n, _)| *n == base) {
                 last = base;
                 more |= base == "xargs";
+                // 낱말을 뒤에 붙이지 않고 이 글자가 있는 자리에 넣는다.
+                let mut place = None;
+                let mut counts = false;
                 while let Some(o) = option(words, spec) {
                     opens_shell |= matches!(base, "sudo" | "doas") && starts_shell(&words[0], spec);
                     if base == "env" && matches!(o.name, "S" | "--split-string") {
@@ -429,11 +436,28 @@ impl Reader {
                     if base == "command" && o.name.contains(['v', 'V']) {
                         return;
                     }
+                    if base == "xargs" {
+                        if let Some(new) = placed(&o) {
+                            place = Some(new);
+                            counts = false;
+                        }
+                        counts |= match o.name {
+                            "n" | "--max-args" => o.value != Some(("1", false)),
+                            "L" | "--max-lines" => true,
+                            _ => false,
+                        };
+                    }
                     let end = o.name == "--";
                     words = &words[o.used..];
                     if end {
                         break;
                     }
+                }
+                if let Some((place, open)) = place {
+                    // 수를 그 뒤에 적으면 낱말이 뒤에 붙는다.
+                    self.n.blind |= open || counts;
+                    self.command(&fill(words, place, ITEM), p, depth + 1);
+                    return;
                 }
                 if base == "timeout" {
                     words = words.get(1..).unwrap_or_default();
@@ -461,6 +485,7 @@ impl Reader {
                 }
             }
             "find" => {
+                self.n.blind |= more && only_options(words);
                 let runs = |a: &&str| matches!(*a, "-exec" | "-execdir" | "-ok" | "-okdir");
                 for (at, _) in args.iter().enumerate().filter(|(_, a)| runs(a)) {
                     if self.spent() {
@@ -470,7 +495,8 @@ impl Reader {
                     let end = inner
                         .iter()
                         .position(|w| matches!(w.text.as_str(), ";" | "+"));
-                    self.command(&inner[..end.unwrap_or(inner.len())], p, depth + 1);
+                    let inner = fill(&inner[..end.unwrap_or(inner.len())], "{}", FOUND);
+                    self.command(&inner, p, depth + 1);
                 }
             }
             "npx" | "uvx" | "bunx" => {
@@ -483,7 +509,7 @@ impl Reader {
             b if HTTP.contains(&b) => self.http(b, words, p),
             b if REMOTES.contains(&b) => {
                 // `rsync a b` 처럼 이 기기 안에서 도는 것은 뺀다.
-                let away = |w: &Word| w.open || w.text.contains(':');
+                let away = |w: &Word| (w.open && !is_here(&w.text)) || w.text.contains(':');
                 if matches!(b, "rsync" | "rclone") && !more && !words.iter().any(away) {
                     return;
                 }
@@ -776,6 +802,20 @@ fn only_reads(method: &str) -> bool {
     ["GET", "HEAD", "OPTIONS", "TRACE"]
         .iter()
         .any(|m| m.eq_ignore_ascii_case(method))
+}
+
+/// `xargs` 의 이 옵션이 정한, 낱말을 넣을 자리의 글자와 셸이 그것을 채우는지.
+fn placed<'a>(o: &Opt<'a>) -> Option<(&'a str, bool)> {
+    match o.name {
+        "I" | "J" => o.value,
+        "--replace" => Some(o.value.unwrap_or(("{}", false))),
+        // `-i` 뒤의 글자는 없어도 된다.
+        n if !n.starts_with("--") => {
+            let (_, place) = n.strip_prefix('-')?.split_once('i')?;
+            Some((if place.is_empty() { "{}" } else { place }, false))
+        }
+        _ => None,
+    }
 }
 
 /// 명령 없이 셸을 띄우는 옵션(`-s`·`-i`)인가.
