@@ -249,8 +249,13 @@ describe('이 기기', () => {
     c.api.operatorState.mockImplementation(async () => { if (state === '실패') throw new Error('503'); return state; });
     render(<DevicesSettings />);
     fireEvent.click(await screen.findByTestId('device-register-again'));
+    // 앞의 등록이 보이지 않으면 옮겨진다고 약속하지 않는다.
+    expect(screen.getByRole('dialog').textContent).toContain('이미 지워졌으면 옮겨지지 않으니');
     fireEvent.click(screen.getByTestId('confirm-ok'));
-    expect((await screen.findByTestId(testId)).textContent).toContain(text);
+    const note = (await screen.findByTestId(testId)).textContent;
+    expect(note).toContain(text);
+    if (state !== 'revoked') expect(note).toContain('「내 다른 기기」');
+    expect(note?.includes('관리자에게 확인')).toBe(testId === 'device-unsure');
     expect(c.api.operatorState).toHaveBeenCalledWith('op-7');
     if (state !== 'active') expect(document.body.textContent).not.toContain('아직 접속할 수 있');
     expect(screen.queryByTestId('device-register-failed')).toBeNull();

@@ -252,7 +252,7 @@ function LocalCell({ row, entry, loginUnknown, loginLock, lockChecking, collapse
           {entry.source === 'operator' && entry.headerKeys.length > 0 && <span className="rounded-row border border-border px-1.5 text-fg-muted">{t('mcpServers.cell.headers')}</span>}
         </div>
         {entry.oauth && unknownPeers.length > 0 && (
-          <div className="mt-1 text-fg-subtle" data-testid={`mcp-cell-slot-note-${row.name}`}>
+          <div className="mt-1 break-keep text-fg-subtle" data-testid={`mcp-cell-slot-note-${row.name}`}>
             {t('mcpServers.slots.unknownNote', { hosts: unknownPeers.map((p) => p.label).join(' · '), name: row.name })}
           </div>
         )}

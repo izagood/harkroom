@@ -165,7 +165,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   /** 오래된 일이 방금 일처럼 읽히지 않게 날짜를 붙인다. */
   const datedNames = (d: OperatorView[]) => d.map((x) => {
     const at = view.cleared.find((c) => c.provider === tool && c.operatorId === x.id)?.at;
-    return at ? `${nameOf(x)}(${shortStampLabel(at, locale)})` : nameOf(x);
+    return at ? t('mcpLogin.dated', { name: nameOf(x), date: shortStampLabel(at, locale) }) : nameOf(x);
   }).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
   const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
@@ -190,7 +190,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
         <span>
           <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(off ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`)}</span>
           {login && state !== 'waiting' && <span className="text-fg-muted"> · {t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
-          {!cleared && !off && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { n: agents.length })}</span>}
+          {!cleared && !off && state !== 'unused' && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { n: agents.length })}</span>}
         </span>
         {error && <span role="alert" className="text-danger">{error}</span>}
         {state === 'ok' && again.length > 0 && (

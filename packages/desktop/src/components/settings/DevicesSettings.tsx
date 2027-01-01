@@ -285,6 +285,8 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   // 남의 것으로 알고 지울 수 있다.
   const hereChecking = localAvailable && local.kind === 'checking';
   const hereUnknown = localAvailable && (local.kind === 'unknown' || (local.kind === 'registered' && local.operatorId === null));
+  /** 목록 상자의 제목. 안내가 앞의 등록을 찾을 곳을 말할 때도 이 이름을 쓴다. */
+  const listName = t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers');
   /** 등록된 적 없는 것이 확실할 때만 묻지 않고 등록한다. 아니면 앞 등록이 바뀔 수 있어 먼저 묻는다. */
   const askOrRegister = () => { if (local.kind === 'none') void registerHere(); else setConfirmingAgain(true); };
   const registerFailed = !startFailed && (registerError !== null || (startupIssue?.kind === 'register' && !isRegistered));
@@ -324,11 +326,13 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { count: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
         </p>
       )}
-      {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
+      {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote', { list: listName })} />}
       {(done?.kind === 'gone' || done?.kind === 'unsure') && (
         <div role="status" data-testid={`device-${done.kind}`} className="mb-3.5 break-keep text-fg">
           <Mark kind="ok">{t('devices.registered', { name: done.name })}</Mark>
-          <p className="text-meta text-fg-muted">{t(done.kind === 'gone' ? 'devices.goneNote' : 'devices.unsureNote')}</p>
+          <p className="text-meta text-fg-muted">{done.kind === 'gone' ? t('devices.goneNote')
+            // 모든 기기를 보는 사람의 목록에 없으면 물어볼 곳이 없다.
+            : [t('devices.unsureNote', { list: listName }), seesAll ? null : t('devices.unsureAsk')].filter(Boolean).join(' ')}</p>
         </div>
       )}
 
@@ -377,7 +381,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       )}
       {list && !hereChecking && (
         <SettingBox
-          title={others.length > 0 ? `${t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
+          title={others.length > 0 ? `${listName} ${others.length}` : undefined}
           hint={`${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
         >
           {hereUnknown && others.length > 0 && <p data-testid="devices-maybe-here" className="px-3.5 py-3 text-fg">{t('devices.maybeHere')}</p>}
@@ -392,7 +396,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           title={t(isRegistered ? 'devices.again.title' : 'devices.register.title')}
           detail={(() => {
             if (!isRegistered) return t('devices.register.body');
-            const n = here ? assigned(here.id)?.length : undefined;
+            // 앞의 등록이 살아 있는 것을 볼 때만 옮겨진다고 말한다 — 이미 지워졌으면 서버가 옮기지 않는다.
+            if (!here) return t('devices.again.bodyUnseen');
+            const n = assigned(here.id)?.length;
             return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { count: n });
           })()}
           detailKind="note"
