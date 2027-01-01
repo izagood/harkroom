@@ -8234,6 +8234,9 @@ async fn a_short_word_about_merging_closes_unless_it_is_known() {
     for (body, want) in [
         ("@aw-bot 아직도 머지 권한 요청 오고 있어", "pushed"),
         ("@aw-bot 빨리 머지하자", "pushed"),
+        ("@aw-bot 이 스레드 PR 다 머지해", "pushed"),
+        ("머지 카드 떴는데 하지 마", "told_not"),
+        ("머지 권한 요청 왔는데 기다려", "told_not"),
         ("머지는 내 확인 후에", "told_not"),
         ("@aw-bot PR만 올려", "told_not"),
         ("이 작업 멈춰", "told_not"),
