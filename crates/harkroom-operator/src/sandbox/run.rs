@@ -114,9 +114,17 @@ pub enum What<'a> {
     Fixed(&'a [&'a str]),
 }
 
-/// 준비됐다고 알리고, 띄운 쪽의 답을 받은 뒤에만 물려받은 fd 를 닫고 명령으로 넘어간다. 답 없이 끊기면 끝낸다.
-/// 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 그 밖에 닫을 번호들이다.
-const ENTER: &str = r#"printf '\n' >&"$1" && read -r -u "$1" go && [ "$go" = go ] || exit 125
+/// 상자의 준비가 끝나기를 기다려 알리고, 띄운 쪽의 답을 받은 뒤에만 물려받은 fd 를 닫고 명령으로 넘어간다.
+/// 답 없이 끊기거나 준비가 끝나지 않으면 끝낸다. 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 그 밖에 닫을 번호들이다.
+///
+/// 준비가 끝난 것은 1번의 거르개로 안다. 10ms 씩 쉬며 [`READY_WAIT`] 보다 짧게 본다.
+const ENTER: &str = r#"for ((i = 0; ; i++)); do
+while read -r k v; do [ "$k" = Seccomp: ] && break; done </proc/1/status
+[ "$v" = 2 ] && break
+[ "$i" -lt 800 ] || exit 125
+read -r -t 0.01 -u "$1" go; [ $? -gt 128 ] || exit 125
+done
+printf '\n' >&"$1" && read -r -u "$1" go && [ "$go" = go ] || exit 125
 for f in $1 $2; do eval "exec $f<&-"; done; shift 2; exec "$@""#;
 
 /// 상자를 띄운다. 표준 출력과 오류는 관으로 받는다.
