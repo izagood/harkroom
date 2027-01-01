@@ -70,29 +70,69 @@ fn builtin_golden_loads() {
 
 #[cfg(unix)]
 #[test]
-fn scrub_removes_settings_files_and_links_but_not_folders() {
+fn scrub_removes_settings_files_and_links() {
     let ws = tmp();
     let outside = tmp();
     fs::write(outside.join("keep.json"), "{}").unwrap();
     let dot = ws.join(".claude");
-    fs::create_dir_all(dot.join("settings.local.json")).unwrap();
-    fs::write(dot.join("settings.local.json").join("x"), "1").unwrap();
+    fs::create_dir_all(&dot).unwrap();
     symlink(outside.join("keep.json"), dot.join("settings.json")).unwrap();
-    fs::write(dot.join("other.json"), "{}").unwrap();
-
-    let removed = scrub_workspace_settings(&ws);
-    assert_eq!(removed, vec![dot.join("settings.json")]);
-    assert!(fs::symlink_metadata(dot.join("settings.json")).is_err());
-    assert!(dot.join("settings.local.json/x").exists());
-    fs::remove_dir_all(dot.join("settings.local.json")).unwrap();
     fs::write(dot.join("settings.local.json"), "{}").unwrap();
+    fs::write(dot.join("other.json"), "{}").unwrap();
     assert_eq!(
-        scrub_workspace_settings(&ws),
-        vec![dot.join("settings.local.json")]
+        scrub_workspace_settings(&ws).unwrap(),
+        vec![dot.join("settings.json"), dot.join("settings.local.json")]
     );
+    assert!(fs::symlink_metadata(dot.join("settings.json")).is_err());
     assert!(dot.join("other.json").exists());
     // 링크 너머 파일은 그대로다.
     assert!(outside.join("keep.json").exists());
+}
+
+/// 설정 자리의 폴더는 자리를 비우되 안의 것은 남고, 먼저 옮겨 둔 것(빈 폴더여도)을 덮지 않는다.
+#[test]
+fn scrub_moves_folders_aside_without_overwriting() {
+    for name in ["settings.json", "settings.local.json"] {
+        let ws = tmp();
+        let dot = ws.join(".claude");
+        let at = dot.join(name);
+        for text in ["one", "two", "three"] {
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("x"), text).unwrap();
+            if text == "one" {
+                fs::create_dir(dot.join(format!("{name}.folder"))).unwrap();
+            }
+            assert_eq!(scrub_workspace_settings(&ws).unwrap(), vec![at.clone()]);
+            assert!(fs::symlink_metadata(&at).is_err());
+        }
+        let first = dot.join(format!("{name}.folder"));
+        assert_eq!(fs::read_dir(&first).unwrap().count(), 0, "덮지 않는다");
+        let mut kept: Vec<String> = fs::read_dir(&dot)
+            .unwrap()
+            .filter_map(|e| fs::read_to_string(e.unwrap().path().join("x")).ok())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["one", "three", "two"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scrub_fails_when_a_folder_cannot_be_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tmp();
+    let dot = ws.join(".claude");
+    fs::create_dir_all(dot.join("settings.json")).unwrap();
+    let mode = |m| fs::set_permissions(&dot, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // 뿌리 계정은 권한에 막히지 않는다.
+    let blocked = fs::write(dot.join("probe"), "").is_err();
+    let ran = scrub_workspace_settings(&ws);
+    mode(0o755);
+    if blocked {
+        assert!(ran.is_err());
+        assert!(dot.join("settings.json").is_dir());
+    }
 }
 
 #[cfg(unix)]
@@ -102,7 +142,10 @@ fn scrub_dot_claude_link_removes_only_the_link() {
     let home = tmp();
     fs::write(home.join("settings.json"), "{}").unwrap();
     symlink(&home, ws.join(".claude")).unwrap();
-    assert_eq!(scrub_workspace_settings(&ws), vec![ws.join(".claude")]);
+    assert_eq!(
+        scrub_workspace_settings(&ws).unwrap(),
+        vec![ws.join(".claude")]
+    );
     assert!(fs::symlink_metadata(ws.join(".claude")).is_err());
     assert!(home.join("settings.json").exists());
 }
@@ -110,9 +153,9 @@ fn scrub_dot_claude_link_removes_only_the_link() {
 #[test]
 fn scrub_nothing_when_missing_or_file() {
     let ws = tmp();
-    assert!(scrub_workspace_settings(&ws).is_empty());
+    assert!(scrub_workspace_settings(&ws).unwrap().is_empty());
     fs::write(ws.join(".claude"), "x").unwrap();
-    assert!(scrub_workspace_settings(&ws).is_empty());
+    assert!(scrub_workspace_settings(&ws).unwrap().is_empty());
     assert!(ws.join(".claude").is_file());
 }
 

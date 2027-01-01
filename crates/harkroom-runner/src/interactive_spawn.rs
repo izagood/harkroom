@@ -263,15 +263,15 @@ pub fn terminal_harness(def: AgentHarness, pick: Option<AgentHarness>) -> (Agent
 }
 
 /// 띄우기 직전의 작업 폴더 준비 — 폴더의 Claude Code 설정을 걷고(멘션 턴과 같다) 관문(신뢰·bypass)을 적는다.
-/// 이미 도는 턴에 붙을 때는 부르지 않는다.
+/// 이미 도는 턴에 붙을 때는 부르지 않는다. `Err` 면 띄우지 않는다.
 fn prepare_workspace(
     harness: AgentHarness,
     workspace_dir: &str,
     claude_dir: Option<&Path>,
     codex_home: Option<&Path>,
     home: &Path,
-) {
-    crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir));
+) -> Result<(), crate::skills_sync::FolderInTheWay> {
+    crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir))?;
     crate::workspace_trust::prepare_harness_gates(
         harness,
         workspace_dir,
@@ -279,6 +279,7 @@ fn prepare_workspace(
         codex_home,
         home,
     );
+    Ok(())
 }
 
 impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
@@ -611,9 +612,21 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             &c.me_id,
             &key,
             Path::new(&rec.workspace_dir),
-        );
-        if let Err(e) = kept {
-            eprintln!("[interactive] {e}");
+        )
+        .map_err(|e| (e.to_string(), e.notice()));
+        // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것은 아래에서 지운다.
+        let ready = kept.and_then(|()| {
+            prepare_workspace(
+                harness,
+                &rec.workspace_dir,
+                claude_dir.as_deref(),
+                codex_home.as_deref(),
+                &c.home,
+            )
+            .map_err(|e| (e.to_string(), e.notice()))
+        });
+        if let Err((why, notice)) = ready {
+            eprintln!("[interactive] {why}");
             self.finish(
                 control,
                 &key,
@@ -624,16 +637,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 &session,
             );
             self.interactive.remove(roster_id);
-            return Err(e.notice().to_string());
+            return Err(notice.to_string());
         }
-        // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것을 지운다.
-        prepare_workspace(
-            harness,
-            &rec.workspace_dir,
-            claude_dir.as_deref(),
-            codex_home.as_deref(),
-            &c.home,
-        );
         if harness == AgentHarness::Codex
             && let Some(h) = codex_home.as_deref()
             && crate::codex_rules::sweep_codex_rules(h).is_err()
@@ -996,11 +1001,43 @@ mod roster_tests {
             Some(&account),
             None,
             &d,
-        );
+        )
+        .unwrap();
         assert!(!ws.join(".claude/settings.json").exists());
         assert!(!ws.join(".claude/settings.local.json").exists());
         assert!(ws.join(".claude/skills").exists(), "스킬은 남긴다");
         assert!(account.join("settings.json").exists(), "계정 설정은 남긴다");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 설정 자리의 폴더를 못 옮기면 터미널도 띄우지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_folder_that_cannot_be_moved_stops_the_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("hk-int-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dot = d.join("ws/.claude");
+        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
+        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+        let run = || {
+            prepare_workspace(
+                AgentHarness::ClaudeCode,
+                &d.join("ws").to_string_lossy(),
+                Some(&d),
+                None,
+                &d,
+            )
+        };
+        mode(0o555);
+        let blocked = std::fs::write(dot.join("probe"), "").is_err();
+        let ran = run();
+        mode(0o755);
+        if blocked {
+            assert!(ran.is_err());
+            run().unwrap();
+            assert!(!dot.join("settings.json").exists());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -61,7 +61,7 @@ fn threads_do_not_overwrite_each_other_or_the_persons_folder() {
     assert_ne!(w1, w2);
     std::fs::write(w1.join("a.txt"), "one").unwrap();
     std::fs::write(w2.join("a.txt"), "two").unwrap();
-    crate::skills_sync::scrub_workspace_settings(&w1);
+    crate::skills_sync::scrub_workspace_settings(&w1).unwrap();
     let read = |d: &Path| std::fs::read_to_string(d.join("a.txt")).unwrap();
     assert_eq!((read(&w1), read(&w2)), ("one".into(), "two".into()));
     assert_eq!(read(&p), "사람이 고치는 중");
@@ -125,7 +125,7 @@ fn a_folder_git_cannot_split_is_used_as_is_and_its_settings_are_kept() {
     std::fs::write(&settings, "mine").unwrap();
     assert_eq!(resolve(&r, "c/t1", &p).unwrap(), p, "저장소가 아니다");
     keep(&r);
-    crate::skills_sync::scrub_workspace_settings(&p);
+    crate::skills_sync::scrub_workspace_settings(&p).unwrap();
     assert!(!settings.exists());
     std::fs::write(&settings, "mine2").unwrap();
     assert_eq!(resolve(&r, "c/t1", &p).unwrap(), p);

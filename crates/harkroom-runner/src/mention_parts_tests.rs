@@ -1081,6 +1081,52 @@ fn prepare_keeps_outside_settings_before_clearing_them() {
     }
 }
 
+/// 설정 자리의 폴더는 옮기고 띄운다. 못 옮기면 띄우지 않고 까닭을 말한다.
+#[cfg(unix)]
+#[test]
+fn prepare_moves_a_settings_folder_or_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+    for can_move in [true, false] {
+        let w = world(if can_move { "folder-ok" } else { "folder-fail" });
+        let store = SessionStore::new(w.root.join("sessions.json"));
+        let stale = PathBuf::from("/x");
+        let mut p = parts(&w, &store, &stale, false);
+        let person = w.root.join("person");
+        let dot = person.join(".claude");
+        // 스킬 자리는 미리 둔다 — 아래에서 `.claude` 를 쓰지 못하게 해도 스킬 준비와 섞이지 않는다.
+        std::fs::create_dir_all(dot.join("skills")).unwrap();
+        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
+        std::fs::write(dot.join("settings.json/x"), "mine").unwrap();
+        p.new_workspace_dir = person.to_string_lossy().into_owned();
+        p.workspace_base_dir = w.root.join("state/workspaces");
+        p.list_skills = Some(Box::new(|| Ok(vec![])));
+        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+        if !can_move {
+            mode(0o555);
+            if std::fs::write(dot.join("probe"), "").is_ok() {
+                continue; // 뿌리 계정은 권한에 막히지 않는다.
+            }
+        }
+
+        let ran = p.prepare(&target(), None, true, "t-1");
+        mode(0o755);
+
+        assert_eq!(ran.is_ok(), can_move);
+        assert_eq!(dot.join("settings.json").exists(), !can_move);
+        if let Err(e) = &ran {
+            assert!(
+                e.message.contains("다른 이름으로 옮기지 못해")
+                    || e.message.contains("디스크가 가득 차"),
+                "{}",
+                e.message
+            );
+        } else {
+            let moved = std::fs::read_to_string(dot.join("settings.json.folder/x")).unwrap();
+            assert_eq!(moved, "mine");
+        }
+    }
+}
+
 /// lane 판 경고는 그 멘션의 채널·스레드 앵커로 진행 줄 하나가 된다(정본 `harkroom.progress(channelId, notice.slice(0,
 /// BODY_LIMIT), anchor)`). 올리기가 실패해도 던지지 않는다 — 턴은 간다. 길이 없으면 아무것도 하지 않는다.
 #[test]
