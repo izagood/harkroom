@@ -2,6 +2,10 @@ name: 기능 제안
 description: 새 기능이나 개선을 제안한다
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        You can write this request in English or Korean. 한국어나 영어로 쓰면 된다.
   - type: textarea
     id: problem
     attributes:

@@ -9,8 +9,8 @@
 //! - 스레드 폴더·세션 기록은 오퍼레이터가 지우지 않는다(TS 는 `rm -rf`). 러너에게 맡기는 것은 서비스(`service.rs`)다.
 //! - 브랜치 지우기·`merge-base` 에 넘기는 sha 는 40자 16진수만, 브랜치 이름은 `-` 로 시작하지 않는 것만 받는다.
 use super::scan::{
-    ScanDeps, candidate_path_ok, git_env, has_runnable_git_config, is_within,
-    parse_worktree_porcelain, repo_of_worktree,
+    BOX_FAILED, ScanDeps, candidate_path_ok, git_env, has_runnable_git_config, is_within,
+    repo_of_worktree,
 };
 use super::{
     BlockReason, CleanupItem, CleanupKind, CleanupPorts, normalize_cleanup_path,
@@ -46,6 +46,7 @@ pub struct GitPorts {
 }
 
 impl GitPorts {
+    /// 지우는 호출. 읽기는 [`ScanDeps::read`] 다.
     fn git(&self, a: &[&str]) -> crate::local_merge::ExecResult {
         (self.deps.exec)(
             &self.deps.git_path,
@@ -60,13 +61,16 @@ impl GitPorts {
         if pr_head == Some(head) {
             return true;
         }
-        let r = self.git(&["-C", &item.path, "branch", "-r", "--contains", head]);
+        let r = self
+            .deps
+            .read(&item.path, &["branch", "-r", "--contains", head]);
         if r.code == 0 && !r.stdout.trim().is_empty() {
             return true;
         }
         if let Some(ph) = pr_head.filter(|s| sha_ok(s)) {
             return self
-                .git(&["-C", &item.path, "merge-base", "--is-ancestor", head, ph])
+                .deps
+                .read(&item.path, &["merge-base", "--is-ancestor", head, ph])
                 .code
                 == 0;
         }
@@ -103,11 +107,9 @@ impl GitPorts {
         if !repo.starts_with('/') {
             return Err("저장소 경로가 절대 경로가 아니다".into());
         }
-        let r = self.git(&["-C", repo, "worktree", "list", "--porcelain"]);
-        if r.code != 0 {
+        let Some(list) = self.deps.worktrees(repo) else {
             return Err("git worktree list 실패".into());
-        }
-        let list = parse_worktree_porcelain(&r.stdout);
+        };
         let Some(main) = list.first() else {
             return Err("git 목록이 비었다".into());
         };
@@ -143,22 +145,28 @@ impl CleanupPorts for GitPorts {
             return Some(BlockReason::Uncommitted);
         }
         // `--untracked-files=all`: 저장소 설정 `status.showUntrackedFiles=no` 여도 untracked 를 본다(security n3).
-        let st = self.git(&[
-            "-C",
+        let st = self.deps.read(
             &item.path,
-            "status",
-            // 서브모듈 안으로 들어가지 않는다(그 저장소의 설정은 검사 밖이다). `worktree remove` 는 서브모듈이 든 worktree 를 원래 거절한다.
-            "--ignore-submodules=all",
-            "--porcelain",
-            "--untracked-files=all",
-        ]);
+            &[
+                "status",
+                // 서브모듈 안으로 들어가지 않는다(그 저장소의 설정은 검사 밖이다). `worktree remove` 는 서브모듈이 든 worktree 를 원래 거절한다.
+                "--ignore-submodules=all",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
+        );
         if st.code != 0 || !st.stdout.trim().is_empty() {
             return Some(BlockReason::Uncommitted);
         }
         // HEAD·브랜치는 지금 다시 읽는다 — 원장 값은 스캔 때 것이다.
-        let head = self.git(&["-C", &item.path, "rev-parse", "HEAD"]);
+        let head = self.deps.read(&item.path, &["rev-parse", "HEAD"]);
         let head = head.stdout.trim().to_string();
-        let b = self.git(&["-C", &item.path, "symbolic-ref", "-q", "--short", "HEAD"]);
+        let b = self
+            .deps
+            .read(&item.path, &["symbolic-ref", "-q", "--short", "HEAD"]);
+        if b.code == BOX_FAILED {
+            return Some(BlockReason::Unpushed);
+        }
         let branch = (b.code == 0)
             .then(|| b.stdout.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -220,7 +228,7 @@ impl CleanupPorts for GitPorts {
         }
         remove_rebuildable(Path::new(root), &|name, symlink| {
             // 올려 둔 파일이 하나도 없어야 한다(심링크 자체가 올라가 있어도 안 된다).
-            let tracked = self.git(&["-C", root, "ls-files", "--", name]);
+            let tracked = self.deps.read(root, &["ls-files", "--", name]);
             if tracked.code != 0 || !tracked.stdout.trim().is_empty() {
                 return false;
             }
@@ -228,7 +236,8 @@ impl CleanupPorts for GitPorts {
                 return true;
             }
             // 폴더는 그 저장소가 무시하는 것이어야 한다.
-            self.git(&["-C", root, "check-ignore", "-q", "--", name])
+            self.deps
+                .read(root, &["check-ignore", "-q", "--", name])
                 .code
                 == 0
         })

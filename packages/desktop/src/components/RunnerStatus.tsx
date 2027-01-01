@@ -79,7 +79,7 @@ const TONE: Record<RunnerStatus, string> = {
 /**
  * **어떤 상태가 사유를 글자로 받는가.**
  *
- * ## 이 판정이 여기 있는 이유 (`docs/desktop-rail.html` 3단계)
+ * ## 이 판정이 여기 있는 이유 (레일 개편 3단계)
  *
  * `RunnerStatusDot`(사이드바의 네모난 점)이 이 목록을 들고 있었고, 3단계가 에이전트 칸을
  * 얼굴 그리드로 바꾸면서 그 컴포넌트의 마지막 호출자가 사라져 **함께 지웠다**. 목록은
@@ -119,7 +119,7 @@ export function RunnerStatusLine({ state }: { state: RunnerState | undefined }) 
 }
 
 /*
- * **`RunnerStatusDot` 이 여기 있었다** — 지웠다(`docs/desktop-rail.html` 3단계).
+ * **`RunnerStatusDot` 이 여기 있었다** — 지웠다(레일 개편 3단계).
  *
  * 사이드바 목록 한 줄 안의 네모난 점 + `!` 였고, 마지막 호출자는 에이전트 칸의 목록이었다.
  * 3단계가 그 칸을 얼굴 그리드로 바꾸면서 러너 상태를 말하는 것이 **아바타 하나**가 됐다

@@ -69,7 +69,7 @@ pub const KIND_WAKE_CAUSE_SAME: &str = "wake.cause_same";
 /// 하네스가 돌기 전에 끝난 턴도 임대마다 하네스를 남긴다 — 옛 러너(칸 없음)는 줄을 남기지 않는다. [`turn_harness`].
 pub const KIND_TURN_HARNESS: &str = "turn.harness";
 
-/// 턴 임대의 자격 칸(`secret_turn_lease.credential_id`)이 **비게 되는 길**(X0, 자격 설계 최종판 §2 E1~E5) — 길마다 한 줄.
+/// 턴 임대의 자격 칸(`secret_turn_lease.credential_id`)이 **비게 되는 길**(X0, E1~E5) — 길마다 한 줄.
 /// `ref_id` 는 임대 id(모르면 없음), `detail.cause` 는 [`LeaseGap`] 코드, `detail.sub` 는 그 안의 갈래(코드뿐). 값·이름은 싣지 않는다.
 /// 답은 바꾸지 않는다 — 셈만 한다. E6(기동 답과 임대 값 불일치)은 [`KIND_STARTUP_PICK`] 과 임대를 이어 세어 낸다.
 pub const KIND_LEASE_CREDENTIAL_GAP: &str = "lease.credential_gap";

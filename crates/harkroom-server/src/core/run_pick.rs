@@ -108,6 +108,16 @@ pub struct TurnPick {
     pub required: bool,
 }
 
+impl TurnPick {
+    /// 지정한 줄만 본 선호.
+    pub fn as_pref(&self) -> super::cred_tier::Pref {
+        super::cred_tier::Pref {
+            credential_id: self.credential_id.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// 그 부름의 깨움이 아직 열려 있나 — 닫히면 그 턴은 끝났다.
 macro_rules! open_wake {
     ($cause:literal) => {

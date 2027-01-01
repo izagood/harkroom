@@ -449,7 +449,7 @@ impl ServerState {
     }
 
     /// `operatorShutdown` 요청의 끝을 배선한다(한 번만). `serve` 가 건다 — 부르면 accept 를 멈추고 오퍼레이터를 내린다.
-    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다(설계 §7 #7). 유닉스에서도 같은 요청이
+    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다. 유닉스에서도 같은 요청이
     /// 되지만 지금 앱은 그대로 SIGTERM 을 쓴다.
     pub fn set_shutdown_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
         let _ = self.shutdown_hook.set(hook);
@@ -1545,7 +1545,7 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                         }
                     }
                     // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
-                    // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
+                    // 이 분기를 지나지 않는다(러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
                     // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
                     Ok((id, ty, _)) if ty == "operatorShutdown" => {
                         match state.shutdown_hook.get() {
@@ -1744,7 +1744,7 @@ fn account_request_alias_any(ty: &str) -> bool {
 /// 옮긴다. 하네스별 `claude*`·`codexPool*` 요청이 몸통이고(옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다),
 /// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
 pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
-    use harkroom_accounts::AccountHarness::{Claude, Codex, Kilo, Omp, Opencode, Pi};
+    use harkroom_accounts::AccountHarness::{Claude, Codex, Grok, Kilo, Omp, Opencode, Pi};
     let verb = ty.strip_prefix("accounts")?;
     let harness = payload?.get("harness")?.as_str()?;
     let harness = harkroom_accounts::AccountHarness::parse(harness)?;
@@ -1768,13 +1768,13 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Codex, "PoolRemove") => "codexPoolRemove",
         (Codex, "Usage") => "codexAccountsProviderUsage",
         // H11c — 등록부의 나머지(터미널 로그인·사용량 모름). 사용량(`Usage`)·코드 붙여넣기는 없다.
-        (Opencode | Kilo | Pi | Omp, "List") => "harnessPoolsList",
-        (Opencode | Kilo | Pi | Omp, "Configure") => "harnessPoolsConfigure",
-        (Opencode | Kilo | Pi | Omp, "LoginStart") => "harnessPoolLoginStart",
-        (Opencode | Kilo | Pi | Omp, "LoginCancel") => "harnessPoolLoginCancel",
-        (Opencode | Kilo | Pi | Omp, "Move") => "harnessPoolMove",
-        (Opencode | Kilo | Pi | Omp, "Remove") => "harnessPoolAccountRemove",
-        (Opencode | Kilo | Pi | Omp, "PoolRemove") => "harnessPoolRemove",
+        (Opencode | Kilo | Pi | Omp | Grok, "List") => "harnessPoolsList",
+        (Opencode | Kilo | Pi | Omp | Grok, "Configure") => "harnessPoolsConfigure",
+        (Opencode | Kilo | Pi | Omp | Grok, "LoginStart") => "harnessPoolLoginStart",
+        (Opencode | Kilo | Pi | Omp | Grok, "LoginCancel") => "harnessPoolLoginCancel",
+        (Opencode | Kilo | Pi | Omp | Grok, "Move") => "harnessPoolMove",
+        (Opencode | Kilo | Pi | Omp | Grok, "Remove") => "harnessPoolAccountRemove",
+        (Opencode | Kilo | Pi | Omp | Grok, "PoolRemove") => "harnessPoolRemove",
         _ => return None,
     })
 }

@@ -1,4 +1,5 @@
-//! 셸 명령을 가두어 돌리는 상자(리눅스, `bwrap`). **아직 어느 턴도 이것을 쓰지 않는다** — 표를 만드는 쪽이 연결돼 있지 않다.
+//! 셸 명령을 가두어 돌리는 상자(리눅스, `bwrap`). **아직 어느 턴도 이것을 쓰지 않는다** — 표를 만드는 쪽이 연결돼 있지 않다. 읽기용 git 은
+//! 이 기기에서 샌드박스를 쓴 적이 있을 때만 여기서 돈다([`harkroom_os::boxes::used`]).
 //!
 //! ```text
 //! 하네스의 셸 ── 표 번호만 ──▶ 도우미(턴마다 하나) ──▶ bwrap ──▶ 명령
@@ -15,6 +16,7 @@
 //! | `plan.rs` | 상자에 무엇이 보이나 |
 //! | `guard.rs` | 작업 폴더의 보호 이름과 git 설정을 쓰기 금지로 묶고, 막느라 만든 빈 자리를 치운다 |
 //! | `place.rs` | 그 장부를 두는 곳. OS 사용자마다 하나 |
+//! | `git.rs` | 에이전트가 쓰는 저장소를 읽는 git. 네트워크 없이, 읽기로만 |
 //! | `limits.rs` | 상자 하나와 상자 전체가 쓰는 메모리·작업 수의 상한(systemd scope) |
 //! | `filter.rs` | 시스템 콜 거르기(유닉스 소켓, 커널 열쇠 묶음 등) |
 //!
@@ -30,6 +32,8 @@ pub mod tickets;
 pub mod client;
 #[cfg(target_os = "linux")]
 mod filter;
+#[cfg(target_os = "linux")]
+pub mod git;
 #[cfg(target_os = "linux")]
 mod guard;
 #[cfg(target_os = "linux")]
@@ -47,15 +51,12 @@ pub mod run;
 /// 쪽이 쓴다.
 #[cfg(target_os = "linux")]
 pub fn home_and_books() -> Option<crate::turn_mix::Homes> {
-    let env = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
-    let account = place::home().or_else(|| {
-        place::home_after_name(&env("USER").or_else(|| env("LOGNAME")).unwrap_or_default())
-    });
-    let sure = account.is_some();
-    let home = account.or_else(|| std::fs::canonicalize(std::env::var_os("HOME")?).ok())?;
-    let books = place::books_in(&home);
+    let (home, sure) = harkroom_os::boxes::find_home()?;
+    let books = harkroom_os::boxes::books_in(&home);
     Some(crate::turn_mix::Homes { home, books, sure })
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod git_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

@@ -1,5 +1,5 @@
 /**
- * 서버 ↔ 오퍼레이터 채널(`GET /operator`, WS)의 **말의 정의** — 스펙 2026-09-20 §4.
+ * 서버 ↔ 오퍼레이터 채널(`GET /operator`, WS)의 **말의 정의**.
  *
  * 오퍼레이터가 outbound 로 걸고(포트를 열지 않는다), 프레임은 JSON 한 개씩이며, 러너에
  * 관한 것은 전부 `runnerId` 로 다중화한다. 이 모듈은 Node 의존이 없는 순수 타입이다 —
@@ -23,7 +23,7 @@ export interface RunnerAnnounce { agentId: string; runnerId: string; pid: number
 
 /**
  * 서버가 배정과 함께 내려주는 에이전트 정의. **머신 값은 여기 없다** — 실제 작업 디렉터리·계정
- * 풀은 오퍼레이터 로컬 설정(`operator.json`)이 준다(스펙 §3 능력). `workingDirDefault` 는
+ * 풀은 오퍼레이터 로컬 설정(`operator.json`)이 준다. `workingDirDefault` 는
  * 로컬 설정이 비었을 때의 기본값이다.
  */
 export interface AgentDefinition {

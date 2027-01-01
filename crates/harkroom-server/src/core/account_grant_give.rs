@@ -802,7 +802,7 @@ pub async fn put_grants(
         detail.insert("limits".into(), limits.clone().unwrap_or(Value::Null));
         detail.insert("delegateDepth".into(), json!(delegate_depth));
         detail.insert("writeNeedsHumanCause".into(), json!(after_wnh));
-        // 무기한 쓰기를 감사 한 줄로 셀 수 있게(security 설계 5). TS 는 `expiresAt === null` — 칸 없음은 아니다.
+        // 무기한 쓰기를 감사 한 줄로 셀 수 있게. TS 는 `expiresAt === null` — 칸 없음은 아니다.
         let writes = limits
             .as_ref()
             .and_then(|l| l.get("methods"))

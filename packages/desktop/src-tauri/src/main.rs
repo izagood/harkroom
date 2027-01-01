@@ -16,6 +16,7 @@ mod daemon_client;
 mod local_door;
 mod external_link;
 mod fda_probe;
+mod idle_update;
 mod login_item;
 mod login_path;
 mod mcp_login_callback;
@@ -702,7 +703,7 @@ async fn harness_accounts_request(
     .await
 }
 
-// 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력). 웹뷰가 넘기는 것은 서버 URL·에이전트 id·
+// 오퍼레이터 로컬 설정. 웹뷰가 넘기는 것은 서버 URL·에이전트 id·
 // 작업 디렉터리 문자열뿐이고 파일은 데몬이 쓴다 — `runnerShellScope.test.ts` 의 경계 그대로.
 #[tauri::command]
 async fn operator_register(
@@ -1226,6 +1227,7 @@ fn main() {
         .manage(attachment_save::SavedFiles::default())
         // 채널(Stable/Ludicrous)을 고르는 확인·설치. 엔드포인트는 JS 가 못 바꿔서 Rust 명령이다(`update_channel.rs`).
         .manage(update_channel::PendingUpdate::default())
+        .manage(idle_update::Downloaded::default())
         .manage(mcp_login_callback::Callbacks::default())
         .manage(daemon_client::DaemonState::new())
         // 알림 클릭을 받는 델리게이트를 세운다(`notification::install`). **기동 때 한 번**
@@ -1240,6 +1242,7 @@ fn main() {
             notification::install(app.handle());
             pinch_zoom::install(app.handle());
             update_channel::spawn_probe(app.handle());
+            idle_update::spawn_tick(app.handle());
             // 격리 C 옮기기(P7): 커뮤니티마다 모드로 처음 뜨면 옛 자리 커뮤니티를 색인에 `legacy` 로 적는다(이동 0).
             // 실패해도 앱은 뜬다 — 그때는 옛 자리를 몰라 새 뿌리를 쓴다. 끄는 스위치(`=0`)는 Node 오퍼레이터와 함께 걷었다(P2).
             if let Ok(dir) = tauri::Manager::path(app).app_data_dir() {
@@ -1314,6 +1317,10 @@ fn main() {
             operator_cli_path,
             update_channel::app_update_check,
             update_channel::app_update_install,
+            idle_update::idle_update_state,
+            idle_update::idle_update_download,
+            idle_update::idle_update_apply,
+            idle_update::idle_update_discard,
             concealed_clipboard::clipboard_write_concealed,
             scroll_sync::scroll_sync_read,
             scroll_sync::scroll_sync_log,
@@ -1371,7 +1378,8 @@ fn main() {
             // 업데이트·「다시 시작」으로 끝난다 — 새 앱이 앞으로 올 수 있게 표지를 남긴다(`restart_front.rs`).
             #[cfg(target_os = "macos")]
             tauri::RunEvent::ExitRequested { code: Some(tauri::RESTART_EXIT_CODE), .. } => {
-                if let Ok(dir) = _app.path().app_data_dir() {
+                // 쓰지 않을 때의 자동 업데이트는 앞으로 나오지 않는다(`idle_update.rs`).
+                if let Some(dir) = _app.path().app_data_dir().ok().filter(|d| !idle_update::is_quiet(d)) {
                     restart_front::mark(&dir);
                 }
             }
@@ -1433,7 +1441,7 @@ mod tests {
             pgid,
             own_pgid(),
             "자식의 PGID({pgid})가 이 테스트 프로세스의 PGID({})와 같다 — \
-             setsid 가 빠졌거나 깨졌다는 뜻이다. 이것이 §5(앱 종료와 러너 생존이 무관하다)가 \
+             setsid 가 빠졌거나 깨졌다는 뜻이다. 이것이 「앱 종료와 러너 생존이 무관하다」가 \
              다시 우연이 되는 그 실패다.",
             own_pgid()
         );

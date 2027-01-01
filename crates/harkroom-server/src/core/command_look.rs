@@ -10,7 +10,7 @@
 //! - `needs`(없어도 된다)는 명령에 필요한 것의 갈래와 수다([`Needs`]). 있으면 새 판정기라면 무엇을 했을지를 어림해 [`KIND_JUDGE`] 한 줄을 **더**
 //!   적는다. 위의 두 줄은 그대로다. 읽지 못하는 꼴이면 그 줄만 없다.
 //! - 스위치 [`switches::COMMAND_LOOK`](기본 꺼짐)이 `on` 일 때만 적는다. 꺼져 있으면 오퍼레이터가 10분 안에 보내기를 멈추고, 받은 것도 적지 않는다.
-//! - 읽는 법은 `docs/work-model.md`.
+//! - 켜고 끄는 법은 `docs/work-model.md`. 줄 수는 [`KIND_LOOK`] 은 행으로, [`KIND_LOOK_REST`] 는 `value` 의 합으로 센다.
 use super::grant_reads::through_operator;
 use super::hard_to_undo::{TABLE_JSON, table};
 use super::measure::{self, Event};

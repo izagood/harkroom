@@ -24,6 +24,7 @@ import { BootNotice, type BootWait } from './components/BootNotice';
 import { guardedLeave } from './components/settings/pendingEdits';
 import type { SectionId } from './components/settings/sections';
 import { nowT } from './i18n/useT';
+import { startIdleUpdate } from './lib/idleUpdate';
 import { forgetPlaces, lastChannelScope } from './lib/prefs';
 
 /**
@@ -99,6 +100,8 @@ export default function App() {
    * 그동안 창이 무방비다.
    */
   useFileDropGuard();
+  // 쓰지 않을 때 자동 업데이트. 마지막으로 손댄 때는 모든 화면에서 재야 해서 여기다.
+  useEffect(startIdleUpdate, []);
   const [phase, setPhase] = useState<'boot' | 'connect' | 'ready'>('boot');
   // 설정은 세션 상태(phase)가 아니라 뷰다 — 그래서 별도 상태로 둔다.
   const [connectError, setConnectError] = useState<string | null>(null);

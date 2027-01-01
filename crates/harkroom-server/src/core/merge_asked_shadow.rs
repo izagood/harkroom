@@ -9,7 +9,7 @@
 //! - 계획 단계 카드의 답으로 담당이 깬 턴은 둘 다 근거로 치지 않는다(`step_answer`). 그 턴이 올린 head 도 `pushed` 로 세지 않는다.
 //! - 닫혀도 `pushed`·`named` 는 읽은 만큼 적는다 — 위임장이 없어 닫힌 것 가운데 몇 건이 근거가 있었는지 센다.
 //! - 자동화가 시작한 턴에는 일이 없어 닫힌다. 따로 세도록 `automation` 을 적는다.
-//! - 기록에는 id 와 갈래만 싣는다 — 저장소·브랜치·글은 싣지 않는다. 읽는 법은 `docs/work-model.md`.
+//! - 기록에는 id 와 갈래만 싣는다 — 저장소·브랜치·글은 싣지 않는다.
 use super::auth_work_shadow::{LEASE_SQL, MergeFacts, Seen, reach, recorded};
 use super::merge_approval_peek::repo_scope;
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ const PUSHED_SQL: &str = "select \
         coalesce(bool_or(not p.ours), false) \
        from (select w.head_sha, coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) as ours, \
                     exists (select 1 from secret_turn_lease l join wake k on k.account_id = l.agent_id and k.message_id = l.cause_message_id \
-                             where l.id = w.lease_id and k.origin = 'ask_step' and k.state <> 'canceled') as step \
+                             where l.id = w.lease_id and k.origin = 'ask_step') as step \
                from auth_work r join work_push w on w.scope = $2 and w.branch = $3 where r.id = $1::uuid) p";
 
 /// 뿌리 `$1` 의 스레드에서 같은 사람이 시킨, 멈추지 않은 일들의 글 — 고치거나 지운 글은 뺀다.
