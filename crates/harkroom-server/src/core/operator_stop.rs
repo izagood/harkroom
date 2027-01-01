@@ -217,7 +217,7 @@ pub async fn list_agents(
 
 /// `POST /accounts/agents/{id}/stop` — TS `requestAgentStop` + 감사 `agent.stop.requested` + 그 에이전트가 도는 기기 전부에 `unassign{drain}`
 /// (배정 기기, 문지기 켬이면 허용 표에 유효한 기기까지 — MO5).
-/// 배정 행은 남긴다(되돌리면 같은 곳에 다시 민다).
+/// 배정 행은 남긴다(되돌리면 같은 곳에 다시 민다). 신호를 보내기 전에 되돌렸으면 보내지 않는다.
 pub async fn stop(
     State(core): State<Arc<OperatorCore>>,
     Path(agent_id): Path<String>,
@@ -262,12 +262,9 @@ pub async fn stop(
         },
     )
     .await;
-    for op in db!(devices_of(&core.pool, &agent_id).await) {
-        core.hub.send(
-            &op,
-            &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-        );
-    }
+    let devices = db!(devices_of(&core.pool, &agent_id).await);
+    // 정의 보내기와 한 차례로 — 그 사이 되돌렸으면 쉬는지를 다시 읽어 거두지 않는다.
+    super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &devices).await;
     json_text(view)
 }
 

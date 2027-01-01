@@ -1167,6 +1167,55 @@ async fn resting_meanwhile_wins_over_a_definition_push() {
     assert!(!synced["agentIds"].as_array().unwrap().contains(&json!(bot)));
 }
 
+/// 쉬게 하기가 표지를 커밋하고 신호를 보내기 전에 사람이 되돌리면 기기에 마지막으로 닿는 것은 정의다. 되돌리지 않으면 거둔다.
+#[tokio::test]
+async fn undo_meanwhile_wins_over_a_rest() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let bot = &w.agents[0];
+    let (mut w1, _) = hello(&w.base, &w.ops[0].1).await;
+    let (mut w2, _) = hello(&w.base, &w.ops[1].1).await;
+    // 쉬게 하기의 감사만 세운다 — 표지를 커밋한 뒤, 신호를 보내기 전이다.
+    for sql in [
+        "create function hold_rest() returns trigger language plpgsql as \
+         $$ begin perform pg_advisory_xact_lock(4343); return new; end $$",
+        "create trigger hold_rest before insert on audit_log for each row \
+         when (new.action = 'agent.stop.requested') execute function hold_rest()",
+    ] {
+        run(pool, sql, &[]).await;
+    }
+    const HELD: &str = "select exists (select 1 from pg_locks where not granted and locktype = $1 \
+          and database = (select oid from pg_database where datname = current_database()))";
+
+    for (undo, want) in [(true, "assign"), (false, "unassign")] {
+        let hold = lock(pool, "select pg_advisory_xact_lock(4343)").await;
+        let (base, sess) = (w.base.clone(), w.sess.clone());
+        let path = format!("/accounts/agents/{bot}/stop");
+        let rest =
+            tokio::spawn(async move { req(&base, Method::POST, &path, Some(&sess), "").await });
+        wait_true(pool, HELD, "advisory").await;
+        if undo {
+            let path = format!("/accounts/agents/{bot}/stop/undo");
+            let (s, b) = req(&w.base, Method::POST, &path, Some(&w.sess), "").await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            assert_eq!(b["stopRequestedAt"], Value::Null, "{b}");
+        }
+        hold.rollback().await.unwrap();
+        let (s, b) = rest.await.unwrap();
+        assert_eq!(s, StatusCode::OK, "{b}");
+        for (name, ws) in [("배정된 기기", &mut w1), ("더한 기기", &mut w2)] {
+            let f = quiet(ws).await;
+            let last = f.iter().rev().find(|x| x["agentId"] == json!(bot));
+            let last = last.unwrap_or_else(|| panic!("{name}: 아무것도 안 옴"));
+            assert_eq!(last["type"], json!(want), "{name}, 되돌림 {undo}: {f:?}");
+            if !undo {
+                assert_eq!(last["drain"], json!(true), "도는 턴은 마친다");
+            }
+        }
+    }
+}
+
 /// 정의를 보낸 뒤의 읽기가 한 번 실패해도 묶음 끝은 나간다. 다시 해 보는 사이 기기가 다시 붙었으면 옛 묶음을 새 연결에 보내지 않는다.
 #[tokio::test]
 async fn resync_retries_reads_after_the_definitions() {
