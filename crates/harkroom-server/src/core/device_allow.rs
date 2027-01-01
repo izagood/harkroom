@@ -549,7 +549,13 @@ pub async fn add_judged_harness(
     if let Some(device_gate) = gate {
         if let Some(cred) = credential {
             match super::exec_credential::allow_add_in_harness(
-                &mut tx, by, agent, cred, true, grant,
+                &mut tx,
+                by,
+                agent,
+                cred,
+                true,
+                grant,
+                (by, grant != KeyGrant::Denied),
             )
             .await?
             {

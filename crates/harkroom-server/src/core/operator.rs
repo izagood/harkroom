@@ -230,6 +230,8 @@ fn spawn_revoke_watch(core: Arc<OperatorCore>) {
             };
             for id in ids {
                 if revoked(&core.pool, &id).await == Some(true) {
+                    // 누가 거뒀는지는 이벤트에 없다 — 이름은 멈춤 줄에 적힐 뿐이라 비운다.
+                    super::mcp_login_hand::stop_device(&id, "");
                     core.hub.disconnect(&id, 4401, "operator revoked");
                 }
             }
