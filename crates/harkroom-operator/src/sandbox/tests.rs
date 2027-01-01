@@ -747,7 +747,11 @@ fn the_helper_runs_a_ticket_and_refuses_everything_else() {
     h.input.shutdown(std::net::Shutdown::Both).unwrap();
     assert_eq!(h.done.join().unwrap(), Ok(()));
     assert!(!h.socket.exists());
-    assert_eq!(r.books(), ["all", "version"], "도우미의 표시가 남지 않는다");
+    assert_eq!(
+        r.books(),
+        ["all", crate::turn_mix::BOXED_FILE, "version"],
+        "작업 폴더의 표시는 남지 않고, 안의 턴이 시작했다는 것만 남는다"
+    );
     assert_eq!(
         client::run(GOOD, &h.socket, &mut out, &mut err),
         client::FAILED
@@ -816,6 +820,7 @@ fn every_helper_of_this_user_keeps_its_books_in_one_place() {
             .clone())),
         Err("bad_setup")
     );
+    assert!(!r.state.join(crate::turn_mix::BOXED_FILE).exists());
 }
 
 #[test]
