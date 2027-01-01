@@ -6,6 +6,9 @@
  * 위를 읽던 사람이 자기가 하지 않은 일로 끌려 내려갔다(designer n3).
  *
  * 레이아웃 스텁은 `prependKeepsPlace.test.tsx` 와 같다(가상 창 + 바닥 표식).
+ *
+ * 시계는 시험이 돌린다. 굴리기가 멈추고 150ms 뒤 앱이 위치를 1px 옮겼다 되돌리는데(`lib/scrollResync.ts`),
+ * 진짜 시계로는 느린 기기에서 그 사이를 재어 바닥인데도 1 이 나왔다.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, act } from '@testing-library/react';
@@ -17,6 +20,7 @@ import { setEagerMessageToolbar } from '../src/components/MessageItem';
 import { acc, chan, msg, scheduledApiStub } from './helpers/fakeApi';
 import { ROW_ESTIMATE_PX } from '../src/components/MessageRows';
 import { beginSend, markOwnSend } from '../src/lib/ownSends';
+import { SCROLL_IDLE_MS } from '../src/lib/scrollResync';
 import type { MessageRow } from '@harkroom/shared';
 
 const ROW_H = ROW_ESTIMATE_PX;
@@ -75,10 +79,12 @@ function uninstallLayout() {
 }
 
 const scrollBox = () => screen.getByTestId('channel-scroll');
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const flush = () => advance(0);
 const bottomGap = () => { const el = scrollBox(); return el.scrollHeight - el.scrollTop - el.clientHeight; };
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] });
   installLayout();
   usePrefsStore.getState().setLocale('ko');
   setController({ send: vi.fn(async () => undefined), openThread: vi.fn(), loadOlder: vi.fn(async () => undefined), api: scheduledApiStub() } as unknown as Controller);
@@ -94,6 +100,7 @@ afterEach(() => {
   uninstallLayout();
   setEagerMessageToolbar(true);
   usePrefsStore.getState().setLocale('system');
+  vi.useRealTimers();
 });
 
 /** 채널을 열고 **위를 읽는 중**으로 세운다. */
@@ -114,6 +121,17 @@ async function openReadingUp() {
   return r;
 }
 
+/** 내려간 직후 바닥이고, 멈춘 뒤 맞추기의 1px 이 지나간 다음에도 바닥이다. */
+async function expectFollowed() {
+  await flush();
+  expect(bottomGap()).toBe(0);
+  await advance(SCROLL_IDLE_MS);
+  // 맞추기가 실제로 돌았다 — 아래의 0 이 「아직 안 돌아서」가 아니다.
+  expect(bottomGap()).toBe(1);
+  await advance(1_000);
+  expect(bottomGap()).toBe(0);
+}
+
 const arrives = (id: string) => act(() => { useAppStore.getState().upsertMessages('c1', [msg(id, 'c1', 2000, '내 이름으로', 'u1')]); });
 
 describe('내 글 따라가기는 이 기기에서 보낸 것만', () => {
@@ -132,15 +150,13 @@ describe('내 글 따라가기는 이 기기에서 보낸 것만', () => {
     await openReadingUp();
     act(() => { const s = useAppStore.getState(); s.set(markOwnSend({ ownSendIds: s.ownSendIds, sendsInFlight: s.sendsInFlight }, 'mine1')); });
     arrives('mine1');
-    await flush();
-    expect(bottomGap()).toBe(0);
+    await expectFollowed();
   });
 
   it('응답보다 먼저 온 소켓 줄도 이 채널에서 보내는 중이면 따라간다', async () => {
     await openReadingUp();
     act(() => { const s = useAppStore.getState(); s.set(beginSend({ ownSendIds: s.ownSendIds, sendsInFlight: s.sendsInFlight }, 'c1')); });
     arrives('early1');
-    await flush();
-    expect(bottomGap()).toBe(0);
+    await expectFollowed();
   });
 });
