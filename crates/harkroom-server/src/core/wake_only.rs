@@ -180,6 +180,38 @@ pub fn alone(sql: &str, from: &str, tail: &str, times: usize) -> String {
     sql.replace(from, &format!("{kw} {INBOX_SHAPE}{tail}"))
 }
 
+/// [`INBOX_SHAPE`] 에서 **안 읽힌 줄만** 남긴 것 — 사람은 안 읽은 inbox 줄, 에이전트는 열린(`pending`·`delivered`) 깨움 행. `read_at` 은 늘
+/// 비어 있다. 부르는 문장이 어차피 `read_at is null` 만 볼 때 쓴다: 저쪽의 `read_at` 은 상태에서 계산한 값이라 그 조건으로는 색인
+/// (`wake_account_state_idx`)을 못 짚고, 그 계정의 닫힌 깨움을 전부 읽은 뒤 버린다.
+///
+/// 저쪽과 갈리는 줄은 하나다 — 닫힌 때 없이 `done` 인 깨움(닫는 문장은 모두 `closed_at` 을 같이 적으므로 생기지 않는다). 폴([`OPEN_WAKES`])은
+/// 그것을 내주지 않으니 여기서도 읽힌 것으로 본다.
+pub const UNREAD_SHAPE: &str = "(select i.id, i.account_id, i.message_id, i.reason, i.read_at, i.created_at, i.team_id, i.via_edit, \
+            i.claimed_by, i.claimed_until, i.stale_notified_at \
+       from inbox i where i.read_at is null \
+        and not exists (select 1 from account ik where ik.id = i.account_id and ik.kind = 'agent') \
+     union all \
+     select w.wire_id, w.account_id, w.message_id, w.reason, null::timestamptz, w.created_at, w.team_id, w.via_edit, \
+            w.claimed_by, w.claimed_until, w.stale_notified_at \
+       from wake w where w.state in ('pending', 'delivered') and w.wire_id is not null)";
+
+/// [`alone`] 의 안 읽힌 줄 판 — [`UNREAD_SHAPE`] 를 읽게 바꾼다. 바꾼 자리(`times`)마다 문장에 `<별칭>.read_at is null` 이 있어야 한다:
+/// 그 조건이 없는 문장은 읽힌 줄도 보는 것이라 이걸로 바꾸면 뜻이 달라진다.
+pub fn alone_unread(sql: &str, from: &str, tail: &str, times: usize) -> String {
+    let n = sql.matches(from).count();
+    assert!(
+        n == times,
+        "wake_only: `{from}` appears {n} times, expected {times}"
+    );
+    let alias = tail.split_whitespace().next().unwrap_or_default();
+    assert!(
+        sql.matches(&format!("{alias}.read_at is null")).count() >= times,
+        "wake_only: `{alias}.read_at is null` is missing"
+    );
+    let kw = from.split_whitespace().next().unwrap_or("from");
+    sql.replace(from, &format!("{kw} {UNREAD_SHAPE}{tail}"))
+}
+
 /// 한 글로 부른 계정을 넣은 순서(번호 순)로 — inbox 줄과 깨움 행을 합친다(같은 번호는 한 번). 쓰는 트랜잭션 안에서 읽는다:
 /// 깨움 행은 같이 쓰기가 같은 트랜잭션에서 넣는다. inbox 줄도 읽는 까닭 — 같이 쓰기가 실패해 깨움 행이 아직 없는 에이전트를
 /// 빠뜨리지 않게(그 계정의 이벤트·수정 표시가 빠진다).
@@ -313,6 +345,46 @@ mod tests {
     #[should_panic(expected = "appears 0 times")]
     fn poll_stops_when_the_from_is_gone() {
         poll_branch("select 1 from inbox i where true");
+    }
+
+    /// 안 읽힌 줄 판은 칸·순서가 [`INBOX_SHAPE`] 와 같고, 깨움은 폴이 내줄 것과 같은 조건으로 고른다.
+    #[test]
+    fn the_unread_shape_only_narrows_the_inbox_shape() {
+        assert_eq!(
+            UNREAD_SHAPE
+                .replacen("i.read_at is null and not exists", "not exists", 1)
+                .replacen(
+                    "null::timestamptz, w.created_at",
+                    "case when w.state in ('pending', 'delivered') then null else w.closed_at end, w.created_at",
+                    1
+                )
+                .replacen("w.state in ('pending', 'delivered') and w.wire_id", "w.state <> 'canceled' and w.wire_id", 1),
+            INBOX_SHAPE
+        );
+        let open =
+            "from wake w where w.state in ('pending', 'delivered') and w.wire_id is not null)";
+        assert!(OPEN_WAKES.ends_with(open) && UNREAD_SHAPE.ends_with(open));
+        let out = alone_unread(
+            "select 1 from inbox q where q.read_at is null",
+            "from inbox q ",
+            " q ",
+            1,
+        );
+        assert_eq!(
+            out,
+            format!("select 1 from {UNREAD_SHAPE} q where q.read_at is null")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "`q.read_at is null` is missing")]
+    fn the_unread_shape_refuses_a_statement_that_reads_read_rows() {
+        alone_unread(
+            "select 1 from inbox q where true",
+            "from inbox q ",
+            " q ",
+            1,
+        );
     }
 
     #[test]

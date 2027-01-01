@@ -10,6 +10,8 @@ import 'content_type.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'key_usage.dart';
+import 'provider_usage.dart';
 import 'setting_ask.dart';
 import 'thread_plan.dart';
 import 'thread_title.dart';
@@ -502,12 +504,35 @@ class ApiClient {
 
   /// 스레드 칩에서 정한다. 두 축이 다 비면 서버가 푼다. 사람만 된다.
   Future<ThreadAgentModel?> setThreadAgentModel(
-    String channelId, String rootId, String agentId, String? model, String? effort,
-  ) async {
+    String channelId, String rootId, String agentId, String? model, String? effort, {
+    String? credentialId,
+  }) async {
     final res = _obj(await _send('PUT', '/channels/$channelId/threads/$rootId/agent-models/$agentId',
-        body: {'model': model, 'effort': effort}));
-    final row = res['row'];
-    return row is Map ? ThreadAgentModel.fromJson(Map<String, Object?>.from(row)) : null;
+        body: {'model': model, 'effort': effort, 'credentialId': ?credentialId}));
+    final raw = res['row'];
+    final row = raw is Map ? ThreadAgentModel.fromJson(Map<String, Object?>.from(raw)) : null;
+    if (credentialId != null && row?.credentialId != credentialId) throw const LineNotSaved();
+    return row;
+  }
+
+  /// 이 스레드에서 이 에이전트가 먼저 쓰는 연결. 정하지 않았으면 null.
+  Future<String?> threadFirstLine(String channelId, String rootId, String agentId) async {
+    final list = _obj(await _send('GET', '/channels/$channelId/threads/$rootId/agent-credentials'))['agentCredentials'];
+    if (list is List) {
+      for (final r in list.whereType<Map>()) {
+        if (r['agentId'] == agentId && r['credentialId'] is String) return r['credentialId'] as String;
+      }
+    }
+    return null;
+  }
+
+  /// 이 스레드에서 모델을 고를 수 있는 연결들. 옛 서버면 빈 목록이다.
+  Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
+    final res = _obj(await _send('GET', '/channels/$channelId/threads/$rootId/agent-credentials/$agentId/options'));
+    final list = res['credentials'];
+    return list is List
+        ? list.whereType<Map>().map((m) => ThreadLineOption.fromJson(Map<String, Object?>.from(m))).whereType<ThreadLineOption>().toList()
+        : const [];
   }
 
   /// 칩 고르개의 재료 — 하네스가 밝힌 모델 목록과 에이전트 기본값.
@@ -863,6 +888,26 @@ class ApiClient {
       _send('PATCH', '/saved/$messageId', body: {'state': state.name});
 
   Future<void> unsaveMessage(String messageId) => _send('DELETE', '/saved/$messageId');
+
+  // ── AI 사용량 ─────────────────────────────────────────────────────────
+
+  /// 내 기기들의 AI 구독 사용량. 이 기능이 없는 옛 서버는 404 다.
+  Future<ProviderUsage> providerUsage() async =>
+      ProviderUsage.fromJson(_obj(await _send('GET', '/accounts/me/provider-usage')));
+
+  /// 붙어 있는 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만. 진행은 [providerUsage] 의 기기마다의 `refresh` 로 본다.
+  Future<UsageRefreshStart> refreshProviderUsage([List<String>? ids]) async => UsageRefreshStart.fromJson(_obj(
+      await _send('POST', '/accounts/me/provider-usage/refresh', body: ids == null ? null : {'operatorIds': ids})));
+
+  /// 올리기 전 안내를 확인했다고 적는다 — 이 커뮤니티의 켜 둔 내 기기가 모두 올리기 시작한다.
+  Future<void> confirmUsageNotice() =>
+      _send('PUT', '/accounts/me/provider-usage/notice', body: {'confirmed': true});
+
+  /// 내 API 키별·모델별 토큰 사용량. 기능이 꺼진 서버는 null, 이 기능이 없는 옛 서버는 404 다.
+  Future<KeyUsage?> keyUsage(int days) async => KeyUsage.fromJson(await _send('GET', '/accounts/me/key-usage?days=$days'));
+
+  /// 내가 넣은 API 키. 값은 오지 않는다.
+  Future<List<ExecKey>> execKeys() async => ExecKey.listFrom(await _send('GET', '/exec/keys'));
 
   // ── 소켓 ──────────────────────────────────────────────────────────────
 

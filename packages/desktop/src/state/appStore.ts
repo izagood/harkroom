@@ -519,6 +519,8 @@ export interface AppState {
    * 목록을 여기 담지 않는 이유는 `skillsRevision` 과 같다.
    */
   operatorsRevision: number;
+  /** 내 기기들의 AI 사용량이 바뀐 횟수(`usage.changed`). 사용량을 그리는 화면이 다시 읽는다. */
+  usageRevision: number;
   /**
    * `terminalTarget` 이 바뀌면 그 자리의 관문 카드를 함께 내린다 — 그 터미널을 연 것이
    * 곧 관문에 응한 것이다. 터미널을 여는 문이 여럿(카드·턴 줄·참여자·타워)이라 각 문이
@@ -634,7 +636,7 @@ const initial = {
   ownSendIds: {}, sendsInFlight: {},
   highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0, threadOpenSeq: 0, channelFolded: false, sideCovered: false,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
-  linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
+  linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0, usageRevision: 0,
 };
 
 /**

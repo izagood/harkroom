@@ -13,6 +13,7 @@ import '../state/app_state.dart';
 import '../ui/ask_hold_row.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
+import 'also_threads.dart';
 import 'message_link.dart';
 import 'stuck_thread_link.dart';
 import 'card_decision.dart';
@@ -874,6 +875,28 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             if (open && !owner && (card != null || decision.hold != null) && widget.embeddedTrailing != null)
               Align(alignment: Alignment.centerRight, child: widget.embeddedTrailing),
             if (showOptions) ...[
+              if (open && !perm.isMirror && perm.kind == 'tool' && perm.alsoThreads.isNotEmpty)
+                if (widget.embeddedAnswer == null)
+                  AlsoThreads(
+                    ids: perm.alsoThreads,
+                    allows: [
+                      for (final o in order)
+                        if (o == permOptApproveTurn) (label(o), true) else if (o != permOptApproveOnce) (label(o), false),
+                    ],
+                    canDeny: canDeny,
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: BundleReach(
+                      others: perm.alsoThreads.length,
+                      wide: [
+                        for (final o in order)
+                          if (o != permOptApproveTurn && o != permOptApproveOnce) label(o),
+                      ],
+                      canDeny: canDeny,
+                    ),
+                  ),
               for (final o in order)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),

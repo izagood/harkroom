@@ -68,6 +68,10 @@ export interface PermissionCardLine {
 export interface PermissionMirrorMeta {
   rootId: string;
   neutral: boolean;
+  /** 같은 에이전트의 같은 요청이 다른 스레드의 카드에서 기다린다 — 카드가 아니라 상태 한 줄로 그린다. */
+  sameRequest?: boolean;
+  /** `sameRequest` 일 때 청한 것. */
+  target?: string;
   kind?: 'tool' | 'merge' | 'command';
   /** 원본 요청을 정할 사람(에이전트 소유자) — 서버가 원본 요청 행에서 채운 표시용 칸. 답할 자격은 서버가 다시 판정한다. */
   ownerAccountId?: string;

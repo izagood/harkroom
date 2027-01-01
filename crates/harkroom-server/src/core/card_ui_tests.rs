@@ -209,6 +209,21 @@ fn cards_with_a_place_are_drawn_by_the_app() {
     }
 }
 
+/// 여러 스레드가 같이 기다리는 카드와 다른 스레드에 선 줄은 앱이 그린다.
+#[test]
+fn cards_shared_by_threads_are_drawn_by_the_app() {
+    let mut card = perm_meta("r");
+    card["permissionRequest"]["alsoThreads"] = json!([]);
+    assert!(project_card_ui(&card, Some(ORIGIN_SERVER_GRANT)).is_some());
+    card["permissionRequest"]["alsoThreads"] = json!(["t"]);
+    assert!(project_card_ui(&card, Some(ORIGIN_SERVER_GRANT)).is_none());
+
+    let mut line = json!({ "permissionMirror": { "rootId": "m", "neutral": false, "kind": "tool", "target": "Bash(git log:*)" } });
+    assert!(project_card_ui(&line, Some(ORIGIN_SERVER_GRANT)).is_some());
+    line["permissionMirror"]["sameRequest"] = json!(true);
+    assert!(project_card_ui(&line, Some(ORIGIN_SERVER_GRANT)).is_none());
+}
+
 #[test]
 fn huge_reason_gives_null() {
     assert!(project_card_ui(&perm_meta(&"x".repeat(2001)), Some(ORIGIN_SERVER_GRANT)).is_none());

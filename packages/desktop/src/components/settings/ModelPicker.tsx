@@ -16,7 +16,7 @@ import { useT } from '../../i18n/useT';
 
 const CUSTOM = '__custom__';
 
-export function ModelPicker({ value, models, onChange, className, disabled, ariaLabel }: {
+export function ModelPicker({ value, models, onChange, className, disabled, ariaLabel, emptyLabel, hideUnknown = false }: {
   value: string;
   models: HarnessModel[] | undefined | null;
   onChange: (next: string) => void;
@@ -25,6 +25,10 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
   disabled?: boolean;
   /** 고르개 이름 — 안 주면 「모델」. 한 화면에 고르개가 여럿이면 줄마다 이름을 준다(H8 designer n2). */
   ariaLabel?: string;
+  /** 비운 값의 이름 — 안 주면 「도구 기본값」. */
+  emptyLabel?: string;
+  /** 목록을 모른다는 줄을 그리지 않는다 — 바깥이 까닭을 적을 때. */
+  hideUnknown?: boolean;
 }) {
   const t = useT();
   const listed = Array.isArray(models) && models.some((m) => m.id === value);
@@ -39,7 +43,7 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
       aria-label={models === undefined ? (ariaLabel ?? t('agents.run.model')) : (ariaLabel ? `${ariaLabel} · ${t('agents.model.nameAria')}` : t('agents.model.nameAria'))}
       disabled={disabled}
       data-testid="model-custom-input"
-      placeholder={t('agents.run.harnessDefault')}
+      placeholder={emptyLabel ?? t('agents.run.harnessDefault')}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />
@@ -48,14 +52,14 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
     return (
       <>
         {input}
-        <span className="text-meta text-fg-subtle" data-testid="model-list-unknown">{t('agents.model.listUnknown')}</span>
+        {!hideUnknown && <span className="text-meta text-fg-subtle" data-testid="model-list-unknown">{t('agents.model.listUnknown')}</span>}
       </>
     );
   }
   return (
     <>
       <select
-        className={className}
+        className={`${className} app-select dark:[color-scheme:dark]`}
         aria-label={ariaLabel ?? t('agents.run.model')}
         data-testid="model-select"
         disabled={disabled || models === null}
@@ -66,7 +70,7 @@ export function ModelPicker({ value, models, onChange, className, disabled, aria
           onChange(e.target.value);
         }}
       >
-        <option value="">{t('agents.run.harnessDefault')}</option>
+        <option value="">{emptyLabel ?? t('agents.run.harnessDefault')}</option>
         {(models ?? []).map((m) => (
           <option key={m.id} value={m.id}>{m.label && m.label !== m.id ? `${m.label} — ${m.id}` : m.id}</option>
         ))}

@@ -998,9 +998,17 @@ class ThreadAgentModel {
     this.currentHarness = '',
     this.setBy,
     this.setByKind = 'human',
+    this.credentialId,
+    this.harness = '',
   });
 
   final String agentId;
+
+  /// 이 모델을 쓸 연결. 연결을 정하지 않은 모델이거나 옛 서버면 null.
+  final String? credentialId;
+
+  /// 이 모델을 정한 AI 도구. 옛 서버면 빈 문자열.
+  final String harness;
 
   /// 정한 계정(087). 지워졌으면 null.
   final String? setBy;
@@ -1021,7 +1029,63 @@ class ThreadAgentModel {
         currentHarness: _str(j['currentHarness']),
         setBy: j['setBy'] is String ? j['setBy'] as String : null,
         setByKind: j['setByKind'] == 'agent' ? 'agent' : 'human',
+        credentialId: j['credentialId'] is String ? j['credentialId'] as String : null,
+        harness: _str(j['harness']),
       );
+}
+
+/// 스레드에서 모델을 고를 수 있는 연결 하나(`GET …/agent-credentials/:agentId/options`). 데스크톱 `ThreadCredentialOption` 과 같다.
+class ThreadLineOption {
+  const ThreadLineOption({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.tier,
+    required this.pickable,
+    this.isDefault = false,
+    this.harness = '',
+    this.model,
+    this.effort,
+    this.needsModel = false,
+    this.custom = false,
+  });
+  final String id;
+  final String name;
+  final String kind;
+  final int tier;
+
+  /// 이 사람이 고를 수 있나 — 1단계 밖 연결은 에이전트 책임자만.
+  final bool pickable;
+  final bool isDefault;
+  final String harness;
+  final String? model;
+  final String? effort;
+  final bool needsModel;
+
+  /// 직접 정한 주소의 키 — 모델 목록을 모르므로 이름을 직접 적는다.
+  final bool custom;
+
+  /// `pickable` 이 없으면 연결의 모델을 고를 수 없는 옛 서버다 — null.
+  static ThreadLineOption? fromJson(Map<String, Object?> j) => j['pickable'] is! bool
+      ? null
+      : ThreadLineOption(
+          id: _str(j['id']),
+          name: _str(j['name']),
+          kind: _str(j['kind']),
+          tier: j['tier'] is int ? j['tier'] as int : 1,
+          pickable: j['pickable'] == true,
+          isDefault: j['isDefault'] == true,
+          harness: _str(j['harness']),
+          model: j['model'] is String ? j['model'] as String : null,
+          effort: j['effort'] is String ? j['effort'] as String : null,
+          needsModel: j['needsModel'] == true,
+          custom: j['custom'] == true,
+        );
+}
+
+/// 옛 서버가 연결을 버리고 모델만 적었다 — 저장된 것처럼 보이지 않게 던진다.
+class LineNotSaved implements Exception {
+  const LineNotSaved();
 }
 
 /// 하네스가 밝힌 모델 하나와 그 모델이 받는 effort(없으면 모른다).
@@ -1035,14 +1099,26 @@ class HarnessModelOption {
 /// 칩 고르개의 재료(`GET /agents/:id/model-options`). [models] 가 null 이면 "모른다" —
 /// 고르개는 직접 입력으로 물러선다.
 class AgentModelOptions {
-  const AgentModelOptions({this.model, this.effort, this.models});
+  const AgentModelOptions({this.model, this.effort, this.models, this.harness = '', this.others = const {}});
+
+  /// 기본 AI 도구와, 그 밖의 AI 도구마다의 모델 목록.
+  final String harness;
+  final Map<String, List<HarnessModelOption>> others;
   final String? model;
   final String? effort;
   final List<HarnessModelOption>? models;
 
   factory AgentModelOptions.fromJson(Map<String, Object?> j) {
     final raw = j['models'];
+    final hs = j['harnesses'];
     return AgentModelOptions(
+      harness: _str(j['harness']),
+      others: {
+        if (hs is List)
+          for (final h in hs.whereType<Map>())
+            if (h['harness'] is String && h['models'] is List)
+              h['harness'] as String: AgentModelOptions.fromJson({'models': h['models']}).models!,
+      },
       model: j['model'] is String ? j['model'] as String : null,
       effort: j['effort'] is String ? j['effort'] as String : null,
       models: raw is List
@@ -1235,6 +1311,7 @@ class AgentWake {
     required this.threadRootId,
     required this.wakeAt,
     required this.reason,
+    this.threadTitle,
   });
 
   /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
@@ -1247,6 +1324,19 @@ class AgentWake {
   /// wake 메시지 본문. 지워졌으면 null.
   final String? reason;
 
+  /// 그 스레드에 정해 둔 제목. 정하지 않았거나 옛 서버면 null — 그때는 첫 글로 이름을 짓는다.
+  final ThreadTitle? threadTitle;
+
+  AgentWake withThreadTitle(ThreadTitle? next) => AgentWake(
+        id: id,
+        agentAccountId: agentAccountId,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        wakeAt: wakeAt,
+        reason: reason,
+        threadTitle: next,
+      );
+
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
         id: _str(j['id']),
         agentAccountId: _str(j['agentAccountId']),
@@ -1254,6 +1344,7 @@ class AgentWake {
         threadRootId: _str(j['threadRootId']),
         wakeAt: j['wakeAt'] is String ? DateTime.tryParse(j['wakeAt'] as String) : null,
         reason: j['reason'] is String ? j['reason'] as String : null,
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
       );
 }
 
