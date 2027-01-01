@@ -109,13 +109,37 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                 Ok(Some(rows)) => {
                     // P2(s47) — 스레드 선호: 자격 선호(사람·에이전트가 고른 줄)는 ⓪ 로 단계를 건너뛰고, 스레드 모델의
                     // 하네스는 `T*` 안에서만 본다. 읽기는 안쪽 저장점이라 실패해도 이 발급을 깨뜨리지 않는다.
-                    let pref = super::cred_tier::load_pref_or_none(
+                    let mut pref = super::cred_tier::load_pref_or_none(
                         &mut sp,
                         t.agent_id,
                         t.thread_root_id,
                         multi,
                     )
                     .await?;
+                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽거나 못 적으면 위에서 읽은 것을 쓴다.
+                    if super::run_pick::on(t.agent_id) {
+                        let mut inner = sp.begin().await?;
+                        match super::run_pick::take_for_lease(
+                            &mut inner,
+                            t.agent_id,
+                            t.thread_root_id,
+                            t.lease_id,
+                        )
+                        .await
+                        {
+                            Ok(turn) => {
+                                inner.commit().await?;
+                                pref.turn = turn;
+                            }
+                            Err(e) => {
+                                inner.rollback().await?;
+                                eprintln!(
+                                    "front: turn credential pick failed ({})",
+                                    crate::db_trace::kind(&e)
+                                );
+                            }
+                        }
+                    }
                     let (tier, pref_out) = super::cred_tier::pick_with(
                         &rows,
                         &pref,
@@ -155,6 +179,14 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
         Some(super::cred_tier::Tier::Wait { t_star }) => {
             sp.commit().await?;
             return Ok(LeasePick::Wait { t_star });
+        }
+        // 「꼭 이 연결로」 — 줄을 비워 둔다. 턴 답도 같은 고르기로 거절하므로 턴은 다른 연결로 돌지 않는다.
+        Some(super::cred_tier::Tier::Refused(m)) => {
+            sp.commit().await?;
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::Refused,
+                sub: m.tag(),
+            });
         }
         // 단계 넘어감은 `route` 줄(바뀔 때만)로 남긴다(D9) — 여기서 `over` 는 쓰지 않는다.
         Some(super::cred_tier::Tier::Use {
