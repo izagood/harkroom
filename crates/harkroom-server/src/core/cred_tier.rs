@@ -1152,6 +1152,8 @@ pub fn limited_line(
 ///   그 줄로 한도를 기다리고, 없으면 [`Denial::ModelMismatch`] 다 — 돌 수 없는 턴을 띄우지 않는다.
 /// - 주인이 아닌 사람의 스레드 모델이 단계를 붙들었으면([`t_star_of`] 의 `Err`) 정한 줄과 상관없이 그 단계까지의 한도 줄만 보고,
 ///   없으면 [`Denial::ModelMismatch`] 다. 뒤 단계 줄은 고르지 않는다.
+/// - 정한 줄이 고르기가 보지 않은 줄([`lanes`])이면 쓰지 않는다: 본 줄 가운데 이 기기의 한도 줄로 기다리고, 없으면
+///   [`Denial::WrongOperator`] 다. 사람이 스레드에 고른 줄은 그대로 둔다.
 /// - 그 밖에는 판정 그대로다.
 ///
 /// 대신 고르는 줄은 고르기가 본 줄([`lanes`]) 안에서만 찾는다 — 전환에서 뺀 하네스의 줄로 넘어가 기다리지 않는다.
@@ -1179,15 +1181,25 @@ pub fn settle_exhausted(
             .any(|r| r.misfit.is_some() && r.row.id.as_deref() == c.id()),
         Err(_) => seen.iter().any(|r| r.misfit.is_some() && r.anywhere),
     };
-    if held.is_none() && !mismatch {
+    let unseen = rows.iter().any(no_switch)
+        && verdict.as_ref().is_ok_and(|c| {
+            pref.credential_id
+                .as_deref()
+                .is_none_or(|id| c.id() != Some(id))
+                && !seen.iter().any(|r| r.row.id.as_deref() == c.id())
+        });
+    if held.is_none() && !mismatch && !unseen {
         return (verdict, None);
     }
+    let none = if held.is_some() || mismatch {
+        Denial::ModelMismatch
+    } else {
+        Denial::WrongOperator
+    };
     seen.iter()
         .filter(|r| r.here && r.limited_here.is_some() && held.is_none_or(|t| r.tier <= t))
         .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
-        .map_or((Err(Denial::ModelMismatch), None), |(c, h)| {
-            (Ok(c), Some(h))
-        })
+        .map_or((Err(none), None), |(c, h)| (Ok(c), Some(h)))
 }
 
 /// 실패 글에 적을 안 맞는 짝 — 목록의 첫 줄 id 와 그 모델. 고르기가 갈 단계에 모델과 맞는 줄이 있으면 그 실패는 짝 때문이
@@ -2641,6 +2653,43 @@ mod tests {
         ];
         assert_eq!(settle(&rows, &chip(false), off()), refused());
         assert_eq!(settle(&rows, &chip(true), off()), Ok(some("q")));
+    }
+
+    /// 스레드 모델로 고른 grok 이 한도면 기본 줄로 돌지 않고 grok 을 기다린다. 스레드에 고른 연결은 그대로 둔다.
+    #[test]
+    fn a_limited_grok_model_does_not_run_on_the_default_line() {
+        let g = || limited(grok(row("g", "pool", 1)));
+        let ok = |id: &str| Ok(fits(&row(id, "pool", 1), OP, None).unwrap());
+        let settle = |rows: &[TierRow], p: &Pref, v| {
+            let (v, h) = settle_exhausted(rows, p, OP, None, v);
+            (v.map(|c| c.id().map(str::to_owned)), h)
+        };
+        let model = pref(None, Some("grok"));
+        let waits = || (Ok(some("g")), Some("grok".to_owned()));
+        // 기본 줄이 한도든 아니든 같다.
+        for base in [row("p", "pool", 1), limited(row("p", "pool", 1))] {
+            let rows = [base.clone(), g()];
+            assert_eq!(pick_with(&rows, &model, OP, None).0, Tier::Exhausted);
+            assert_eq!(settle(&rows, &model, ok("p")), waits());
+            // 그 grok 이 이 기기에 없으면 거절한다.
+            let mut far = g();
+            far.here = false;
+            assert_eq!(
+                settle(&[base, far], &model, ok("p")),
+                (Err(Denial::WrongOperator), None)
+            );
+        }
+        // 한도에 닿은 연결을 스레드에 직접 골랐으면 모델이 grok 이어도 그 연결을 기다린다.
+        let rows = [limited(row("p", "pool", 1)), g()];
+        let chip = pref(Some("p"), Some("grok"));
+        assert_eq!(pick_with(&rows, &chip, OP, None).0, Tier::Exhausted);
+        assert_eq!(settle(&rows, &chip, ok("p")), (Ok(some("p")), None));
+        // 기본 줄이 아닌 연결을 골랐을 때도 같다.
+        let rows = [row("o", "pool", 1), limited(row("p", "pool", 1)), g()];
+        assert_eq!(settle(&rows, &chip, ok("p")), (Ok(some("p")), None));
+        // grok 이 없으면 판정 그대로다.
+        let rows = [limited(row("p", "pool", 1))];
+        assert_eq!(settle(&rows, &model, ok("x")), (Ok(some("x")), None));
     }
 
     #[test]
