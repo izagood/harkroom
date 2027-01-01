@@ -4332,6 +4332,26 @@ async fn main() {
             ),
         }
     }
+    // 샌드박스 안과 밖의 일이 섞이기 시작한 기기의 주인 알림(기기마다 한 번) — 없으면 기기 목록의 표시만 나온다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::{decide_owner_notice as on, mixed_device_notice as mn};
+        let missing = match write::missing_in(w, on::OWNER_NOTICE_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => write::missing_in(w, mn::NOTICE_PRIVILEGES, &[]).await,
+            other => other,
+        };
+        match missing {
+            Ok(m) if m.is_empty() => mn::enable(harkroom_server::core::msg_post::PostState {
+                read: state.pool.clone(),
+                write: w.clone(),
+                implicit_ok,
+            }),
+            Ok(m) => eprintln!("front: mixed device notice off — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: mixed device notice off — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 새로 돌 수 있게 된 기기의 책임자 알림(DM 한 줄) — 도는 기기를 줄에서 정할 때만. 없으면 판정은 알림 없이 돈다.
     if let (true, Some(w)) = (
         harkroom_server::core::run_device::switch_from_env(),

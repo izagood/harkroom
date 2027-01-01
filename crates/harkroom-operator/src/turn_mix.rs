@@ -107,7 +107,7 @@ impl TurnMix {
     }
 }
 
-/// 켜지 않았으면(시험) 아무것도 적지 않는다. 안쪽 `None` 은 홈을 찾지 못한 것이다.
+/// 켜지 않았으면(시험) 아무것도 적지 않는다. 안쪽 `None` 은 홈을 찾지 못한 것이다 — 샌드박스도 그 홈이 없으면 뜨지 못한다.
 static MIX: OnceLock<Option<TurnMix>> = OnceLock::new();
 
 /// 프로세스에 한 번.
@@ -134,7 +134,11 @@ pub fn mixed_now() -> Option<bool> {
     if cfg!(not(target_os = "linux")) {
         return Some(false);
     }
-    MIX.get()?.as_ref()?.mixed(SystemTime::now())
+    match MIX.get()? {
+        Some(m) => m.mixed(SystemTime::now()),
+        // 안의 턴이 있을 수 없는 기기다. 모름으로 알리면 샌드박스를 쓰지 않는 기기에도 표시가 선다.
+        None => Some(false),
+    }
 }
 
 #[cfg(test)]

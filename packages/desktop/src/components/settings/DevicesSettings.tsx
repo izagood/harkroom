@@ -13,6 +13,7 @@ import { errorText } from '../../lib/errorText';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { operatorDisk } from '../../lib/operatorDisk';
 import { DEVICES_POLL_MS, operatorWait } from '../../lib/operatorWait';
+import { sandboxMix } from '../../lib/sandboxMix';
 import { formatBytes } from '../../lib/workspaceCleanupView';
 import type { ExecCredentialRow } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -27,6 +28,7 @@ import { RemovedDevices } from './RemovedDevices';
 import { UploadSwitch } from './UploadSwitch';
 import { expandUsageNotice, useAllUsage } from './useAllUsage';
 import { DeviceWaitNote } from './DeviceWaitNote';
+import { SandboxMixDetail, SandboxMixNote } from './SandboxMixNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
 
@@ -545,6 +547,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
   const serverVersion = useActiveStore((s) => s.serverVersion?.version ?? null);
   const disk = op.online ? operatorDisk(op.status) : null;
   const wait = operatorWait(op, serverVersion);
+  const mix = sandboxMix(op);
   // 디스크 때문에 기다린다고 아래에 적으면 여기서는 숫자만 둔다 — 같은 할 일을 두 번 적지 않는다.
   const diskPlain = disk?.level === 'ok' || (wait?.kind === 'waiting' && wait.reasons.includes('disk'));
   const diskText = disk && t('devices.disk', { free: formatBytes(disk.freeBytes), total: formatBytes(disk.totalBytes) });
@@ -581,6 +584,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
             ))}
           </div>
           {wait && <DeviceWaitNote testId={`device-wait-${op.id}`} wait={wait} isHere={isHere} />}
+          {mix && <SandboxMixNote testId={`device-sandbox-${op.id}`} mix={mix} />}
           {!op.online && (
             <div className="text-meta text-fg-muted" data-testid={`device-offline-${op.id}`}>
               {op.lastSeenAt && <span title={dateTimeText(op.lastSeenAt, locale)}>{t('devices.lastSeen', { at: ago(new Date(op.lastSeenAt).getTime()) })} · </span>}
@@ -694,9 +698,11 @@ function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, upload, onRemo
   const head = 'mb-1 mt-3 text-meta font-semibold text-fg-muted first:mt-0';
   const link = 'rounded-row px-1 text-link hover:bg-surface-hover';
   const agentName = (a: AgentView) => a.displayName || a.handle;
+  const mix = sandboxMix(op);
   return (
     <div className="min-w-0 basis-full break-keep border-t border-border pt-3 [overflow-wrap:anywhere]" data-testid={`device-detail-${op.id}`}>
       {upload}
+      {mix && <SandboxMixDetail mix={mix} head={head} testId={`device-sandbox-detail-${op.id}`} />}
       <h4 className={head}>{t('devices.services')}</h4>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid={`operator-caps-${op.id}`}>
         {services === null ? <span className="text-meta text-fg-muted">{t(op.online ? 'devices.servicesUnknown' : 'devices.servicesOffline')}</span>

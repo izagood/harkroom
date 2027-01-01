@@ -77,6 +77,7 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.permission.approvedByUser': ['actorId', 'agentId', 'kind', 'target', 'ownerId'],
   'system.operator.outdated': ['operatorName', 'version', 'min'],
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
+  'system.operator.sandboxMixed': ['operatorName'],
   'system.runDevice.added': ['agentId', 'operatorName'],
   'system.runDevice.addedSecrets': ['agentId', 'operatorName', 'secrets'],
   'system.runDevice.addedOthers': ['agentId', 'operatorName', 'others'],
