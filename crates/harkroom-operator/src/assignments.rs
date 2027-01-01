@@ -82,6 +82,19 @@ pub enum PoolWake {
     WaitFull,
     /// 띄우지 못했다 — 다음 훑기 때 다시 본다.
     Failed,
+    /// 이번 연결에서 아직 배정을 확인하지 못했다 — 확인되면 그때 띄운다.
+    Deferred,
+}
+
+/// 이번 연결의 배정을 기다리느라 미룬 띄우기([`AssignmentReconciler::link_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// 다시 띄우기 예약(풀 끔·죽은 러너).
+    Respawn,
+    /// 반납된 풀 에이전트의 훑기.
+    Sweep,
+    /// 반납된 풀 에이전트의 깨움.
+    Wake,
 }
 
 /// 그 턴 스레드의 실행 조합이 바라는 러너 모드(J2c 「다」). `Local` 은 조합 줄 없음 — 로컬 설정 그대로다.
@@ -325,6 +338,10 @@ struct State {
     next_mode: HashMap<String, ComboWant>,
     /// 다음 기동 모드를 얹어 뜬 러너.
     runner_over: HashSet<String>,
+    /// 지난 연결에서 받은 배정 — 이번 연결에서 확인되기 전에는 러너를 새로 띄우지 않는다. 끊긴 사이 풀렸을 수 있다.
+    unconfirmed: HashSet<String>,
+    /// 그동안 미룬 띄우기. 확인되면 하고, 배정이 사라지면 버린다.
+    held: HashMap<String, Held>,
 }
 
 pub struct AssignmentReconciler {
@@ -398,6 +415,10 @@ impl AssignmentReconciler {
                 let now = {
                     let mut st = me.st();
                     st.respawns.remove(&id);
+                    if st.unconfirmed.contains(&id) {
+                        st.held.insert(id.clone(), Held::Respawn);
+                        return;
+                    }
                     st.assigned.get(&id).cloned()
                 };
                 let Some(cur) = now else { return };
@@ -470,6 +491,8 @@ impl AssignmentReconciler {
             );
             // 띄우는 길에 들어섰다 — 반납 표지를 지운다(실패하면 풀 길이 다시 적는다).
             st.parked.remove(&agent_id);
+            // 지금 띄운다 — 미룬 띄우기가 뒤따라 또 띄우지 않게 한다.
+            st.held.remove(&agent_id);
             (
                 take_and_cancel(&mut st.respawns, &agent_id),
                 // 회수 중이던 에이전트가 다시 배정됐다 — 예약된 SIGKILL 을 놓는다.
@@ -710,6 +733,42 @@ impl AssignmentReconciler {
         }
     }
 
+    /// 연결이 열리거나 끊겼다 — 지금 가진 배정은 모두 지난 연결의 것이다. 도는 러너는 건드리지 않는다.
+    pub fn link_reset(&self) {
+        let mut st = self.st();
+        st.unconfirmed = st.assigned.keys().cloned().collect();
+    }
+
+    /// 이번 연결에서 그 에이전트의 배정이 왔다.
+    pub fn confirm(&self, agent_id: &str) {
+        self.st().unconfirmed.remove(agent_id);
+    }
+
+    /// 이번 연결의 배정 묶음에 든 에이전트를 확인된 것으로 적는다. 미룬 띄우기는 [`Self::release_held`] 가 한다.
+    pub fn confirm_all(&self, keep: &HashSet<String>) {
+        self.st().unconfirmed.retain(|a| !keep.contains(a));
+    }
+
+    /// 확인된 에이전트의 미룬 띄우기를 한다. 그 사이 또 끊겼으면 다시 미뤄진다.
+    pub fn release_held(&self) {
+        let ready: Vec<(String, Held)> = {
+            let mut st = self.st();
+            let st = &mut *st;
+            let unconfirmed = &st.unconfirmed;
+            st.held
+                .extract_if(|a, _| !unconfirmed.contains(a))
+                .collect()
+        };
+        for (id, held) in ready {
+            match held {
+                Held::Respawn => self.schedule_reassign(&id, 0),
+                Held::Sweep | Held::Wake => {
+                    self.pool_borrow(&id, held == Held::Wake);
+                }
+            }
+        }
+    }
+
     /// 배정과 그것에 달린 표지·예약을 지운다. 회수 예약(`reclaims`)은 둔다 — 물러나는 러너의 SIGKILL 이 남아야 한다.
     fn forget(&self, agent_id: &str) {
         let respawn = {
@@ -722,6 +781,8 @@ impl AssignmentReconciler {
             st.sweep_at.remove(agent_id);
             st.restarting.remove(agent_id);
             st.next_mode.remove(agent_id);
+            st.unconfirmed.remove(agent_id);
+            st.held.remove(agent_id);
             st.respawns.remove(agent_id)
         };
         if let Some(c) = respawn {
@@ -1157,6 +1218,15 @@ impl AssignmentReconciler {
                 // 그 러너가 이미 빈 폴을 보고 물러나는 중일 수 있다 — 표지를 남겨, 코드 0 으로 끝나면 바로 다시 띄우게 한다.
                 st.woke.insert(agent_id.to_string());
                 return PoolWake::Running;
+            }
+            if st.unconfirmed.contains(agent_id) {
+                // 먼저 미룬 다시 띄우기가 있으면 그대로 둔다. 깨움은 훑기를 이긴다(빈 훑기로 세지 않게).
+                let want = if from_wake { Held::Wake } else { Held::Sweep };
+                let held = st.held.entry(agent_id.to_string()).or_insert(want);
+                if from_wake && *held == Held::Sweep {
+                    *held = Held::Wake;
+                }
+                return PoolWake::Deferred;
             }
             // 기한이 안 적혀 있으면(있을 수 없는 자리) 찬 것으로 본다 — 안전망 쪽으로.
             let at = st.sweep_at.get(agent_id).copied().unwrap_or(0);
