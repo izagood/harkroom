@@ -62,9 +62,27 @@ pub(super) fn option<'a>(words: &'a [Word], spec: &Spec) -> Option<Opt<'a>> {
     opt(text, None, 1, known)
 }
 
+/// 앞부분만 적은 긴 옵션을 다 적은 이름으로 바꾼다. 여럿에 맞으면 `long` 의 앞쪽이다.
+pub(super) fn full_names(words: &[Word], long: &[&str]) -> Vec<Word> {
+    let mut ended = false;
+    let full = |w: &Word| {
+        ended |= w.text == "--";
+        let name = w.text.split('=').next().unwrap_or_default();
+        let found = long.iter().find(|l| l.starts_with(name));
+        let mut w = w.clone();
+        if let Some(l) = found.filter(|_| !ended && name.len() > 2 && !long.contains(&name)) {
+            w.text.replace_range(..name.len(), l);
+        }
+        w
+    };
+    words.iter().map(full).collect()
+}
+
 /// 옵션과 이름 자리로 나눈 낱말들.
 pub(super) struct Args<'a> {
     pub names: Vec<&'a str>,
+    /// 그 낱말마다 셸이 바꿔 읽는 자리가 들었나.
+    pub open: Vec<bool>,
     /// 앞에서부터 이만큼은 이름 자리가 맞다. 모르는 옵션 뒤의 낱말은 그 옵션의 값일 수 있다.
     pub sure: usize,
     pub opts: Vec<Opt<'a>>,
@@ -74,6 +92,7 @@ impl<'a> Args<'a> {
     pub fn read(words: &'a [Word], spec: &Spec) -> Self {
         let mut a = Self {
             names: Vec::new(),
+            open: Vec::new(),
             sure: usize::MAX,
             opts: Vec::new(),
         };
@@ -82,6 +101,7 @@ impl<'a> Args<'a> {
             if w.text == "--" {
                 a.names
                     .extend(words[at + 1..].iter().map(|w| w.text.as_str()));
+                a.open.extend(words[at + 1..].iter().map(|w| w.open));
                 break;
             }
             match option(&words[at..], spec) {
@@ -94,6 +114,7 @@ impl<'a> Args<'a> {
                 }
                 None => {
                     a.names.push(&w.text);
+                    a.open.push(w.open);
                     at += 1;
                 }
             }
