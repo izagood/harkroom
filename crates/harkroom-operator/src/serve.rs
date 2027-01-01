@@ -931,8 +931,7 @@ pub fn spawn_server_link(
         );
         // 갱신이 돌기 전에 단다 — 서버로 옮긴 도구인지 듣기 전에는 갱신하지 않는다.
         let login_gate = std::sync::Arc::new(crate::mcp_login_move::Gate::default());
-        let held = std::sync::Arc::clone(&login_gate);
-        oauth.set_held(Box::new(move |name: &str| held.holds(name)));
+        login_gate.attach(&oauth);
         let move_oauth = std::sync::Arc::clone(&oauth);
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
