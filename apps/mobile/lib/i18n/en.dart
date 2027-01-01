@@ -2854,6 +2854,11 @@ class StringsEn implements Strings {
       : '$agent: this turn didn\'t start — it had to run on “$name” only, and that can\'t be used because $why. Call again to run in the usual order';
 
   @override
+  String credRouteStopPicked(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — the connection chosen for it can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — “$name”, the connection chosen for it, can\'t be used because $why. Call again to run in the usual order';
+
+  @override
   String get prefKindSubscription => 'Subscription';
 
   @override

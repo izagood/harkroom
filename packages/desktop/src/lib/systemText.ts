@@ -302,19 +302,21 @@ function crossedText(raw: unknown, t: Translate): string | null {
 }
 
 /**
- * 「꼭 이 연결로」 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. 그 실패가 아니거나 재료가 틀리면 `null` —
+ * 지정한 연결 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. `required: false` 면 「꼭」 이라고 적지 않는다. 그 실패가 아니거나 재료가 틀리면 `null` —
  * 부르는 쪽이 실패 카드로 그린다. 결과는 글로만 그린다.
  */
 export function turnPickStopText(message: Pick<MessageRow, 'meta' | 'authorId'>, accounts: Record<string, { handle: string }>, t: Translate): string | null {
   const raw = readFailureMeta(message.meta)?.turnPick as unknown;
   if (!raw || typeof raw !== 'object') return null;
-  const { name, miss } = raw as Record<string, unknown>;
+  const { name, miss, required } = raw as Record<string, unknown>;
   const known = routeText(name);
   if (name !== null && !known) return null;
+  if (required !== undefined && typeof required !== 'boolean') return null;
   // 여기에는 모델 이름이 오지 않는다.
   const why = miss === null ? t('credRoute.pick.notReceived') : miss === 'model' ? t('credRoute.pick.modelAny') : pickWhy(miss, null, t);
   if (!why) return null;
   const agent = clean((Object.hasOwn(accounts, message.authorId) ? accounts[message.authorId]?.handle : undefined) ?? UNKNOWN_ACCOUNT_LABEL);
+  if (required === false) return known ? t('credRoute.stopPicked', { agent, name: known, why }) : t('credRoute.stopPickedUnnamed', { agent, why });
   return known ? t('credRoute.stop', { agent, name: known, why }) : t('credRoute.stopUnnamed', { agent, why });
 }
 

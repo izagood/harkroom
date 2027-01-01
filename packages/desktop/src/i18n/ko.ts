@@ -4949,6 +4949,8 @@ export const ko = {
   // 「꼭 이 연결로」 때문에 시작하지 않은 턴 — ✕ 는 거터에 그린다.
   'credRoute.stop': '{agent}: 이번 턴을 시작하지 않음 — 꼭 「{name}」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',
   'credRoute.stopUnnamed': '{agent}: 이번 턴을 시작하지 않음 — 꼭 정한 연결로만 돌기로 했는데 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',
+  'credRoute.stopPicked': '{agent}: 이번 턴을 시작하지 않음 — 이 턴에 고른 「{name}」 연결을 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',
+  'credRoute.stopPickedUnnamed': '{agent}: 이번 턴을 시작하지 않음 — 이 턴에 고른 연결을 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',
   'credRoute.pick.not_listed': '허용된 연결 목록에 없음',
   'credRoute.pick.kindNotListed': '허용된 {kind} 없음',
   'credRoute.pick.no_harness': '이 에이전트의 AI 도구로 쓸 수 없음',

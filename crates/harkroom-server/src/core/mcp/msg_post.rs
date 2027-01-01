@@ -736,24 +736,26 @@ async fn model_mismatch(
     })
 }
 
-/// 「꼭 이 연결로」 때문에 돌지 못한 턴.
+/// 다른 연결로 넘기지 않는 지정 때문에 돌지 못한 턴.
 struct PickStop {
     body: String,
     credential: Option<String>,
     name: Option<String>,
     miss: Option<crate::core::cred_tier::Miss>,
+    /// 「꼭 이 연결로」 표시가 있었는가.
+    required: bool,
 }
 
 /// 실패한 턴에 지정된 연결을 어떻게 할까.
 enum PickEnd {
-    /// 「꼭 이 연결로」 때문에 못 돌았다 — 지정은 끝났다.
+    /// 다른 연결로 넘기지 않는 지정 때문에 못 돌았다 — 지정은 끝났다.
     Stop(PickStop),
     /// 한도가 풀리면 이어질 턴이다 — 지정을 대기 줄로 옮긴다. 줄이 서지 않으면 부르는 쪽이 끝낸다([`end_pick`]).
     Carry(crate::core::run_pick::Held),
 }
 
-/// 이 스레드의 턴에 지정된 연결을 끝내거나 잇는다. `refused` 는 러너가 자격 거절로 알린 실패인가 — 이미 시작한 턴은 그때만 「꼭 이
-/// 연결로」 의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. `call` 은 실패한 턴을 띄운 글이다 — 이 스레드의
+/// 이 스레드의 턴에 지정된 연결을 끝내거나 잇는다. `refused` 는 러너가 자격 거절로 알린 실패인가 — 이미 시작한 턴과
+/// 「꼭 이 연결로」 표시가 없는 지정은 그때만 지정의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. `call` 은 실패한 턴을 띄운 글이다 — 이 스레드의
 /// 글이 아니면 지정을 건드리지 않고, 모르면 자격 거절일 때 안 쓴 지정만 본다(거절 글에 부름을 싣지 않는 옛 러너).
 /// 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
 #[allow(clippy::too_many_arguments)]
@@ -780,8 +782,14 @@ async fn turn_pick_failed(
             return Ok(None);
         };
         // 지우기 전에 까닭을 읽는다.
-        let miss = cred_tier::turn_miss_now(w, agent, root, channel).await?;
-        let stops = s.required && (!s.started || refused);
+        let cred_tier::TurnNow { binds, miss } =
+            cred_tier::turn_now(w, agent, root, channel).await?;
+        // 표시가 없어도 다른 연결로 넘기지 않는 지정이면 자격 거절은 그 지정의 멈춤이다.
+        let stops = if refused {
+            s.required || binds
+        } else {
+            s.required && !s.started
+        };
         if !stops && waits {
             return Ok(Some(PickEnd::Carry(s.held)));
         }
@@ -790,10 +798,11 @@ async fn turn_pick_failed(
             return Ok(None);
         }
         Ok::<_, sqlx::Error>(Some(PickEnd::Stop(PickStop {
-            body: run_pick::fail_body(s.name.as_deref(), miss),
+            body: run_pick::fail_body(s.name.as_deref(), miss, s.required),
             credential: s.credential_id,
             name: s.name,
             miss,
+            required: s.required,
         })))
     };
     read.await.unwrap_or_else(|e| {
@@ -832,18 +841,19 @@ fn fail_wait(f: &FailArgs, keep_code: bool) -> Option<crate::core::quota_wait::W
     )
 }
 
-/// 앱이 「꼭 이 연결로」 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
-/// 까닭은 이것 하나라 모델 짝 재료는 뺀다.
+/// 앱이 지정한 연결 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
+/// 「꼭 이 연결로」 표시가 없던 지정에만 `required: false` 를 싣는다. 까닭은 이것 하나라 모델 짝 재료는 뺀다.
 fn put_turn_pick(meta: &mut Map<String, Value>, stop: &PickStop) {
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         failure.remove("modelMismatch");
-        failure.insert(
-            "turnPick".into(),
-            serde_json::json!({
-                "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
-                "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
-            }),
-        );
+        let mut v = serde_json::json!({
+            "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
+            "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
+        });
+        if !stop.required {
+            v["required"] = Value::Bool(false);
+        }
+        failure.insert("turnPick".into(), v);
     }
 }
 
@@ -1124,7 +1134,7 @@ pub async fn answer_fail(
     // 방식은 글 작성자(인증된 계정)로 읽는다 — 시험이 열린 동안 시험 계정에게만 시험 값이 보인다(`switches::read_traced`).
     let (wait_mode, wait_trial) = crate::core::quota_wait::switch_for(Some(&me.id));
     // 턴에 지정한 연결은 그 턴이 실패로 끝나면 함께 끝난다 — 한도가 풀리면 이어질 턴이면 대기 줄로 옮긴다.
-    // 「꼭 이 연결로」 때문에 못 돈 것이면 그 까닭을 적는다.
+    // 다른 연결로 넘기지 않는 지정 때문에 못 돈 것이면 그 까닭을 적는다.
     let mut carried = None;
     if operator
         && me.kind == "agent"
