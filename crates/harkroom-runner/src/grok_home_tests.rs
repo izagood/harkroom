@@ -24,6 +24,8 @@ impl Dir {
             lane,
             mcp_config_path: self.0.join("mcp.json"),
             login_dir: self.0.join("login"),
+            base_path: Some(self.0.join("bin").to_string_lossy().into_owned()),
+            user_home: self.0.clone(),
         }
     }
 }
@@ -123,4 +125,27 @@ fn only_xai_models_pass() {
     ] {
         assert!(!grok_model_ok(m), "{m:?}");
     }
+}
+
+/// 진짜 실행 파일로 묻는다 — PATH 의 1.x 는 막고, 하크룸이 받은 2.x 가 있으면 그것이 먼저다.
+#[test]
+fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new("version");
+    let put = |dir: PathBuf, says: &str| {
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("grok");
+        std::fs::write(&p, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for lane in [false, true] {
+        let g = d.prep(lane);
+        let own = d.0.join(harkroom_accounts::GROK_BIN_DIR);
+        let _ = std::fs::remove_dir_all(&own);
+        put(d.0.join("bin"), "grok 1.4.2 (abc)");
+        assert_eq!(g.check_version(), Err(GROK_VERSION_REFUSED.to_string()));
+        put(own, "grok 2.0.31 (abc) [unified]");
+        assert_eq!(g.check_version(), Ok(()));
+    }
+    assert_eq!(version_gate(None), Ok(()), "못 읽었으면 막지 않는다");
 }

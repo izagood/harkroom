@@ -175,6 +175,7 @@ pub fn open_login_terminal(
     pool: &str,
     account: &str,
     harness: harkroom_accounts::AccountHarness,
+    tool_dir: Option<&Path>,
     open: &OpenInTerminal<'_>,
 ) -> Result<(), String> {
     let spec = harness.spec();
@@ -192,6 +193,7 @@ pub fn open_login_terminal(
         &dir,
         &work_dir,
         home_env,
+        tool_dir,
         command,
         &format!("{pool}/{account}"),
     );
@@ -205,14 +207,23 @@ pub fn login_script(
     account_dir: &Path,
     work_dir: &Path,
     home_env: &str,
+    tool_dir: Option<&Path>,
     command: &str,
     label: &str,
 ) -> String {
     let work = work_dir.to_string_lossy();
-    [
+    let path =
+        tool_dir.map(|d| format!("export PATH={}:\"$PATH\"", sh_quote(&d.to_string_lossy())));
+    let mut lines = vec![
         "#!/bin/zsh -l".to_string(),
         format!("cd {} || exit 1", sh_quote(&work)),
-        format!("export {home_env}={}", sh_quote(&account_dir.to_string_lossy())),
+        format!(
+            "export {home_env}={}",
+            sh_quote(&account_dir.to_string_lossy())
+        ),
+    ];
+    lines.extend(path);
+    lines.extend([
         format!(
             "echo {}",
             sh_quote(&format!(
@@ -226,8 +237,8 @@ pub fn login_script(
             sh_quote("harkroom: 끝났다. 이 창은 닫아도 된다 — 계정 목록을 새로 고치면 로그인 상태가 보인다.")
         ),
         String::new(),
-    ]
-    .join("\n")
+    ]);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -240,6 +251,7 @@ mod h11c_login_tests {
             Path::new("/r/team/a'1"),
             Path::new("/r/.terminal/s"),
             "XDG_DATA_HOME",
+            None,
             "opencode auth login",
             "team/a1",
         );
@@ -247,6 +259,18 @@ mod h11c_login_tests {
         assert!(s.contains("export XDG_DATA_HOME='/r/team/a'\\''1'\n"));
         assert!(s.contains("\nopencode auth login\n"));
         assert!(!s.contains("export HOME"), "HOME 은 바꾸지 않는다");
+        assert!(!s.contains("export PATH"));
+        // 하크룸이 받은 도구가 있으면 사람 PATH 의 옛 판보다 먼저 찾는다.
+        let s = login_script(
+            Path::new("/r/team/a1"),
+            Path::new("/r/.terminal/s"),
+            "GROK_HOME",
+            Some(Path::new("/h/t o/bin")),
+            "grok login",
+            "team/a1",
+        );
+        assert!(s.contains("export PATH='/h/t o/bin':\"$PATH\"\n"), "{s}");
+        assert!(s.find("export PATH").unwrap() < s.find("\ngrok login\n").unwrap());
     }
 
     #[test]
@@ -260,12 +284,12 @@ mod h11c_login_tests {
             Ok(())
         };
         use harkroom_accounts::AccountHarness as H;
-        open_login_terminal(&root, "team", "a1", H::Pi, &open).unwrap();
+        open_login_terminal(&root, "team", "a1", H::Pi, None, &open).unwrap();
         assert!(root.join("team/a1").is_dir(), "계정 폴더를 만든다");
         let body = fs::read_to_string(&opened.borrow()[0]).unwrap();
         assert!(body.contains("export PI_CODING_AGENT_DIR=") && body.contains("\npi\n"));
-        assert!(open_login_terminal(&root, "team", "a1", H::Codex, &open).is_err());
-        assert!(open_login_terminal(&root, "..", "a1", H::Kilo, &open).is_err());
+        assert!(open_login_terminal(&root, "team", "a1", H::Codex, None, &open).is_err());
+        assert!(open_login_terminal(&root, "..", "a1", H::Kilo, None, &open).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }

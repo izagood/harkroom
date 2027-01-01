@@ -763,6 +763,10 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             message: PREPARE_FAILED.to_string(),
             ..AttemptError::default()
         })?;
+        base.check_version().map_err(|message| AttemptError {
+            message,
+            ..AttemptError::default()
+        })?;
         let prep = match account.and_then(|a| Some((a.pool.as_deref()?, a))) {
             Some((pool, a)) => base
                 .for_pool_account(pool, &a.name, &a.config_dir)

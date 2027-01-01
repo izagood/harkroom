@@ -4597,7 +4597,8 @@ export function harnessFallbackBinDirs(harness: string | undefined | null): stri
     // omp 설치 스크립트의 기본 자리는 `~/.local/bin` 이다(`PI_INSTALL_DIR` 로 바꿀 수 있다, 2026-10-25 확인).
     case 'omp':
       return ['.local/bin'];
-    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인).
+    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인). 하크룸이 받은 것은 `~/.harkroom-agent/tools/grok/bin` 이고
+    // 그것만 PATH **앞에** 붙는다(옛 1.x 보다 먼저) — 뒤에 붙는 자리를 적는 이 표에는 넣지 않는다.
     case 'grok':
       return ['.grok/bin'];
     // claude·codex 는 npm 전역이라 이미 PATH 에 있다 — 지어내지 않는다.

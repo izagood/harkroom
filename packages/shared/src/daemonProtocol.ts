@@ -118,6 +118,9 @@ export const REQUEST_TYPES = [
   'harnessPoolMove',
   'harnessPoolAccountRemove',
   'harnessPoolRemove',
+  // 하네스 실행 파일 받기(grok 만). 주소·판·자리는 오퍼레이터가 정한다 — payload 는 하네스 이름뿐이다.
+  'harnessInstall',
+  'harnessInstallStatus',
   // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
   // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
   'accountsHarnesses',
@@ -130,6 +133,8 @@ export const REQUEST_TYPES = [
   'accountsRemove',
   'accountsPoolRemove',
   'accountsUsage',
+  'accountsInstall',
+  'accountsInstallStatus',
   // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의
