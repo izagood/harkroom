@@ -180,6 +180,25 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect(screen.queryByTestId('mcp-login-cleared-slack')).toBeNull();
   });
 
+  it('화면을 떠났다가 바로 다시 연결해도 앞 흐름의 늦은 끄기가 새로 켠 것을 끄지 않는다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let fails = 1;
+    world({ ops: [op('mac', true)], use: async (on) => { if (!on && fails > 0) { fails -= 1; throw new Error('down'); } } });
+    await connect();
+    await screen.findByText(/지우는 중/);
+    cleanup();
+    await waitFor(() => expect(log).toContain('use slack false'));
+    render(<McpServersSection />);
+    await connect();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(view.uses).toEqual(['slack']);
+    expect(log.filter((l) => l.startsWith('use'))).toEqual(['use slack true', 'use slack false', 'use slack false', 'use slack true']);
+    view = { ...view, cleared: [{ provider: 'slack', operatorId: 'mac', accepted: true, at: NOW }] };
+    await vi.advanceTimersByTimeAsync(3_000);
+    await waitFor(() => expect(log).toContain('finish st CODE'));
+    expect(view.uses).toEqual(['slack']);
+  });
+
   it('브라우저를 연 뒤 실패하면 끄지 않고, 서버의 영어 원문 대신 앱 언어로 말한다', async () => {
     world({ ops: [], finish: async () => { throw new ApiError(502, 'provider_unreachable', 'the provider did not give a usable answer'); } });
     await connect();
