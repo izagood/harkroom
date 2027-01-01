@@ -1,11 +1,13 @@
 //! 읽기용 git 을 진짜 `bwrap` 으로 돌리는 시험.
 
 use std::collections::{HashMap, HashSet};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::git::{self, GitError, LIMIT};
@@ -166,6 +168,58 @@ fn the_opened_folder_is_the_one_that_is_read() {
     assert_eq!(s.stdout, b"mine\n");
 }
 
+fn swap(a: &Path, b: &Path) {
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    let (a, b) = (c(a), c(b));
+    // SAFETY: NUL 로 끝나는 경로 둘이다.
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// 뜨는 동안 이름이 계속 바뀌어도 읽히는 것은 연 저장소이거나, 아무것도 아니다.
+#[test]
+fn names_that_keep_changing_do_not_change_what_is_read() {
+    let Some(r) = room() else { return };
+    let other = repo(&r.root.join("other"), "theirs");
+    let mine = repo(&r.root.join("mine"), "mine");
+    std::fs::create_dir(r.root.join("far")).unwrap();
+    worktree(&other, &r.root.join("far/wt"), "b");
+    let wt = worktree(&mine, &r.root.join("wt"), "b");
+    let a = TITLE.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for dir in [&mine, &wt] {
+        let mut read = 0;
+        for _ in 0..60 {
+            let found = git::find(dir).unwrap();
+            let stop = AtomicBool::new(false);
+            let got = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        swap(&mine, &other);
+                        swap(&mine, &other);
+                    }
+                });
+                let got = git::read_repo(found, &a, &[], LIMIT);
+                stop.store(true, Ordering::SeqCst);
+                got
+            });
+            if let Ok(s) = got {
+                let text = String::from_utf8(s.stdout).unwrap();
+                assert!(text.is_empty() || text == "mine\n", "{dir:?}: {text}");
+                read += usize::from(!text.is_empty());
+            }
+        }
+        assert!(read > 0, "{dir:?}");
+    }
+}
+
 fn sh(dir: &Path, c: &str) -> String {
     let end = Instant::now() + LIMIT;
     let argv = ["/bin/bash", "-c", c];
@@ -228,7 +282,14 @@ fn inside_there_is_no_way_out() {
 fn no_opened_folder_is_left_to_the_command() {
     let Some(r) = room() else { return };
     let main = repo(&r.root.join("main"), "mine");
+    // 이 프로세스가 물려받은 것처럼, 자식에게 넘어가는 fd 하나를 열어 둔다.
+    let null = std::fs::File::open("/dev/null").unwrap();
+    // SAFETY: 살아 있는 fd 를 베끼고, 아래에서 한 번 닫는다.
+    let given = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(given >= 100);
     let text = sh(&main, "exec /usr/bin/ls -l /proc/self/fd | grep -e '->'");
+    // SAFETY: 위에서 연 것이고 다른 주인이 없다.
+    unsafe { libc::close(given) };
     // `/proc/` 로 시작하는 것은 `ls` 가 이 폴더를 읽느라 연 것이다.
     let extra: Vec<&str> = text
         .lines()
@@ -328,6 +389,53 @@ fn the_cleaner_sees_the_same_in_the_box() {
     assert_eq!(plain.0.0.len(), 1, "{plain:?}");
     assert!(plain.0.5.is_none() && plain.1.is_some(), "{plain:?}");
     assert_eq!(look(|| true), plain);
+}
+
+/// 다른 파일을 부르는 설정이 있으면 어디서 읽든 남긴다.
+#[test]
+fn a_worktree_whose_config_names_other_files_is_kept() {
+    let Some(r) = room() else { return };
+    let main = repo(&r.root.join("main"), "mine");
+    std::fs::write(main.join(".gitattributes"), "* filter=x\n").unwrap();
+    out(&main, &["add", "."]);
+    out(&main, &["commit", "-qm", "attributes"]);
+    let wt = worktree(&main, &r.root.join("wt"), "b");
+    let ran = r.root.join("ran");
+    let body = format!("[filter \"x\"]\n\tclean = touch {}; cat\n", ran.display());
+    std::fs::write(main.join("shared.cfg"), &body).unwrap();
+    std::fs::write(r.root.join("far.cfg"), &body).unwrap();
+    let head = out(&wt, &["rev-parse", "HEAD"]);
+    let item = CleanupItem {
+        repo: Some(main.to_str().unwrap().into()),
+        branch: Some("b".into()),
+        head_sha: Some(head.clone()),
+        pr: Some(CleanupPr {
+            number: 1,
+            state: PrState::Merged,
+            head_sha: Some(head),
+        }),
+        ..CleanupItem::blank(wt.to_str().unwrap(), CleanupKind::Worktree)
+    };
+    let config = main.join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let far = r.root.join("far.cfg");
+    let far = far.to_str().unwrap();
+    for boxed in [(|| false) as fn() -> bool, || true] {
+        let p = ports(&r, boxed);
+        assert_eq!(p.check(&item, &HashSet::new()), None);
+        for (section, path) in [
+            ("include", "../shared.cfg"),
+            ("include", far),
+            ("includeIf \"gitdir:/**\"", far),
+        ] {
+            std::fs::write(&config, format!("{before}[{section}]\n\tpath = {path}\n")).unwrap();
+            let got = p.check(&item, &HashSet::new());
+            assert!(got.is_some(), "{} {section} {path}", boxed());
+            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+        }
+        std::fs::write(&config, &before).unwrap();
+    }
+    assert!(!ran.exists());
 }
 
 /// 샌드박스로 읽어야 하는데 못 읽으면 밖의 git 을 부르지 않는다.

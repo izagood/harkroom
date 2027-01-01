@@ -141,7 +141,11 @@ pub const BOX_FAILED: i32 = 125;
 impl ScanDeps {
     /// `dir` 의 저장소를 읽는다. 청소기의 읽기는 모두 이것을 쓴다.
     pub(crate) fn read(&self, dir: &str, a: &[&str]) -> ExecResult {
-        if (self.boxed)() {
+        self.read_as((self.boxed)(), dir, a)
+    }
+
+    fn read_as(&self, boxed: bool, dir: &str, a: &[&str]) -> ExecResult {
+        if boxed {
             return read_in_box(dir, a);
         }
         let mut all = vec!["-C", dir];
@@ -258,8 +262,15 @@ pub(super) fn git_args(a: &[&str]) -> Vec<String> {
 
 /// 저장소 설정에 `-c` 로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 worktree 는
 /// 「주인 확인 불가」로 보고 검사·지우기를 하지 않는다. 설정 읽기는 그 칸을 부르지 않는다.
+/// 샌드박스에서 읽을 때는 다른 파일을 부르는 칸(`include`·`includeIf`)도 센다.
 pub fn has_runnable_git_config(deps: &ScanDeps, path: &str) -> bool {
-    let r = deps.read(path, &["config", "--get-regexp", "^filter\\."]);
+    let boxed = (deps.boxed)();
+    let names = if boxed {
+        "^(filter|include|includeif)\\."
+    } else {
+        "^filter\\."
+    };
+    let r = deps.read_as(boxed, path, &["config", "--get-regexp", names]);
     r.code != 1
 }
 

@@ -640,9 +640,11 @@ fn the_box_waits_for_its_first_process_under_any_number_of_filters() {
                 let mut c = std::process::Command::new("/bin/bash");
                 c.args(["--noprofile", "--norc", "-c", &text, "box"]).args([
                     &n.to_string(),
-                    "",
+                    "0",
                     "/bin/true",
                 ]);
+                // 묶음 목록이 비었다.
+                c.stdin(std::process::Stdio::null());
                 // SAFETY: 자식에서 async-signal-safe 한 부름만 한다.
                 unsafe {
                     std::os::unix::process::CommandExt::pre_exec(&mut c, move || {

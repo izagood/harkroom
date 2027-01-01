@@ -134,11 +134,19 @@ pub enum What<'a> {
 }
 
 /// 상자의 준비가 끝나기를 기다려 알리고, 띄운 쪽의 답을 받은 뒤에만 물려받은 fd 를 닫고 명령으로 넘어간다.
-/// 답 없이 끊기거나 준비가 끝나지 않으면 끝낸다. 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 그 밖에 닫을 번호들이다.
+/// 답 없이 끊기거나 준비가 끝나지 않으면 끝낸다. 첫 인자는 띄운 쪽과 말하는 번호, 둘째는 묶음 목록(번호와 자리가 번갈아 든다)의 번호다.
+///
+/// 묶음마다 그 자리의 것이 띄운 쪽이 연 것과 같은지 보고, 하나라도 다르면 시작하지 않는다.
 ///
 /// 준비가 끝난 것은 1번의 거르개 수가 이 글의 것과 같아진 것으로 안다 — 이 글은 거르개가 모두 걸린 뒤에 돌고, 물려받은 거르개가
 /// 있으면 둘 다에 더해진다. 수를 알려 주지 않는 커널(5.9 전)에서는 시작하지 않는다. 10ms 씩 쉬며 [`READY_WAIT`] 보다 짧게 본다.
-pub(super) const ENTER: &str = r#"n=; while read -r k v; do [ "$k" = Seccomp_filters: ] && n=$v; done </proc/self/status
+pub(super) const ENTER: &str = r#"mapfile -d '' -t -u "$2" pins || exit 125
+fds=("$1" "$2")
+for ((i = 0; i < ${#pins[@]}; i += 2)); do
+[ "/proc/self/fd/${pins[i]}" -ef "${pins[i + 1]}" ] || exit 125
+fds+=("${pins[i]}")
+done
+n=; while read -r k v; do [ "$k" = Seccomp_filters: ] && n=$v; done </proc/self/status
 [ "${n:-0}" -gt 0 ] || exit 125
 for ((i = 0; ; i++)); do
 while read -r k v; do [ "$k" = Seccomp_filters: ] && break; done </proc/1/status
@@ -147,7 +155,7 @@ while read -r k v; do [ "$k" = Seccomp_filters: ] && break; done </proc/1/status
 read -r -t 0.01 -u "$1" go; [ $? -gt 128 ] || exit 125
 done
 printf '\n' >&"$1" && read -r -u "$1" go && [ "$go" = go ] || exit 125
-for f in $1 $2; do eval "exec $f<&-"; done; shift 2; exec "$@""#;
+for f in "${fds[@]}"; do eval "exec $f<&-"; done; shift 2; exec "$@""#;
 
 /// 상자를 띄운다. 표준 출력과 오류는 관으로 받는다.
 ///
@@ -298,13 +306,16 @@ fn launch(
         add(&[&"--ro-bind-data", &fd.as_raw_fd().to_string(), dest]);
         keep.push(fd);
     }
-    let mut to_close = Vec::new();
+    let mut binds = Vec::new();
     for p in pins {
         let n = p.source.as_raw_fd();
-        to_close.push(n.to_string());
+        binds.extend_from_slice(format!("{n}\0").as_bytes());
+        binds.extend_from_slice(p.dest.as_os_str().as_bytes());
+        binds.push(0);
         let flag = if p.read_only { "--ro-bind" } else { "--bind" };
         add(&[&flag, &format!("/proc/self/fd/{n}"), &p.dest]);
     }
+    let binds = sealed(&binds)?;
     add(&[&"--remount-ro", &"/"]);
     let (status_r, status_w) = io::pipe()?;
     let status_w: OwnedFd = status_w.into();
@@ -322,12 +333,12 @@ fn launch(
 
     let packed_no = packed.as_raw_fd().to_string();
     let inside_no = inside.as_raw_fd().to_string();
-    let to_close = to_close.join(" ");
+    let binds_no = binds.as_raw_fd().to_string();
     let bash = ["/bin/bash", "--noprofile", "--norc", "-c"];
     let mut argv: Vec<&[u8]> = vec![bwrap.as_os_str().as_bytes()];
     argv.extend(["--args", &packed_no, "--"].map(str::as_bytes));
     argv.extend(bash.map(str::as_bytes));
-    argv.extend([ENTER, "box", &inside_no, &to_close].map(str::as_bytes));
+    argv.extend([ENTER, "box", &inside_no, &binds_no].map(str::as_bytes));
     match what {
         What::Shell(c) => {
             argv.extend(bash.map(str::as_bytes));
@@ -368,12 +379,19 @@ fn launch(
     let pass: Vec<RawFd> = keep
         .iter()
         .chain(pins.iter().map(|p| &p.source))
-        .chain([&seccomp, &status_w, &packed, &inside, &list, &held, &script])
+        .chain([
+            &seccomp, &status_w, &packed, &inside, &binds, &list, &held, &script,
+        ])
         .map(AsRawFd::as_raw_fd)
         .collect();
+    let others = open_fds()?;
     // SAFETY: 자식에서 async-signal-safe 한 부름만 한다. fd 들은 spawn 이 돌아올 때까지 살아 있다.
     unsafe {
         cmd.pre_exec(move || {
+            // 상자로 가는 것은 표준 셋과 `pass` 뿐이다. 그사이 닫힌 번호의 오류는 괜찮다.
+            for fd in &others {
+                libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
             for fd in &pass {
                 if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
@@ -394,6 +412,18 @@ fn launch(
         gate,
         hold,
     })
+}
+
+/// 이 프로세스에 열려 있는 번호 가운데 표준 셋을 뺀 것.
+fn open_fds() -> io::Result<Vec<RawFd>> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir("/proc/self/fd")? {
+        if let Some(n) = e?.file_name().to_str().and_then(|n| n.parse().ok()) {
+            all.push(n);
+        }
+    }
+    all.retain(|n| *n > 2);
+    Ok(all)
 }
 
 /// `pid` 가 아직 `parent` 의 자식이면 죽인다. 번호가 다시 쓰였어도 남의 프로세스는 건드리지 않는다.
