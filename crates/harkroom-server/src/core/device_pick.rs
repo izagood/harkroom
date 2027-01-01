@@ -983,6 +983,17 @@ mod tests {
         assert_eq!(v["heldElsewhere"], true);
     }
 
+    /// 이 기기로 정해진 턴은 단계를 이 기기 안에서만 센다 — 문장마다 `live` 한 곳만 좁힌다.
+    #[test]
+    fn a_pinned_turn_counts_only_its_own_device() {
+        use super::super::cred_tier::{TIER_SQL, TIER_SQL_KEY_RUN, TIER_SQL_MULTI, pinned_text};
+        for sql in [TIER_SQL, TIER_SQL_KEY_RUN, TIER_SQL_MULTI] {
+            let p = pinned_text(sql);
+            assert_eq!(p.replacen(" and o.id = $3::uuid", "", 1), sql);
+            assert!(p.find("and o.id = $3::uuid") < p.find("), "), "live 안이다");
+        }
+    }
+
     #[test]
     fn names_carry_no_tags_or_mentions() {
         assert_eq!(plain_name("<b>@me\n`mac`"), "bmemac");
