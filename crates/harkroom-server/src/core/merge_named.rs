@@ -4,6 +4,8 @@
 //! - 시킨 것은 문장 전체가 **저장소와 번호를 다 적은 PR** 과 머지하라는 말로만 이뤄지고([`ORDER`]), 같은 글의 다른 문장이 모두 조건이 될 수 없는
 //!   말([`PLAIN`])일 때만이다. 「머지」처럼 명사로 끝나면 글 전체가 그 문장뿐이어야 한다.
 //! - 막는 말은 넓게 읽는다: 머지를 말한 문장에 부정·미룸·물음 낱말([`NO`]·[`SOFT`])이 있으면 [`Said::Ban`] 이다. 잘못 막으면 카드 한 장이다.
+//! - 머지를 말한 **짧은** 문장은 거꾸로 본다: 아는 꼴([`known`])이 아니면 막는 말이다. PR 까지만 하라는 말도 막는 말이다.
+//! - 짧은 문장에 멈춤 낱말([`STOP_WORD`])이 있으면 머지를 말하지 않았어도 막는 말이다.
 //! - 그 밖에 이 PR 의 머지를 말한 문장은 [`Said::Doubt`] 다.
 use regex::Regex;
 use std::sync::LazyLock;
@@ -55,7 +57,7 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
         r"^{LEAD}(?:{ACK}|(?:(?:다\s*)?(?:끝나면|되면|완료되면|머지되면)\s*)?(?:나한테\s*)?(?:알려|보고해|말해)\s?(?:줘요?|주세요)|let\s+me\s+know(?:\s+when\s+(?:it['’]?s\s+)?done)?)[\s.!~。]*$"
     ))
 });
-const ACK: &str = r"(?:확인(?:했어요?|했습니다|함)?|고마워요?|고맙습니다|감사(?:해요?|합니다)?|수고(?:했어요?|했습니다)?|잘했어요?|좋아요?|오케이|네|응|ok|okay|thanks|thank\s+you|lgtm)";
+const ACK: &str = r"(?:확인(?:했어요?|했습니다|함)?|고마워요?|고맙습니다|감사(?:해요?|합니다)?|수고(?:했어요?|했습니다)?|알겠(?:어요?|습니다)|그래요?|ㅇ+|ㅋ+|ㅎ+|잘했어요?|좋아요?|오케이|네|응|ok|okay|thanks|thank\s+you|lgtm)";
 static THANKS: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^{LEAD}(?:{ACK}[\s,.!~]*)+$")));
 /// 알려 달라는 말로 끝난 문장.
 static TELLS: LazyLock<Regex> =
@@ -64,14 +66,98 @@ static TELLS: LazyLock<Regex> =
 /// 머지를 말리지 않는 말 — 물음이나 멈춤을 말리는 말(「묻지 말고」·「멈추지 말고」)과 허락이 필요 없다는 말. 막는 말을 찾기 전에 걷는다.
 static UNASK: LazyLock<Regex> = LazyLock::new(|| {
     re(&[
-        r"(?:(?:나한테|저한테|내게|제게)\s*)?(?:(?:다시|또)\s*)?(?:물어\s?보지|묻지|물어\s?볼\s?필요|멈추지|쉬지|기다리지|미루지|망설이지|걱정하지)(?:는|도|를)?\s*(?:말|마|않|없)\S*",
+        r"(?:(?:머지|병합)(?:하기|할)?\s?(?:때|전에)(?:는|도)?\s*)?(?:(?:나한테|저한테|내게|제게)\s*)?(?:(?:다시|또)\s*)?(?:물어\s?보지|묻지|물어\s?볼\s?필요|멈추지|쉬지|기다리지|미루지|망설이지|걱정하지)(?:는|도|를)?\s*(?:말|마|않|없)\S*",
         r"(?:승인|허락|허가|확인|질문)(?:은|는|이|도|을)?\s*(?:받을\s*)?필요(?:는|도|가)?\s?없\S*",
         r"(?:승인|허락|허가|질문|중단|멈춤)\s?없이",
-        r"(?:승인|허락)(?:을|은|도)?\s?(?:했어|했으니|했다|할게|할테니|할\s테니|해\s?줄\S*|함|합니다)",
+        r"(?:중단|중지|포기|취소)하지\s*(?:말|마|않)\S*|그만\s*(?:좀\s*)?(?:물어|묻)\S*|카드\S*\s*그만\s*(?:좀\s*)?띄\S*",
+        r"(?:승인|허락)(?:을|은|도)?\s?(?:했어요?|했으니까?|했다|했습니다|할게요?|할\s?테니까?|해\s?줄(?:게요?|\s?테니까?)|함|합니다)(?:[\s,.!~]|$)",
         r"\bmerge\s+conflicts?\b|\b(?:no\s+need\s+to|without|don['’]?t|do\s+not)\s+(?:ask(?:ing)?|wait(?:ing)?|stop(?:ping)?)\b",
     ]
     .join("|"))
 });
+
+/// 머지 권한·카드·요청이 온다는 말 — 불평이지 막는 말이 아니다. 막는 말을 찾기 전에 걷는다.
+static COMES: LazyLock<Regex> = LazyLock::new(|| {
+    let often = r"(?:(?:아직도?|왜|또|자꾸|계속|이미|맨날|이렇게|많이|너무|안)\s+)*";
+    let what = r"(?:권한|허락|승인|카드|요청|질문)(?:이|가|은|는|도|을|를)?";
+    re(&format!(
+        r"{often}(?:머지|병합|merge)(?:할\s?때(?:마다)?|하는데|하려면)?\s*{what}(?:\s*{what})*\s*{often}(?:안\s?보여(?:요|서)?|(?:오|뜨|나오|묻|물어보)(?:고\s?있\S*|네요?|는데\S*)|와(?:요|서)?|온다|옵니다|나와(?:요|서)?|나온다|떠(?:요|서)?|뜬다|물어본다|묻는다|(?:왔|떴|나왔)(?:어요?|다|네요?|는데|습니다|음))(?:[\s,.!?~]|$)"
+    ))
+});
+
+/// 짧은 문장에 있으면 통째로 멈추라는 말로 보는 낱말.
+static STOP_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(&[
+        r"멈[춰추출춤]|중단|중지|정지|취소|철회|보류|스톱|스탑|대기|관[둬두]|그만(?:[^큼]|$)|(?:^|[\s,])접(?:자|어|는다|을게|고)",
+        r"(?:하|손\s?대|건드리|만지|이어\s?가)지\s*(?:는|도|좀)?\s*(?:마|말)|손\s?떼|필요\s?(?:는|도|가)?\s*없|안\s?(?:하기로|할래|해도)|놔\s?[둬두]|냅둬|내버려",
+        r"\b(?:stop|pause|abort|halt|cancel|hold|quit|never\s?mind|don['’]?t|do\s+not|no\s+more|enough|drop\s+it)\b",
+    ]
+    .join("|"))
+});
+/// [`STOP_WORD`] 를 찾기 전에 걷는 것 — 화면 낱말과, 멈춰 있다는 말.
+static STOP_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?:취소|중단|중지|정지|멈춤|멈추기|대기|보류|stop|cancel|pause)\s?(?:버튼|줄|표시|화면|목록|아이콘|메뉴)|멈춰\s?(?:있|버)\S*",
+    )
+});
+/// 새로 시킨 일로 세지 않는 낱말 — 거절과 미룸([`STOP_WORD`] 에 더해).
+static REFUSE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"됐(?:어|다|고|네)|멈췄|싫|안\s?(?:할|해|하)|나중|다음에|내일|이따|\b(?:no|nope|later|tomorrow|not\s+now)\b",
+    )
+});
+/// 짧은 물음이어도 부탁이라 물음으로 보지 않는 꼴.
+static BEGS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?:줄래|줄\s?수|주실|주겠|줘)\S*\s*[?？]+\s*$"));
+
+/// PR 까지만 하라는 말 — 머지를 적지 않아도 막는 말이다.
+static PR_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    re(&[
+        r"(?:^|[^a-z])(?:pr|draft|push|commit|풀\s?리퀘\S{0,3}|피알|드래프트|초안|브랜치|커밋|푸시)\s?(?:(?:올리|만들|열|하)기|생성|작성|오픈)?(?:까지만|만(?:[\s.!~]*$|\s*(?:올|만들|열|작성|생성|해|하|부탁)))",
+        r"올리기만|올리는\s?것만|\bpr\s+only\b|\b(?:only|just)\s+(?:open|create|push|raise|make)\b",
+    ]
+    .join("|"))
+});
+
+/// 머지를 말한 짧은 문장 가운데 막는 말이 아닌 꼴. 부르는 말과 PR 표기를 걷은 문장 전체에 맞춘다.
+static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
+    let m = r"(?:(?:squash|스쿼시)\s*)?(?:머지|병합|merge)";
+    let lead = r"(?:(?:그럼|그러면|이제|지금|바로|좋아|오케이|ok|okay|네|응|그냥|빨리|얼른|꼭|다시|계속|일단|먼저|미리|직접|순서대로|차례대로|하나씩|한\s?번에|이번\s?한\s?번(?:만)?|둘\s?다|다|모두|전부|까지|부터|하고|이랑|랑|와|과|및|를|을|은|는|도|만|(?:이|그|저|해당|남은|나머지|앞|열린)?\s?(?:pr|거|것)(?:들)?(?:을|를|은|는|도|만|부터|까지)?),?\s+)*";
+    let when = r"(?:(?:(?:ci|체크|검사|빌드|테스트)\S{0,2}\s*(?:(?:다|전부|모두)\s*)?(?:초록(?:불)?(?:이|\s?되)?|녹색이|통과(?:하|되)|성공하|끝나)|(?:문제|이상)\s?없으|(?:다\s*)?(?:끝나|되))면,?\s+|(?:(?:pr|충돌|코드|conflict)\S?\s+)?(?:(?:구현|수정|작업|진행|마무리|완료|커밋|푸시|반영|해결|rebase|리베이스)(?:하고|해서|한\s?(?:뒤|다음|후)에?)|올리고|올려서|고치고|고쳐서|만들고|만들어서|끝내고|풀고)\s+)?";
+    let done = r"(?:(?:진행|완료)?\s*(?:해(?:\s?(?:줘요?|주세요|주십시오|라|요|버려|놔|도\s?(?:돼요?|됨|됩니다|좋아요?|괜찮아요?)))?|하자|하기|하세요|하십시오|합시다|부탁\S{0,4}|가자|고고|ㄱ+|가능(?:해요?|합니다)?)|진행|끝내\s?(?:줘요?|주세요|자)?)";
+    let fast = r"(?:(?:좀|바로|빨리|지금|다|계속|그냥|꼭|먼저)\s*)*";
+    let act =
+        r"(?:알려|보고|말해|배포|다음|이어|진행|계속|반영|판올림|정리|지켜|기다려|확인|닫|켜)";
+    re(&[
+        // 머지하라는 말(PR 번호가 없어도) · 명사뿐인 말
+        format!(r"^{lead}{when}{lead}{m}(?:(?:를|을|는|은|도|까지|까지도|부터|만)?\s*{fast}{done})?$"),
+        // 머지하고·머지되면 이어서 할 일
+        format!(r"^{lead}{when}{lead}{m}(?:가|는|까지|도)?\s*(?:(?:다|완료|끝)\s*)?(?:(?:되|하|나)(?:면|고(?:\s?나서)?)|[된한난]\s?(?:뒤|다음|후)에?|될\s?때까지|[후뒤]에?),?\s+(?:\S+\s+){{0,2}}{act}\S*(?:\s?(?:줘요?|주세요|해))?$"),
+        // 이미 된 일
+        format!(r"^(?:\S+\s+){{0,4}}{m}(?:가|까지|도)?\s*(?:다\s*)?(?:함|됨|완료|끝|(?:했|됐)(?:어요?|다|네요?|음|는데|습니다)|된\s?(?:거|것|듯)\S{{0,4}}(?:\s?같\S*)?)$"),
+        // 상황을 묻거나 보여 달라는 말
+        format!(r"^(?:\S+\s+){{0,3}}{m}\s*(?:(?:진행|현황|상황|상태|여부|결과|기록|순서|계획|목록|권한|카드|요청|충돌|status)\S?\s*)+(?:\S+\s+)?(?:알려|봐|보여|정리해|확인해|설명해|공유해|말해)\s?(?:줘요?|주세요)?$"),
+        // 허락을 주는 말([`UNASK`] 가 뒤를 걷어 낱말만 남은 것도)
+        format!(r"^{m}\s*(?:카드|요청|권한)$"),
+        format!(r"^(?:\S+\s+){{0,2}}{m}\s*(?:권한|허락|승인)\S?\s*(?:미리\s*)?(?:(?:했|줬|켰)(?:어요?|다|음|으니까?|습니다)|(?:할|줄|해\s?줄)(?:게요?|\s?테니까?))(?:\s+(?:(?:그냥|바로|계속)\s+)?(?:진행|머지|해)\S*)?$"),
+        r"^(?:(?:please|just|ok|okay|now|then|go\s+ahead\s+and|you\s+(?:can|may)|feel\s+free\s+to|let['’]?s),?\s+)*merge(?:\s+(?:it|this|that|them|all|both|(?:the\s+)?prs?|now|please|(?:when|once)\s+(?:ci\s+is\s+)?green|and\s+(?:deploy|report|tell\s+me|let\s+me\s+know)))*$".into(),
+        r"^(?:(?:it|this|is|was|it['’]s|already)\s+)*merged(?:\s+(?:it|already))*$".into(),
+    ]
+    .join("|"))
+});
+/// 물음과 [`KNOWN`] 이어도 막는 말로 보는 낱말 — 머지를 미루거나 걱정하는 말.
+static DELAY: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"전에|직전|까지만|내일|모레|주말|요일|다음\s?주|다음에\s*[?？]|위험|큰일|곤란|\b(?:before|tomorrow|until|unless)\b",
+    )
+});
+static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"<@[0-9a-f-]+>[,:]?|(?:^|\s)@[\w.-]+[,:]?|\[[^\]]*\]\([^()\s]+\)|\(?(?:https?://)?(?:www\.)?github\.com/[\w.-]+/[\w.-]+/pull/\d+[^\s,()]*\)?|[\w./-]*#\d+|\u{fffc}",
+    )
+});
+/// 다른 PR 만 머지하라는 말을 가리는 꼴.
+static JUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?:#|/pull/)\d+\)?만(?:\s|$)"));
 
 /// 머지를 말한 문장에 있으면 막는 말로 보는 낱말.
 static NO: LazyLock<Regex> = LazyLock::new(|| {
@@ -138,7 +224,7 @@ static BAN: LazyLock<Regex> = LazyLock::new(|| {
 /// 앞에서 시킨 것을 통째로 무르는 문장.
 static STOP: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^(?:(?:<@[0-9a-f-]+>|@[\w.-]+)\s+)?(?:아니(?:다|야|요)?|아|잠깐만?|음)?[\s,.]*(?:(?:그거|그건|이거|이건|아직|일단|지금|이제|당장|다|전부|모두|작업|그냥)\s*)*(?:하지\s?(?:마|말)\S*|취소\S*|멈춰\S*|중단\S*|보류\S*|기다려\S*|스톱|그만(?:해|하자|둬|두자|하세요)?|중지\S*|안\s?(?:돼|된다|됩니다)요?|관둬|아니(?:요|야|오)?|no(?:pe)?|(?:please\s+)?(?:stop|wait|hold\s+(?:on|off)|cancel(?:\s+(?:that|it))?|never\s?mind|do\s+not|don['’]?t))(?:\s?(?:줘|주세요|봐|해))?[\s.!~。]*$",
+        r"^(?:(?:<@[0-9a-f-]+>|@[\w.-]+)[,:]?\s+)?(?:아니(?:다|야|요)?|아|잠깐만?|음)?[\s,.]*(?:(?:그거|그건|이거|이건|아직|일단|지금|이제|당장|다|전부|모두|작업|그냥)\s*)*(?:하지\s?(?:마|말)\S*|취소\S*|멈춰\S*|중단\S*|보류\S*|기다려\S*|스톱|그만(?:해|하자|둬|두자|하세요)?|중지\S*|안\s?(?:돼|된다|됩니다)요?|관둬|아니(?:요|야|오)?|no(?:pe)?|(?:please\s+)?(?:stop|wait|hold\s+(?:on|off)|cancel(?:\s+(?:that|it))?|never\s?mind|do\s+not|don['’]?t))(?:\s?(?:줘|주세요|봐|해))?[\s.!~。]*$",
     )
 });
 
@@ -277,9 +363,45 @@ fn sentences(body: &str) -> Vec<Line> {
     out
 }
 
-/// 머지를 말하고, 그것을 막는 낱말이 있나.
+/// 부르는 말과 PR 표기를 걷은 문장. 칸은 하나로 줄인다.
+fn bare(s: &str) -> String {
+    let s = NAMES.replace_all(s, " ");
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    s.trim_start_matches(['-', '*', '•', ',', ' ']).to_owned()
+}
+
+/// 짧은 문장인가 — 한글이 없으면 글자가 더 드니 두 배까지 본다.
+fn short(bare: &str) -> bool {
+    let hangul = bare.chars().any(|c| ('가'..='힣').contains(&c));
+    bare.chars().count() <= if hangul { 25 } else { 50 }
+}
+
+/// 머지를 말한 짧은 문장이 막는 말이 아닌 아는 꼴인가.
+fn known(bare: &str) -> bool {
+    if DELAY.is_match(bare) {
+        return false;
+    }
+    if bare.ends_with(['?', '？']) {
+        return !BEGS.is_match(bare);
+    }
+    KNOWN.is_match(bare.trim_end_matches(['.', '!', '~', '。', '！', ',', ' ']))
+}
+
+/// 짧은 문장이 통째로 멈추라고 하나.
+fn halts(s: &str) -> bool {
+    let b = bare(s);
+    short(&b)
+        && (!b.ends_with(['?', '？']) || BEGS.is_match(&b))
+        && STOP_WORD.is_match(&STOP_NAME.replace_all(&b, " "))
+}
+
+/// 머지를 말하고 그것을 막는 낱말이 있거나, 짧은데 아는 꼴이 아닌가. PR 까지만 하라는 말도 막는 말이다.
 fn bans(s: &str) -> bool {
+    if PR_ONLY.is_match(s) && !s.ends_with(['?', '？']) {
+        return true;
+    }
     let s = UNASK.replace_all(s, " ");
+    let s = COMES.replace_all(&s, " ");
     if !(MERGE.is_match(&s) || JOIN.is_match(&s)) {
         return false;
     }
@@ -296,13 +418,17 @@ fn bans(s: &str) -> bool {
     } else {
         left.into_owned()
     };
-    SOFT.is_match(&left)
+    if SOFT.is_match(&left) {
+        return true;
+    }
+    let b = bare(&s);
+    MERGE.is_match(&s) && short(&b) && !known(&b)
 }
 
 /// 머지를 말하지 않은 문장이 앞에서 시킨 것을 무르나 — 통째로 무르면 `Ban`, 조건을 달거나 말을 바꾸면 `Doubt`.
 fn back(s: &str) -> Option<Said> {
     let s = UNASK.replace_all(s, " ");
-    if STOP.is_match(s.trim()) {
+    if STOP.is_match(s.trim()) || halts(&s) {
         Some(Said::Ban)
     } else if HEDGE.is_match(&s) || (WHEN.is_match(&s) && !TELL.is_match(&s)) {
         Some(Said::Doubt)
@@ -324,6 +450,12 @@ pub fn takes_back(body: &str) -> Option<Said> {
         .copied()
 }
 
+/// 멈춤이나 거절을 말하나 — 길이는 보지 않는다.
+fn refuses(s: &str) -> bool {
+    let s = UNASK.replace_all(s, " ");
+    REFUSE.is_match(&s) || STOP_WORD.is_match(&STOP_NAME.replace_all(&s, " "))
+}
+
 /// 일을 시킨 글이 정말 새로 시키나 — 묻기만 하거나, 알려 달라거나, 대꾸만 하거나, 무르는 말뿐이면 아니다.
 pub fn gives_work(body: &str) -> bool {
     sentences(body).iter().any(|s| {
@@ -334,6 +466,7 @@ pub fn gives_work(body: &str) -> bool {
             && !TELLS.is_match(t)
             && back(t).is_none()
             && !bans(t)
+            && !refuses(t)
     })
 }
 
@@ -369,13 +502,17 @@ pub fn said(body: &str, pr: &Pr) -> Option<Said> {
     let mut got = None;
     for s in &all {
         let t = s.text.as_str();
+        let others = !pr.ours(t);
+        if others && MERGE.is_match(t) && JUST.is_match(t) && !DONE.is_match(t) {
+            return Some(Said::Ban);
+        }
         if order(s) {
             if pr.target.is_match(t) {
                 got = got.or(Some(Said::Order));
             }
             continue;
         }
-        if bans(t) && (pr.ours(t) || !ELSEWHERE.is_match(t)) {
+        if bans(t) && !(others && ELSEWHERE.is_match(t)) {
             return Some(Said::Ban);
         }
         if MERGE.is_match(t) {
@@ -406,7 +543,7 @@ pub fn declines(question: &str, answer: &str, pr: &Pr) -> bool {
             .any(|s| MERGE.is_match(&s.text) && s.text.contains(['?', '？']))
         && sentences(answer).iter().any(|s| {
             let t = UNASK.replace_all(&s.text, " ");
-            STOP.is_match(t.trim()) || NO.is_match(&t) || SOFT.is_match(&t)
+            STOP.is_match(t.trim()) || NO.is_match(&t) || SOFT.is_match(&t) || refuses(&t)
         })
 }
 
@@ -464,7 +601,6 @@ mod tests {
             "`o/r#12` 머지해",
             "`` o/r#12 머지해 ``",
             "o/r#12 봐줘",
-            "o/r#12 봐줘\n다른 건 머지해",
         ] {
             assert_eq!(said(t, "o/r", 12), None, "{t}");
         }
@@ -474,13 +610,9 @@ mod tests {
             "CI 초록이면 o/r#12 머지해",
             "o/r#12 머지됐어",
             "o/r#12 머지 권한 카드 봐줘",
-            "merge o/r#12 after the review",
             "o/r#12 머지해\no/r#12 머지할까?",
-            "o/r#12 리뷰하고 o/r#13 머지해",
             "o/r#12 머지 진행 상황 알려줘",
             "o/r#12 merge status 알려줘",
-            "revert the merge of o/r#12",
-            "o/r#12 머지해라고 한 적 없어",
             "o/r#12 머지해?",
             "o/r#12 머지해. 단, CI 초록이면",
             "o/r#12 머지해. CI 통과하면 머지해",
@@ -554,6 +686,40 @@ mod tests {
             "o/r#12 머지하고 싶은데 기다려줘",
             "o/r#12 머지해. 아니다 하지 마",
             "o/r#12 머지해\n취소",
+            "o/r#12 리뷰하고 o/r#13 머지해",
+            "merge o/r#12 after the review",
+            "revert the merge of o/r#12",
+            "o/r#12 머지해라고 한 적 없어",
+            "PR만 올려",
+            "@bot PR까지만 해",
+            "o/r#12 PR까지만",
+            "just open a PR",
+            "머지 없이 PR만 올려",
+            "머지 직전까지만 해",
+            "머지만 남겨둬",
+            "머지 전에 보여줘",
+            "머지 전에 보여줄래?",
+            "머지는 내 확인 후에",
+            "머지는 리뷰 끝나면",
+            "머지는 내일",
+            "머지는 다음에",
+            "머지는 카드로",
+            "머지 ㄴㄴ",
+            "머지 불가",
+            "머지 허락 거둘게",
+            "머지 대상 아님",
+            "머지는 승인해줄 때까지 대기해",
+            "머지하면 위험해",
+            "머지는 됐어",
+            "머지 권한 거뒀어",
+            "merge when I say so",
+            "머지했다간 큰일나",
+            "merge tomorrow",
+            "show me before you merge",
+            "o/r#13만 머지해",
+            "o/r#12 봐줘\n다른 건 머지해",
+            "묻지 말고 머지 직전까지만 해",
+            "아직도 머지 권한 요청 오고 있어 머지하지 마",
         ] {
             assert_eq!(said(t, "o/r", 12), Some(Said::Ban), "{t}");
         }
@@ -575,6 +741,33 @@ mod tests {
             "이 마지막 PR까지 머지하고 정말 중요한 안내 문서 써줘",
             "내가 머지했어",
             "merge conflict 없이 올려",
+            "아직도 머지 권한 요청 오고 있어",
+            "왜 머지 권한 요청이 계속 와",
+            "머지할 때마다 카드가 또 떠",
+            "아직도 머지 권한 요청이 계속 오고 있는데 왜 그런지 확인해줘",
+            "머지 허락 카드가 안 보여서 그냥 직접 머지함",
+            "빨리 머지하자",
+            "@bot 머지까지 해줘",
+            "머지해도 돼",
+            "#12 머지해",
+            "#12만 머지해",
+            "CI 초록이면 머지해",
+            "문제없으면 머지하자",
+            "충돌 풀고 머지해줘",
+            "머지하고 배포해줘",
+            "머지되면 알려줘",
+            "머지 상황 알려줘",
+            "머지 언제 돼?",
+            "3410 머지됐어",
+            "머지 권한 줄게",
+            "이 PR만 머지해",
+            "머지 카드 승인했어",
+            "계속 진행하고 머지까지 끝내줘",
+            "squash merge해",
+            "merge it now",
+            "go ahead and merge",
+            "merged already",
+            "이 PR 봐줘",
         ] {
             assert_eq!(said(t, "o/r", 12), None, "{t}");
         }
@@ -591,7 +784,22 @@ mod tests {
             ("안 돼?", None),
             ("멈추지 마", None),
             ("CI 초록이면 해", Some(Said::Doubt)),
-            ("다른 일은 하지 마", Some(Said::Doubt)),
+            ("다른 일은 하지 마", Some(Said::Ban)),
+            ("이 작업 멈춰", Some(Said::Ban)),
+            ("진행하지 마", Some(Said::Ban)),
+            ("진행 중단", Some(Said::Ban)),
+            ("멈추세요", Some(Said::Ban)),
+            ("멈추고 상황 알려줘", Some(Said::Ban)),
+            ("@bot, 멈춰", Some(Said::Ban)),
+            ("잠깐 멈춰줄래?", Some(Said::Ban)),
+            ("더 하지 마", Some(Said::Ban)),
+            ("stop it", Some(Said::Ban)),
+            ("stop working", Some(Said::Ban)),
+            ("이 작업은 안 하기로 했어", Some(Said::Ban)),
+            ("중단하지 말고 계속해", None),
+            ("권한 좀 그만 물어봐", None),
+            ("취소 버튼 색을 바꿔줘", Some(Said::Doubt)),
+            ("왜 멈췄어?", None),
             ("끝나면 알려줘", None),
             ("묻지 말고 진행해", None),
             ("고마워", None),
@@ -611,6 +819,21 @@ mod tests {
             ("@bot 됐어?", false),
             ("@bot 그만", false),
             ("@bot 머지하지 마", false),
+            ("@bot 됐어 그만", false),
+            ("@bot 그만 좀 해", false),
+            ("@bot 그 일 그만해", false),
+            ("@bot 손대지 마", false),
+            ("@bot 접자", false),
+            ("@bot 필요 없어", false),
+            ("@bot 이 작업은 안 하기로 했어", false),
+            ("@bot 대기", false),
+            ("@bot 멈췄어", false),
+            ("@bot pause", false),
+            ("@bot abort", false),
+            ("@bot 나중에 하자", false),
+            ("@bot ㅇㅇ", false),
+            ("@bot 묻지 말고 진행해", true),
+            ("@bot 로그인 화면을 고쳐줘", true),
         ] {
             assert_eq!(gives_work(t), want, "{t}");
         }
@@ -620,6 +843,7 @@ mod tests {
             ("머지할까?", "아니요", true),
             ("머지할까?", "나중에", true),
             ("머지할까?", "머지하기", false),
+            ("머지할까?", "이번엔 안 할래", true),
             ("o/r#13 머지할까?", "하지 않기", false),
             ("기본값을 바꿀까? 머지는 됐다.", "바꾸지 않기", false),
         ] {
