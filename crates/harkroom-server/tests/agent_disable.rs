@@ -89,7 +89,11 @@ async fn hello_with(base: &str, token: &str, frame: Value) -> (Ws, Vec<Value>) {
 }
 
 async fn until(ws: &mut Ws, ty: &str) -> Vec<Value> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    until_in(ws, ty, Duration::from_secs(10)).await
+}
+
+async fn until_in(ws: &mut Ws, ty: &str, within: Duration) -> Vec<Value> {
+    tokio::time::timeout(within, async {
         let mut seen = Vec::new();
         while let Some(m) = ws.next().await {
             if let Ok(Message::Text(t)) = m {
@@ -104,7 +108,7 @@ async fn until(ws: &mut Ws, ty: &str) -> Vec<Value> {
         panic!("socket ended before {ty}");
     })
     .await
-    .unwrap_or_else(|_| panic!("no {ty} within 10s"))
+    .unwrap_or_else(|_| panic!("no {ty} within {within:?}"))
 }
 
 /// 잠깐 듣고 그동안 온 `assign`·`unassign` 만 돌려준다.
@@ -1220,6 +1224,39 @@ async fn resync_retries_reads_after_the_definitions() {
             }
         }
     }
+}
+
+/// 배정을 여러 번 못 읽어도 같은 연결에서 계속 다시 해 보고, 읽히면 그때의 정의와 묶음 끝을 보낸다.
+#[tokio::test]
+async fn resync_keeps_trying_until_the_assignments_are_read() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let (bot, (_, tok)) = (&w.agents[0], &w.ops[0]);
+    run(pool, "alter table agent_assignment rename to away", &[]).await;
+    let mut ws = connect(&w.base, tok).await;
+    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+        .await
+        .unwrap();
+    // 2초·10초 뒤 두 번만 더 해 보면 모두 실패하는 동안.
+    let early = tokio::time::timeout(Duration::from_secs(14), ws.next()).await;
+    assert!(early.is_err(), "{early:?}");
+    run(
+        pool,
+        "update agent_config set instructions = 'newer' where account_id = $1::uuid",
+        &[bot],
+    )
+    .await;
+    run(pool, "alter table away rename to agent_assignment", &[]).await;
+    let f = until_in(&mut ws, "assign.synced", Duration::from_secs(20)).await;
+    let got: Vec<_> = f
+        .iter()
+        .filter(|x| x["type"] == "assign" && x["agentId"] == json!(bot))
+        .collect();
+    assert_eq!(got.len(), 1, "{f:?}");
+    assert_eq!(got[0]["definition"]["instructions"], json!("newer"));
+    let synced = f.last().unwrap()["agentIds"].as_array().unwrap();
+    assert!(synced.contains(&json!(bot)), "{f:?}");
 }
 
 /// 풀 목록이 바뀌는 중에 [다시 시작]하거나 다시 붙어도 기기에 마지막으로 닿는 것은 새 목록이다.

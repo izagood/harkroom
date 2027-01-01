@@ -402,7 +402,18 @@ pub const REGISTRY: &[Switch] = &[
     FAILURE_REPEAT,
     SETTING_CHANGE,
     RUN_PICK,
+    DEVICE_PICK,
 ];
+
+/// `on` 이면 턴이 돌 기기를 부름에 적은 기기 → 스레드의 기기 → 에이전트의 기본 기기 → 먼저 잡는 기기로 고른다(`device_pick`).
+/// `shadow` 는 판정만 하고 측정 줄을 남긴다. **`HARKROOM_RUN_DEVICE` 가 켜져 있고 새 표 둘의 권한이 있을 때만 돈다.**
+/// 도는 기기가 바뀌므로 등급은 카드다. 주체는 불린 에이전트다.
+pub const DEVICE_PICK: Switch = Switch {
+    key: "HARKROOM_DEVICE_PICK",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 턴이 쓸 연결을 에이전트의 다음 턴 지정 → 사람이 정한 선호 종류 → 쓰는 차례(같은 단계면 구독 먼저)로 고른다(`run_pick`).
 /// **`HARKROOM_CRED_TIER` 가 `on` 이고 새 표 둘의 권한이 있을 때만 돈다.** 에이전트가 허용된 유료 키를 스스로 고를 수 있게 되므로 등급은 카드다.
@@ -1047,7 +1058,7 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 52);
+        assert_eq!(REGISTRY.len(), 53);
         assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
         assert_eq!(SETTING_CHANGE.default, "off");
         assert_eq!(SETTING_CHANGE.grade, Grade::Card);
@@ -1075,6 +1086,9 @@ mod tests {
         assert_eq!(RUN_PICK.key, "HARKROOM_RUN_PICK");
         assert_eq!(RUN_PICK.default, "off");
         assert_eq!(RUN_PICK.grade, Grade::Card);
+        assert_eq!(DEVICE_PICK.key, "HARKROOM_DEVICE_PICK");
+        assert_eq!(DEVICE_PICK.default, "off");
+        assert_eq!(DEVICE_PICK.grade, Grade::Card);
         assert_eq!(QUIET_LINE.key, "HARKROOM_QUIET_LINE");
         assert_eq!(QUIET_LINE.default, "off");
         assert_eq!(QUIET_LINE.grade, Grade::Card);

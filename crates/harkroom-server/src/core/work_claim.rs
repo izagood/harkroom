@@ -658,13 +658,26 @@ async fn claim_tiered(
     for (cand_id, root_id, agent, channel, thread) in cands {
         if let (Some(agent), Some(channel), Some(thread)) = (agent, channel, thread) {
             let mut conn = pool.acquire().await?;
-            let gate = super::cred_tier::gate_with(
+            let here = super::device_pick::gate(
+                &mut conn,
+                super::device_pick::Place::WorkClaim,
+                &agent,
+                &thread,
+                super::device_pick::Call::Waiting,
+                operator_id,
+            )
+            .await?;
+            if !here.go() {
+                continue;
+            }
+            let gate = super::cred_tier::gate_pinned(
                 &mut conn,
                 Some(super::cred_tier::Mode::On),
                 &agent,
                 &thread,
                 operator_id,
                 &channel,
+                here.pinned(),
             )
             .await?;
             if let super::cred_tier::Gate::Wait { .. } = gate {

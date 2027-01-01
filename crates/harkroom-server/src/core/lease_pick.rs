@@ -97,13 +97,22 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
     let tiered = match super::cred_tier::mode() {
         None => None,
         Some(mode) => {
-            match super::cred_tier::load_with(
+            let pinned = super::device_pick::pinned_lease(
+                &mut sp,
+                t.agent_id,
+                t.thread_root_id,
+                t.lease_id,
+                t.operator_id,
+            )
+            .await;
+            match super::cred_tier::load_pinned(
                 &mut sp,
                 t.agent_id,
                 t.thread_root_id,
                 t.operator_id,
                 t.channel_id,
                 multi,
+                pinned,
             )
             .await
             {

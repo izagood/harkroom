@@ -2727,6 +2727,14 @@ pub async fn answer_call(
         if report_to.is_some() {
             return Some(err("bad_request", CALL_REPORT_TO_SELF_MSG));
         }
+        if args.get("devices").is_some()
+            && crate::core::device_pick::mode(&me.id) == Some(crate::core::device_pick::Mode::On)
+        {
+            return Some(err(
+                "bad_request",
+                "devices is not accepted when you call yourself; use turn.wake with devices to move to another device",
+            ));
+        }
         let mut d = Map::new();
         for k in [
             "channelId",
@@ -2885,6 +2893,52 @@ pub async fn answer_call(
             names,
         ));
     }
+    // 이 부름이 돌 기기([`crate::core::device_pick`]). 꺼져 있으면 모르는 키처럼 버린다.
+    let mut picked: Option<(String, Vec<String>, String)> = None;
+    if let [(target, _)] = targets.agents.as_slice()
+        && crate::core::device_pick::mode(target) == Some(crate::core::device_pick::Mode::On)
+    {
+        use crate::core::device_pick::{self as dp, Refusal};
+        let list = match dp::parse_list(args) {
+            Ok(l) => l,
+            Err(m) => return Some(err("bad_request", m)),
+        };
+        if let Some(list) = list {
+            let no = |r: Refusal| Some(err(r.code(), r.message()));
+            let Some(owner) =
+                dp::owner_asked(&st.write, &me.id, cause.filter(|_| operator), target)
+                    .await
+                    .ok()?
+            else {
+                return no(Refusal::NotOwner);
+            };
+            match dp::check(&st.write, target, root.as_deref(), &list)
+                .await
+                .ok()?
+            {
+                Ok(d) => picked = Some((target.clone(), d, owner)),
+                Err(r) => return no(r),
+            }
+        }
+    } else if args.get("devices").is_some()
+        && targets.agents.iter().any(|(t, _)| {
+            crate::core::device_pick::mode(t) == Some(crate::core::device_pick::Mode::On)
+        })
+    {
+        return Some(err(
+            "bad_request",
+            "devices needs exactly one agent in to; call them one by one",
+        ));
+    }
+    let on_post = picked
+        .as_ref()
+        .map(|(agent, devices, owner)| crate::core::device_pick::OnPost {
+            agent,
+            devices,
+            owner,
+            by: &me.id,
+            posted: Default::default(),
+        });
     let body = targets.head_body(&a.post.body);
     if body.encode_utf16().count() > MAX_MESSAGE_BODY_CHARS {
         return Some(err(
@@ -2934,7 +2988,7 @@ pub async fn answer_call(
             report_to,
         }),
     };
-    post_full(
+    let out = post_full(
         st,
         me,
         a,
@@ -2949,12 +3003,28 @@ pub async fn answer_call(
         &[],
         None,
         None,
-        None,
+        on_post.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
         Some(&targets),
         oblige.as_ref(),
         None,
     )
-    .await
+    .await;
+    if let Some(h) = &on_post
+        && let Some(message) = h.posted.get()
+        && out.is_some()
+    {
+        crate::core::device_pick::audit_pick(
+            &st.write,
+            me,
+            h.agent,
+            h.owner,
+            message,
+            h.devices,
+            "agent.call",
+        )
+        .await;
+    }
+    out
 }
 
 /// 골든 문장 — TS `FOLD_WAKES_ON_REPORT_SQL`·`STAMP_WAKE_CLOSED_SQL`.
