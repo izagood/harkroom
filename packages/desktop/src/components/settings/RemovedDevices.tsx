@@ -23,6 +23,8 @@ export function RemovedDevices({ view, justRemoved, onShown, onChanged }: {
   /** 연결을 끊으면 누른 단추가 사라진다 — 초점이 화면 맨 앞으로 튀지 않게 이 칸이 받는다. */
   const [ended, setEnded] = useState(0);
   useEffect(() => { if (ended > 0) box.current?.focus(); }, [ended]);
+  // 커뮤니티나 계정이 바뀌면 `view` 가 비었다가 온다 — 앞에서 연 확인창이 새 연결을 끊는 창으로 남지 않게 한다.
+  useEffect(() => { if (!view) setAsking(null); }, [view]);
   const removed = view?.removed ?? [];
   const arrived = justRemoved !== null && removed.some((d) => d.operatorId === justRemoved);
   useEffect(() => {

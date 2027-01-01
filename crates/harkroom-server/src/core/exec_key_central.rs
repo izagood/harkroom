@@ -426,7 +426,10 @@ async fn give_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let new_harness = xc::line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let new_harness = xc::line_new_harness(&mut *tx, agent_id, credential_id)
+        .await
+        .ok()
+        .flatten();
     sqlx::query_scalar::<_, i32>(xc::allow_add_sql(xc::wide_devices(), xc::tier_on()))
         .bind(actor)
         .bind(agent_id)

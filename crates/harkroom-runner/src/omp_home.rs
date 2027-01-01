@@ -8,6 +8,7 @@
 //! <ompHome>/agent/             PI_CODING_AGENT_DIR — config.yml·mcp.json·sessions(600/700)
 //! <ompHome>/overlay.yml        `--config` 오버레이(C4)
 //! <ompHome>/cwd/<스레드 해시>/   턴의 cwd(`git init` 한 빈 폴더, B4·G1)와 스레드 agentDir
+//! <ompHome>/init/<난수>/        `git init` 을 하는 새 폴더 — `.git` 만 턴의 cwd 로 옮기고 지운다
 //! <ompHome>/leftovers/<해시>/  스레드 cwd 에서 옮겨 둔 파일
 //! ```
 //!
@@ -78,6 +79,8 @@ pub const OMP_LANE_PROVIDER: &str = "harkroom-lane";
 
 /// `git init` 시한(정본 `timeout: 15_000`).
 pub const GIT_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// `init/` 아래 폴더를 남은 것으로 보는 나이.
+const INIT_STALE: Duration = Duration::from_secs(60 * 60);
 
 /// 기록 오류 문구 상한 — 채팅 한 줄 몫(security B3c 낮음 「omp 기록 오류 문구 짧게」, 정본은 자르지 않는다).
 pub const RECORDED_ERROR_MAX_BYTES: usize = 1024;
@@ -397,16 +400,50 @@ impl From<PiHomeError> for OmpHomeError {
     }
 }
 
-/// `git init -q <cwd>` — env 는 PATH 만, 출력은 버린다, 시한을 넘기면 죽인다.
-fn git_init(cwd: &Path, path_env: Option<&str>) -> Result<(), OmpHomeError> {
+/// 턴의 cwd 에 `.git` 을 둔다. 새 폴더에서 만들어 옮긴다 — 쓰던 폴더에서는 git 을 돌리지 않는다. 그 자리에 진짜 폴더가 이미
+/// 있으면 그대로 쓰고, 다른 것이 있으면 덮지 않고 실패한다.
+fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result<(), OmpHomeError> {
     let fail = |detail: String| OmpHomeError::GitInit {
         cwd: cwd.to_path_buf(),
         detail,
     };
+    let to = cwd.join(".git");
+    match fs::symlink_metadata(&to) {
+        Ok(m) if m.is_dir() => return Ok(()),
+        Ok(_) => return Err(fail(".git 자리에 폴더가 아닌 것이 있다".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e.to_string())),
+    }
+    let root = omp_home.join("init");
+    ensure_private_dir(&root)?;
+    sweep_stale_init(&root);
+    let fresh = root.join(random_hex8().map_err(|e| fail(e.to_string()))?);
+    harkroom_os::privfs::create_dir_private(&fresh).map_err(|e| fail(e.to_string()))?;
+    let done = git_init(&fresh, path_env).map_err(&fail).and_then(|()| {
+        harkroom_os::privfs::rename_new(&fresh.join(".git"), &to)
+            .map_err(|e| fail(format!(".git 옮기기: {e}")))
+    });
+    let _ = fs::remove_dir_all(&fresh);
+    done
+}
+
+/// 만들다 죽은 러너가 남긴 폴더를 치운다. 만드는 일은 `GIT_INIT_TIMEOUT` 안에 끝나므로 한 시간 지난 것은 주인이 없다.
+fn sweep_stale_init(root: &Path) {
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        let age = e.metadata().and_then(|m| m.modified()).ok();
+        if age.and_then(|t| t.elapsed().ok()) > Some(INIT_STALE) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// `git init -q --template= <dir>` — env 는 PATH 만, 출력은 버린다, 시한을 넘기면 죽인다.
+fn git_init(dir: &Path, path_env: Option<&str>) -> Result<(), String> {
     let mut cmd = Command::new("git");
     cmd.arg("init")
         .arg("-q")
-        .arg(cwd)
+        .arg("--template=")
+        .arg(dir)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -414,24 +451,24 @@ fn git_init(cwd: &Path, path_env: Option<&str>) -> Result<(), OmpHomeError> {
     if let Some(p) = path_env {
         cmd.env("PATH", p);
     }
-    let mut child = cmd.spawn().map_err(|e| fail(e.to_string()))?;
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + GIT_INIT_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(st)) if st.success() => return Ok(()),
-            Ok(Some(st)) => return Err(fail(format!("종료 {st}"))),
+            Ok(Some(st)) => return Err(format!("종료 {st}")),
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(fail("시한 초과".into()));
+                return Err("시한 초과".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(fail(e.to_string())),
+            Err(e) => return Err(e.to_string()),
         }
     }
 }
 
-/// 정본 `ensureOmpThread` — 스레드 자리를 만든다(멱등). cwd 는 `git init` 한다(G1). agentDir 에는 공유 루트의
+/// 정본 `ensureOmpThread` — 스레드 자리를 만든다(멱등). cwd 에는 빈 저장소의 `.git` 을 둔다(G1). agentDir 에는 공유 루트의
 /// `config.yml`·`mcp.json` 을 턴마다 다시 쓴다. `path_env` 는 `git` 을 찾을 PATH 다.
 pub fn ensure_omp_thread(
     omp_home: &Path,
@@ -443,9 +480,7 @@ pub fn ensure_omp_thread(
     for dir in [&parent, &t.cwd, &t.agent_dir] {
         ensure_private_dir(dir)?;
     }
-    if fs::symlink_metadata(t.cwd.join(".git")).is_err() {
-        git_init(&t.cwd, path_env)?;
-    }
+    ensure_git_dir(omp_home, &t.cwd, path_env)?;
     let shared = omp_dirs(omp_home).agent_dir;
     for name in ["config.yml", "mcp.json"] {
         let from = shared.join(name);

@@ -1197,16 +1197,17 @@ pub enum AddRefused {
 }
 
 /// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
-/// 함수가 없거나(247 앞) 실행 권한이 없으면 `None` 으로 보고 넣기는 그대로 간다(감사만 빠진다. 집합 맞춤·정지는 트리거가 한다).
+/// 함수가 없거나(247 앞) 실행 권한이 없어 답을 못 들어도 넣기는 그대로 갈 수 있다(집합 맞춤·정지는 트리거가 한다). 그때는 `Err` 다 —
+/// 「새 하네스 아님」과 가려, 멈춤을 정하는 쪽이 새 하네스로 볼 수 있게 한다.
 pub const LINE_NEW_HARNESS_SQL: &str = "select agent_exec_line_new_harness($1::uuid, $2::uuid)";
 
 pub(crate) async fn line_new_harness(
     tx: &mut sqlx::PgConnection,
     agent_id: &str,
     credential_id: &str,
-) -> Option<String> {
+) -> sqlx::Result<Option<String>> {
     use sqlx::Connection;
-    let mut sp = tx.begin().await.ok()?;
+    let mut sp = tx.begin().await?;
     match sqlx::query_scalar::<_, Option<String>>(LINE_NEW_HARNESS_SQL)
         .bind(agent_id)
         .bind(credential_id)
@@ -1214,12 +1215,13 @@ pub(crate) async fn line_new_harness(
         .await
     {
         Ok(v) => {
-            sp.commit().await.ok()?;
-            v
+            sp.commit().await?;
+            Ok(v)
         }
-        Err(_) => {
+        Err(e) => {
             let _ = sp.rollback().await;
-            None
+            eprintln!("new harness check: {}", crate::db_trace::kind(&e));
+            Err(e)
         }
     }
 }
@@ -1252,7 +1254,7 @@ pub async fn allow_add_in(
 /// (`grant`, 비밀 주인이 아님, 멈춰 있던 부여) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
 /// 않는다(거두었거나 멈춘 부여를 되살리지 않는다).
 ///
-/// 새 하네스가 들면 정의가 바뀐 것과 같다 — 켠 MCP 도구를 [`halt`](super::mcp_login_hand::halt) 에 맡긴다. `by` 는 바꾸는 이와
+/// 새 하네스가 들면 정의가 바뀐 것과 같다 — 켠 MCP 도구를 [`halt`](super::mcp_login_hand::halt) 에 맡긴다. 새 하네스인지 모르면 든 것으로 본다. `by` 는 바꾸는 이와
 /// 그 요청이 사람의 로그인 세션인지다.
 pub async fn allow_add_in_harness(
     tx: &mut sqlx::PgConnection,
@@ -1294,7 +1296,9 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let new_harness = line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let asked = line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let halts = !matches!(asked, Ok(None));
+    let new_harness = asked.ok().flatten();
     let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
         .bind(agent_id)
@@ -1326,7 +1330,7 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    if new_harness.is_some() {
+    if halts {
         super::mcp_login_hand::halt(&mut *tx, agent_id, by.0, by.1).await?;
     }
     let reason = super::agent_harness::SUSPEND_REASON;
