@@ -284,6 +284,7 @@ TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log' 'insert on credential_presence' 'insert on secret_version')
 
 # 턴이 쓸 연결 고르기(마이그 336): 에이전트의 다음 턴 지정·사람이 정한 선호 종류. 운영 쓰기 역할에도 이 두 표의 권한이 있어야 켜진다.
+DEVICE_PICK_GRANTS=('insert, update, delete on agent_device_pref' 'insert, update, delete on turn_device_pick' 'insert on audit_log' 'update (canceled_at) on agent_wake' 'update (meta) on message')
 RUN_PICK_GRANTS=('insert, update, delete on turn_run_pick' 'insert, update, delete on agent_credential_pref' 'insert on audit_log')
 
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
@@ -316,6 +317,7 @@ grants_for() {
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     credential_presence_report) echo REMOVED_POOL_GRANTS ;;
     account_side) echo ACCOUNT_SIDE_GRANTS ;;
+    device_pick) echo DEVICE_PICK_GRANTS ;;
     run_pick) echo RUN_PICK_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
     provider_usage) echo PROVIDER_USAGE_GRANTS ;;
@@ -541,6 +543,7 @@ TESTS=(
   wake_source
   wake_orphan_close
   wake_redeliver
+  wake_hint
   objective
   wait_basis
   objective_loop
@@ -613,6 +616,7 @@ TESTS=(
   lease_pick
   model_options_harness
   cred_one_pick
+  device_pick
   run_pick
   threadless_pick
   thread_picks_retired

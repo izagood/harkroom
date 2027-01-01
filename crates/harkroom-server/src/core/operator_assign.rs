@@ -9,13 +9,17 @@
 //! - 도는 기기를 줄에서 정하면, 기기가 알린 것 가운데 책임자가 그 기기의 주인이 아닌 에이전트도 바로 거둔다
 //!   (`agent_disable::withdraw_foreign`).
 //! - 묶음 끝의 `assign.synced{agentIds}` 에는 실제로 보냈고 아직 이 기기에서 도는 것만 싣는다. 오퍼레이터는 이 목록에 없는 **채택한** 러너만 회수한다.
-//!   조회가 실패하면 몇 번 다시 해 보고, 끝내 안 되면 `assign.synced` 를 보내지 않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
+//!   조회가 실패하면 그 연결이 살아 있는 동안 간격을 늘려 가며 될 때까지 다시 한다([`until_sent`]). 그동안 `assign.synced` 는 보내지
+//!   않는다 — 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
 //! - hello 를 놓친 경우: 프레임 구독(broadcast)이 밀려 `Lagged` 가 나면 어느 hello 가 빠졌는지 알 수 없다. 그래서 그때는 **지금
 //!   붙어 있는 오퍼레이터 전부**에 다시 민다. 재전송은 같은 목록을 다시 보내는 것이라 겹쳐도 해가 없다(assign 은 같은 정의로
 //!   덮어쓰고, synced 는 매번 전체 목록이다).
 use super::operator::OperatorCore;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// TS `definitionFor` 와 같은 칸(배정과 함께 내려주는 정의 — 머신 값은 없다). 에이전트가 아닌 행은 빠진다.
@@ -98,7 +102,12 @@ pub(super) fn spawn_resync(core: Arc<OperatorCore>) {
 }
 
 /// 이 오퍼레이터가 받을 정의 전부를 읽어 `assign` 으로 보낸다. 보낸 에이전트를 돌려준다. 하나라도 못 읽으면 아무것도 보내지 않는다.
-async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Result<Vec<String>> {
+/// 읽기부터 보내기까지가 한 차례(`in_order`)라, 늦게 성공해도 그때의 값이고 더 새 정의를 덮지 않는다. `conn` 이 지금 연결이 아니면 가지 않는다.
+async fn send_definitions(
+    core: &OperatorCore,
+    operator_id: &str,
+    conn: u64,
+) -> sqlx::Result<Vec<String>> {
     super::agent_disable::in_order(async {
         let mut tx = super::agent_disable::read_tx(&core.pool).await?;
         let mut rows: Vec<(String, String)> = sqlx::query_as(RESYNC_SQL)
@@ -135,8 +144,9 @@ async fn send_definitions(core: &OperatorCore, operator_id: &str) -> sqlx::Resul
             defs.push((agent_id, definition));
         }
         for (agent_id, definition) in &defs {
-            core.hub.send(
+            core.hub.send_on(
                 operator_id,
+                conn,
                 &super::agent_disable::assign_frame(agent_id, definition),
             );
         }
@@ -193,9 +203,85 @@ async fn close_bundle(
         .inspect_err(|e| log_resync("removed-agent", operator_id, e))
 }
 
+/// 다시 해 보는 첫 간격과 상한 — 실패할 때마다 두 배로 는다.
+const RESYNC_WAIT: Duration = Duration::from_secs(2);
+const RESYNC_WAIT_MAX: Duration = Duration::from_secs(60);
+
+/// `failed` 번 실패한 뒤의 간격(0부터). `r`(0~255)로 반에서 전체 사이에 흩는다 — 여러 기기가 한꺼번에 다시 읽지 않게.
+fn resync_wait(failed: u32, r: u8) -> Duration {
+    let full = RESYNC_WAIT
+        .saturating_mul(1 << failed.min(16))
+        .min(RESYNC_WAIT_MAX);
+    full / 2 + full / 2 * u32::from(r) / 255
+}
+
+/// 연결마다 마지막에 시작한 다시 밀기 — 같은 연결에 새로 시작하면 앞의 것은 그만둔다.
+struct ResyncTurn {
+    conn: u64,
+    turn: u64,
+}
+
+static RESYNC_TURNS: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
+
+impl ResyncTurn {
+    fn turns() -> MutexGuard<'static, BTreeMap<u64, u64>> {
+        RESYNC_TURNS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(conn: u64) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let mut turns = Self::turns();
+        let turn = N.fetch_add(1, Ordering::Relaxed);
+        turns.insert(conn, turn);
+        Self { conn, turn }
+    }
+
+    fn is_last(&self) -> bool {
+        Self::turns().get(&self.conn) == Some(&self.turn)
+    }
+}
+
+impl Drop for ResyncTurn {
+    fn drop(&mut self) {
+        let mut turns = Self::turns();
+        if turns.get(&self.conn) == Some(&self.turn) {
+            turns.remove(&self.conn);
+        }
+    }
+}
+
+/// `job` 이 될 때까지 [`resync_wait`] 만큼 쉬며 다시 한다. `live` 가 거짓이 되면 그만두고 `None` 이다 — 쉬는 중에도
+/// 연결이 닫히는 대로(`closes`) 다시 본다.
+async fn until_sent<T, F: Future<Output = sqlx::Result<T>>>(
+    mut closes: broadcast::Receiver<String>,
+    live: impl Fn() -> bool,
+    job: impl Fn() -> F,
+) -> Option<T> {
+    let mut failed = 0;
+    while live() {
+        if let Ok(v) = job().await {
+            return Some(v);
+        }
+        let mut r = [0u8; 1];
+        // 난수를 못 얻으면 흩지 않을 뿐이다.
+        let _ = getrandom::fill(&mut r);
+        let wait = tokio::time::sleep(resync_wait(failed, r[0]));
+        tokio::pin!(wait);
+        failed = failed.saturating_add(1);
+        while live() {
+            tokio::select! {
+                _ = &mut wait => break,
+                got = closes.recv() => if let Err(broadcast::error::RecvError::Closed) = got {
+                    return None;
+                },
+            }
+        }
+    }
+    None
+}
+
 /// 한 오퍼레이터의 배정 전부 → `assign` 여러 개 → `assign.synced`.
 async fn resync(core: Arc<OperatorCore>, operator_id: String) {
-    use super::agent_disable::with_retry;
     // 그 사이 끊겼으면 보낼 곳이 없다 — 다음 hello 가 다시 한다.
     let Some(conn) = core.hub.conn_of(&operator_id) else {
         return;
@@ -203,19 +289,22 @@ async fn resync(core: Arc<OperatorCore>, operator_id: String) {
     // 정의를 못 읽어도 거두기는 한다 — 따로 돈다.
     let (hub, op) = (core.hub.clone(), operator_id.clone());
     tokio::spawn(async move { super::agent_disable::withdraw_foreign(&hub, &op, conn).await });
-    let sent = match with_retry(|| send_definitions(&core, &operator_id)).await {
-        Ok(sent) => sent,
-        Err(e) => {
-            // 다음 hello 가 다시 한다. synced 를 보내지 않으므로 오퍼레이터는 회수하지 않는다(안 죽이는 쪽).
-            log_resync("assignment", &operator_id, &e);
-            return;
-        }
+    let turn = ResyncTurn::take(conn);
+    let live = || turn.is_last() && core.hub.conn_of(&operator_id) == Some(conn);
+    let Some(sent) = until_sent(core.hub.subscribe_closes(), live, || async {
+        send_definitions(&core, &operator_id, conn)
+            .await
+            .inspect_err(|e| log_resync("assignment", &operator_id, e))
+    })
+    .await
+    else {
+        return;
     };
-    if with_retry(|| close_bundle(&core, &operator_id, conn, &sent))
+    let close = || close_bundle(&core, &operator_id, conn, &sent);
+    if until_sent(core.hub.subscribe_closes(), live, close)
         .await
-        .is_err()
+        .is_none()
     {
-        eprintln!("core: operator resync gave up without assign.synced: operator={operator_id}");
         return;
     }
     // MO2a 그림자: 허용 표로 골랐다면 무엇을 더 보내고 덜 보냈을지 잰다(보낸 것은 그대로).
@@ -630,6 +719,76 @@ mod tests {
         }
         assert!(!RESYNC_SQL.contains("'runnerPool'"));
         assert!(RESYNC_EXTRA_SQL.contains("'runnerPool', true"));
+    }
+
+    #[test]
+    fn resync_waits_grow_to_a_cap_and_spread() {
+        let full = |n| resync_wait(n, 255).as_secs();
+        assert_eq!([0, 1, 2, 3, 4, 5].map(full), [2, 4, 8, 16, 32, 60]);
+        assert_eq!(resync_wait(u32::MAX, 255), RESYNC_WAIT_MAX);
+        assert_eq!(resync_wait(9, 0), RESYNC_WAIT_MAX / 2);
+        assert!(resync_wait(9, 100) < resync_wait(9, 101));
+    }
+
+    /// 붙은 기기 하나와, 늘 실패하는 일을 다시 해 보는 것. 돌려주는 것은 해 본 횟수.
+    fn failing(
+        hub: &super::super::operator_hub::OperatorHub,
+        conn: u64,
+    ) -> (Arc<AtomicU64>, tokio::task::JoinHandle<Option<()>>) {
+        let (hub, tries) = (hub.clone(), Arc::new(AtomicU64::new(0)));
+        let (turn, n) = (ResyncTurn::take(conn), tries.clone());
+        let task = tokio::spawn(async move {
+            until_sent(
+                hub.subscribe_closes(),
+                || turn.is_last() && hub.conn_of("op") == Some(conn),
+                || async {
+                    n.fetch_add(1, Ordering::Relaxed);
+                    Err(sqlx::Error::PoolTimedOut)
+                },
+            )
+            .await
+        });
+        (tries, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resync_retries_stop_as_soon_as_the_link_closes() {
+        for replaced in [false, true] {
+            let hub = super::super::operator_hub::OperatorHub::new();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let reg = hub.add_operator("op", tx.clone());
+            let (tries, task) = failing(&hub, hub.conn_of("op").unwrap());
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            let before = tries.load(Ordering::Relaxed);
+            assert!(before > 10, "{before}");
+            let cut = tokio::time::Instant::now();
+            if replaced {
+                hub.add_operator("op", tx);
+            } else {
+                hub.detach(&reg);
+            }
+            assert_eq!(task.await.unwrap(), None);
+            // 쉬던 간격을 마저 기다리지 않는다.
+            assert_eq!(cut.elapsed(), Duration::ZERO, "replaced={replaced}");
+            assert_eq!(tries.load(Ordering::Relaxed), before);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_last_resync_of_a_link_keeps_trying() {
+        let hub = super::super::operator_hub::OperatorHub::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _reg = hub.add_operator("op", tx);
+        let conn = hub.conn_of("op").unwrap();
+        let (first, old) = failing(&hub, conn);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let (last, task) = failing(&hub, conn);
+        let before = first.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(first.load(Ordering::Relaxed), before);
+        assert_eq!(old.await.unwrap(), None);
+        assert!(last.load(Ordering::Relaxed) > 10);
+        task.abort();
     }
 
     #[test]

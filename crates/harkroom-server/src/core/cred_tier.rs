@@ -905,12 +905,61 @@ pub async fn load_with_devices(
         Some(lease_channel),
         multi,
         multi_device,
+        false,
     )
     .await
 }
 
+/// [`load_with`] — `pinned` 면 턴이 이 기기로 정해졌다([`super::device_pick`]): 다른 기기는 없는 것으로 보고 단계를 센다.
+/// 다른 기기에만 있는 앞 단계 줄을 기다리지 않는다.
+pub async fn load_pinned(
+    conn: &mut sqlx::PgConnection,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    lease_channel: &str,
+    multi: bool,
+    pinned: bool,
+) -> sqlx::Result<Option<Vec<TierRow>>> {
+    load_rows(
+        conn,
+        agent_id,
+        Some(thread_root_id),
+        operator_id,
+        Some(lease_channel),
+        multi,
+        super::work_claim::multi_device_now(),
+        pinned,
+    )
+    .await
+}
+
+const LIVE_CTE_END: &str = "make_interval(secs => 120)";
+
+/// 단계 문장의 살아 있는 기기(`live`)를 묻는 기기 하나로 좁힌 판(순수).
+pub fn pinned_text(sql: &str) -> String {
+    let out = sql.replacen(
+        LIVE_CTE_END,
+        "make_interval(secs => 120) and o.id = $3::uuid",
+        1,
+    );
+    assert!(out.len() > sql.len(), "live cte anchor");
+    out
+}
+
+fn pinned_sql(sql: &'static str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static MADE: Mutex<Option<HashMap<usize, &'static str>>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    made.get_or_insert_default()
+        .entry(sql.as_ptr() as usize)
+        .or_insert_with(|| Box::leak(pinned_text(sql).into_boxed_str()))
+}
+
 /// [`load_with_devices`] 의 몸통. 스레드 없는 물음([`threadless_guide`])은 스레드·채널을 `None` 으로 준다 — 채널에 묶인 키 부여와
 /// 지난 하네스는 없는 것으로 읽힌다.
+#[allow(clippy::too_many_arguments)]
 async fn load_rows(
     conn: &mut sqlx::PgConnection,
     agent_id: &str,
@@ -919,6 +968,7 @@ async fn load_rows(
     lease_channel: Option<&str>,
     multi: bool,
     multi_device: bool,
+    pinned: bool,
 ) -> sqlx::Result<Option<Vec<TierRow>>> {
     use sqlx::Row as _;
     let by_device = super::exec_line_device::enforced();
@@ -928,6 +978,7 @@ async fn load_rows(
         (false, true) if key_run => super::work_claim::multi_sql(tier_sql(false, true)),
         (multi, _) => tier_sql(multi, key_run),
     };
+    let sql = if pinned { pinned_sql(sql) } else { sql };
     let rows = sqlx::query(sql)
         .bind(agent_id)
         .bind(thread_root_id)
@@ -1019,17 +1070,40 @@ pub async fn gate_with(
     operator_id: &str,
     channel_id: &str,
 ) -> sqlx::Result<Gate> {
+    gate_pinned(
+        conn,
+        mode,
+        agent_id,
+        thread_root_id,
+        operator_id,
+        channel_id,
+        false,
+    )
+    .await
+}
+
+/// [`gate_with`] — `pinned` 면 이 기기 안에서만 센다([`load_pinned`]).
+pub async fn gate_pinned(
+    conn: &mut sqlx::PgConnection,
+    mode: Option<Mode>,
+    agent_id: &str,
+    thread_root_id: &str,
+    operator_id: &str,
+    channel_id: &str,
+    pinned: bool,
+) -> sqlx::Result<Gate> {
     if mode != Some(Mode::On) {
         return Ok(Gate::Go);
     }
     let multi = multi_of(mode, harness_pick_enabled());
-    let Some(rows) = load_with(
+    let Some(rows) = load_pinned(
         conn,
         agent_id,
         thread_root_id,
         operator_id,
         channel_id,
         multi,
+        pinned,
     )
     .await?
     else {
@@ -1468,6 +1542,18 @@ pub async fn yields_claim_within(
     Ok(oldest.is_some_and(|age| age < YIELD_MAX.as_secs_f64()))
 }
 
+/// 이 잡는 쪽이 그 잡기를 이미 쥐고 있나(하트비트인가).
+pub async fn holds_claim(pool: &sqlx::PgPool, ask: &ClaimAsk<'_>) -> sqlx::Result<bool> {
+    sqlx::query_scalar(CLAIM_HOLDS_SQL)
+        .bind(ask.agent)
+        .bind(ask.channel)
+        .bind(ask.root)
+        .bind(ask.holder)
+        .bind(ask.work)
+        .fetch_one(pool)
+        .await
+}
+
 /// [`yields_claim_within`] — 여러 기기 잡기가 켜졌고([`super::work_claim::multi_device_now`]) 오퍼레이터를 거친 요청일 때만 본다.
 /// 읽기가 실패하면 양보하지 않는다(잡기는 지금 그대로, 턴 발급이 자격을 다시 본다) — 로그 한 줄.
 pub async fn yields_claim_now(pool: &sqlx::PgPool, ask: ClaimAsk<'_>) -> bool {
@@ -1538,7 +1624,10 @@ pub async fn startup_guide(
         return Ok(None);
     };
     let multi = multi_of(mode(), harness_pick_enabled());
-    let Some(rows) = load_with(&mut c, agent_id, root, operator_id, &channel, multi).await? else {
+    let pinned = super::device_pick::pinned(&mut c, agent_id, root, operator_id).await?;
+    let Some(rows) =
+        load_pinned(&mut c, agent_id, root, operator_id, &channel, multi, pinned).await?
+    else {
         return Ok(None);
     };
     let pref = load_pref_or_none(&mut c, agent_id, root, multi).await?;
@@ -1590,7 +1679,17 @@ pub async fn threadless_guide(
     let multi = multi_of(mode(), harness_pick_enabled());
     let mut c = pool.acquire().await?;
     let device = super::work_claim::multi_device_now();
-    let Some(rows) = load_rows(&mut c, agent_id, None, operator_id, None, multi, device).await?
+    let Some(rows) = load_rows(
+        &mut c,
+        agent_id,
+        None,
+        operator_id,
+        None,
+        multi,
+        device,
+        false,
+    )
+    .await?
     else {
         return Ok(None);
     };

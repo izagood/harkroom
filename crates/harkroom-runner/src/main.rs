@@ -447,6 +447,7 @@ fn main() {
                 env.get("GROK_HOME").map(String::as_str),
                 &maker.config().home,
             ),
+            base_path: env.get("PATH").cloned(),
             user_home: maker.config().home.clone(),
         });
         // omp 러너 전용 홈(o2, 정본 `main.ts` 388) — HOME·agentdir·오버레이·빈 cwd 를 한 루트에 둔다(저장소 설정을 신뢰를 묻지

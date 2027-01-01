@@ -1277,6 +1277,15 @@ impl OperatorHub {
             .is_some_and(|e| e.wake_frames && e.pool_agents.contains(agent_id))
     }
 
+    /// 붙어 있는 어느 기기든 그 에이전트를 깨움으로 띄울 수 있다고 알렸는가([`Self::wakes_pool_agent`]). 훑을지 정하는 데만 쓴다 —
+    /// 어느 기기에 보낼지는 훑는 문장이 정한다.
+    pub fn any_wakes_pool_agent(&self, agent_id: &str) -> bool {
+        self.lock()
+            .live
+            .values()
+            .any(|e| e.wake_frames && e.pool_agents.contains(agent_id))
+    }
+
     /// 그 기기가 마지막 박동에서 동시 턴 상한까지 찼다고 알렸는가. 박동이 없거나 상한이 없으면 아니다.
     pub fn turns_full(&self, operator_id: &str) -> bool {
         let s = self.lock();

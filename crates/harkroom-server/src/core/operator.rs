@@ -143,6 +143,7 @@ impl OperatorCore {
         super::wake_deliver::spawn(
             core.write.clone(),
             core.hub.clone(),
+            core.events.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
         // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
