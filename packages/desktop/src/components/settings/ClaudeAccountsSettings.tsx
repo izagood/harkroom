@@ -35,7 +35,7 @@
  *
  * UI 문자열은 **영어**다 — 저장소 관례이고 한 번 어겨 되돌린 적이 있다. 주석은 한국어다.
  */
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { CLAUDE_POOL_NAME_PATTERN, resolveAssignThresholds, type ClaudePoolsConfig } from '@harkroom/shared/claudePools';
@@ -389,7 +389,8 @@ export function HarnessAccountsSection({ spec, page }: {
   const usageAt = usageUpdatedAt(providerSnap);
   const usageBusy = usageRefreshing.size > 0;
   const listFailed = snap === null && error !== null;
-  useEffect(() => {
+  // 칠하기 전에 올린다 — useEffect 면 줄이 먼저 보이고 화면 머리의 요약·칸 이름이 뒤따라 끼어들어 줄이 밀린다.
+  useLayoutEffect(() => {
     summaryRef.current?.(spec.harness, {
       pools: poolKey === null ? null : JSON.parse(poolKey) as string[],
       failed: listFailed,

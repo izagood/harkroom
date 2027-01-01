@@ -407,6 +407,24 @@ describe('이 기기의 연결 상자', () => {
     expect(head()).toContain('Fable weekly');
     expect(head()).not.toContain('weekly weekly');
   });
+  it('이 기기의 줄에 사용량이 서는 바로 그 화면에 칸 머리글과 맨 위 요약도 함께 선다', async () => {
+    machine([signedIn('a', 'Alpha')], [read('a', 34)]);
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1, session: 34 })])] })]));
+    // 화면이 바뀔 때마다 그 순간을 적는다 — 끝난 화면만 보면 줄이 먼저 서고 머리글이 뒤따르는 틈을 놓친다.
+    const frames: { columns: boolean; counts: boolean }[] = [];
+    const seen = new MutationObserver(() => {
+      if (!screen.queryByTestId('claude-account-work-a')?.querySelector('[data-testid="usage-bar"]')) return;
+      if (!screen.queryByTestId('usage-device-d1') && !screen.queryByText('이 기기')) return;
+      frames.push({ columns: !!screen.queryByTestId('usage-columns'), counts: !!screen.queryByTestId('usage-counts') });
+    });
+    seen.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      render(<ProviderAccountsSettings />);
+      await screen.findByTestId('usage-columns');
+    } finally { seen.disconnect(); }
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.filter((f) => !f.columns || !f.counts)).toEqual([]);
+  });
   it('이 기기에 없는 계정이 다른 기기 여럿에 있으면 모두 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [read('a', 34)]);
     const beta = (id: string) => dev(id, { pools: [pool('c1', 'work', [acct('b', { label: 'Beta', group: 2 })])] });
