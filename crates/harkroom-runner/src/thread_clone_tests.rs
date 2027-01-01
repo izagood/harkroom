@@ -32,7 +32,10 @@ fn sh(dir: &Path, args: &[&str]) -> String {
 
 /// 브랜치·원격 추적 브랜치·태그·stash 가 있는 원본.
 fn fx(tag: &str) -> Fx {
-    let top = std::env::temp_dir().join(format!("hk-tclone-{tag}-{}", std::process::id()));
+    // 같은 시험을 두 길로 돌릴 때도 자리가 겹치지 않게 번호를 붙인다.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let top = std::env::temp_dir().join(format!("hk-tclone-{tag}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&top);
     let src = top.join("src");
     fs::create_dir_all(src.join("sub")).unwrap();
@@ -421,4 +424,98 @@ fn a_remote_ref_that_points_at_a_local_branch_is_named() {
     assert!(!sh(&f.dir, &ALL).contains(name));
     let line = not_copied(name, "refs/heads/side");
     assert!(line.contains(name) && line.contains("refs/heads/side"));
+}
+
+/// 샌드박스를 쓰는 기기에서는 원본을 읽는 것도 만드는 것도 오퍼레이터가 한다. 오퍼레이터가 못 하면 남는 것 없이 오류다.
+#[cfg(unix)]
+#[test]
+fn nothing_is_made_outside_where_boxes_are_used() {
+    use crate::box_git::FORCED;
+    let f = fx("noop");
+    FORCED.set(Some("/dev/null".into()));
+    assert!(thread_folder(&f.src, &f.dir, true).is_err());
+    fs::create_dir_all(f.dir.parent().unwrap()).unwrap();
+    assert!(make(&f.src, &f.dir).is_err());
+    FORCED.set(None);
+    assert!(!f.dir.exists() && !f.beside(PARTIAL).exists());
+    f.folder(&f.src, true).unwrap();
+}
+
+/// 진짜 오퍼레이터로 만든다(`HARKROOM_TEST_OPERATOR`). 없으면 건너뛴다.
+#[cfg(unix)]
+fn with_operator(f: impl FnOnce()) {
+    use crate::box_git::FORCED;
+    let Some(p) = std::env::var_os("HARKROOM_TEST_OPERATOR") else {
+        return eprintln!("건너뜀: HARKROOM_TEST_OPERATOR 가 없다");
+    };
+    FORCED.set(Some(p.into()));
+    f();
+    FORCED.set(None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clone_made_in_the_box_is_the_same() {
+    with_operator(|| {
+        the_clone_has_the_same_branches_and_the_source_is_untouched();
+        a_linked_or_shallow_source_works();
+        commands_in_the_source_do_not_run();
+        leftovers_are_cleared_and_a_standing_folder_is_kept();
+        the_time_limit_covers_the_whole_clone();
+        // 커밋이 없거나 커밋에 없는 폴더는 나눌 수 없는 것이다.
+        let f = fx("absent");
+        fs::create_dir(f.src.join("new")).unwrap();
+        for d in [f.src.join("new"), f.top.join("empty")] {
+            if !d.exists() {
+                fs::create_dir(&d).unwrap();
+                sh(&d, &["init", "-q"]);
+            }
+            let made = thread_folder(&d, &f.dir, true).unwrap();
+            assert_eq!(made, Made::NotIsolable, "{d:?}");
+        }
+    });
+}
+
+/// 제 `.git` 안에 다 들어 있지 않은 원본은 오류다. worktree 나 지정한 폴더로 넘어가지 않는다.
+#[cfg(unix)]
+#[test]
+fn a_source_that_is_not_whole_is_refused_in_the_box() {
+    use std::os::unix::fs::symlink;
+    with_operator(|| {
+        let f = fx("whole");
+        fs::create_dir_all(f.dir.parent().unwrap()).unwrap();
+        let git = f.src.join(".git");
+        let own = |name: &str| {
+            let d = f.top.join(name);
+            fs::create_dir_all(d.join("sub")).unwrap();
+            d
+        };
+        let file = own("file");
+        fs::write(file.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        let link = own("link");
+        symlink(&git, link.join(".git")).unwrap();
+        // 객체만 다른 저장소의 것이다.
+        let with_head = |d: &Path| {
+            sh(d, &["init", "-q", "-b", "main"]);
+            let head = sh(&f.src, &["rev-parse", "HEAD"]);
+            fs::write(d.join(".git/refs/heads/main"), format!("{head}\n")).unwrap();
+        };
+        let objects = own("objects");
+        with_head(&objects);
+        fs::remove_dir_all(objects.join(".git/objects")).unwrap();
+        symlink(git.join("objects"), objects.join(".git/objects")).unwrap();
+        let borrowed = own("borrowed");
+        with_head(&borrowed);
+        let list = borrowed.join(".git/objects/info/alternates");
+        fs::write(list, format!("{}\n", git.join("objects").display())).unwrap();
+        for d in [&file, &link, &objects, &borrowed] {
+            sh(d, &["rev-parse", "HEAD:./"]);
+            for at in [d.clone(), d.join("sub")] {
+                assert!(thread_folder(&at, &f.dir, true).is_err(), "{at:?}");
+                assert!(make(&at, &f.dir).is_err(), "{at:?}");
+                assert!(!f.dir.exists() && !f.beside(PARTIAL).exists(), "{at:?}");
+                assert!(!refs_file(&f.dir).unwrap().exists());
+            }
+        }
+    });
 }

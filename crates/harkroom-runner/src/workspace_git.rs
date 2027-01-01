@@ -66,6 +66,26 @@ fn git(dir: &Path, off: &[String], args: &[&str]) -> std::io::Result<Output> {
         .output()
 }
 
+/// 지정한 저장소에 묻는다. `boxed` 면 샌드박스에서 읽는다.
+fn ask(repo: &Path, boxed: bool, args: &[&str]) -> std::io::Result<Output> {
+    let c = boxed.then(|| crate::box_git::command(repo, crate::box_git::LIMIT, args));
+    match c.flatten() {
+        Some(mut c) => c.output(),
+        None => git(repo, &[], args),
+    }
+}
+
+/// 지정한 폴더가 커밋에 없는 것이 맞는지 샌드박스에서 본다. 커밋을 읽지 못해 모르는 것이면 오류다.
+fn surely_absent(repo: &Path) -> Result<(), String> {
+    let code = |args: &[&str]| ask(repo, true, args).ok().and_then(|o| o.status.code());
+    match code(&["ls-tree", "HEAD", "./"]) {
+        Some(0) => Ok(()),
+        // 커밋이 아직 없다.
+        _ if code(&["rev-parse", "--verify", "--quiet", "HEAD"]) == Some(1) => Ok(()),
+        _ => Err(format!("{} 의 커밋을 읽지 못했다", repo.display())),
+    }
+}
+
 fn text(o: &Output) -> String {
     // 줄 끝만 뗀다 — 폴더 이름 끝의 빈칸은 이름이다.
     String::from_utf8_lossy(&o.stdout)
@@ -193,7 +213,8 @@ pub fn thread_folder(repo: &Path, dir: &Path, clone: bool) -> Result<Made, Strin
             .map_err(|e| format!("{} 를 지우지 못했다: {e}", making.display()))?;
     }
     let exists = std::fs::symlink_metadata(dir).is_ok();
-    let prefix = match git(repo, &[], &["rev-parse", "--show-prefix"]) {
+    let boxed = clone && crate::box_git::needed();
+    let prefix = match ask(repo, boxed, &["rev-parse", "--show-prefix"]) {
         Ok(o) if o.status.success() => text(&o),
         Ok(o) if exists || has_dot_git(repo) => {
             return Err(format!(
@@ -202,13 +223,20 @@ pub fn thread_folder(repo: &Path, dir: &Path, clone: bool) -> Result<Made, Strin
                 String::from_utf8_lossy(&o.stderr).trim()
             ));
         }
-        Err(e) if exists => return Err(format!("git 을 부르지 못했다: {e}")),
+        Err(e) if exists || boxed => return Err(format!("git 을 부르지 못했다: {e}")),
         _ => return Ok(Made::NotIsolable),
     };
     if !exists {
         // 지정한 폴더가 커밋에 들어 있는가 — 커밋이 없어도 여기서 걸린다.
-        let probe = git(repo, &[], &["rev-parse", "--verify", "--quiet", "HEAD:./"]);
+        let probe = ask(
+            repo,
+            boxed,
+            &["rev-parse", "--verify", "--quiet", "HEAD:./"],
+        );
         if !matches!(&probe, Ok(o) if o.status.success()) {
+            if boxed {
+                surely_absent(repo)?;
+            }
             return Ok(Made::NotIsolable);
         }
         if let Some(parent) = dir.parent() {

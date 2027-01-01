@@ -260,7 +260,7 @@ fn sweep_trash(base: &Path) {
 // ── 살피기 ───────────────────────────────────────────────────────────────────
 
 /// [`SAFE_GIT_ARGS`] 에 더하는 것.
-const EXTRA: [&str; 8] = [
+pub(crate) const EXTRA: [&str; 8] = [
     "-c",
     "core.excludesFile=/dev/null",
     "-c",
