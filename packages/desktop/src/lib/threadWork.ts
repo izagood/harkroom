@@ -1,5 +1,5 @@
 import { loopOf } from './loopWake';
-import { isAskOpen, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
+import { isAskOpen, isServerLine, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
 import type { ThreadRead } from './threadTurns';
 import type { ThreadTurn } from './threadProgress';
 
@@ -101,7 +101,7 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
   const lastProgress = new Map<string, MessageRow>();
 
   for (const m of messages) {
-    if (m.kind === 'progress') lastProgress.set(m.authorId, m);
+    if (m.kind === 'progress' && !isServerLine(m)) lastProgress.set(m.authorId, m);
     const fm = readFailureMeta(m.meta);
     // 사람이 멈춘 것(`canceled`)은 사람이 볼 막힘이 아니라 줄을 세우지 않는다 — 같은 에이전트의 앞 실패는 푼다(아래).
     if (fm != null && fm.code !== 'canceled') {

@@ -55,7 +55,7 @@ impl SecretBytes {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-    #[cfg(test)]
+    /// 이미 연 봉투에서 떼어 낸 값(키의 추가 설정)을 같은 그릇에 담는다.
     pub(crate) fn from_vec(v: Vec<u8>) -> Self {
         Self(Zeroizing::new(v))
     }
@@ -79,6 +79,66 @@ pub(crate) struct SecretAad<'a> {
 pub(crate) enum SecretKind {
     Text,
     File,
+    /// 커스텀 키 줄의 추가 env(`exec_key_link.env`) — 키 값과 같은 비밀 id 에 묶되 봉투를 서로 바꿔 끼우지 못하게 용도를 가른다.
+    ExecEnv,
+}
+
+/// 서버가 맡는 MCP 로그인 값의 용도 — 용도마다 AAD 가 달라 한 칸의 값을 다른 칸으로 옮겨도 열리지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginPurpose {
+    Access,
+    Refresh,
+    ClientSecret,
+    Verifier,
+}
+
+impl LoginPurpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Access => "access",
+            Self::Refresh => "refresh",
+            Self::ClientSecret => "client_secret",
+            Self::Verifier => "verifier",
+        }
+    }
+}
+
+/// MCP 로그인 값의 AAD — 주인·공급자까지 묶는다(DB 에서 주인 칸만 바꾸면 열리지 않는다).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoginAad<'a> {
+    pub purpose: LoginPurpose,
+    pub owner_id: &'a str,
+    pub provider: &'a str,
+    pub row_id: &'a str,
+    pub no: i64,
+}
+
+impl LoginAad<'_> {
+    fn text(&self) -> String {
+        format!(
+            "harkroom-mcp-login-v1|{}|{}|{}|{}|{}",
+            self.purpose.as_str(),
+            self.owner_id,
+            self.provider,
+            self.row_id,
+            self.no
+        )
+    }
+}
+
+/// 봉투 머리 — 비밀 보관소(v2)와 MCP 로그인(m1)은 서로의 봉투를 열지 않는다.
+const SECRET_HEAD: &str = "v2";
+const LOGIN_HEAD: &str = "m1";
+
+impl SecretAad<'_> {
+    fn text(&self) -> String {
+        format!(
+            "harkroom-secret-v2|{}|{}|{}",
+            self.secret_id,
+            self.version,
+            self.kind.as_str()
+        )
+    }
 }
 
 impl SecretKind {
@@ -86,6 +146,7 @@ impl SecretKind {
         match self {
             Self::Text => "text",
             Self::File => "file",
+            Self::ExecEnv => "exec_env",
         }
     }
 }
@@ -357,11 +418,20 @@ impl SecretKeyring {
 
     /// TS `open`. 키가 없거나 AAD 가 다르거나 값이 망가졌으면 `None` — 갈래를 밖에 알리지 않는다.
     pub(crate) fn open(&self, sealed: &str, aad: &SecretAad<'_>) -> Option<SecretBytes> {
+        self.open_as(SECRET_HEAD, sealed, &aad.text())
+    }
+
+    /// MCP 로그인 값 열기 — 실패는 [`Self::open`] 과 같이 갈래 없이 `None`.
+    pub(crate) fn open_login(&self, sealed: &str, aad: &LoginAad<'_>) -> Option<SecretBytes> {
+        self.open_as(LOGIN_HEAD, sealed, &aad.text())
+    }
+
+    fn open_as(&self, head: &str, sealed: &str, aad: &str) -> Option<SecretBytes> {
         let parts: Vec<&str> = sealed.split('.').collect();
         let [v, kid, salt, iv, tag, ct] = parts[..] else {
             return None;
         };
-        if v != "v2" {
+        if v != head {
             return None;
         }
         let (_, kek) = self.keys.iter().find(|(k, _)| k == kid)?;
@@ -370,13 +440,7 @@ impl SecretKeyring {
         let tag = decode_exact::<TAG_LEN>(tag)?;
         // ct 를 담은 칸에서 그대로 푼다(decrypt_inout_detached = 옛 decrypt_in_place_detached). 실패하면 칸을 지우고 None.
         let mut buf = Zeroizing::new(STANDARD.decode(ct).ok()?);
-        let aad_bytes = format!(
-            "harkroom-secret-v2|{}|{}|{}|{}",
-            aad.secret_id,
-            aad.version,
-            aad.kind.as_str(),
-            kid
-        );
+        let aad_bytes = format!("{aad}|{kid}");
         let mut okm = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(Some(&salt[..]), kek.bytes())
             .expand(aad_bytes.as_bytes(), &mut okm[..])
@@ -410,11 +474,31 @@ impl SecretKeyring {
         self.seal_with(plain, aad, &salt, &iv)
     }
 
+    /// MCP 로그인 값 봉인.
+    pub(crate) fn seal_login(&self, plain: &[u8], aad: &LoginAad<'_>) -> String {
+        let mut salt = [0u8; SALT_LEN];
+        let mut iv = [0u8; IV_LEN];
+        getrandom::fill(&mut salt).expect("os random");
+        getrandom::fill(&mut iv).expect("os random");
+        self.seal_as(LOGIN_HEAD, plain, &aad.text(), &salt, &iv)
+    }
+
     /// 난수를 밖에서 받는 봉인 — 시험이 TS 와 같은 바이트를 대조하는 데 쓴다.
     pub(crate) fn seal_with(
         &self,
         plain: &[u8],
         aad: &SecretAad<'_>,
+        salt: &[u8; SALT_LEN],
+        iv: &[u8; IV_LEN],
+    ) -> String {
+        self.seal_as(SECRET_HEAD, plain, &aad.text(), salt, iv)
+    }
+
+    fn seal_as(
+        &self,
+        head: &str,
+        plain: &[u8],
+        aad: &str,
         salt: &[u8; SALT_LEN],
         iv: &[u8; IV_LEN],
     ) -> String {
@@ -424,13 +508,7 @@ impl SecretKeyring {
             .iter()
             .find(|(k, _)| k == kid)
             .expect("active kid checked in new()");
-        let aad_bytes = format!(
-            "harkroom-secret-v2|{}|{}|{}|{}",
-            aad.secret_id,
-            aad.version,
-            aad.kind.as_str(),
-            kid
-        );
+        let aad_bytes = format!("{aad}|{kid}");
         let mut okm = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(Some(&salt[..]), kek.bytes())
             .expand(aad_bytes.as_bytes(), &mut okm[..])
@@ -442,7 +520,7 @@ impl SecretKeyring {
             .encrypt_inout_detached(&nonce, aad_bytes.as_bytes(), buf.as_mut_slice().into())
             .expect("AES-GCM encrypt");
         [
-            "v2".to_owned(),
+            head.to_owned(),
             kid.to_owned(),
             STANDARD.encode(salt),
             STANDARD.encode(iv),
@@ -461,6 +539,20 @@ fn decode_exact<const N: usize>(s: &str) -> Option<Zeroizing<[u8; N]>> {
     let mut out = Zeroizing::new([0u8; N]);
     out.copy_from_slice(&v);
     Some(out)
+}
+
+/// 시험용 키링 — 키 하나(0..31).
+#[cfg(test)]
+pub(crate) fn test_ring() -> SecretKeyring {
+    let mut key = MasterKey::zeroed();
+    for (i, b) in key.0.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    SecretKeyring::new(LoadedSecretKeys {
+        keys: vec![("k1".to_owned(), key)],
+        active_kid: "k1".to_owned(),
+    })
+    .expect("test ring")
 }
 
 #[cfg(test)]
@@ -504,5 +596,65 @@ mod seal_tests {
         assert_eq!(r.open(&s, &AAD).expect("open").as_bytes(), b"abc");
         let other = SecretAad { version: 4, ..AAD };
         assert!(r.open(&s, &other).is_none());
+    }
+
+    const LOGIN: LoginAad<'static> = LoginAad {
+        purpose: LoginPurpose::Access,
+        owner_id: "00000000-0000-4000-8000-00000000000a",
+        provider: "slack",
+        row_id: "00000000-0000-4000-8000-00000000000b",
+        no: 1,
+    };
+
+    #[test]
+    fn login_value_opens_only_with_the_same_owner_provider_row_number_and_purpose() {
+        let r = ring();
+        let s = r.seal_login(b"tok", &LOGIN);
+        assert_eq!(r.open_login(&s, &LOGIN).expect("open").as_bytes(), b"tok");
+        let other = "00000000-0000-4000-8000-00000000000c";
+        for aad in [
+            LoginAad {
+                owner_id: other,
+                ..LOGIN
+            },
+            LoginAad {
+                provider: "jira",
+                ..LOGIN
+            },
+            LoginAad {
+                row_id: other,
+                ..LOGIN
+            },
+            LoginAad { no: 2, ..LOGIN },
+            LoginAad {
+                purpose: LoginPurpose::Refresh,
+                ..LOGIN
+            },
+            LoginAad {
+                purpose: LoginPurpose::ClientSecret,
+                ..LOGIN
+            },
+            LoginAad {
+                purpose: LoginPurpose::Verifier,
+                ..LOGIN
+            },
+        ] {
+            assert!(r.open_login(&s, &aad).is_none(), "{aad:?}");
+        }
+    }
+
+    #[test]
+    fn secret_and_login_envelopes_do_not_open_each_other() {
+        let r = ring();
+        let login = r.seal_login(b"tok", &LOGIN);
+        let secret = r.seal(b"abc", &AAD);
+        assert!(r.open(&login, &AAD).is_none());
+        assert!(r.open_login(&secret, &LOGIN).is_none());
+        // 머리만 바꿔 써도 AAD 가 달라 열리지 않는다.
+        assert!(r.open(&login.replacen("m1", "v2", 1), &AAD).is_none());
+        assert!(
+            r.open_login(&secret.replacen("v2", "m1", 1), &LOGIN)
+                .is_none()
+        );
     }
 }

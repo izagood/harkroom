@@ -1,4 +1,4 @@
-/** 왼쪽 메뉴 「에이전트」 칸의 일하는 에이전트 수 — 세는 법·모름·신호·커뮤니티 전환·마우스 올림 창. */
+/** 왼쪽 메뉴 「에이전트」 칸의 돌고 있는 일의 수 — 세는 법·모름·신호·커뮤니티 전환·마우스 올림 창. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentActivityView } from '@harkroom/shared';
@@ -48,19 +48,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); vi.useRealTimers(); });
 
 describe('세는 법', () => {
-  it('한 에이전트가 세 곳에서 일해도 하나로 센다 — 메뉴·창·화면의 수가 같다', async () => {
-    turns = [turn('a1', 'r1', 14), turn('a1', 'r2', 3), turn('a1', null, 2), turn('a2', 'r1', 6)];
+  it('한 에이전트가 여러 일을 돌리면 그 수만큼 센다 — 채널 최상위의 일도 세고, 메뉴·창·화면의 수가 같다', async () => {
+    turns = [turn('a1', 'r1', 14), turn('a1', 'r2', 3), turn('a1', null, 2), turn('a1', null, 1), turn('a2', 'r1', 6)];
     mount();
     render(<AgentTower onOpenThread={vi.fn()} />);
     await tick();
-    expect(chip().textContent).toBe('2');
-    expect(cell().getAttribute('aria-label')).toBe('에이전트 — 2개 일하는 중');
-    expect(screen.getByTestId('agent-turns-subline').textContent).toContain('에이전트 2개 · 4건');
+    expect(chip().textContent).toBe('5');
+    expect(cell().getAttribute('aria-label')).toBe('에이전트 — 5건 일하는 중');
+    expect(screen.getByTestId('agent-turns-subline').textContent).toContain('에이전트 2개 · 5건');
     fireEvent.mouseEnter(cell().parentElement!);
     await tick(HOVER_OPEN_MS);
-    expect(screen.getByTestId('rail-agents-tip').textContent).toContain('에이전트 2개 일하는 중');
+    expect(screen.getByTestId('rail-agents-tip').textContent).toContain('에이전트 2개 · 5건 일하는 중');
     expect(screen.getAllByTestId('rail-agents-row').map((r) => r.textContent)).toEqual([
-      expect.stringContaining('builder3곳 · 14분째'), expect.stringContaining('reviewer1곳 · 6분째'),
+      expect.stringContaining('builder4건 · 14분째'), expect.stringContaining('reviewer1건 · 6분째'),
     ]);
   });
 
@@ -69,12 +69,26 @@ describe('세는 법', () => {
     expect(got.map((a) => [a.agentAccountId, a.since === null])).toEqual([['a1', false], ['a2', false], ['x', true]]);
   });
 
-  it.each([[99, '99'], [100, '99+']])('%i개는 %s', async (n, text) => {
-    turns = Array.from({ length: n }, (_, i) => turn(`x${i}`, 'r1'));
+  it.each([[99, '99'], [100, '99+']])('%i건은 %s', async (n, text) => {
+    turns = Array.from({ length: n }, (_, i) => turn('a1', `r${i}`));
     mount();
     await tick();
     expect(chip().textContent).toBe(text);
-    expect(cell().getAttribute('aria-label')).toContain(`${n}개`);
+    expect(cell().getAttribute('aria-label')).toContain(`${n}건`);
+  });
+
+  it.each([
+    [1, 'Agents — 1 task running', 'Agents: 1 · Tasks: 1', '1 task · '],
+    [3, 'Agents — 3 tasks running', 'Agents: 1 · Tasks: 3', '3 tasks · '],
+  ])('영어도 에이전트 수와 일의 수를 가른다 — %i', async (n, name, head, row) => {
+    usePrefsStore.getState().setLocale('en');
+    turns = Array.from({ length: n }, (_, i) => turn('a1', `r${i}`));
+    mount();
+    await tick();
+    expect(cell().getAttribute('aria-label')).toBe(name);
+    act(() => cell().focus());
+    expect(screen.getByTestId('rail-agents-tip').textContent).toContain(head);
+    expect(screen.getByTestId('rail-agents-row').textContent).toContain(row);
   });
 });
 
@@ -196,13 +210,13 @@ describe('마우스 올림 창', () => {
     expect(screen.queryByTestId('rail-agents-tip')).toBeNull();
   });
 
-  it('여덟까지 적고 나머지는 「외 N개」다', async () => {
-    turns = Array.from({ length: 11 }, (_, i) => turn(`x${i}`, 'r1', i + 1));
+  it('에이전트 여덟까지 적고 나머지는 「외 에이전트 N개」와 그 건수다', async () => {
+    turns = [...Array.from({ length: 11 }, (_, i) => turn(`x${i}`, 'r1', 20 - i)), turn('x10', 'r2', 1)];
     mount();
     await tick();
     act(() => cell().focus());
     expect(screen.getAllByTestId('rail-agents-row')).toHaveLength(RAIL_AGENTS_SHOWN);
-    expect(screen.getByTestId('rail-agents-more').textContent).toBe('외 3개');
+    expect(screen.getByTestId('rail-agents-more').textContent).toBe('외 에이전트 3개 · 4건');
   });
 
   describe('낮은 창', () => {
@@ -240,7 +254,7 @@ describe('마우스 올림 창', () => {
 
     it.each([
       [330, 5, 5], [330, 12, 6], [420, 5, 5], [420, 12, 8], [200, 5, 2], [100, 12, 0],
-    ])('높이 %i 에 %i 개면 이름 %i 개를 적고, 나머지는 모두 「외 N개」에 든다', async (height, count, names) => {
+    ])('높이 %i 에 %i 개면 이름 %i 개를 적고, 나머지는 모두 「외 에이전트 N개」에 든다', async (height, count, names) => {
       window.innerHeight = height;
       turns = Array.from({ length: count }, (_, i) => turn(`x${i}`, 'r1', i + 1));
       mount();

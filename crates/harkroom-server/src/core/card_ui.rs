@@ -225,6 +225,15 @@ fn grant_tree(meta: &Value) -> Option<Value> {
     }) {
         return None;
     }
+    // 여러 스레드가 같이 기다리는 카드와 그 다른 스레드의 줄도 앱이 그린다 — 이 그림에는 허락이 미치는 스레드와 [카드 보기]를 적을 칸이 없다.
+    if meta.pointer("/permissionMirror/sameRequest") == Some(&Value::Bool(true))
+        || meta
+            .pointer("/permissionRequest/alsoThreads")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    {
+        return None;
+    }
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {
         // 단추가 셋인 명령 카드는 이 그림이 시킨 사람·7일 경고·[이번 한 번]을 말하지 못한다 — 앱의 카드가 그린다.
         if pr

@@ -665,7 +665,7 @@ async fn nightly_distill_reads_only_the_owner_side() {
         )
         .await;
         claim_with(
-            &env.pool, &env.pool, &env.agent, noon_kst, false, owner_only,
+            &env.pool, &env.pool, &env.agent, noon_kst, false, None, owner_only,
         )
         .await
         .unwrap()

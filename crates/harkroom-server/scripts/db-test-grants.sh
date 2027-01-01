@@ -4,6 +4,7 @@
 
 OPERATOR_GRANTS=(
   'insert, update on operator'
+  'select, insert on agent_exec_credential_device'
   'insert, delete on operator_upgrade'
   'usage on sequence operator_upgrade_id_seq'
   'insert, update on operator_gh_report'
@@ -28,6 +29,19 @@ OPERATOR_DEVICE_KEY_GRANTS=("${OPERATOR_GRANTS[@]}"
   'select, insert, update, delete on operator_device_key'
   'select, insert, update, delete on operator_device_challenge'
 )
+# 구독 사용량(340) — `provider_usage::PRIVILEGES`. 폐기 길 셋(기기 삭제·교체·계정 삭제)도 이 역할로 돈다.
+PROVIDER_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on provider_usage'
+  'select, insert on provider_usage_notice'
+)
+# API 키 사용량(345) — `key_usage::PRIVILEGES`. 측정 줄은 읽는 칸만 준다(적기는 시험이 서버의 길로 한다).
+KEY_USAGE_GRANTS=("${OPERATOR_GRANTS[@]}"
+  'select, insert, update, delete on key_usage, key_usage_day'
+  'select, insert, delete on key_usage_seen'
+  'select, update on key_usage_cursor'
+  'select (id, kind, account_id, detail, created_at), insert on measure_event'
+  'update (deleted_at) on account'
+)
 # 폰 기기 키(297) — `session_device_key::SESSION_KEY_PRIVILEGES`. 세션을 끝내는 라우트도 함께 본다.
 SESSION_DEVICE_KEY_GRANTS=("${OPERATOR_DEVICE_KEY_GRANTS[@]}"
   'select, insert, update, delete on session_device_key'
@@ -51,6 +65,10 @@ OUTBOX_PRUNE_GRANTS=('delete on event_outbox')
 MEMORY_EMBED_GRANTS=('select, insert, delete on agent_memory_chunk')
 # 「또 적음」 지표 — 조각 권한 + 검수 표(`REDUP_TABLE_*`). 판 표 읽기는 pg_read_all_data 로 이미 있다.
 MEMORY_REDUP_GRANTS=('select, insert, delete on agent_memory_chunk' 'insert, delete on memory_new_nearest' 'usage on sequence memory_new_nearest_id_seq')
+# 기억 쓰기 — `mem_writes::MEMORY_WRITE_PRIVILEGES` · `mem_body::MEMORY_BODY_PRIVILEGES` · 「언제」 칸(192) · 화면의 고침이 남기는 감사.
+MEMORY_GUARD_GRANTS=('insert, delete on agent_memory'
+  'update (value, description, kind, flagged_at, flag_reason, when_hint, archived_at, updated_at, read_count, last_read_at) on agent_memory'
+  'insert, delete on agent_memory_revision' 'usage on sequence agent_memory_revision_id_seq' 'insert on audit_log')
 MEASURE_GRANTS=('insert on measure_event')
 # EC5 결정 장부 — `thread_decision::THREAD_DECISION_PRIVILEGES`.
 THREAD_DECISION_GRANTS=('select, insert, update on thread_decision')
@@ -69,10 +87,10 @@ SHARED_INSTRUCTIONS_GRANTS=('select, insert on shared_instructions_revision'
   'update (body, redacted_at, redacted_by) on shared_instructions_revision' 'insert on audit_log'
   'insert, update on agent_config' 'update (suspended_at, suspend_reason) on secret_grant')
 # 정의를 고칠 때의 허락 남기기 — `agent_create::AGENT_PATCH_PRIVILEGES` · `shared_instructions_apply::APPLY_PRIVILEGES` ·
-# `secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES` · `grant_keep::KEEP_PRIVILEGES`(읽기는 역할의 읽기 권한으로 본다).
+# `secret_grant_give::SECRET_GRANT_GIVE_PRIVILEGES` · `grant_keep::KEEP_PRIVILEGES` · 공통 지시문의 새 판(읽기는 역할의 읽기 권한으로 본다).
 GRANT_KEEP_GRANTS=('update (display_name) on account' 'insert, update on agent_config' 'insert, delete on agent_mcp_server'
   'insert on secret_grant' 'update (operator_id, granted_by, granted_at, suspended_at, suspend_reason) on secret_grant'
-  'insert on audit_log')
+  'insert on audit_log' 'insert on shared_instructions_revision')
 # 정지 알림 — `grant_pause::PAUSE_NOTICE_PRIVILEGES` · `decide_owner_notice::OWNER_NOTICE_PRIVILEGES` · `msg_post::MESSAGE_POST_PRIVILEGES`,
 # 그리고 「쓰는 차례」에 줄 넣기(`exec_credential`).
 GRANT_PAUSE_GRANTS=("${GRANT_KEEP_GRANTS[@]}"
@@ -132,6 +150,11 @@ BG_WRITE_GRANTS=(
   'insert on bg_job_change'
   'usage on sequence bg_job_change_id_seq'
 )
+# 정리 회차 재시도(마이그 320) — 집기·닫기·sweep·회차 쓰기 역할. 재시도 줄은 트리거가 넣으므로 bg_job INSERT 가 없다.
+BG_RETRY_GRANTS=("${BG_GRANTS[@]}" "${BG_WRITE_GRANTS[@]}"
+  'update (claimed_at, summary, tokens, duration_ms) on bg_job'
+  'update (archived_at, archived_by_run) on thread_note'
+)
 TURN_LEASE_GRANTS=(
   'insert on secret_turn_lease'
   'update (ended_at, expires_at, last_renewed_at) on secret_turn_lease'
@@ -151,7 +174,7 @@ PERMISSION_EXPIRE_GRANTS=(
 )
 DELEGATION_DEADLINE_GRANTS=(
   'update (notified_at) on team_delegation'
-  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count) on team_delegation_item'
+  'update (outcome, closed_at, closed_reason, update_pending_message_id, update_pending_at, update_count, closed_lease_id) on team_delegation_item'
   'update (canceled_at, canceled_by_message_id) on agent_wake'
   'update (meta) on message'
   'insert, delete on inbox'
@@ -257,6 +280,9 @@ WAKE_ORIGIN_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WAKE_ONLY_ON_GRANTS[@]}" 'inser
 
 # 턴 끝 판정은 임대를 내고 끝내며(`turn_lease`) 작업 판을 쓴다(`work`).
 TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
+# 회사/개인 표시(325, `account_side::PRIVILEGES`) — 자격 길의 나머지 권한은 읽기다.
+ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log' 'insert on credential_presence' 'insert on secret_version')
+
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.
 BG_ROUND_GRANTS=("${BG_GRANTS[@]}" "${TURN_LEASE_GRANTS[@]}" 'insert on message')
 
@@ -267,13 +293,29 @@ REMOVED_POOL_GRANTS=(
   "update on agent_exec_credential"
 )
 
+# 설정을 바꿔도 되는 에이전트의 지정·판정·기록(324, `setting_delegate::PRIVILEGES`).
+SETTING_DELEGATE_GRANTS=(
+  'select, insert, update (revoked_at, revoked_by) on setting_delegate'
+  'select, insert on setting_change'
+  'insert on audit_log'
+)
+
+# 에이전트의 역할(342, `agent_role::PRIVILEGES`).
+AGENT_ROLE_GRANTS=(
+  'select, insert, update (closed_at, closed_by, close_reason) on agent_role'
+  'insert on audit_log'
+)
+
 # 시험 → 쓰기 역할 표(없으면 쓰기 풀 없이 돈다).
 grants_for() {
   case "$1" in
     operator|relay_live|turn_settle|turn_cancel) echo OPERATOR_GRANTS ;;
     cancel_requester) echo CANCEL_REQUESTER_GRANTS ;;
     credential_presence_report) echo REMOVED_POOL_GRANTS ;;
+    account_side) echo ACCOUNT_SIDE_GRANTS ;;
     operator_device_key|direct_entrance) echo OPERATOR_DEVICE_KEY_GRANTS ;;
+    provider_usage) echo PROVIDER_USAGE_GRANTS ;;
+    key_usage) echo KEY_USAGE_GRANTS ;;
     session_device_key) echo SESSION_DEVICE_KEY_GRANTS ;;
     wake) echo WAKE_GRANTS ;;
     retention) echo RETENTION_GRANTS ;;
@@ -282,11 +324,13 @@ grants_for() {
     bg) echo BG_GRANTS ;;
     bg_produce) echo BG_PRODUCE_GRANTS ;;
     bg_write) echo BG_WRITE_GRANTS ;;
+    bg_retry) echo BG_RETRY_GRANTS ;;
     memory_daily) echo MEMORY_DAILY_GRANTS ;;
     outbox_prune) echo OUTBOX_PRUNE_GRANTS ;;
     message_search) echo MESSAGE_SEARCH_GRANTS ;;
     memory_embed) echo MEMORY_EMBED_GRANTS ;;
     memory_redup) echo MEMORY_REDUP_GRANTS ;;
+    memory_guard) echo MEMORY_GUARD_GRANTS ;;
     measure) echo MEASURE_GRANTS ;;
     thread_decision_db) echo THREAD_DECISION_GRANTS ;;
     disposal_db) echo THREAD_DECISION_GRANTS ;;
@@ -328,6 +372,8 @@ grants_for() {
     use_grant_revoke) echo USE_GRANT_REVOKE_GRANTS ;;
     use_grant_write) echo USE_GRANT_WRITE_GRANTS ;;
     bg_round) echo BG_ROUND_GRANTS ;;
+    agent_role) echo AGENT_ROLE_GRANTS ;;
+    setting_delegate) echo SETTING_DELEGATE_GRANTS ;;
     *) echo '' ;;
   esac
 }
@@ -343,6 +389,8 @@ TESTS=(
   perm
   operator
   operator_device_key
+  provider_usage
+  key_usage
   session_device_key
   direct_entrance
   loops
@@ -354,10 +402,13 @@ TESTS=(
   bg
   bg_produce
   bg_write
+  bg_retry
   memory_daily
   outbox_prune
   memory_embed
   message_search
+  message_search_alert
+  message_search_fresh
   message_search_read
   memory_redup
   push_loop
@@ -383,8 +434,10 @@ TESTS=(
   delegation_deadline
   report_ack
   ui_action
+  automation_failure automation_propose_failure
   automation_grant
   claim_seed
+  startup_order
   auth_signup
   automation_sweep
   hook_debounce
@@ -422,8 +475,26 @@ TESTS=(
   call_report_to
   report_ledger
   pr_link
+  pr_usable
   delegation_stuck
+  stalled_work
+  failure_call
+  failure_repeat
+  setting_automation
+  setting_card
+  agent_role
+  setting_delegate
+  setting_log
+  setting_pool
+  setting_revert
+  setting_skill
+  setting_tool
+  extra_setting_leak
+  stuck_card
+  report_post
+  thread_progress
   report_fields
+  untold_news
   call_parent
   cancel_down
   report_to_superseded
@@ -444,6 +515,7 @@ TESTS=(
   piece_verdict
   exec_combo
   exec_credential
+  account_side
   agent_exec_credential
   relay_others
   relay_usage
@@ -453,6 +525,7 @@ TESTS=(
   work_claim
   claim_basis
   memory_when
+  memory_guard
   memory_recall_event
   memory_set_similar
   thread_stat
@@ -494,14 +567,15 @@ TESTS=(
   root_cascade
   wake_only
   wake_only_on
-  key_budget
   quota_wait
   quota_wait_line_only
   quota_wait_backoff
+  quota_wait_rate_limit
   stop_record
   cred_limit
-  cred_key_cap
+  no_key_daily_cap
   cred_tier
+  model_pair
   run_resolve
   grant_delegate_daily_cap
   delegation_close_match
@@ -514,9 +588,14 @@ TESTS=(
   exec_line_status
   exec_key_enter
   exec_key_central
+  exec_key_models
   exec_key_remove
   exec_key_replace
   exec_key_guard
+  exec_key_devices
+  mcp_login_store
+  mcp_login_flow
+  mcp_login_hand
   grant_keep
   grant_pause
   bg_round
@@ -542,6 +621,7 @@ TESTS=(
   credential_presence_report
   run_device_shadow
   pool_change_push
+  mcp_change_push
   device_login_lines
   agent_harness
   runner_device
@@ -552,4 +632,6 @@ TESTS=(
   use_grant_write
   use_relation
   skill_approve_db
+  tx_begin_cancel
+  read_gate
 )

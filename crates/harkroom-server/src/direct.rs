@@ -54,6 +54,9 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 고른 길이 닫힌 뒤 다음 길이 정해질 때까지. 넘으면 직접이 아닌 것으로 보고 끊는다.
 const CHOOSE_WAIT: Duration = Duration::from_secs(1);
+/// 열린 길이 하나도 없을 때 직접 길이 돌아오기를 기다리는 한계. 기기가 옛 길을 닫았다는 소식이 새 길의 확인보다 먼저 오면
+/// 이렇게 된다 — 빠진 패킷을 다시 보내면 곧 돌아온다. 길이 없는 동안은 아무것도 나가지 않는다. QUIC 도 이때 3초쯤 뒤 연결을 닫는다.
+const EMPTY_WAIT: Duration = Duration::from_secs(3);
 /// 직접 길에서 이만큼 아무것도 못 받으면 끊는다. iroh 는 15초에 길을 버리고 보내던 답을 중계로 다시 보내므로 그보다 먼저 닫는다.
 /// 오퍼레이터 `direct_link::CUT_AFTER` 와 같다.
 const CUT_AFTER: Duration = Duration::from_secs(10);
@@ -831,17 +834,28 @@ pub fn direct_addr(c: &Connection) -> Option<SocketAddr> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
     Direct(SocketAddr),
-    /// 고른 길이 없다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
+    /// 열린 IP 길은 있으나 아직 고르지 않았다. 고른 길이 닫히면 iroh 가 다음 길을 고르기 전까지 잠깐 이렇다.
     Choosing,
+    /// 열린 길이 하나도 없다.
+    Empty,
+    /// 중계를 골랐거나, 열린 길이 중계뿐이다.
     NotDirect,
 }
 
 impl Route {
     fn of(c: &Connection) -> Self {
-        match c.paths().iter().find(|p| p.is_selected()) {
-            Some(p) => Self::to(p.remote_addr()),
-            None => Self::Choosing,
+        let paths = c.paths();
+        if let Some(p) = paths.iter().find(|p| p.is_selected()) {
+            return Self::to(p.remote_addr());
         }
+        Self::unselected(paths.iter().map(|p| p.is_ip()))
+    }
+    /// 고른 길이 없을 때. `open` 은 열린 길마다 IP 길인지다.
+    fn unselected(open: impl Iterator<Item = bool>) -> Self {
+        open.fold(Self::Empty, |r, ip| match (r, ip) {
+            (Self::Choosing, _) | (_, true) => Self::Choosing,
+            _ => Self::NotDirect,
+        })
     }
     fn to(a: &TransportAddr) -> Self {
         match a {
@@ -857,10 +871,33 @@ impl Route {
     }
 }
 
-/// 다음 길이 정해질 때까지 [`CHOOSE_WAIT`] 만 기다린다. 직접 길이 아니면 `None`.
-async fn settled(path: &mut watch::Receiver<Route>) -> Option<SocketAddr> {
-    let r = tokio::time::timeout(CHOOSE_WAIT, path.wait_for(|r| *r != Route::Choosing)).await;
-    r.ok()?.ok()?.addr()
+/// [`settled`] 의 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Settled {
+    /// 마지막으로 본 길.
+    route: Route,
+    /// 기다리는 사이 열린 길이 하나도 없던 때가 있었다.
+    was_empty: bool,
+}
+
+/// 다음 길이 정해질 때까지 [`CHOOSE_WAIT`], 열린 길이 하나도 없었으면 [`EMPTY_WAIT`] 까지 기다린다(둘 다 처음부터 잰다).
+/// 중계뿐이면 기다리지 않는다 — 기다리는 사이 답이 중계로 나가지 않게.
+async fn settled(path: &mut watch::Receiver<Route>) -> Settled {
+    let start = tokio::time::Instant::now();
+    let mut was_empty = false;
+    loop {
+        let route = *path.borrow_and_update();
+        was_empty |= route == Route::Empty;
+        let now = Settled { route, was_empty };
+        if matches!(route, Route::Direct(_) | Route::NotDirect) {
+            return now;
+        }
+        let limit = if was_empty { EMPTY_WAIT } else { CHOOSE_WAIT };
+        match tokio::time::timeout_at(start + limit, path.changed()).await {
+            Ok(Ok(())) => {}
+            _ => return now,
+        }
+    }
 }
 
 /// 직접 길에서 `limit` 동안 아무것도 못 받으면 끝난다. 중계로 받은 것은 세지 않는다. 오퍼레이터 `direct_link::Heard` 와 같은 규칙이다.
@@ -975,7 +1012,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
     let first = tokio::time::timeout(sh.direct_wait, path.wait_for(|r| r.addr().is_some())).await;
     let addr = first.ok().and_then(Result::ok).and_then(|r| r.addr());
     let ip = addr.map(|a| a.ip().to_canonical().to_string());
-    let reason = if addr.is_some() {
+    let end = if addr.is_some() {
         audit(
             &sh,
             connected,
@@ -987,7 +1024,7 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
         serve_streams(&sh, &conn, &device, &mut path).await
     } else {
         conn.close(CLOSE_NO_DIRECT.into(), b"no direct path");
-        "no_direct_path"
+        End::of("no_direct_path")
     };
 
     {
@@ -1005,20 +1042,46 @@ async fn serve(sh: Arc<Shared>, conn: Connection) {
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    audit(
-        &sh,
-        disconnected,
-        &device,
-        ip,
-        json!({
-            "reason": reason,
-            "seconds": started.elapsed().as_secs(),
-            "directBytes": bytes.direct,
-            "relayBytes": bytes.relay,
-            "net": sh.net.view(),
-        }),
-    )
-    .await;
+    let mut detail = json!({
+        "reason": end.reason,
+        "seconds": started.elapsed().as_secs(),
+        "directBytes": bytes.direct,
+        "relayBytes": bytes.relay,
+        "emptyPathRecovered": end.recovered,
+        "net": sh.net.view(),
+    });
+    if let Some(left) = end.left {
+        detail["leftTo"] = json!(left);
+    }
+    audit(&sh, disconnected, &device, ip, detail).await;
+}
+
+/// 연결이 끝난 까닭과, 감사에 함께 남길 것.
+struct End {
+    reason: &'static str,
+    /// `left_direct_path` 일 때 무엇이 남아 있었나([`left_to`]).
+    left: Option<&'static str>,
+    /// 열린 길이 하나도 없다가 직접 길이 돌아와 끊지 않은 횟수.
+    recovered: u32,
+}
+
+impl End {
+    fn of(reason: &'static str) -> Self {
+        Self {
+            reason,
+            left: None,
+            recovered: 0,
+        }
+    }
+}
+
+/// 직접 길을 떠난 순간 무엇이 남아 있었나 — `none` 은 열린 길이 없음, `relay` 는 중계뿐, `undecided` 는 IP 길이 있으나 고르지 못함.
+fn left_to(r: Route) -> &'static str {
+    match r {
+        Route::Empty => "none",
+        Route::NotDirect => "relay",
+        Route::Choosing | Route::Direct(_) => "undecided",
+    }
 }
 
 fn close_reason(c: &Connection) -> &'static str {
@@ -1036,38 +1099,50 @@ async fn serve_streams(
     conn: &Connection,
     device: &Device,
     path: &mut watch::Receiver<Route>,
-) -> &'static str {
+) -> End {
     let seen = path.clone();
     let quiet = silent(conn, sh.cut_after);
     tokio::pin!(quiet);
+    let mut recovered = 0;
+    let end = |reason, recovered| End {
+        recovered,
+        ..End::of(reason)
+    };
     loop {
         tokio::select! {
             biased;
             () = &mut quiet => {
                 conn.close(CLOSE_SILENT.into(), b"nothing heard on the direct path");
-                return "silent";
+                return end("silent", recovered);
             }
-            left = async { path.wait_for(|r| r.addr().is_none()).await.ok().map(|r| *r) } => {
-                if left.is_none() || conn.close_reason().is_some() {
-                    return close_reason(conn);
+            left = async { path.wait_for(|r| r.addr().is_none()).await.is_ok() } => {
+                if !left || conn.close_reason().is_some() {
+                    return end(close_reason(conn), recovered);
                 }
-                // 열린 IP 길이 없으면 다음 길은 중계뿐이다 — 기다리는 사이 답이 중계로 나가지 않게 바로 끊는다.
-                let another = conn.paths().iter().any(|p| p.is_ip());
-                if left == Some(Route::Choosing) && another && settled(path).await.is_some() {
+                let next = settled(path).await;
+                // 길이 없는 채 QUIC 의 한계가 먼저 닿아 닫힌 것(`lost`)도 직접 길을 떠난 것으로 적는다.
+                let closed = conn.close_reason().is_some().then(|| close_reason(conn));
+                if let Some(why) = closed
+                    && (why, next.route) != ("lost", Route::Empty)
+                {
+                    return end(why, recovered);
+                }
+                if next.route.addr().is_some() {
+                    recovered += u32::from(next.was_empty);
                     continue;
                 }
-                if conn.close_reason().is_some() {
-                    return close_reason(conn);
-                }
                 conn.close(CLOSE_RELAYED.into(), b"path is no longer direct");
-                return "left_direct_path";
+                return End {
+                    left: Some(left_to(next.route)),
+                    ..end("left_direct_path", recovered)
+                };
             }
             s = conn.accept_bi() => match s {
                 Ok((send, recv)) => {
                     let (sh, device, path) = (sh.clone(), device.clone(), seen.clone());
                     tokio::spawn(async move { http(sh, device, path, send, recv).await });
                 }
-                Err(_) => return close_reason(conn),
+                Err(_) => return end(close_reason(conn), recovered),
             },
         }
     }
@@ -1084,7 +1159,7 @@ async fn http(
     let service = hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
         let (app, device, mut path) = (sh.app.clone(), device.clone(), path.clone());
         async move {
-            let r = match settled(&mut path).await {
+            let r = match settled(&mut path).await.route.addr() {
                 Some(a) => dispatch(app, req.map(Body::new), &device, a).await,
                 None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
@@ -1107,6 +1182,91 @@ mod tests {
     use super::*;
     use crate::trust_proxy::{parse, rate_key, request_ip};
     use std::os::unix::fs::PermissionsExt;
+
+    fn ip_route() -> Route {
+        Route::Direct(([192, 0, 2, 1], 7).into())
+    }
+
+    /// `steps` 를 (처음부터 잰 ms, 길) 대로 흘리고, 판단과 걸린 시간을 돌려준다.
+    async fn settle(first: Route, steps: &[(u64, Route)]) -> (Settled, Duration) {
+        let (tx, mut rx) = watch::channel(first);
+        let start = tokio::time::Instant::now();
+        let feed = async {
+            for (at, r) in steps {
+                tokio::time::sleep_until(start + Duration::from_millis(*at)).await;
+                tx.send_replace(*r);
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = feed => unreachable!(),
+            s = settled(&mut rx) => (s, start.elapsed()),
+        }
+    }
+
+    fn near(took: Duration, ms: u64) {
+        let ms = Duration::from_millis(ms);
+        assert!(
+            took >= ms && took < ms + Duration::from_millis(700),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn an_unselected_route_is_named_by_what_is_open() {
+        let of = |open: &[bool]| Route::unselected(open.iter().copied());
+        assert_eq!(of(&[]), Route::Empty);
+        assert_eq!(of(&[false]), Route::NotDirect);
+        for open in [&[true][..], &[true, false], &[false, true]] {
+            assert_eq!(of(open), Route::Choosing);
+        }
+    }
+
+    /// 1초를 넘겨 돌아온 직접 길도 살린다. 새 길이 열리고 골라지는 사이(`Choosing`)에 한계가 1초로 줄지 않는다.
+    #[tokio::test]
+    async fn an_empty_path_list_waits_for_a_direct_path_to_come_back() {
+        let steps = [(1500, Route::Choosing), (1600, ip_route())];
+        let (s, took) = settle(Route::Empty, &steps).await;
+        assert_eq!((s.route, s.was_empty), (ip_route(), true));
+        near(took, 1600);
+    }
+
+    #[tokio::test]
+    async fn an_empty_path_list_gives_up_after_three_seconds() {
+        let (s, took) = settle(Route::Empty, &[]).await;
+        assert_eq!(left_to(s.route), "none");
+        near(took, 3000);
+        // 길이 열렸다 닫히기를 되풀이해도 한계는 처음부터 잰다.
+        let flap = [
+            (800, Route::Choosing),
+            (900, Route::Empty),
+            (2000, Route::Choosing),
+            (2100, Route::Empty),
+        ];
+        let (s, took) = settle(Route::Empty, &flap).await;
+        assert_eq!(left_to(s.route), "none");
+        near(took, 3000);
+    }
+
+    #[tokio::test]
+    async fn a_relay_ends_the_wait_at_once() {
+        let (s, took) = settle(Route::NotDirect, &[]).await;
+        assert_eq!((left_to(s.route), s.was_empty), ("relay", false));
+        near(took, 0);
+        // 기다리던 중에 와도, 뒤이어 직접 길이 와도 바로 끝낸다.
+        let steps = [(500, Route::NotDirect), (900, ip_route())];
+        let (s, took) = settle(Route::Empty, &steps).await;
+        assert_eq!(left_to(s.route), "relay");
+        near(took, 500);
+    }
+
+    /// IP 길이 열려 있는데 고르지 못하는 때의 한계는 그대로 1초다.
+    #[tokio::test]
+    async fn an_open_but_unselected_direct_path_still_waits_one_second() {
+        let (s, took) = settle(Route::Choosing, &[]).await;
+        assert_eq!((left_to(s.route), s.was_empty), ("undecided", false));
+        near(took, 1000);
+    }
 
     fn key_file(name: &str, text: &str, mode: u32) -> String {
         let p = std::env::temp_dir().join(format!("hk-direct-{}-{name}", std::process::id()));

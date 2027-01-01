@@ -18,6 +18,7 @@ import 'agent_exchange.dart';
 import 'agent_model.dart';
 import 'thread_results_screen.dart';
 import 'agent_rows.dart';
+import 'channel_elsewhere.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
 import 'lane_log.dart';
@@ -25,6 +26,7 @@ import 'mention_button.dart';
 import 'message_feed.dart';
 import 'message_list_screen.dart';
 import 'message_tile.dart';
+import 'elsewhere_work_lines.dart';
 import 'requested_turns.dart';
 import 'search_screen.dart';
 import 'thread_plan_sheet.dart';
@@ -673,7 +675,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       if (newReplies.isNotEmpty) ...failed.map((item) => FailedSendRow(item: item)),
     ];
 
-    return StatusBarScroll(controller: _scroll, child: PlanAskScope(rootId: widget.rootId, onAsk: _startAsk, child: GallerySource(
+    return ThreadElsewhere(rootId: widget.rootId, child: StatusBarScroll(controller: _scroll, child: PlanAskScope(rootId: widget.rootId, onAsk: _startAsk, child: GallerySource(
       // 크게 보기에서 넘겨 볼 그림의 범위(그림 넘겨 보기 사양 1·5).
       messages: () => [?root, ...?app.threads[widget.rootId]],
       child: Scaffold(
@@ -768,6 +770,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
               ],
               ),
             ),
+            // 쓰는 동안에는 걷는다 — 키보드 위에 남은 자리는 대화의 것이다.
+            Offstage(offstage: keyboardOpen, child: const ElsewhereWorkLines()),
             RequestedTurns(rootId: widget.rootId),
             // **스레드의 작성칸은 자기 키를 쓴다** — 채널에서 고른 사진이 답글에
             // 딸려 가지 않게.
@@ -823,7 +827,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           ],
         ),
       )),
-    ))));
+    )))));
   }
 
 }

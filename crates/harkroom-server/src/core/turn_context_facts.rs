@@ -152,12 +152,42 @@ fn ci_text(checks: &[Value]) -> String {
     )
 }
 
+/// 안 알린 소식 줄들 앞의 한 줄.
+const UNTOLD_NOTE: &str = "- 처음 요청한 스레드에 아직 안 알린 소식이다. 그 스레드에 알리는 글의 `news` 칸에 번호를 적는다(이미 알렸으면 `news.told`):";
+
+fn untold_line(n: &Value) -> Option<String> {
+    let (id, root) = (s(n, "id")?, s(n, "originRootId")?);
+    let what = match (s(n, "kind")?, s(n, "subject"), s(n, "reportId")) {
+        ("pr_merged", Some(pr), _) => format!("PR {} 머지됨", one(pr)),
+        ("pr_usable", Some(pr), _) => format!("PR {} 쓸 수 있게 됨", one(pr)),
+        ("reported", _, Some(m)) => format!("담당 보고 harkroom://message/{}", one(m)),
+        ("reported", _, None) => "담당 보고".to_owned(),
+        ("failed", _, _) => "담당이 못 했다고 알림".to_owned(),
+        _ => return None,
+    };
+    Some(format!(
+        "  · {} · {what} · 알릴 곳 harkroom://message/{}",
+        one(id),
+        one(root)
+    ))
+}
+
 /// 사실 줄 층. 사실이 하나도 없으면 `None`.
 pub fn work_facts_layer(facts: &Value) -> Option<Vec<String>> {
     let mut body: Vec<String> = Vec::new();
     // V3 — 넘긴 일의 마지막 진행 소식. 진행 소식은 위임자를 깨우지 않으므로(`HARKROOM_NO_PROGRESS_WAKE`) 다음 턴에 여기서 본다.
     // 맨 뒤에 붙인다(넘치면 먼저 빠진다).
     let mut news: Vec<String> = Vec::new();
+    // 안 알린 소식은 맨 앞 — 넘치면 뒤에서 빠지는데, 빠지면 서버가 같은 소식을 한 번 더 쓴다.
+    let untold: Vec<String> = items(facts, "untoldNews")
+        .iter()
+        .filter_map(untold_line)
+        .take(super::untold_news::MAX)
+        .collect();
+    if !untold.is_empty() {
+        body.push(UNTOLD_NOTE.to_owned());
+        body.extend(untold);
+    }
     // 차례: 겹침 위험(지금 도는 내 다른 턴) → 받은 일 → 넘긴 일 → 카드 → 예약 → PR. 넘치면 뒤에서 뺀다.
     for t in items(facts, "turns") {
         let (Some(root), Some(since)) = (s(t, "threadRootId"), s(t, "since")) else {
@@ -463,10 +493,21 @@ pub async fn read_facts(
             }
             prs.push(p);
         }
-        Ok::<Value, sqlx::Error>(json!({
+        let mut facts = json!({
             "turns": turns, "delegatedIn": d_in, "delegatedOut": d_out,
             "cards": cards, "wakes": wakes, "prs": prs,
-        }))
+        });
+        if super::report_fields::on() {
+            // 못 읽으면 이 줄만 빠진다.
+            match super::untold_news::read(pool, me, root).await {
+                Ok(v) => facts["untoldNews"] = v,
+                Err(e) => eprintln!(
+                    "turn.context: untold news skipped ({})",
+                    crate::db_trace::kind(&e)
+                ),
+            }
+        }
+        Ok::<Value, sqlx::Error>(facts)
     };
     match run.await {
         Ok(v) => Some(v),

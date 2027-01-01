@@ -106,6 +106,28 @@ fn lane_hook_settings_matches_ts() {
 }
 
 #[test]
+fn secret_hook_only_with_prefix_shell_rules() {
+    let none: Option<String> = None;
+    assert_eq!(
+        secret_hook_settings(OP, &["Bash(git status)", "WebFetch"], true).unwrap(),
+        none
+    );
+    let allows = ["Bash(git log:*)", "mcp__a", "Bash(git status)"];
+    let enc = encode_lane_hook_rules(&["Bash(git log:*)", "Bash(git status)"]);
+    for (exact, tail) in [(false, ""), (true, " --exact")] {
+        let v: serde_json::Value =
+            serde_json::from_str(&secret_hook_settings(OP, &allows, exact).unwrap().unwrap())
+                .unwrap();
+        let hook = &v["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "Bash|Monitor");
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            format!("\"{OP}\" hook pretool --secrets {enc}{tail} || exit 2")
+        );
+    }
+}
+
+#[test]
 fn unsafe_operator_path_refused_without_value() {
     for bad in [
         "",
@@ -204,14 +226,76 @@ fn bad_pre_settings_refused() {
 fn the_look_hook_is_added_after_the_hooks_already_there() {
     let pre = command_hook_settings("/op").unwrap();
     for (pre, n) in [(None, 0), (Some(pre.as_str()), 1)] {
-        let v: Value = serde_json::from_str(&with_look_hook(pre, "/op").unwrap()).unwrap();
+        let v: Value =
+            serde_json::from_str(&with_look_hook(pre, "/op", LookHook::Record).unwrap()).unwrap();
         let hooks = v["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(hooks.len(), n + 1);
-        assert_eq!(hooks[n]["matcher"], "Bash");
+        assert_eq!(hooks[n]["matcher"], "Bash|Monitor");
         assert_eq!(hooks[n]["hooks"][0]["command"], "\"/op\" hook look");
         if n == 1 {
             assert_eq!(hooks[0]["hooks"][0]["command"], "\"/op\" hook pretool");
         }
     }
-    assert!(with_look_hook(None, "/x/$SECRET").is_err());
+    assert!(with_look_hook(None, "/x/$SECRET", LookHook::Record).is_err());
+    let checked = crate::turn_guard::Checked {
+        skills: vec!["demo".into()],
+        agents: true,
+    };
+    // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
+    let v: Value = serde_json::from_str(
+        &with_look_hook(
+            Some(r#"{"disableAllHooks":true}"#),
+            "/op",
+            LookHook::Guard(&checked),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let entry = &v["hooks"]["PreToolUse"][0];
+    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell|Skill");
+    let hook = &entry["hooks"][0];
+    assert_eq!(
+        hook["command"],
+        "\"/op\" hook look --guard --skills WyJkZW1vIl0 || exit 2"
+    );
+    assert_eq!(hook["timeout"], 15);
+    assert_eq!(v["disableAllHooks"], false);
+    assert_eq!(v["disableSkillShellExecution"], true);
+    let change = &v["hooks"]["ConfigChange"][0];
+    assert_eq!(change["matcher"], "");
+    assert_eq!(change["hooks"][0]["command"], "exit 2");
+    let none = crate::turn_guard::Checked::default();
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard(&none)).unwrap())
+            .unwrap();
+    assert_eq!(
+        v["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|Monitor|PowerShell|Skill|Agent|Task"
+    );
+    // 적기만 하는 hook 은 설정을 건드리지 않는다.
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Record).unwrap()).unwrap();
+    assert_eq!(v.as_object().unwrap().len(), 1);
+    assert_eq!(v["hooks"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn plan_plugin_off_keeps_existing_settings() {
+    let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // 이미 있는 설정: 다른 키·hook·다른 플러그인 칸은 그대로, `--settings` 는 하나.
+    let before = r#"{"x":1,"hooks":{"PreToolUse":[{"matcher":"Bash"}]},"enabledPlugins":{"other@m":true,"cc-plugin-plan@builtin":true},"y":2}"#;
+    let out = turn_off_plan_plugin(v(&["--allowedTools", "A", "--settings", before])).unwrap();
+    assert_eq!(out[..3], v(&["--allowedTools", "A", "--settings"])[..]);
+    assert_eq!(out.len(), 4);
+    let mut want: Value = serde_json::from_str(before).unwrap();
+    want["enabledPlugins"][PLAN_PLUGIN_ID] = json!(false);
+    assert_eq!(serde_json::from_str::<Value>(&out[3]).unwrap(), want);
+
+    // 없으면 새로 하나.
+    let only = r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#;
+    assert_eq!(
+        turn_off_plan_plugin(Vec::new()).unwrap(),
+        v(&["--settings", only])
+    );
+    assert!(turn_off_plan_plugin(v(&["--settings", "[1]"])).is_err());
 }

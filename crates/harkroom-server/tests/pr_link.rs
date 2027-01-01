@@ -321,6 +321,29 @@ async fn a_closed_delegation_still_gets_its_failure_and_merge() {
         .unwrap();
     assert_eq!(t.news(&d).await.len(), 1);
 
+    // 같은 이름의 새 실행에 밀려 취소된 체크는 실패가 아니다. 새 실행이 없는 취소는 실패다.
+    let named = |checks: &[(&str, &str)]| Status {
+        checks: checks
+            .iter()
+            .map(|(n, c)| Check {
+                name: (*n).into(),
+                conclusion: (*c).into(),
+            })
+            .collect(),
+        ..status("OPEN", 'a', &[])
+    };
+    for (now, want) in [
+        ("SUCCESS", "passed"),
+        ("IN_PROGRESS", "running"),
+        ("FAILURE", "failed"),
+        ("CANCELLED", "failed"),
+    ] {
+        report(named(&[("x", "CANCELLED"), ("x", now), ("y", "SUCCESS")]))
+            .await
+            .unwrap();
+        assert_eq!(t.pr(&d, 7).await, row("open", "a", want), "{now}");
+    }
+
     // 사흘이 지나도 끊기지 않고, 새 커밋이 올라와도 같은 줄이 이어진다.
     t.run("update delegation_pr set linked_at = now() - interval '3 days', changed_at = now() - interval '3 days'", &[])
         .await;

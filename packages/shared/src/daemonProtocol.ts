@@ -155,6 +155,9 @@ export const REQUEST_TYPES = [
   'operatorMcpAuthStart',
   'operatorMcpAuthStatus',
   'operatorMcpAuthForget',
+  // 직접 정한 주소의 API 키를 등록할 때 그 주소가 주는 모델 이름 목록(`key_models.rs`). **사람이 눌렀을 때만** 보낸다 — 입력 도중에
+  // 부르면 덜 친 주소로 키가 간다. 키는 이 payload 로만 가고 저장되지 않으며, 답은 이름 목록이나 정해진 코드뿐이다.
+  'operatorKeyModelsFetch',
   // 에이전트 머지 래퍼가 쓸 gh 계정(`operator.json` 의 `merge.ghUser`, 스레드 febe9ff8 P2). 목록은 `gh auth status`
   // 의 로그인 이름뿐이고 **토큰은 오가지 않는다**. set 은 그 순간 목록에 있는 이름만 받는다(security C7).
   'operatorMergeGet',
@@ -820,6 +823,10 @@ export type OperatorMcpAuthState =
    */
   | { state: 'rejected'; at: number; agentId?: string }
   | { state: 'error'; reason: string };
+/** `operatorKeyModelsFetch` 의 답. `failed` 는 `crates/harkroom-proto/src/exec_key_models.rs` 의 `FAIL_CODES` 중 하나다. */
+export type OperatorKeyModelsResult =
+  | { models: string[] }
+  | { failed: 'unauthorized' | 'no_route' | 'timeout' | 'too_large' | 'redirect' | 'bad_shape' | 'unreachable' };
 export interface OperatorMcpAuthStartResult { authUrl: string }
 
 export function readOperatorMcpAuthPayload(payload: unknown, method: string): { name: string } | DaemonError {

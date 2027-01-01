@@ -127,13 +127,17 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     execKeyImpactOfKey: vi.fn(async () => []),
     enterExecKey: vi.fn(async () => ({ id: 'new-key', agents: [] })),
     giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    setExecKeyDevices: vi.fn(async (_id: string, agentId: string, operatorIds: string[]) => ({ agentId, operatorIds })),
     replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    execKeySettings: vi.fn(async () => null),
+    editExecKey: vi.fn(async () => ({ id: 'k1' })),
     deleteExecKey: vi.fn(async () => undefined),
     agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
     // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
     agentExecLines: vi.fn(async () => null),
     // 단계(X7) — 기본은 「단계 고르기가 꺼진 서버」다(단계 칸 없음).
     agentExecCredentialTierGroups: vi.fn(async () => null),
+    agentCredentialPreference: vi.fn(async () => null),
     setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
     allowAgentExecCredential: vi.fn(async () => undefined),
     disallowAgentExecCredential: vi.fn(async () => undefined),
@@ -243,6 +247,8 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // "부르지 않았다" 도 단언할 수 있다.
     savedMessages: vi.fn(async (_state: 'open' | 'done') => []),
     savedSummary: vi.fn(async () => ({ openCount: 0, messageIds: [] as string[] })),
+    // 다른 스레드에 남은 일(목록의 상태) — 기본은 없음.
+    channelElsewhere: vi.fn(async () => ({ threads: {} })),
     inboxTodayOpen: vi.fn(async () => ({ items: [], truncated: false, counts: { running: 0, waiting: 0 }, seenAt: null })),
     inboxTodaySeen: vi.fn(async () => undefined),
     saveMessage: vi.fn(),

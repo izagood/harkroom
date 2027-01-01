@@ -178,7 +178,7 @@ class ReactionRow {
 /// 주인 에이전트 이름으로, 끝남(done) ✅ 까지(server 108, 2026-10-06, 소유자 B1). 화면은 이것으로 그 리액션 칸이
 /// 상태 칸인지 알아볼 뿐이다 — 따로 그리지 않는다.
 class ThreadStatusMark {
-  const ThreadStatusMark({required this.status, required this.emoji, required this.accountId, required this.reason});
+  const ThreadStatusMark({required this.status, required this.emoji, required this.accountId, required this.reason, this.elsewhere});
 
   /// `received`·`running`·`waiting`·`my-turn`·`stuck`·`done`.
   final String status;
@@ -186,12 +186,46 @@ class ThreadStatusMark {
   final String? accountId;
   final String? reason;
 
+  /// 다른 스레드에 남은 일로 바뀐 상태면 그 일. 문장은 주인·이유 대신 이것을 말한다.
+  final ElsewhereState? elsewhere;
+
   /// 사람이 멈춘 스레드 — `done` 에 사유 `stopped` 로 온다(shared `THREAD_STATUS_STOPPED`).
   bool get stopped => status == 'done' && reason == 'stopped';
 
   /// 이 리액션 칸이 서버가 단 상태 칸인가 — 상태 이모지이고 주인 에이전트가 들어 있다.
   bool marks(ReactionRow r) =>
       accountId != null && r.emoji == emoji && r.accountIds.contains(accountId);
+
+  /// 다른 스레드에 남은 일을 얹은 상태 — 얹을 것이 없으면 null. 차례는 데스크톱 `overriddenBy` 와 같다:
+  /// 내 차례 → 막힘 → 일하는 중 → 기다림 → 끝남.
+  ThreadStatusMark? withElsewhere(ElsewhereState? elsewhere) {
+    if (elsewhere == null || status == 'my-turn' || status == 'stuck') return null;
+    final working = status == 'running' || status == 'received';
+    final (String, String)? over = switch (elsewhere) {
+      ElsewhereState.stuck => ('stuck', '🚨'),
+      ElsewhereState.working => working ? null : ('running', '💬'),
+      ElsewhereState.waiting => working || status == 'waiting' ? null : ('waiting', '⏳'),
+    };
+    if (over == null) return null;
+    return ThreadStatusMark(status: over.$1, emoji: over.$2, accountId: accountId, reason: null, elsewhere: elsewhere);
+  }
+
+  /// 서버가 단 상태 칸([own])을 이 상태의 칸으로 바꾼 리액션들. 같은 이모지를 단 다른 사람은 남는다.
+  List<ReactionRow> replacing(ThreadStatusMark own, List<ReactionRow> reactions) {
+    final id = accountId;
+    if (id == null) return reactions;
+    final rest = [
+      for (final r in reactions)
+        if (!own.marks(r))
+          r
+        else if (r.accountIds.length > 1)
+          ReactionRow(emoji: r.emoji, accountIds: [for (final a in r.accountIds) if (a != id) a]),
+    ];
+    final at = rest.indexWhere((r) => r.emoji == emoji);
+    if (at < 0) return [ReactionRow(emoji: emoji, accountIds: [id]), ...rest];
+    if (!marks(rest[at])) rest[at] = ReactionRow(emoji: emoji, accountIds: [id, ...rest[at].accountIds]);
+    return rest;
+  }
 
   static ThreadStatusMark? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -600,6 +634,10 @@ class MessageRow {
     );
   }
 
+  /// 서버가 에이전트 이름으로 세운 알림 한 줄인가 — 조용할 때 한 줄과 「막힌 곳이 풀렸습니다」(데스크톱 `isServerLine`). 종류는 `progress` 지만
+  /// 글쓴이가 일하는 중이라는 뜻이 아니다.
+  bool get isServerLine => kind == MessageKind.progress && (meta['quietLine'] is Map || meta['stuckResolved'] is Map);
+
   /// 화면이 **말풍선으로 그릴 말**인가. `progress`·`wake` 는 아니다.
   bool get isSpeech => kind == MessageKind.user || kind == MessageKind.system;
 
@@ -960,9 +998,17 @@ class ThreadAgentModel {
     this.currentHarness = '',
     this.setBy,
     this.setByKind = 'human',
+    this.credentialId,
+    this.harness = '',
   });
 
   final String agentId;
+
+  /// 이 모델을 쓸 연결. 연결을 정하지 않은 모델이거나 옛 서버면 null.
+  final String? credentialId;
+
+  /// 이 모델을 정한 AI 도구. 옛 서버면 빈 문자열.
+  final String harness;
 
   /// 정한 계정(087). 지워졌으면 null.
   final String? setBy;
@@ -983,7 +1029,63 @@ class ThreadAgentModel {
         currentHarness: _str(j['currentHarness']),
         setBy: j['setBy'] is String ? j['setBy'] as String : null,
         setByKind: j['setByKind'] == 'agent' ? 'agent' : 'human',
+        credentialId: j['credentialId'] is String ? j['credentialId'] as String : null,
+        harness: _str(j['harness']),
       );
+}
+
+/// 스레드에서 모델을 고를 수 있는 연결 하나(`GET …/agent-credentials/:agentId/options`). 데스크톱 `ThreadCredentialOption` 과 같다.
+class ThreadLineOption {
+  const ThreadLineOption({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.tier,
+    required this.pickable,
+    this.isDefault = false,
+    this.harness = '',
+    this.model,
+    this.effort,
+    this.needsModel = false,
+    this.custom = false,
+  });
+  final String id;
+  final String name;
+  final String kind;
+  final int tier;
+
+  /// 이 사람이 고를 수 있나 — 1단계 밖 연결은 에이전트 책임자만.
+  final bool pickable;
+  final bool isDefault;
+  final String harness;
+  final String? model;
+  final String? effort;
+  final bool needsModel;
+
+  /// 직접 정한 주소의 키 — 모델 목록을 모르므로 이름을 직접 적는다.
+  final bool custom;
+
+  /// `pickable` 이 없으면 연결의 모델을 고를 수 없는 옛 서버다 — null.
+  static ThreadLineOption? fromJson(Map<String, Object?> j) => j['pickable'] is! bool
+      ? null
+      : ThreadLineOption(
+          id: _str(j['id']),
+          name: _str(j['name']),
+          kind: _str(j['kind']),
+          tier: j['tier'] is int ? j['tier'] as int : 1,
+          pickable: j['pickable'] == true,
+          isDefault: j['isDefault'] == true,
+          harness: _str(j['harness']),
+          model: j['model'] is String ? j['model'] as String : null,
+          effort: j['effort'] is String ? j['effort'] as String : null,
+          needsModel: j['needsModel'] == true,
+          custom: j['custom'] == true,
+        );
+}
+
+/// 옛 서버가 연결을 버리고 모델만 적었다 — 저장된 것처럼 보이지 않게 던진다.
+class LineNotSaved implements Exception {
+  const LineNotSaved();
 }
 
 /// 하네스가 밝힌 모델 하나와 그 모델이 받는 effort(없으면 모른다).
@@ -997,14 +1099,26 @@ class HarnessModelOption {
 /// 칩 고르개의 재료(`GET /agents/:id/model-options`). [models] 가 null 이면 "모른다" —
 /// 고르개는 직접 입력으로 물러선다.
 class AgentModelOptions {
-  const AgentModelOptions({this.model, this.effort, this.models});
+  const AgentModelOptions({this.model, this.effort, this.models, this.harness = '', this.others = const {}});
+
+  /// 기본 AI 도구와, 그 밖의 AI 도구마다의 모델 목록.
+  final String harness;
+  final Map<String, List<HarnessModelOption>> others;
   final String? model;
   final String? effort;
   final List<HarnessModelOption>? models;
 
   factory AgentModelOptions.fromJson(Map<String, Object?> j) {
     final raw = j['models'];
+    final hs = j['harnesses'];
     return AgentModelOptions(
+      harness: _str(j['harness']),
+      others: {
+        if (hs is List)
+          for (final h in hs.whereType<Map>())
+            if (h['harness'] is String && h['models'] is List)
+              h['harness'] as String: AgentModelOptions.fromJson({'models': h['models']}).models!,
+      },
       model: j['model'] is String ? j['model'] as String : null,
       effort: j['effort'] is String ? j['effort'] as String : null,
       models: raw is List
@@ -1065,16 +1179,143 @@ class AgentActivity {
       );
 }
 
+/// 다른 스레드에서 하는 일의 줄 하나(`GET /threads/{rootId}/progress`). 데스크톱 `lib/elsewhereWork.ts` 와 같은 규칙으로 읽는다.
+class ElsewhereLine {
+  const ElsewhereLine({
+    required this.kind,
+    required this.threadRootId,
+    this.agentAccountId,
+    this.at,
+    this.what,
+    this.repo,
+    this.number,
+    this.checksFailed = false,
+    this.known = true,
+    this.blocked = false,
+    this.reason,
+  });
+
+  /// `turn` 이거나 기다리는 것(`agent`·`checks`·`queue`·`merge`·`deploy`·`release`).
+  final String kind;
+  final String threadRootId;
+  final String? agentAccountId;
+
+  /// 턴이 시작한 때, 막힌 때, 기다리기 시작한 때.
+  final DateTime? at;
+
+  /// 하는 일이나 작업 스레드의 제목.
+  final String? what;
+  final String? repo;
+  final int? number;
+  final bool checksFailed;
+
+  /// `deploy`·`release` — 거짓이면 닿았는지 아직 모른다.
+  final bool known;
+  final bool blocked;
+
+  /// 막힌 까닭. 모르면 null.
+  final String? reason;
+}
+
+class ElsewhereWork {
+  const ElsewhereWork({required this.lines, required this.hidden});
+
+  /// 막힌 것, 도는 것, 기다리는 것 차례 — 접혀도 막힌 것이 먼저 보인다.
+  final List<ElsewhereLine> lines;
+
+  /// 못 보는 채널에 안 끝난 일이 있다. 무엇인지는 서버가 싣지 않는다.
+  final bool hidden;
+
+  /// 첫 글의 상태 칸이 말할 상태 하나 — 줄의 차례와 같다. 남은 일이 없으면 null.
+  ElsewhereState? get state {
+    if (lines.any((l) => l.blocked)) return ElsewhereState.stuck;
+    if (lines.any((l) => l.kind == 'turn')) return ElsewhereState.working;
+    return lines.isNotEmpty || hidden ? ElsewhereState.waiting : null;
+  }
+
+  static const _kinds = {'agent', 'checks', 'queue', 'merge', 'deploy', 'release'};
+
+  static ElsewhereWork fromJson(Map<String, Object?> j) {
+    String? text(Object? v) => v is String && v.isNotEmpty ? v : null;
+    DateTime? time(Object? v) => v is String ? DateTime.tryParse(v) : null;
+    Iterable<Map<String, Object?>> rows(Object? v) => v is List ? v.whereType<Map<String, Object?>>() : const [];
+    final turns = [
+      for (final x in rows(j['turns']))
+        if (text(x['threadRootId']) != null && text(x['agentAccountId']) != null)
+          ElsewhereLine(
+            kind: 'turn',
+            threadRootId: text(x['threadRootId'])!,
+            agentAccountId: text(x['agentAccountId']),
+            at: time(x['startedAt']),
+            what: text(x['doing']),
+          ),
+    ];
+    final waits = <ElsewhereLine>[];
+    for (final x in rows(j['waits'])) {
+      final root = text(x['threadRootId']);
+      if (root == null || !_kinds.contains(x['kind'])) continue;
+      final b = x['blocked'];
+      final block = b is Map<String, Object?> ? b : null;
+      waits.add(ElsewhereLine(
+        kind: x['kind'] as String,
+        threadRootId: root,
+        agentAccountId: text(x['agentAccountId']),
+        at: time(block?['since']) ?? time(x['since']),
+        what: text(x['title']),
+        repo: text(x['repo']),
+        number: x['number'] is int ? x['number'] as int : null,
+        checksFailed: x['checks'] == 'failed',
+        known: x['known'] != false,
+        blocked: block != null,
+        reason: text(block?['why']) ?? text(block?['stage']),
+      ));
+    }
+    // 같은 작업 스레드의 PR 줄이 있으면 쉬는 담당 줄은 같은 일을 두 번 말한다 — 막힌 담당만 남긴다.
+    final withPr = {for (final w in waits) if (w.kind != 'agent') w.threadRootId};
+    return ElsewhereWork(
+      lines: [
+        ...waits.where((w) => w.blocked),
+        ...turns,
+        ...waits.where((w) => !w.blocked && !(w.kind == 'agent' && withPr.contains(w.threadRootId))),
+      ],
+      hidden: j['elsewhere'] == true,
+    );
+  }
+}
+
+/// 다른 스레드에 남은 일의 상태 — `GET /channels/{channelId}/progress` 가 스레드마다 하나씩 준다.
+enum ElsewhereState {
+  stuck,
+  working,
+  waiting;
+
+  /// 스레드 머리 id → 상태. 모르는 상태는 버린다 — 틀린 말을 세우느니 말하지 않는다.
+  static Map<String, ElsewhereState> readAll(Map<String, Object?> j) {
+    final threads = j['threads'];
+    return {
+      if (threads is Map)
+        for (final MapEntry(:key, :value) in threads.entries)
+          if (key is String)
+            for (final s in values)
+              if (s.name == value) key: s,
+    };
+  }
+}
+
 /// 에이전트가 스스로 걸어 둔 다음 깨움(`GET /agent-wakes?scope=visible`).
 class AgentWake {
   const AgentWake({
+    required this.id,
     required this.agentAccountId,
     required this.channelId,
     required this.threadRootId,
     required this.wakeAt,
     required this.reason,
+    this.threadTitle,
   });
 
+  /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
+  final String id;
   final String agentAccountId;
   final String channelId;
   final String threadRootId;
@@ -1083,12 +1324,27 @@ class AgentWake {
   /// wake 메시지 본문. 지워졌으면 null.
   final String? reason;
 
+  /// 그 스레드에 정해 둔 제목. 정하지 않았거나 옛 서버면 null — 그때는 첫 글로 이름을 짓는다.
+  final ThreadTitle? threadTitle;
+
+  AgentWake withThreadTitle(ThreadTitle? next) => AgentWake(
+        id: id,
+        agentAccountId: agentAccountId,
+        channelId: channelId,
+        threadRootId: threadRootId,
+        wakeAt: wakeAt,
+        reason: reason,
+        threadTitle: next,
+      );
+
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
+        id: _str(j['id']),
         agentAccountId: _str(j['agentAccountId']),
         channelId: _str(j['channelId']),
         threadRootId: _str(j['threadRootId']),
         wakeAt: j['wakeAt'] is String ? DateTime.tryParse(j['wakeAt'] as String) : null,
         reason: j['reason'] is String ? j['reason'] as String : null,
+        threadTitle: ThreadTitle.fromJson(j['threadTitle']),
       );
 }
 

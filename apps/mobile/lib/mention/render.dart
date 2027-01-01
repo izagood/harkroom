@@ -64,12 +64,13 @@ String displayBody(
 }) {
   // 서버가 번역 표지(meta.i18n)를 실은 시스템 줄은 앱 언어의 문장으로(i18n P5 ③). 못 하면 본문.
   if (t != null) {
-    final translated = systemText(message, accounts, t) ?? planStallText(message, accounts, t) ?? loopStallText(message, accounts, t);
+    final translated = systemText(message, accounts, t) ?? planStallText(message, accounts, t) ?? loopStallText(message, accounts, t) ?? stuckCardText(message, t) ?? quietLineText(message, accounts, t, (s) => renderMentions(s, accounts, unknownMention));
     if (translated != null) return translated;
   }
   final accountId = message.meta['accountId'];
   final filled = message.kind == MessageKind.system && accountId is String
       ? message.body.split(systemAccountPlaceholder).join(accounts[accountId]?.handle ?? unknownAccount)
       : message.body;
-  return renderMentions(filled, accounts, unknownMention);
+  final text = renderMentions(filled, accounts, unknownMention);
+  return t == null ? text : credRouteBody(message, text);
 }

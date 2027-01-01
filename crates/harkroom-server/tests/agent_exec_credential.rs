@@ -81,15 +81,22 @@ async fn allow(pool: &PgPool, agent: &str, credential: &str, default: bool) {
     run(
         pool,
         if default {
-            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) \
-             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by, devices_open) \
+             select $1::uuid, c.id, true, (select o.owner_account_id from operator o where o.id = c.operator_id), true \
                from exec_credential c where c.id = $2::uuid"
         } else {
-            "insert into agent_exec_credential(agent_id, credential_id, added_by) \
-             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id) \
+            "insert into agent_exec_credential(agent_id, credential_id, added_by, devices_open) \
+             select $1::uuid, c.id, (select o.owner_account_id from operator o where o.id = c.operator_id), true \
                from exec_credential c where c.id = $2::uuid"
         },
         &[agent, credential],
+    )
+    .await;
+    // 전부터 있던 줄 — 335 뒤에 새로 준 줄과 달리 모델이 없어도 돈다.
+    run(
+        pool,
+        "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+        &[agent],
     )
     .await;
 }
@@ -131,7 +138,6 @@ fn tag(a: &Answer) -> String {
         Answer::Chosen(Chosen::Pool { name, .. }) => format!("pool:{name}"),
         Answer::Chosen(Chosen::Key { .. }) => "key-without-value".into(),
         Answer::Refused(d) => d.code().into(),
-        Answer::KeyCap => "key_cap".into(),
         Answer::KeyOwnerOnly => "key_owner_only".into(),
         Answer::CredentialKey { .. } => "key".into(),
     }

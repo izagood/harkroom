@@ -105,6 +105,42 @@ describe('[추가] 버튼', () => {
     await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalledWith('a1', 'p1'));
   });
 
+  describe('기기에서 사라진 풀 — 적는 기기는 지금 있는 기기만, [추가] 판정은 그대로', () => {
+    const at = (operatorId: string, n: number) => ({ operatorId, usable: n, accounts: n });
+    const show = async (presence: ExecCredentialRow['presence'], runs: string[]) => {
+      mount({ execCredentials: vi.fn(async () => [pool({ presenceDevices: presence!.length, presence })]), agentExecLines: vi.fn(async () => lines(runs)) });
+      return { note: await place(), off: (await addBtn()).getAttribute('aria-disabled') === 'true' };
+    };
+    it('모두 사라졌으면 「가진 기기 없음」이고 기기 더하기를 권하지 않는다', async () => {
+      const on = await show([at('op-a', 0)], ['op-a']);
+      expect(on.note.textContent).toBe('!가진 기기 없음');
+      expect(on.off).toBe(false);
+      cleanup();
+      const elsewhere = await show([at('op-b', 0)], ['op-a']);
+      expect(elsewhere.note.textContent).toBe('!가진 기기 없음');
+      expect(elsewhere.off).toBe(true);
+    });
+    it('남은 기기만 센다', async () => {
+      const { note, off } = await show([at('op-a', 0), at('op-b', 1)], ['op-a', 'op-b']);
+      expect(note.textContent).toBe('✓office-mini에 있음');
+      expect(off).toBe(false);
+    });
+    it('일하는 기기에서만 사라졌으면 「다른 기기에만 있음」이고 [추가]는 켜 둔다', async () => {
+      const { note, off } = await show([at('op-a', 0), at('op-b', 1)], ['op-a']);
+      expect(note.textContent).toBe('!다른 기기에만 있음');
+      expect(off).toBe(false);
+    });
+    it('「○○에만 있음」에도 사라진 기기는 적지 않는다', async () => {
+      const { note, off } = await show([at('op-b', 1), at('op-c', 0)], ['op-a']);
+      expect(off).toBe(true);
+      expect(openDetail(note)).toContain('office-mini에만 있어');
+      cleanup();
+      const swapped = await show([at('op-a', 0), at('op-b', 1)], ['op-c']);
+      expect(openDetail(swapped.note)).toContain('office-mini에만 있어');
+      expect(swapped.note.textContent).not.toContain('my-macbook');
+    });
+  });
+
   it('옛 서버(poolDevices 없음)면 모르는 것이다 — 켜 둔다', async () => {
     const api = mount({ agentExecLines: vi.fn(async () => lines()) });
     expect((await place()).textContent).toContain('어느 기기에 있는지 확인 못 함');
@@ -229,6 +265,47 @@ describe('실패 문구 — 누른 줄 아래에 진짜 까닭', () => {
     act(() => { window.dispatchEvent(new Event('online')); });
     await screen.findByTestId('exec-credential-remove-p1');
     expect(screen.queryByTestId('exec-credentials-save-failed')).toBeNull();
+  });
+
+  it.each(['저장 요청을 기다리는 동안', '저장이 실패해 목록을 다시 읽는 동안', '「확인 못 함」이 그려진 바로 뒤'])('다시 연결된 신호가 일찍 와도 목록을 새로 읽어 답을 낸다 — %s', async (when) => {
+    let down = false;
+    let saved = false;
+    const online = () => { down = false; window.dispatchEvent(new Event('online')); };
+    let failSave = () => {};
+    let failRead = () => {};
+    const saving = new Promise<void>((_, no) => { failSave = () => no(new ApiError(500, 'x', '')); });
+    const reading = new Promise<never>((_, no) => { failRead = () => no(new ApiError(500, 'x', '')); });
+    const api = mount({
+      ...unknownPlace,
+      allowAgentExecCredential: vi.fn(async () => { try { await saving; } finally { saved = true; down = true; } }),
+      // 저장이 실패한 뒤 처음 읽기만 붙잡았다가 떨어뜨린다. 그 뒤로는 연결돼 있으면 읽힌다.
+      agentExecCredentials: vi.fn(async () => {
+        if (saved) { saved = false; return reading; }
+        if (down) throw new ApiError(500, 'x', '');
+        return { configured: true, credentials: [] };
+      }),
+    });
+    fireEvent.click(await addBtn());
+    await waitFor(() => expect(api.allowAgentExecCredential).toHaveBeenCalled());
+    const seen = vi.fn();
+    // 화면이 바뀐 직후(그린 뒤에 도는 effect 보다 앞)에 신호를 쏜다.
+    const watch = new MutationObserver(() => {
+      if (seen.mock.calls.length > 0 || !document.body.textContent!.includes('더했는지 확인 못 함')) return;
+      seen();
+      if (when === '「확인 못 함」이 그려진 바로 뒤') online();
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      if (when === '저장 요청을 기다리는 동안') online();
+      const reads = vi.mocked(api.agentExecCredentials).mock.calls.length;
+      failSave();
+      await waitFor(() => expect(vi.mocked(api.agentExecCredentials).mock.calls.length).toBeGreaterThan(reads));
+      if (when === '저장 요청을 기다리는 동안') down = false;
+      if (when === '저장이 실패해 목록을 다시 읽는 동안') online();
+      failRead();
+      await waitFor(async () => expect((await failure()).textContent).toContain('더하지 못함 · 서버 오류'));
+      expect(seen).toHaveBeenCalled();
+    } finally { watch.disconnect(); }
   });
 
   it('빼기의 403 은 「바꾸지 못함」이고, 문구는 영어도 있다', async () => {
@@ -397,6 +474,13 @@ describe('기기를 더할 때 고르는 연결 목록', () => {
     expect(el.textContent).toContain('✗ 로그인 필요');
     expect((within(el).getByRole('radio') as HTMLInputElement).disabled).toBe(true);
     expect(el.textContent).toContain('쓸 수 있는 연결이 없다');
+  });
+
+  it('고른 기기에서 사라진 구독은 「로그인 필요」로 남기지 않고 뺀다', async () => {
+    await open([auto('p1', 'aaaaaa', 'work', { presence: [{ operatorId: 'op-b', usable: 0, accounts: 0 }] })]);
+    const el = await box();
+    expect(el.textContent).not.toContain('로그인 필요');
+    expect(el.textContent).not.toContain('work');
   });
 
   it('고른 기기가 끊겨 있으면 구독을 거르지 않는다 — 어느 풀이 있는지 모른다', async () => {

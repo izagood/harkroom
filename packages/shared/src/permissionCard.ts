@@ -1,3 +1,5 @@
+import type { GrantPlace } from './permissions.js';
+
 /**
  * 권한 카드 계약(W4b) — 서버가 카드 meta `permissionRequest` 에 적는 위임장·줄 칸과 선택지 id.
  * 화면(데스크톱·모바일)은 이 칸으로 「이 위임장에 줄 하나 더하기」 카드를 그린다. 값은 언제나 서버가 쓴다.
@@ -66,6 +68,10 @@ export interface PermissionCardLine {
 export interface PermissionMirrorMeta {
   rootId: string;
   neutral: boolean;
+  /** 같은 에이전트의 같은 요청이 다른 스레드의 카드에서 기다린다 — 카드가 아니라 상태 한 줄로 그린다. */
+  sameRequest?: boolean;
+  /** `sameRequest` 일 때 청한 것. */
+  target?: string;
   kind?: 'tool' | 'merge' | 'command';
   /** 원본 요청을 정할 사람(에이전트 소유자) — 서버가 원본 요청 행에서 채운 표시용 칸. 답할 자격은 서버가 다시 판정한다. */
   ownerAccountId?: string;
@@ -81,6 +87,10 @@ export interface PermissionMirrorMeta {
   /** 시킨 사람(계정 id, null 은 모름)과 명령 카드의 7일 칸 — 원본을 볼 수 있는 거울에만 원본 값 그대로 온다. */
   askerAccountId?: string | null;
   approval?: Record<string, unknown>;
+  /** 7일 허락이 묶일 저장소와 위치 — 원본을 볼 수 있는 거울에만 온다. */
+  place?: GrantPlace;
+  /** 도구 카드에 7일이 없는 까닭의 코드. */
+  noWeek?: string;
   /** 원본의 1회 승인(계정 비움)으로 머지했을 때 오퍼레이터가 쓴 gh 이름(래퍼 보고) — 머지 보고 뒤 원본과 함께 적힌다. */
   ghUserUsed?: string;
 }

@@ -1305,8 +1305,8 @@ impl Env {
     }
 }
 
-/// 서버가 건 예약과 PR 감시: 시킨 본인이 멈추면 멈춘 에이전트와 담당 양쪽에서 그 사람이 시킨 것만 닫힌다. 소유자·admin 의 멈추기는 전과 같다 —
-/// 멈춘 에이전트의 예약은 모두 닫고, 감시와 이미 울린 깨움과 담당 쪽의 것은 남긴다.
+/// 서버가 건 예약과 PR 감시: 시킨 본인이 멈추면 멈춘 에이전트와 담당 양쪽에서 그 사람이 시킨 것만 닫힌다. 소유자·admin 이 멈추면 담당 쪽은
+/// 같고, 멈춘 에이전트 쪽은 그 턴의 일을 모르면(여기서는 임대에 일이 없다) 예약만 모두 닫힌다.
 #[tokio::test]
 async fn the_requesters_stop_closes_what_the_server_set_for_them() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
@@ -1442,8 +1442,13 @@ async fn the_requesters_stop_closes_what_the_server_set_for_them() {
 
         for (what, s, want, at_top) in &sets {
             let want = if me.id != b {
-                // 전과 같다: 멈춘 에이전트의 예약만 모두 닫힌다.
-                [!at_top, !at_top, true, true, true]
+                if *at_top {
+                    // 멈춘 턴의 일을 모른다 — 멈춘 에이전트의 예약만 모두 닫힌다.
+                    [false, false, true, true, true]
+                } else {
+                    // 담당 쪽은 닫힌 위임이 낳은 일을 시킨 사람(B)의 것이 닫힌다.
+                    *want
+                }
             } else if watches {
                 *want
             } else {
@@ -1488,4 +1493,72 @@ async fn a_failed_watch_close_keeps_the_rest_closed() {
     assert!(!e.open(&d).await);
     assert!(!e.waiting(&own).await);
     assert_eq!(e.standing(&s).await, [false, false, true, false, false]);
+}
+
+/// 소유자·admin 의 멈추기 — 서버가 건 PR 감시와 울린 깨움은 **멈춘 턴을 시킨 사람의 것만** 닫힌다. 턴이 스스로 건 예약과 위임은 전처럼 누가 시켰든
+/// 닫힌다. 시킨 사람을 모르는 턴, 사람이 연 터미널, 에이전트 끄기와 `turn.cancel` 의 정리는 감시를 건드리지 않는다.
+#[tokio::test]
+async fn the_owners_stop_closes_what_the_stopped_turns_asker_left() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    use harkroom_server::core::turn_settle::{settle_canceled_turn, settle_canceled_turn_before};
+    harkroom_server::core::wake_origin::enable();
+    harkroom_server::core::requester_wakes::enable_watch();
+    let (e, p) = setup(&url).await;
+    let (a, b, agent) = (p.owner.as_str(), p.asker.as_str(), e.agent.as_str());
+    const KEPT: [bool; 5] = [false, false, true, true, true];
+    const GONE: [bool; 5] = [false; 5];
+    for (who_, me) in [("owner", who(a, false)), ("admin", who(&p.other, true))] {
+        for (turn, by, known, mode) in [
+            ("a", a, true, "mention"),
+            ("b", b, true, "mention"),
+            ("unknown", b, false, "mention"),
+            ("terminal", b, true, "interactive"),
+        ] {
+            let name = format!("{who_}-{turn}");
+            let root = e.post(a, None, None).await;
+            let l = e.lease(&root, Some(by)).await;
+            if known {
+                e.with_work(&l).await;
+            }
+            let mut sets = Vec::new();
+            for x in [a, b] {
+                let w = e.duty(agent, &root, Some(x), None).await;
+                sets.push((x, e.served(agent, &root, &w, Some(x)).await));
+            }
+            let calls = [
+                e.given(&root, agent, &e.helper, Some(a)).await,
+                e.given(&root, agent, &e.helper, Some(b)).await,
+            ];
+            e.running(
+                agent,
+                vec![e.caused(e.session(&name, agent, &root, mode), &l).await],
+            );
+            assert_eq!(e.cancel(&me, &name).await, 202, "{name}");
+            for d in &calls {
+                assert!(!e.open(d).await, "{name}: 위임은 누가 시켰든 닫힌다");
+            }
+            for (x, s) in &sets {
+                let gone = known && mode == "mention" && *x == by;
+                let want = if gone { GONE } else { KEPT };
+                assert_eq!(e.standing(s).await, want, "{name}: {}", *x == a);
+            }
+        }
+    }
+    // 사람의 멈추기가 아닌 정리는 그대로다.
+    for before in [false, true] {
+        let root = e.post(a, None, None).await;
+        let l = e.lease(&root, Some(a)).await;
+        e.with_work(&l).await;
+        let w = e.duty(agent, &root, Some(a), None).await;
+        let s = e.served(agent, &root, &w, Some(a)).await;
+        if before {
+            settle_canceled_turn_before(&e.admin, &root, agent, "", Some("infinity")).await;
+        } else {
+            settle_canceled_turn(&e.admin, &root, agent, "").await;
+        }
+        assert_eq!(e.standing(&s).await, KEPT, "before {before}");
+    }
 }

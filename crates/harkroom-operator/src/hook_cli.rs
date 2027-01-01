@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::merge::ToolReply;
-use crate::tool_rules::{ExactCommandVerdict, validate_exact_command};
+use crate::tool_rules::{ExactCommandVerdict, trim_command, validate_exact_command};
 use crate::turn_command::COMMAND_CHECK_TOOL;
 use crate::turn_command_look::COMMAND_LOOK_TOOL;
 
@@ -25,9 +25,15 @@ pub const HOOK_STDIN_MAX: usize = 256 * 1024;
 /// TS `LANE_HOOK_TOOLS`(`@harkroom/shared/providerLane`).
 pub const LANE_HOOK_TOOLS: [&str; 3] = ["Bash", "WebFetch", "WebSearch"];
 
-pub const LANE_HOOK_DENY_REASON: &str = "harkroom: this API-key agent may only use owner-approved tools. Ask with the harkroom permission.request tool (kind \"tool\") for this exact use, e.g. Bash(<the exact full command>); once approved it opens from the next turn.";
+pub const LANE_HOOK_DENY_REASON: &str = "harkroom: this API-key agent may only use owner-approved tools. Ask with the harkroom permission.request tool (kind \"tool\") for this exact use, e.g. Bash(<the exact full command>); once approved it opens from the next turn. Approvals hold only in the channel where they were given. To look at a saved file, use the Read tool instead of a shell command.";
 
-pub const LANE_HOOK_SHELL_REASON: &str = "harkroom: this command has shell characters (> | & ; $ ` ( ) { } \\ or a line break), and approved rules never cover those, even inside quotes. Run the plain command without redirection (such as 2>&1), pipes, chaining or substitution. If no approved rule covers the plain command, ask with the harkroom permission.request tool (kind \"tool\") for it.";
+pub const LANE_HOOK_SHELL_REASON: &str = "harkroom: this command has shell characters (> | & ; $ ` ( ) { } \\ or a line break), and approved rules never cover those, even inside quotes. Run the plain command without redirection (such as 2>&1), pipes, chaining or substitution. If no approved rule covers the plain command, ask with the harkroom permission.request tool (kind \"tool\") for it. To look at a saved file, use the Read tool instead of a shell command.";
+
+/// 앞부분만 정한 규칙이 비밀 읽기까지 열지 않게 막을 때의 말.
+pub const LANE_HOOK_SECRET_REASON: &str = "harkroom: an approved rule covers the start of this command, but the rule does not say it may read cluster secrets, so it was not run. Name only the resource kinds you need, without secrets, -f, -k or wildcards. If a person must allow reading a secret, ask with the harkroom permission.request tool (kind \"tool\") for the exact full command.";
+
+/// 구독형 턴의 것 — 명령 전체를 승인받은 뒤에는 그 명령만 따로 돌려야 맞는다.
+pub const SECRET_HOOK_REASON: &str = "harkroom: an approved rule covers the start of this command, but the rule does not say it may read cluster secrets, so it was not run. Name only the resource kinds you need, without secrets, -f, -k, xargs or wildcards. If a person must allow reading a secret, ask with the harkroom permission.request tool (kind \"tool\") for the exact full command, and once approved run exactly that command with no redirection.";
 
 pub const LANE_HOOK_TAIL_REASON: &str = "harkroom: this command contains an owner-approved command but is not exactly it (extra arguments, a wrapper or quoting). Run the approved command exactly as approved, or ask with the harkroom permission.request tool (kind \"tool\") for this exact full command; once approved it opens from the next turn.";
 
@@ -146,12 +152,19 @@ pub fn decide_hook(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>
     ))
 }
 
+/// 되돌리기 어려운 명령의 hook 이 판정하는 도구 — 둘 다 `tool_input.command` 를 셸로 돌린다. 러너의 matcher 와 같은 목록이다.
+const LOOK_TOOLS: [&str; 2] = ["Bash", "Monitor"];
+
+fn looked_at(input: &Value) -> bool {
+    str_field(input, "tool_name").is_some_and(|t| LOOK_TOOLS.contains(&t))
+}
+
 /// `hook look` — 이 명령을 되돌리기 어려운 명령의 기록에 넘긴다. 답은 읽지 않고, 결정도 내지 않는다.
 pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) {
     let Ok(input) = serde_json::from_str::<Value>(raw) else {
         return;
     };
-    if str_field(&input, "tool_name") != Some("Bash") {
+    if !looked_at(&input) {
         return;
     }
     let Some(command) = command_of(&input) else {
@@ -161,24 +174,194 @@ pub fn note_look(raw: &str, ask: impl FnOnce(&str, Value) -> Option<ToolReply>) 
     let _ = ask(COMMAND_LOOK_TOOL, args);
 }
 
+pub const LOOK_GUARD_FAILED_REASON: &str = "harkroom: this command could not be checked before running, so it was not run. Try it again once. If it is blocked again, report it with the harkroom message.fail tool.";
+pub const LOOK_GUARD_ASK_REASON: &str = "harkroom: this command may be hard to undo and needs a person's approval, so it was not run. Do not rewrite it to get around this check.";
+
+pub const LOOK_GUARD_SKILL_REASON: &str = "harkroom: this skill or subagent was not checked when this turn started, so it was not used. Do the work without it, or report it with the harkroom message.fail tool.";
+
+/// `hook look --guard --skills <값>` 의 이름들 — 러너의 `turn_guard::encode_names` 가 만든다(JSON 배열, base64url 패딩 없음).
+pub fn decode_guard_skills(value: &str) -> Vec<String> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// `hook look --guard` — 오퍼레이터가 판정을 마치고 「묻지 않는다」고 분명히 답했을 때만 결정 없음(`None`)이고, 그 밖은 모두 deny 다.
+/// 스킬은 `skills` 에 이름이 있는 것만 지나가고, 하위 에이전트는 이 hook 이 걸렸으면 막는다(러너가 막을 턴에만 건다).
+/// 판정할 줄 모르는 도구나 명령이 없는 입력도 deny 다. allow 는 내지 않는다.
+pub fn guard_look(
+    raw: &str,
+    skills: &[String],
+    ask: impl FnOnce(&str, Value) -> Option<ToolReply>,
+) -> Option<Value> {
+    if let Ok(input) = serde_json::from_str::<Value>(raw) {
+        match str_field(&input, "tool_name") {
+            Some("Skill") => {
+                let name = input.pointer("/tool_input/skill").and_then(Value::as_str);
+                return (!name.is_some_and(|n| skills.iter().any(|s| s == n)))
+                    .then(|| lane_deny(LOOK_GUARD_SKILL_REASON));
+            }
+            Some("Agent" | "Task") => return Some(lane_deny(LOOK_GUARD_SKILL_REASON)),
+            _ => {}
+        }
+    }
+    let pass = || {
+        let input = serde_json::from_str::<Value>(raw).ok()?;
+        if !looked_at(&input) {
+            return None;
+        }
+        let args = json!({ "command": command_of(&input)?, "cwd": str_field(&input, "cwd"), "guard": true });
+        let reply = ask(COMMAND_LOOK_TOOL, args).filter(|r| r.ok)?;
+        let out: Value = serde_json::from_str(&reply.text).ok()?;
+        str_field(&out, "pass").map(str::to_owned)
+    };
+    match pass().as_deref() {
+        Some("none" | "off") => None,
+        Some("ask") => Some(lane_deny(LOOK_GUARD_ASK_REASON)),
+        _ => Some(lane_deny(LOOK_GUARD_FAILED_REASON)),
+    }
+}
+
+/// 글자에서 `kubectl`·`oc` 뒤의 낱말들. 다른 프로그램의 하위 명령으로 불러도(`k3s kubectl …`) 찾는다.
+fn cluster_args<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let at = words.iter().position(|w| {
+        let program = w.rsplit(['/', '.']).next().unwrap_or("");
+        matches!(program, "kubectl" | "oc")
+    })?;
+    Some(&words[at + 1..])
+}
+
+/// `secrets` · `pods,secrets` · `secret/<이름>` · `secrets.v1.` — 종류 자리에 쓰는 꼴 전부.
+fn is_secret_kind(word: &str) -> bool {
+    word.split(',').any(|part| {
+        let kind = part.split(['/', '.']).next().unwrap_or("");
+        matches!(kind, "secret" | "secrets")
+    })
+}
+
+fn has_glob(s: &str) -> bool {
+    s.contains(['*', '?', '['])
+}
+
+/// 짧은 옵션 묶음(`-Rf`)에 `wanted` 가 있는가. 값을 받는 옵션 뒤는 그 값이라 보지 않는다(`-ojson`).
+fn short_has(word: &str, wanted: &[char]) -> bool {
+    let Some(short) = word.strip_prefix('-').filter(|s| !s.starts_with('-')) else {
+        return false;
+    };
+    for c in short.chars() {
+        if wanted.contains(&c) {
+            return true;
+        }
+        if matches!(c, 'n' | 'o' | 'l' | 's' | 'v') {
+            return false;
+        }
+    }
+    false
+}
+
+fn long_is(word: &str, names: &[&str]) -> bool {
+    word.strip_prefix("--")
+        .is_some_and(|l| names.contains(&l.split('=').next().unwrap_or("")))
+}
+
+/// 쿠버네티스의 비밀(Secret)이나 접속 정보를 낼 수 있는 명령인가. 확실하지 않으면 그렇다고 본다.
+///
+/// 셸이 지우는 따옴표를 먼저 걷고 낱말로 나눈다(`"sec"rets` 도 `secrets` 다). 따옴표 안의 공백에서도 나뉘므로 더 넓게 걸린다.
+/// 와일드카드는 셸이 파일 이름으로 펼쳐 어떤 낱말로도 바뀔 수 있어 막는다. `=` 뒤에만 있으면 앞 글자가 정해져 있어 둔다.
+fn reads_cluster_secret(cmd: &str) -> bool {
+    let plain = cmd.replace(['"', '\''], "").to_lowercase();
+    words_read_cluster_secret(&js_words(&plain))
+}
+
+/// 소문자로 바꾼 낱말들로 하는 같은 판정.
+fn words_read_cluster_secret(words: &[&str]) -> bool {
+    let Some(args) = cluster_args(words) else {
+        return false;
+    };
+    if args
+        .iter()
+        .any(|w| is_secret_kind(w) || has_glob(w.split('=').next().unwrap_or("")))
+    {
+        return true;
+    }
+    if args.contains(&"config")
+        && args.contains(&"view")
+        && args.iter().any(|w| long_is(w, &["raw"]))
+    {
+        return true;
+    }
+    // 객체를 내는 명령이 파일로 대상을 고르면 무엇을 읽는지 글자만으로 알 수 없다.
+    let prints_objects = args.iter().any(|w| {
+        matches!(*w, "get" | "view-last-applied" | "extract")
+            || short_has(w, &['o'])
+            || long_is(w, &["output", "template"])
+    });
+    args.iter().enumerate().any(|(i, w)| {
+        if long_is(w, &["raw"]) {
+            let path = w
+                .split_once('=')
+                .map(|(_, v)| v)
+                .or(args.get(i + 1).copied())
+                .unwrap_or("");
+            return path.contains("secret") || path.contains('%') || has_glob(path);
+        }
+        prints_objects && (short_has(w, &['f', 'k']) || long_is(w, &["filename", "kustomize"]))
+    })
+}
+
+/// 규칙의 앞부분이 비밀을 **종류 자리에** 적었는가. 네임스페이스 같은 옵션 값이 `secret` 인 것은 아니다.
+/// 여기서는 확실할 때만 참이다 — 모르는 옵션은 값을 받는 것으로 보고 다음 낱말을 건너뛴다.
+fn prefix_names_secret(prefix: &str) -> bool {
+    let plain = prefix.to_lowercase();
+    let words = js_words(&plain);
+    let Some(args) = cluster_args(&words) else {
+        return false;
+    };
+    let mut places = Vec::new();
+    let mut rest = args.iter();
+    while let Some(w) = rest.next() {
+        if !w.starts_with('-') {
+            places.push(*w);
+        } else if !w.contains('=') && !matches!(*w, "-a" | "--all-namespaces" | "--raw") {
+            rest.next();
+        }
+    }
+    match places.as_slice() {
+        ["config", "view", ..] => args.iter().any(|w| long_is(w, &["raw"])),
+        ["apply", "view-last-applied", kind, ..] | [_, kind, ..] => is_secret_kind(kind),
+        _ => false,
+    }
+}
+
 /// TS `laneBashAllowed` — claude 판정보다 **좁다**.
 pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
-    let cmd = command.map(js_trim).unwrap_or("");
+    lane_bash_covered(rules, command, true)
+}
+
+/// `guard_secrets` 가 참이면 앞부분 규칙(`:*`)은 비밀을 읽는 명령을 열지 않는다. 규칙의 앞부분이 비밀을 종류로 적었거나 명령 전체를
+/// 적은 규칙이면 소유자가 그것을 보고 승인한 것이라 그대로 연다.
+fn lane_bash_covered(rules: &[String], command: Option<&str>, guard_secrets: bool) -> bool {
+    let cmd = command.map(trim_command).unwrap_or("");
     if cmd.is_empty() || has_shell_meta(cmd) {
         return false;
     }
+    let reads_secret = guard_secrets && reads_cluster_secret(cmd);
     for rule in rules {
         let Some(inner) = bash_inner(rule) else {
             continue;
         };
-        let inner = js_trim(inner);
+        let inner = trim_command(inner);
         if let Some(prefix) = inner.strip_suffix(":*") {
-            let prefix = js_trim(prefix);
+            let prefix = trim_command(prefix);
             if !prefix.is_empty()
                 && (cmd == prefix
                     || cmd
                         .strip_prefix(prefix)
                         .is_some_and(|rest| rest.starts_with(' ')))
+                && (!reads_secret || prefix_names_secret(prefix))
             {
                 return true;
             }
@@ -187,6 +370,205 @@ pub fn lane_bash_allowed(rules: &[String], command: Option<&str>) -> bool {
         }
     }
     false
+}
+
+/// 셸이 나누는 명령 한 조각.
+#[derive(Default)]
+struct ShellPiece {
+    /// 적힌 그대로.
+    raw: String,
+    /// 따옴표와 이스케이프를 푼 낱말. 따옴표 안의 와일드카드는 셸이 펼치지 않으므로 다른 글자로 바꿔 둔다.
+    words: Vec<String>,
+    /// `words` 에서 리다이렉션의 대상과 파일 번호를 뺀 것 — 프로그램이 실제로 받는 인자다.
+    args: Vec<String>,
+    word: Option<String>,
+    /// 다음에 끝나는 낱말이 리다이렉션의 대상인가.
+    target: bool,
+}
+
+impl ShellPiece {
+    fn push(&mut self, c: char) {
+        self.word.get_or_insert_default().push(c);
+    }
+
+    fn push_quoted(&mut self, c: char) {
+        self.push(if has_glob(c.encode_utf8(&mut [0; 4])) {
+            '_'
+        } else {
+            c
+        });
+    }
+
+    fn end_word(&mut self) {
+        let Some(word) = self.word.take() else {
+            return;
+        };
+        if !std::mem::take(&mut self.target) {
+            self.args.push(word.clone());
+        }
+        self.words.push(word);
+    }
+
+    /// `<`·`>` 앞에 붙은 숫자는 파일 번호이고, 뒤 낱말은 대상이다.
+    fn redirect(&mut self) {
+        if let Some(word) = self.word.take() {
+            if !self.target && !word.bytes().all(|b| b.is_ascii_digit()) {
+                self.args.push(word.clone());
+            }
+            self.words.push(word);
+        }
+        self.target = true;
+    }
+}
+
+/// 명령을 `;`·`|`·`&`·줄바꿈·괄호에서 조각으로 나눈다. 리다이렉션은 조각을 끊지 않는다(`get >x pods` 의 `pods` 도 인자다).
+/// 셸 문법 전부를 풀지는 않는다 — 치환·변수·중괄호가 든 명령은 Claude Code 가 규칙으로 열지 않는다(2.1.358 실측).
+///
+/// 주석과 heredoc 본문의 따옴표는 셸에게 따옴표가 아닌데 여기서는 가리지 못한다. 그래서 줄마다 그 줄부터 따옴표 밖으로 보고도 나눈다.
+/// 여러 줄 따옴표 안의 글도 명령으로 보게 되어 더 넓게 걸린다.
+fn shell_pieces(cmd: &str) -> Vec<ShellPiece> {
+    let mut out = Vec::new();
+    pieces_until_line_end(cmd, &mut out);
+    for (at, _) in cmd.match_indices('\n') {
+        pieces_until_line_end(&cmd[at + 1..], &mut out);
+    }
+    out
+}
+
+/// 따옴표 밖의 줄바꿈까지만 나눈다. 그 뒤는 다음 줄에서 시작하는 차례가 본다.
+fn pieces_until_line_end(cmd: &str, out: &mut Vec<ShellPiece>) {
+    let mut piece = ShellPiece::default();
+    let mut quote = None;
+    let mut prev = ' ';
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let ends = quote.is_none()
+            && match c {
+                ';' | '\n' | '(' | ')' | '`' => true,
+                // `>|` 는 덮어쓰기 리다이렉션이다.
+                '|' => prev != '>',
+                // `2>&1`·`&>x` 의 `&` 는 끊지 않는다.
+                '&' => !matches!(prev, '<' | '>') && next != Some('>'),
+                _ => false,
+            };
+        if ends {
+            piece.end_word();
+            out.push(std::mem::take(&mut piece));
+            if c == '\n' {
+                return;
+            }
+            prev = c;
+            continue;
+        }
+        piece.raw.push(c);
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (None | Some('"'), '\\') => {
+                if let Some(escaped) = chars.next() {
+                    piece.raw.push(escaped);
+                    if escaped != '\n' {
+                        piece.push_quoted(escaped);
+                    }
+                }
+            }
+            (Some(_), _) => piece.push_quoted(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                piece.word.get_or_insert_default();
+            }
+            (None, '<' | '>') => piece.redirect(),
+            (None, '&' | '|') => piece.end_word(),
+            (None, _) if is_js_ws(c) => piece.end_word(),
+            (None, _) => piece.push(c),
+        }
+        prev = c;
+    }
+    piece.end_word();
+    out.push(piece);
+}
+
+fn cluster_at(words: &[&str]) -> Option<usize> {
+    cluster_args(words).map(|args| words.len() - args.len() - 1)
+}
+
+/// 이 조각이 앞부분 규칙(`:*`)에 닿으면서 비밀을 읽을 수 있고, 그 비밀을 승인한 규칙은 없는가.
+///
+/// 리다이렉션의 대상은 넣고도 빼고도 본다. 빼야 `kubectl >x get …` 이 규칙에 닿고, 넣어 두면 잘못 뺀 낱말이 있어도 놓치지 않는다.
+fn piece_reads_unapproved_secret(rules: &[String], piece: &ShellPiece) -> bool {
+    words_read_unapproved_secret(rules, &piece.raw, &piece.words)
+        || (piece.args.len() != piece.words.len()
+            && words_read_unapproved_secret(rules, &piece.raw, &piece.args))
+}
+
+fn words_read_unapproved_secret(rules: &[String], raw: &str, words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
+    let Some(at) = cluster_at(&lower) else {
+        return false;
+    };
+    // `xargs` 가 붙이는 인자는 글자만으로 알 수 없다.
+    let unknown_args = lower[..at]
+        .iter()
+        .any(|w| w.rsplit('/').next() == Some("xargs"));
+    if !unknown_args && !words_read_cluster_secret(&lower) {
+        return false;
+    }
+    let mut touched = false;
+    for inner in rules.iter().filter_map(|r| bash_inner(r)).map(js_trim) {
+        let Some(prefix) = inner.strip_suffix(":*") else {
+            if js_trim(raw) == inner {
+                return false;
+            }
+            continue;
+        };
+        let pattern: Vec<String> = shell_pieces(prefix)
+            .into_iter()
+            .flat_map(|p| p.words)
+            .collect();
+        if pattern.is_empty() || pattern.len() > words.len() {
+            continue;
+        }
+        let hits = |i: usize| {
+            words
+                .get(i..i + pattern.len())
+                .is_some_and(|w| w == pattern.as_slice())
+        };
+        if !(0..words.len()).any(hits) {
+            continue;
+        }
+        touched = true;
+        // 비밀을 적은 규칙은 이 명령의 `kubectl` 자리에 맞을 때만 승인으로 친다. 뒤쪽 인자로 흉내 낸 것은 아니다.
+        let head: Vec<&str> = pattern.iter().map(String::as_str).collect();
+        if !unknown_args
+            && prefix_names_secret(prefix)
+            && cluster_at(&head)
+                .and_then(|k| at.checked_sub(k))
+                .is_some_and(hits)
+        {
+            return false;
+        }
+    }
+    touched
+}
+
+/// `hook pretool --secrets` — 구독형 턴의 앞부분 규칙이 비밀 읽기까지 열지 않게 막는다. 규칙에 닿지 않는 명령은 결정하지 않는다
+/// (하네스의 평소 판정으로 간다). allow 는 내지 않는다.
+pub fn decide_secret_hook(raw: &str, rules: &[String]) -> Option<Value> {
+    let Ok(input) = serde_json::from_str::<Value>(raw) else {
+        return Some(lane_deny(LOOK_GUARD_FAILED_REASON));
+    };
+    if !looked_at(&input) {
+        return None;
+    }
+    let Some(command) = command_of(&input) else {
+        return Some(lane_deny(LOOK_GUARD_FAILED_REASON));
+    };
+    shell_pieces(command)
+        .iter()
+        .any(|p| piece_reads_unapproved_secret(rules, p))
+        .then(|| lane_deny(SECRET_HOOK_REASON))
 }
 
 /// TS `laneToolListed`.
@@ -214,8 +596,11 @@ pub fn lane_tool_listed(rules: &[String], tool: &str) -> bool {
     false
 }
 
-fn shell_or(command: Option<&str>, otherwise: &'static str) -> &'static str {
-    if command.is_some_and(|c| has_shell_meta(js_trim(c))) {
+fn shell_or(rules: &[String], command: Option<&str>, otherwise: &'static str) -> &'static str {
+    if lane_bash_covered(rules, command, false) {
+        // 규칙에는 맞는데 막혔다 — 까닭은 비밀뿐이다.
+        LANE_HOOK_SECRET_REASON
+    } else if command.is_some_and(|c| has_shell_meta(trim_command(c))) {
         LANE_HOOK_SHELL_REASON
     } else {
         otherwise
@@ -236,7 +621,7 @@ pub fn decide_lane_hook(raw: &str, rules: &[String]) -> Option<Value> {
         if lane_bash_allowed(rules, command) {
             return None;
         }
-        return Some(lane_deny(shell_or(command, LANE_HOOK_DENY_REASON)));
+        return Some(lane_deny(shell_or(rules, command, LANE_HOOK_DENY_REASON)));
     }
     if lane_tool_listed(rules, tool) {
         None
@@ -304,7 +689,7 @@ pub fn decide_tail_hook(raw: &str, rules: &[String], reach: &[String]) -> Option
     if !touches_approved_rule(&all, command) {
         return None;
     }
-    Some(lane_deny(shell_or(command, LANE_HOOK_TAIL_REASON)))
+    Some(lane_deny(shell_or(rules, command, LANE_HOOK_TAIL_REASON)))
 }
 
 pub fn post_tool_output(text: &str) -> Value {
@@ -441,6 +826,23 @@ mod tests {
     }
 
     #[test]
+    fn only_what_a_shell_drops_is_trimmed_from_a_command() {
+        for r in [rules(&["Bash(make test)"]), rules(&["Bash(make test:*)"])] {
+            for same in ["make test", " \tmake test \n"] {
+                assert!(lane_bash_allowed(&r, Some(same)), "{same:?}");
+            }
+            for other in [
+                "make test\u{2028}",
+                "make test\u{a0}",
+                "make test\r",
+                "\u{feff}make test",
+            ] {
+                assert!(!lane_bash_allowed(&r, Some(other)), "{other:?}");
+            }
+        }
+    }
+
+    #[test]
     fn pretool_allows_only_granted_exact_command() {
         let raw = json!({ "tool_name": "Bash", "tool_input": { "command": K }, "cwd": "/w", "tool_use_id": "tu1" }).to_string();
         let mut seen = None;
@@ -539,6 +941,243 @@ mod tests {
         assert!(!lane_bash_allowed(&r, None));
         assert!(!lane_bash_allowed(&r, Some("   ")));
         assert!(!lane_bash_allowed(&rules(&["Bash(:*)"]), Some("x")));
+    }
+
+    #[test]
+    fn prefix_rule_does_not_open_cluster_secrets() {
+        let r = rules(&[
+            "Bash(kubectl --context c get:*)",
+            "Bash(kubectl get secret one)",
+        ]);
+        for ok in [
+            "get pods -A -o wide",
+            "get pods,services -n demo -ojson",
+            "get deploy/web -l app=secret",
+            "get externalsecrets.external-secrets.io",
+            "get pods -o custom-columns=N:.spec.containers[*].name",
+            "get --raw /api/v1/namespaces/demo/pods",
+        ] {
+            let c = format!("kubectl --context c {ok}");
+            assert!(lane_bash_allowed(&r, Some(&c)), "{c}");
+            assert!(decide_lane_hook(&bash(&c), &r).is_none(), "{c}");
+        }
+        for no in [
+            "get secret",
+            "get secrets -A -o yaml",
+            "get Secret/one -o json",
+            "get pods,secrets",
+            "get secrets.v1. one",
+            "get \"sec\"rets",
+            "get 'pods,secret' -n demo",
+            "get secret?",
+            "get --raw /api/v1/secrets",
+            "get --raw=/api/v1/%73ecrets",
+            "get -f x.yaml -o yaml",
+            "get -Rfx.yaml",
+            "get --filename=x.yaml",
+            "get -k .",
+        ] {
+            let c = format!("kubectl --context c {no}");
+            assert!(!lane_bash_allowed(&r, Some(&c)), "{c}");
+            assert_eq!(
+                reason(&decide_lane_hook(&bash(&c), &r).unwrap()),
+                LANE_HOOK_SECRET_REASON,
+                "{c}"
+            );
+            assert!(decide_tail_hook(&bash(&c), &r, &r).is_some(), "{c}");
+        }
+        // 비밀을 적어 승인한 규칙은 그대로다.
+        assert!(lane_bash_allowed(&r, Some("kubectl get secret one")));
+        assert!(!lane_bash_allowed(&r, Some("kubectl get secret two")));
+        let named = rules(&["Bash(kubectl get secret -n demo:*)"]);
+        assert!(lane_bash_allowed(
+            &named,
+            Some("kubectl get secret -n demo one")
+        ));
+    }
+
+    #[test]
+    fn cluster_secrets_stay_closed_under_wider_rules() {
+        let allowed = |rule: &str, cmd: &str| lane_bash_allowed(&rules(&[rule]), Some(cmd));
+        for (rule, cmd) in [
+            ("Bash(kubectl get:*)", "kubectl get -*"),
+            ("Bash(kubectl get:*)", "kubectl get --file*"),
+            ("Bash(kubectl get:*)", "kubectl get *=x.yaml"),
+            (
+                "Bash(kubectl -n secret get:*)",
+                "kubectl -n secret get secrets",
+            ),
+            (
+                "Bash(kubectl get -n secret:*)",
+                "kubectl get -n secret secrets",
+            ),
+            (
+                "Bash(kubectl get -f a.yaml:*)",
+                "kubectl get -f a.yaml -o yaml",
+            ),
+            ("Bash(k3s kubectl get:*)", "k3s kubectl get secrets"),
+            (
+                "Bash(/opt/bin/kubectl get:*)",
+                "/opt/bin/kubectl get secrets",
+            ),
+            ("Bash(oc extract:*)", "oc extract secret/one --to=-"),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label secret one a=b --dry-run=client -o yaml",
+            ),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label -f x.yaml a=b --dry-run=client -oyaml",
+            ),
+            ("Bash(kubectl --context c:*)", "kubectl --context c *"),
+            ("Bash(kubectl config view:*)", "kubectl config view --raw"),
+            (
+                "Bash(kubectl config view:*)",
+                "kubectl config view --minify --raw=true",
+            ),
+        ] {
+            assert!(!allowed(rule, cmd), "{rule} / {cmd}");
+        }
+        for (rule, cmd) in [
+            ("Bash(k3s kubectl get:*)", "k3s kubectl get pods -A"),
+            (
+                "Bash(kubectl config view:*)",
+                "kubectl config view --minify",
+            ),
+            (
+                "Bash(kubectl config view --raw:*)",
+                "kubectl config view --raw --minify",
+            ),
+            ("Bash(kubectl apply:*)", "kubectl apply -f x.yaml"),
+            (
+                "Bash(kubectl label:*)",
+                "kubectl label pods one a=b -o yaml",
+            ),
+            (
+                "Bash(kubectl -n demo get secret:*)",
+                "kubectl -n demo get secret one -o yaml",
+            ),
+            (
+                "Bash(kubectl get -A secrets:*)",
+                "kubectl get -A secrets -o name",
+            ),
+            (
+                "Bash(kubectl get -f a.yaml -o yaml)",
+                "kubectl get -f a.yaml -o yaml",
+            ),
+            ("Bash(ls:*)", "ls secrets *"),
+        ] {
+            assert!(allowed(rule, cmd), "{rule} / {cmd}");
+        }
+    }
+
+    #[test]
+    fn subscription_prefix_rules_do_not_open_cluster_secrets() {
+        let denied = |rule: &[&str], cmd: &str| decide_secret_hook(&bash(cmd), &rules(rule));
+        let get = &["Bash(kubectl get:*)"][..];
+        for cmd in [
+            "kubectl get secrets -o yaml",
+            "kubectl  get   secrets",
+            "kubectl get secrets | head",
+            "kubectl get secrets|head",
+            "kubectl get pods; kubectl get secrets",
+            "kubectl get pods\nkubectl get secrets",
+            "kubectl get pods && kubectl get secrets",
+            "(kubectl get secrets)",
+            "if true; then kubectl get secrets; fi",
+            "kubectl get sec\\rets",
+            "kubectl get s\"ecret\"s",
+            "kubectl get 'secrets'",
+            "kubectl get \\\n secrets",
+            "kubectl get sec\\\nrets",
+            "kubectl get secrets > out.txt",
+            "kubectl get > out.txt secrets",
+            "kubectl get 2>&1 secrets",
+            "kubectl get &> out.txt secrets",
+            "timeout 5 kubectl get secrets",
+            "command kubectl get secrets",
+            "LANG=C kubectl get secrets",
+            "echo secrets | xargs kubectl get",
+            "kubectl get pods -o name | /usr/bin/xargs -n1 kubectl get",
+            "kubectl get -f - <<< x",
+            "kubectl get s?crets",
+            "kubectl get -*",
+            "kubectl get -o jsonpath='{.items[*].data}' secrets",
+            "kubectl get -o jsonpath='{\"a;b\"}' secrets",
+            "kubectl get pods\\; secrets",
+            "kubectl get --raw '/api/v1/secrets'",
+            "echo hi # don't\nkubectl get secrets",
+            "kubectl get pods # it's\nkubectl get secrets -o yaml",
+            "cat <<'EOF'\nit's\nEOF\nkubectl get secrets -o yaml",
+            "echo hi # say \"\nkubectl get \\\n secrets",
+            "echo hi # it's\necho \"a\nb\"; kubectl get secrets",
+            "kubectl >out get secrets",
+            "kubectl 2>/dev/null get secrets",
+            "kubectl 2>&1 get secrets",
+            "kubectl get >| out secrets",
+            "kubectl >| out get secrets",
+            "kubectl <<< x get secrets",
+        ] {
+            let d = denied(get, cmd).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(reason(&d), SECRET_HOOK_REASON);
+        }
+        for cmd in [
+            "kubectl get pods -A",
+            "kubectl get pods | grep secret",
+            "kubectl get pods; echo secrets",
+            "kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{end}'",
+            "kubectl get pods -o jsonpath=\"{.items[?(@.a==1)].b}\" 2>&1 | head -5",
+            "kubectl get pods 2>/dev/null || true",
+            "kubectl get pods # don't\nkubectl get nodes -o wide",
+            "cat <<'EOF'\nit's\nEOF\nkubectl get pods >| out.txt",
+            "echo kubectl",
+            "ls secrets *",
+            "",
+            // 규칙에 닿지 않으면 하네스의 평소 판정에 맡긴다.
+            "kubectl describe secrets",
+            "kubectl --context other get secrets",
+        ] {
+            assert!(denied(get, cmd).is_none(), "{cmd}");
+        }
+        let monitor =
+            json!({ "tool_name": "Monitor", "tool_input": { "command": "kubectl get secrets" } });
+        assert!(decide_secret_hook(&monitor.to_string(), &rules(get)).is_some());
+        assert!(decide_secret_hook(r#"{"tool_name":"Read"}"#, &rules(get)).is_none());
+        assert!(decide_secret_hook("{", &rules(get)).is_some());
+        assert!(decide_secret_hook(r#"{"tool_name":"Bash"}"#, &rules(get)).is_some());
+    }
+
+    #[test]
+    fn approved_cluster_secrets_stay_open_in_subscription_turns() {
+        let denied = |rule: &[&str], cmd: &str| decide_secret_hook(&bash(cmd), &rules(rule));
+        let both = &[
+            "Bash(kubectl -n demo get:*)",
+            "Bash(kubectl -n demo get secret one -o yaml)",
+        ][..];
+        assert!(denied(both, "kubectl -n demo get secret one -o yaml").is_none());
+        assert!(denied(both, "kubectl -n demo get secret one -o yaml | wc -l").is_none());
+        assert!(denied(both, "kubectl -n demo get secret two -o yaml").is_some());
+        assert!(denied(both, "kubectl -n demo get secret 'one -o yaml'").is_some());
+        assert!(
+            denied(
+                both,
+                "kubectl -n demo get secret one -o yaml; kubectl -n demo get secret two"
+            )
+            .is_some()
+        );
+        let named = &[
+            "Bash(kubectl -n demo get:*)",
+            "Bash(kubectl -n dev get secret:*)",
+        ][..];
+        assert!(denied(named, "kubectl -n dev get secret one").is_none());
+        assert!(denied(named, "timeout 5 kubectl -n dev get secret one").is_none());
+        assert!(
+            denied(
+                named,
+                "kubectl -n demo get secrets kubectl -n dev get secret"
+            )
+            .is_some()
+        );
     }
 
     #[test]

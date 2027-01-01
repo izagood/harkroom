@@ -13,7 +13,7 @@
 library;
 
 
-import 'dart:async' show StreamController;
+import 'dart:async' show StreamController, Timer;
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 
@@ -22,6 +22,9 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/key_usage.dart';
+import '../api/provider_usage.dart';
+import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
 import '../api/thread_title.dart';
 import '../api/permission_card.dart' show DecideLoad, CardWork, DecideCheck;
@@ -35,7 +38,9 @@ import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import '../session/usage_days_store.dart';
 import 'ref_preview_cache.dart';
+import 'thread_root_cache.dart';
 
 /// 앱이 지금 어느 단계에 있나. 화면 하나가 이것만 보고 무엇을 그릴지 정한다.
 enum AppPhase {
@@ -133,12 +138,14 @@ class AppState extends ChangeNotifier {
     this.otherPollEvery = const Duration(seconds: 60),
     this.otherRequestTimeout = const Duration(seconds: 10),
     RecentSearchStore? recentSearchStore,
+    UsageDaysStore? usageDaysStore,
     PlanFoldStore? planFoldStore,
     LaneViewStore? laneViewStore,
     DirectSetup? direct,
   })  : _sessions = sessions,
         _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
+        _usageDaysStore = usageDaysStore ?? UsageDaysStore.inMemory(),
         _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
         _directSetup = direct,
@@ -146,6 +153,7 @@ class AppState extends ChangeNotifier {
 
   final SessionStore _sessions;
   final RecentSearchStore _recentStore;
+  final UsageDaysStore _usageDaysStore;
   final PlanFoldStore _foldStore;
   final LaneViewStore _laneViewStore;
 
@@ -820,7 +828,7 @@ class AppState extends ChangeNotifier {
     return api.messagePreviews(ids);
   });
 
-  /// 미리보기 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
+  /// 미리보기·스레드 제목 캐시를 채운 계정. 다른 계정으로 로그인하면 비운다([_signInWith]). 캐시를 비우는
   /// [_resetSession] 이 함께 내린다 — `switchTo`·`boot` 로 들어간 계정은 여기 남지 않으므로, 표지만 남으면
   /// 그 뒤 앞 계정으로 다시 로그인할 때 캐시를 안 비운다(security r2).
   String? _previewsAccountId;
@@ -830,6 +838,13 @@ class AppState extends ChangeNotifier {
     final api = _api;
     if (api == null) return Future.error(StateError('서버 주소가 없다'));
     return api.attachmentsMeta(ids);
+  });
+
+  /// 에이전트 탭의 스레드 이름에 쓰는 첫 글. 세션마다 비운다([_resetSession]).
+  late final ThreadRootCache agentThreadRoots = ThreadRootCache((id) {
+    final api = _api;
+    if (api == null) return Future.error(StateError('서버 주소가 없다'));
+    return api.message(id);
   });
 
   /// 작성자 id 를 이름으로 푼다. **모르는 id 는 id 를 그대로 보여 준다** — 빈칸을 두면
@@ -931,6 +946,8 @@ class AppState extends ChangeNotifier {
     if (_previewsAccountId != who.id) {
       messagePreviews.clear();
       attachmentPreviews.clear();
+      agentThreadRoots.clear();
+      _clearUsage();
     }
     _previewsAccountId = who.id;
 
@@ -1128,6 +1145,7 @@ class AppState extends ChangeNotifier {
     // 부팅을 막지 않는다 — 채널 목록이 먼저 서고 받은 것은 뒤따라 온다.
     unawaited(loadInbox());
     unawaited(loadSavedSummary());
+    unawaited(loadProviderUsage());
     _startOtherPolling();
   }
 
@@ -1206,7 +1224,7 @@ class AppState extends ChangeNotifier {
       },
       onDown: (reason) {
         _missedEvents = true;
-        // 끊기면 일하는 에이전트 수를 모른다. 다시 읽을 때까지 앞의 수를 말하지 않는다.
+        // 끊기면 돌고 있는 일의 수를 모른다. 다시 읽을 때까지 앞의 수를 말하지 않는다.
         _activityKnown = false;
         _activityUnknown = true;
         if (reason == WsDownReason.credential) _dropDirect();
@@ -1242,6 +1260,7 @@ class AppState extends ChangeNotifier {
     // 끊긴 사이 못 받은 미리보기는 다시 묻는다(designer n3 — 한 번 실패하면 세션 내내 「불러오지 못함」이던 것).
     messagePreviews.retryFailed();
     attachmentPreviews.retryFailed();
+    agentThreadRoots.refresh();
     // 못 읽은 채널·스레드. 한 번 더 묻고, 그래도 안 되면 다음에 다시 붙을 때 읽게 표시를 남긴다 —
     // 소켓은 붙어 있어 그 뒤로는 아무도 이 틈을 메우지 않는다.
     final failed = <Future<void> Function()>[];
@@ -1275,6 +1294,8 @@ class AppState extends ChangeNotifier {
       },
       loadInbox,
       loadSavedSummary,
+      if (_usageWatchers > 0) loadProviderUsage,
+      if (_usageWatchers > 0) loadKeyUsage,
     ];
     await runLimited(jobs, catchUpConcurrency);
     if (gen != _generation) return;
@@ -1374,12 +1395,17 @@ class AppState extends ChangeNotifier {
         }
         _upsertMessage(row);
         messagePreviews.evict(row.id);
+        agentThreadRoots.touch(row.id);
       case 'message.deleted':
         final channelId = event['channelId'];
         final messageId = event['messageId'];
         if (channelId is! String || messageId is! String) return;
         _removeMessage(channelId, messageId);
         messagePreviews.evict(messageId);
+        agentThreadRoots.remove(messageId);
+      case 'usage.changed':
+        // 기기가 올릴 때마다 온다 — 보고 있을 때만 다시 읽는다. 화면을 열 때는 언제나 새로 읽는다.
+        if (_usageWatchers > 0) unawaited(loadProviderUsage());
       case 'saved.changed':
         _applySavedChanged(event);
       case 'inbox.updated':
@@ -1416,7 +1442,7 @@ class AppState extends ChangeNotifier {
         if (channelId is! String || rootId is! String) return;
         _applyThreadStatus(channelId, rootId, ThreadStatusMark.fromJson(event['statusReaction']));
       case 'thread.turns.changed':
-        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)과 탭 바의 일하는 에이전트 수가 다시 읽는다.
+        // 값 없는 신호다. 그 스레드를 보고 있는 화면(「내가 시킨 일」 줄)과 탭 바의 돌고 있는 일의 수가 다시 읽는다.
         final rootId = event['rootId'];
         if (rootId is String) _threadTurns.add(rootId);
       case 'thread.plan.changed':
@@ -1481,9 +1507,9 @@ class AppState extends ChangeNotifier {
         final id = event['channelId'];
         if (id is! String) return;
         channelMembers.remove(id);
-        final before = channels.length;
         channels.removeWhere((c) => c.id == id && !c.isDm);
-        if (channels.length != before) notifyListeners();
+        if (!channels.any((c) => c.id == id)) _dropChannelAgents(id);
+        notifyListeners();
       case 'channel.member_added':
       case 'channel.member_removed':
         // 명단은 화면을 열 때 받는다 — 들고 있던 것은 버리고 다음에 다시 읽게 한다(낡은 명단을 그리지 않는다).
@@ -1557,6 +1583,10 @@ class AppState extends ChangeNotifier {
   /// 루트의 스레드 제목을 갈아 끼운다(`thread.title.changed`·고치기 응답). 모르는 루트는 버린다.
   void _applyThreadTitle(String channelId, String rootId, ThreadTitle? title) {
     _touch(rootId);
+    agentThreadRoots.retitle(rootId, title);
+    for (var i = 0; i < agentWakes.length; i++) {
+      if (agentWakes[i].threadRootId == rootId) agentWakes[i] = agentWakes[i].withThreadTitle(title);
+    }
     for (final list in [messages[channelId], ...threads.values]) {
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.id == rootId);
@@ -1834,7 +1864,33 @@ class AppState extends ChangeNotifier {
 
   final List<AgentActivity> agentActivity = [];
   final List<AgentWake> agentWakes = [];
+
+  /// 예약 목록을 읽은 상태. 도는 일을 못 읽은 것은 [workingAgentsUnknown] 이 말한다 — 하나가 실패해도 다른 하나는 보인다.
   LoadState agentsLoad = LoadState.loading;
+
+  /// 예약을 한 번 읽은 뒤 다시 읽지 못했다 — [agentWakes] 는 앞에 읽은 것이다.
+  bool agentWakesStale = false;
+
+  /// 이 세션에서 볼 수 없게 된 채널(`channel.deleted`). 그 전에 물은 답이 늦게 오거나, 서버가 관리자에게 그 줄을
+  /// 계속 주어도 다시 세우지 않는다. 채널이 목록에 돌아오면 다시 보인다.
+  final _goneChannels = <String>{};
+
+  bool _agentsVisibleIn(String channelId) =>
+      !_goneChannels.contains(channelId) || channels.any((c) => c.id == channelId);
+
+  /// 볼 수 없게 된 채널의 일·예약 줄과 스레드 제목을 비운다.
+  void _dropChannelAgents(String channelId) {
+    _goneChannels.add(channelId);
+    final roots = {
+      for (final x in agentActivity)
+        if (x.channelId == channelId) ?x.threadRootId,
+      for (final w in agentWakes)
+        if (w.channelId == channelId) w.threadRootId,
+    };
+    agentActivity.removeWhere((x) => x.channelId == channelId);
+    agentWakes.removeWhere((w) => w.channelId == channelId);
+    agentThreadRoots.forgetChannel(channelId, roots);
+  }
 
   final _threadTurns = StreamController<String>.broadcast();
 
@@ -1852,6 +1908,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 다른 스레드에서 하는 일. 실패는 그대로 던진다 — 404(꺼진 서버)면 부르는 쪽이 그만 묻는다.
+  Future<ElsewhereWork?> threadElsewhere(String rootId) async {
+    final gen = _generation;
+    final got = await _api?.threadElsewhere(rootId);
+    return gen == _generation ? got : null;
+  }
+
+  /// 채널의 스레드마다 다른 스레드에 남은 일. 실패는 [threadElsewhere] 처럼 그대로 던진다.
+  Future<Map<String, ElsewhereState>?> channelElsewhere(String channelId) async {
+    final gen = _generation;
+    final got = await _api?.channelElsewhere(channelId);
+    return gen == _generation ? got : null;
+  }
+
   /// 내가 시킨 턴을 멈추게 한다. 실패는 그대로 던진다 — 까닭은 줄이 말한다.
   Future<void> stopRequestedTurn(String sessionId) async {
     final api = _api;
@@ -1867,8 +1937,11 @@ class AppState extends ChangeNotifier {
   int _activityAsked = 0;
   int _activityAnswered = 0;
 
-  /// 지금 일하는 에이전트 수. **건수가 아니라 에이전트 수다** — 한 에이전트가 세 곳에서 일해도 하나다.
+  /// 지금 돌고 있는 일의 수 — 한 에이전트가 셋을 돌리면 셋이다. 탭의 칩과 에이전트 탭 머리의 건수가 이 수다.
   /// 모르면 null(첫 답 전인지 못 읽었는지는 [workingAgentsUnknown]).
+  int? get workingTaskCount => _activityKnown ? agentActivity.length : null;
+
+  /// 그 일을 돌리는 에이전트의 수. 한 에이전트가 셋을 돌려도 하나다. 모르면 null.
   int? get workingAgentCount =>
       _activityKnown ? {for (final x in agentActivity) x.agentAccountId}.length : null;
 
@@ -1899,7 +1972,7 @@ class AppState extends ChangeNotifier {
       _activityAnswered = turn;
       agentActivity
         ..clear()
-        ..addAll(got);
+        ..addAll(got.where((x) => _agentsVisibleIn(x.channelId)));
       // 끊긴 동안 받은 답은 곧 낡는다 — 신호가 오지 않으므로 수로 말하지 않는다.
       final down = connection == SocketState.reconnecting || connection == SocketState.dead;
       _activityKnown = !down;
@@ -1924,21 +1997,26 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     final gen = _generation;
+    agentThreadRoots.retryFailed();
+    final activity = loadAgentActivity();
     try {
-      final asked = api.agentWakes();
-      await Future.wait([_readActivity(api), asked]);
-      final wakes = await asked;
+      final wakes = await api.agentWakes();
       if (gen != _generation) return;
       agentWakes
         ..clear()
-        ..addAll(wakes);
+        ..addAll(wakes.where((w) => _agentsVisibleIn(w.channelId)));
       agentsLoad = LoadState.loaded;
-    } on Object catch (e) {
+      agentWakesStale = false;
+    } on Object {
       if (gen != _generation) return;
-      failures['agents'] = LoadFailure.of(e);
-      if (agentsLoad != LoadState.loaded) agentsLoad = LoadState.failed;
+      if (agentsLoad == LoadState.loaded) {
+        agentWakesStale = true;
+      } else {
+        agentsLoad = LoadState.failed;
+      }
     }
     notifyListeners();
+    await activity;
   }
 
   /// inbox 줄 id → 읽은 차례. [loadInbox] 가 제 요청보다 늦게 읽은 줄을 가려낸다.
@@ -2040,6 +2118,351 @@ class AppState extends ChangeNotifier {
       ids.forEach(_inboxReadAt.remove);
       // 다음 `loadInbox` 가 서버의 사실로 덮는다.
     }
+  }
+
+  // ── AI 사용량 ─────────────────────────────────────────────────────────
+
+  /// 내 모든 기기의 AI 사용량. 이름에 메일이 있을 수 있어 메모리에만 둔다.
+  ProviderUsage? providerUsage;
+  LoadState usageLoad = LoadState.loading;
+
+  /// 이 서버에 기능이 있는가. 첫 답 전에는 null, 옛 서버(404)는 거짓이다.
+  bool? usageSupported;
+
+  /// 마지막 읽기가 실패했다. 앞서 받은 값은 그대로 둔다.
+  LoadFailure? usageFailure;
+
+  /// 안내 확인을 저장하는 중 / 저장하지 못한 까닭 / 이 화면에서 방금 확인했다.
+  bool usageConfirming = false;
+  LoadFailure? usageConfirmFailure;
+  bool usageJustConfirmed = false;
+
+  /// 새로고침을 보내는 중 / 누른 직후의 한 줄.
+  bool usageRefreshing = false;
+  UsagePressNote? get usageNote => _usageNote;
+  UsagePressNote? _usageNote;
+  Timer? _usageNoteEnds;
+
+  /// 한 줄은 1분 뒤 걷는다 — 「방금 읽었다」가 10분 뒤까지 남으면 틀린 말이다. 시작하지 못했다는 말은 [다시 시도]가 있어 남긴다.
+  void _noteUsage(UsagePressNote? note) {
+    _usageNoteEnds?.cancel();
+    _usageNote = note;
+    if (note == null || note == UsagePressNote.startFailed) return;
+    _usageNoteEnds = Timer(usageNoteFor, () {
+      _usageNote = null;
+      notifyListeners();
+    });
+  }
+
+  /// 서버 시각 − 이 폰의 시각.
+  Duration _usageSkew = Duration.zero;
+  Timer? _usageEnds;
+
+  int _usageWatchers = 0;
+  Future<void>? _usageRead;
+  bool _usageAgain = false;
+
+  void _clearUsage() {
+    providerUsage = null;
+    usageLoad = LoadState.loading;
+    usageSupported = null;
+    usageFailure = null;
+    usageConfirming = false;
+    usageConfirmFailure = null;
+    usageJustConfirmed = false;
+    usageRefreshing = false;
+    _noteUsage(null);
+    _usageSkew = Duration.zero;
+    _usageEnds?.cancel();
+    // 앞 세션의 읽기가 아직 돌아도 새 세션은 기다리지 않는다 — 늦은 답은 세대·계정으로 버린다.
+    _usageRead = null;
+    _usageAgain = false;
+    _keyUsage = null;
+    _keyUsageSeq++;
+    keyUsageReading = false;
+  }
+
+  /// 사용량을 보이는 화면이 열려 있는 동안만 「바뀜」을 따라간다.
+  void watchUsage() {
+    _usageWatchers++;
+    unawaited(loadProviderUsage());
+    unawaited(loadKeyUsage());
+  }
+
+  void unwatchUsage() {
+    if (--_usageWatchers == 0) _usageEnds?.cancel();
+  }
+
+  /// 답이 없는 기기는 알림도 오지 않는다 — 기다림이 끝나는 때 한 번 다시 읽는다.
+  void _awaitUsageEnds() {
+    _usageEnds?.cancel();
+    if (_usageWatchers == 0) return;
+    DateTime? last;
+    for (final d in providerUsage?.devices ?? const <UsageDevice>[]) {
+      final at = d.isReading ? d.refresh?.endsAt : null;
+      if (at != null && (last == null || at.isAfter(last))) last = at;
+    }
+    if (last == null) return;
+    final left = last.difference(DateTime.now().add(_usageSkew)) + const Duration(milliseconds: 500);
+    _usageEnds = Timer(left < const Duration(seconds: 1) ? const Duration(seconds: 1) : left, () => unawaited(loadProviderUsage()));
+  }
+
+  /// 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만([다시 읽기]). 그럴 수 없는 서버면 서버의 값만 다시 읽는다.
+  Future<void> refreshUsage([List<String>? ids]) async {
+    final api = _api;
+    final usage = providerUsage;
+    if (api == null || usageRefreshing) return;
+    _noteUsage(null);
+    if (usage == null || !usage.canRefresh || usage.needsNotice) {
+      notifyListeners();
+      return loadProviderUsage();
+    }
+    final now = DateTime.now().add(_usageSkew);
+    final tooSoon = ids != null &&
+        usage.devices.any((d) =>
+            ids.contains(d.id) && (d.refresh?.startedAt?.add(usageRereadGap).isAfter(now) ?? false));
+    if (tooSoon) {
+      _noteUsage(UsagePressNote.soon);
+      notifyListeners();
+      return;
+    }
+    final gen = _generation;
+    final who = me?.id;
+    usageRefreshing = true;
+    notifyListeners();
+    try {
+      final out = await api.refreshProviderUsage(ids);
+      if (gen != _generation || who != me?.id) return;
+      _noteUsage(usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id}));
+      await loadProviderUsage();
+    } on Object catch (e) {
+      if (gen != _generation || who != me?.id) return;
+      // 안내를 아직 확인하지 않았거나 기능이 꺼졌다 — 다시 읽으면 화면이 그 모습이 된다.
+      if (e is ApiError && e.status == 409) {
+        await loadProviderUsage();
+      } else {
+        _noteUsage(UsagePressNote.startFailed);
+      }
+    }
+    if (gen != _generation || who != me?.id) return;
+    usageRefreshing = false;
+    notifyListeners();
+  }
+
+  /// 다시 읽는다. 읽는 중에 또 부르면 끝난 뒤 한 번만 더 읽는다 — 기기 여러 대가 잇달아 올려도 겹치지 않는다.
+  Future<void> loadProviderUsage() {
+    if (_usageRead case final running?) {
+      _usageAgain = true;
+      return running;
+    }
+    late final Future<void> run;
+    run = _readUsage().whenComplete(() {
+      if (identical(_usageRead, run)) _usageRead = null;
+    });
+    return _usageRead = run;
+  }
+
+  /// 「다시 시도」 — 누른 것이 보이게 불러오는 중으로 되돌린 뒤 읽는다.
+  void retryProviderUsage() {
+    usageLoad = LoadState.loading;
+    notifyListeners();
+    unawaited(loadProviderUsage());
+  }
+
+  Future<void> _readUsage() async {
+    final gen = _generation;
+    final who = me?.id;
+    do {
+      _usageAgain = false;
+      final api = _api;
+      if (api == null) return;
+      try {
+        final usage = await api.providerUsage();
+        if (gen != _generation || who != me?.id) return;
+        providerUsage = usage;
+        usageSupported = true;
+        usageLoad = LoadState.loaded;
+        usageFailure = null;
+        _usageSkew = usage.now?.difference(DateTime.now()) ?? Duration.zero;
+        _awaitUsageEnds();
+      } on Object catch (e) {
+        if (gen != _generation || who != me?.id) return;
+        usageFailure = LoadFailure.of(e);
+        if (usageFailure == LoadFailure.forbidden) {
+          // 이 기능이 없는 서버다. 앞서 받은 값이 있어도 더는 맞지 않는다.
+          usageSupported = false;
+          providerUsage = null;
+        }
+        if (providerUsage == null) usageLoad = LoadState.failed;
+      }
+      notifyListeners();
+    } while (_usageAgain);
+  }
+
+  /// 올리기 전 안내를 확인한다. 저장에 실패하면 안내가 그대로 남고 까닭이 선다.
+  Future<void> confirmUsageNotice() async {
+    final api = _api;
+    if (api == null || usageConfirming) return;
+    final gen = _generation;
+    final who = me?.id;
+    usageConfirming = true;
+    usageConfirmFailure = null;
+    notifyListeners();
+    try {
+      await api.confirmUsageNotice();
+      if (gen != _generation || who != me?.id) return;
+      usageJustConfirmed = true;
+      providerUsage = ProviderUsage(devices: providerUsage?.devices ?? const []);
+      usageConfirming = false;
+      notifyListeners();
+      await loadProviderUsage();
+    } on Object catch (e) {
+      if (gen != _generation || who != me?.id) return;
+      usageConfirming = false;
+      usageConfirmFailure = LoadFailure.of(e);
+      notifyListeners();
+      // 서버는 적었는데 답만 끊겼을 수 있다 — 한 번 다시 읽어, 적혔으면 실패라고 두지 않는다.
+      await loadProviderUsage();
+      if (gen != _generation || who != me?.id) return;
+      if (usageConfirmFailure != null && providerUsage?.needsNotice == false) {
+        usageConfirmFailure = null;
+        usageJustConfirmed = true;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭, 새로고침을 누른 직후의 한 줄을 걷는다.
+  void leaveUsage() {
+    _noteUsage(null);
+    usageJustConfirmed = false;
+    usageConfirmFailure = null;
+  }
+
+  // ── API 키 사용량 ───────────────────────────────────────────────────
+
+  /// 마지막으로 읽은 값. 키가 쓰인 주소와 모델이 들어 있어 메모리에만 둔다.
+  KeyUsageHeld? _keyUsage;
+  int _keyUsageSeq = 0;
+
+  /// 지금 다시 읽는 중이다.
+  bool keyUsageReading = false;
+
+  /// 볼 기간. 이 기기에서 마지막에 고른 것이다.
+  int keyUsagePeriod = keyUsageDefaultDays;
+  bool _keyUsagePeriodRead = false;
+
+  /// 누구의 값인가 — 커뮤니티와 계정. 같은 서버에 계정 둘로 들어올 수 있어 둘 다 쓴다.
+  String get _usageScope => '${baseUrl ?? ''}|${me?.id ?? ''}';
+
+  /// 지금 사람의 값만 준다. 커뮤니티나 계정이 바뀌는 사이에 앞사람의 값을 그리지 않는다.
+  KeyUsageHeld get keyUsage {
+    final scope = _usageScope;
+    final held = _keyUsage;
+    return held != null && held.scope == scope ? held : KeyUsageHeld(scope: scope);
+  }
+
+  /// 키 목록과 고른 기간의 사용량을 읽는다. 또 부르면 앞에 보낸 요청의 답은 버린다.
+  Future<void> loadKeyUsage() async {
+    final api = _api;
+    if (api == null || me == null) return;
+    final seq = ++_keyUsageSeq;
+    keyUsageReading = true;
+    try {
+      await _readKeyUsage(api, seq);
+    } finally {
+      // 뒤에 보낸 읽기가 있으면 그쪽이 끝낸다.
+      if (seq == _keyUsageSeq) {
+        keyUsageReading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _readKeyUsage(ApiClient api, int seq) async {
+    final gen = _generation;
+    final scope = _usageScope;
+    bool stale() => seq != _keyUsageSeq || gen != _generation || scope != _usageScope;
+    if (!_keyUsagePeriodRead) {
+      final saved = await _usageDaysStore.load();
+      if (stale()) return;
+      _keyUsagePeriodRead = true;
+      if (keyUsageDays.contains(saved)) keyUsagePeriod = saved!;
+    }
+    final (usage, keys) = await (_attempt(() => api.keyUsage(keyUsagePeriod)), _attempt(api.execKeys)).wait;
+    if (stale()) return;
+    final last = keyUsage;
+    final List<ExecKey>? rows = switch (keys) {
+      (final List<ExecKey> got, null) => got,
+      // 키를 둘 수 없는 사람(손님)이거나 키를 한곳에서 다루지 않는 서버다. 보일 키가 없을 뿐 고장이 아니다.
+      (_, ApiError(status: 403 || 404)) => const [],
+      _ => null,
+    };
+    _keyUsage = switch (usage) {
+      (null, null) || (_, ApiError(status: 404)) => KeyUsageHeld(scope: scope, on: false),
+      (final KeyUsage got, _) => KeyUsageHeld(
+          scope: scope,
+          on: true,
+          usage: got,
+          keys: rows ?? last.keys,
+          recentDeleted: got.deletedKeyUsedRecently,
+          failed: rows == null,
+        ),
+      _ => KeyUsageHeld(
+          scope: scope,
+          on: last.on,
+          usage: last.usage,
+          keys: rows ?? last.keys,
+          recentDeleted: last.recentDeleted,
+          // 꺼진 서버라고 이미 답했으면 한 번 못 읽었다고 칸을 세우지 않는다.
+          failed: last.on != false,
+        ),
+    };
+  }
+
+  static Future<(T?, Object?)> _attempt<T>(Future<T> Function() run) async {
+    try {
+      return (await run(), null);
+    } on Object catch (e) {
+      return (null, e);
+    }
+  }
+
+  /// 기간을 바꾼다. 앞 기간의 수는 바로 걷는다 — 새 기간 아래에 두면 틀린 수다.
+  Future<void> setKeyUsagePeriod(int days) {
+    if (days == keyUsagePeriod) return Future.value();
+    keyUsagePeriod = days;
+    _keyUsagePeriodRead = true;
+    unawaited(_usageDaysStore.save(days));
+    _forgetKeyUsageNumbers(keepUsage: false);
+    return loadKeyUsage();
+  }
+
+  /// 키 사용량만 다시 읽는다(↻). 서버가 센 값이라 기기에 묻지 않는다.
+  Future<void> refreshKeyUsage() {
+    final run = loadKeyUsage();
+    notifyListeners();
+    return run;
+  }
+
+  /// 「다시 시도」 — 누른 것이 보이게 실패 띠를 걷고 읽는다.
+  Future<void> retryKeyUsage() {
+    _forgetKeyUsageNumbers(keepUsage: true);
+    return loadKeyUsage();
+  }
+
+  void _forgetKeyUsageNumbers({required bool keepUsage}) {
+    final h = keyUsage;
+    // 첫 답도 못 받은 채 띠를 걷으면 칸이 통째로 사라졌다 선다 — 그때는 띠를 둔다.
+    _keyUsage = KeyUsageHeld(
+      scope: h.scope,
+      on: h.on,
+      usage: keepUsage ? h.usage : null,
+      keys: h.keys,
+      recentDeleted: h.recentDeleted,
+      failed: h.failed && h.on == null,
+    );
+    notifyListeners();
   }
 
   // ── 나중에 볼 메시지(#219) ─────────────────────────────────────────────
@@ -3088,15 +3511,34 @@ class AppState extends ChangeNotifier {
 
   /// 스레드 칩에서 정한다(다음 턴부터). 응답으로 바로 고친다 — 같은 사실이 이벤트로 다시 와도 같은 값이다.
   Future<void> setThreadAgentModel(
-    String channelId, String rootId, String agentId, String? model, String? effort,
-  ) async {
-    final row = await _api!.setThreadAgentModel(channelId, rootId, agentId, model, effort);
+    String channelId, String rootId, String agentId, String? model, String? effort, {
+    String? credentialId,
+  }) async {
+    final row = await _api!.setThreadAgentModel(channelId, rootId, agentId, model, effort, credentialId: credentialId);
     final rest = (threadAgentModels[rootId] ?? const <ThreadAgentModel>[])
         .where((r) => r.agentId != agentId)
         .toList();
     if (row != null) rest.add(row);
     threadAgentModels[rootId] = rest;
     notifyListeners();
+  }
+
+  /// 이 스레드가 먼저 쓰는 연결. 못 읽으면 [fallback](모델과 함께 정한 연결).
+  Future<String?> threadFirstLine(String channelId, String rootId, String agentId, {String? fallback}) async {
+    try {
+      return await _api!.threadFirstLine(channelId, rootId, agentId);
+    } on Object {
+      return fallback;
+    }
+  }
+
+  /// 이 스레드에서 모델을 고를 수 있는 연결들. 못 읽으면 빈 목록 — 고르개가 연결 칸을 그리지 않는다.
+  Future<List<ThreadLineOption>> threadLineOptions(String channelId, String rootId, String agentId) async {
+    try {
+      return await _api!.threadLineOptions(channelId, rootId, agentId);
+    } on Object {
+      return const [];
+    }
   }
 
   /// 칩 고르개의 재료.
@@ -3186,6 +3628,17 @@ class AppState extends ChangeNotifier {
   Future<CardWork> cardWork(String agentId, String requestId) => _api!.cardWork(agentId, requestId);
 
   Future<OwnerApprovalView> ownerApproval(String messageId) => _api!.ownerApproval(messageId);
+
+  Future<SettingApprovalView> settingApproval(String messageId) => _api!.settingApproval(messageId);
+
+  /// 설정 변경의 승인. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
+  Future<void> approveSettingApproval(String messageId, String digest) async {
+    try {
+      _upsertMessage(await _api!.approveSettingApproval(messageId, digest));
+    } on ApiError catch (e) {
+      if (!await _settleAsk(e, messageId)) rethrow;
+    }
+  }
 
   /// 소유자 확인 카드의 허락. 거절된 까닭은 그대로 던진다 — 카드가 한 줄로 적는다.
   Future<void> approveOwnerApproval(String messageId, String digest) async {
@@ -3458,7 +3911,10 @@ class AppState extends ChangeNotifier {
     _activityKnown = false;
     _activityUnknown = false;
     agentWakes.clear();
+    agentThreadRoots.clear();
     agentsLoad = LoadState.loading;
+    agentWakesStale = false;
+    _goneChannels.clear();
     reads.clear();
     channelPrefs.clear();
     sections = null;
@@ -3495,6 +3951,7 @@ class AppState extends ChangeNotifier {
     threadLoad.clear();
     failures.clear();
     inboxLoad = LoadState.loading;
+    _clearUsage();
     // 담아 둔 것도 그 계정의 것이다.
     savedIds.clear();
     savedOpenCount = 0;
@@ -3521,6 +3978,8 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _usageEnds?.cancel();
+    _usageNoteEnds?.cancel();
     _dropDirect();
     _ws?.close();
     _api?.close();

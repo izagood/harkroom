@@ -1533,6 +1533,17 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                             }
                         }
                     }
+                    // 등록 중인 키로 모델 목록 받기 — 밖을 부른다(10초까지). 사용률처럼 같은 요청을 묶지 않는다: 묶는 열쇠에
+                    // payload 가 들어가 키가 표에 남는다. `dispatch` 에는 이 요청이 없다.
+                    Ok((id, ty, payload)) if ty == crate::key_models::REGISTER_REQUEST => {
+                        match crate::key_models::Register::read(payload.as_ref()) {
+                            Err(m) => error_response(Some(id), &bad(m.into())),
+                            Ok(ask) => {
+                                spawn_key_models(ask, id, Arc::clone(&writer));
+                                continue;
+                            }
+                        }
+                    }
                     // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
                     // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
                     // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
@@ -1691,6 +1702,20 @@ fn spawn_cleanup(
             Err(_) => error_response(
                 Some(id),
                 &err(DaemonErrorCode::Internal, "작업 폴더 정리가 패닉했다"),
+            ),
+        };
+        let _ = write_value(&writer, &reply);
+    });
+}
+
+/// 모델 목록을 접속 스레드 밖에서 받아 같은 writer 로 답한다. 패닉해도 답은 한다. 로그는 남기지 않는다.
+fn spawn_key_models(ask: crate::key_models::Register, id: String, writer: Writer) {
+    std::thread::spawn(move || {
+        let reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask.run())) {
+            Ok(p) => json!({ "id": id, "ok": true, "payload": p }),
+            Err(_) => error_response(
+                Some(id),
+                &err(DaemonErrorCode::Internal, "모델 목록을 받다 멈췄다"),
             ),
         };
         let _ = write_value(&writer, &reply);

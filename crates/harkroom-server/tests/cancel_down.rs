@@ -412,6 +412,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
         handle: "cd-alice",
         ip: None,
         requester: false,
+        mention: true,
     };
     // 작업을 밝히지 않은 멈춤: 도는 담당 세션이 있어도 끊지 않고 아래도 닫지 않는다.
     let hub = RelayHub::new(None);
@@ -497,7 +498,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     // 두 번째는 닫을 것이 없다.
     let t = (w1.clone(), a.clone(), d1.clone(), root.clone());
     assert_eq!(
-        cancel_down::close_below(&pool, &t, true, None)
+        cancel_down::close_below(&pool, &t, true, None, true)
             .await
             .unwrap(),
         (vec![], 0)
@@ -560,7 +561,7 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     let (late, _) = caused_wake(&pool, &channel, &root3, &e, &de_call).await;
     let te = (we.clone(), e.clone(), de.clone(), root3.clone());
     assert_eq!(
-        cancel_down::close_below(&pool, &te, false, None)
+        cancel_down::close_below(&pool, &te, false, None, true)
             .await
             .unwrap(),
         (vec![], 0)
@@ -569,14 +570,14 @@ async fn only_closed_delegations_their_children_and_their_own_wakes_are_touched(
     // 작업 행이 그 위임의 것이 아니면(남의 작업 id 를 끼워도) 위임 글 씨앗만 남는다 — 담당이 다르면 아무것도 안 닫힌다.
     let wrong = (we.clone(), f.clone(), de.clone(), root3.clone());
     assert_eq!(
-        cancel_down::close_below(&pool, &wrong, true, None)
+        cancel_down::close_below(&pool, &wrong, true, None, true)
             .await
             .unwrap(),
         (vec![], 0)
     );
     assert!(!canceled(&pool, &late).await);
     assert_eq!(
-        cancel_down::close_below(&pool, &te, true, None)
+        cancel_down::close_below(&pool, &te, true, None, true)
             .await
             .unwrap(),
         (vec![], 1)

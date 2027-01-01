@@ -416,3 +416,208 @@ async fn cards_are_seen_one_by_one() {
     let again = open_body(&pool, ME, true, true).await.unwrap();
     assert_eq!(is_new(&again), [("1".into(), false), ("2".into(), true)]);
 }
+
+/// 허락을 기다리다 만료된 일은 「못 한 일」에 남고, 이어진 뒤에만 빠진다. 기다리는 허락에는 그 일이 멈췄는지와 같이 기다리는 스레드 수가 실린다.
+#[tokio::test]
+async fn an_expired_permission_stays_until_the_work_moves_on() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // 스레드 1 만료만 · 2 에이전트가 글만 썼다 · 3 보고했다 · 4 사람이 썼다 · 5 다시 청했다(기다림) · 6 끝났다 · 7 오래됐다 ·
+    // 8 기다리는 허락(7 도 같이 기다린다) · 9 는 1 의 카드를 같이 기다렸다.
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               '00000000-0000-0000-0000-0000000000a1', 'root', 'user', now() - interval '9 days' from generate_series(1, 9) g;
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at)
+        select ('00000000-0000-0000-0002-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000b1', 'card', 'user',
+               '{\"kind\":\"ask\",\"permissionRequest\":{\"kind\":\"tool\"},\"ask\":{\"options\":[],\"to\":{\"kind\":\"human\"}}}', now() - interval '3 days'
+          from generate_series(1, 8) g;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, status, created_at, expires_at)
+        select '00000000-0000-0000-0000-0000000000b1', 'tool', 't' || g, 'why', '00000000-0000-0000-0000-0000000000c1',
+               ('00000000-0000-0000-0001-00000000000' || g)::uuid, ('00000000-0000-0000-0002-00000000000' || g)::uuid,
+               case when g = 8 then 'pending' else 'expired' end, now() - interval '9 days',
+               case g when 7 then now() - interval '8 days' when 8 then now() + interval '1 day' else now() - interval '1 day' end
+          from generate_series(1, 8) g;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at)
+        values ('00000000-0000-0000-0000-0000000000b1', 'tool', 'again', 'r', '00000000-0000-0000-0000-0000000000c1',
+                '00000000-0000-0000-0001-000000000005', now() + interval '1 day');
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000b1', 'expired', 'user', '{}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000b1', 'done', 'user', '{\"kind\":\"report\"}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000004', '00000000-0000-0000-0000-0000000000a1', 'never mind', 'user', '{}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000009', '00000000-0000-0000-0000-0000000000b1', 'mirror', 'user',
+         '{\"kind\":\"ask\",\"ask\":{\"mirrorOf\":\"00000000-0000-0000-0002-000000000001\",\"closedAt\":\"x\"},\"permissionMirror\":{\"sameRequest\":true}}');
+      update message set created_at = now() - interval '2 days' where body = 'mirror';
+      update message set meta = jsonb_set(meta, '{permissionRequest,alsoThreads}', '[\"00000000-0000-0000-0001-000000000007\"]')
+       where id = '00000000-0000-0000-0002-000000000008';
+      insert into thread_title(thread_root_id, agent_title) values ('00000000-0000-0000-0001-000000000007', 'seventh');
+      insert into thread_status(root_id, status, emoji, updated_at) values
+        ('00000000-0000-0000-0001-000000000006', 'done', 'x', now());").await;
+    let body = open_body(&pool, ME, true, false).await.unwrap();
+    let of = |body: &Value, kind: &str| -> Vec<(String, Value)> {
+        let mut v: Vec<(String, Value)> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| {
+                let r = i["threadRootId"].as_str().unwrap();
+                (r[r.len() - 1..].to_owned(), i.clone())
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    let lapsed = of(&body, "blocked");
+    assert_eq!(
+        lapsed.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+        ["1", "2", "9"],
+        "{body}"
+    );
+    assert_eq!(
+        lapsed[0].1["lapsedPermission"],
+        json!({ "kind": "tool", "reason": "why" })
+    );
+    assert_eq!(lapsed[0].1["question"], "t1");
+    assert!(lapsed[0].1.get("failure").is_none());
+    let waits = of(&body, "permission");
+    assert_eq!(
+        waits
+            .iter()
+            .map(|x| (x.0.as_str(), &x.1["stopped"]))
+            .collect::<Vec<_>>(),
+        [("5", &json!(true)), ("8", &json!(true))]
+    );
+    assert_eq!(
+        waits[1].1["alsoThreads"][0]["threadTitle"]["agent"],
+        "seventh"
+    );
+    assert_eq!(lapsed[0].1["canInvoke"], true);
+    // 같이 기다리는 스레드까지 모두 일이 이어지고 있을 때만 멈추지 않은 것이다.
+    for (thread, stopped) in [("8", true), ("7", false)] {
+        sqlx::query(
+            "insert into agent_wake(account_id, channel_id, message_id, wake_at) \
+             values ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000c1', ('00000000-0000-0000-0001-00000000000' || $1::text)::uuid, now() + interval '1 hour')",
+        )
+        .bind(thread)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body = open_body(&pool, ME, true, false).await.unwrap();
+        assert_eq!(of(&body, "permission")[1].1["stopped"], stopped, "{thread}");
+    }
+    // 남의 에이전트 일은 보이지 않는다.
+    let other = open_body(&pool, "00000000-0000-0000-0000-0000000000b2", false, false)
+        .await
+        .unwrap();
+    assert_eq!(other["items"], json!([]));
+}
+
+/// 200개가 넘으면 일이 멈춘 오래된 허락과 질문을 먼저 남긴다 — 새 막힘에 밀려 빠지지 않는다.
+#[tokio::test]
+async fn a_long_list_keeps_what_i_have_to_decide() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, meta, created_at)
+        select gen_random_uuid(), '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'f', 'user',
+               '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', now() - interval '1 hour' from generate_series(1, 205);
+      insert into message(id, channel_id, author_id, body, kind, created_at) values
+        ('00000000-0000-0000-0001-000000000001', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a1', 'root', 'user', now() - interval '20 hours');
+      insert into inbox(account_id, message_id, reason) select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message;
+      insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, created_at, expires_at)
+        values ('00000000-0000-0000-0000-0000000000b1', 'tool', 'old', 'r', '00000000-0000-0000-0000-0000000000c1',
+                '00000000-0000-0000-0001-000000000001', now() - interval '20 hours', now() + interval '4 hours');").await;
+    let body = open_body(&pool, ME, true, false).await.unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!((items.len(), &body["truncated"]), (200, &json!(true)));
+    assert_eq!(items[199]["kind"], "permission", "순서는 그대로 최신순이다");
+}
+
+/// 물음·실패 글은 부분 색인(349)에서 나이로 출발한다 — 경계의 줄이 빠지거나 더 서지 않는지 하나씩 이름을 붙여 보고, 옛 판정과도 견준다.
+#[tokio::test]
+async fn cards_and_failures_come_from_the_index_without_losing_any() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    // 글마다 뿌리가 따로다(실패 글이 이웃 때문에 풀리지 않게). `inb` 는 내 인박스 줄 수, `lag` 은 글보다 늦게 든 시간.
+    exec(&pool, "
+      create table k(name text primary key, id uuid default gen_random_uuid(), root uuid default gen_random_uuid(),
+        ch text default 'c1', age interval, meta jsonb, gone boolean default false, inb int default 1, lag interval default '0', want boolean);
+      insert into k(name, age, meta, want) values
+        ('ask-new', '1 minute', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', true),
+        ('ask-just-in', '6 days 23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', true),
+        ('ask-just-out', '7 days 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-8d-in', '7 days 23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-8d-out', '8 days 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', false),
+        ('ask-to-me', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000a1\"}}}', true),
+        ('ask-to-other', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"account\",\"accountId\":\"00000000-0000-0000-0000-0000000000b2\"}}}', false),
+        ('ask-answered', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"answeredWith\":\"y\"}}', false),
+        ('ask-closed', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"closedAt\":\"2026-01-01T00:00:00Z\"}}', false),
+        ('ask-null-answer', '3 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"},\"answeredWith\":null}}', true),
+        ('merge-in', '23 hours 50 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}},\"mergeDenial\":{}}', true),
+        ('merge-out', '24 hours 10 minutes', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}},\"mergeDenial\":{}}', false),
+        ('fail-in', '6 days 23 hours 50 minutes', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', true),
+        ('fail-out', '7 days 10 minutes', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', false),
+        ('report', '1 day', '{\"kind\":\"report\"}', false);
+      insert into k(name, age, meta, ch, gone, inb, lag, want) values
+        ('ask-deleted', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', true, 1, '0', false),
+        ('fail-deleted', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', true, 1, '0', false),
+        ('ask-hidden', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c2', false, 1, '0', false),
+        ('ask-not-in-my-inbox', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 0, '0', false),
+        ('fail-not-in-my-inbox', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', false, 0, '0', false),
+        ('ask-twice', '1 day', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 2, '0', true),
+        ('fail-twice', '1 day', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}', 'c1', false, 3, '0', true),
+        ('ask-late-inbox', '6 days', '{\"kind\":\"ask\",\"ask\":{\"to\":{\"kind\":\"human\"}}}', 'c1', false, 1, '5 days', true);
+      insert into message(id, channel_id, author_id, body, kind, created_at)
+        select root, ('00000000-0000-0000-0000-0000000000' || ch)::uuid, '00000000-0000-0000-0000-0000000000a1', 'root', 'user', now() - age - interval '1 hour' from k;
+      insert into message(id, channel_id, thread_root_id, author_id, body, kind, meta, created_at, deleted_at)
+        select id, ('00000000-0000-0000-0000-0000000000' || ch)::uuid, root, '00000000-0000-0000-0000-0000000000b1', name, 'user', meta, now() - age, case when gone then now() end from k;
+      insert into inbox(account_id, message_id, reason, created_at, read_at)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention', now() - age + lag, now() from k, generate_series(1, inb);
+      insert into inbox(account_id, message_id, reason) select '00000000-0000-0000-0000-0000000000b2', id, 'mention' from k where inb = 0;").await;
+    let body = open_body(&pool, ME, true, true).await.unwrap();
+    let mut got: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["messageId"].as_str().unwrap())
+        .collect();
+    got.sort_unstable();
+    let want: Vec<(String, String)> =
+        sqlx::query_as("select id::text, name from k where want order by id::text")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let ids: Vec<&str> = want.iter().map(|w| w.0.as_str()).collect();
+    assert_eq!(got, ids, "{want:?}");
+    assert_eq!(reduced(&body), sorted(reference(&pool, ME, true).await));
+
+    // 보통 글이 많이 쌓이면 일반 계획에서도 부분 색인에서 출발한다(인박스의 글을 하나씩 읽지 않는다).
+    exec(&pool, "
+      insert into message(channel_id, thread_root_id, author_id, body, kind, created_at)
+        select '00000000-0000-0000-0000-0000000000c1', root, '00000000-0000-0000-0000-0000000000b1', 'x', 'user', now() - random() * interval '6 days'
+          from k, generate_series(1, 300);
+      insert into inbox(account_id, message_id, reason, created_at) select '00000000-0000-0000-0000-0000000000a1', id, 'mention', created_at from message where body = 'x';
+      analyze;").await;
+    let mut c = pool.acquire().await.unwrap();
+    for counts in [true, false] {
+        let name = format!("open_{counts}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "set plan_cache_mode = force_generic_plan; prepare {name} as {}",
+            harkroom_server::inbox_today::open_rows_sql(counts)
+        )))
+        .execute(&mut *c)
+        .await
+        .unwrap();
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "explain execute {name}('{ME}', true)"
+        )))
+        .persistent(false)
+        .fetch_all(&mut *c)
+        .await
+        .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("message_ask_failure_created_idx"), "{plan}");
+    }
+}

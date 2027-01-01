@@ -213,14 +213,28 @@ fn marks_prefer_in_turn_api_error_and_keep_raw_for_judgement() {
         ..EndState::default()
     };
     let f = facts(&end, "");
-    let m = failure_marks(&f, &stall_in(""), Some("old record"), None, PAT, &[]);
+    let m = failure_marks(
+        &f,
+        &stall_in(""),
+        Some(&"old record".into()),
+        None,
+        PAT,
+        &[],
+    );
     assert_eq!(m.harness_api_error.as_deref(), Some("in-turn 429"));
     assert_eq!(m.stalled_ms, None);
     assert_eq!(m.stalled_screen, None);
 
     let end = EndState::default();
     let f = facts(&end, "");
-    let m = failure_marks(&f, &stall_in(""), Some("old record"), None, PAT, &[]);
+    let m = failure_marks(
+        &f,
+        &stall_in(""),
+        Some(&"old record".into()),
+        None,
+        PAT,
+        &[],
+    );
     assert_eq!(m.harness_api_error.as_deref(), Some("old record"));
 }
 
@@ -455,4 +469,35 @@ fn every_error_branch_hides_addresses_and_ids() {
             "{t}"
         );
     }
+}
+
+/// 판정용 글과 계정 거절 코드는 같은 오류에서 온다 — 턴 도중 본 오류에 종료 뒤 기록의 코드를 붙이지 않는다.
+#[test]
+fn credential_code_comes_from_the_same_error_as_the_text() {
+    let after = HarnessApiError {
+        text: "after".into(),
+        credential_code: Some("oauth_org_not_allowed"),
+    };
+    let mut live = EndState::default();
+    let m = failure_marks(
+        &facts(&live, ""),
+        &stall_in(""),
+        Some(&after),
+        None,
+        PAT,
+        &[],
+    );
+    assert_eq!(m.harness_credential_code, Some("oauth_org_not_allowed"));
+    live.has_controls = true;
+    live.on_api_error("live");
+    let m = failure_marks(
+        &facts(&live, ""),
+        &stall_in(""),
+        Some(&after),
+        None,
+        PAT,
+        &[],
+    );
+    assert_eq!(m.harness_api_error.as_deref(), Some("live"));
+    assert_eq!(m.harness_credential_code, None);
 }

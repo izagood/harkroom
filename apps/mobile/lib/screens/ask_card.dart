@@ -13,7 +13,9 @@ import '../state/app_state.dart';
 import '../ui/ask_hold_row.dart';
 import '../ui/states.dart';
 import '../ui/tokens.dart';
+import 'also_threads.dart';
 import 'message_link.dart';
+import 'stuck_thread_link.dart';
 import 'card_decision.dart';
 import 'permission_card_view.dart';
 
@@ -275,7 +277,14 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     final highlight = ask.isOpen && mine;
     // 글로 답한 카드(A′)·보류한 카드는 펼친 뒤에만 다시 고른다. 강조는 주지 않는다 — 차례는 이미 넘어갔다.
     final canPickLate = ask.takesLateAnswer && mine && _pickAnyway;
-    final showOptions = ask.isOpen || canPickLate;
+    // 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지 대신 누가 고르는지 적는다.
+    final stuck = StuckCard.read(widget.message.meta) != null;
+    final pickerId = switch (ask.to) {
+      AskAccount(accountId: final id) when stuck && ask.isOpen && !mine => id,
+      _ => null,
+    };
+    final showOptions = (ask.isOpen && pickerId == null) || canPickLate;
+    final stuckEnded = ask.isExpired ? stuckEndedText(t, widget.message.meta) : null;
     // 보류 줄 — 열린 카드에서 내가 답할 사람이고 서버가 보류를 받는 카드일 때만(멈춤·사슬·특정 계정 앞 카드는 아니다).
     // 다시 펼친 보류 카드에는 다시 서지 않는다(열린 카드가 아니다).
     final canHold = ask.isOpen && mine && widget.embeddedAnswer == null && askHoldable(widget.message.meta);
@@ -292,8 +301,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     final quote = ask.isReplied ? _replyQuote(app, widget.message, ask.replyMessageId) : null;
     // 목적 확인 멈춤 카드(`meta.loopStall`) — 서버 물음·선택지는 한국어 고정이라 선택지 id 로 사전을 찾는다.
     // 모르는 id 면 서버 글자 그대로다(데스크톱 AskCard 와 같다).
-    final stall = LoopStall.read(widget.message.meta);
-    final loopStall = stall != null;
+    final loopStall = stuck || LoopStall.read(widget.message.meta) != null;
 
     return Card(
       key: Key('ask-${widget.message.id}'),
@@ -322,9 +330,10 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                     ? '$heldHead · ${t.askHeldWhy}'
                     : (closedByName == null ? heldHead : '$heldHead · ${t.askHeldBy(closedByName)}'),
                 (false, _) when ask.isSuperseded => t.askSuperseded,
+                (false, _) when stuckEnded != null => '$stuckEnded ${_hm(ask.closedAt)}'.trim(),
                 (false, _) when ask.isExpired => '${t.askExpired} · ${t.askExpiredHint}',
                 (false, _) => t.askClosed,
-                (true, AskAccount()) => t.askToYou,
+                (true, AskAccount()) => pickerId == null ? t.askToYou : t.askPickedBy(_agentName(app, pickerId, t)),
                 (true, AskAnyHuman()) => t.askToAnyone,
               },
               key: Key('ask-head-${widget.message.id}'),
@@ -332,10 +341,11 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             ),
             // 본문에 이미 물음이 적혀 있으면 `prompt` 가 없다 — **같은 말을 두 번 그리지
             // 않는다.** 대신된 카드는 한 줄로 접힌다 — 물음은 새 카드에 있다.
-            if (ask.prompt != null && !ask.isSuperseded) ...[
+            if (ask.prompt != null && !ask.isSuperseded && pickerId == null && stuckEnded == null) ...[
               const SizedBox(height: 6),
               Text(loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
+            StuckThreadLink(meta: widget.message.meta),
             if (quote != null && quote.isNotEmpty) ...[
               const SizedBox(height: 6),
               Container(
@@ -347,7 +357,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                 child: Text(quote, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
               ),
             ],
-            if (!ask.isSuperseded) const SizedBox(height: 10),
+            if (!ask.isSuperseded && pickerId == null && stuckEnded == null) const SizedBox(height: 10),
             if (ask.takesLateAnswer && mine && !_pickAnyway)
               TextButton(
                 key: Key('ask-pick-anyway-${widget.message.id}'),
@@ -364,7 +374,11 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                     child: OutlinedButton(
                       key: Key('ask-option-${widget.message.id}-${o.id}'),
                       // 옅은 주황 면 위에서 테두리만 있는 버튼은 묻힌다 — 바탕색으로 채워 띄운다.
-                      style: OutlinedButton.styleFrom(backgroundColor: context.tokens.surface),
+                      // 설명이 두 줄로 접혀도 글자가 테두리에 닿지 않게 위아래를 띄운다.
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: context.tokens.surface,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      ),
                       onPressed: _busy
                           ? null
                           : () => _run(() =>
@@ -372,8 +386,8 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o, stall))),
-                          if (_optionHint(t, o, stall) case final hint?)
+                          Align(alignment: Alignment.centerLeft, child: Text(_optionLabel(t, o))),
+                          if (_optionHint(t, o) case final hint?)
                             Align(
                               alignment: Alignment.centerLeft,
                               child: Text(hint, style: theme.textTheme.bodySmall),
@@ -399,7 +413,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                 onPressed: () => openMessageLink(context, ask.mirrorOf!),
                 child: Text('↪ ${t.askWrittenSource}'),
               )
-            else if (ask.answeredWith != null || !(ask.takesLateAnswer || ask.isSuperseded || ask.isExpired))
+            else if (ask.answeredWith != null || !(pickerId != null || ask.takesLateAnswer || ask.isSuperseded || ask.isExpired))
               // **고른 것을 남긴다.** 버튼이 사라지고 결과가 그 자리에 선다 — 누른 뒤에도
               // 버튼이 있으면 사람은 자기가 누른 것을 의심한다.
               Text(
@@ -861,6 +875,28 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             if (open && !owner && (card != null || decision.hold != null) && widget.embeddedTrailing != null)
               Align(alignment: Alignment.centerRight, child: widget.embeddedTrailing),
             if (showOptions) ...[
+              if (open && !perm.isMirror && perm.kind == 'tool' && perm.alsoThreads.isNotEmpty)
+                if (widget.embeddedAnswer == null)
+                  AlsoThreads(
+                    ids: perm.alsoThreads,
+                    allows: [
+                      for (final o in order)
+                        if (o == permOptApproveTurn) (label(o), true) else if (o != permOptApproveOnce) (label(o), false),
+                    ],
+                    canDeny: canDeny,
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: BundleReach(
+                      others: perm.alsoThreads.length,
+                      wide: [
+                        for (final o in order)
+                          if (o != permOptApproveTurn && o != permOptApproveOnce) label(o),
+                      ],
+                      canDeny: canDeny,
+                    ),
+                  ),
               for (final o in order)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
@@ -963,16 +999,15 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
 
   /// 고른 선택지의 이름. 서버가 모르는 id 를 주면 `null` — 지어내지 않는다.
   String? _chosenLabel(AskMeta ask) {
-    final stall = LoopStall.read(widget.message.meta);
     for (final o in ask.options) {
-      if (o.id == ask.answeredWith) return _optionLabel(context.t, o, stall);
+      if (o.id == ask.answeredWith) return _optionLabel(context.t, o);
     }
     return null;
   }
 
-  static String _optionLabel(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.label ?? o.label;
+  String _optionLabel(Strings t, AskOption o) => stallChoiceText(t, widget.message.meta, o.id)?.label ?? o.label;
 
-  static String? _optionHint(Strings t, AskOption o, LoopStall? stall) => stallChoiceText(t, stall, o.id)?.hint ?? o.hint;
+  String? _optionHint(Strings t, AskOption o) => stallChoiceText(t, widget.message.meta, o.id)?.hint ?? o.hint;
 }
 
 /// [이 명령만 7일 허락]으로 끝난 카드의 머리. 기한을 모르면 「7일 허락함」까지만 말한다.

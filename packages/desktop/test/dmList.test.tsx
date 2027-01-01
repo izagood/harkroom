@@ -28,8 +28,13 @@ const setup = (dms: DmView[], more: object = {}) => {
 const preview = (id: string) => screen.queryByTestId(`dm-preview-${id}`)?.textContent ?? null;
 const order = () => [...document.querySelectorAll('[data-channel-row]')].map((el) => el.getAttribute('data-channel-row'));
 
-beforeEach(() => { store.getState().reset(); usePrefsStore.getState().setLocale('ko'); });
+// 올해 글은 해 없이 「9월 5일」로 적는다 — 해가 바뀌어도 같게 날짜만 고정한다(타이머는 진짜라 `waitFor` 가 돈다).
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-09-10T03:00:00.000Z'), toFake: ['Date'] });
+  store.getState().reset(); usePrefsStore.getState().setLocale('ko');
+});
 afterEach(() => {
+  vi.useRealTimers();
   cleanup(); usePrefsStore.getState().setLocale('system'); takeClaudeReauthRequest();
   useAuthWarningsStore.setState({ warnings: [] }); useOperatorLinkStore.setState({ phase: 'ok', localAgentIds: [] });
 });

@@ -32,6 +32,7 @@ use crate::adapter::{AgentHarness, supports_review_fork};
 use crate::omp_home::parse_iso_utc_ms;
 use crate::pty_record::iso_utc;
 use crate::turn_files::write_private;
+use crate::turn_rules::plan_plugin_off_args;
 
 /// 이만큼 성공한(세는) 턴마다 한 번 리뷰한다.
 pub const REVIEW_FORK_EVERY_TURNS: u32 = 5;
@@ -248,6 +249,8 @@ pub fn review_fork_args(
     .map(|s| (*s).to_owned())
     .collect();
     out.extend(kept);
+    // 원 턴의 `--settings` 는 hook 째 버렸다 — 플러그인 끄기만 다시 싣는다.
+    out.extend(plan_plugin_off_args());
     out.extend([
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),

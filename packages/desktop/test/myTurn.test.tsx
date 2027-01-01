@@ -1,12 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
-import type { InboxTodayOpen, InboxTodayOpenItem } from '@harkroom/shared';
+import type { InboxTodayOpen, InboxTodayOpenItem, MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { Controller, setController } from '../src/state/controller';
 import { SearchPalette } from '../src/components/SearchPalette';
 import { Workspace } from '../src/components/Workspace';
 import { ApiError } from '../src/lib/api';
-import { callState, canAnswerInline, groupByDay, permitOf, shownItems } from '../src/lib/myTurn';
+import { callState, canAnswerInline, permitOf, sectionOf, shownItems } from '../src/lib/myTurn';
+import { refreshMyTurn } from '../src/lib/myTurn';
+import { MyTurnPane } from '../src/components/MyTurnPane';
+import { AskCard } from '../src/components/AskCard';
+import { MessageItem } from '../src/components/MessageItem';
+import { CardAlsoThreads } from '../src/components/SameRequest';
+import { bodyForLineCard } from '../src/components/MandateLineBody';
 import { acc, chan, fakeApi } from './helpers/fakeApi';
 import { usePrefsStore } from '../src/state/prefsStore';
 
@@ -45,14 +51,16 @@ const perm = (kind: string, request: Record<string, unknown> = {}, options = ['a
   },
   ...over,
 });
+const ROOT = '00000000-0000-4000-8000-000000000001';
 const once = (reason = 'not_granted') => ({ once: { number: 42, headSha: 'a1b2c3d4e5', reason } });
 
 describe('줄 고르기 규칙', () => {
-  it('로컬 날짜로 오늘·어제·이전을 가르고 빈 날은 뺀다', () => {
-    const now = new Date(2026, 11, 26, 9);
-    const at = (d: number, h: number) => item({ createdAt: new Date(2026, 11, d, h).toISOString() });
-    expect(groupByDay([at(26, 1), at(25, 23), at(20, 5)], now).map((g) => g.day)).toEqual(['today', 'yesterday', 'earlier']);
-    expect(groupByDay([at(25, 0)], now).map((g) => g.day)).toEqual(['yesterday']);
+  it('일이 이어진다고 서버가 말한 허락만 접는 묶음으로 간다 — 모르면 내가 정할 것이다(E)', () => {
+    expect(sectionOf(perm('tool', {}, undefined, { stopped: false }))).toBe('permits');
+    expect(sectionOf(perm('tool', {}, undefined, { stopped: true }))).toBe('decide');
+    expect(sectionOf(perm('tool'))).toBe('decide');
+    expect(sectionOf(item({}))).toBe('decide');
+    expect(sectionOf(item({ kind: 'blocked' }))).toBe('unfinished');
   });
 
   it('한 번짜리 좁은 허락만 목록에서 고른다 — 모르는 꼴은 모두 스레드로', () => {
@@ -95,6 +103,134 @@ describe('줄 고르기 규칙', () => {
     expect(canAnswerInline(item({ options: [1, 2, 3, 4].map((n) => ({ id: `${n}`, label: `${n}` })) }))).toBe(false);
     expect(canAnswerInline(item({ kind: 'permission', permissionRequestId: 'p1' }))).toBe(false);
     expect(canAnswerInline(item({ options: [] }))).toBe(false);
+  });
+});
+
+describe('내 차례 — 묶음', () => {
+  const going = (over: Partial<InboxTodayOpenItem> = {}) => perm('tool', {}, undefined, { stopped: false, ...over });
+  const lapsed = item({ kind: 'blocked', messageId: 'm-lapsed', authorId: 'bot', question: 'Bash(git log:*)', options: undefined, lapsedPermission: { kind: 'tool', reason: 'r' }, canInvoke: true });
+  const show = (items: InboxTodayOpenItem[]) => {
+    const inboxTodayOpen = vi.fn(async () => open(items));
+    useAppStore.getState().set({ channels: [chan('c1', 'task')], accounts: { bot: acc('bot', 'reviewer', 'agent') }, connected: true });
+    setController(new Controller(fakeApi({ inboxTodayOpen })));
+    render(<MyTurnPane onOpenThread={vi.fn()} />);
+    return { serve: async (next: InboxTodayOpenItem[]) => { inboxTodayOpen.mockResolvedValue(open(next)); await act(() => refreshMyTurn()); } };
+  };
+  const cards = () => screen.queryAllByTestId(/^my-turn-card-/).map((c) => c.getAttribute('data-card'));
+
+  it('정할 것 → 접힌 허락 → 못 한 일 순이고, 허락 줄은 누르면 펼쳐지고 거르기로도 펼쳐진다', async () => {
+    show([lapsed, going({ isNew: true }), item({})]);
+    const row = await screen.findByTestId('my-turn-permits-toggle');
+    expect(row.textContent).toBe('▸허락 1건· 새로 옴 1· 답을 기다리는 동안에도 일은 계속된다');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(cards()).toEqual(['ask:m-ask', 'blocked:m-lapsed']);
+    fireEvent.click(row);
+    expect(cards()).toEqual(['ask:m-ask', 'permission:p-tool', 'blocked:m-lapsed']);
+    fireEvent.click(row);
+    fireEvent.click(screen.getByTestId('my-turn-filter-permission'));
+    expect(cards()).toEqual(['permission:p-tool']);
+    expect(screen.queryByTestId('my-turn-section-unfinished')).toBeNull();
+  });
+
+  it('닫힌 허락은 무엇을 청했고 언제 닫혔는지 적고 다시 부를 수 있다', async () => {
+    show([lapsed]);
+    const card = await screen.findByTestId('my-turn-card-blocked');
+    expect(card.textContent).toContain('시간 지남');
+    expect(card.textContent).toContain('reviewer 가 허락을 받지 못해 일을 끝내지 못했다');
+    expect(card.textContent).toContain('Bash(git log:*)');
+    expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(['다시 부르기', '스레드 열기 →']);
+  });
+
+  it('펼쳤거나 보내기를 기다리는 동안 묶음을 옮기지 않고, 접어도 기다리는 카드는 보인다(F·G)', async () => {
+    const { serve } = show([going({ alsoThreads: [{ threadRootId: 'r2' }] }), item({})]);
+    fireEvent.click(await screen.findByTestId('my-turn-permits-toggle'));
+    fireEvent.click(screen.getByTestId('my-turn-expand'));
+    expect(screen.getByTestId('also-threads').textContent).toContain('이번 실행만 허락: 이 스레드에만 적용된다. 다른 1곳은 다시 묻는다');
+    await serve([going({ stopped: true, alsoThreads: [{ threadRootId: 'r2' }] }), item({})]);
+    const inPermits = () => within(screen.getByTestId('my-turn-section-permits')).queryAllByTestId('my-turn-card-permission').length;
+    expect(inPermits()).toBe(1);
+    fireEvent.click(screen.getByTestId('my-turn-allow'));
+    fireEvent.click(screen.getByTestId('my-turn-permits-toggle'));
+    expect(inPermits()).toBe(1);
+    expect(screen.getByTestId('my-turn-wait')).toBeTruthy();
+  });
+});
+
+describe('다른 스레드의 같은 요청 줄', () => {
+  it.each([
+    [{}, 'waiting', '허락을 다른 스레드의 카드에서 기다린다'],
+    [{ answeredWith: 'approve_mandate' }, 'allowed', '✓ 허락됨'],
+    [{ answeredWith: 'approve_turn' }, 'elsewhere', '다른 스레드에만 허락됨. 여기서는 다시 묻는다'],
+    [{ answeredWith: 'deny' }, 'denied', '✗ 거절됨'],
+    [{ closedAt: '2026-12-30T00:00:00.000Z', closedReason: 'expired' }, 'expired', '시간이 지나 닫힘'],
+  ])('%j → %s', (over, state, text) => {
+    const message = {
+      id: 'm1', channelId: 'c1', threadRootId: 'r1', authorId: 'bot', body: 'x', createdAt: '2026-12-30T00:00:00.000Z',
+      meta: {
+        kind: 'ask', ask: { to: { kind: 'human' }, prompt: 'p', options: [{ id: 'approve_mandate', label: 'a' }, { id: 'deny', label: 'b' }], mirrorOf: ROOT, ...over },
+        permissionMirror: { rootId: ROOT, neutral: false, sameRequest: true, target: 'Bash(git log:*)' },
+      },
+    } as unknown as MessageRow;
+    render(<AskCard message={message} />);
+    const line = screen.getByTestId('same-request');
+    expect([line.dataset.state, line.textContent!.includes(text), line.textContent!.includes('Bash(git log:*)')]).toEqual([state, true, true]);
+    expect(within(line).getByText('카드 보기')).toBeTruthy();
+    expect(screen.queryAllByRole('button')).toEqual([]);
+    expect(bodyForLineCard('x', message.meta)).toBe('');
+  });
+});
+
+describe('같은 요청으로 묶인 카드 — 스레드에서', () => {
+  // 서버가 내는 꼴: 권한 층 표지는 있고 `cardUi` 는 비어 있다(`card_ui.rs` cards_shared_by_threads_are_drawn_by_the_app).
+  const row = (over: Record<string, unknown>) => ({
+    id: 'm1', seq: 1, channelId: 'c1', threadRootId: 'r1', authorId: 'bot', kind: 'user', body: '`Bash(git log:*)` 허락을 다른 스레드의 카드에서 기다린다',
+    createdAt: '2026-12-30T00:00:00.000Z', editedAt: null, reactions: [], attachments: [], ui: null, uiOrigin: 'server_grant', cardUi: null,
+    replyCount: 0, participantIds: [], openAskHumanCount: 0, openAskAccountIds: [], ...over,
+  }) as unknown as MessageRow;
+
+  it('다른 스레드에는 한 줄과 [카드 보기]만 서고, 여기서 정할 것이 없어 「→ 나」가 없다', () => {
+    useAppStore.getState().set({ me: acc('u1', 'me'), accounts: { bot: acc('bot', 'reviewer', 'agent') } });
+    const ask = { to: { kind: 'human' }, prompt: 'p', options: [{ id: 'approve_mandate', label: 'a' }, { id: 'deny', label: 'b' }] };
+    render(<MessageItem message={row({ meta: { kind: 'ask', ask: { ...ask, mirrorOf: ROOT }, permissionMirror: { rootId: ROOT, neutral: true, sameRequest: true, target: 'Bash(git log:*)' } } })} />);
+    expect(screen.getByTestId('same-request').dataset.state).toBe('waiting');
+    expect(screen.getByTestId('same-request-open').textContent).toBe('카드 보기');
+    expect(screen.queryByTestId('audience-badge')).toBeNull();
+    cleanup();
+    render(<MessageItem message={row({ meta: { kind: 'ask', ask } })} />);
+    expect(screen.getByTestId('audience-badge').textContent).toBe('→ 나');
+  });
+
+  const also = (ids: string[], roots: MessageRow[] = []) => {
+    useAppStore.getState().set({ messages: { c1: roots } });
+    render(<CardAlsoThreads ids={ids} channelId="c1" narrow="이번 실행만 허락" wide="7일 허락" />);
+    return screen.getByTestId('also-threads');
+  };
+  const other = '00000000-0000-4000-8000-000000000002';
+
+  it('스레드에 단 제목을 쓰고, 허락과 거절이 미치는 곳을 함께 적는다', () => {
+    const box = also([ROOT, other], [row({ id: ROOT, body: '어제 배포한 것 이상 없는지 봐 줄래?', threadTitle: { agent: '배포 뒤 점검', manual: null } })]);
+    expect(box.textContent).toContain('같이 기다리는 스레드: 배포 뒤 점검, 그 밖의 1곳');
+    expect(box.textContent).not.toContain('어제 배포한');
+    expect(box.textContent).toContain('7일 허락: 스레드 3곳에 모두 적용된다');
+    expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    // 버튼과 같은 순서 — 좁은 허락, 7일 허락, 거절.
+    expect([...box.querySelectorAll('[data-testid^="reach-"]')].map((x) => (x as HTMLElement).dataset.testid)).toEqual(['reach-here', 'reach-wide', 'reach-deny']);
+  });
+
+  it('보이지 않는 문자뿐인 이름은 없는 이름이다 — 글자 없는 링크를 두지 않는다', () => {
+    const blank = { manual: '\u202e\u200b', agent: '\u2066' };
+    expect(within(also([ROOT], [row({ id: ROOT, body: '\u200b', threadTitle: blank })])).getByRole('link').textContent).toBe('1곳');
+    cleanup();
+    // 다음 이름이 있으면 그것을 쓴다.
+    expect(within(also([ROOT], [row({ id: ROOT, body: '글', threadTitle: { ...blank, agent: '배포\u202e 뒤 점검' } })])).getByRole('link').textContent).toBe('배포 뒤 점검');
+  });
+
+  it('이름을 모르는 스레드가 하나면 「1곳」에 링크를 걸고, 여럿이면 수만 적는다', () => {
+    expect(within(also([ROOT])).getByRole('link').textContent).toBe('1곳');
+    cleanup();
+    const two = also([ROOT, other]);
+    expect(two.textContent).toContain('같이 기다리는 스레드: 2곳');
+    expect(within(two).queryByRole('link')).toBeNull();
   });
 });
 
@@ -340,6 +476,15 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     expect(screen.getAllByTestId('my-turn-permit')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '접기' }));
     await waitFor(() => expect(screen.queryByTestId('my-turn-permit')).toBeNull());
+  });
+
+  it('마지막 허락에 답하면 0건이 아니라 기다리는 것이 없다고 적는다', async () => {
+    await mount([ask(), { ...tool(), stopped: false }]);
+    fireEvent.click(screen.getByTestId('my-turn-permits-toggle'));
+    fireEvent.click(screen.getByTestId('my-turn-expand'));
+    fireEvent.click(await screen.findByTestId('my-turn-allow'));
+    await pass(6_000);
+    expect(screen.getByTestId('my-turn-permits-toggle').textContent).toBe('▾허락· 기다리는 것 없음');
   });
 
   it('허락은 펼친 뒤에만, 좁은 것만 보인다. 펼친 동안 새 카드는 끼지 않는다', async () => {

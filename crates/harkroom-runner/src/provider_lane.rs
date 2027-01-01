@@ -167,7 +167,7 @@ pub fn lane_unmeasured_notice(
     )
 }
 
-/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 하위 프로세스 env 를 걷는가.
+/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 기본으로 하위 프로세스 env 를 걷는가(키의 추가 설정은 보지 않는다).
 pub fn lane_scrubs_subprocess_env(harness: AgentHarness) -> bool {
     provider_lane_fixed_env(harness).contains(&("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"))
 }
@@ -299,7 +299,7 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> LaneFileError + '_ {
 }
 
 /// 정본 `/^[A-Za-z0-9-]{1,64}$/`.
-fn name_ok(s: &str) -> bool {
+pub(crate) fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -308,11 +308,11 @@ fn has_brace_or_newline(s: &str) -> bool {
 }
 
 /// `mkdir(dir, { recursive: true, mode: 0o700 })` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
-fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
+pub(crate) fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
     harkroom_os::privfs::create_dir_all_private(dir).map_err(io_err(dir))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
     write_private(path, body).map_err(io_err(path))
 }
 
@@ -434,6 +434,7 @@ pub fn write_turn_mcp_config(
     turn_id: &str,
     bridge_key: &str,
     always_load: bool,
+    server_mcp: Option<&crate::turn_server_mcp::ServerMcp>,
 ) -> Result<PathBuf, LaneFileError> {
     if !name_ok(turn_id) {
         return Err(LaneFileError::BadName {
@@ -453,7 +454,13 @@ pub fn write_turn_mcp_config(
         Value::String(bridge_key.into()),
     );
     harkroom.insert("env".into(), Value::Object(bridge_env));
-    let out = with_harkroom_in_place(doc, harkroom);
+    let mut out = with_harkroom_in_place(doc, harkroom);
+    if let (Some(m), Some(servers)) = (
+        server_mcp,
+        out.get_mut("mcpServers").and_then(Value::as_object_mut),
+    ) {
+        m.apply(servers);
+    }
     let dir = state_dir.join(TURN_MCP_DIR);
     mkdir_private(&dir)?;
     let path = dir.join(format!("{turn_id}.json"));
@@ -745,7 +752,7 @@ impl ProviderLane {
             Some(_) => return fail("bad_value"),
         };
         let extra_env = match lane.get("env") {
-            None | Some(Value::Null) => Vec::new(),
+            None | Some(Value::Null) => Default::default(),
             Some(v) => match harkroom_proto::exec_key_env::parse_env(v) {
                 Some(e) => e,
                 None => return fail("bad_value"),
@@ -861,7 +868,7 @@ fn is_local_base(base_url: &str) -> bool {
 }
 
 /// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).
-/// 주소·토큰은 공용 규칙의 금지 목록이라 덮이지 않는다. 다른 하네스는 이 PR 범위 밖이라 붙이지 않는다.
+/// 추가 env 는 주소·토큰도 덮는다 — 사용자가 적은 값이 조용히 버려지지 않는다. 다른 하네스에는 붙이지 않는다.
 pub fn with_custom(
     mut env: BTreeMap<String, String>,
     model: Option<&str>,
@@ -872,11 +879,7 @@ pub fn with_custom(
             env.insert((*k).to_owned(), m.to_owned());
         }
     }
-    for (k, v) in extra {
-        if harkroom_proto::exec_key_env::env_name_ok(k) {
-            env.insert(k.clone(), v.clone());
-        }
-    }
+    env.extend(extra.iter().cloned());
     env
 }
 

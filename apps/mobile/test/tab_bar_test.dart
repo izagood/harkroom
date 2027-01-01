@@ -179,13 +179,13 @@ void main() {
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('agents-running')), findsOneWidget);
-    final run = find.byKey(const Key('agent-run-a-designer-c1-'));
+    final run = find.byKey(const Key('agent-group-c1-'));
     expect(run, findsOneWidget);
     expect(find.descendant(of: run, matching: find.textContaining('#task')), findsOneWidget);
-    expect(find.descendant(of: run, matching: find.textContaining('4')), findsOneWidget, reason: '4분째');
+    expect(find.descendant(of: run, matching: find.textContaining('4')), findsOneWidget, reason: '4분');
     expect(find.byKey(const Key('agents-waiting')), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const Key('agent-wake-a-qa-r1')), matching: find.textContaining('CI 확인')),
-        findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('agent-wake-w1')), matching: find.textContaining('CI 확인')),
+        findsNothing, reason: '사유 원문은 스레드에서 본다');
     expect(find.byKey(const Key('agent-a-designer')), findsOneWidget);
     expect(find.byKey(const Key('agent-a-qa')), findsOneWidget);
     // ④ 반투명 머리: 목록은 화면 맨 위부터 그리고, 위 여백이 머리를 비운다. 당기기 회전자도 머리 밑.

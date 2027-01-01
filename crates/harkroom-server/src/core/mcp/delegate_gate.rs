@@ -81,10 +81,29 @@ pub(crate) fn piece_cap_hit(open: i64, cap: Option<i64>) -> bool {
     cap.is_some_and(|c| open >= c)
 }
 
-/// 접속하지 않은 대상이 배정된 오퍼레이터 — 풀 에이전트 판정([`pool_wakeable`])에만 쓴다.
-pub(super) const ASSIGNED_SQL: &str = "select agent_id::text, operator_id::text from agent_assignment where agent_id = any($1::uuid[])";
+/// 접속하지 않은 대상이 배정된 오퍼레이터 — [`wake_devices`] 만 쓴다.
+const ASSIGNED_SQL: &str = "select agent_id::text, operator_id::text from agent_assignment where agent_id = any($1::uuid[])";
 
-/// 러너가 내려가 있어도(접속 줄이 없어도) 부를 수 있는 풀 에이전트를 고른다 — `rows` 는 [`ASSIGNED_SQL`] 의 (에이전트, 배정된 오퍼레이터)다.
+/// 접속하지 않은 대상을 깨울 수 있는 (에이전트, 오퍼레이터) — 풀 에이전트 판정([`pool_wakeable`])에만 쓴다. 배정된 오퍼레이터이고,
+/// 도는 기기를 「쓰는 차례」의 줄에서 정하면([`crate::core::run_device::on`]) 그 셈의 기기 전부다: 배정 기기가 꺼져 있어도 풀이 있는
+/// 다른 기기가 깨어난다(깨움을 보내는 기기와 같은 셈이다). 못 읽으면 빈 목록 — 예전처럼 접속한 대상만 부른다.
+/// 부르는 쪽은 연결을 쥔 채 부르지 않는다 — 켜져 있으면 여기서 연결을 따로 빌린다.
+pub(super) async fn wake_devices(db: &sqlx::PgPool, offline: &[String]) -> Vec<(String, String)> {
+    match crate::core::run_device::devices_now(offline).await {
+        Ok(Some(rows)) => Ok(rows),
+        Ok(None) => {
+            sqlx::query_as(ASSIGNED_SQL)
+                .bind(offline)
+                .fetch_all(db)
+                .await
+        }
+        Err(e) => Err(e),
+    }
+    .inspect_err(|e| eprintln!("core: call wake devices read failed: {e}"))
+    .unwrap_or_default()
+}
+
+/// 러너가 내려가 있어도(접속 줄이 없어도) 부를 수 있는 풀 에이전트를 고른다 — `rows` 는 [`wake_devices`] 의 (에이전트, 오퍼레이터)다.
 /// 그 오퍼레이터가 지금 붙어 있고, `wake` 프레임을 받으며, 그 에이전트를 「깨움으로 러너를 빌려 띄우는 풀 에이전트」로 알렸을 때만이다.
 /// 풀 에이전트는 할 일이 없으면 러너를 반납해 접속 줄이 끊긴다 — 접속만 보면 부를 길이 없다(부름 → 깨움 → 러너 빌림으로 이어져야 한다).
 /// 허브가 없으면(소켓이 꺼진 프로세스) 아무도 고르지 않는다 — 예전처럼 접속한 대상만 부른다.
@@ -460,11 +479,7 @@ async fn write(
     // 러너를 반납한 풀 에이전트는 접속 줄이 없어도 부를 수 있다 — 못 읽으면 예전처럼 접속한 대상만 부른다.
     let offline = offline_of(&ids, &online);
     if !offline.is_empty() {
-        let rows: Vec<(String, String)> = sqlx::query_as(ASSIGNED_SQL)
-            .bind(&offline)
-            .fetch_all(&st.read)
-            .await
-            .unwrap_or_default();
+        let rows = wake_devices(&st.read, &offline).await;
         let hub = crate::core::operator_hub::process_hub();
         online.extend(pool_wakeable(hub.as_ref(), rows));
     }
@@ -557,6 +572,7 @@ async fn write(
     let origin = Origin {
         wake_origin: None,
         human_session: false,
+        calls_as: None,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
@@ -572,6 +588,7 @@ async fn write(
         closes_delegation: false,
         result_step: None,
         duty_cause: None,
+        failed_turn: None,
         call_obligation: None,
         delegation: Some(delegate_write::Plan {
             delegate_ids: &delegate_ids,
@@ -614,7 +631,7 @@ async fn write(
         // `ToTs` 의 갈래 이름은 [`msg_post::post_in_tx`] 가 이미 남겼다.
         Outcome::ToTs => to_ts("post_to_ts"),
         Outcome::Replayed(_) => to_ts("replayed"),
-        Outcome::Rejected(_) => to_ts("rejected"),
+        Outcome::Rejected(r) => Some(err(&r.code, &r.message)),
         // 아무것도 쓰지 않았다 — `{ code: 'post_failed', message: 'bad_thread' }`(`message.post` 의 400 bad_thread 와 다르다).
         Outcome::BadThread => Some(err("post_failed", "bad_thread")),
         Outcome::BadAttachment => to_ts("bad_attachment"),

@@ -1,6 +1,8 @@
 /**
- * 왼쪽 메뉴 「에이전트」 칸의 일하는 에이전트 수 — 이름 밑 칩과, 마우스를 올리거나 키보드로 고르면 뜨는 창.
+ * 왼쪽 메뉴 「에이전트」 칸의 돌고 있는 일의 수 — 이름 밑 칩과, 마우스를 올리거나 키보드로 고르면 뜨는 창.
  *
+ * - 칩은 **일의 수**다: 한 에이전트가 셋을 돌리면 셋이다. 「에이전트」 화면 머리의 건수와 같다.
+ *   누가 몇 건을 돌리는지는 창이 적는다.
  * - 칩은 **늘 같은 높이**로 선다. 수가 바뀌거나 아직 몰라도 아래 칸이 움직이지 않는다.
  * - 0 과 「모름」을 가른다: 0 은 빈 점과 「0」, 못 읽었거나 끊기면 점선 「?」다.
  * - 안 읽음 배지(꽉 찬 주황, 아이콘 오른쪽 위)와 자리·모양·색이 모두 다르다. 표식은 스레드의 「일하는 중」과 같다.
@@ -16,7 +18,7 @@ import { HOVER_CLOSE_MS, HOVER_OPEN_MS } from './CommunitySwitcher';
 import { Identity } from './Identity';
 import { WorkingDots } from './ui/StateChip';
 
-/** 창에 이름을 적는 에이전트 수의 상한. 낮은 창에서는 더 줄고, 나머지는 「외 N개」다. */
+/** 창에 이름을 적는 에이전트 수의 상한. 낮은 창에서는 더 줄고, 나머지는 「외 에이전트 N개」다. */
 export const RAIL_AGENTS_SHOWN = 8;
 
 /** 창이 화면 위아래로 넘치지 않게 비우는 틈. */
@@ -63,7 +65,7 @@ export function RailAgents({ name, children }: {
   }, [shown, close]);
 
   const said = working.kind === 'known'
-    ? t('rail.agents.working', { count: working.agents.length })
+    ? t('rail.agents.working', { count: working.tasks })
     : working.kind === 'unknown' ? t('rail.agents.unknown') : null;
 
   return (
@@ -89,7 +91,7 @@ export function RailAgents({ name, children }: {
 }
 
 function WorkingChip({ working }: { working: WorkingAgentsSnapshot }) {
-  const count = working.kind === 'known' ? working.agents.length : null;
+  const count = working.kind === 'known' ? working.tasks : null;
   const state = count === null ? working.kind : count === 0 ? 'zero' : 'working';
   const look = {
     checking: '',
@@ -128,6 +130,7 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
   const box = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(at.top);
   const agents = working.kind === 'known' ? working.agents : [];
+  const tasks = working.kind === 'known' ? working.tasks : 0;
   const [windowHeight, setWindowHeight] = useState(window.innerHeight);
   useEffect(() => {
     const onResize = (): void => setWindowHeight(window.innerHeight);
@@ -138,8 +141,8 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
   const fitKey = `${agents.length}:${windowHeight}`;
   const [fit, setFit] = useState({ key: fitKey, rows: RAIL_AGENTS_SHOWN });
   const rows = Math.min(agents.length, fit.key === fitKey ? fit.rows : RAIL_AGENTS_SHOWN);
-  // 창에 다 안 들어가면 넘친 만큼 이름을 빼고(「외 N개」에 더해진다), 아래 끝에 맞춰 올린다. 그리기 전에 끝난다.
-  // 이름을 빼면서 「외 N개」 줄이 새로 생기면 한 번 더 넘칠 수 있어, 들어갈 때까지 다시 잰다.
+  // 창에 다 안 들어가면 넘친 만큼 이름을 빼고(「외 에이전트 N개」에 더해진다), 아래 끝에 맞춰 올린다. 그리기 전에 끝난다.
+  // 이름을 빼면서 「외 에이전트 N개」 줄이 새로 생기면 한 번 더 넘칠 수 있어, 들어갈 때까지 다시 잰다.
   useLayoutEffect(() => {
     const height = box.current?.offsetHeight ?? 0;
     const over = height - (windowHeight - EDGE_PX * 2);
@@ -153,7 +156,7 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
   const now = Date.now();
   const head = working.kind === 'unknown' ? t('agentTurns.unknown')
     : working.kind === 'checking' ? t('agentTurns.checking')
-      : agents.length ? t('rail.agents.title', { count: agents.length }) : t('agentTurns.none');
+      : agents.length ? t('rail.agents.title', { agents: agents.length, n: tasks }) : t('agentTurns.none');
 
   return (
     <div
@@ -181,8 +184,7 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
                 </span>
                 <span className="shrink-0 whitespace-nowrap text-meta text-fg-muted">
                   {t('rail.agents.row', {
-                    count: agent.places,
-                    places: agent.places,
+                    count: agent.tasks,
                     time: agent.since === null ? t('agentTurns.startUnknown')
                       : now - agent.since < 60_000 ? t('time.justNow') : runningLabel(now - agent.since, locale, t),
                   })}
@@ -193,7 +195,9 @@ function WorkingTip({ id, at, working }: { id: string; at: { left: number; top: 
         </ul>
       )}
       {agents.length > rows && (
-        <p data-testid="rail-agents-more" className="py-1 text-fg-muted">{t('rail.agents.more', { count: agents.length - rows })}</p>
+        <p data-testid="rail-agents-more" className="py-1 text-fg-muted">
+          {t('rail.agents.more', { count: agents.length - rows, n: agents.slice(rows).reduce((sum, a) => sum + a.tasks, 0) })}
+        </p>
       )}
       <p className="mt-1.5 border-t border-border pt-1.5 text-meta text-fg-muted">{t('rail.agents.hint')}</p>
     </div>

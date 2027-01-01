@@ -276,31 +276,31 @@ async fn answer_ask_row(
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
-          returning author_id::text, meta->'loopStall'->>'workId'";
+          returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
     const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
-          returning author_id::text, meta->'loopStall'->>'workId'";
+          returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
     // 권한 결정을 커밋한 뒤 그 카드에 적는 답 — 결정권·시한은 결정 tx 가 이미 봤으므로 닫힘 사유는 대체만 거른다.
     const ANSWERED_DECIDED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and meta->'ask'->>'closedReason' is distinct from 'superseded' \
-          returning author_id::text, meta->'loopStall'->>'workId'";
+          returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
     // 묶음 「추천대로 일괄」의 답 — 사람이 그 줄을 골라 누르지 않았다는 표지(TS `answeredVia`, security F1). 직접 쓴 답과는 겹치지 않는다.
     const ANSWERED_VIA: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
                 '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredVia}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
-          returning author_id::text, meta->'loopStall'->>'workId'";
+          returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
     let sql = match (text, answered_via) {
         (Some(_), _) => ANSWERED_TEXT,
         (None, Some(_)) => ANSWERED_VIA,
         (None, None) if decided => ANSWERED_DECIDED,
         (None, None) => ANSWERED,
     };
-    let mut q = sqlx::query_as::<_, (Option<String>, Option<String>)>(sql)
+    let mut q = sqlx::query_as::<_, (Option<String>, Option<String>, bool)>(sql)
         .bind(id)
         .bind(option)
         .bind(actor);
@@ -309,7 +309,7 @@ async fn answer_ask_row(
     } else if let Some(v) = answered_via {
         q = q.bind(v);
     }
-    let Some((author, stall_work)) = q.fetch_optional(&mut *conn).await? else {
+    let Some((author, stall_work, stuck)) = q.fetch_optional(&mut *conn).await? else {
         return Ok(None);
     };
     // 목적 루프의 멈춤 카드(LP3) — 답을 작업 행에 옮긴다(같은 tx). 「목적 닫기」면 담당을 깨우지 않는다.
@@ -317,6 +317,8 @@ async fn answer_ask_row(
         Some(w) => !super::objective_stall::on_answer(&mut *conn, id, w, option, actor).await?,
         None => false,
     };
+    // 막혀서 서버가 세운 카드 — 「돌아가는 방법」과 직접 쓴 답만 카드의 에이전트를 깨운다.
+    let quiet = quiet || (stuck && !super::stuck_card::on_answer(&mut *conn, id, option).await?);
     // V2 — 멈춤 카드에서 「방향 바꿈」을 골랐다(측정 한 줄, 시험 판정이 센다). 카드 작성자가 담당이다.
     if let (Some(_), Some(a)) = (stall_work.as_deref(), author.as_deref())
         && option == super::objective_stall::OPTION_REDIRECT
@@ -379,9 +381,22 @@ fn parse_close(v: Option<&Value>) -> Option<CloseReason> {
     }
 }
 
+/// 막혀서 서버가 세운 카드([`super::stuck_card`])인가 — 거울이면 원본을 본다.
+async fn is_stuck_card(conn: &mut PgConnection, meta: &Value, ask: &Ask) -> sqlx::Result<bool> {
+    const MARK: &[&str] = &[super::stuck_card::META_KEY];
+    Ok(match &ask.mirror_of {
+        Some(root) => meta_of(conn, root)
+            .await?
+            .is_some_and(|m| has_marker(&m, MARK)),
+        None => has_marker(meta, MARK),
+    })
+}
+
 /// 보류할 수 있는 카드 — 사람 앞 보통 선택 카드뿐이다. 권한·머지 거절·사슬 카드와 멈춤 카드는 저마다 닫는 길이 따로 있다.
 fn may_hold(meta: &Value, ask: &Ask) -> bool {
-    ask.to == To::Human && !has_marker(meta, TS_ONLY_MARKERS) && meta.get("loopStall").is_none()
+    ask.to == To::Human
+        && !has_marker(meta, TS_ONLY_MARKERS)
+        && !has_marker(meta, &["loopStall", super::stuck_card::META_KEY])
 }
 
 /// TS `closeAskRow` — 답 없이 닫고 깨운다(까닭은 `reason`). 이미 답했거나 닫혔으면 None.
@@ -391,22 +406,25 @@ async fn close_ask_row(
     actor: &str,
     reason: CloseReason,
 ) -> sqlx::Result<Option<String>> {
-    let author: Option<Option<String>> = sqlx::query_scalar(
+    let closed: Option<(Option<String>, bool)> = sqlx::query_as(
         "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,closedAt}', to_jsonb(now())), \
                 '{ask,closedBy}', to_jsonb($2::text)), '{ask,closedReason}', to_jsonb($3::text)) \
           where id = $1::uuid and deleted_at is null \
             and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null \
-          returning author_id::text",
+          returning author_id::text, meta ? 'stuckCard'",
     )
     .bind(id)
     .bind(actor)
     .bind(reason.as_str())
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(author) = author else {
+    let Some((author, stuck)) = closed else {
         return Ok(None);
     };
-    wake_asker(conn, LABEL, author.as_deref(), actor, id, AskWake::Closed).await;
+    // 막혀서 서버가 세운 카드는 에이전트가 물은 것이 아니다 — 닫혀도 깨우지 않는다.
+    if !stuck {
+        wake_asker(conn, LABEL, author.as_deref(), actor, id, AskWake::Closed).await;
+    }
     message_by_id(&mut *conn, id).await
 }
 
@@ -456,6 +474,17 @@ pub async fn hold_card(
     actor: &str,
 ) -> sqlx::Result<bool> {
     let out = close_ask(read, conn, id, actor, false, CloseReason::Held).await?;
+    Ok(matches!(out, Outcome::Row(_)))
+}
+
+/// 사람이 카드를 「답하지 않기」로 닫는다 — [`hold_card`] 와 같이 라우트의 닫기 길 그대로다(DB 시험용).
+pub async fn decline_card(
+    read: &PgPool,
+    conn: &mut PgConnection,
+    id: &str,
+    actor: &str,
+) -> sqlx::Result<bool> {
+    let out = close_ask(read, conn, id, actor, false, CloseReason::Declined).await?;
     Ok(matches!(out, Outcome::Row(_)))
 }
 
@@ -534,6 +563,12 @@ async fn record_ask_answer_with(
         _ => {}
     }
     if written.is_some() && (!ask_takes_text(&meta) || !is_human(conn, actor).await?) {
+        return Ok(Outcome::Forbidden);
+    }
+    // 막혀서 서버가 세운 카드는 받는 사람만 답한다. 거울에 온 답도 원본으로 본다.
+    let own = ask.mirror_of.as_deref().unwrap_or(id);
+    let stuck = is_stuck_card(conn, &meta, &ask).await?;
+    if stuck && !super::stuck_card::may_answer(&mut *conn, own, actor, option).await? {
         return Ok(Outcome::Forbidden);
     }
     if let Some(root) = &ask.mirror_of
@@ -646,6 +681,14 @@ async fn close_ask(
     };
     if ask.answered {
         return Ok(Outcome::AlreadyAnswered);
+    }
+    // 막혀서 서버가 세운 카드는 닫기도 받는 사람만 한다 — 다른 사람이 닫아 물음을 없애지 못한다.
+    let own = ask.mirror_of.as_deref().unwrap_or(id);
+    if is_stuck_card(conn, &meta, &ask).await?
+        && !super::stuck_card::may_answer(&mut *conn, own, actor, super::stuck_card::OPTION_WAIT)
+            .await?
+    {
+        return Ok(Outcome::Forbidden);
     }
     let actor_is_human = is_human(conn, actor).await?;
     let may_answer = match &ask.to {
@@ -913,7 +956,8 @@ pub async fn answer(
         Err(e) => return internal(e),
     }
     let actor = me.id.clone();
-    commit_with(&st, &id, move |read, conn| {
+    let stop = matches!(&ans, Answer::Option(o) if o == super::stuck_card::OPTION_STOP);
+    let r = commit_with(&st, &id, move |read, conn| {
         Box::pin(async move {
             match &ans {
                 Answer::Text(t) => {
@@ -934,7 +978,12 @@ pub async fn answer(
             }
         })
     })
-    .await
+    .await;
+    // 「멈추기」 — 다음 훑기를 기다리지 않는다. 여기서 놓쳐도 훑기가 줍는다.
+    if stop && r.status() == StatusCode::OK {
+        super::stuck_card::stop_soon();
+    }
+    r
 }
 
 /// `POST /channels/{id}/messages/{messageId}/ask-close`.

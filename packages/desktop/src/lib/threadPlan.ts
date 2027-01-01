@@ -136,6 +136,17 @@ export function quietSpanLabel(sinceMs: number, now: number, locale: string): st
   return hours < 24 ? unit(hours, 'hour') : unit(Math.floor(hours / 24), 'day');
 }
 
+/** 「31분」·「1시간 35분」·「1일 1시간」 — 막힌 길이를 큰 단위 둘까지. 둘째 단위가 0 이면 뺀다. 서버 `stuck_card.rs` 의 `span_text` 와 같다. */
+export function blockedSpanLabel(mins: number, locale: string): string {
+  const unit = (n: number, u: 'minute' | 'hour' | 'day') => new Intl.NumberFormat(locale, { style: 'unit', unit: u, unitDisplay: 'long' }).format(n);
+  if (mins < 60) return unit(mins, 'minute');
+  const hours = Math.floor(mins / 60);
+  const [big, rest] = hours < 24
+    ? [unit(hours, 'hour'), mins % 60 && unit(mins % 60, 'minute')]
+    : [unit(Math.floor(hours / 24), 'day'), hours % 24 && unit(hours % 24, 'hour')];
+  return rest ? `${big} ${rest}` : big;
+}
+
 /** 「11:02」, 날짜가 오늘이 아니면 「11-24 16:40」 꼴(그 언어의 월·일). */
 export function stallClockLabel(atMs: number, now: number, locale: string): string {
   const at = new Date(atMs);

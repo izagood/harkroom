@@ -1,7 +1,7 @@
 //! 막힘·오래 걸림·기다림 기록(310, `core/delegation_stuck.rs`)을 실제 스키마에서 본다: 다시 돌림과 새 커밋에 시계가 안 돌아감 · 실패 없이 오래 도는 CI ·
 //! 풀림과 다시 막힘 · 같은 자리는 한 줄 · 담당의 멈춤 · 검토의 막음 · 브랜치가 안 맞는 위임 · 하루 카드 수 조회문 · 꺼짐과 실패.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
-use harkroom_server::core::delegation_stuck::{self, sweep};
+use harkroom_server::core::delegation_stuck::{self, ItemRow, sweep};
 use harkroom_server::core::pr_link;
 use harkroom_server::core::pr_watch_status::{Check, Status};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -404,6 +404,138 @@ async fn a_pull_request_belongs_to_one_delegation_on_its_branch() {
     t.see(status("OPEN", 'c', "FAILURE")).await;
     assert_eq!(t.blocks().await.len(), 1);
     assert_eq!(t.one(owner, &[]).await, d3);
+}
+
+/// 두 브랜치의 위임이 한 PR 에 이어진 뒤 push 기록에 없는 head 가 오면(사람의 push·GitHub 의 「Update branch」) 어느 쪽 PR 인지 모른다 —
+/// 주인을 정하지 않는다. 브랜치가 하나뿐이면 기록에 없는 head 여도 그 위임의 것이다.
+#[tokio::test]
+async fn an_unrecorded_head_has_no_owner_when_branches_differ() {
+    let Some(t) = T::new("on").await else { return };
+    let (r1, d1) = t.call().await;
+    let (r2, d2) = t.call().await;
+    t.turn(&r1, &d1, Some(("feat/x", 'a'))).await;
+    t.see(status("OPEN", 'a', "SUCCESS")).await;
+    t.see(status("OPEN", 'e', "FAILURE")).await;
+    let owner = "select delegation_id::text from delegation_block";
+    assert_eq!(t.one(owner, &[]).await, d1);
+    t.see(status("OPEN", 'e', "SUCCESS")).await;
+    t.pass(31).await;
+
+    t.turn(&r1, &d1, Some(("feat/x", 'b'))).await;
+    t.turn(&r2, &d2, Some(("feat/y", 'b'))).await;
+    t.see(status("OPEN", 'b', "SUCCESS")).await;
+    assert_eq!(
+        t.one("select count(*)::text from delegation_pr", &[]).await,
+        "2"
+    );
+    t.see(status("OPEN", 'f', "FAILURE")).await;
+    assert_eq!(t.blocks().await.len(), 1, "새 자리를 열지 않는다");
+    // 다시 기록에 있는 head 가 오면 주인이 드러난다.
+    t.turn(&r1, &d1, Some(("feat/x", 'c'))).await;
+    t.see(status("OPEN", 'c', "FAILURE")).await;
+    let open = "select delegation_id::text from delegation_block where cleared_at is null";
+    assert_eq!(t.one(open, &[]).await, d1);
+}
+
+/// 한 스레드에서 같은 담당에게 넘긴 일이 둘이면 따로 잰다 — 하나는 CI 가 돌고 하나는 말없이 멈췄다.
+#[tokio::test]
+async fn two_jobs_of_one_agent_in_a_thread_have_their_own_clocks() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d1) = t.call().await;
+    let d2 = t.call_in(&root).await;
+    for d in [&d1, &d2] {
+        let other = if *d == d1 { &d2 } else { &d1 };
+        t.run("delete from delegation_pr", &[]).await;
+        t.run("delete from delegation_block", &[]).await;
+        t.run("delete from work_push", &[]).await;
+        let l = t.turn(&root, d, Some(("feat/x", 'a'))).await;
+        t.see(status("OPEN", 'a', "IN_PROGRESS")).await;
+        t.end(&l).await;
+        for _ in 0..4 {
+            assert_eq!(t.state(other).await, "blocked.agent");
+            t.pass(10).await;
+        }
+        assert_eq!(t.blocks().await, vec![block("agent", 40, None)]);
+        let of = "select delegation_id::text from delegation_block";
+        assert_eq!(&t.one(of, &[]).await, other);
+    }
+    // 앞 일이 끝나도 나란히 있던 다른 일이 그 시계를 물려받지 않는다.
+    t.finish(&d1, "reported").await;
+    t.state(&d1).await;
+    t.see(status("OPEN", 'a', "SUCCESS")).await;
+    assert_eq!(t.state(&d2).await, "blocked.agent");
+    assert_eq!(
+        t.blocks().await,
+        vec![block("agent", 40, Some("over")), block("agent", 0, None)]
+    );
+}
+
+/// (칸 이름, 그 칸의 값)
+type Column = (&'static str, fn(&ItemRow) -> bool);
+
+/// 나눠 읽는 지금 길은, 한 문장으로 위임·담당마다 다시 찾던 앞 문장과 같은 줄을 같은 차례로 낸다.
+#[tokio::test]
+async fn reading_in_parts_finds_the_same_rows() {
+    let Some(t) = T::new("on").await else { return };
+    let mut tx = t.pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("delegation_stuck_items/mixed.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // 두 문장이 같은 트랜잭션(같은 now())에서 같은 표를 본다.
+    let before: Vec<ItemRow> = sqlx::query_as(include_str!("delegation_stuck_items/before.sql"))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let now = delegation_stuck::items(&mut tx).await.unwrap();
+    assert!(before.len() > 100, "{}", before.len());
+    let columns: [Column; 8] = [
+        ("open", |r| r.2),
+        ("failed", |r| r.3),
+        ("live", |r| r.4),
+        ("fresh", |r| r.5),
+        ("quota", |r| r.6),
+        ("booked", |r| r.7),
+        ("child", |r| r.8),
+        ("card", |r| r.9),
+    ];
+    for (name, of) in columns {
+        let yes = before.iter().filter(|r| of(r)).count();
+        assert!(yes > 0 && yes < before.len(), "{name}: {yes}");
+    }
+    assert!(before.iter().any(|r| !r.2 && !r.3), "PR 만으로 보는 줄");
+    assert_eq!(before, now);
+}
+
+/// 나눠 읽는 사이에 카드가 답을 받고 의무가 끝나도, 한 번의 훑기는 처음 본 시점의 값만 본다.
+#[tokio::test]
+async fn one_sweep_reads_one_moment() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d) = t.call().await;
+    let card = t.post(Some(&root), &t.bot, r#"{"ask":{}}"#).await;
+    let mut tx = t
+        .pool
+        .begin_with(delegation_stuck::LOAD_BEGIN)
+        .await
+        .unwrap();
+    let first = delegation_stuck::items(&mut tx).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].2 && first[0].9, "{first:?}");
+    t.run(
+        "update message set meta = '{\"ask\":{\"answeredWith\":\"x\"}}' where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    let after = delegation_stuck::items(&mut t.pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+    assert!(after[0].2 && !after[0].9, "{after:?}");
+    t.run(
+        "update team_delegation_item set outcome = 'reported', closed_at = now() where delegation_id = $1::uuid",
+        &[&d],
+    )
+    .await;
+    assert_eq!(delegation_stuck::items(&mut tx).await.unwrap(), first);
 }
 
 /// 꺼져 있으면 아무것도 적지 않고, 표가 없어도 PR 기록은 그대로 된다.
