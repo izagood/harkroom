@@ -487,6 +487,59 @@ fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
     assert!(!r.root.join("ran").exists());
 }
 
+/// worktree 의 `commondir` 가 `git worktree add` 가 적은 그대로가 아니면 읽지 않고, 청소기도 남긴다.
+#[test]
+fn a_worktree_with_another_common_folder_is_kept() {
+    let Some(r) = room() else { return };
+    let (main, wt, item, body) = filtered(&r);
+    let store = main.join(".git");
+    let entry = store.join("worktrees/wt");
+    let common = entry.join("commondir");
+    let config = std::fs::read_to_string(store.join("config")).unwrap();
+    let far = r.root.join("far.cfg");
+    std::fs::write(&far, format!("{config}{body}")).unwrap();
+    for at in [store.join("alt"), entry.join("alt")] {
+        std::fs::create_dir_all(at.join("a/b/c")).unwrap();
+        std::fs::copy(store.join("HEAD"), at.join("HEAD")).unwrap();
+        for name in ["objects", "refs"] {
+            symlink(store.join(name), at.join(name)).unwrap();
+        }
+        symlink(&far, at.join("config")).unwrap();
+    }
+    symlink("../../alt/a/b/c", entry.join("hop")).unwrap();
+    let ran = r.root.join("ran");
+    for boxed in [(|| true) as fn() -> bool, || false] {
+        let p = ports(&r, boxed);
+        for to in ["../../alt", "alt", "hop/../../.."] {
+            std::fs::write(&common, format!("{to}\n")).unwrap();
+            std::fs::write(wt.join("sub/a"), "a").unwrap();
+            let got = p.check(&item, &HashSet::new());
+            if got.is_none() {
+                let _ = p.remove(&item);
+            }
+            // 지우기의 답과 따로 본다.
+            assert!(!ran.exists(), "{} {to}", boxed());
+            assert!(got.is_some(), "{} {to}", boxed());
+        }
+    }
+    let same = store.display().to_string();
+    for to in ["../../", "./../..", "../..\n\n", "", &same] {
+        std::fs::write(&common, to).unwrap();
+        refused(&wt);
+    }
+    std::fs::remove_file(&common).unwrap();
+    refused(&wt);
+    std::fs::write(entry.join("same"), "../..\n").unwrap();
+    symlink("same", &common).unwrap();
+    refused(&wt);
+    std::fs::remove_file(&common).unwrap();
+    std::fs::write(&common, "../..\n").unwrap();
+    let p = ports(&r, || true);
+    assert_eq!(p.check(&item, &HashSet::new()), None);
+    p.remove(&item).unwrap();
+    assert!(!wt.exists() && !ran.exists());
+}
+
 /// 샌드박스로 읽어야 하는데 못 읽으면 밖의 git 을 부르지 않는다.
 #[test]
 fn nothing_runs_outside_when_the_box_cannot_start() {

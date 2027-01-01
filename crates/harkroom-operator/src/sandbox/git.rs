@@ -7,7 +7,7 @@
 //! | 폴더의 `.git` | |
 //! |---|---|
 //! | 진짜 폴더 | 그 폴더를 묶는다 |
-//! | 파일 | `<본체>/.git/worktrees/<이름>` 을 가리키고, 그쪽도 이 폴더를 가리킬 때만 본체의 `.git` 을 함께 묶는다 |
+//! | 파일 | `<본체>/.git/worktrees/<이름>` 을 가리키고, 그쪽도 이 폴더를 가리키며 `commondir` 가 `git worktree add` 가 적은 그대로일 때만 본체의 `.git` 을 함께 묶는다 |
 //! | 링크 등 | 거절 |
 
 use std::ffi::{CString, OsStr, OsString};
@@ -239,6 +239,11 @@ pub fn find(dir: &Path) -> Result<Repo, GitError> {
             .and_then(|w| open_at(Some(&w), name, DIR))
             .map_err(|_| GitError::Refused)?;
         if join(&own, &read_path(&entry, "gitdir", b"")?) != root.join(".git") {
+            return Err(GitError::Refused);
+        }
+        // `git worktree add` 가 적는 글자 그대로만 받는다.
+        let common = read_path(&entry, "commondir", b"").map_err(|_| GitError::Refused)?;
+        if common.as_os_str() != "../.." {
             return Err(GitError::Refused);
         }
         return Ok(Repo {
