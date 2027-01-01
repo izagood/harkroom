@@ -29,13 +29,13 @@ const agentAt = (operatorId: string, mcpServers: string[]) => ({
 
 let auths: unknown[];
 /** `serverLogin` — 서버가 로그인을 맡는 기능이 켜졌나. 꺼진 서버는 길이 없어 404 다. `down` 이면 상태를 읽지 못한다. */
-function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpStatusEntry[]; serverLogin?: boolean | 'down' | (() => Promise<unknown>); uses?: string[] } = {}) {
+function setup(names: string[], local: unknown[], over: { remote?: OperatorMcpStatusEntry[]; serverLogin?: boolean | 'down' | (() => Promise<unknown>); uses?: string[]; refuse?: string } = {}) {
   auths = [];
   (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'operator_mcp_list') return { servers: local };
       if (cmd === 'operator_agents_list') return { communities: [{ baseUrl: BASE, registered: true, operatorId: 'op-mac', agents: {} }] };
-      if (cmd === 'operator_mcp_auth') { auths.push(args); return { authUrl: 'https://auth.example.com/authorize' }; }
+      if (cmd === 'operator_mcp_auth') { auths.push(args); if (over.refuse) throw over.refuse; return { authUrl: 'https://auth.example.com/authorize' }; }
       return {};
     },
   };
@@ -67,6 +67,20 @@ afterEach(() => {
 });
 
 describe('외부 도구 — 이 맥 칸', () => {
+  it.each([
+    ['ko', 'internal: server_login: jira 는 옮겼다', '로그인을 시작하지 못했다: 이 도구는 서버 로그인을 쓴다. 「서버 로그인 그만 쓰기」를 방금 눌렀으면 잠시 뒤 다시 한다.'],
+    ['en', 'internal: server_login: jira 는 옮겼다', 'could not start sign-in: this tool uses server sign-in. If you just chose “Stop using server sign-in”, try again in a moment.'],
+    ['ko', 'internal: 다른 까닭', '로그인을 시작하지 못했다: internal: 다른 까닭'],
+  ] as const)('오퍼레이터가 로그인 시작을 거절하면 까닭을 적는다 (%s, %s)', async (locale, refuse, text) => {
+    usePrefsStore.getState().setLocale(locale);
+    setup(['jira'], [JIRA], { refuse });
+    render(<McpServersSection />);
+    const button = await screen.findByTestId('agent-mcp-auth-start-jira');
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
+
   it.each([false, true])('jira 는 로그인이 없으면 「로그인 필요」와 [로그인] 을 보인다 (서버 로그인 기능 %s)', async (serverLogin) => {
     setup(['jira'], [JIRA], { serverLogin });
     render(<McpServersSection />);

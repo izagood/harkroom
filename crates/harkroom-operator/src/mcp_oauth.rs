@@ -38,6 +38,9 @@ fn internal(message: impl Into<String>) -> DaemonError {
     }
 }
 
+/// 서버 로그인으로 옮긴 도구라 거절했다는 표지. 앱이 이 글자로 가려 앱 언어로 적는다(`McpLocalAuth.tsx`).
+pub const SERVER_LOGIN: &str = "server_login";
+
 pub const FLOW_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn now_ms() -> f64 {
@@ -515,6 +518,8 @@ pub struct McpOAuth {
     on_token: std::sync::OnceLock<OnToken>,
     /// 참이면 그 이름은 갱신하지 않는다 — 서버 로그인으로 옮겼거나 옮겼는지 아직 모른다(`mcp_login_move`).
     held: std::sync::OnceLock<Held>,
+    /// 참이면 그 이름의 기기 로그인을 시작하지 않는다 — 서버 로그인으로 옮긴 것을 **안다**. 모르면 거짓이다.
+    moved: std::sync::OnceLock<Held>,
 }
 
 pub type Held = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -713,6 +718,7 @@ impl McpOAuth {
             current_client_id: None,
             on_token: std::sync::OnceLock::new(),
             held: std::sync::OnceLock::new(),
+            moved: std::sync::OnceLock::new(),
         }
     }
 
@@ -723,6 +729,19 @@ impl McpOAuth {
 
     pub fn set_held(&self, f: Held) {
         let _ = self.held.set(f);
+    }
+
+    pub fn set_moved(&self, f: Held) {
+        let _ = self.moved.set(f);
+    }
+
+    fn refuse_moved(&self, name: &str) -> Result<(), DaemonError> {
+        if self.moved.get().is_some_and(|f| f(name)) {
+            return Err(internal(format!(
+                "{SERVER_LOGIN}: {name} 은 서버 로그인을 쓴다 — 이 기기에서 따로 로그인하지 않는다"
+            )));
+        }
+        Ok(())
     }
 
     /// 이름마다 하나 — 갱신과 옮기기가 겹치지 않는다.
@@ -818,6 +837,7 @@ impl McpOAuth {
         client_id: Option<&str>,
         callback_port: Option<u16>,
     ) -> Result<Value, DaemonError> {
+        self.refuse_moved(name)?;
         self.close_flow(name);
         let a = agent();
         let as_meta = discover(&a, url).map_err(internal)?;
@@ -859,7 +879,13 @@ impl McpOAuth {
             stop: AtomicBool::new(false),
             state: Mutex::new(FlowState::Pending),
         });
-        self.flows().insert(name.into(), flow.clone());
+        {
+            // 공급자에 묻는 사이 옮겼을 수 있다. 옮기는 쪽은 먼저 알리고 흐름을 닫으므로(`Mover::tick`), 잠근 채 다시 보면
+            // 여기서 거절하거나 그쪽이 이 흐름을 닫는다.
+            let mut flows = self.flows();
+            self.refuse_moved(name)?;
+            flows.insert(name.into(), flow.clone());
+        }
         let ex = Exchange {
             name: name.into(),
             url: url.into(),
