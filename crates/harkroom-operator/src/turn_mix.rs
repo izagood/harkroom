@@ -142,6 +142,8 @@ impl TurnMix {
 struct Here {
     on: bool,
     mix: Option<TurnMix>,
+    /// 적을 자리를 찾기 전에 밖에서 시작한 턴이 있다.
+    missed: bool,
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -163,6 +165,13 @@ impl Here {
         // 그동안 밖에서 시작한 턴은 이 자리에 없다.
         found.lost.store(true, Ordering::Relaxed);
         self.mix = Some(found);
+    }
+
+    fn note(&mut self, req: &RunnerLinkRequest, res: &RunnerLinkResponse) {
+        match &self.mix {
+            Some(m) => m.note(req, res),
+            None => self.missed |= starts_open_turn(req, res),
+        }
     }
 
     fn mixed(&self, now: SystemTime) -> Option<bool> {
@@ -193,17 +202,23 @@ fn look(here: &Mutex<Here>, find: impl Fn() -> Option<Homes>) -> MutexGuard<'_, 
 static HERE: Mutex<Here> = Mutex::new(Here {
     on: false,
     mix: None,
+    missed: false,
 });
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn start(here: &Mutex<Here>, find: impl Fn() -> Option<Homes>) {
+    lock(here).on = true;
+    let h = look(here, find);
+    if let (Some(m), false) = (&h.mix, h.missed) {
+        // 이 프로세스가 놓친 턴은 아직 없다.
+        m.lost.store(false, Ordering::Relaxed);
+    }
+}
 
 /// 프로세스에 한 번.
 #[cfg(target_os = "linux")]
 pub fn enable() {
-    lock(&HERE).on = true;
-    let h = look(&HERE, crate::sandbox::home_and_books);
-    if let Some(m) = &h.mix {
-        // 이 프로세스가 놓친 턴은 아직 없다.
-        m.lost.store(false, Ordering::Relaxed);
-    }
+    start(&HERE, crate::sandbox::home_and_books);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -211,9 +226,7 @@ pub fn enable() {}
 
 /// 러너의 물음에 답한 뒤 부른다.
 pub fn note(req: &RunnerLinkRequest, res: &RunnerLinkResponse) {
-    if let Some(m) = &lock(&HERE).mix {
-        m.note(req, res);
-    }
+    lock(&HERE).note(req, res);
 }
 
 /// 박동에 싣는 값. `None` 은 모름이다.
@@ -379,6 +392,7 @@ mod tests {
         let here = Mutex::new(Here {
             on: true,
             mix: None,
+            missed: false,
         });
         assert_eq!(look(&here, || None).mixed(now()), Some(false));
         // `HOME` 으로 찾았고 거기에 장부가 없다 — 도우미는 다른 홈을 보고 있을 수 있다.
@@ -404,6 +418,7 @@ mod tests {
         let here = Mutex::new(Here {
             on: true,
             mix: None,
+            missed: false,
         });
         let (asked, asking) = std::sync::mpsc::channel();
         let (answer, answered) = std::sync::mpsc::channel::<()>();
@@ -427,5 +442,28 @@ mod tests {
         lock(&here).put(at(&d.join("late"), false));
         assert!(!lock(&here).seeking());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 처음 찾는 동안 시작한 턴은 적지 못했으니 모름이다. 그런 턴이 없으면 섞이지 않음이다.
+    #[test]
+    fn a_turn_started_during_the_first_lookup_is_not_forgotten() {
+        for (turn, want) in [(true, None), (false, Some(false))] {
+            let (d, m) = fresh("first");
+            mark(&m.boxed).unwrap();
+            let here = Mutex::new(Here {
+                on: false,
+                mix: None,
+                missed: false,
+            });
+            start(&here, || {
+                if turn {
+                    let req = ask(TURN_SLOTS_PATH, json!({"key": "a"}));
+                    lock(&here).note(&req, &reply(200));
+                }
+                Some(at(&d, true))
+            });
+            assert_eq!(lock(&here).mixed(SystemTime::now()), want);
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
