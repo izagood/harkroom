@@ -677,8 +677,10 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
   commit;
   ```
 
-  마지막 줄은 표 단위 SELECT 나 `pg_read_all_data` 가 이미 있으면 필요 없다. 화면은 읽기 역할로 읽으므로 읽기 역할에도 네 표의
-  SELECT 가 있어야 한다.
+  마지막 줄은 표 단위 SELECT 나 `pg_read_all_data` 가 이미 있으면 필요 없다. 화면은 읽기 역할로 읽으므로 읽기 역할에도 네 표와
+  `secret_access_log` 의 SELECT 가 있어야 한다.
+- **「토큰 기록이 없는 턴」**: 끝난 턴 가운데 그 키를 받은 적이 있는데(`secret_access_log` 의 `granted`) 토큰 기록이 오지 않은 턴의 수다.
+  저장하지 않고 화면을 열 때마다 센다. 키를 받기 전에 막힌 턴은 세지 않는다. 키 연결이 다른 비밀을 가리키게 바꾸면 그 전 턴은 빠진다.
 - **채우기**: 턴 끝 토큰 기록(`measure_event`)을 30초마다 접어 넣는다. 화면에는 1~2분 늦게 보인다. 처음 켜지면 90일 전부터 여섯 시간씩
   나눠 채운다. 그때 이미 지워진 키 연결의 기록은 주인을 확인할 수 없어 채우지 않는다. 어디까지 왔는지는 `select upto from key_usage_cursor;`.
   턴의 임대가 끝나고 하루 안에 온 기록만 센다.
