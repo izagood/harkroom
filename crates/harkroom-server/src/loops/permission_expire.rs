@@ -221,9 +221,35 @@ async fn stale_ask_follow_up(pool: &PgPool, r: &StaleAsk) -> Result<(), sqlx::Er
     Ok(())
 }
 
+/// 카드 글이 지워졌는데 다른 스레드의 같은 요청 줄이 아직 열려 있는 요청의 카드.
+const DELETED_SHARED_SQL: &str = "select c.id::text from permission_request p join message c on c.id = p.card_message_id \
+  where p.status = 'pending' and c.deleted_at is not null \
+    and exists (select 1 from message m where m.meta->'ask'->>'mirrorOf' = c.id::text and m.deleted_at is null \
+          and m.meta->'permissionMirror'->>'sameRequest' = 'true' \
+          and m.meta->'ask'->>'answeredWith' is null and m.meta->'ask'->>'closedAt' is null) \
+  limit $1";
+
+/// 지운 카드를 기다리는 다른 스레드의 줄을 닫고 그 스레드를 깨운다 — 요청의 시한을 기다리지 않는다. 지우기 길의 역할은 글 `meta` 를
+/// 고치지 못하므로 그 권한이 있는 이 루프가 한다.
+pub async fn close_lines_of_deleted_cards(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let cards: Vec<String> = sqlx::query_scalar(DELETED_SHARED_SQL)
+        .bind(PERMISSION_EXPIRE_BATCH)
+        .fetch_all(pool)
+        .await?;
+    for card in &cards {
+        let mut tx = pool.begin().await?;
+        sync_ask_mirrors(&mut tx, LABEL, card).await?;
+        tx.commit().await?;
+    }
+    Ok(cards.len())
+}
+
 /// TS `sweep` — 묶음이 꽉 차는 동안 이어 돈다. 만료한 수(권한 요청 + 나이로 닫은 선택 카드).
 pub async fn sweep(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let mut n = 0;
+    if let Err(e) = close_lines_of_deleted_cards(pool).await {
+        eprintln!("{LABEL}: lines of deleted cards not closed: {e}");
+    }
     loop {
         let expired = expire_permission_requests(pool, None).await?.len();
         n += expired;

@@ -55,7 +55,7 @@ impl SecretBytes {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-    #[cfg(test)]
+    /// 이미 연 봉투에서 떼어 낸 값(키의 추가 설정)을 같은 그릇에 담는다.
     pub(crate) fn from_vec(v: Vec<u8>) -> Self {
         Self(Zeroizing::new(v))
     }
@@ -79,6 +79,8 @@ pub(crate) struct SecretAad<'a> {
 pub(crate) enum SecretKind {
     Text,
     File,
+    /// 커스텀 키 줄의 추가 env(`exec_key_link.env`) — 키 값과 같은 비밀 id 에 묶되 봉투를 서로 바꿔 끼우지 못하게 용도를 가른다.
+    ExecEnv,
 }
 
 /// 서버가 맡는 MCP 로그인 값의 용도 — 용도마다 AAD 가 달라 한 칸의 값을 다른 칸으로 옮겨도 열리지 않는다.
@@ -144,6 +146,7 @@ impl SecretKind {
         match self {
             Self::Text => "text",
             Self::File => "file",
+            Self::ExecEnv => "exec_env",
         }
     }
 }
@@ -536,6 +539,20 @@ fn decode_exact<const N: usize>(s: &str) -> Option<Zeroizing<[u8; N]>> {
     let mut out = Zeroizing::new([0u8; N]);
     out.copy_from_slice(&v);
     Some(out)
+}
+
+/// 시험용 키링 — 키 하나(0..31).
+#[cfg(test)]
+pub(crate) fn test_ring() -> SecretKeyring {
+    let mut key = MasterKey::zeroed();
+    for (i, b) in key.0.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    SecretKeyring::new(LoadedSecretKeys {
+        keys: vec![("k1".to_owned(), key)],
+        active_kid: "k1".to_owned(),
+    })
+    .expect("test ring")
 }
 
 #[cfg(test)]

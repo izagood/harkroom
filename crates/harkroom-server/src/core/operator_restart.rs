@@ -9,7 +9,7 @@
 //! → `agent.restart` → 보내는 사이 꺼졌거나 기기가 빠졌으면 다시 거두기 → 하나도 못 보내면 409 `operator_offline` → 감사 → 202 `{ operatorId, operatorIds }`.
 use super::operator::OperatorCore;
 use super::operator_assign::DEFINITION_SQL;
-use crate::auth::Auth;
+use crate::auth::{Account, Auth};
 use crate::directory::{internal, json_err, json_ok};
 use crate::lists::is_zod_uuid;
 use crate::perm::{Target, TargetKind, require_cap};
@@ -81,11 +81,7 @@ pub async fn restart(
         return disabled_first();
     }
     if stopped {
-        return json_err(
-            StatusCode::CONFLICT,
-            "stopped",
-            "멈춰 둔 에이전트다 — 먼저 실행(되돌리기)을 누른다",
-        );
+        return stopped_first();
     }
     let pick = picked_operator(parts.uri.query());
     if pick == Pick::Bad {
@@ -95,6 +91,37 @@ pub async fn restart(
             "operatorId: invalid",
         );
     }
+    // 정의 보내기부터 감사까지 한 일이다 — 요청이 끊겨도 보낸 것을 거두는 데까지 간다.
+    let ip = ip_of(&parts, &core.trust);
+    let job = send_and_record(core, agent_id, handle, me, ip, pick);
+    super::agent_disable::detached(job)
+        .await
+        .unwrap_or_else(|| {
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error",
+            )
+        })
+}
+
+fn stopped_first() -> Response {
+    json_err(
+        StatusCode::CONFLICT,
+        "stopped",
+        "멈춰 둔 에이전트다 — 먼저 실행(되돌리기)을 누른다",
+    )
+}
+
+/// 고른 기기에 정의와 `agent.restart` 를 보내고([`send_restart`]), 그 사이 꺼졌거나 빠졌으면 거두고, 감사를 남긴다.
+async fn send_and_record(
+    core: Arc<OperatorCore>,
+    agent_id: String,
+    handle: String,
+    me: Account,
+    ip: Option<String>,
+    pick: Pick,
+) -> Response {
     let (asked, mut sent_to) = match db!(send_restart(&core, &agent_id, &pick).await) {
         Sent::NotAssigned => {
             return json_err(
@@ -121,6 +148,10 @@ pub async fn restart(
     }
     sent_to.retain(|op| !gone.contains(op));
     if gone.len() == asked.len() {
+        // 보내는 사이 쉬게 했으면 처음부터 쉬던 에이전트와 같은 답을 준다.
+        if db!(super::operator_assign::held_back(&core.pool, &agent_id).await) {
+            return stopped_first();
+        }
         return not_allowed_device();
     }
     let Some(op) = sent_to.first().cloned() else {
@@ -137,7 +168,7 @@ pub async fn restart(
             actor_id: Some(&me.id),
             actor_handle: Some(&me.handle),
             target: Some(&agent_id),
-            ip: ip_of(&parts, &core.trust).as_deref(),
+            ip: ip.as_deref(),
             detail: json!({ "handle": handle, "operatorId": op, "operatorIds": sent_to }),
         },
     )
@@ -165,31 +196,32 @@ enum Sent {
 async fn send_restart(core: &OperatorCore, agent_id: &str, pick: &Pick) -> sqlx::Result<Sent> {
     super::agent_disable::in_order(async {
         // MO5 — 배정 기기(맨 앞)와, 문지기 켬이면 허용 표에 유효한 기기. `?operatorId=` 로 그중 하나만 고를 수 있다.
-        let devices = super::gate_shadow::devices_for(&core.pool, agent_id).await?;
+        let devices = super::gate_shadow::targets_in_turn(&core.pool, agent_id).await?;
         if devices.is_empty() {
             return Ok(Sent::NotAssigned);
         }
-        let targets: Vec<(usize, String)> = devices
+        let targets: Vec<(String, bool)> = devices
             .into_iter()
-            .enumerate()
-            .filter(|(_, d)| !matches!(pick, Pick::One(op) if op != d))
+            .filter(|(d, _)| !matches!(pick, Pick::One(op) if op != d))
             .collect();
         if targets.is_empty() {
             return Ok(Sent::NotAllowed);
         }
         // 새 정의를 먼저 보낸다 — 오퍼레이터는 마지막으로 받은 정의로 다시 띄운다(TS 주석).
+        let mut tx = super::agent_disable::read_tx(&core.pool).await?;
         let definition: Option<String> = sqlx::query_scalar(DEFINITION_SQL)
             .bind(agent_id)
-            .fetch_optional(&core.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let definition =
             definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
         let mut frames = Vec::with_capacity(targets.len());
-        for (i, op) in targets {
+        for (op, extra) in targets {
             let frame = match &definition {
                 Some(def) => {
-                    let def = super::operator_assign::mark_pool(def.clone(), i > 0);
-                    let def = super::device_allow::with_line_pools(def, agent_id, &op).await;
+                    let def = super::operator_assign::mark_pool(def.clone(), extra);
+                    let def = super::device_allow::with_line_pools(def, agent_id, &op).await?;
                     Some(super::agent_disable::assign_frame(agent_id, &def))
                 }
                 None => None,

@@ -48,8 +48,8 @@
 //! 필요해 이 모듈에서 정하지 않는다.
 use super::{GateResult, run_gated};
 use crate::core::audience::audience_for;
-use crate::core::failure_call;
 use crate::core::msg_post::{Origin, Outcome, PostBody, PostState, gate_sql, post_in_tx};
+use crate::core::{automation_speaker, failure_call};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -148,6 +148,19 @@ pub const DUE_SQL: &str = "select r.id::text, r.automation_id::text, r.trigger_k
      order by r.created_at limit 1 \
      for update of r skip locked";
 
+/// [`DUE_SQL`] 에 글쓴이 칸을 더한 것 — 본문과 같은 순간의 값이어야 한다. 칸의 권한이 없으면 늘 주인이다.
+fn due_sql() -> String {
+    let speaker = match automation_speaker::sweeps() {
+        true => "a.speaker_id::text",
+        false => "null::text",
+    };
+    DUE_SQL.replacen(
+        "a.deleted_at is not null",
+        &format!("a.deleted_at is not null, {speaker}"),
+        1,
+    )
+}
+
 const FINISH_SQL: &str = "update automation_run set status = $2, error = $3, message_id = $4::uuid, finished_at = now() where id = $1::uuid";
 
 /// TS `pauseForRefusal` 의 update 그대로.
@@ -177,6 +190,7 @@ type DueRow = (
     String,
     String,
     bool,
+    Option<String>,
 );
 
 /// 한 건 처리의 결과.
@@ -358,7 +372,7 @@ pub async fn deliver_one(
     now_ms: i64,
 ) -> Result<Delivered, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let row: Option<DueRow> = sqlx::query_as(DUE_SQL)
+    let row: Option<DueRow> = sqlx::query_as(sqlx::AssertSqlSafe(due_sql()))
         .bind(&*skip)
         .fetch_optional(&mut *tx)
         .await?;
@@ -375,6 +389,7 @@ pub async fn deliver_one(
         name,
         body,
         deleted,
+        speaker,
     )) = row
     else {
         tx.commit().await?;
@@ -393,7 +408,17 @@ pub async fn deliver_one(
         tx.commit().await?;
         return Ok(Delivered::Failed("expired".into()));
     }
-    if let Some(code) = refuse_reason(&mut tx, &owner, &channel).await? {
+    let mut refused = refuse_reason(&mut tx, &owner, &channel).await?;
+    // 에이전트 이름으로 내는 글은 주인과 그 에이전트가 모두 그 채널에 쓸 수 있어야 한다.
+    if let (None, Some(agent)) = (refused, &speaker) {
+        refused = match automation_speaker::refuse(&mut tx, agent, &owner).await? {
+            None => refuse_reason(&mut tx, agent, &channel)
+                .await?
+                .map(|_| "speaker_forbidden"),
+            some => some,
+        };
+    }
+    if let Some(code) = refused {
         finish(&mut tx, &id, "failed", Some(code), None).await?;
         pause_for_refusal(&mut tx, &automation_id, code).await?;
         tx.commit().await?;
@@ -425,7 +450,7 @@ pub async fn deliver_one(
     }
 
     let kind: Option<String> = sqlx::query_scalar("select kind from account where id = $1::uuid")
-        .bind(&owner)
+        .bind(speaker.as_ref().unwrap_or(&owner))
         .fetch_optional(&mut *tx)
         .await?;
     let ch_kind: Option<String> =
@@ -439,6 +464,9 @@ pub async fn deliver_one(
     if let Some(by) = &initiated_by {
         auto["initiatedBy"] = Value::String(by.clone());
     }
+    if speaker.is_some() {
+        auto["ownerId"] = Value::String(owner.clone());
+    }
     let mut meta = Map::new();
     meta.insert("automation".into(), auto);
     let origin = Origin {
@@ -446,6 +474,7 @@ pub async fn deliver_one(
         meta,
         // TS sweeper 는 서비스 `postMessage` 를 바로 부른다 — 라우트 몫(카드 고르기·카드 닫기)은 없다.
         service_call: true,
+        calls_as: speaker.as_ref().map(|_| owner.as_str()),
         ..Origin::default()
     };
     let input = PostBody {
@@ -458,7 +487,7 @@ pub async fn deliver_one(
     let out = post_in_tx(
         st,
         &channel,
-        &owner,
+        speaker.as_ref().unwrap_or(&owner),
         kind.as_deref() == Some("agent"),
         &input,
         Some(&key),
@@ -498,7 +527,8 @@ pub async fn deliver_one(
         let root = thread_root.as_deref().unwrap_or(&msg);
         failure_call::posted(&mut tx, &automation_id, &payload, root).await?;
     }
-    crate::core::automation_work::note(&mut tx, &id, &msg, &body, &channel).await;
+    crate::core::automation_work::note(&mut tx, &id, &msg, &body, &channel, speaker.as_deref())
+        .await;
     sqlx::query("update automation set consecutive_failures = 0 where id = $1::uuid")
         .bind(&automation_id)
         .execute(&mut *tx)

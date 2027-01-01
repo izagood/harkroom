@@ -13,6 +13,7 @@ use super::respond::text_result;
 use super::tools::err;
 use crate::auth::Account;
 use crate::core::a2ui_check;
+use crate::core::a2ui_hint;
 use crate::core::audience::audience_for;
 use crate::core::cause_link;
 use crate::core::delegate_write;
@@ -103,42 +104,66 @@ fn parse(args: &Value) -> Option<Args> {
 const UI_STRING_MAX_BYTES: usize = 4 * a2ui_check::UI_MAX_BYTES;
 
 /// `message.post` 의 `ui`(R1b-2). 없거나 `null` 이면 없음. 객체면 그대로, 문자열이면 **길이를 먼저 재고** 파싱한다.
-/// 그다음 크기 → 스키마 → 구조([`a2ui_check::check_ui`]). 거절은 code·id 만 싣는다 — `ui` 원문은 오류·로그에 싣지 않는다(②).
+/// 그다음 크기 → 스키마 → 구조([`a2ui_check::check_ui`]). 거절은 code·id·틀린 자리만 싣는다 — `ui` 원문은 오류·로그에 싣지 않는다(②).
 fn ui_arg(args: &Value) -> Result<Option<Value>, String> {
     let v = match args.get("ui") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(s)) => {
             if s.len() > UI_STRING_MAX_BYTES {
-                return Err(ui_err(&a2ui_check::UiReject {
-                    code: "too_large",
-                    id: None,
-                }));
+                return Err(ui_err(
+                    &a2ui_check::UiReject {
+                        code: "too_large",
+                        id: None,
+                    },
+                    None,
+                ));
             }
-            serde_json::from_str::<Value>(s).map_err(|_| {
+            // serde 의 오류 글에는 걸린 자리와 바라는 글자만 있고 원문은 없다.
+            serde_json::from_str::<Value>(s).map_err(|e| {
                 err(
                     "ui_invalid",
-                    "ui 는 A2UI 메시지 배열(JSON)이어야 한다 — 문자열이면 JSON 으로 읽히지 않는다",
+                    &format!(
+                        "ui 문자열이 JSON 으로 읽히지 않는다({e}, 전체 {} 바이트) — 괄호의 짝을 맞추거나, 문자열로 싸지 말고 배열 그대로 보내라",
+                        s.len()
+                    ),
                 )
             })?
         }
         Some(v) => v.clone(),
     };
+    // 받은 것의 크기를 먼저 본다 — 상한을 넘으면 펴지 않는다.
+    a2ui_check::check_size(&v).map_err(|r| ui_err(&r, None))?;
+    // 컴포넌트를 겹쳐 적었으면 편 것을 보고 싣는다 — 아래 검사는 편 것 전체를 처음부터 본다.
+    let v = a2ui_hint::flatten_nested(&v).unwrap_or(v);
     // 체크 목록(카탈로그 v5)은 스위치가 켜져 있을 때만 받는다 — 꺼져 있으면 검증기가 알든 모르든 여기서 거절한다.
     if crate::core::ui_check::has_checklist(&v) && !crate::core::ui_check::switch_on() {
-        return Err(ui_err(&a2ui_check::UiReject {
-            code: "unsupported",
-            id: None,
-        }));
+        return Err(ui_err(
+            &a2ui_check::UiReject {
+                code: "unsupported",
+                id: None,
+            },
+            None,
+        ));
     }
-    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| ui_err(&r))?;
+    a2ui_check::check_ui_for(&v, a2ui_check::UiUse::Agent).map_err(|r| {
+        let hint = match r.code {
+            "schema" => a2ui_hint::schema_hint(&v),
+            "no_root" => Some("one component must have the id \"root\"".to_owned()),
+            _ => None,
+        };
+        ui_err(&r, hint.as_deref())
+    })?;
     Ok(Some(v))
 }
 
-/// `ui` 거절 오류 — `ui_invalid` 에 거절 낱말(`reason`)과 걸린 컴포넌트 id 만 싣는다.
-fn ui_err(r: &a2ui_check::UiReject) -> String {
+/// `ui` 거절 오류 — `ui_invalid` 에 거절 낱말(`reason`)·걸린 컴포넌트 id·틀린 자리(`hint`)만 싣는다.
+fn ui_err(r: &a2ui_check::UiReject, hint: Option<&str>) -> String {
     let mut msg = format!("ui 를 받지 않았다: {}", r.code);
     if let Some(id) = &r.id {
         msg.push_str(&format!(" (component {id})"));
+    }
+    if let Some(hint) = hint {
+        msg.push_str(&format!(" — {hint}"));
     }
     text_result(&format!(
         "{{\"error\":{{\"code\":\"ui_invalid\",\"reason\":{},\"message\":{}}}}}",
@@ -584,6 +609,7 @@ const RUST_FAILURE_CODES: &[&str] = &[
     "folder_trust",
     "slow_start",
     "canceled",
+    crate::core::quota_wait::RATE_LIMITED_CODE,
 ];
 
 /// 사람이 그 터미널에서 한 번 답하면 풀리는 턴 시작 관문 — 차례 주인(`awaitingAccountId`)·🙋 를 받는다.
@@ -674,6 +700,64 @@ fn wants_credential(f: &FailArgs, keep_code: bool) -> bool {
 fn put_credential(meta: &mut Map<String, Value>, credential: &str) {
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         failure.insert("credentialId".into(), Value::String(credential.into()));
+    }
+}
+
+/// 이 스레드의 턴이 모델과 연결의 짝 때문에 막히나 — (연결 줄 id, 연결 이름, 모델). 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+async fn model_mismatch(
+    w: &sqlx::PgPool,
+    agent: &str,
+    root: &str,
+    channel: &str,
+) -> Option<(String, String, crate::core::model_pair::Misfit)> {
+    let read = async {
+        let Some((id, m)) = crate::core::cred_tier::mismatch_now(w, agent, root, channel).await?
+        else {
+            return Ok(None);
+        };
+        let name: Option<String> =
+            sqlx::query_scalar("select name from exec_credential where id = $1::uuid")
+                .bind(&id)
+                .fetch_optional(w)
+                .await?;
+        Ok::<_, sqlx::Error>(name.map(|n| (id, n, m)))
+    };
+    read.await.unwrap_or_else(|e| {
+        eprintln!(
+            "message.fail: model mismatch read failed ({})",
+            crate::db_trace::kind(&e)
+        );
+        None
+    })
+}
+
+/// 실패 카드가 제 언어로 그릴 재료. `from` 은 고칠 곳이다. `holdsTier` 는 책임자가 아닌 사람이 고른 스레드 모델이라 다음 단계로 넘기지
+/// 않은 것일 때만 있다.
+fn put_model_mismatch(
+    meta: &mut Map<String, Value>,
+    connection: &str,
+    m: &crate::core::model_pair::Misfit,
+) {
+    use crate::core::{cred_line::plain_label, model_pair::From};
+    if let Some(Value::Object(failure)) = meta.get_mut("failure") {
+        let mut v = serde_json::json!({
+            "connection": plain_label(connection),
+            "from": match m.from {
+                // 앱이 아는 말은 `key` 다.
+                From::Line => "key",
+                From::Thread => "thread",
+                From::Agent => "agent",
+                From::Missing => "missing",
+            },
+        });
+        // 고르지 않은 연결에는 적을 모델 이름이 없다.
+        if m.from != From::Missing {
+            v["model"] = Value::String(plain_label(&m.model));
+        }
+        if m.holds_tier {
+            v["holdsTier"] = Value::Bool(true);
+        }
+        failure.insert("modelMismatch".into(), v);
     }
 }
 
@@ -833,7 +917,26 @@ pub async fn answer_fail(
     turn: Option<&str>,
     operator: bool,
 ) -> Option<String> {
-    let f = parse_fail(args)?;
+    let mut f = parse_fail(args)?;
+    // 멈춘 부름이 뒤늦게 429 로 접으면 예약을 세우지 않는다 — 사람이 멈춘 일이 다시 깨어난다. 「멈춤」 글로 닫는다.
+    if f.code == Some(crate::core::quota_wait::RATE_LIMITED_CODE)
+        && let Some(root) = &f.args.post.thread_root
+        && crate::core::stop_record::stopped(
+            &st.write,
+            &me.id,
+            &f.args.channel,
+            root,
+            f.mention_id.as_deref().or(cause),
+        )
+        .await
+    {
+        f.code = Some("canceled");
+        f.retryable = true;
+        f.what = None;
+        f.reason = None;
+        f.wait_until_ms = None;
+        f.args.post.body = crate::core::quota_wait::STOPPED_BODY.to_owned();
+    }
     let keep_code = match f.code {
         Some("thread_model_rejected") => match &f.args.post.thread_root {
             None => false,
@@ -859,6 +962,8 @@ pub async fn answer_fail(
                 .await
             }
         },
+        // 429 로 접은 부름 — 표지는 대기 줄을 고르는 데만 쓰고 글에는 싣지 않는다(대기 줄을 못 세우면 보통 실패다).
+        Some(crate::core::quota_wait::RATE_LIMITED_CODE) => false,
         _ => true,
     };
     // TS: `account_gate` 의 차례 주인은 서버가 정한다 — 그 턴을 띄운 멘션(`mentionId`, 없으면 원인 헤더)이 이 에이전트를 실제로
@@ -888,6 +993,18 @@ pub async fn answer_fail(
     {
         put_credential(&mut meta, &c);
     }
+    // 모델과 맞는 연결이 없어 띄우지 않은 턴 — 러너는 고정 코드만 알므로 모델·연결 이름과 고칠 곳은 여기서 적는다.
+    if keep_code
+        && operator
+        && f.code == Some("provider_lane")
+        && f.lane_code == Some("combo_unusable")
+        && let Some(root) = f.args.post.thread_root.clone()
+        && let Some((id, name, m)) = model_mismatch(&st.write, &me.id, &root, &f.args.channel).await
+    {
+        f.args.post.body = crate::core::model_pair::fail_body(&name, &m);
+        put_credential(&mut meta, &id);
+        put_model_mismatch(&mut meta, &name, &m);
+    }
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리
     // 주인을 깨울 때만 쓴다. 멈춤 표지는 떼기 전의 것으로 본다.
@@ -899,7 +1016,7 @@ pub async fn answer_fail(
         .map(str::to_owned)
         .or_else(|| f.mention_id.clone().filter(|_| turn.is_none()))
         .filter(|_| operator);
-    // s245 W-B — 기다리면 풀리는 실패(키 하루 상한·풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
+    // s245 W-B — 기다리면 풀리는 실패(풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
     // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
     // 방식은 글 작성자(인증된 계정)로 읽는다 — 시험이 열린 동안 시험 계정에게만 시험 값이 보인다(`switches::read_traced`).
@@ -912,7 +1029,8 @@ pub async fn answer_fail(
         .filter(|_| me.kind == "agent" && wait_mode != crate::core::quota_wait::Switch::Off);
     let wait = wait_root.clone().and_then(|root| {
         crate::core::quota_wait::classify(
-            f.code.filter(|_| keep_code),
+            f.code
+                .filter(|c| keep_code || *c == crate::core::quota_wait::RATE_LIMITED_CODE),
             f.lane_code,
             f.wait_until_ms,
         )
@@ -937,6 +1055,54 @@ pub async fn answer_fail(
         None => None,
     };
     let channel = f.args.channel.clone();
+    // 429 로 접은 부름 — 줄과 예약을 먼저 세우고, 섰을 때만 기다린다고 답한다. 러너는 이 답을 받은 뒤에야 읽음 처리하고 허가를 놓는다.
+    // 못 세웠으면 아래로 내려가 보통 실패 글로 의무를 닫는다(조용히 사라지지 않게).
+    let mut wait = wait;
+    let mut line_failed = false;
+    if f.code == Some(crate::core::quota_wait::RATE_LIMITED_CODE) {
+        use crate::core::quota_wait::{self, Handled, Scheduled, on_event, schedule_line};
+        // 기다림이 꺼져 있거나(그림자 포함) 스레드 밖이다 — 글을 세우지 않는다. 러너는 허가가 끝날 때까지 스스로 다시 한다.
+        let Some((w, root)) = wait.clone() else {
+            return Some(err("wait_off", "quota wait is off"));
+        };
+        match channel_visible(&st.read, &me.id, &channel).await {
+            Ok(true) => {}
+            Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
+            Err(_) => return None,
+        }
+        let note = |h| {
+            crate::core::measure::record(on_event(&me.id, &channel, &root, Some(w), h, wait_trial));
+        };
+        match schedule_line(st, &channel, &root, &me.id, w, wait_cause.as_deref()).await {
+            Ok(Scheduled::Posted(row)) => {
+                note(Handled::LineOnly);
+                // 오래 이어졌다 — 대기는 그대로 두고 사람에게 한 번 알린다. 알림이 막혀도 줄은 섰으므로 기다린다는 답을 낸다.
+                if quota_wait::retry_of(&row) == Some(quota_wait::RATE_LIMIT_TELL_AT) {
+                    match quota_wait::tell_rate_limit(st, &channel, &root, &me.id).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            eprintln!("message.fail: rate limit note for {root} not posted")
+                        }
+                        Err(e) => eprintln!("message.fail: rate limit note for {root} failed: {e}"),
+                    }
+                }
+                return Some(waiting_result(false));
+            }
+            Ok(Scheduled::AlreadyWaiting) => {
+                note(Handled::AlreadyWaiting);
+                return Some(waiting_result(true));
+            }
+            Ok(Scheduled::NotPosted) => line_failed = true,
+            Err(e) => {
+                eprintln!("message.fail: rate limit wait line for {root} failed: {e}");
+                line_failed = true;
+            }
+        }
+        if line_failed {
+            note(Handled::LineFailed);
+            wait = None;
+        }
+    }
     // 자격② 나머지 — 「대기 줄만」이 켜져 있으면 대기 줄을 먼저 세우고, **새로 섰을 때만** 실패 글을 건너뛴다. 도구 답은 그 대기 줄이다
     // (러너는 답의 글 id·seq 를 읽는다). 이미 걸려 있었거나 줄을 못 세웠으면 아래 지금 길로 간다 — 실패 글이 그대로 선다.
     let (line_only, line_only_trial) = crate::core::quota_wait::line_only_for(Some(&me.id));
@@ -1000,6 +1166,7 @@ pub async fn answer_fail(
     // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
     // 켜진 길은 글이 선 실패마다 판정 한 줄을 남긴다(`quota.wait`) — 기다림이 아닌 실패가 지금처럼 닫혔는지도 여기서 보인다.
     if wait_mode == crate::core::quota_wait::Switch::On
+        && !line_failed
         && let Some(root) = wait_root
         && !is_error_result(&out)
     {
@@ -1020,6 +1187,12 @@ pub async fn answer_fail(
         crate::core::measure::record(on_event(&me.id, &channel, &root, w, handled, wait_trial));
     }
     Some(out)
+}
+
+/// 429 로 접은 부름의 답 — 대기 줄이 섰다(`already` 면 이미 걸려 있던 줄에 기댄다).
+fn waiting_result(already: bool) -> String {
+    let text = serde_json::json!({ "waiting": true, "already": already }).to_string();
+    serde_json::json!({ "content": [{ "type": "text", "text": text }] }).to_string()
 }
 
 /// 도구 답이 거절(`{"error":{…}}`)인가 — [`err`] 가 지은 꼴.
@@ -1235,6 +1408,7 @@ async fn post_service(
     let origin = Origin {
         wake_origin: None,
         human_session: false,
+        calls_as: None,
         lane_cause: None,
         ui: None,
         plan_auto_stamp: None,
@@ -1612,6 +1786,7 @@ async fn post_full(
     let origin = Origin {
         wake_origin: None,
         human_session: false,
+        calls_as: None,
         lane_cause: None,
         ui: a.ui.clone(),
         plan_auto_stamp: None,
@@ -2454,11 +2629,10 @@ pub async fn answer_call(
         // 러너를 반납한 풀 에이전트는 접속 줄이 없어도 부를 수 있다(부름 → 깨움 → 러너 빌림). 못 읽으면 예전처럼 접속한 대상만 부른다.
         let offline = super::delegate_gate::offline_of(&all, &online);
         if !offline.is_empty() {
-            let rows: Vec<(String, String)> = sqlx::query_as(super::delegate_gate::ASSIGNED_SQL)
-                .bind(&offline)
-                .fetch_all(&mut *conn)
-                .await
-                .unwrap_or_default();
+            // 쥔 읽기 연결을 놓고 읽는다 — 기기 셈은 다른 연결을 빌리므로, 쥔 채로 기다리면 읽기 연결이 묶이고 닿는 대상도 거절된다.
+            drop(conn);
+            let rows = super::delegate_gate::wake_devices(&st.read, &offline).await;
+            conn = st.read.acquire().await.ok()?;
             let hub = crate::core::operator_hub::process_hub();
             online.extend(super::delegate_gate::pool_wakeable(hub.as_ref(), rows));
         }
@@ -3479,7 +3653,7 @@ mod tests {
         );
     }
 
-    /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id 만 싣는다(원문을 되돌리지 않는다).
+    /// R1b-2 — `message.post` 의 `ui`: 없음·null·객체·문자열을 받고, 거절은 code·id·틀린 자리만 싣는다(원문을 되돌리지 않는다).
     #[test]
     fn ui_arg_accepts_and_refuses_without_echo() {
         let cases: Value = serde_json::from_str(include_str!(
@@ -3530,6 +3704,37 @@ mod tests {
         bad[1]["updateComponents"]["components"][0]["html"] = json!(secret);
         let e = reason(ui_arg(&json!({ "ui": bad })));
         assert_eq!(e["reason"], "schema");
+        let told = e["message"].as_str().unwrap();
+        assert!(
+            told.contains("ui[1].updateComponents.components[0]") && !told.contains(secret),
+            "{told}"
+        );
+        // 문자열이 깨졌으면 어디서 깨졌는지만 말한다.
+        let mut cut = good
+            .to_string()
+            .replace("\"root\"", &format!("\"{secret}\""));
+        cut.pop();
+        let e = reason(ui_arg(&json!({ "ui": cut })));
+        let told = e["message"].as_str().unwrap();
+        assert!(told.contains("column") && !told.contains(secret), "{told}");
+        // 겹쳐 적은 컴포넌트는 펴서 받는다.
+        let mut inline = good.clone();
+        inline[1]["updateComponents"]["components"] = json!([
+            {"id": "root", "component": "Column", "children": [{"component": "Text", "text": "x"}]}
+        ]);
+        let got = ui_arg(&json!({ "ui": inline })).unwrap().unwrap();
+        assert_eq!(
+            got[1]["updateComponents"]["components"][0]["children"],
+            json!(["auto-1"])
+        );
+        // 겹쳐 적은 것도 펴기 전에 크기로 거절한다. 펴면 `duplicate_id` 가 될 것이 `too_large` 로 끝난다.
+        let mut wide = inline.clone();
+        let twins = vec![json!({"id": "root", "component": "Text", "text": "x"}); 2_000];
+        wide[1]["updateComponents"]["components"][0]["children"] = json!(twins);
+        assert!(wide.to_string().len() > a2ui_check::UI_MAX_BYTES);
+        for ui in [json!(wide.to_string()), wide] {
+            assert_eq!(reason(ui_arg(&json!({ "ui": ui })))["reason"], "too_large");
+        }
         // R5 카드 B(Q1, security 712d9104): `answer` 입구(에이전트 층)는 서버 층 컴포넌트를 `unsupported` 로 거절한다.
         let server = crate::core::card_ui::project_card_ui(
             &json!({ "kind": "ask", "ask": { "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }], "to": { "kind": "human" } } }),

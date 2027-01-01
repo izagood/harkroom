@@ -325,6 +325,10 @@ credential_scope = 'personal'  ⟺  invoke_scope = 'owner'
 에이전트의 메모리·세션 기록·워크스페이스에 개인 데이터가 이미 눕는다. 넓히려면 새 에이전트를
 만든다. 좁히기는 자유.
 
+> **지금의 지향점은 다르다.** 비서는 기본적으로 주인만 쓰고, 주인이 남에게 열 수 있어야 한다
+> ([`principles.md`](../principles.md) 1번). 쌓인 개인 기억을 가리는 방법은 아직 설계하지 않았고 따로 정한다.
+> 위 규칙은 이 표시로 바뀌지 않는다.
+
 **기존 에이전트 backfill(확정):** `invoke_scope=community`, `credential_scope=none`. 현행 동작
 유지이고, 오늘 에이전트에 붙은 개인 MCP 는 없으므로 `none` 이 정확하다. 추측 소유자 backfill 은
 안 한다(008 판례).

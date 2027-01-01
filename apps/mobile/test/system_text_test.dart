@@ -89,6 +89,22 @@ void main() {
     }
   });
 
+  test('새 기기에서 돌 수 있게 된 줄 — 기록 줄, 아이콘은 문장에 없다', () {
+    final lines = {
+      'added': <String, Object>{},
+      'addedSecrets': {'secrets': 'k1'},
+      'addedOthers': {'others': '2'},
+      'addedSecretsOthers': {'secrets': 'k1', 'others': '2'},
+    };
+    for (final MapEntry(:key, value: more) in lines.entries) {
+      final m = row({'key': 'system.runDevice.$key', 'args': {'agentId': id, 'operatorName': 'mac', ...more}});
+      expect(systemLineShape(m), SystemLineShape.record);
+      expect(systemRecordIcon(m), '🖥️');
+      expect(systemText(m, accounts, ko), allOf(startsWith('이제 mira'), contains('데스크톱 앱 에이전트 설정의 「쓰는 차례」')));
+      expect(systemText(m, accounts, en), allOf(startsWith('mira can now'), contains("the agent's settings in the desktop app")));
+    }
+  });
+
   test('계정을 비운 1회 승인 줄은 「실행 기기가 고름」(designer n3)', () {
     final m = row({'key': 'system.merge.approvalUsedOperatorPick', 'args': {'repo': 'o/r', 'number': 7, 'head': 'abc123456'}});
     expect(systemText(m, accounts, ko), '🔓 o/r#7 1회 승인으로 머지 시도 · head abc123456 · gh (실행 기기가 고름)');

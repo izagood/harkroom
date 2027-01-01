@@ -19,6 +19,9 @@ final _now = DateTime.now().toUtc();
 DateTime _ago(int minutes) => _now.subtract(Duration(minutes: minutes));
 DateTime _in(int minutes) => _now.add(Duration(minutes: minutes));
 
+/// 글이 선 시각 — 시험이 도는 때에 매지 않는다. 자정에 걸치면 날짜 줄이 묶음을 끊는다.
+DateTime _posted(int minute) => DateTime(2026, 1, 1, 12, minute);
+
 MessageRow _row(
   int seq,
   String kind, {
@@ -37,7 +40,7 @@ MessageRow _row(
       'kind': kind,
       'meta': meta,
       'reactions': reactions,
-      'createdAt': (at ?? _ago(100 - seq)).toIso8601String(),
+      'createdAt': (at ?? _posted(seq)).toIso8601String(),
     });
 
 MessageRow _wake(
@@ -397,8 +400,8 @@ void main() {
     testWidgets('묶음은 접혀서 서고 누르면 원래 순서로 펼친다 — 작성자는 머리에만', (tester) async {
       final run = foldPastRuns(
         buildFeed([
-          _wake(1, wakeAt: _ago(10), firedAt: _ago(10), reason: '첫 예약', at: _ago(20)),
-          _row(2, 'progress', body: '(예약된 확인 턴이 발화 없이 끝났습니다)', at: _ago(15)),
+          _wake(1, wakeAt: _ago(10), firedAt: _ago(10), reason: '첫 예약', at: _posted(20)),
+          _row(2, 'progress', body: '(예약된 확인 턴이 발화 없이 끝났습니다)', at: _posted(25)),
         ]),
         _now,
       ).single as FeedPastRun;
@@ -410,7 +413,7 @@ void main() {
         ),
       );
       final header = find.byKey(const Key('past-run-m1'));
-      expect(_text(tester, header), contains('지난 예약·확인 2줄 · ${stampLabel(_ago(20), _now)}–${clockLabel(_ago(15))}'));
+      expect(_text(tester, header), contains('지난 예약·확인 2줄 · ${stampLabel(_posted(20), _now)}–${clockLabel(_posted(25))}'));
       expect(find.byKey(const Key('wake-m1')), findsNothing);
 
       await tester.tap(header);

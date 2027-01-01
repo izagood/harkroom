@@ -6,11 +6,13 @@
 //! - 주소: 서버가 가진 공급자 표([`PROVIDERS`])에서만 고른다. 직접 주소(`baseUrl`)는 관리자이면서 주인인 사람만.
 //! - 커스텀(직접 주소) 줄만 `model`·`env`(추가 설정 env `{이름: 값}`)를 함께 받는다 — 규칙은 `harkroom_proto::exec_key_env`.
 //!   공급자 표 줄은 하네스 공식 경로 그대로라 둘 다 받지 않는다.
+//!   env 의 이름이 자유라 비밀이 들 수 있다 — 키 값처럼 봉인해 저장하고([`StoredEnv`]) 턴 답에서만 연다.
 //! - 값: 답·감사·오류·로그 어디에도 싣지 않는다. 끝 글자도 저장하지 않는다(이름에도 넣지 않는다).
 //! - 부여는 모든 채널·기기 안 고름(= 도는 기기 중 내 기기 전부, `secret_device::unbound_ok`).
 //! - 기존 턴 길(자격 고르기·값 꺼내기 사슬)은 고치지 않는다 — 이 길이 세우는 줄은 옛 키 줄과 같은 모양이다.
 use super::exec_combo::{ComboError, base_url_ok, can_manage};
 use crate::auth::{Account, Auth};
+use harkroom_proto::exec_key_env::{ExtraEnv, parse_env};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -105,7 +107,7 @@ pub struct KeyInput {
     /// 커스텀 줄의 모델 이름.
     pub model: Option<String>,
     /// 커스텀 줄의 추가 env(이름 순).
-    pub env: Vec<(String, String)>,
+    pub env: ExtraEnv,
     /// 이 키를 넣는 컴퓨터(오퍼레이터 id) — [`super::exec_line_device`].
     pub device: Option<String>,
 }
@@ -169,7 +171,7 @@ pub fn parse_with(
                 base_url: p.base_url.to_owned(),
                 harnesses: vec![harness.to_owned()],
                 model: None,
-                env: Vec::new(),
+                env: ExtraEnv::default(),
                 device,
             })
         }
@@ -181,16 +183,14 @@ pub fn parse_with(
             let model = match o.get("model") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(m)) if m.trim().is_empty() => None,
-                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+                Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
                     Some(m.trim().to_owned())
                 }
                 Some(_) => return Err(ComboError::Invalid("model")),
             };
             let env = match o.get("env") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(v) => {
-                    harkroom_proto::exec_key_env::parse_env(v).ok_or(ComboError::Invalid("env"))?
-                }
+                None | Some(Value::Null) => ExtraEnv::default(),
+                Some(v) => parse_env(v).ok_or(ComboError::Invalid("env"))?,
             };
             Ok(KeyInput {
                 provider: None,
@@ -215,6 +215,86 @@ pub fn host_label(base_url: &str) -> String {
     match host {
         Some(h) => h.chars().take(40).collect(),
         None => "custom".to_owned(),
+    }
+}
+
+/// `exec_key_link.env` 에서 봉인 글이 드는 이름. 봉인 전에 넣은 줄은 `{이름: 값}` 그대로다. 봉인을 모르는 옛 서버는 이 이름을
+/// 받지 않는 설정으로 읽어 그 줄을 쓰지 않는다 — 추가 env 가 빠진 채 도는 턴이 생기지 않는다.
+const ENV_SEALED_FIELD: &str = "$sealed";
+
+/// 저장된 추가 env. `Debug` 는 값도 봉인 글도 싣지 않는다.
+#[derive(Clone, PartialEq, Eq)]
+pub enum StoredEnv {
+    /// 비었거나, 봉인하기 전에 넣은 줄.
+    Plain(ExtraEnv),
+    Sealed(String),
+}
+
+impl std::fmt::Debug for StoredEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(e) => f.debug_tuple("Plain").field(e).finish(),
+            Self::Sealed(_) => f.write_str("Sealed(<가림>)"),
+        }
+    }
+}
+
+fn env_aad(secret_id: &str) -> crate::secrets::keyring::SecretAad<'_> {
+    crate::secrets::keyring::SecretAad {
+        secret_id,
+        version: 1,
+        kind: crate::secrets::keyring::SecretKind::ExecEnv,
+    }
+}
+
+impl StoredEnv {
+    /// jsonb 글을 읽는다. 꼴이 어긋나면 `None` — 그 줄을 쓰지 않는다.
+    pub fn read(text: Option<&str>) -> Option<Self> {
+        let Some(text) = text else {
+            return Some(Self::Plain(ExtraEnv::default()));
+        };
+        let v: Value = serde_json::from_str(text).ok()?;
+        match v.get(ENV_SEALED_FIELD) {
+            Some(s) if v.as_object()?.len() == 1 => Some(Self::Sealed(s.as_str()?.to_owned())),
+            Some(_) => None,
+            None => parse_env(&v).map(Self::Plain),
+        }
+    }
+
+    /// 턴에 내줄 때 연다. 키가 없거나 다른 비밀의 봉투면 `None`.
+    pub(crate) fn open(
+        self,
+        keyring: Option<&crate::secrets::keyring::SecretKeyring>,
+        secret_id: &str,
+    ) -> Option<ExtraEnv> {
+        match self {
+            Self::Plain(e) => Some(e),
+            Self::Sealed(s) => {
+                let bytes = keyring?.open(&s, &env_aad(secret_id))?;
+                parse_env(&serde_json::from_slice(bytes.as_bytes()).ok()?)
+            }
+        }
+    }
+}
+
+/// 추가 env 를 봉인한다. 비었으면 `None`.
+pub(crate) fn seal_env(
+    keyring: &crate::secrets::keyring::SecretKeyring,
+    secret_id: &str,
+    env: &ExtraEnv,
+) -> Option<String> {
+    (!env.is_empty()).then(|| {
+        let plain = zeroize::Zeroizing::new(env.to_json().to_string());
+        keyring.seal(plain.as_bytes(), &env_aad(secret_id))
+    })
+}
+
+/// `exec_key_link.env` 에 적을 글. 추가 env 가 있는데 봉인 글이 없으면 거절한다 — 값을 그대로 적지 않는다.
+pub(crate) fn env_column(env: &ExtraEnv, sealed: Option<&str>) -> Result<String, ComboError> {
+    match sealed {
+        _ if env.is_empty() => Ok("{}".to_owned()),
+        Some(s) => Ok(serde_json::json!({ ENV_SEALED_FIELD: s }).to_string()),
+        None => Err(ComboError::Invalid("env")),
     }
 }
 
@@ -306,6 +386,8 @@ pub struct Sealed<'a> {
     pub secret_id: &'a str,
     pub sealed: &'a str,
     pub size_bytes: i32,
+    /// 봉인한 추가 env([`seal_env`]) — 없으면 `None`.
+    pub env: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,20 +477,14 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let env_json = serde_json::Value::Object(
-        input
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-            .collect(),
-    );
+    let env_json = env_column(&input.env, s.env)?;
     let link_id = sqlx::query_scalar::<_, String>(KEY_LINK_INSERT_EXTRA_SQL)
         .bind(actor)
         .bind(&link_name)
         .bind(&input.base_url)
         .bind(s.secret_id)
         .bind(input.model.as_deref())
-        .bind(env_json.to_string())
+        .bind(env_json)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
@@ -543,72 +619,84 @@ pub async fn enter_route(
             kind: crate::secrets::keyring::SecretKind::Text,
         },
     );
-    let s = Sealed {
-        secret_id: &secret_id,
-        sealed: &sealed,
-        size_bytes: value.len() as i32,
-    };
-    match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
-        Ok(done) => {
-            let ip = crate::writes_settings::ip_of(&parts, &st.trust);
-            crate::write::record_audit(
-                &st.write,
-                crate::write::AuditEntry {
-                    action: "exec.key.entered",
-                    actor_id: Some(&me.id),
-                    actor_handle: Some(&me.handle),
-                    target: Some(&agent_id),
-                    ip: ip.as_deref(),
-                    detail: serde_json::json!({
-                        "credentialId": done.credential_id,
-                        "provider": done.provider.unwrap_or("custom"),
-                        "harness": done.harness,
-                        "operatorId": done.device,
-                    }),
-                },
-            )
-            .await;
-            // 「키 넣기」는 로그인 세션만 받는다.
-            super::grant_pause::notify_line(&me, true, done.stopped.clone());
-            if let Some(h) = &done.new_harness {
-                // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
-                for (action, detail) in [
-                    (
-                        "agent.harnesses.auto",
-                        serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
-                    ),
-                    (
-                        "secret.grant.suspended",
-                        serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
-                            "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
-                    ),
-                ] {
-                    crate::write::record_audit(
-                        &st.write,
-                        crate::write::AuditEntry {
-                            action,
-                            actor_id: Some(&me.id),
-                            actor_handle: Some(&me.handle),
-                            target: Some(&agent_id),
-                            ip: ip.as_deref(),
-                            detail,
-                        },
-                    )
-                    .await;
+    // 꼴이 틀린 env 는 `enter` 의 입력 풀기가 거절한다.
+    let env = body
+        .get("env")
+        .and_then(parse_env)
+        .and_then(|e| seal_env(&st.keyring, &secret_id, &e));
+    // 저장부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let s = Sealed {
+            secret_id: &secret_id,
+            sealed: &sealed,
+            size_bytes: value.len() as i32,
+            env: env.as_deref(),
+        };
+        match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
+            Ok(done) => {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
+                let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+                crate::write::record_audit(
+                    &st.write,
+                    crate::write::AuditEntry {
+                        action: "exec.key.entered",
+                        actor_id: Some(&me.id),
+                        actor_handle: Some(&me.handle),
+                        target: Some(&agent_id),
+                        ip: ip.as_deref(),
+                        detail: serde_json::json!({
+                            "credentialId": done.credential_id,
+                            "provider": done.provider.unwrap_or("custom"),
+                            "harness": done.harness,
+                            "operatorId": done.device,
+                        }),
+                    },
+                )
+                .await;
+                // 「키 넣기」는 로그인 세션만 받는다.
+                super::grant_pause::notify_line(&me, true, done.stopped.clone());
+                if let Some(h) = &done.new_harness {
+                    // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
+                    for (action, detail) in [
+                        (
+                            "agent.harnesses.auto",
+                            serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
+                        ),
+                        (
+                            "secret.grant.suspended",
+                            serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+                                "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
+                        ),
+                    ] {
+                        crate::write::record_audit(
+                            &st.write,
+                            crate::write::AuditEntry {
+                                action,
+                                actor_id: Some(&me.id),
+                                actor_handle: Some(&me.handle),
+                                target: Some(&agent_id),
+                                ip: ip.as_deref(),
+                                detail,
+                            },
+                        )
+                        .await;
+                    }
                 }
+                json_ok(
+                    StatusCode::CREATED,
+                    serde_json::json!({ "id": done.credential_id, "deviceRecorded": done.device.is_some() }),
+                )
             }
-            json_ok(
-                StatusCode::CREATED,
-                serde_json::json!({ "id": done.credential_id, "deviceRecorded": done.device.is_some() }),
-            )
+            Err(EnterError::Combo(e)) => fail(e),
+            Err(EnterError::TooMany) => json_err(
+                StatusCode::CONFLICT,
+                "too_many_keys",
+                "this agent already has the maximum number of entered keys",
+            ),
         }
-        Err(EnterError::Combo(e)) => fail(e),
-        Err(EnterError::TooMany) => json_err(
-            StatusCode::CONFLICT,
-            "too_many_keys",
-            "this agent already has the maximum number of entered keys",
-        ),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub fn routes(
@@ -774,25 +862,25 @@ mod tests {
     }
 
     #[test]
-    fn custom_lines_take_a_model_and_allowed_env_only() {
+    fn custom_lines_take_a_model_and_any_env_name() {
         let admin = account("human", "admin");
         let ok = parse(
             &json!({"baseUrl": "https://gw.example.com", "value": "k", "model": " vendor/m-1 ",
-                    "env": {"MAX_THINKING_TOKENS": "16000", "CLAUDE_CODE_AUTO_MODE_SERVER": "0"}}),
+                    "env": {"API_TIMEOUT_MS": "600000", "https_proxy": "http://proxy.example.com", "MY_CUSTOM_KEY": "v"}}),
             &admin,
             &via(),
             "claude-code",
         )
         .unwrap();
         assert_eq!(ok.model.as_deref(), Some("vendor/m-1"));
-        assert_eq!(ok.env.len(), 2);
+        assert_eq!(ok.env.len(), 3);
         for (b, code) in [
             (
-                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"PATH": "/x"}}),
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"A=B": "/x"}}),
                 "env",
             ),
             (
-                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"ANTHROPIC_AUTH_TOKEN": "x"}}),
+                json!({"baseUrl": "https://gw.example.com", "value": "k", "env": {"HARKROOM_TURN_ID": "x"}}),
                 "env",
             ),
             (
@@ -818,6 +906,40 @@ mod tests {
                 "{b}"
             );
         }
+    }
+
+    /// 추가 env 는 봉인 글로만 저장되고, 같은 비밀 id 로만 열린다. 봉인 전에 넣은 줄도 읽힌다.
+    #[test]
+    fn extra_env_is_stored_sealed_and_opens_only_for_its_secret() {
+        let ring = crate::secrets::keyring::test_ring();
+        let env = parse_env(&json!({"MY_CUSTOM_KEY": "hidden-value"})).unwrap();
+        let sealed = seal_env(&ring, "s1", &env).unwrap();
+        let column = env_column(&env, Some(&sealed)).unwrap();
+        assert!(!column.contains("hidden-value") && !column.contains("MY_CUSTOM_KEY"));
+        let stored = StoredEnv::read(Some(&column)).unwrap();
+        assert!(!format!("{stored:?}").contains(&sealed));
+        assert_eq!(stored.clone().open(Some(&ring), "s1"), Some(env.clone()));
+        assert_eq!(stored.clone().open(Some(&ring), "s2"), None);
+        assert_eq!(stored.open(None, "s1"), None);
+        // 키 값 봉투를 env 자리에 옮겨도 열리지 않는다.
+        let key = ring.seal(
+            b"{}",
+            &crate::secrets::keyring::SecretAad {
+                secret_id: "s1",
+                version: 1,
+                kind: crate::secrets::keyring::SecretKind::Text,
+            },
+        );
+        assert_eq!(StoredEnv::Sealed(key).open(Some(&ring), "s1"), None);
+        // 봉인 글 없이는 적지 않는다.
+        assert!(matches!(
+            env_column(&env, None),
+            Err(ComboError::Invalid("env"))
+        ));
+        assert_eq!(env_column(&ExtraEnv::default(), None).unwrap(), "{}");
+        let old = StoredEnv::read(Some(r#"{"MAX_THINKING_TOKENS":"16000"}"#)).unwrap();
+        assert_eq!(old.open(None, "s1").unwrap().len(), 1);
+        assert_eq!(StoredEnv::read(Some(r#"{"$sealed":"x","A":"1"}"#)), None);
     }
 
     #[test]

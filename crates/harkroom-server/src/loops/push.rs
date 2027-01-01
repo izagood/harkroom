@@ -59,6 +59,7 @@ pub const PUSH_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_grant", "SELECT"),
     ("secret", "SELECT"),
     ("secret_version", "SELECT"),
+    ("exec_key_link", "SELECT"),
 ];
 
 struct Golden {
@@ -228,6 +229,7 @@ impl LeakGuard {
             };
             secrets.push(LeakSecret::new(LeakHit { id, name }, value));
         }
+        secrets.extend(crate::core::leak_guard::env_secrets(pool, keyring, agent_id).await?);
         Ok(find_in_texts(&secrets, &[body]))
     }
 }

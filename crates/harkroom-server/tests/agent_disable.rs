@@ -65,18 +65,22 @@ async fn req(
     (s, serde_json::from_str(&b).unwrap_or(Value::Null))
 }
 
+async fn connect(base: &str, token: &str) -> Ws {
+    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    r.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(r).await.unwrap().0
+}
+
 /// 붙어서 hello 를 보내고 `assign.synced` 까지 받은 프레임(그것 포함)을 돌려준다.
 async fn hello(base: &str, token: &str) -> (Ws, Vec<Value>) {
     hello_with(base, token, json!({ "type": "hello" })).await
 }
 
 async fn hello_with(base: &str, token: &str, frame: Value) -> (Ws, Vec<Value>) {
-    let mut r = format!("{}/operator", base.replace("http://", "ws://"))
-        .into_client_request()
-        .unwrap();
-    r.headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let mut ws = tokio_tungstenite::connect_async(r).await.unwrap().0;
+    let mut ws = connect(base, token).await;
     ws.send(Message::Text(frame.to_string().into()))
         .await
         .unwrap();
@@ -1036,4 +1040,369 @@ async fn restart_withdraws_from_a_device_removed_meanwhile() {
             assert_eq!(body["error"]["code"], json!("not_allowed_device"), "{body}");
         }
     }
+}
+
+/// 계정 풀 줄 읽기(`linePools`)를 켠다 — 프로세스에 하나라 이것을 쓰는 시험에서만 부른다.
+fn enable_lines(pool: &PgPool) {
+    use harkroom_server::core::device_allow;
+    device_allow::enable(pool.clone());
+    device_allow::enable_lines();
+}
+
+/// 다시 붙을 때 배정을 읽고 보내는 사이 빠진 에이전트는 거두고, 묶음 끝 목록에도 싣지 않는다.
+#[tokio::test]
+async fn resync_withdraws_agents_removed_meanwhile() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let (bot, peer) = (&w.agents[0], &w.agents[1]);
+
+    // 허용 줄로만 도는 기기, 배정된 기기 차례로. 둘째는 이웃 에이전트(peer)가 남는다.
+    for (op, sql, left) in [
+        (
+            &w.ops[1],
+            "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+            vec![],
+        ),
+        (
+            &w.ops[0],
+            "delete from agent_assignment where agent_id = $1::uuid and operator_id = $2::uuid",
+            vec![peer.clone()],
+        ),
+    ] {
+        // 정의에 다는 풀 읽기를 세워 배정을 읽은 뒤에 머물게 한다.
+        let hold = lock(
+            pool,
+            "lock table agent_exec_credential in access exclusive mode",
+        )
+        .await;
+        let (base, tok) = (w.base.clone(), op.1.clone());
+        let job = tokio::spawn(async move { hello(&base, &tok).await });
+        wait_true(pool, WAITING, "agent_exec_credential").await;
+        run(pool, sql, &[bot, &op.0]).await;
+        hold.rollback().await.unwrap();
+        let (_ws, f) = job.await.unwrap();
+        assert!(ids(&f, "assign").contains(bot), "읽은 뒤에 빠졌다: {f:?}");
+        assert_eq!(ids(&f, "unassign"), vec![bot.clone()], "{f:?}");
+        let off = f.iter().find(|x| x["type"] == "unassign").unwrap();
+        assert_eq!(off["drain"], json!(true), "도는 턴은 마친다");
+        assert_eq!(f.last().unwrap()["agentIds"], json!(left), "{f:?}");
+    }
+}
+
+/// 정의를 읽고 보내는 사이 사람이 쉬게 하면(쉬기 신호가 정의보다 먼저 나간다) 정의를 보낸 길이 다시 거둔다 — 세 길 모두.
+#[tokio::test]
+async fn resting_meanwhile_wins_over_a_definition_push() {
+    use harkroom_server::core::{agent_disable, operator_hub::process_hub};
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let bot = &w.agents[0];
+    let (op, tok) = &w.ops[0];
+    let (mut ws, _) = hello(&w.base, tok).await;
+    let last = |f: &[Value]| {
+        let mine = f.iter().rev().find(|x| x["agentId"] == json!(bot));
+        mine.map(|x| (x["type"].as_str().unwrap().to_owned(), x["drain"].clone()))
+    };
+    let rested = Some(("unassign".to_owned(), json!(true)));
+    // 쉬게 하기(`operator_stop::stop`)와 같은 순서 — 표지를 커밋하고 거두는 신호를 보낸다.
+    let rest = async || {
+        let sql = "update agent_config set stop_requested_at = now(), stop_acked_at = null where account_id = $1::uuid";
+        run(pool, sql, &[bot]).await;
+        let off = json!({ "type": "unassign", "agentId": bot, "drain": true });
+        process_hub().unwrap().send(op, &off);
+    };
+    let wake = async || {
+        let sql = "update agent_config set stop_requested_at = null where account_id = $1::uuid";
+        run(pool, sql, &[bot]).await;
+    };
+    const MCP: &str = "lock table agent_mcp_server in access exclusive mode";
+    const LINES: &str = "lock table agent_exec_credential in access exclusive mode";
+    let mut got = Vec::new();
+
+    let hold = lock(pool, MCP).await;
+    let (pl, a) = (pool.clone(), bot.clone());
+    let job = tokio::spawn(async move {
+        let hub = process_hub().unwrap();
+        agent_disable::push_lines(&pl, &hub, &a, None).await
+    });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    job.await.unwrap().unwrap();
+    got.push(("push", last(&quiet(&mut ws).await)));
+
+    wake().await;
+    let hold = lock(pool, MCP).await;
+    let (base, sess) = (w.base.clone(), w.sess.clone());
+    let path = format!("/accounts/agents/{bot}/restart");
+    let job = tokio::spawn(async move { req(&base, Method::POST, &path, Some(&sess), "{}").await });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    let (status, body) = job.await.unwrap();
+    got.push(("restart", last(&quiet(&mut ws).await)));
+
+    wake().await;
+    let hold = lock(pool, LINES).await;
+    ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+        .await
+        .unwrap();
+    wait_true(pool, WAITING, "agent_exec_credential").await;
+    rest().await;
+    hold.rollback().await.unwrap();
+    let f = until(&mut ws, "assign.synced").await;
+    got.push(("resync", last(&f)));
+
+    let want: Vec<_> = ["push", "restart", "resync"]
+        .into_iter()
+        .map(|p| (p, rested.clone()))
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("stopped"), "{body}");
+    let synced = f.iter().find(|x| x["type"] == "assign.synced").unwrap();
+    assert!(!synced["agentIds"].as_array().unwrap().contains(&json!(bot)));
+}
+
+/// 정의를 보낸 뒤의 읽기가 한 번 실패해도 묶음 끝은 나간다. 다시 해 보는 사이 기기가 다시 붙었으면 옛 묶음을 새 연결에 보내지 않는다.
+#[tokio::test]
+async fn resync_retries_reads_after_the_definitions() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let (bot, (_, tok)) = (&w.agents[0], &w.ops[1]);
+
+    // 꺼진 에이전트 읽기, 빠진 에이전트 읽기 차례로 — 그 읽기만 보는 표를 잠깐 치운다.
+    for (broken, back) in [
+        (
+            "alter table agent_assignment rename to away",
+            "alter table away rename to agent_assignment",
+        ),
+        (
+            "alter table operator rename to away",
+            "alter table away rename to operator",
+        ),
+    ] {
+        for reconnect in [false, true] {
+            let hold = lock(
+                pool,
+                "lock table agent_exec_credential in access exclusive mode",
+            )
+            .await;
+            let mut ws = connect(&w.base, tok).await;
+            ws.send(Message::Text(json!({ "type": "hello" }).to_string().into()))
+                .await
+                .unwrap();
+            wait_true(pool, WAITING, "agent_exec_credential").await;
+            run(pool, broken, &[]).await;
+            hold.rollback().await.unwrap();
+            assert_eq!(
+                ids(&until(&mut ws, "assign").await, "assign"),
+                std::slice::from_ref(bot)
+            );
+            // 첫 읽기가 실패할 틈 — 그동안은 묶음 끝이 오지 않는다.
+            let early = tokio::time::timeout(Duration::from_millis(700), ws.next()).await;
+            assert!(early.is_err(), "{broken}: {early:?}");
+            run(pool, back, &[]).await;
+            if reconnect {
+                // hello 를 아직 안 보낸 새 연결 — 여기로 오는 것은 옛 묶음뿐이다.
+                let mut next = connect(&w.base, tok).await;
+                let stale = tokio::time::timeout(Duration::from_secs(4), next.next()).await;
+                assert!(stale.is_err(), "{broken}: {stale:?}");
+            } else {
+                let f = until(&mut ws, "assign.synced").await;
+                assert_eq!(f.last().unwrap()["agentIds"], json!([bot]), "{broken}");
+                assert!(ids(&f, "assign").is_empty(), "정의는 다시 안 보낸다: {f:?}");
+            }
+        }
+    }
+}
+
+/// 풀 목록이 바뀌는 중에 [다시 시작]하거나 다시 붙어도 기기에 마지막으로 닿는 것은 새 목록이다.
+#[tokio::test]
+async fn newest_line_pools_arrive_last() {
+    use harkroom_server::core::{agent_disable, operator_hub::process_hub};
+    const ADVISORY_WAIT: &str = "select exists (select 1 from pg_locks l \
+          where not l.granted and l.locktype = $1 \
+            and l.database = (select oid from pg_database where datname = current_database()))";
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let bot = &w.agents[0];
+    let (op1, tok1) = &w.ops[0];
+    let line = id(
+        pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name, owner_account_id) \
+         values ('team', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'team', $2::uuid) returning id::text",
+        &[op1, &w.human],
+    )
+    .await;
+    // 줄을 읽는 첫 질의를 옛 스냅숏을 쥔 채 세운다(둘째부터는 그냥 지난다).
+    for sql in [
+        "alter table agent_exec_credential rename to aec_base",
+        "create sequence hold_n",
+        "create function hold_first() returns boolean language plpgsql volatile as $$ begin \
+           if nextval('hold_n') = 1 then perform pg_advisory_xact_lock_shared(77); end if; return true; end $$",
+        "create view agent_exec_credential as select * from aec_base where hold_first()",
+    ] {
+        run(pool, sql, &[]).await;
+    }
+    run(pool, "select setval('hold_n', 1)", &[]).await;
+    let (mut w1, _) = hello(&w.base, tok1).await;
+
+    for case in ["restart", "hello"] {
+        quiet(&mut w1).await;
+        run(
+            pool,
+            "insert into aec_base(agent_id, credential_id, added_by) values ($1::uuid, $2::uuid, $3::uuid)",
+            &[bot, &line, &w.human],
+        )
+        .await;
+        run(pool, "alter sequence hold_n restart", &[]).await;
+        let hold = lock(pool, "select pg_advisory_xact_lock(77)").await;
+        let (base, sess, tok) = (w.base.clone(), w.sess.clone(), tok1.clone());
+        let path = format!("/accounts/agents/{bot}/restart?operatorId={op1}");
+        let job = tokio::spawn(async move {
+            if case == "hello" {
+                return Some(hello(&base, &tok).await);
+            }
+            let (s, b) = req(&base, Method::POST, &path, Some(&sess), "{}").await;
+            assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+            None
+        });
+        wait_true(pool, ADVISORY_WAIT, "advisory").await;
+        // 풀을 빼고 새 정의를 보낸다. 먼저 읽은 쪽을 기다릴 수 있으니 끝까지 기다리지 않고 푼다.
+        run(
+            pool,
+            "delete from aec_base where agent_id = $1::uuid",
+            &[bot],
+        )
+        .await;
+        let (pl, a, op) = (pool.clone(), bot.clone(), op1.clone());
+        let mut push = tokio::spawn(async move {
+            let hub = process_hub().unwrap();
+            agent_disable::push_lines(&pl, &hub, &a, Some(&op))
+                .await
+                .unwrap();
+        });
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut push).await;
+        hold.rollback().await.unwrap();
+        if early.is_err() {
+            push.await.unwrap();
+        }
+        let mut f = Vec::new();
+        if let Some((ws, got)) = job.await.unwrap() {
+            w1 = ws;
+            f = got;
+        }
+        f.extend(quiet(&mut w1).await);
+        let lines: Vec<bool> = f
+            .iter()
+            .filter(|x| x["type"] == "assign" && x["agentId"] == json!(bot))
+            .map(|x| !x["definition"]["linePools"].is_null())
+            .collect();
+        assert_eq!(lines, [true, false], "{case}: {f:?}");
+    }
+}
+
+/// [다시 시작] 요청이 정의를 보낸 뒤에 끊겨도 뒷일(빠진 기기 거두기·감사)은 끝까지 간다.
+#[tokio::test]
+async fn restart_finishes_after_the_request_is_dropped() {
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    let bot = &w.agents[0];
+    let ((op1, tok1), (op2, tok2)) = (&w.ops[0], &w.ops[1]);
+    let (mut w1, _) = hello(&w.base, tok1).await;
+    let (mut w2, _) = hello(&w.base, tok2).await;
+
+    let def = lock(pool, "lock table agent_mcp_server in access exclusive mode").await;
+    let (base, sess) = (w.base.clone(), w.sess.clone());
+    let path = format!("/accounts/agents/{bot}/restart");
+    let call =
+        tokio::spawn(async move { req(&base, Method::POST, &path, Some(&sess), "{}").await });
+    wait_true(pool, WAITING, "agent_mcp_server").await;
+    // 기기를 빼는 트랜잭션을 연 채로 정의를 보내게 하고, 기기를 다시 읽는 자리에서 요청을 버린다.
+    let mut gone = lock(
+        pool,
+        "lock table agent_operator_allow in access exclusive mode",
+    )
+    .await;
+    sqlx::query(
+        "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid",
+    )
+    .bind(bot)
+    .bind(op2)
+    .execute(&mut *gone)
+    .await
+    .unwrap();
+    def.rollback().await.unwrap();
+    wait_true(pool, WAITING, "agent_operator_allow").await;
+    call.abort();
+    let _ = call.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    gone.commit().await.unwrap();
+
+    let f2 = until(&mut w2, "unassign").await;
+    assert_eq!(ids(&f2, "assign"), vec![bot.clone()], "{f2:?}");
+    assert_eq!(ids(&quiet(&mut w1).await, "assign"), vec![bot.clone()]);
+    wait_true(
+        pool,
+        "select exists (select 1 from audit_log where action = 'agent.restart.requested' and target = $1)",
+        bot,
+    )
+    .await;
+    let to: Value = sqlx::query_scalar(
+        "select detail->'operatorIds' from audit_log where action = 'agent.restart.requested' and target = $1",
+    )
+    .bind(bot)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(to, json!([op1]));
+}
+
+/// 다시 붙기·다시 시작·정의 밀기가 겹쳐도 보내기 차례를 서로 물고 멈추지 않는다. 차례의 시간 상한(10초)에 기대지 않고 끝나야 한다.
+#[tokio::test]
+async fn resync_and_restart_do_not_block_each_other() {
+    use harkroom_server::core::{agent_disable, operator_hub::process_hub};
+    let Some(url) = db_url() else { return };
+    let w = world(&url).await;
+    let pool = &w.pool;
+    enable_lines(pool);
+    let bot = &w.agents[0];
+    let ((op1, tok1), (op2, tok2)) = (&w.ops[0], &w.ops[1]);
+    let path = format!("/accounts/agents/{bot}/restart");
+    let hub = process_hub().unwrap();
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        // 하나씩: 자기 안에서 멈추지 않는다.
+        let (_w1, f) = hello(&w.base, tok1).await;
+        assert!(ids(&f, "assign").contains(bot), "{f:?}");
+        let (_w2, f) = hello(&w.base, tok2).await;
+        assert_eq!(ids(&f, "assign"), vec![bot.clone()], "{f:?}");
+        let (s, b) = req(&w.base, Method::POST, &path, Some(&w.sess), "{}").await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        assert_eq!(b["operatorIds"], json!([op1, op2]));
+
+        // 한꺼번에: 서로 물지 않는다. 다시 붙는 기기는 소켓이 바뀌는 중일 수 있어 다시 시작은 붙어 있는 op1 로만 한다.
+        let one = format!("{path}?operatorId={op1}");
+        for _ in 0..3 {
+            let (again, restarted, pushed) = tokio::join!(
+                hello(&w.base, tok2),
+                req(&w.base, Method::POST, &one, Some(&w.sess), "{}"),
+                agent_disable::push_lines(pool, &hub, bot, None),
+            );
+            assert_eq!(again.1.last().unwrap()["agentIds"], json!([bot]));
+            assert_eq!(restarted.0, StatusCode::ACCEPTED, "{}", restarted.1);
+            pushed.unwrap();
+        }
+    })
+    .await
+    .expect("보내기 차례에서 멈췄다");
 }

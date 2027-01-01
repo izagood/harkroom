@@ -107,7 +107,7 @@ void main() {
     expect(find.bySemanticsLabel('에이전트 — 4건 일하는 중'), findsOneWidget);
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
-    expect(find.text('지금 일하는 중 · 에이전트 2개 · 4건'), findsOneWidget);
+    expect(find.text('에이전트 2개 · 4건 · 스레드 3개'), findsOneWidget);
     semantics.dispose();
   });
 
@@ -146,7 +146,7 @@ void main() {
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
     const none = '지금 일하는 에이전트가 없다.';
-    const unknown = '지금 일하는 에이전트를 확인하지 못했다.';
+    const unknown = '불러오지 못했다';
     expect(_says('0'), findsOneWidget);
     expect(find.text(none), findsOneWidget);
     expect(find.text(unknown), findsNothing);
@@ -172,8 +172,8 @@ void main() {
     await w.open(tester);
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
-    final rows = find.descendant(of: find.byKey(const Key('agents-list')), matching: find.byType(ListTile));
-    expect(rows, findsNWidgets(3));
+    final rows = find.descendant(of: find.byKey(const Key('agents-list')), matching: find.byWidgetPredicate((w) => '${w.key}'.contains('agent-group-')));
+    expect(rows, findsNWidgets(2));
     w.turns['a.example.com'] = rest;
     w.signal();
     await tester.pump(const Duration(milliseconds: 1100));
@@ -189,15 +189,15 @@ void main() {
     await tester.tap(find.byKey(const Key('tab-agents')));
     await tester.pumpAndSettle();
     for (final id in ['w1', 'w2', 'w3']) {
-      expect(find.textContaining('예약 $id'), findsOneWidget);
+      expect(find.byKey(Key('agent-wake-$id')), findsOneWidget);
     }
     w.wakes = w.wakes.sublist(1);
     await w.app.loadAgents();
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.textContaining('예약 w1'), findsNothing);
-    expect(find.textContaining('예약 w2'), findsOneWidget);
-    expect(find.textContaining('예약 w3'), findsOneWidget);
+    expect(find.byKey(const Key('agent-wake-w1')), findsNothing);
+    expect(find.byKey(const Key('agent-wake-w2')), findsOneWidget);
+    expect(find.byKey(const Key('agent-wake-w3')), findsOneWidget);
     expect(find.byKey(const Key('agents-all')), findsOneWidget);
   });
 
@@ -206,7 +206,7 @@ void main() {
     expect(en.tabAgentsWorking(1), 'Agents — 1 task running');
     expect(en.tabAgentsWorking(4), 'Agents — 4 tasks running');
     expect(en.agentsNoneRunning, 'No agents are working right now.');
-    expect(en.agentsRunningUnknown, "Couldn't check which agents are working right now.");
+    expect(en.agentsLoadFailed, "Couldn't load");
   });
 
   testWidgets('앱이 가려진 동안에는 신호를 받아도 읽지 않고, 다시 보이면 최신 수로 맞춘다', (tester) async {

@@ -259,7 +259,7 @@ pub struct AgentCreateState {
     pub trust: Arc<crate::trust_proxy::TrustProxy>,
 }
 
-enum Created {
+pub(super) enum Created {
     Taken(&'static str),
     /// 꺼진 하네스를 골랐다(본문이든 기본값이든).
     HarnessOff(String),
@@ -272,12 +272,25 @@ async fn create_agent_account(
     m: &Map<String, Value>,
     owner_id: &str,
 ) -> Result<Created, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let made = create_in(&mut tx, m, owner_id).await?;
+    if matches!(made, Created::Id(_)) {
+        tx.commit().await?;
+    }
+    Ok(made)
+}
+
+/// 새 에이전트를 부르는 쪽 트랜잭션에서 만든다. [`Created::Id`] 가 아니면 부르는 쪽이 되돌린다.
+pub(super) async fn create_in(
+    tx: &mut sqlx::PgConnection,
+    m: &Map<String, Value>,
+    owner_id: &str,
+) -> Result<Created, sqlx::Error> {
     let handle = m.get("handle").and_then(Value::as_str).unwrap_or_default();
     let display = m
         .get("displayName")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut tx = pool.begin().await?;
     let group: Option<i32> =
         sqlx::query_scalar("select 1 from handle_group where lower(handle) = lower($1)")
             .bind(handle)
@@ -344,8 +357,7 @@ async fn create_agent_account(
     .execute(&mut *tx)
     .await?;
     // AG2 — 새 에이전트는 「기기 로그인」 줄을 1번으로 갖고 시작한다(미설정 갈래로 두지 않는다). 같은 tx 다.
-    super::exec_credential::seed_created(&mut tx, &id, owner_id).await?;
-    tx.commit().await?;
+    super::exec_credential::seed_created(tx, &id, owner_id).await?;
     Ok(Created::Id(id))
 }
 
@@ -444,7 +456,7 @@ const INVOKE_SCOPES: &[&str] = &["owner", "list", "channel", "community"];
 const CREDENTIAL_SCOPES: &[&str] = &["personal", "community", "none"];
 
 #[derive(Debug, PartialEq)]
-enum Refusal {
+pub(super) enum Refusal {
     Zod(&'static str),
     Scope(&'static str, &'static str),
 }
@@ -470,7 +482,7 @@ fn field(
 }
 
 /// TS 본문 zod(모르는 칸은 버린다) + `validateScopeChange(null, {invokeScope ?? 'community', credentialScope ?? 'none'})`.
-fn check_body(m: &Map<String, Value>) -> Result<(), Refusal> {
+pub(super) fn check_body(m: &Map<String, Value>) -> Result<(), Refusal> {
     match m.get("handle") {
         Some(Value::String(h)) if super::account_handle::is_handle(h) => {}
         _ => return Err(Refusal::Zod("handle")),
@@ -516,7 +528,7 @@ fn shared_revision(m: &Map<String, Value>) -> Option<i64> {
 }
 
 /// TS PATCH 본문 zod — `handle`·`displayName`·`disabled` 는 선택, 나머지는 `configFields` 와 MCP·불리언 칸.
-fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
+pub(super) fn check_patch(m: &Map<String, Value>) -> Result<(), &'static str> {
     let z = |r: Result<(), Refusal>| match r {
         Err(Refusal::Zod(f)) => Err(f),
         _ => Ok(()),
@@ -1059,6 +1071,8 @@ async fn save_definition(
     let mcp_changed = fields.contains(&"mcpServers");
     if fields.contains(&"ownerAccountId") {
         old_turns = hand::owner_changed(&mut tx, id).await?;
+        super::setting_delegate::close_on_new_owner(&mut tx, who, id).await?;
+        super::agent_role::close_on_new_owner(&mut tx, who, id).await?;
     }
     let mut stopped = Vec::new();
     if fields.is_empty() {
@@ -1093,10 +1107,15 @@ async fn save_definition(
     };
     // 커밋과 뒷일은 한 일이다 — 커밋의 답을 기다리다 요청이 끊겨도, 저장됐으면 옛 책임자의 턴을 멈추고 켬·끔이 다시 시작 없이 기기에 닿는다.
     let (pool, agent, by) = (write.clone(), id.to_owned(), who.me.handle.clone());
+    let owner_moved = fields.contains(&"ownerAccountId") && super::run_device::on();
+    let former = owner.map(str::to_owned);
     super::agent_disable::detached(async move {
         tx.commit().await?;
         hand::stop(&old_turns, &by);
-        if mcp_changed {
+        if owner_moved {
+            // 정의도 이 길이 다시 보낸다.
+            super::agent_disable::spawn_owner_changed(&pool, agent, former);
+        } else if mcp_changed {
             super::agent_disable::spawn_push_lines(&pool, vec![agent], None);
         }
         Ok(())
@@ -1195,17 +1214,114 @@ async fn write_mcp_servers(
 /// 이름 UPDATE 와 `account.handle_changed` 이벤트(받는 사람 everyone, outbox)를 한 트랜잭션에 — `account_handle` 과 같다.
 async fn rename(write: &PgPool, id: &str, handle: &str) -> Result<(), sqlx::Error> {
     let mut tx = write.begin().await?;
+    rename_in(&mut tx, id, handle).await?;
+    tx.commit().await
+}
+
+async fn rename_in(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    handle: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("update account set handle = $1 where id = $2::uuid")
         .bind(handle)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     crate::write::emit_event(
-        &mut tx,
+        conn,
         &serde_json::json!({ "type": "account.handle_changed", "accountId": id, "newHandle": handle }),
     )
-    .await?;
-    tx.commit().await
+    .await
+    .map(|_| ())
+}
+
+/// [`edit_in`] 이 바꾼 것 — 앞뒤 뷰, 비밀 허락을 세우는 칸, 이번에 멈춘 허락(커밋한 뒤 [`super::grant_pause::notify`] 로 알린다).
+pub(super) struct Edited {
+    pub before: Value,
+    pub after: Value,
+    pub fields: Vec<&'static str>,
+    pub stopped: super::grant_keep::Stopped,
+}
+
+/// 에이전트가 설정 도구로 고치는 칸 — `handle`·`displayName`·`instructions`·`model` 만 읽는다. 다른 칸은 있어도 쓰지 않는다.
+/// 지시문이 바뀌면 그 에이전트의 비밀 허락과 켠 도구를 멈춘다(`human_session` 이고 주인이면 앱에서 고칠 때처럼 자기 것은 남는다). 부르는 쪽이
+/// [`super::grant_keep::lock`] 을 먼저 잡는다. `Err` 는 거절 코드이고, 그때 부르는 쪽이 트랜잭션을 되돌린다.
+pub(super) async fn edit_in(
+    conn: &mut sqlx::PgConnection,
+    me: &crate::auth::Account,
+    human_session: bool,
+    id: &str,
+    m: &Map<String, Value>,
+) -> sqlx::Result<Result<Edited, &'static str>> {
+    use super::operator_stop::agent_view;
+    sqlx::query("select 1 from agent_config where account_id = $1::uuid for no key update")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    let Some((before, _)) = agent_view(&mut *conn, id).await? else {
+        return Ok(Err("not_found"));
+    };
+    let before = parse_view(&before)?;
+    let sent = |k: &str| m.get(k).and_then(Value::as_str);
+    let mut display = sent("displayName");
+    if let Some(h) = sent("handle").filter(|h| before["handle"] != *h) {
+        let taken: bool = sqlx::query_scalar(
+            "select exists (select 1 from account where lower(handle) = lower($1) and id <> $2::uuid) \
+                 or exists (select 1 from handle_group where lower(handle) = lower($1))",
+        )
+        .bind(h)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if taken {
+            return Ok(Err("handle_taken"));
+        }
+        rename_in(conn, id, h).await?;
+        // 표시 이름이 옛 이름 그대로였다면 따라간다.
+        if before["displayName"] == before["handle"] {
+            display = display.or(Some(h));
+        }
+    }
+    if let Some(d) = display {
+        sqlx::query("update account set display_name = $2 where id = $1::uuid")
+            .bind(id)
+            .bind(d)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let config: Map<String, Value> = ["instructions", "model"]
+        .iter()
+        .filter_map(|k| Some(((*k).to_owned(), m.get(*k)?.clone())))
+        .collect();
+    if !config.is_empty() {
+        upsert_config(&mut *conn, id, &config).await?;
+    }
+    let Some((after, _)) = agent_view(&mut *conn, id).await? else {
+        return Ok(Err("not_found"));
+    };
+    let after = parse_view(&after)?;
+    let fields = definition_changed(&before, &after);
+    let mut stopped = super::grant_keep::Stopped::default();
+    if !fields.is_empty() {
+        let edit = super::grant_keep::Edit {
+            editor: &me.id,
+            human_session,
+            owner: before["ownerAccountId"].as_str(),
+            fields: &fields,
+        };
+        stopped = super::grant_keep::suspend(conn, id, &edit).await?;
+        super::mcp_login_hand::halt(conn, id, &me.id, human_session).await?;
+        let who = super::shared_instructions_apply::Actor { me, ip: None };
+        super::shared_instructions_apply::suspended_audit(conn, who, id, None, &fields, stopped.n)
+            .await?;
+    }
+    Ok(Ok(Edited {
+        before,
+        after,
+        fields,
+        stopped,
+    }))
 }
 
 /// TS `validateScopeChange(before, after)`.

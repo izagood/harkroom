@@ -144,6 +144,8 @@ pub struct TurnMcpPlan {
     pub opencode_turn_config: Option<PathBuf>,
     /// 이 턴이 새로 만든 opencode 턴 설정 — 턴이 끝나면 부르는 쪽이 지운다. lane 턴 파일은 lane 이 치우므로 들지 않는다.
     pub owned_turn_config: Option<PathBuf>,
+    /// API 키 연결 claude 턴의 셸 env 파일([`crate::lane_shell_env`]) — 턴이 끝나면 지운다. 되돌릴 값이 없으면 없다.
+    pub lane_shell_env: Option<PathBuf>,
 }
 
 /// 정본 1683~1701·1729~1732. 순서: 턴 열쇠(맡길 길과 하네스의 전달 길이 다 있을 때만) → 열쇠 전달 길에 따라
@@ -209,11 +211,19 @@ pub fn turn_mcp_plan(i: &TurnMcpInput<'_>) -> Result<TurnMcpPlan, LaneFileError>
         None => i.mcp_config_path.to_path_buf(),
     };
 
+    let lane_shell_env = match i.provider_env {
+        Some(env) if lane_scrubs_subprocess_env(i.harness) => {
+            crate::lane_shell_env::write_shell_env(i.state_dir, i.turn_id, env)?
+        }
+        _ => None,
+    };
+
     Ok(TurnMcpPlan {
         turn_keys,
         mcp_config_path,
         opencode_turn_config,
         owned_turn_config,
+        lane_shell_env,
     })
 }
 
@@ -238,6 +248,7 @@ impl TurnFiles {
         if let Some(p) = &plan.owned_turn_config {
             paths.push(p.clone());
         }
+        paths.extend(plan.lane_shell_env.clone());
         Self { paths }
     }
 

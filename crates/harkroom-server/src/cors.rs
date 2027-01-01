@@ -1,7 +1,8 @@
 //! CORS — 앞단이 **직접 답하는** 응답에 TS 서버와 같은 머리를 붙인다(TS `buildServer.ts` 의 `@fastify/cors` 등록, 11.3.0).
 //!
 //! 왜: 0.4.635 판올림(11-14)에서 앞단이 답하는 라우트 응답에 CORS 머리가 없어 데스크톱(`tauri://localhost`)의 교차 출처 요청이
-//! 「Load failed」로 막혔다. TS 로 넘기는 응답은 TS 가 이미 붙이므로 여기선 손대지 않는다(이 층은 옮긴 줄·코어 라우터에만 건다).
+//! 「Load failed」로 막혔다. 답하지 않는 경로·메서드의 닫힌 404(`proxy::forward`)에도 같은 층을 건다 — TS 넘김을 닫은 뒤(11-21)
+//! 그 404 에 머리가 없어, 새 앱이 옛 서버의 「그런 기능 없음」을 읽지 못하고 연결 실패로 끝났다.
 //!
 //! 규칙(`@fastify/cors` 와 같음, 값은 `golden/cors.json` = TS 상수 — `packages/server/test/rustCorsGolden.test.ts` 가 대조):
 //! - 허용 출처는 env `CORS_ORIGINS`(TS 와 같은 변수·같은 해석). 비면 요청 출처를 그대로 돌려준다(TS `origin: true`).
@@ -177,7 +178,7 @@ pub async fn layer(State(cors): State<Arc<Cors>>, req: Request, next: Next) -> R
 
 /// 앞단 전체에 거는 층 — **모든 경로**의 `OPTIONS` 를 앞단이 답한다(TS 로 넘기지 않는다). TS 의 `@fastify/cors` 는 전역 등록이라
 /// 경로마다 다른 프리플라이트가 없다 — 그래서 경로를 가리지 않고 [`layer`] 와 같은 답을 낸다. 본 요청은 손대지 않는다
-/// (옮긴 줄은 [`layer`] 가, TS 로 넘기는 응답은 TS 가 이미 머리를 붙인다).
+/// (답하는 줄도 닫힌 404 도 [`layer`] 가 이미 머리를 붙인다).
 pub async fn preflight_layer(State(cors): State<Arc<Cors>>, req: Request, next: Next) -> Response {
     if req.method() == Method::OPTIONS {
         let origin = origin_of(&req);
@@ -285,7 +286,7 @@ mod tests {
             .unwrap();
         let r = app.call(get).await.unwrap();
         assert_eq!(r.status(), StatusCode::IM_A_TEAPOT);
-        // 본 요청 머리는 이 층이 붙이지 않는다(TS 가 붙인 머리와 겹치지 않게).
+        // 본 요청 머리는 이 층이 붙이지 않는다(`layer` 가 붙인다).
         assert!(
             !r.headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)

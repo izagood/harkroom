@@ -42,6 +42,7 @@ async fn fan(
         &Post {
             channel_id: channel,
             author_id: author,
+            calls_as: None,
             message_id: &msg,
             stamp: &harkroom_server::core::wake_origin::Stamp::unknown(
                 harkroom_server::core::wake_origin::WakeOrigin::HumanPost,

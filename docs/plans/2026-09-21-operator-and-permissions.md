@@ -1894,6 +1894,8 @@ PATCH 검사(서비스 `validateScopeChange(before, after)`):
 - `after.credentialScope === 'personal'` ⟺ `after.invokeScope === 'owner'` 아니면 400 `scope_invariant`.
 - `before.invokeScope === 'owner' && after.invokeScope !== 'owner'` 이면 400 `scope_widening` ("넓히려면 새 에이전트를 만든다").
 
+> **지금의 지향점은 다르다.** 비서는 기본적으로 주인만 쓰고, 주인이 남에게 열 수 있어야 한다([`principles.md`](../principles.md) 1번). 개인 기억을 가리는 방법은 아직 설계 전이다. 자세한 표시는 스펙 §6 에 있다.
+
 - [ ] 테스트 4건(불변식 위반 400 / 넓히기 400 / 좁히기 200 / invokers 추가·삭제) → 실패 → 구현 → 통과 → 커밋 `feat(server): invoke_scope·credential_scope — personal ⟺ owner, 넓히기는 일방통행`
 
 ### Task 5.2: `mcp_server` 레지스트리

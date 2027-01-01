@@ -586,6 +586,7 @@ function useExplain() {
         case 'not_own_agent': return t('secrets.errNotOwnAgent');
         case 'secret_expired': return t('secrets.errExpired');
         case 'not_assigned': return t('secrets.errNotAssigned');
+        case 'operator_not_allowed': return t('secrets.errDevice');
         default: break;
       }
       if (err.status === 403) return t('secrets.errForbidden');
@@ -816,6 +817,7 @@ export function pausedReason(t: ReturnType<typeof useT>, locale: string, g: Pick
     }
     case 'assignment_changed': return t('secrets.pausedAssignment');
     case 'agent_disabled': return t('secrets.pausedDisabled');
+    case 'allow_removed': return t('secrets.pausedAllowRemoved');
     default: return g.suspendReason ?? '';
   }
 }
@@ -836,6 +838,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   // [다시 허락] 확인창. `again` 은 창을 연 사이 또 바뀌어 서버가 409 changed_since·state_changed 를 준 뒤 새 목록으로 다시 연 것.
   const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null } | null>(null);
   const [reapproved, setReapproved] = useState<string | null>(null);
+  // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
+  const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
   const explain = useExplain();
 
   const load = useCallback(async () => {
@@ -843,9 +847,9 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   }, [secret.id]);
   useEffect(() => { void load(); }, [load]);
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, why?: (e: unknown) => string | null) => {
     setBusy(true); setError(null);
-    try { await fn(); await load(); await onChanged(); } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+    try { await fn(); await load(); await onChanged(); } catch (e) { setError(why?.(e) ?? explain(e)); } finally { setBusy(false); }
   };
   const handle = (id: string) => accounts[id]?.handle ?? id.slice(0, 8);
   const nameOf = useNames();
@@ -862,9 +866,20 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
     setReapproving((r) => r && { ...r, error: null });
     try {
       // 서버가 준 lastChangedAt 을 **가공 없이** 돌려보낸다 — 확인창에 보인 것까지만 승인된다(#1521 n1, security r2).
-      await getController().reapproveSecretGrant(secret.id, g.id, g.lastChangedAt ?? null);
+      const res = await getController().reapproveSecretGrant(secret.id, g.id, g.lastChangedAt ?? null);
       setReapproving(null);
-      setReapproved(g.id);
+      const movedId = g.operatorId && res.operatorId && res.operatorId !== g.operatorId ? res.operatorId : null;
+      if (movedId) {
+        // 이름은 나중에 채운다 — 이름을 못 읽어도 「옮겨졌다」는 말은 남아야 한다.
+        setMovedTo((m) => ({ ...m, [g.id]: { name: null } }));
+        void getController().operators().then((ops) => {
+          const name = ops.find((o) => o.id === movedId)?.name;
+          if (name) setMovedTo((m) => ({ ...m, [g.id]: { name } }));
+        }).catch(() => undefined);
+      } else {
+        setMovedTo((m) => { const { [g.id]: _gone, ...rest } = m; return rest; });
+        setReapproved(g.id);
+      }
       await load(); await onChanged();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : undefined;
@@ -878,6 +893,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       } else {
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
           : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(g.agentId) })
+          : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(g.agentId) })
           : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled')
           : explain(e);
         setReapproving((r) => r && { ...r, error: msg });
@@ -921,6 +937,11 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
                     </div>
                   )}
                   {!g.suspendedAt && reapproved === g.id && <div role="status" data-testid="secret-grant-reapproved"><Mark kind="ok">{t('secrets.reapproved')}</Mark></div>}
+                  {!g.suspendedAt && movedTo[g.id] && (
+                    <div role="alert" data-testid="secret-grant-moved">
+                      <Mark kind="attention">{t('secrets.reapprovedMoved', { machine: movedTo[g.id]!.name ?? t('secrets.machineOther') })}</Mark>
+                    </div>
+                  )}
                   {/* #1156 앞에 생긴 옛 줄: 받는 에이전트의 소유자가 비밀 주인과 다르면 서버가 reveal 을 not_own_agent 로 막는다. */}
                   {notOwn(g) && <div data-testid={`secret-grant-not-own-${handle(g.agentId)}`}><Mark kind="off">{t('secrets.notOwnBlocked')}</Mark></div>}
                   {canReapprove && agentOff(g) && (
@@ -963,7 +984,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
               onGive={() => void run(async () => {
                 await getController().putSecretGrant(secret.id, { agentId, channelId: null, operator });
                 setAgentId('');
-              })}
+              }, (e) => (accounts[agentId]?.disabled && e instanceof ApiError && e.code === 'operator_not_allowed' ? t('secrets.errDeviceAgentOff') : null))}
             />
           )}
         </div>
@@ -1006,8 +1027,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
 /**
  * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
- * **어느 머신에 묶이는지 이름**(배정이 바뀌었으면 옛 머신은 취소선). 머신 이름은 `GET /operators` 와 에이전트 배정에서 찾고,
- * 못 찾으면 「지금 배정된 머신」으로 쓴다.
+ * **어느 기기에 묶여 있는지 이름**. 다시 허락해도 기기는 바뀌지 않는다. 이름은 `GET /operators` 에서 찾고, 못 찾으면
+ * 「처음에 준 기기」로 쓴다. 지금 기본 기기가 허락의 기기와 다르면 거기서는 못 받는다고 한 줄 더 말한다.
  */
 function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelName, onOpenAgent, onCancel, onConfirm }: {
   secret: SecretView; grant: SecretGrantView; again: boolean; error: string | null; busy: boolean;
@@ -1016,25 +1037,34 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
 }) {
   const t = useT();
   const locale = useLocale();
-  const [machine, setMachine] = useState<{ now: OperatorView | null; before: OperatorView | null } | null>(null);
+  const [machine, setMachine] = useState<{ op: OperatorView | null; ops: OperatorView[] } | null>(null);
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
-    void Promise.all([getController().operators(), getController().listAgents()]).then(([ops, agents]) => {
-      if (!live) return;
-      const nowId = agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null;
-      setMachine({ now: ops.find((o) => o.id === nowId) ?? null, before: ops.find((o) => o.id === grant.operatorId) ?? null });
-    // 읽기가 실패하면 「…」에 멈추지 말고 「지금 배정된 머신」으로 떨어진다(security n3) — 모르는 채 묶는다는 것을 숨기지 않는다.
-    }).catch(() => { if (live) setMachine({ now: null, before: null }); });
+    void getController().operators().then((ops) => {
+      if (live) setMachine({ op: ops.find((o) => o.id === grant.operatorId) ?? null, ops });
+    // 읽기가 실패하면 「…」에 멈추지 말고 「처음에 준 기기」로 떨어진다(security n3) — 이름을 모른다는 것을 숨기지 않는다.
+    }).catch(() => { if (live) setMachine({ op: null, ops: [] }); });
+    return () => { live = false; };
+  }, [grant.operatorId]);
+  // 기본 기기는 따로 읽는다 — 이것이 실패해도 허락의 기기 이름은 보여야 한다. 못 읽었거나 배정이 없으면 안내를 뺀다.
+  const [defaultId, setDefaultId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!grant.operatorId) return;
+    let live = true;
+    void getController().listAgents().then((agents) => {
+      if (live) setDefaultId(agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null);
+    }).catch(() => { if (live) setDefaultId(null); });
     return () => { live = false; };
   }, [grant.agentId, grant.operatorId]);
   const fields = grant.changedFields ?? [];
   const channels = grant.channelId ? `#${channelName(grant.channelId)}` : t('secrets.allChannels');
-  // 읽는 동안은 「…」 — 「지금 배정된 머신」이 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
-  const nowName = machine === null ? '…' : machine.now?.name ?? t('secrets.reapproveMachineUnknown');
-  const moved = !!machine?.now && !!machine.before && machine.now.id !== machine.before.id;
+  // 읽는 동안은 「…」 — 「처음에 준 기기」가 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
+  const machineName = machine === null ? '…' : machine.op?.name ?? t('secrets.reapproveMachineUnknown');
+  const otherDefault = machine && grant.operatorId && defaultId && defaultId !== grant.operatorId
+    ? machine.ops.find((o) => o.id === defaultId)?.name ?? t('secrets.machineOther') : null;
   const [pre, post] = (grant.operatorId
-    ? t(moved ? 'secrets.reapproveMove' : 'secrets.reapproveBind', { channels, machine: '\u0001' })
+    ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
   const detail = (
     <div className="flex flex-col gap-2.5 text-meta" data-testid="secret-reapprove-detail">
@@ -1059,12 +1089,14 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
           {pre}
           {post !== undefined && (
             <>
-              {moved && <><s className="font-mono text-fg-subtle">{machine!.before!.name}</s> </>}
-              <span className="font-mono font-medium">{nowName}</span>
+              <span className="font-mono font-medium">{machineName}</span>
               {post}
             </>
           )}
         </p>
+        {otherDefault && (
+          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</p>
+        )}
       </div>
       <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>
       {onOpenAgent && (
@@ -1177,6 +1209,7 @@ function accessText(t: ReturnType<typeof useT>, r: SecretAccessView): string {
     grant_suspended: t('secrets.why.suspended'), secret_expired: t('secrets.why.expired'), rate_limited: t('secrets.why.rateLimited'),
     lease_invalid: t('secrets.why.lease'), not_own_agent: t('secrets.why.notOwnAgent'), owner_inactive: t('secrets.why.ownerInactive'),
     step_up_required: t('secrets.why.stepUp'),
+    operator_not_allowed: t('secrets.why.deviceNotRunning'), device_check_failed: t('secrets.why.deviceUnchecked'), key_device: t('secrets.why.keyDevice'),
   };
   return t('secrets.accessDenied', { why: (r.reason && known[r.reason]) ?? r.reason ?? '?' });
 }

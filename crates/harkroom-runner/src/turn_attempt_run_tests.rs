@@ -52,7 +52,15 @@ impl RunnerLink for &Link {
             assert_eq!(turn["workspace"], "/w/k", "맡길 때마다 작업 폴더를 싣는다");
         }
         if tag == "activity" {
-            push(&self.0, tag.to_string());
+            // 토큰을 실은 보고면 시도 id 와 출력 수도 적는다.
+            let t = &turn["tokens"];
+            push(
+                &self.0,
+                match t["attemptId"].as_str() {
+                    Some(a) => format!("{tag} {a} {} {}", t["turnLeaseId"], t["output"]),
+                    None => tag.to_string(),
+                },
+            );
         } else {
             push(&self.0, format!("{tag} {id}"));
         }
@@ -122,6 +130,8 @@ struct Parts {
     queried_bridge: Vec<String>,
     /// 정한 목록의 묻기 결과(`None` = 못 물음).
     readonly_set: Vec<Option<BTreeMap<String, Vec<String>>>>,
+    /// 있으면 이 claude 설정 폴더의 세션 `sid` 를 쓰고, 띄울 때마다 응답 한 줄을 그 기록에 남긴다.
+    record: Option<PathBuf>,
 }
 
 const SECRET: &str = "sk-live-rrrrrrrrrrrrrrrrrrrrrrrrrr";
@@ -178,9 +188,12 @@ impl AttemptParts for Parts {
             cause: "m1".into(),
             secrets: self.secrets,
             lease_dir: Some(self.lease.clone()),
-            lease_id: None,
-            session_id: None,
-            homes: OwnedHomes::default(),
+            lease_id: self.record.as_ref().map(|_| "lease-1".into()),
+            session_id: self.record.as_ref().map(|_| "sid".into()),
+            homes: OwnedHomes {
+                claude_config_dir: self.record.clone(),
+                ..OwnedHomes::default()
+            },
             lane_pre: self.lane_pre.clone(),
         })
     }
@@ -221,6 +234,23 @@ impl AttemptParts for Parts {
         );
         s.mcp_text = fs::read_to_string(mcp_config_path).unwrap();
         *delivered = true;
+        if let Some(cfg) = &self.record {
+            let dir = cfg.join("projects/p");
+            fs::create_dir_all(&dir).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            let line = json!({
+                "type": "assistant", "timestamp": crate::pty_record::iso_utc(now),
+                "message": { "id": turn_id, "model": "model-a", "usage": { "output_tokens": 7 } }
+            });
+            let path = dir.join("sid.jsonl");
+            let before = fs::read_to_string(&path).unwrap_or_default();
+            fs::write(&path, format!("{before}{line}\n")).unwrap();
+            // 다음 시도가 같은 밀리초에 시작하지 않게 한다.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let code = self.exits.remove(0);
         Ok(TurnResult {
             exit_code: code,
@@ -363,6 +393,7 @@ fn parts(w: &World, log: &Log, secrets: bool, exits: Vec<i32>) -> Parts {
         readonly_query: false,
         queried_bridge: Vec::new(),
         readonly_set: Vec::new(),
+        record: None,
     }
 }
 
@@ -492,6 +523,31 @@ fn account_retry_gets_fresh_attempt_after_previous_cleanup() {
         p.needles_had_secret,
         [true, true],
         "시도마다 마운트 뒤 목록"
+    );
+}
+
+/// K2 — 다시 시도한 턴은 임대가 같아도 시도 id 가 다르고, 시도마다 제 몫만 싣는다(앞 시도의 응답을 다시 세지 않는다).
+#[test]
+fn each_attempt_reports_its_own_tokens_under_its_own_id() {
+    let w = world("attempt-id");
+    let log: Log = Log::default();
+    let link = link_of(Arc::clone(&log));
+    let client = HarkroomRestClient::new(&link);
+    let notice = Notice {
+        log: Arc::clone(&log),
+        lease: w.lease.clone(),
+    };
+    let mut p = parts(&w, &log, false, vec![1, 0]);
+    p.record = Some(w.root.join("cfg"));
+    let mut a = attempt(&w, &client, &notice, true, p);
+    let t = target();
+    assert!(a.run(&t, None, false, &mut false).is_err());
+    assert!(a.run(&t, None, true, &mut false).is_ok());
+    let log = log.lock().unwrap();
+    let reports: Vec<_> = log.iter().filter(|l| l.starts_with("activity")).collect();
+    assert_eq!(
+        reports,
+        ["activity t-1 \"lease-1\" 7", "activity t-2 \"lease-1\" 7"]
     );
 }
 

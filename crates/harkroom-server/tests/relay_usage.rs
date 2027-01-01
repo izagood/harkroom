@@ -2,7 +2,8 @@
 //!
 //! - 소유자가 시키지 않은 턴에 키를 내주면 0 인 줄이 서고, 그 줄을 못 만들면 키도 안 나간다. 소유자 턴은 줄 없이 그대로다.
 //! - 보고는 누적값이다: 다시 보내도 큰 값만 남고, 자정을 넘기면 앞날을 뺀 만큼만 오늘 줄에 선다. 내준 적 없는 줄은 받지 않는다.
-//! - 하루 합은 임대마다 중계 값과 러너 줄 가운데 큰 쪽이다.
+//! - 턴이 쓰는 AI 키는 꺼내기 횟수를 세지 않고, 이름으로 꺼내는 비밀은 10분에 30번까지다.
+//! - 센 값은 기록일 뿐이다 — 아무리 써도 키를 내주고, 답에 남은 양을 싣지 않는다.
 //!
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 mod common;
@@ -10,7 +11,6 @@ mod common;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Method;
 use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
-use harkroom_server::core::key_budget::{USAGE_SQL, USAGE_WITH_RELAY_SQL};
 use harkroom_server::core::{agent_secret_reveal, relay_usage, secret_writes, switches};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -60,6 +60,13 @@ async fn setup() -> Option<Env> {
     // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     const AGENT: &str = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
@@ -155,8 +162,8 @@ async fn setup() -> Option<Env> {
     .await;
     run(
         p,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid, true)",
         &[&bot, &line, &owner],
     )
     .await;
@@ -286,25 +293,6 @@ impl Env {
         )
         .await
     }
-
-    async fn used(&self, sql: &'static str) -> i64 {
-        sqlx::query_scalar(sql)
-            .bind(&self.line)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
-    }
-
-    /// 러너가 알린 그 임대의 토큰 줄.
-    async fn runner_line(&self, lease: &str, input: i64) {
-        run(
-            &self.pool,
-            "insert into measure_event(kind, detail) \
-             values ('turn.tokens', jsonb_build_object('credentialId', $1, 'turnLeaseId', $2, 'input', $3::int8))",
-            &[&self.line, lease, &input.to_string()],
-        )
-        .await;
-    }
 }
 
 #[tokio::test]
@@ -407,8 +395,6 @@ async fn reports_are_cumulative_and_only_for_what_was_handed_out() {
     assert_eq!(e.rows(&l).await, "1:3/150/30 0:2/20/1");
     assert_eq!(e.report(&e.bot, &l, [5, 170, 31]).await, true);
     assert_eq!(e.rows(&l).await, "1:3/150/30 0:2/20/1");
-    // 오늘 합은 오늘 줄뿐이다: 20 + 1*5.
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 25);
 
     // 0 부터 다시 센 값은 새 번호로 온다 — 앞 번호의 값에 더해지고, 그 번호 안에서는 큰 값만 남는다.
     for c in [[1, 4, 0], [2, 9, 0], [1, 4, 0]] {
@@ -417,7 +403,6 @@ async fn reports_are_cumulative_and_only_for_what_was_handed_out() {
     assert_eq!(e.rows(&l).await, "1:3/150/30 0:4/29/1");
     assert_eq!(e.report(&e.bot, &l, [6, 171, 31]).await, true);
     assert_eq!(e.rows(&l).await, "1:3/150/30 0:5/30/1");
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 35);
 
     // 꼴이 틀리면 400, 사람·토큰 없는 요청은 이 길에 못 선다.
     let (s, _) = e.call(&e.bot, relay_usage::PATH, json!({"rows": []})).await;
@@ -433,34 +418,6 @@ async fn reports_are_cumulative_and_only_for_what_was_handed_out() {
     assert_eq!(s.as_u16(), 401);
 }
 
-#[tokio::test]
-async fn a_lease_is_counted_once_by_the_larger_of_the_two() {
-    let Some(e) = setup().await else { return };
-    let mine = e.lease("t-mine", &e.owner).await;
-    let relayed = e.lease("t-relayed", &e.other).await;
-    let silent = e.lease("t-silent", &e.other).await;
-    for (l, tok) in [(&relayed, "t-relayed"), (&silent, "t-silent")] {
-        assert_eq!(e.credential(l, tok).await.0, 200);
-    }
-    e.runner_line(&mine, 1000).await;
-    e.runner_line(&relayed, 7).await;
-    e.runner_line(&silent, 300).await;
-    // 보고가 없으면 러너 줄 그대로다. 요청이 0 인 보고는 보고로 치지 않는다.
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 1307);
-    assert_eq!(e.report(&e.bot, &relayed, [0, 0, 0]).await, true);
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 1307);
-    // 중계 값이 러너 줄보다 작으면 러너 줄이다.
-    assert_eq!(e.report(&e.bot, &relayed, [1, 2, 0]).await, true);
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 1307);
-    // 크면 중계 값이다: 1000 + 300 + (40 + 12*5).
-    assert_eq!(e.report(&e.bot, &relayed, [1, 40, 12]).await, true);
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 1400);
-    assert_eq!(e.used(USAGE_SQL).await, 1307, "표를 못 읽는 서버의 합");
-    // 어제만 보고가 있던 임대의 러너 줄도 다시 세지 않는다.
-    run(&e.pool, "update model_relay_usage set day = day - 1", &[]).await;
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 1300);
-}
-
 /// 이미 센 양은 처음 자격 줄에 남고, 새 셈 번호부터 지금 줄로 간다. 셈 번호는 정해진 수까지만 받는다.
 #[tokio::test]
 async fn counted_rows_keep_their_line_and_counters_have_a_limit() {
@@ -474,7 +431,6 @@ async fn counted_rows_keep_their_line_and_counters_have_a_limit() {
         .unwrap();
     assert_eq!(e.report(&e.bot, &l, [2, 150, 0]).await, true);
     assert_eq!(e.report_as(AGAIN, &e.bot, &l, [1, 7, 0]).await, true);
-    assert_eq!(e.used(USAGE_WITH_RELAY_SQL).await, 150);
     let on_next = one(
         &e.pool,
         "select sum(input)::text from model_relay_usage where credential_id = $1::uuid",
@@ -524,119 +480,75 @@ async fn a_lease_with_its_line_already_written_needs_a_row_too() {
     assert!(b.get("kind").is_none(), "{b}");
 }
 
-/// 하루 상한이 걸린 키의 답과 보고의 답에는 오늘 남은 양이 실린다. 소유자 턴의 답은 그대로다.
+/// 얼마를 썼든 키를 내주고, 답에는 남은 양이 없다.
 #[tokio::test]
-async fn answers_carry_what_is_left_of_the_key_today() {
-    use harkroom_server::core::key_budget;
-    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
-    unsafe { std::env::set_var(key_budget::CAP_ENV, "1000") };
+async fn heavy_use_neither_stops_the_key_nor_shows_what_is_left() {
     let Some(e) = setup().await else { return };
     let l = e.lease("t-1", &e.other).await;
-    let (_, b) = e.credential(&l, "t-1").await;
-    assert!(b["relay"].get("left").is_none(), "상한을 안 걸었다: {b}");
-    key_budget::enable(e.pool.clone(), key_budget::Mode::On);
-    key_budget::enable_relay_sum();
-    let mine = e.lease("t-mine", &e.owner).await;
-    assert!(e.credential(&mine, "t-mine").await.1.get("relay").is_none());
-    e.runner_line(&mine, 300).await;
-    let (_, b) = e.credential(&l, "t-1").await;
-    assert_eq!(b["relay"]["left"], 700, "{b}");
-
-    let other = e.lease("t-2", &e.other).await;
-    let row = |lease: &str, input: i64| {
-        json!({
-            "leaseId": lease, "secretId": e.secret, "counterId": COUNTER, "requests": 1, "estimated": 0,
-            "input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0,
-        })
-    };
-    let report = async |rows: Value| {
-        let (s, b) = e
-            .call(&e.bot, relay_usage::PATH, json!({ "rows": rows }))
-            .await;
-        assert_eq!(s, 200, "{b}");
-        b
-    };
-    // 내준 적 없는 임대의 줄은 남은 양도 모른다.
-    let b = report(json!([row(&l, 100), row(&other, 5)])).await;
-    assert_eq!(b, json!({"received": [true, false], "left": [600, null]}));
-    assert_eq!(e.credential(&other, "t-2").await.1["relay"]["left"], 600);
-    // 한 몸의 줄은 다 적은 뒤의 값이고, 넘겨 써도 0 이다.
-    let b = report(json!([row(&l, 200), row(&other, 50)])).await;
-    assert_eq!(b["left"], json!([450, 450]));
-    let b = report(json!([row(&l, 5000)])).await;
-    assert_eq!(b["left"], json!([0]));
-    let l3 = e.lease("t-3", &e.other).await;
-    let (_, b) = e.credential(&l3, "t-3").await;
-    assert_eq!(b["error"]["code"], "key_cap", "{b}");
+    assert_eq!(e.credential(&l, "t-1").await.0, 200);
+    let (s, b) = e
+        .call(
+            &e.bot,
+            relay_usage::PATH,
+            json!({"rows": [{
+                "leaseId": l, "secretId": e.secret, "counterId": COUNTER, "requests": 1, "estimated": 0,
+                "input": 1_000_000_000_000_i64, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            }]}),
+        )
+        .await;
+    assert_eq!((s, b), (200, json!({"received": [true]})));
+    let again = e.lease("t-2", &e.other).await;
+    let (s, b) = e.credential(&again, "t-2").await;
+    assert_eq!((s, &b["kind"]), (200, &json!("key")), "{b}");
+    assert_eq!(b["relay"], json!({"who": e.other}));
 }
 
-/// 남은 양은 센 값이 적힌 자격 줄에서 읽는다 — 키의 답도 보고의 답도.
+/// 턴이 쓰는 AI 키는 몇 번을 꺼내도 막히지 않고, 이름으로 꺼내는 비밀은 31번째에 막힌다. 두 길은 서로의 셈에 닿지 않는다.
 #[tokio::test]
-async fn a_count_and_what_is_left_use_the_same_line() {
-    use harkroom_server::core::{key_budget, lease_pick};
-    // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
-    unsafe { std::env::set_var(key_budget::CAP_ENV, "1000") };
+async fn ai_key_pulls_are_not_counted_but_named_secrets_stop_at_thirty() {
     let Some(e) = setup().await else { return };
-    key_budget::enable(e.pool.clone(), key_budget::Mode::On);
-    key_budget::enable_relay_sum();
-    lease_pick::enable_lease_pick();
-    // 같은 비밀을 쓰는 둘째 줄.
-    let second = one(
+    // AI 키가 아닌 비밀 — 이 에이전트에게 부여돼 있다. 막히는 자리만 보므로 값(판)은 두지 않는다.
+    let other = one(
         &e.pool,
-        "with link as (insert into exec_key_link(name, base_url, secret_id, secret_name, created_by) \
-           values ('ru-2', 'https://llm.example.com/v1', $1::uuid, 'ru-key', $2::uuid) returning id) \
-         insert into exec_credential(name, kind, harnesses, key_link_id) \
-         select 'ru-2', 'key', array['claude-code'], id from link returning id::text",
-        &[&e.secret, &e.owner],
+        "insert into secret(name, kind, owner_account_id) values ('ru-other', 'text', $1::uuid) returning id::text",
+        &[&e.owner],
     )
     .await;
     run(
         &e.pool,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, false, 1, 1, $3::uuid)",
-        &[&e.bot, &second, &e.owner],
+        "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)",
+        &[&other, &e.bot, &e.owner],
     )
     .await;
-    let l = e.lease("t-1", &e.other).await;
-    let ask = async |line: &str| {
-        run(
-            &e.pool,
-            "update secret_turn_lease set credential_id = $2::uuid where id = $1::uuid",
-            &[&l, line],
-        )
-        .await;
-        let (s, b) = e.credential(&l, "t-1").await;
-        assert_eq!((s, &b["credentialId"]), (200, &json!(line)), "{b}");
-        b["relay"]["left"].clone()
-    };
-    let left = async |counter: &str, input: i64| {
+    let lease = e.lease("t-many", &e.owner).await;
+    for n in 1..=40 {
+        // 본문으로 다른 비밀을 가리켜도 읽지 않는다 — 늘 임대가 고른 AI 키다.
         let (s, b) = e
             .call(
                 &e.bot,
-                relay_usage::PATH,
-                json!({"rows": [{
-                    "leaseId": l, "secretId": e.secret, "counterId": counter, "requests": 1, "estimated": 0,
-                    "input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0,
-                }]}),
+                "/agent/exec-combo/credential",
+                json!({"leaseId": lease, "token": "t-many", "relayReady": true, "name": "ru-other", "secretId": other}),
             )
             .await;
-        assert_eq!((s, &b["received"]), (200, &json!([true])), "{b}");
-        b["left"][0].clone()
+        assert_eq!((s, &b["kind"]), (200, &json!("key")), "{n}: {b}");
+        assert_eq!(b["secret"]["name"], "ru-key", "{n}");
+    }
+    let named = async |name: &str| {
+        let (s, b) = e
+            .call(
+                &e.bot,
+                "/agent/secrets/reveal",
+                json!({"leaseId": lease, "token": "t-many", "name": name}),
+            )
+            .await;
+        (s, b["error"]["code"].as_str().unwrap_or("").to_owned())
     };
-    assert_eq!(ask(&e.line).await, 1000);
-    assert_eq!(left(COUNTER, 400).await, 600);
-
-    let after = ask(&second).await;
-    assert_eq!(left(COUNTER, 500).await, 500);
-    assert_eq!(after, 600);
-    assert_eq!(left(COUNTER, 1200).await, 0);
-    assert_eq!(ask(&second).await, 0);
-    // 새 셈 번호는 지금 줄에 적히고 그 줄에서 읽는다.
-    assert_eq!(left(AGAIN, 100).await, 900);
-
-    // 날이 바뀌면 그날 센 값도 지금 줄에 적힌다.
-    run(&e.pool, "update model_relay_usage set day = day - 1", &[]).await;
-    assert_eq!(ask(&second).await, 1000);
-    assert_eq!(left(COUNTER, 1250).await, 950);
-    assert_eq!(ask(&second).await, 950);
+    for n in 1..=30 {
+        assert_eq!(named("ru-other").await, (403, "no_value".into()), "{n}");
+    }
+    assert_eq!(named("ru-other").await, (429, "rate_limited".into()));
+    // AI 키라도 이름으로 꺼내는 길은 같은 셈에 막힌다.
+    assert_eq!(named("ru-key").await, (429, "rate_limited".into()));
+    let (s, b) = e.credential(&lease, "t-many").await;
+    assert_eq!((s, &b["kind"]), (200, &json!("key")), "{b}");
 }

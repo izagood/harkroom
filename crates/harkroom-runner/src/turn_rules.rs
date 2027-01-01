@@ -211,6 +211,33 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
+/// 앞부분만 승인한 셸 규칙(`Bash(…:*)`)이 있으면, 그것이 비밀 읽기까지 열지 않게 하는 PreToolUse hook. 하네스에서는 hook 의 거절이
+/// 허용 규칙보다 앞선다. `exact` 면 「정확한 명령」 승인도 이 hook 이 함께 묻는다 — 따로 걸면 거절이 그 승인을 이긴다.
+/// 그런 규칙이 없으면 `None`. hook 이 죽으면 차단 종료 2.
+pub fn secret_hook_settings<S: AsRef<str>>(
+    operator_bin: &str,
+    allow_rules: &[S],
+    exact: bool,
+) -> Result<Option<String>, TurnRulesError> {
+    let shell: Vec<&str> = allow_rules
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|r| r.starts_with("Bash("))
+        .collect();
+    if !shell.iter().any(|r| r.ends_with(":*)")) {
+        return Ok(None);
+    }
+    let command = format!(
+        "{} hook pretool --secrets {}{} || exit 2",
+        quoted_operator(operator_bin)?,
+        encode_lane_hook_rules(&shell),
+        if exact { " --exact" } else { "" }
+    );
+    Ok(Some(
+        json!({ "hooks": { "PreToolUse": [hook_entry(LOOK_MATCHER, command)] } }).to_string(),
+    ))
+}
+
 /// 되돌리기 어려운 명령의 hook 이 하는 일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookHook<'a> {
@@ -422,3 +449,24 @@ pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRu
 #[cfg(test)]
 #[path = "turn_rules_tests.rs"]
 mod tests;
+
+/// `--settings` 값에 셸 env 파일을 읽히는 `SessionStart` hook 을 합친다([`crate::lane_shell_env`]). 파일이 없는 턴은 그대로다.
+/// [`turn_off_plan_plugin`] 뒤에 부른다 — 그때는 `--settings` 가 늘 하나 있다.
+pub fn with_lane_shell_env(
+    mut args: Vec<String>,
+    file: Option<&str>,
+) -> Result<Vec<String>, TurnRulesError> {
+    let at = args.iter().rposition(|a| a == "--settings");
+    if let (Some(file), Some(i)) = (file, at)
+        && i + 1 < args.len()
+    {
+        args[i + 1] = merge_hooks(
+            parse_object(Some(&args[i + 1]))?,
+            vec![(
+                "SessionStart",
+                crate::lane_shell_env::session_start_hook(file),
+            )],
+        )?;
+    }
+    Ok(args)
+}

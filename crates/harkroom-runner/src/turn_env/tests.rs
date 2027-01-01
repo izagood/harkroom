@@ -96,7 +96,7 @@ fn lane_turn_builds_from_allow_list() {
 }
 
 #[test]
-fn claude_lane_takes_custom_line_env_but_not_the_scrub_switch_or_other_harnesses() {
+fn claude_lane_takes_custom_line_env_but_not_names_harkroom_fills() {
     let lane = BTreeMap::from([
         (
             "ANTHROPIC_BASE_URL".to_owned(),
@@ -112,11 +112,8 @@ fn claude_lane_takes_custom_line_env_but_not_the_scrub_switch_or_other_harnesses
     assert_eq!(env["ANTHROPIC_MODEL"], "vendor/m");
     assert_eq!(env["MAX_THINKING_TOKENS"], "16000");
     assert_eq!(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"], "1");
-    // 금지 이름은 claude-code 에서도 안 된다.
-    let bad = BTreeMap::from([(
-        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
-        "0".to_owned(),
-    )]);
+    // harkroom 이 턴마다 채우는 이름은 조용히 덮지 않고 막는다.
+    let bad = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "/x".to_owned())]);
     i.provider_env = Some(&bad);
     assert!(child_env(&i, &BTreeMap::new(), Path::new(HOME)).is_err());
 }
@@ -124,13 +121,13 @@ fn claude_lane_takes_custom_line_env_but_not_the_scrub_switch_or_other_harnesses
 #[test]
 fn lane_rejects_unknown_key_and_names_only_the_key() {
     let lane = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-secret".to_owned())]);
-    let mut i = ChildEnvInput::new(ClaudeCode);
+    let mut i = ChildEnvInput::new(Pi);
     i.provider_env = Some(&lane);
     let err = child_env(&i, &BTreeMap::new(), Path::new(HOME)).unwrap_err();
     assert_eq!(
         err,
         ChildEnvError::LaneKeyNotAllowed {
-            harness: ClaudeCode,
+            harness: Pi,
             key: "OPENAI_API_KEY".into()
         }
     );
