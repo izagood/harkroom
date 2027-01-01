@@ -405,7 +405,7 @@ describe('정지된 부여 다시 허락', () => {
     const dlg = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · old-mbp에서만'));
     expect((await within(dlg).findByTestId('secret-reapprove-default-differs')).textContent)
-      .toBe('지금 기본 기기는 new-mini다. 거기서는 이 허락으로 비밀을 받지 못한다. 거기서도 쓰려면 [거두기]를 누르고 다시 준다.');
+      .toBe('지금 기본 기기인 new-mini에서는 이 허락으로 비밀을 받지 못한다. 거기서도 쓰려면 [거두기]를 누르고 다시 준다.');
   });
 
   it.each([
@@ -431,7 +431,7 @@ describe('정지된 부여 다시 허락', () => {
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
-    expect((await within(dlg).findByTestId('secret-reapprove-default-differs')).textContent).toContain('지금 기본 기기는 다른 기기다.');
+    expect((await within(dlg).findByTestId('secret-reapprove-default-differs')).textContent).toContain('지금 기본 기기인 다른 기기에서는');
   });
 
   it('더한 기기를 빼서 멈춘 줄은 까닭을 코드가 아니라 말로 보인다', async () => {
@@ -454,6 +454,23 @@ describe('정지된 부여 다시 허락', () => {
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(screen.getByTestId('secret-grant-moved').textContent).toContain(`이제 ${shown}에서만 받는다`));
     expect(screen.queryByTestId('secret-grant-reapproved')).toBeNull();
+  });
+
+  it('옮겨졌다고 알린 뒤 기기를 바꿔 새로 주면 그 알림은 사라진다', async () => {
+    let on: string | null = null;
+    setup({ ...machines, listSecretGrants: vi.fn(async () => [on ? paused({ suspendedAt: null, suspendReason: null, operatorId: on }) : paused()]),
+      reapproveSecretGrant: vi.fn(async () => { on = 'op-2'; return { grantId: 'g1', operatorId: 'op-2' }; }),
+      putSecretGrant: vi.fn(async () => { on = 'op-1'; }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '다시 허락' }));
+    expect(await screen.findByTestId('secret-grant-moved')).toBeTruthy();
+    // 기기를 바꿔 새로 줘도 허락의 id 는 그대로다.
+    pickAgent('gamma');
+    fireEvent.click(screen.getByRole('button', { name: '주기' }));
+    await waitFor(() => expect(screen.queryByTestId('secret-grant-moved')).toBeNull());
+    expect(screen.getByTestId('secret-grant-alpha')).toBeTruthy();
   });
 
   it('같은 기기로 다시 켜졌으면 기기가 바뀌었다는 말이 없다', async () => {

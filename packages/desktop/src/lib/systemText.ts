@@ -44,6 +44,7 @@ export function systemText(
     if (!extra) return null;
     Object.assign(args, extra);
   }
+  if (parsed.key.startsWith('system.runDevice.')) args.via = runDeviceVia(message, t);
   if (parsed.key.startsWith('system.threadModel.set')) {
     const value = threadModelValue(message, t);
     if (value) args.value = value;
@@ -230,8 +231,33 @@ const CRED_ROUTE_KEY: Record<CredRoute, string> = {
   turn_miss: 'system.credRoute.turnMiss',
   kind_miss: 'system.credRoute.kindMiss',
 };
-/** 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖) — 사전 일치 시험이 이 표를 함께 본다. */
-export const CRED_ROUTE_META_ARGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+const CONNECTION_KIND: Record<string, MessageKey> = { pool: 'execCred.kind.pool', key: 'execCred.kind.key', local: 'execCred.kind.local' };
+/** 한 줄에 적는 연결 수의 상한. */
+const VIA_MAX = 50;
+/** 새 기기 알림에서 돌게 만든 연결을 적는 조각(`meta.runDevice.connections`). 없거나(옛 줄·연결을 정하지 않은 에이전트) 모양이 틀리면 빈 글이다. */
+function runDeviceVia(message: Pick<MessageRow, 'meta'>, t: Translate): string {
+  const tag = (message.meta as Record<string, unknown> | undefined)?.runDevice as { connections?: unknown } | null | undefined;
+  const list = tag?.connections;
+  if (!Array.isArray(list) || list.length === 0 || list.length > VIA_MAX) return '';
+  const names: string[] = [];
+  for (const c of list as ({ kind?: unknown; name?: unknown } | null)[]) {
+    if (typeof c?.kind !== 'string' || !Object.hasOwn(CONNECTION_KIND, c.kind)) return '';
+    const kind = t(CONNECTION_KIND[c.kind]!);
+    const name = routeText(c.name);
+    if (c.name !== null && name === null) return '';
+    names.push(name === null ? kind : `${kind} ${name}`);
+  }
+  return t('runDevice.via', { names: names.join(', ') });
+}
+
+/** 문장이 키 표의 인자 밖에서 더 받는 자리표시자 — 앱이 `meta` 에서 읽어 끼운다. 사전 일치 시험이 이 표를 함께 본다. */
+export const SYSTEM_META_ARGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'system.runDevice.added': ['via'],
+  'system.runDevice.addedSecrets': ['via'],
+  'system.runDevice.addedOthers': ['via'],
+  'system.runDevice.addedSecretsOthers': ['via'],
+  'system.runDevice.addedManySecrets': ['via'],
+  'system.runDevice.addedManySecretsOthers': ['via'],
   'system.credRoute.prefMiss': ['pref', 'to', 'why'],
   'system.credRoute.prefBack': ['to'],
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],

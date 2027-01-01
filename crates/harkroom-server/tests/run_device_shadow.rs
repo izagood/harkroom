@@ -1248,6 +1248,7 @@ async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
                 .1
                 .contains("rdn-any, rdn-b-only, 다른 사람이 허락한 것 1개")
     );
+    assert!(got[0].1.contains("돌게 만든 연결: 구독 "), "{}", got[0].1);
     for no in ["rdn-a-only", "rdn-stopped", "rdn-theirs"] {
         assert!(!got[0].1.contains(no), "{no}");
     }
@@ -1288,6 +1289,12 @@ async fn the_owner_hears_about_each_new_device_and_what_opens_there() {
     check(&st, &ag).await.unwrap();
     let on: Vec<String> = heard().await.into_iter().map(|x| x.0).collect();
     assert_eq!(on, [&b, &b, &d, &e].map(String::clone));
+    // 기기마다 거기서 돌게 만든 연결만 적는다.
+    let through = "select string_agg(c->>'kind', ',') from message m, jsonb_array_elements(m.meta->'runDevice'->'connections') c \
+          where m.author_id = $1::uuid and m.meta->'runDevice'->>'operatorId' = $2";
+    for (device, kinds) in [(&b, "pool,pool"), (&d, "key"), (&e, "local")] {
+        assert_eq!(one(&pool, through, &[&ag, device]).await, kinds);
+    }
 
     // 꺼 둔 사이에는 적은 것을 지우지 않는다 — 다시 켜도 있던 기기는 새것이 아니다.
     for off in ["now()", "null"] {

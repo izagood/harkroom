@@ -24,7 +24,7 @@ import { Menu } from '../Menu';
 import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
 import { useNames } from './accountNames';
 import { DeviceLogins, SideBand, SidePanel, SideTag, sideLines } from './AccountSide';
-import { AddKeyPanel, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded } from './ConnectionKeys';
+import { AddKeyPanel, AgentLinks, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
@@ -267,7 +267,7 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
           <Mark kind="ok">{t('aiKeys.delete.done', { name: deleted })}</Mark>
         </p>
       )}
-      {showKeys && shows(KEYS) && <KeyLines keys={keyRows} usage={keyUsage.off ? null : keyUsage} tagOf={tagOf} marked={(id) => !!sides?.find((l) => l.row.id === id)?.row.accountSide} onChanged={reloadKeys} onDeleting={(id, title) => {
+      {showKeys && shows(KEYS) && <KeyLines keys={keyRows} usage={keyUsage.off ? null : keyUsage} tagOf={tagOf} marked={(id) => !!sides?.find((l) => l.row.id === id)?.row.accountSide} onChanged={reloadKeys} onOpenAgent={onOpenAgent} onDeleting={(id, title) => {
         if (title === null) { if (deleting.current?.id === id) deleting.current = null; return; }
         setDeleted(null); deleting.current = { id, title };
       }} />}
@@ -289,7 +289,6 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
 
 function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: string) => void }) {
   const t = useT();
-  const nameOf = useNames();
   const noDevice = done.noDevice ?? [];
   // 기기를 골라야 하는 에이전트는 바로 그 설정으로 갈 수 있게 한다.
   const links = done.agentId ? [done.agentId] : noDevice;
@@ -299,9 +298,7 @@ function Added({ done, onOpenAgent }: { done: KeyAdded; onOpenAgent?: (agentId: 
       <Mark kind="ok">{done.agents > 0 ? t('aiKeys.added.given', { name: done.title, count: done.agents }) : t('aiKeys.added.only', { name: done.title })}</Mark>
       {done.modelMissed && <Mark kind="attention">{t('lineModel.addPartial', { names: done.modelMissed })}</Mark>}
       {done.suspended > 0 && <Mark kind="attention">{t('aiKeys.added.stopped', { count: done.suspended })}</Mark>}
-      {onOpenAgent && links.map((id) => (
-        <button key={id} type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${id}#run`)}>{t('aiKeys.added.open', { name: nameOf(id) })}</button>
-      ))}
+      <AgentLinks ids={links} onOpenAgent={onOpenAgent} />
     </p>
     {noDevice.length > 0 && <NoDeviceNote agentIds={noDevice} />}
     </div>

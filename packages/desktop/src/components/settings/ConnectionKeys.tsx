@@ -383,8 +383,17 @@ export function NoDeviceNote({ agentIds }: { agentIds: readonly string[] }) {
   return <p role="status" data-testid="ai-key-no-device" className="break-keep [overflow-wrap:anywhere]"><Mark kind="attention">{t('aiKeys.noDevice', { names: agentIds.map(nameOf).join(', ') })}</Mark></p>;
 }
 
+/** 에이전트 설정의 「쓰는 차례」로 가는 링크들. 여는 길이 없는 화면이면 그리지 않는다. */
+export function AgentLinks({ ids, onOpenAgent }: { ids: readonly string[]; onOpenAgent?: (agentId: string) => void }) {
+  const t = useT();
+  const nameOf = useNames();
+  return onOpenAgent ? ids.map((id) => (
+    <button key={id} type="button" className="rounded-row text-meta text-link hover:underline" onClick={() => onOpenAgent(`${id}#run`)}>{t('aiKeys.added.open', { name: nameOf(id) })}</button>
+  )) : null;
+}
+
 /** 저장된 키 한 줄. */
-function KeyLine({ k, title, tag, marked, usage, onChanged, onDeleting }: { k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; usage: KeyUsageState | null; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
+function KeyLine({ k, title, tag, marked, usage, onChanged, onDeleting, onOpenAgent }: { onOpenAgent?: (agentId: string) => void; k: ExecKeyRow; title: string; tag?: ReactNode; marked: boolean; usage: KeyUsageState | null; onChanged(): Promise<void>; onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const nameOf = useNames();
   const [open, setOpen] = useState<'agents' | 'edit' | 'delete' | null>(null);
@@ -426,7 +435,12 @@ function KeyLine({ k, title, tag, marked, usage, onChanged, onDeleting }: { k: E
         </ConfirmBand>
       )}
       {note && <RowNote ok={note.ok} testId={`ai-key-note-${k.id}`}>{note.text}</RowNote>}
-      {note?.noDevice && note.noDevice.length > 0 && <NoDeviceNote agentIds={note.noDevice} />}
+      {note?.noDevice && note.noDevice.length > 0 && (
+        <div className="space-y-1">
+          <NoDeviceNote agentIds={note.noDevice} />
+          <div className="flex flex-wrap gap-x-3 gap-y-1"><AgentLinks ids={note.noDevice} onOpenAgent={onOpenAgent} /></div>
+        </div>
+      )}
     </div>
   ) : undefined;
   if (usage) {
@@ -547,10 +561,10 @@ function EditAgents({ k, title, onClose, onDone }: { k: ExecKeyRow; title: strin
 }
 
 /** `usage` 가 있으면 「API 키 사용량」 칸(시안 v2)으로, 없으면(기능이 없거나 꺼진 서버) 앞 모습의 줄로 선다. */
-export function KeyLines({ keys, tagOf, marked, usage = null, onChanged, onDeleting }: { keys: ExecKeyRow[]; /** 이름 옆의 회사·개인 표시 */ tagOf?(id: string): ReactNode; /** 그 표시가 있나 */ marked?(id: string): boolean; usage?: KeyUsageState | null; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
+export function KeyLines({ keys, tagOf, marked, usage = null, onChanged, onDeleting, onOpenAgent }: { /** 에이전트 설정을 연다 — 쓸 기기를 골라야 할 때의 링크. */ onOpenAgent?: (agentId: string) => void; keys: ExecKeyRow[]; /** 이름 옆의 회사·개인 표시 */ tagOf?(id: string): ReactNode; /** 그 표시가 있나 */ marked?(id: string): boolean; usage?: KeyUsageState | null; onChanged(): Promise<void>; /** 지우기를 보냈다 — 그 줄이 목록에서 사라지면 부모가 지워졌다고 말한다. title 이 null 이면 못 지운 것이라 기다림을 거둔다. */ onDeleting(id: string, title: string | null): void }) {
   const t = useT();
   const titles = keyTitles(keys, t);
-  const lines = keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} tag={tagOf?.(k.id)} marked={marked?.(k.id) === true} usage={usage} onChanged={onChanged} onDeleting={onDeleting} />);
+  const lines = keys.map((k, i) => <KeyLine key={k.id} k={k} title={titles[i]!} tag={tagOf?.(k.id)} marked={marked?.(k.id) === true} usage={usage} onChanged={onChanged} onDeleting={onDeleting} onOpenAgent={onOpenAgent} />);
   if (!usage) return <div data-testid="ai-keys" className="mb-4 divide-y divide-border rounded-card border border-border bg-surface-raised">{lines}</div>;
   // 살아 있는 키 없이 지운 키의 기록만 있고, 고른 기간에는 그것도 없다.
   const nothing = keys.length === 0 && usage.usage !== null && !usage.usage.keys.some((k) => k.deleted);

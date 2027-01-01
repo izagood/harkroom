@@ -839,7 +839,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null } | null>(null);
   const [reapproved, setReapproved] = useState<string | null>(null);
   // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
-  const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
+  // `id` 는 옮겨 간 기기다 — 그 뒤 기기를 바꿔 새로 주면 허락의 id 는 그대로라, 목록의 기기와 같을 때만 보인다.
+  const [movedTo, setMovedTo] = useState<Record<string, { id: string; name: string | null }>>({});
   const explain = useExplain();
 
   const load = useCallback(async () => {
@@ -871,10 +872,10 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       const movedId = g.operatorId && res.operatorId && res.operatorId !== g.operatorId ? res.operatorId : null;
       if (movedId) {
         // 이름은 나중에 채운다 — 이름을 못 읽어도 「옮겨졌다」는 말은 남아야 한다.
-        setMovedTo((m) => ({ ...m, [g.id]: { name: null } }));
+        setMovedTo((m) => ({ ...m, [g.id]: { id: movedId, name: null } }));
         void getController().operators().then((ops) => {
           const name = ops.find((o) => o.id === movedId)?.name;
-          if (name) setMovedTo((m) => ({ ...m, [g.id]: { name } }));
+          if (name) setMovedTo((m) => (m[g.id]?.id === movedId ? { ...m, [g.id]: { id: movedId, name } } : m));
         }).catch(() => undefined);
       } else {
         setMovedTo((m) => { const { [g.id]: _gone, ...rest } = m; return rest; });
@@ -937,7 +938,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
                     </div>
                   )}
                   {!g.suspendedAt && reapproved === g.id && <div role="status" data-testid="secret-grant-reapproved"><Mark kind="ok">{t('secrets.reapproved')}</Mark></div>}
-                  {!g.suspendedAt && movedTo[g.id] && (
+                  {!g.suspendedAt && movedTo[g.id] && movedTo[g.id]!.id === g.operatorId && (
                     <div role="alert" data-testid="secret-grant-moved">
                       <Mark kind="attention">{t('secrets.reapprovedMoved', { machine: movedTo[g.id]!.name ?? t('secrets.machineOther') })}</Mark>
                     </div>

@@ -1984,6 +1984,10 @@ abstract class Strings {
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
 
+  /// 새 기기 알림의 연결 조각과 종류 이름. 데스크톱 `runDevice.via`·`execCred.kind.*` 와 같다.
+  String runDeviceVia(String names);
+  Map<String, String> get runDeviceConnection;
+
   /// 턴에 지정한 연결의 이름(따옴표째) · 지정한 뒤 지워진 연결. 데스크톱 `credRoute.pickNamed`·`credRoute.pickUnnamed` 와 같다.
   String credRoutePickNamed(String name);
   String get credRoutePickUnnamed;

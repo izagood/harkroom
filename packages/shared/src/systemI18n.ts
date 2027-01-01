@@ -99,10 +99,13 @@ export const SYSTEM_I18N_ARGS = Object.freeze({
   'system.operator.outdatedUnknown': ['operatorName', 'min'],
   'system.operator.sandboxMixed': ['operatorName'],
   // 새로 돌 수 있게 된 기기(`crates/harkroom-server/src/core/run_device_notice.rs`) — secrets 는 쉼표로 이은 비밀 이름, others 는 다른 사람이 허락한 비밀 수.
+  // 이름이 길면 count(내 비밀 수)만 온다. 돌게 만든 연결은 인자가 아니라 `meta.runDevice.connections` 에서 앱이 읽는다.
   'system.runDevice.added': ['agentId', 'operatorName'],
   'system.runDevice.addedSecrets': ['agentId', 'operatorName', 'secrets'],
   'system.runDevice.addedOthers': ['agentId', 'operatorName', 'others'],
   'system.runDevice.addedSecretsOthers': ['agentId', 'operatorName', 'secrets', 'others'],
+  'system.runDevice.addedManySecrets': ['agentId', 'operatorName', 'count'],
+  'system.runDevice.addedManySecretsOthers': ['agentId', 'operatorName', 'count', 'others'],
   // 공통 지시문 주인 알림(`crates/harkroom-server/src/core/shared_instructions_apply.rs`) — 남이 새 판을 저장했거나 받기를 껐다(켜기는 주인만 한다).
   'system.sharedInstructions.saved': ['actorId', 'revision', 'agents', 'suspended'],
   'system.sharedInstructions.receiveOff': ['actorId', 'agents', 'suspended'],

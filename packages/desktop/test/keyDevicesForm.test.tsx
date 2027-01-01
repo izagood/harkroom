@@ -264,7 +264,7 @@ it.each(['replace', 'devices'] as const)('저장하지 않은 내용이 있으�
   const was = forms();
   press('devices', 'k2');
   expect(forms()).toEqual(was);
-  expect(within(screen.getByTestId('exec-credential-k2')).getByTestId('exec-key-form-held').textContent).toContain('저장하지 않은 내용이 있다');
+  expect(within(screen.getByTestId('exec-credential-k2')).getByTestId('exec-key-form-held').textContent).toContain(`${KEY.name} 칸에 저장하지 않은 내용이 있다`);
   // 취소하면 안내도 사라지고 다른 폼을 열 수 있다.
   fireEvent.click(screen.getByRole('button', { name: '취소' }));
   expect(screen.queryByTestId('exec-key-form-held')).toBeNull();
