@@ -5,6 +5,7 @@ import { getController } from '../../state/controller';
 import { errorText } from '../../lib/errorText';
 import { useT } from '../../i18n/useT';
 import { Button } from './primitives';
+import { PersonalScopeConfirm } from './PersonalScopeConfirm';
 
 const nameOf = (a: AgentView) => a.displayName || a.handle;
 
@@ -25,9 +26,13 @@ export function McpLoginAgents({ tool, personal, agents, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const narrows = (a: AgentView) => personal && a.credentialScope !== 'personal';
 
+  /** 켜면 책임자만 부를 수 있게 되는 에이전트 — 되돌릴 수 없어 저장 전에 한 번 묻는다. */
+  const [asking, setAsking] = useState(false);
+  const changes = agents.filter((a) => picked.includes(a.id) !== isOn(a));
+  const closing = changes.filter((a) => picked.includes(a.id) && narrows(a));
+
   const save = async () => {
-    setBusy(true); setError(null);
-    const changes = agents.filter((a) => picked.includes(a.id) !== isOn(a));
+    setAsking(false); setBusy(true); setError(null);
     const left = changes.map(nameOf);
     let saved = false;
     try {
@@ -36,8 +41,8 @@ export function McpLoginAgents({ tool, personal, agents, onClose, onSaved }: {
       for (const shown of changes) {
         const on = picked.includes(shown.id);
         const a = now.get(shown.id);
-        // 고른 뒤에 좁아지는 조건이 생겼으면 켜지 않는다 — 사람이 보지 못한 변경이다.
-        if (!a || (on && narrows(a) !== narrows(shown))) throw new Error(t('mcpLogin.pick.changed', { name: nameOf(shown) }));
+        // 고른 뒤에 책임자가 바뀌었거나 좁아지는 조건이 생겼으면 바꾸지 않는다 — 사람이 보지 못한 변경이다.
+        if (!a || a.ownerAccountId !== shown.ownerAccountId || (on && narrows(a) !== narrows(shown))) throw new Error(t('mcpLogin.pick.changed', { name: nameOf(shown) }));
         if (isOn(a) !== on) {
           await getController().updateAgent(a.id, {
             mcpServers: on ? [...(a.mcpServers ?? []), tool] : (a.mcpServers ?? []).filter((n) => n !== tool),
@@ -57,12 +62,12 @@ export function McpLoginAgents({ tool, personal, agents, onClose, onSaved }: {
 
   return (
     <fieldset className="mt-1 min-w-0 rounded-row bg-surface-sunken px-3 py-2.5" data-testid={`mcp-login-pick-${tool}`}>
-      <legend className="sr-only">{t('mcpLogin.pick.title', { tool })}</legend>
-      <p aria-hidden="true" className="font-semibold text-fg">{t('mcpLogin.pick.title', { tool })}</p>
+      <legend className="sr-only">{t('mcpLogin.pick.title')}</legend>
+      <p aria-hidden="true" className="font-semibold text-fg">{t('mcpLogin.pick.title')}</p>
       <div className="mt-1.5 flex flex-col gap-1">
         {agents.map((a) => (
-          <label key={a.id} className="flex min-w-0 items-baseline gap-2 text-fg">
-            <input type="checkbox" className="app-check shrink-0" checked={picked.includes(a.id)} disabled={busy}
+          <label key={a.id} className="flex min-w-0 items-start gap-2 text-fg">
+            <input type="checkbox" className="app-check mt-px shrink-0" checked={picked.includes(a.id)} disabled={busy || asking}
               onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} />
             <span className="min-w-0 [overflow-wrap:anywhere]">{nameOf(a)}
               {narrows(a) && !isOn(a) && <span className="text-fg-muted"> · {t('mcpLogin.pick.narrows')}</span>}</span>
@@ -70,10 +75,12 @@ export function McpLoginAgents({ tool, personal, agents, onClose, onSaved }: {
         ))}
       </div>
       {error && <p role="alert" className="mt-1.5 text-danger [overflow-wrap:anywhere]"><span aria-hidden="true">✕ </span>{error}</p>}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button testId={`mcp-login-pick-save-${tool}`} variant="solid" disabled={busy} onClick={() => void save()}>{t('mcpLogin.pick.save')}</Button>
+      {asking ? (
+        <PersonalScopeConfirm named agents={closing.map((a) => ({ id: a.id, name: nameOf(a) }))} onConfirm={() => void save()} onCancel={() => setAsking(false)} />
+      ) : <div className="mt-2 flex flex-wrap gap-2">
+        <Button testId={`mcp-login-pick-save-${tool}`} variant="solid" disabled={busy} onClick={() => { if (closing.length > 0) setAsking(true); else void save(); }}>{t('mcpLogin.pick.save')}</Button>
         <Button disabled={busy} onClick={onClose}>{t('mcpLogin.pick.later')}</Button>
-      </div>
+      </div>}
     </fieldset>
   );
 }

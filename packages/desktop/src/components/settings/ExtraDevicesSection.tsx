@@ -6,6 +6,7 @@ import { ApiError, type AllowedOperatorsView } from '../../lib/api';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { refusalNote, type DeviceRunner } from '../../lib/deviceRunner';
 import { operatorNameOf, operatorPickerLabels } from '../../lib/operatorName';
 
@@ -108,7 +109,7 @@ export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'lo
 /** 고르는 목록의 묶음 순서. */
 const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest, onListed, onMakeBase, onUnassign, agentName }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest, onListed, onMakeBase, onUnassign, agentName, flash = false }: {
   agentId: string;
   /** 칸 제목에 적는 에이전트 이름 — 화면 일부만 보아도 누구의 목록인지 알게 한다. */
   agentName?: string;
@@ -149,15 +150,19 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   addRequest?: { operatorId: string; seq: number } | null;
   /** 이 목록이 기본 기기까지 보인다(`true`) — 부모는 같은 것을 말하는 「돌릴 기기」 고르개를 접는다. */
   onListed?: (listed: boolean) => void;
-  /** 이 줄을 기본 기기로 바꾼다 — 성공했는지를 돌려준다. */
-  onMakeBase?: (operatorId: string) => Promise<boolean>;
-  /** 기본 기기를 비운다. */
-  onUnassign?: () => void;
+  /** 이 줄을 기본 기기로 바꾼다 — 못 바꿨으면 그 까닭을 돌려준다. */
+  onMakeBase?: (operatorId: string) => Promise<string | null>;
+  /** 기본 기기를 비운다 — 서버가 더한 기기도 함께 뺀다. 못 비웠으면 그 까닭을 돌려준다. */
+  onUnassign?: () => Promise<string | null>;
+  /** 다른 칸에서 이 목록으로 데려왔다 — 잠깐 강조한다. */
+  flash?: boolean;
 }) {
   const t = useT();
   const [view, setView] = useState<AllowedOperatorsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
+  /** 기본 기기를 비우기 전에 묻는 창 — 더한 기기가 있을 때만. */
+  const [clearing, setClearing] = useState<{ error: string | null } | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [merge, setMerge] = useState<{ operatorId: string; data: MergeAccountsView | 'loading' | 'error' } | null>(null);
   const [adding, setAdding] = useState(false);
@@ -183,7 +188,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   }, [agentId, isAdmin, onAddMode]);
 
   useEffect(() => {
-    setView(null); setNotice(null); setMenuFor(null); setMerge(null); setAdding(false); setPick(''); setNeedLine(false); setLine('');
+    setView(null); setNotice(null); setClearing(null); setMenuFor(null); setMerge(null); setAdding(false); setPick(''); setNeedLine(false); setLine('');
     void reload();
   }, [reload, assignedOperatorId]);
 
@@ -292,7 +297,22 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
 
   const makeBase = async (operatorId: string) => {
     setBusy(true); setNotice(null); setMenuFor(null);
-    try { if (await onMakeBase?.(operatorId)) { await reload(); onChanged?.(); } } finally { setBusy(false); }
+    try {
+      const failed = await onMakeBase?.(operatorId);
+      if (failed) setNotice({ tone: 'danger', text: failed });
+      else { await reload(); onChanged?.(); }
+    } finally { setBusy(false); }
+  };
+
+  const added = rows.filter((r) => !r.base);
+  const clearBase = async () => {
+    setBusy(true); setNotice(null);
+    try {
+      const failed = await onUnassign?.();
+      if (!failed) { setClearing(null); onChanged?.(); }
+      else if (added.length > 0) setClearing({ error: failed });
+      else setNotice({ tone: 'danger', text: failed });
+    } finally { setBusy(false); }
   };
 
   const showMerge = async (operatorId: string) => {
@@ -324,7 +344,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   );
 
   return (
-    <div className="rounded-row border border-border p-3" data-testid="agent-extra-devices">
+    <div data-flash={flash || undefined} data-testid="agent-extra-devices"
+      className={`rounded-row border p-3 transition-shadow ${flash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-meta font-medium text-fg-muted">{agentName ? t('agents.devices.headingOf', { name: agentName }) : t('agents.devices.heading')}</span>
         <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
@@ -403,8 +424,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                 )}
                 {r.base && onUnassign && (
                   <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
-                    onClick={() => { setMenuFor(null); onUnassign(); }}>
-                    {t('agents.assignment.unassign')}
+                    onClick={() => { setMenuFor(null); if (added.length > 0) setClearing({ error: null }); else void clearBase(); }}>
+                    {t('agents.devices.clearBase')}
                   </button>
                 )}
                 {!r.base && (
@@ -508,6 +529,20 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
         </p>
       )}
       <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t(onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
+      {clearing && (
+        <ConfirmDialog
+          title={t('agents.devices.clearBaseTitle')}
+          detail={t('agents.devices.clearBaseDetail', { devices: added.map((r) => nameOf(r.operatorId)).join(', ') })}
+          detailKind="note"
+          confirmLabel={t('agents.devices.clearBase')}
+          cancelLabel={t('agents.devices.addCancel')}
+          danger
+          busy={busy}
+          error={clearing.error}
+          onConfirm={() => void clearBase()}
+          onCancel={() => setClearing(null)}
+        />
+      )}
     </div>
   );
 }

@@ -434,10 +434,10 @@ function OtherDevices({ name, count, troubles, forceOpen, children }: {
 
 type DeviceLogin = 'ok' | 'relogin' | 'none' | 'unknown';
 
-/** 기기마다 로그인하는 도구의 상태 하나. 손볼 기기가 있으면 그것이 먼저다. 로그인이 없는 도구(명령·정의 없음)면 `null`. */
-export function deviceLoginSummary(cells: McpOperatorCell[], name: string): { state: DeviceLogin; ok: string[] } | null {
+/** 기기마다 로그인하는 도구의 상태 하나. `here` 는 문장 안에서 이 기기를 부르는 이름이다. 손볼 기기가 있으면 그것이 먼저다. 로그인이 없는 도구(명령·정의 없음)면 `null`. */
+export function deviceLoginSummary(cells: McpOperatorCell[], name: string, here: string): { state: DeviceLogin; ok: string[]; relogin: string[] } | null {
   const seen = cells.flatMap((c): { label: string; state: DeviceLogin }[] => {
-    const label = c.label;
+    const label = c.local ? here : c.label;
     if (c.local) {
       const auth = c.entry?.auth?.state;
       if (!c.entry || c.entry.transport === 'stdio' || !auth) return [];
@@ -456,12 +456,15 @@ export function deviceLoginSummary(cells: McpOperatorCell[], name: string): { st
   // 상태를 모르는 기기만 있으면 로그인이 있는 도구인지도 모른다.
   if (!seen.some((s) => s.state !== 'unknown')) return null;
   const state = (['relogin', 'ok', 'none'] as const).find((k) => seen.some((s) => s.state === k)) ?? 'unknown';
-  return { state, ok: seen.filter((s) => s.state === 'ok').map((s) => s.label) };
+  const at = (k: DeviceLogin) => seen.filter((s) => s.state === k).map((s) => s.label);
+  return { state, ok: at('ok'), relogin: at('relogin') };
 }
 
-function DeviceLoginState({ state }: { state: DeviceLogin }) {
+function DeviceLoginState({ summary: { state, ok, relogin } }: { summary: NonNullable<ReturnType<typeof deviceLoginSummary>> }) {
   const t = useT();
-  const word = t(`mcpLogin.state.${state}`);
+  // 로그인된 기기가 남아 있으면 어느 기기 이야기인지 말한다 — 아니면 괜찮은 이 기기까지 풀린 것으로 읽힌다.
+  const word = state !== 'relogin' || ok.length === 0 ? t(`mcpLogin.state.${state}`)
+    : relogin.length === 1 ? t('mcpLogin.state.reloginOn', { device: relogin[0]! }) : t('mcpLogin.state.reloginOnMany', { n: relogin.length });
   return state === 'ok' ? <Mark kind="ok">{word}</Mark> : state === 'relogin' ? <Mark kind="off">{word}</Mark>
     : <span className="text-meta font-medium text-fg-muted"><span aria-hidden="true">{state === 'none' ? '◌' : '?'} </span>{word}</span>;
 }
@@ -640,7 +643,7 @@ export function McpServersSection() {
             const tool = loginView && isServerLoginTool(row.name) ? row.name : null;
             const all = byServer(row.name) ? [] : cellsOf(row);
             /** 기기에서 로그인하는 도구 — 서버 로그인이 있는 서버에서만 그 차이를 말한다. */
-            const summary = loginView && !isServerLoginTool(row.name) ? deviceLoginSummary(all, row.name) : null;
+            const summary = loginView && !isServerLoginTool(row.name) ? deviceLoginSummary(all, row.name, t('mcpLogin.onDevice.here')) : null;
             const users = summary ? onAnywhere(row.name) ?? [] : [];
             // 상태를 모르는 기기는 칸을 세우지 않는다. 링크로 찾아온 칸은 그대로 세운다.
             const hidden = all.filter((c) => c.op && !(flash === row.name && flashOp === c.key) && isSilent(c.op, row.name));
@@ -658,7 +661,7 @@ export function McpServersSection() {
                 {!tool && <div className="flex items-center justify-between gap-2">
                   <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     <span className="font-medium text-fg">{row.name}</span>
-                    {summary ? <DeviceLoginState state={summary.state} /> : <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
+                    {summary ? <DeviceLoginState summary={summary} /> : <Tag>{t(`mcpServers.kind.${row.credentialKind}`)}</Tag>}
                     {summary && <Tag>{t('mcpLogin.onDevice.tag')}</Tag>}
                   </span>
                   {!collapsed && <MenuButton items={headItems} label={t('mcpServers.removeAction', { name: row.name })} testid={`mcp-server-menu-${row.name}`} />}

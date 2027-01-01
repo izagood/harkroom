@@ -28,6 +28,7 @@ import { useLocalOperatorId } from '../../lib/useLocalOperatorId';
 import { requestMcpFocus } from '../../lib/mcpFocus';
 import { operatorNameOf } from '../../lib/operatorName';
 import { McpServerDialog } from './McpServerDialog';
+import { PersonalScopeConfirm } from './PersonalScopeConfirm';
 import { Switch } from './primitives';
 import { Mark, Tag } from './rows';
 import { isServerLoginTool } from '../../lib/mcpServerLogin';
@@ -68,8 +69,8 @@ function settled(transport: string | undefined, oauth: boolean | undefined, auth
 // 빨간 상태 글 바로 옆에 붙는다 — 강조색이면 둘이 한 덩어리로 읽혀(designer #1455 n4) 흐린 글+밑줄로 낮춘다.
 const LINK = 'text-fg-muted underline underline-offset-2 hover:text-fg disabled:opacity-50';
 
-/** 글 앞의 표지 — 문제와 모름은 색 말고 모양으로도 갈린다. 로그인 표지(`need`·`bad`)는 「외부 도구」와 같다. 화면 낭독기는 뒤의 글만 읽는다. */
-const MARK = { need: <span aria-hidden="true">! </span>, bad: <span aria-hidden="true">✕ </span>, warn: <span aria-hidden="true">△ </span>, unknown: <span aria-hidden="true">? </span> };
+/** 글 앞의 표지 — 문제와 모름은 색 말고 모양으로도 갈린다. 로그인 표지(`need`)는 「외부 도구」와 같다. 화면 낭독기는 뒤의 글만 읽는다. */
+const MARK = { need: <span aria-hidden="true">! </span>, warn: <span aria-hidden="true">△ </span>, unknown: <span aria-hidden="true">? </span> };
 
 export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   agent: AgentView;
@@ -93,26 +94,6 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   const [warn, setWarn] = useState<string | null>(null);
   /** personal 서버를 붙이기 전 확인을 기다리는 PATCH. */
   const [pending, setPending] = useState<Patch | null>(null);
-  /**
-   * 이 에이전트가 든 팀의 이름 — 확인창이 열릴 때만 받는다. 팀 명단은 `GET /teams/:id` 에서만
-   * 오므로(N+1) 늘 받아 두지 않는다. 못 받으면 조용히 빈다 — 확인 자체를 막을 사유는 아니다.
-   */
-  const [teamsOf, setTeamsOf] = useState<string[] | null>(null);
-  useEffect(() => {
-    if (!pending) { setTeamsOf(null); return; }
-    let live = true;
-    void (async () => {
-      const c = getController();
-      const rows = await c.listTeams();
-      const names: string[] = [];
-      for (const row of rows) {
-        const { members } = await c.getTeam(row.id);
-        if (members.some((m) => m.accountId === agent.id)) names.push(row.name);
-      }
-      if (live) setTeamsOf(names);
-    })().catch(() => { if (live) setTeamsOf(null); });
-    return () => { live = false; };
-  }, [pending, agent.id]);
   const [adding, setAdding] = useState(false);
 
   const [restarted, setRestarted] = useState(false);
@@ -255,9 +236,10 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
 
   /** `note` 는 서버 로그인 상태를 못 읽어서 모르는 것일 때만 — 그 밖의 모름은 까닭이 다르다. */
   const unknownLine = (n: string, note?: string) => <span className="text-fg-muted" title={note} data-testid={`agent-mcp-unknown-${n}`}>{MARK.unknown}{t('agents.mcp.stateUnknown')}</span>;
-  /** 로그인 문제의 낱말 — 아직 안 한 것은 주황 「!」, 잘못된 것은 빨강 「✕」. 꺼 둔 도구는 흐리게만 적는다. */
-  const authLine = (n: string, need: boolean, word: string, on = true) => (
-    <span className={!on ? 'text-fg-subtle' : need ? 'text-warning' : 'text-danger'} data-testid={`agent-mcp-auth-${n}`}>{on && (need ? MARK.need : MARK.bad)}{word}</span>
+  /** 로그인 문제의 낱말 — 아직 안 한 것은 「!」, 거절·만료·오류는 「외부 도구」와 같은 「다시 로그인 필요」다(까닭은 그 화면이 말한다). 꺼 둔 도구는 흐리게만 적는다. */
+  const authLine = (n: string, need: boolean, word: string, on = true) => (on && !need
+    ? <span data-testid={`agent-mcp-auth-${n}`}><Mark kind="off">{t('mcpLogin.state.relogin')}</Mark></span>
+    : <span className={on ? 'text-warning' : 'text-fg-subtle'} data-testid={`agent-mcp-auth-${n}`}>{on && MARK.need}{word}</span>
   );
 
   const serverStatus = (n: string, st: NonNullable<ReturnType<typeof serverLogin>>) => {
@@ -305,7 +287,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     const remote = where.kind === 'remote' ? remoteState(row.name) : null;
     const found = here ? settled(here.transport, here.oauth, here.auth?.state)
       : remote?.kind === 'defined' ? settled(remote.entry.transport, remote.entry.oauth, remote.entry.auth) : 'unknown';
-    if (found === 'ready') return <span className="text-state-active" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
+    if (found === 'ready') return <span data-testid={`agent-mcp-ready-${row.name}`}><Mark kind="ok">{t('mcpLogin.state.ok')}</Mark></span>;
     if (found === 'unknown') return unknownLine(row.name);
     return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{t(found === 'configured' ? 'agents.mcp.stateConfigured' : 'agents.mcp.stateSigningIn')}</span>;
   };
@@ -457,20 +439,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       )}
 
       {pending && (
-        <div role="alertdialog" className="mt-2 rounded-row border border-warning-border bg-warning-surface p-2 text-meta text-warning" data-testid="agent-mcp-confirm-personal">
-          <p>{t('agents.mcp.confirmPersonal')}</p>
-          {/* 팀 소속을 함께 말한다(068) — owner 로 좁히면 팀 부름에서도 이 팀원 자리는 소유자만
-              깨운다. 안 적으면 팀을 부른 남은 "왜 이 에이전트만 안 왔나"를 묻는다(#ops). */}
-          {teamsOf && teamsOf.length > 0 && (
-            <p className="mt-1" data-testid="agent-mcp-confirm-teams">
-              {t('agents.mcp.confirmPersonalTeams', { teams: teamsOf.map((n) => `@${n}`).join(', ') })}
-            </p>
-          )}
-          <div className="mt-2 flex gap-2">
-            <button className="rounded-row border border-warning-border px-2 py-1 font-medium" data-testid="agent-mcp-confirm-yes" onClick={confirmPending}>{t('agents.mcp.confirmYes')}</button>
-            <button className="rounded-row px-2 py-1" onClick={() => setPending(null)}>{t('agents.mcp.cancel')}</button>
-          </div>
-        </div>
+        <PersonalScopeConfirm agents={[{ id: agent.id, name: agent.displayName || agent.handle }]} onConfirm={confirmPending} onCancel={() => setPending(null)} />
       )}
       {warn && <p role="status" className="mt-2 text-meta text-warning" data-testid="agent-mcp-warn">{warn}</p>}
       {notice && (

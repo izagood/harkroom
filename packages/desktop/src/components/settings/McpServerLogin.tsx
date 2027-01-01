@@ -149,6 +149,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const [undoFailed, setUndoFailed] = useState(false);
   /** 방금 처음 연결했다 — 쓸 에이전트를 고르게 한다. */
   const [picking, setPicking] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const run = useRef<LoginRun | null>(null);
   const browser = useRef(false);
   // 화면을 떠나면 브라우저를 열기 전 흐름은 그만둔다 — 나중에 갑자기 열리지 않게. 연 뒤면 끝까지 받는다.
@@ -218,7 +219,8 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const mark = { waiting: '…', unknown: '?', unused: '◌', none: '◌' };
   /** 기기 로그인으로 쓰고 있고 아직 안 옮겼다. */
   const moving = off && migrates === true;
-  const word = t(moving ? 'mcpLogin.state.perDevice' : off ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`);
+  // 어느 기기에도 정의가 없으면 아래 칸으로 쓰고 있을 수도 없다.
+  const word = t(moving ? 'mcpLogin.state.perDevice' : off && migrates !== false ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`);
   /** 고를 것이 있을 때만 — 켤 권한이 없거나 에이전트가 없으면 안내 한 줄이 대신 선다. */
   const choosing = picking && state === 'ok' && pickable.length > 0;
   const showAgents = !cleared && (!off || moving) && state !== 'unused' && agents !== null;
@@ -230,9 +232,10 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const menu = [...items, ...headItems.map((x, i) => (i === 0 && items.length > 0 ? { ...x, separatorBefore: true } : x))];
 
   return (
-    <div className="flex items-start gap-3 text-meta" data-testid={`mcp-login-${tool}`} data-state={state}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1 break-keep">
-        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+    // 좁은 화면에서는 이름과 버튼만 한 줄이고 설명은 그 아래 전체 폭이다.
+    <div ref={rootRef} tabIndex={-1} className="flex items-start gap-3 text-meta max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1" data-testid={`mcp-login-${tool}`} data-state={state}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1 break-keep max-sm:contents max-sm:[&>*:not(:first-child)]:col-span-full">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 break-keep">
           <span className="text-body font-medium text-fg">{tool}</span>
           <span role="status">
             {state === 'ok' ? <Mark kind="ok">{word}</Mark> : state === 'relogin' ? <Mark kind="off">{word}</Mark>
@@ -270,10 +273,10 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
           </span>
         ) : revokes.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-revoke-${tool}`}>{t('mcpLogin.revoking')}</span>}
         {choosing && (
-          <McpLoginAgents tool={tool} personal={personal} agents={pickable} onClose={() => setPicking(false)} onSaved={() => { onAgentsChanged?.(); reload(); }} />
+          <McpLoginAgents tool={tool} personal={personal} agents={pickable} onClose={() => { rootRef.current?.focus(); setPicking(false); }} onSaved={() => { onAgentsChanged?.(); reload(); }} />
         )}
       </div>
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex shrink-0 items-center gap-1 max-sm:col-start-2 max-sm:row-start-1 max-sm:self-start">
         {state === 'waiting' ? (
           <>
             {phase?.kind === 'stuck' && <button type="button" className={BTN} data-testid={`mcp-login-goon-${tool}`} onClick={() => run.current?.goOn()}>{t('mcpLogin.goOn')}</button>}

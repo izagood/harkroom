@@ -1702,9 +1702,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   /** [재시작] — 배정은 두고 러너만 갈아 띄운다. 새 MCP config·지시문이 여기서 읽힌다. */
   const [restartSent, setRestartSent] = useState(false);
-  /** 기본 기기를 정한다 — 「돌릴 기기」 고르개와 「도는 기기」 목록의 ⋯ 가 함께 쓴다. 됐는지를 돌려준다. */
-  const assignTo = (operatorId: string): Promise<boolean> => {
-    if (!selected) return Promise.resolve(false);
+  /** 기본 기기를 정한다 — 「돌릴 기기」 고르개와 「도는 기기」 목록의 ⋯ 가 함께 쓴다. 못 정했으면 그 까닭을 돌려준다. */
+  const assignTo = (operatorId: string): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
     setError(null);
     setAssigning(true);
     // controller 는 **여기서 한 번** 잡는다 — 응답을 기다리는 사이 커뮤니티를 바꾸면
@@ -1719,7 +1719,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         const updated = { ...selected, assignment };
         setSelected(updated);
         setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-        return true;
+        return null;
       })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.code === 'not_capable') {
@@ -1731,26 +1731,30 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
           setErrorCommand(baseUrl
             ? { forError: text, command: t('agents.assignment.notCapableCmd', { id: agentId, baseUrl }) }
             : null);
-          return false;
+          return text;
         }
-        setError(t('agents.assignment.failed', { reason: errorText(err, t) }));
-        return false;
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
       })
       .finally(() => setAssigning(false));
   };
-  const unassign = () => {
-    if (!selected) return;
+  const unassign = (): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
     setError(null);
     setAssigning(true);
-    void getController().unassignAgent(selected.id)
+    return getController().unassignAgent(selected.id)
       .then(() => {
         const updated = { ...selected, assignment: null };
         setSelected(updated);
         setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+        return null;
       })
-      .catch((err: unknown) => setError(
-        t('agents.assignment.failed', { reason: errorText(err, t) }),
-      ))
+      .catch((err: unknown) => {
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
+      })
       .finally(() => setAssigning(false));
   };
   /** 기본 기기 말고 러너가 최근에 돈 기기의 이름 — 더한 기기 목록은 관리자만 읽으므로, 책임자에게는 이것으로 알린다. */
@@ -2670,7 +2674,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           .finally(() => setPoolGateBusy(false));
                       }}
                       onGoToAssignment={() => {
-                        document.querySelector('[data-testid="agent-assignment-section"]')
+                        document.querySelector(`[data-testid="${devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
                           ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                         setAssignmentFlash(true);
                         window.setTimeout(() => setAssignmentFlash(false), 1600);
@@ -2767,6 +2771,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       onListed: setDevicesListed,
                       onMakeBase: assignTo,
                       onUnassign: unassign,
+                      flash: devicesListed && assignmentFlash,
                     } : undefined}
                   />
                 )}
@@ -2859,8 +2864,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   서버에 배정을 쓰면 그 오퍼레이터가 러너를 띄운다. 러너 실행·중지 절 바로 뒤에
                   두는 이유: 그 절의 '실행'이 실제로 무엇을 켜는지가 이 배정으로 정해진다. */}
               {selected && (isAdmin || isOwner) && (
-                <div data-testid="agent-assignment-section" data-flash={assignmentFlash || undefined}
-                  className={devicesListed && !hasOperatorLocalSurface() ? '' : `rounded-row border p-3 transition-shadow ${assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
+                <div data-testid="agent-assignment-section" data-flash={(!devicesListed && assignmentFlash) || undefined}
+                  className={devicesListed && !hasOperatorLocalSurface() ? '' : `rounded-row border p-3 transition-shadow ${!devicesListed && assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
                   {!devicesListed && (<>
                   <div className="text-meta font-medium text-fg-muted">{t('agents.assignment.heading')}</div>
                   <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-current">
@@ -2919,7 +2924,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <button
                           className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
                           disabled={assigning || busy}
-                          onClick={unassign}
+                          onClick={() => void unassign()}
                         >
                           {t('agents.assignment.unassign')}
                         </button>
@@ -2930,7 +2935,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   </>)}
                   {/* 「추가로 돌릴 기기」(MO6)는 실행 탭의 실행 줄 목록 안으로 옮겼다(RT6) — 기기를 더할 때 그 기기에서 쓸 줄을 함께 고른다. */}
                   {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
-                  <LocalOperatorRow agentId={selected.id} disabled={busy} />
+                  <LocalOperatorRow agentId={selected.id} disabled={busy} listed={devicesListed} />
                 </div>
               )}
 

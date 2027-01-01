@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { OperatorView } from '@harkroom/shared';
 import { ExtraDevicesSection, modeOf, removeRefusalText, type HeldLine } from './ExtraDevicesSection';
 import { translator } from '../../i18n';
@@ -388,7 +388,7 @@ describe('RT6 — add a device together with a line (AG4)', () => {
 
   it('⋯ 에서 기본 기기를 바꾸고 푼다 — 기본 기기가 있을 때만 목록이 그것까지 보인다고 알린다', async () => {
     setController({ listAllowedOperators: vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' })) } as unknown as Controller);
-    const onMakeBase = vi.fn(async () => true); const onUnassign = vi.fn(); const onListed = vi.fn();
+    const onMakeBase = vi.fn(async (): Promise<string | null> => '권한이 없다'); const onUnassign = vi.fn(async (): Promise<string | null> => '끊겼다'); const onListed = vi.fn();
     const ui = (base: string | null) => <ExtraDevicesSection agentId="ag" assignedOperatorId={base} operators={OPS} isAdmin myId={ME} onMakeBase={onMakeBase} onUnassign={onUnassign} onListed={onListed} />;
     const { rerender } = render(ui(A));
     await screen.findByTestId('agent-extra-devices');
@@ -396,12 +396,35 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     const menus = screen.getAllByRole('button', { name: /메뉴$/ });
     fireEvent.click(menus[0]!);
     expect(screen.queryByText('기본 기기로 바꾸기')).toBeNull();
-    fireEvent.click(screen.getByText('배정 풀기'));
-    expect(onUnassign).toHaveBeenCalledOnce();
+    // 더한 기기도 함께 빠지므로, 누르기 전에 그 이름을 대고 묻는다.
+    fireEvent.click(screen.getByText('기본 기기 비우기'));
+    const ask = await screen.findByRole('dialog');
+    expect(ask.textContent).toContain('더한 기기(linux-b)도 목록에서 함께 빠져');
+    expect(onUnassign).not.toHaveBeenCalled();
+    fireEvent.click(within(ask).getByText('취소'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(menus[0]!);
+    fireEvent.click(screen.getByText('기본 기기 비우기'));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByText('기본 기기 비우기'));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('끊겼다'));
+    onUnassign.mockResolvedValueOnce(null);
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('기본 기기 비우기'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.click(menus[1]!);
     fireEvent.click(screen.getByText('기본 기기로 바꾸기'));
     await waitFor(() => expect(onMakeBase).toHaveBeenCalledWith(B));
+    expect((await screen.findByTestId('agent-extra-devices-notice')).textContent).toBe('권한이 없다');
     rerender(ui(null));
     await waitFor(() => expect(onListed).toHaveBeenLastCalledWith(false));
+  });
+
+  it('더한 기기가 없으면 묻지 않고 기본 기기를 비운다', async () => {
+    setController({ listAllowedOperators: vi.fn(async () => ({ allowed: [row(A)], mode: 'on' })) } as unknown as Controller);
+    const onUnassign = vi.fn(async () => null);
+    render(<ExtraDevicesSection agentId="ag" assignedOperatorId={A} operators={OPS} isAdmin myId={ME} onUnassign={onUnassign} />);
+    fireEvent.click(await screen.findByLabelText('mac-a 메뉴'));
+    fireEvent.click(screen.getByText('기본 기기 비우기'));
+    await waitFor(() => expect(onUnassign).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
