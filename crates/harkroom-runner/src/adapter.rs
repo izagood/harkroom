@@ -20,17 +20,19 @@ pub enum AgentHarness {
     Kilo,
     Pi,
     Omp,
+    Grok,
     Gemini,
 }
 
 impl AgentHarness {
-    pub const ALL: [AgentHarness; 7] = [
+    pub const ALL: [AgentHarness; 8] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Opencode,
         Self::Kilo,
         Self::Pi,
         Self::Omp,
+        Self::Grok,
         Self::Gemini,
     ];
 
@@ -42,6 +44,7 @@ impl AgentHarness {
             Self::Kilo => "kilo",
             Self::Pi => "pi",
             Self::Omp => "omp",
+            Self::Grok => "grok",
             Self::Gemini => "gemini",
         }
     }
@@ -260,6 +263,12 @@ static PI_BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"─+ [\x{2800}-\x{28ff}]
 static OMP_READY: LazyLock<Regex> =
     LazyLock::new(|| re(r"\d+(?:\.\d+)?%[^\n]*?\b\d+(?:\.\d+)?[KM]\b"));
 static OMP_BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"Working…|[\x{2800}-\x{28ff}] \d+s >"));
+/// 머리줄의 `<쓴 토큰> / <한도>k`. `❯` 는 세션이 준비되기 전에도, 일하는 중에도 보여 준비 표시로 쓸 수 없다(2.0.31 실측).
+static GROK_READY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b\d+(?:\.\d+)?[kM]? / \d+(?:\.\d+)?[kM]\b"));
+static GROK_BUSY: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"Ctrl\+c:cancel|Waiting for response…|Starting session…|Resuming session…")
+});
 /// 정본 `screenGateFor` 의 `/(?!)/` — 어떤 화면에도 안 맞는다.
 static NEVER: LazyLock<Regex> = LazyLock::new(|| re(r"[^\s\S]"));
 
@@ -536,6 +545,48 @@ static OMP: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     review_fork: false,
 });
 
+/// xAI grok CLI 2.x. 2.0.31 을 macOS 에서 가짜 모델로 쟀다 — 실제 로그인·모델 응답은 재지 않았다.
+static GROK: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
+    harness: AgentHarness::Grok,
+    command: "grok",
+    execution_mention: ExecutionModel::Tui,
+    execution_interactive: ExecutionModel::Tui,
+    screen: Screen {
+        ready: &GROK_READY,
+        gate: &DEFAULT_GATE_PATTERN,
+        gate_measured: false,
+        busy: Some(&GROK_BUSY),
+        ready_min_ms: Some(1_000),
+        unsent_hint: None,
+    },
+    // 신뢰 장부는 홈을 지을 때 함께 쓴다(`grok_home`).
+    trust: None,
+    mcp_registration: McpRegistration::AccountConfig,
+    waits_for_mcp_before_prompt: false,
+    // MCP 자식은 env 를 물려받지 않는다 — `config.toml` 의 `env = { K = "${K}" }` 가 하네스 env 에서 푼다.
+    turn_key_delivery: Some(TurnKeyDelivery::EnvVars),
+    command_rules: None,
+    system_prompt_delivery: SystemPromptDelivery::PromptPrefix,
+    allows_null_session_on_first_turn: false,
+    supported_mention_permissions: AUTO_READONLY,
+    transcript: None,
+    last_said_record: None,
+    turn_end_record: None,
+    // `agent-host/sessions/<id>/usage.json` 에 적힌다 — 읽기는 아직 없다(모름으로 둔다).
+    token_record: None,
+    file_memory_dir_under_config: None,
+    account: Some(AccountAxis {
+        config_dir_env: &["GROK_HOME"],
+        pooled: true,
+    }),
+    xdg_app: None,
+    readonly_tools: None,
+    effort: Some(Effort::Flag("--effort")),
+    skill_dirs: &[],
+    interactive_handoff: false,
+    review_fork: false,
+});
+
 /// 표 조회(정본 `ADAPTERS[harness]`). `None` 은 `'unsupported'`(gemini).
 pub fn adapter(harness: AgentHarness) -> Option<&'static HarnessAdapter> {
     match harness {
@@ -545,6 +596,7 @@ pub fn adapter(harness: AgentHarness) -> Option<&'static HarnessAdapter> {
         AgentHarness::Kilo => Some(&KILO),
         AgentHarness::Pi => Some(&PI),
         AgentHarness::Omp => Some(&OMP),
+        AgentHarness::Grok => Some(&GROK),
         AgentHarness::Gemini => None,
     }
 }
@@ -617,7 +669,7 @@ pub fn sessions_per_account(h: AgentHarness) -> bool {
     use harkroom_accounts::AccountHarness as A;
     matches!(
         account_pool_harness(h),
-        Some(A::Claude | A::Opencode | A::Kilo | A::Pi)
+        Some(A::Claude | A::Opencode | A::Kilo | A::Pi | A::Grok)
     )
 }
 
@@ -763,6 +815,10 @@ pub fn readonly_tools_for(h: AgentHarness) -> Option<ReadonlyTools> {
 pub fn uses_pi_home(h: AgentHarness) -> bool {
     let env = config_dir_env_of(h);
     env.contains(&"PI_CODING_AGENT_DIR") && !env.contains(&"HOME")
+}
+
+pub fn uses_grok_home(h: AgentHarness) -> bool {
+    config_dir_env_of(h).contains(&"GROK_HOME")
 }
 
 pub fn uses_omp_home(h: AgentHarness) -> bool {

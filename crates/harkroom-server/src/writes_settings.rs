@@ -15,7 +15,15 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 /// shared `RUNNABLE_HARNESSES`.
-const RUNNABLE_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
+const RUNNABLE_HARNESSES: &[&str] = &[
+    "claude-code",
+    "codex",
+    "opencode",
+    "kilo",
+    "pi",
+    "omp",
+    "grok",
+];
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// services/skills.ts `SKILL_USE_MAX_SLUGS`.
 const SKILL_USE_MAX_SLUGS: usize = 20;

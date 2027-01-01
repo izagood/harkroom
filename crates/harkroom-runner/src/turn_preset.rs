@@ -687,6 +687,41 @@ pub mod omp {
     }
 }
 
+/// grok 프리셋. 세션 id 는 러너가 정한다 — 첫 턴 `-s`, 그다음부터 `-r`(같은 id 로 `-s` 를 두 번 쓰지 않는다).
+pub mod grok {
+    use super::*;
+
+    pub const COMMAND: &str = "grok";
+    pub const ALLOWS_NULL_SESSION_ON_FIRST_TURN: bool = false;
+
+    pub fn session(session_id: &str, is_first_turn: bool) -> Vec<String> {
+        v(&[if is_first_turn { "-s" } else { "-r" }, session_id])
+    }
+
+    pub fn model(model: Option<&str>) -> Vec<String> {
+        model.map(|m| v(&["-m", m])).unwrap_or_default()
+    }
+
+    pub fn effort(effort: Option<&str>) -> Vec<String> {
+        effort.map(|e| v(&["--effort", e])).unwrap_or_default()
+    }
+
+    /// 읽기 전용은 셸·쓰기 도구를 모델에 주지 않고, harkroom 밖 MCP 는 묻지 않고 거절한다.
+    pub fn permission(p: MentionPermission) -> Vec<String> {
+        match p {
+            MentionPermission::Auto => v(&["--always-approve"]),
+            MentionPermission::Readonly => v(&[
+                "--permission-mode",
+                "dontAsk",
+                "--tools",
+                "Read,Grep,Glob",
+                "--allow",
+                "MCPTool(harkroom__*)",
+            ]),
+        }
+    }
+}
+
 // ---- 판정 헬퍼(TS `turn.ts` 863~1018) — 하네스 이름을 비교하지 않고 표(아래 `preset_of`)만 본다. ----
 
 /// TS `PRESETS` 의 칸 — 러너가 아직 지원하지 않는 하네스는 `None`(`'unsupported'`).
@@ -698,13 +733,14 @@ pub struct PresetInfo {
 }
 
 /// TS `RUNNABLE_HARNESSES`(`@harkroom/shared`).
-pub const RUNNABLE_HARNESSES: [AgentHarness; 6] = [
+pub const RUNNABLE_HARNESSES: [AgentHarness; 7] = [
     AgentHarness::ClaudeCode,
     AgentHarness::Codex,
     AgentHarness::Opencode,
     AgentHarness::Kilo,
     AgentHarness::Pi,
     AgentHarness::Omp,
+    AgentHarness::Grok,
 ];
 
 pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
@@ -716,6 +752,7 @@ pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
         }
         AgentHarness::Pi => (pi::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Omp => (omp::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
+        AgentHarness::Grok => (grok::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Gemini => return None,
     };
     Some(PresetInfo {

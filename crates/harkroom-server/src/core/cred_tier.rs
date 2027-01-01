@@ -307,13 +307,95 @@ pub fn pick(rows: &[TierRow], operator_id: &str, lease_channel: Option<&str>) ->
 /// 단계 고르기 + `T*` 안의 하네스 선호(순수, P2 security ①). `T*` 는 하네스 선호와 **무관하게** 단계 규칙으로 정하고,
 /// 그 단계 안에서만 그 하네스 줄을 먼저 본다 — 모델 고르기(누구나 적힌다)로 단계 넘김 조건(X3b)을 돌아갈 수 없다.
 /// 둘째 값은 하네스 선호를 봤을 때만 `Some`: 그 하네스 줄로 골랐으면 `Ok`, 못 골랐으면 까닭.
+///
+/// 자동 전환에서 뺀 하네스([`NO_SWITCH_HARNESSES`])의 줄이 있으면 볼 줄을 먼저 좁힌다([`switchable`]).
 pub fn pick_in(
     rows: &[TierRow],
     operator_id: &str,
     lease_channel: Option<&str>,
     harness: Option<&str>,
 ) -> (Tier, Option<Result<(), Miss>>) {
-    pick_ranked(rows, operator_id, lease_channel, harness, false)
+    on_lines(rows, switchable(rows, harness), |r| {
+        pick_ranked(r, operator_id, lease_channel, harness, false)
+    })
+}
+
+/// 한도가 찼을 때 다른 연결로 넘기지도, 다른 연결에서 넘겨받지도 않는 하네스. 구독을 여러 개 이어 쓰는 꼴이 되지 않게
+/// 구독·API 키 줄을 가리지 않고 뺀다.
+pub const NO_SWITCH_HARNESSES: &[&str] = &["grok"];
+
+fn no_switch(r: &TierRow) -> bool {
+    NO_SWITCH_HARNESSES.contains(&r.row.harness.as_str())
+}
+
+/// 고르기가 볼 줄의 자리. 전환에서 뺀 줄이 없으면 `None`(전부 본다). 목록의 첫 줄이 그런 줄이거나 스레드가 첫 단계의 그런 하네스를
+/// 골랐으면 그 줄 하나만, 아니면 그런 줄을 모두 뺀 나머지다.
+fn switchable(rows: &[TierRow], harness: Option<&str>) -> Option<Vec<usize>> {
+    if !rows.iter().any(no_switch) {
+        return None;
+    }
+    let first_tier = rows.iter().map(|r| r.tier).min();
+    let asked = rows.iter().position(|r| {
+        no_switch(r) && Some(r.tier) == first_tier && harness == Some(r.row.harness.as_str())
+    });
+    Some(match asked {
+        Some(i) => vec![i],
+        None if no_switch(&rows[0]) => vec![0],
+        None => without_no_switch(rows),
+    })
+}
+
+fn without_no_switch(rows: &[TierRow]) -> Vec<usize> {
+    (0..rows.len()).filter(|&i| !no_switch(&rows[i])).collect()
+}
+
+/// `keep` 자리의 줄만 놓고 고른다(`None` 이면 전부). 돌려주는 `index` 는 `rows` 의 자리다.
+fn on_lines<T>(
+    rows: &[TierRow],
+    keep: Option<Vec<usize>>,
+    pick: impl FnOnce(&[TierRow]) -> (Tier, T),
+) -> (Tier, T) {
+    let Some(keep) = keep else {
+        return pick(rows);
+    };
+    let kept: Vec<TierRow> = keep.iter().map(|&i| rows[i].clone()).collect();
+    let (mut tier, out) = pick(&kept);
+    if let Tier::Use { index, .. } = &mut tier {
+        *index = keep[*index];
+    }
+    (tier, out)
+}
+
+/// 그 자격 줄이 전환에서 뺀 하네스의 것이면 그 자리.
+fn no_switch_line(rows: &[TierRow], id: Option<&str>) -> Option<usize> {
+    rows.iter()
+        .position(|r| id.is_some() && no_switch(r) && r.row.id.as_deref() == id)
+}
+
+/// 칩·턴 지정이 빗나간 뒤 선호 종류와 단계 규칙이 볼 줄의 자리(`None` 이면 전부). 고르기와 기다림 안내가 같이 쓴다.
+/// 칩이 고른 줄이 전환에서 뺀 하네스면 그 줄 하나다. 칩이나 턴이 고른 줄이 한도면 그런 줄을 모두 뺀다. 그 밖에는 [`switchable`] 이다 —
+/// 선호 종류로 거르기 **전의** 목록으로 정하므로, 종류를 거르고 남은 첫 줄이 그런 줄이 되어 넘어가는 일이 없다.
+fn lanes(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<Vec<usize>> {
+    if !rows.iter().any(no_switch) {
+        return None;
+    }
+    if let Some(i) = no_switch_line(rows, pref.credential_id.as_deref()) {
+        return Some(vec![i]);
+    }
+    let turn = pref.turn.as_ref().map(TurnPick::as_pref);
+    let limited = |p: &Pref| {
+        p.credential_id.is_some()
+            && prefer(rows, p, operator_id, lease_channel) == Err(Miss::Limited)
+    };
+    if limited(pref) || turn.as_ref().is_some_and(limited) {
+        return Some(without_no_switch(rows));
+    }
+    switchable(rows, pref.harness.as_deref())
 }
 
 /// 두 줄 가운데 먼저 쓸 것(순수) — `sub_first` 면 구독이 API 키보다 먼저고, 그다음은 점수다.
@@ -331,7 +413,8 @@ fn ahead(
     })
 }
 
-/// [`pick_in`] — `sub_first` 면 `T*` 안에서 구독을 API 키보다 먼저 본다. 단계는 그대로다.
+/// 받은 줄 전부를 놓고 고른다(전환에서 뺀 하네스는 부르는 쪽이 [`on_lines`] 로 거른다). `sub_first` 면 `T*` 안에서 구독을
+/// API 키보다 먼저 본다. 단계는 그대로다.
 fn pick_ranked(
     rows: &[TierRow],
     operator_id: &str,
@@ -980,10 +1063,10 @@ pub fn guide_with_harness(
         } => Some((chosen, harness)),
         Tier::Exhausted | Tier::Refused(_) => None,
         Tier::Wait { t_star } => {
-            let scope = wait_scope(rows, pref, operator_id, lease_channel);
+            let lines = wait_lines(rows, pref, operator_id, lease_channel);
             let mut best: Option<(Chosen, &str, f64, bool)> = None;
-            for r in rows {
-                if !scope.covers(r) || r.tier != t_star || !r.here || r.limited_here.is_some() {
+            for r in lines.into_iter().map(|i| &rows[i]) {
+                if r.tier != t_star || !r.here || r.limited_here.is_some() {
                     continue;
                 }
                 let Some(c) = fits(r, operator_id, lease_channel) else {
@@ -1644,7 +1727,14 @@ pub fn pick_with(
                 )
             }
             Err(m) => {
-                let (tier, out) = pick_below(rows, pref, operator_id, lease_channel);
+                // 고른 연결이 전환에서 뺀 하네스면 턴 지정으로도 넘기지 않는다([`lanes`] 가 그 줄 하나만 남긴다).
+                let own = no_switch_line(rows, pref.credential_id.as_deref()).is_some();
+                let (tier, out) = if own {
+                    pick_kind(rows, pref, operator_id, lease_channel)
+                } else {
+                    // 고른 연결의 한도 때문에 그런 줄로 가지도 않는다.
+                    pick_below(rows, pref, operator_id, lease_channel, m == Miss::Limited)
+                };
                 // 칩이 빗나간 뒤에도 턴 지정이 정했으면 그쪽을 알린다.
                 let out = match out {
                     PrefOut::TurnHit | PrefOut::TurnMiss(_) => out,
@@ -1654,26 +1744,31 @@ pub fn pick_with(
             }
         };
     }
-    pick_below(rows, pref, operator_id, lease_channel)
+    pick_below(rows, pref, operator_id, lease_channel, false)
 }
 
 /// 칩 아래의 차례(순수) — 턴 지정 → 선호 종류 → 단계 규칙. 앞의 둘이 없으면 단계 규칙 그대로다.
+/// `chip_limited` 면 칩이 고른 연결이 한도라, 턴 지정이라도 전환에서 뺀 하네스의 줄로는 가지 않는다.
 fn pick_below(
     rows: &[TierRow],
     pref: &Pref,
     operator_id: &str,
     lease_channel: Option<&str>,
+    chip_limited: bool,
 ) -> (Tier, PrefOut) {
     let Some(turn) = &pref.turn else {
         return pick_kind(rows, pref, operator_id, lease_channel);
     };
     // 스레드 모델의 하네스는 보지 않는다 — 에이전트가 줄을 콕 집었고, 하네스는 그 줄의 것이다.
-    let asked = Pref {
-        credential_id: turn.credential_id.clone(),
-        ..Pref::default()
-    };
+    let asked = turn.as_pref();
+    let own = no_switch_line(rows, turn.credential_id.as_deref()).is_some();
     let miss = if asked.credential_id.is_none() {
         Miss::NotListed
+    } else if own && chip_limited {
+        return (
+            Tier::Refused(Miss::Limited),
+            PrefOut::TurnMiss(Miss::Limited),
+        );
     } else {
         match prefer(rows, &asked, operator_id, lease_channel) {
             Ok(index) => {
@@ -1692,8 +1787,18 @@ fn pick_below(
             Err(m) => m,
         }
     };
-    if !turn.required {
+    // 전환에서 뺀 하네스의 줄을 지정했으면 「꼭 이 연결로」가 아니어도 다른 줄로 넘기지 않는다.
+    if !turn.required && !own {
         let (tier, _) = pick_kind(rows, pref, operator_id, lease_channel);
+        // 「어느 단계도 못 씀」이면 부르는 쪽이 정한 줄(목록의 첫 줄)로 간다 — 그 줄이 전환에서 뺀 하네스면 거기로 넘기지 않는다.
+        let tier = match tier {
+            Tier::Exhausted
+                if miss == Miss::Limited && pref.credential_id.is_none() && no_switch(&rows[0]) =>
+            {
+                Tier::Refused(miss)
+            }
+            t => t,
+        };
         return (tier, PrefOut::TurnMiss(miss));
     }
     // 그 줄을 쓸 수 있는 기기가 켜져 있으면(이 기기의 자리가 찼을 때 포함) 그 자리를 기다린다.
@@ -1755,6 +1860,18 @@ fn pick_kind(
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> (Tier, PrefOut) {
+    on_lines(rows, lanes(rows, pref, operator_id, lease_channel), |r| {
+        pick_kind_in(r, pref, operator_id, lease_channel)
+    })
+}
+
+/// [`pick_kind`] — 볼 줄을 이미 거른 뒤.
+fn pick_kind_in(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> (Tier, PrefOut) {
     let harness = pref.harness.as_deref();
     let missed = match pref.kind {
         None => None,
@@ -1775,41 +1892,38 @@ fn pick_kind(
     (tier, out)
 }
 
-/// 기다림이 어느 줄을 기다리나(순수) — 「꼭 이 연결로」면 그 줄, 선호 종류를 쓸 수 있으면 그 종류, 아니면 그 단계의 모든 줄.
-enum WaitScope<'a> {
-    Line(Option<&'a str>),
-    Kind(Kind),
-    Any,
-}
-
-impl WaitScope<'_> {
-    fn covers(&self, r: &TierRow) -> bool {
-        match self {
-            WaitScope::Line(id) => r.row.id.as_deref() == *id,
-            WaitScope::Kind(k) => Kind::of(r) == Some(*k),
-            WaitScope::Any => true,
-        }
-    }
-}
-
-fn wait_scope<'a>(
+/// 기다림이 기다리는 줄의 자리(순수) — 「꼭 이 연결로」면 그 줄, 선호 종류를 쓸 수 있으면 그 종류, 아니면 그 단계의 모든 줄.
+/// 고르기가 보지 않은 줄([`lanes`])은 기다리지도 않는다.
+fn wait_lines(
     rows: &[TierRow],
-    pref: &'a Pref,
+    pref: &Pref,
     operator_id: &str,
     lease_channel: Option<&str>,
-) -> WaitScope<'a> {
-    if let Some(t) = pref.turn.as_ref().filter(|t| t.required) {
-        return WaitScope::Line(t.credential_id.as_deref());
+) -> Vec<usize> {
+    let chip_own = no_switch_line(rows, pref.credential_id.as_deref()).is_some();
+    if let Some(t) = pref.turn.as_ref().filter(|t| {
+        !chip_own && (t.required || no_switch_line(rows, t.credential_id.as_deref()).is_some())
+    }) {
+        return (0..rows.len())
+            .filter(|&i| rows[i].row.id == t.credential_id)
+            .collect();
     }
-    match pref.kind {
-        Some(k)
-            if within_kind(rows, k, pref.harness.as_deref(), operator_id, lease_channel)
-                .is_ok() =>
-        {
-            WaitScope::Kind(k)
-        }
-        _ => WaitScope::Any,
-    }
+    let seen =
+        lanes(rows, pref, operator_id, lease_channel).unwrap_or_else(|| (0..rows.len()).collect());
+    let kept: Vec<TierRow> = seen.iter().map(|&i| rows[i].clone()).collect();
+    let kind = pref.kind.filter(|k| {
+        within_kind(
+            &kept,
+            *k,
+            pref.harness.as_deref(),
+            operator_id,
+            lease_channel,
+        )
+        .is_ok()
+    });
+    seen.into_iter()
+        .filter(|&i| kind.is_none() || Kind::of(&rows[i]) == kind)
+        .collect()
 }
 
 /// 선호를 읽는다. `turn` 고정은 선호가 아니다(D3). 하네스 선호는 하네스 집합 판(`multi`)에서만 본다 — 첫 하네스 하나로
@@ -2184,6 +2298,177 @@ mod tests {
             (picked(&t).as_deref(), out),
             (Some("p"), PrefOut::Miss(Miss::NoHarness))
         );
+    }
+
+    #[test]
+    fn grok_lines_are_never_switched_to_or_from() {
+        let grok = |id: &str, kind: &str, tier| {
+            let mut r = row(id, kind, tier);
+            r.row.harness = "grok".into();
+            r.row.pool_harness = Some("grok".into());
+            r
+        };
+        let limit = |r: &mut TierRow| {
+            r.limited_here = Some(Limit::Quota);
+            r.anywhere = false;
+        };
+        let pick = |rows: &[TierRow], p: &Pref| picked(&pick_with(rows, p, OP, None).0);
+        let none = Pref::default();
+        // 첫 줄 grok: 쓸 수 있으면 그 줄, 한도면 뒤 줄로 가지 않는다(같은 단계·다음 단계 모두).
+        let mut rows = vec![
+            grok("g", "pool", 1),
+            row("p", "pool", 1),
+            row("l", "local", 2),
+        ];
+        assert_eq!(pick(&rows, &none).as_deref(), Some("g"));
+        limit(&mut rows[0]);
+        assert_eq!(pick(&rows, &none), None);
+        // 앞 줄이 한도여도 grok 으로 오지 않고, 그다음 줄로는 지금처럼 간다.
+        let mut rows = vec![
+            row("p", "pool", 1),
+            grok("g", "pool", 2),
+            row("l", "local", 3),
+        ];
+        limit(&mut rows[0]);
+        assert_eq!(pick(&rows, &none).as_deref(), Some("l"));
+        rows.truncate(2);
+        assert_eq!(pick(&rows, &none), None);
+        // 사람이 고른 것은 따른다 — 그 연결이 한도여도 다른 연결로 넘기지 않는다.
+        let mut rows = vec![row("p", "pool", 1), grok("g", "pool", 2)];
+        assert_eq!(pick(&rows, &pref(Some("g"), None)).as_deref(), Some("g"));
+        limit(&mut rows[1]);
+        assert_eq!(pick(&rows, &pref(Some("g"), None)), None);
+        // 고른 claude 연결이 한도일 때 첫 줄 grok 으로 오지 않는다.
+        let mut rows = vec![grok("g", "pool", 1), row("p", "pool", 2)];
+        limit(&mut rows[1]);
+        assert_eq!(pick(&rows, &pref(Some("p"), None)), None);
+    }
+
+    fn grok(mut r: TierRow) -> TierRow {
+        r.row.pool_harness = r.row.pool_harness.map(|_| "grok".into());
+        r.row.harness = "grok".into();
+        r
+    }
+
+    #[test]
+    fn subscription_first_keeps_grok_out_of_the_switch() {
+        let on = Pref {
+            sub_first: true,
+            ..Pref::default()
+        };
+        // 구독이 먼저여도 앞 키에서 grok 구독으로 가지 않고, 그다음 구독은 키보다 먼저다.
+        let g = || grok(row("g", "pool", 1));
+        assert_eq!(go(&[api("k", 1), g()], &on).0, some("k"));
+        assert_eq!(
+            go(&[api("k", 1), g(), row("p", "pool", 1)], &on).0,
+            some("p")
+        );
+        assert_eq!(go(&[limited(api("k", 1)), g()], &on).0, None);
+        // 첫 줄이 grok 키면 구독이 있어도 그 줄이고, 한도여도 넘기지 않는다.
+        let first = grok(api("g", 1));
+        assert_eq!(go(&[first.clone(), row("p", "pool", 1)], &on).0, some("g"));
+        assert_eq!(go(&[limited(first), row("p", "pool", 1)], &on).0, None);
+    }
+
+    #[test]
+    fn a_kind_preference_never_switches_to_or_from_grok() {
+        for (kind, line) in [
+            (Kind::ApiKey, api as fn(&str, i16) -> TierRow),
+            (Kind::Subscription, |id, t| row(id, "pool", t)),
+        ] {
+            let p = liking(kind);
+            // 한도에 닿은 연결에서 같은 종류의 grok 으로 가지 않는다.
+            let rows = [limited(line("a", 1)), grok(line("g", 2))];
+            assert_eq!(go(&rows, &p).0, None);
+            // 다른 종류의 첫 줄 뒤에 있는 grok 도 그 종류의 첫 줄로 읽히지 않는다.
+            let other = match kind {
+                Kind::ApiKey => row("o", "pool", 1),
+                Kind::Subscription => api("o", 1),
+            };
+            assert_eq!(go(&[other.clone(), grok(line("g", 2))], &p).0, some("o"));
+            assert_eq!(go(&[limited(other), grok(line("g", 2))], &p).0, None);
+            // 첫 줄 grok 이 한도면 같은 종류의 다른 연결로도 가지 않는다.
+            let rows = [limited(grok(line("g", 1))), line("a", 2)];
+            assert_eq!(go(&rows, &p).0, None);
+        }
+    }
+
+    #[test]
+    fn a_turn_pick_reaches_grok_only_when_it_names_it() {
+        let g = || grok(row("g", "pool", 2));
+        let rows = [row("p", "pool", 1), g()];
+        assert_eq!(
+            go(&rows, &turn("g", false)),
+            (some("g"), PrefOut::TurnHit),
+            "index 는 전체 목록의 자리다"
+        );
+        // 지정한 grok 이 한도면 「꼭」이 아니어도 다른 연결로 넘기지 않는다.
+        let rows = [row("p", "pool", 1), limited(g())];
+        for required in [false, true] {
+            assert_eq!(
+                pick_with(&rows, &turn("g", required), OP, None),
+                (
+                    Tier::Refused(Miss::Limited),
+                    PrefOut::TurnMiss(Miss::Limited)
+                )
+            );
+        }
+        // 지정한 연결이 한도면 grok 을 건너뛴 다음 줄로 간다.
+        let rows = [
+            grok(row("g", "pool", 1)),
+            limited(api("k", 2)),
+            row("l", "local", 3),
+        ];
+        assert_eq!(
+            go(&rows, &turn("k", false)),
+            (some("l"), PrefOut::TurnMiss(Miss::Limited))
+        );
+        // 남은 것이 grok 뿐이면 거절한다 — `Exhausted` 로 답하면 부르는 쪽이 첫 줄(grok)로 돈다.
+        assert_eq!(
+            pick_with(&rows[..2], &turn("k", false), OP, None).0,
+            Tier::Refused(Miss::Limited)
+        );
+    }
+
+    #[test]
+    fn the_chip_outranks_a_turn_pick_across_grok() {
+        // 칩이 고른 grok 이 한도면 턴 지정으로도 다른 연결로 가지 않는다.
+        let rows = [row("p", "pool", 1), limited(grok(row("g", "pool", 2)))];
+        for required in [false, true] {
+            let mut p = turn("p", required);
+            p.credential_id = Some("g".into());
+            assert_eq!(
+                pick_with(&rows, &p, OP, None),
+                (Tier::Exhausted, PrefOut::Miss(Miss::Limited))
+            );
+        }
+        // 칩이 고른 연결이 한도면 턴 지정으로도 grok 으로 가지 않는다.
+        let rows = [limited(row("p", "pool", 1)), grok(row("g", "pool", 2))];
+        let mut p = turn("g", false);
+        p.credential_id = Some("p".into());
+        assert_eq!(
+            pick_with(&rows, &p, OP, None).0,
+            Tier::Refused(Miss::Limited)
+        );
+    }
+
+    #[test]
+    fn waiting_for_grok_does_not_start_another_line() {
+        // grok 은 다른 기기에만 있다 — 기동 답이 같은 단계의 다른 연결을 내지 않는다.
+        let mut away = grok(row("g", "pool", 1));
+        away.here = false;
+        let rows = [away, row("p", "pool", 1)];
+        let mut chip = turn("p", true);
+        chip.credential_id = Some("g".into());
+        for p in [Pref::default(), turn("g", false), chip] {
+            assert_eq!(pick_with(&rows, &p, OP, None).0, Tier::Wait { t_star: 1 });
+            assert_eq!(guide_with(&rows, &p, OP, None), None);
+        }
+        // 반대로 다른 연결을 기다릴 때 grok 을 내지 않는다.
+        let mut away = row("p", "pool", 1);
+        away.here = false;
+        let rows = [away, grok(row("g", "pool", 1))];
+        assert_eq!(guide_with(&rows, &Pref::default(), OP, None), None);
     }
 
     #[test]

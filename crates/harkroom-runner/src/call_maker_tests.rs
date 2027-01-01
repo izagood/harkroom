@@ -150,6 +150,7 @@ fn cfg(tag: &str) -> (MakerConfig, Root) {
         codex: None,
         opencode: None,
         pi: None,
+        grok: None,
         omp: None,
         writable_guard: Default::default(),
     };

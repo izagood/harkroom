@@ -21,6 +21,8 @@ pub const PROTECTED_NAMES: &[&str] = &[
     ".kilo",
     ".kilocode",
     ".kilocoderules",
+    // grok 프로젝트 설정 폴더.
+    ".grok",
 ];
 
 /// 하네스가 실제로 찾는 글자 그대로의 이름과, 폴더인지. 샌드박스는 없는 이름도 이 글자로 자리를 막는다.
@@ -41,6 +43,7 @@ pub const PROTECTED_LITERALS: &[(&str, bool)] = &[
     (".kilo", true),
     (".kilocode", true),
     (".kilocoderules", false),
+    (".grok", true),
 ];
 
 pub fn is_protected(name: &str) -> bool {

@@ -377,7 +377,7 @@ fn turn_keys_need_a_delivery_path() {
     }
 }
 
-const RUNNABLE: [AgentHarness; 6] = crate::turn_preset::RUNNABLE_HARNESSES;
+const RUNNABLE: [AgentHarness; 7] = crate::turn_preset::RUNNABLE_HARNESSES;
 
 #[test]
 fn command_rule_env_and_stdin_pass_through() {
