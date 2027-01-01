@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import type { AccountView, AgentView } from '@harkroom/shared';
 import { AgentsSettings } from './AgentsSettings';
-import { setController, type Controller } from '../../state/controller';
+import { getController, setController, type Controller } from '../../state/controller';
 import { resetCommunityRegistry, useActiveStore } from '../../state/communities';
 import { usePrefsStore } from '../../state/prefsStore';
 
@@ -713,6 +713,21 @@ describe('AgentsSettings — 계정 풀 ↔ 이 맥 배정', () => {
     screen.getByTestId('agent-pool-gate-goto').click();
     await waitFor(() => expect(screen.getByTestId('agent-assignment-section').dataset.flash).toBe('true'));
     expect(assignAgentHere).not.toHaveBeenCalled();
+  });
+
+  it('③ 기기 목록이 보이면 접힌 배정 칸 대신 그 목록으로 데려가고, 「이 기기」 안내도 목록을 가리킨다', async () => {
+    controller(makeAgent({ assignment: ASSIGNED_VM } as Partial<AgentView>));
+    const cred = { execCredentials: async () => [], agentExecCredentials: async () => ({ configured: true, credentials: [] }), agentExecLines: async () => null };
+    Object.assign(getController(), { ...cred, listAllowedOperators: async () => ({ mode: 'on', allowed: [] }) });
+    Object.assign(getController().api, cred, { operators: () => getController().operators() });
+    render(<AgentsSettings />);
+    (await screen.findByRole('button', { name: /alpha/ })).click();
+    (await screen.findByTestId('agent-tab-run')).click();
+    const list = await screen.findByTestId('agent-extra-devices');
+    (await screen.findByTestId('agent-pool-gate-goto')).click();
+    await waitFor(() => expect(list.dataset.flash).toBe('true'));
+    expect(screen.getByTestId('agent-assignment-section').dataset.flash).toBeUndefined();
+    expect(screen.getByTestId('agent-local-operator').textContent).not.toContain('돌릴 기기」');
   });
 
   it('④ 배정은 이 맥인데 설정에 없으면 반쪽 — [이 맥 오퍼레이터에서 켜기] 로 체크 하나만 켠다', async () => {
