@@ -9689,6 +9689,26 @@ async fn a_card_without_a_reachable_mandate_offers_no_line() {
             "{what} {o:?}"
         );
     };
+    // 아직 7일이 안 됐으면 그 일의 위임장에 그대로 적는다.
+    let (head, _, side, news) = x.news_from_elsewhere(&second, &x.a, &x.a).await;
+    let l = x.lease(&news).await;
+    x.run(
+        "update mandate set last_activity_at = now() - interval '6 days', created_at = now() - interval '9 days' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    for kind in ["tool", "command"] {
+        let (card, req) = x.card_in(&x.bot, &x.ch, &news, &side, kind).await;
+        assert_eq!(x.asked_on(&req).await, x.mandate_of(&head).await, "{kind}");
+        let has = options(&x.meta(&card).await).contains(&"approve_turn");
+        assert_eq!(has, kind == "tool", "{kind}");
+    }
+    x.end(&l).await;
+    x.run(
+        "update permission_request set status = 'denied' where status = 'pending'",
+        &[],
+    )
+    .await;
     for (what, sql) in [
         (
             "ended",
@@ -9697,6 +9717,11 @@ async fn a_card_without_a_reachable_mandate_offers_no_line() {
         (
             "stopped",
             "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, canceled_via = 'turn_stop' where id = $1::uuid",
+        ),
+        (
+            "idle",
+            "update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' \
+              where root_message_id = (select source_message_id from auth_work where id = $1::uuid)",
         ),
     ] {
         let (_, root, side, news) = x.news_from_elsewhere(&second, &x.a, &x.a).await;
@@ -10196,6 +10221,74 @@ async fn a_week_of_merges_works_for_the_asker_it_names() {
     )
     .await;
     assert_eq!(x.opens(&la).await, (false, false));
+}
+
+/// 단계로 정하는 에이전트에서 머지의 1회 승인과 위임장 줄은 준 사람이 시킨 **일**에 통한다 — 임대의 칸에 누가 적혀 있든 같다. 소유자가 준
+/// 것은 어느 일에서나 통한다.
+#[tokio::test]
+async fn merge_approvals_and_lines_follow_the_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    x.staged("on").await;
+    let (head, _, la) = x.started(&x.a, None).await;
+    let (mb, lb) = x.started_by_b().await;
+    let side = cause_root(&x, &mb).await;
+    let (a, b) = (x.a.0.id.as_str(), x.b.0.id.as_str());
+    x.run(
+        "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage) values ($1::uuid, 'person', $2::uuid, 3)",
+        &[&x.bot.id, b],
+    )
+    .await;
+    // 1회 승인을 쓰는 길은 이 시험의 판정에 없어, 답이 비는 것으로 승인을 찾았음을 안다.
+    let answer = async |lease: &str| -> Option<u16> {
+        x.run(
+            "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+            &[lease, &harkroom_server::auth::hash_token("aw-lease-token")],
+        )
+        .await;
+        let o = json!({ "leaseId": lease, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": HEAD });
+        harkroom_server::core::merge_checks::decide_with_all_pools(
+            &x.pool,
+            &x.bot.id,
+            &x.operator,
+            &o,
+        )
+        .await
+        .unwrap()
+        .map(|r| r.status().as_u16())
+    };
+    for (lease, root, asker) in [(&la, &head, a), (&lb, &side, b)] {
+        for leased in [a, b, ""] {
+            x.run(
+                "update secret_turn_lease set principal_account_id = nullif($2, '')::uuid where id = $1::uuid",
+                &[lease, leased],
+            )
+            .await;
+            for by in [a, b] {
+                let at = format!(
+                    "work of {} · lease of {} · by {}",
+                    asker == a,
+                    leased == a,
+                    by == a
+                );
+                let opens = by == a || by == asker;
+                assert_eq!(answer(lease).await, Some(403), "{at}");
+                x.approve_once(root, lease).await;
+                x.run("update merge_approval set approved_by = $1::uuid", &[by])
+                    .await;
+                let want = if opens { None } else { Some(403) };
+                assert_eq!(answer(lease).await, want, "approval: {at}");
+                x.run("delete from merge_approval", &[]).await;
+
+                x.open_line(root, "{}", "button").await;
+                x.run("update mandate_line set granted_by = $1::uuid", &[by])
+                    .await;
+                let want = Some(if opens { 200 } else { 403 });
+                assert_eq!(answer(lease).await, want, "line: {at}");
+                x.run("delete from mandate_line", &[]).await;
+            }
+        }
+    }
 }
 
 /// 꺼져 있으면 소유자가 준 7일 머지 허가는 누구에게 묶여 있든 지금처럼 소유자의 일에 통한다.
