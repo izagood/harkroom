@@ -3,6 +3,16 @@ use harkroom_screen::*;
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// 골든에 있는 하네스. grok 은 TS 정본이 없어져 아래 실물 화면 조각으로만 잰다.
+const TS_HARNESSES: [Harness; 6] = [
+    Harness::ClaudeCode,
+    Harness::Codex,
+    Harness::Opencode,
+    Harness::Kilo,
+    Harness::Pi,
+    Harness::Omp,
+];
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -25,7 +35,7 @@ fn paint(text: &str) -> Vec<u8> {
 #[test]
 fn ts_patterns_are_the_ones_this_table_was_translated_from() {
     let g = golden();
-    for h in Harness::ALL {
+    for h in TS_HARNESSES {
         let p = &g["patterns"][h.name()];
         let s = facts_for(h).ts_source;
         assert_eq!(
@@ -245,7 +255,7 @@ fn raw_pty_fixtures_render_the_same_as_xterm_headless() {
             want.split('\n').nth(diff[0]),
             got.split('\n').nth(diff[0])
         );
-        for h in Harness::ALL {
+        for h in TS_HARNESSES {
             assert_eq!(
                 classify_screen(&got, facts_for(h)).as_str(),
                 r["states"][h.name()].as_str().unwrap(),
@@ -261,7 +271,7 @@ fn raw_pty_fixtures_render_the_same_as_xterm_headless() {
 fn line_probes_match_ts() {
     for p in golden()["probes"].as_array().unwrap() {
         let text = p["text"].as_str().unwrap();
-        for h in Harness::ALL {
+        for h in TS_HARNESSES {
             assert_eq!(
                 classify_screen(text, facts_for(h)).as_str(),
                 p["states"][h.name()].as_str().unwrap(),
@@ -269,5 +279,26 @@ fn line_probes_match_ts() {
                 h.name()
             );
         }
+    }
+}
+
+/// grok 2.0.31 실물 화면(러너가 지은 홈 + 가짜 모델). `❯` 는 여섯 장 모두에 보인다 — 준비·끝의 표지가 아니다.
+#[test]
+fn grok_screens_are_read_by_token_gauge_not_by_prompt_mark() {
+    for (name, want) in [
+        ("starting", "busy"),
+        ("ready", "idle"),
+        ("working", "busy"),
+        ("answered", "idle"),
+        ("resumed-loading", "busy"),
+        ("resumed-ready", "idle"),
+    ] {
+        let text = fx(&format!("grok-2.0.31-{name}.txt"));
+        assert!(text.contains('❯'), "{name}");
+        assert_eq!(
+            classify_screen(&text, facts_for(Harness::Grok)).as_str(),
+            want,
+            "{name}"
+        );
     }
 }

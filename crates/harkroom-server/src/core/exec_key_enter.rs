@@ -45,6 +45,12 @@ pub const PROVIDERS: &[Provider] = &[
         base_url: "https://api.openai.com",
         harnesses: &["codex", "pi", "omp"],
     },
+    Provider {
+        id: "xai",
+        label: "xAI",
+        base_url: "https://api.x.ai",
+        harnesses: &["grok"],
+    },
 ];
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
@@ -502,7 +508,10 @@ pub async fn enter(
         .execute(&mut *tx)
         .await?;
     // H7 — 줄의 하네스가 집합에 새로 드나(247 트리거가 집합에 넣고 이 에이전트의 비밀 부여를 정지한다, X5b security ①).
-    let new_harness = xc::line_new_harness(&mut tx, agent_id, &credential_id).await;
+    let new_harness = xc::line_new_harness(&mut tx, agent_id, &credential_id)
+        .await
+        .ok()
+        .flatten();
     sqlx::query_scalar::<_, i32>(xc::ALLOW_ADD_SQL)
         .bind(actor)
         .bind(agent_id)

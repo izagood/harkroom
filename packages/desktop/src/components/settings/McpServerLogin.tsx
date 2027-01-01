@@ -4,7 +4,7 @@
  *
  * 취소를 「됐다」고 단정하지 않는다 — 요청했다는 것과, 실패하면 언제까지 통할 수 있는지만 말한다.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore, useCommunityRegistry } from '../../state/communities';
@@ -18,6 +18,9 @@ import { errorText } from '../../lib/errorText';
 import { operatorDisplayName } from '../../lib/operatorName';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
+import type { AgentView } from '@harkroom/shared';
+import { McpLoginAgents } from './McpLoginAgents';
+import { Mark, Tag } from './rows';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
 
@@ -38,7 +41,20 @@ function loginErrorText(e: unknown, tool: string, t: Translate): string {
  */
 export interface McpLogins { view: McpLoginsView | null; stale: boolean; known: boolean; reload: () => void }
 
+const SharedLogins = createContext<McpLogins | null>(null);
+/** 이 안의 [`useMcpLogins`] 는 따로 묻지 않고 `value` 를 함께 쓴다. */
+export const SharedMcpLogins = SharedLogins.Provider;
+
 export function useMcpLogins(): McpLogins {
+  const shared = useContext(SharedLogins);
+  const own = usePolledMcpLogins(shared === null);
+  // 이미 읽어 둔 것이 있으면 화면을 열 때 한 번 새로 읽는다.
+  const refresh = useRef(shared && (shared.known || shared.stale) ? shared.reload : null);
+  useEffect(() => { refresh.current?.(); refresh.current = null; }, []);
+  return shared ?? own;
+}
+
+function usePolledMcpLogins(on: boolean): McpLogins {
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const activeKey = useCommunityRegistry((r) => r.activeId);
   const [view, setView] = useState<McpLoginsView | null>(null);
@@ -62,9 +78,9 @@ export function useMcpLogins(): McpLogins {
   }, []);
   useEffect(() => {
     setView(null); setLast('none');
-    if (meId) reload();
+    if (on && meId) reload();
     return () => { seq.current += 1; clearTimeout(timer.current); };
-  }, [meId, activeKey, reload]);
+  }, [on, meId, activeKey, reload]);
   return { view, stale: last === 'failed', known: last === 'ok', reload };
 }
 
@@ -113,7 +129,7 @@ export function useUntilLabel(): (iso: string) => string {
 const BTN = 'shrink-0 rounded-row border border-border px-2 py-0.5 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50';
 const BTN_PRI = 'shrink-0 rounded-row border border-fg bg-fg px-2 py-0.5 text-meta font-medium text-surface hover:opacity-90 disabled:opacity-50';
 
-export function McpServerLogin({ tool, logins, view, devices, localOperatorId, agents, headItems, onEnded }: {
+export function McpServerLogin({ tool, logins, view, devices, localOperatorId, agents, headItems, onEnded, migrates = null, personal = true, pickable = [], onAgentsChanged }: {
   tool: ServerLoginTool;
   logins: McpLogins;
   view: McpLoginsView;
@@ -126,6 +142,12 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   headItems: MenuItem[];
   /** 로그인이 어떻게든 끝났다 — 그 사이 이 기기의 옛 로그인이 지워졌을 수 있다. */
   onEnded?: () => void;
+  /** 이 도구를 기기에서 쓰고 있나 — 그러면 처음 연결이 아니라 옮겨 오기다. `null` = 모른다: 기기 로그인이 지워진다는 말을 뺄 수 없다. */
+  migrates?: boolean | null;
+  personal?: boolean;
+  /** 처음 연결한 뒤 켬·끔을 고를 내 에이전트. 바꿀 권한이 없으면 비어 있다. */
+  pickable?: AgentView[];
+  onAgentsChanged?: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -138,6 +160,9 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const [undone, setUndone] = useState(false);
   /** 되돌리지 못했다 — 할 일은 메뉴에서 끄는 것 하나라, 연결하라는 말을 함께 하지 않는다. */
   const [undoFailed, setUndoFailed] = useState(false);
+  /** 방금 처음 연결했다 — 쓸 에이전트를 고르게 한다. */
+  const [picking, setPicking] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const run = useRef<LoginRun | null>(null);
   const browser = useRef(false);
   // 화면을 떠나면 브라우저를 열기 전 흐름은 그만둔다 — 나중에 갑자기 열리지 않게. 연 뒤면 끝까지 받는다.
@@ -147,12 +172,15 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
     if (run.current || !devices) return;
     setError(null); setUndone(false); setUndoFailed(false); setStarting(true); browser.current = false;
     let seen = false;
+    // 옮겨 오기·다시 로그인이면 켬·끔은 그대로라 묻지 않는다.
+    const first = !login && migrates !== true;
+    setPicking(false);
     const r = startServerLogin(getController().api, tool, devices, (p) => {
       browser.current = p.kind === 'browser'; setPhase(p);
       if (!seen) { seen = true; reload(); }
     });
     run.current = r;
-    r.done.catch((e: unknown) => {
+    r.done.then(() => { if (first) setPicking(true); }).catch((e: unknown) => {
       const back = r.undone();
       setUndone(back === 'off'); setUndoFailed(back === 'failed');
       if (back === 'failed') setError(t('mcpLogin.undoFailed', { tool }));
@@ -194,15 +222,21 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
     return at ? t('mcpLogin.dated', { name: nameOf(x), date: shortStampLabel(at, locale) }) : nameOf(x);
   }).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
-  const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
+  const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait');
   const failing = revokes.filter((r) => r.tries > 0);
   const latest = (xs: { until: string }[]) => xs.reduce((a, r) => (r.until > a ? r.until : a), xs[0]!.until);
 
   const state = phase || starting ? 'waiting' : stale ? 'unknown' : login?.state === 'relogin' ? 'relogin' : login ? (used ? 'ok' : 'unused') : 'none';
   /** 서버 로그인을 쓰지 않는다 — 아래 기기 칸으로 잘 쓰고 있을 수 있어 「아직 연결 안 함」이라 하지 않는다. */
   const off = state === 'none' && !used;
-  const mark = { waiting: '…', unknown: '?', relogin: '✕', ok: '✓', unused: '◌', none: '◌' }[state];
-  const tone = state === 'relogin' ? 'text-danger' : state === 'ok' ? 'text-fg' : 'text-fg-muted';
+  const mark = { waiting: '…', unknown: '?', unused: '◌', none: '◌' };
+  /** 기기 로그인으로 쓰고 있고 아직 안 옮겼다. */
+  const moving = off && migrates === true;
+  // 어느 기기에도 정의가 없으면 아래 칸으로 쓰고 있을 수도 없다.
+  const word = t(moving ? 'mcpLogin.state.perDevice' : off && migrates !== false ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`);
+  /** 고를 것이 있을 때만 — 켤 권한이 없거나 에이전트가 없으면 안내 한 줄이 대신 선다. */
+  const choosing = picking && state === 'ok' && pickable.length > 0;
+  const showAgents = !cleared && (!off || moving) && state !== 'unused' && agents !== null;
 
   const items: MenuItem[] = [];
   if (state === 'ok') items.push({ label: t('mcpLogin.again'), onSelect: connect });
@@ -211,13 +245,25 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
   const menu = [...items, ...headItems.map((x, i) => (i === 0 && items.length > 0 ? { ...x, separatorBefore: true } : x))];
 
   return (
-    <div className="flex items-start gap-3 text-meta" data-testid={`mcp-login-${tool}`} data-state={state}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1 break-keep">
-        <span>
-          <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(off ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`)}</span>
-          {login && state !== 'waiting' && <span className="text-fg-muted"> · {t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
-          {!cleared && !off && state !== 'unused' && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { count: agents.length })}</span>}
+    // 좁은 화면에서는 이름과 버튼만 한 줄이고 설명은 그 아래 전체 폭이다.
+    <div ref={rootRef} tabIndex={-1} className="flex items-start gap-3 text-meta max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1" data-testid={`mcp-login-${tool}`} data-state={state}>
+      <div className="flex min-w-0 flex-1 flex-col gap-1 break-keep max-sm:contents max-sm:[&>*:not(:first-child)]:col-span-full">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 break-keep">
+          <span className="text-body font-medium text-fg">{tool}</span>
+          <span role="status">
+            {state === 'ok' ? <Mark kind="ok">{word}</Mark> : state === 'relogin' ? <Mark kind="off">{word}</Mark>
+              : <span className="font-medium text-fg-muted"><span aria-hidden="true">{mark[state]} </span>{word}</span>}
+          </span>
         </span>
+        {login && state !== 'waiting' && <span className="text-fg-muted">{t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
+        {state === 'relogin' && <span className="text-fg">{t('mcpLogin.reloginNote', { tool })}</span>}
+        {showAgents && !choosing && agents.length > 0 && (
+          <span className="flex flex-wrap items-center gap-1" data-testid={`mcp-login-agents-${tool}`}>
+            <span className="mr-1 text-fg-muted">{t('mcpLogin.agents', { count: agents.length })}</span>
+            {agents.map((a) => <Tag key={a.id} wrap>{a.name}</Tag>)}
+          </span>
+        )}
+        {state === 'ok' && agents?.length === 0 && !choosing && <span className="text-fg-muted" data-testid={`mcp-login-no-agents-${tool}`}>{t('mcpLogin.noAgents')}</span>}
         {error && <span role="alert" className="text-danger">{error}</span>}
         {state === 'ok' && again.length > 0 && (
           <span className="text-fg" data-testid={`mcp-login-reenable-${tool}`}><span aria-hidden="true">! </span>
@@ -229,7 +275,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
         {phase?.kind === 'stuck' && <span className="text-fg-muted" data-testid={`mcp-login-stuck-${tool}`}>{t('mcpLogin.stuck', { devices: names(phase.devices), tool })}</span>}
         {phase?.kind === 'browser' && <span className="text-fg-muted">{t('mcpLogin.browser')}</span>}
         {state === 'unknown' && <span className="text-fg-muted">{t('mcpLogin.unknownNote')}</span>}
-        {(state === 'none' || state === 'unused') && !used && <span className="text-fg-muted">{t('mcpLogin.beforeNote', { tool })}</span>}
+        {(state === 'none' || state === 'unused') && !used && <span className="text-fg-muted">{t(migrates === false ? 'mcpLogin.firstNote' : 'mcpLogin.beforeNote', { tool })}</span>}
         {tool === 'slack' && state === 'none' && <span className="text-fg-muted">{t('mcpLogin.slackRemoved')}</span>}
         {!phase && leftAll.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-left-${tool}`}>{t('mcpLogin.left', { devices: names(leftAll) })}</span>}
         {!phase && unrevoked.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-unrevoked-${tool}`}>{t('mcpLogin.unrevoked', { devices: datedNames(unrevoked) })}</span>}
@@ -239,16 +285,19 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
             <span className="text-fg-muted">{t('mcpLogin.revokeFailedNote', { tool, until: untilLabel(latest(failing)) })}</span>
           </span>
         ) : revokes.length > 0 && <span className="text-fg-muted" data-testid={`mcp-login-revoke-${tool}`}>{t('mcpLogin.revoking')}</span>}
+        {choosing && (
+          <McpLoginAgents tool={tool} personal={personal} agents={pickable} onClose={() => { rootRef.current?.focus(); setPicking(false); }} onSaved={() => { onAgentsChanged?.(); reload(); }} />
+        )}
       </div>
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex shrink-0 items-center gap-1 max-sm:col-start-2 max-sm:row-start-1 max-sm:self-start">
         {state === 'waiting' ? (
           <>
             {phase?.kind === 'stuck' && <button type="button" className={BTN} data-testid={`mcp-login-goon-${tool}`} onClick={() => run.current?.goOn()}>{t('mcpLogin.goOn')}</button>}
             <button type="button" className={BTN} data-testid={`mcp-login-cancel-${tool}`} onClick={() => run.current?.cancel()}>{t('mcpServers.cancel')}</button>
           </>
         ) : state !== 'ok' && state !== 'unknown' && (
-          <button type="button" className={state === 'relogin' ? BTN_PRI : BTN} disabled={!devices} data-testid={`mcp-login-connect-${tool}`} onClick={connect}>
-            {t(state === 'relogin' ? 'mcpLogin.again' : 'mcpLogin.connect')}
+          <button type="button" className={state === 'relogin' || moving ? BTN_PRI : BTN} disabled={!devices} data-testid={`mcp-login-connect-${tool}`} onClick={connect}>
+            {t(state === 'relogin' ? 'mcpLogin.again' : moving ? 'mcpLogin.migrate' : 'mcpLogin.connect')}
           </button>
         )}
         {menu.length > 0 && (

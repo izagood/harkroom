@@ -5,7 +5,7 @@ import { hasCapability } from '../../lib/capabilities';
  *  타입이 화면(SettingsScreen)이 아니라 여기 사는 이유는, Sidebar·App 이 섹션을 지목하면서
  *  화면 컴포넌트를 import 하게 되면 의존 방향이 거꾸로 서기 때문이다. */
 /**
- * **`teams` 가 이 유니온에서 사라졌다** (`docs/desktop-agent-cards.html` 4단계).
+ * **`teams` 가 이 유니온에서 사라졌다** (에이전트 카드 개편 4단계).
  *
  * 팀은 `Agents` 화면 안의 묶음이 됐다(`AgentsSettings` 의 `group` 상태). 근거는 문서의
  * 첫 문장이다: *"팀은 에이전트를 묶는 일이다. 묶을 대상이 옆 화면에 있으면 사람은 이름을

@@ -37,7 +37,7 @@ import type { Message } from './types';
  *
  * ## 영어를 새로 설계한 자리 — 번역이 아니다
  *
- * 정본 문서 셋이 어휘를 **한국어로** 정했다. 그것을 영어로 옮기는 것은 낱말 대치가
+ * 화면 시안 셋이 어휘를 **한국어로** 정했다. 그것을 영어로 옮기는 것은 낱말 대치가
  * 아니라 뜻을 다시 세우는 일이라, 고른 이유를 여기 남긴다.
  *
  * | 한국어 | 영어 | 왜 |
@@ -254,7 +254,7 @@ export const en = {
   'devices.removed.expired': "Token expired",
   'devices.removed.expiredNote': "It couldn't be revoked, but it no longer works.",
   'devices.removed.failed': "The {tool} token it was given may keep working until {until}. Harkroom keeps trying.",
-  'devices.removed.failedEnded': "{tool} is disconnected. The {tool} token it was given may keep working until {until}. Harkroom keeps trying.",
+  'devices.removed.failedEnded': "{tool} is disconnected. A {tool} token issued earlier may keep working until {until}. Harkroom keeps trying.",
   'devices.removed.disconnect': "Disconnect {tool}…",
   'devices.removed.warn': "Tokens not revoked: {n}",
   'devices.registeredList': "Registered devices",
@@ -3760,13 +3760,15 @@ export const en = {
   'settings.updates.checking': 'Checking…',
   'settings.updates.notChecked': 'Not checked yet',
   'settings.updates.checkNow': 'Check now',
+  'settings.updates.idle': 'Install automatically when not in use',
+  'settings.updates.idleNote': 'Installs a new version and restarts once you have been away from harkroom for 10 minutes and no agent is working on this device. Waits if you have unsaved text, extra windows or a terminal open.',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': 'Release channel',
   'settings.updates.ludicrous': 'Get new builds first',
   'settings.updates.ludicrousNote': 'Get the newest build as soon as it ships. Less tested. When off, you only get tested (Stable) builds.',
   'settings.updates.ludicrousWarn': 'Builds installed while this is on stay installed after you turn it off. Once a tested build is newer than that, you get those again.',
   'settings.updates.aheadNote': '{version} came from Ludicrous. harkroom won’t downgrade: it stays on this build and picks up Stable again once Stable ships something newer than {version}.',
-  'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. Open threads have to be opened again.',
+  'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. If you install it yourself, open threads have to be opened again.',
 
   'projection.banner.stalled': "New change proposals were last read {ago}",
   /**
@@ -4271,7 +4273,7 @@ export const en = {
   'ask.stuck.ended.resolved': '✓ No longer blocked',
   'ask.stuck.ended.over': 'Closed — the task ended',
   'ask.stuck.resolvedLine': '✓ No longer blocked',
-  /** 호출 범위 밖(스펙 2026-09-20 §6). 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
+  /** 호출 범위 밖. 누가 부를 수 있는지는 그 에이전트의 소유자가 정한다. */
   'message.mentionDenied': 'Did not call {handles} — outside who may invoke them. Ask the owner of that agent.',
   /** 호출 권한 재설계 4단계 — 에이전트 글이 막힌 이유(`mentionDeniedPrincipal`). 상한 숫자는 서버 값이라 넣지 않는다. */
   'message.mentionDeniedNone': 'Did not call {handles} — no person started this turn, so there is no one\'s access to borrow. A person can call them directly.',
@@ -4562,7 +4564,7 @@ export const en = {
   // `MessageItem`·`GallerySettings`). `waitChain` 머리말의 근거가 그대로 걸린다: 화면
   // 이름을 골랐으면 나머지 셋이 남의 키를 부른다.
   //
-  // 이름을 `speech` 로 두는 것은 이 저장소가 이미 쓰는 말이다 — 정본 문서의 *"여덟 가지
+  // 이름을 `speech` 로 두는 것은 이 저장소가 이미 쓰는 말이다 — 화면 시안의 *"여덟 가지
   // 말"* 이고, 갤러리가 그 구획을 `gallery.speech.*` 로 부른다.
   //
   // ## `gallery.speech.*` 와 섞지 마라 — **설명 / 그 말 자신**
@@ -5755,7 +5757,7 @@ export const en = {
   // - **`{label}`(커뮤니티 이름) · 이니셜** — 데이터다
   // ---------------------------------------------------------------------------
 
-  // ── 변경 제안 화면 (docs/hub-seat.md) ──
+  // ── 변경 제안 화면 ──
   'collab.title': 'Proposals',
   'collab.loading': 'Loading proposals',
   'collab.loadFailed': 'Couldn’t load proposals',
@@ -6817,7 +6819,7 @@ export const en = {
   // ---------------------------------------------------------------------------
 
   /**
-   * 설정 › Operators(스펙 2026-09-20 §3). 러너를 띄우는 것은 앱이 아니라 오퍼레이터라,
+   * 설정 › Operators. 러너를 띄우는 것은 앱이 아니라 오퍼레이터라,
    * 사람이 앱에서 하는 일은 등록·보기·폐기뿐이다. 코드는 한 번만 보이므로 초대 토큰과
    * 같은 어조로 말한다.
    */
@@ -6825,7 +6827,7 @@ export const en = {
   'operators.online': 'Connected',
   'operators.offline': 'Disconnected',
 
-  /** 에이전트 상세의 배정(스펙 §3). 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
+  /** 에이전트 상세의 배정. 배정이 곧 "어디서 돌리나"다 — 앱은 러너를 띄우지 않는다. */
   // 에이전트의 역할 — 적어 두기만 한다(`RoleSection`).
   'role.heading': 'Role',
   'role.recordOnly': 'Record only',
@@ -7183,6 +7185,7 @@ export const en = {
   'agents.scope.noDelegateCandidates': 'No eligible agents (yours, owner-only)',
   'agents.scope.errDelegate': 'That agent can’t be added: it must be yours and owner-only too.',
   'agents.mcp.add': '+ Add',
+  'agents.mcp.titleOf': "External tools for {name}",
   'agents.mcp.none': 'No external tools yet. Press + Add to set one up here.',
   'agents.mcp.auth.ok': 'signed in',
   'agents.mcp.auth.rejectedNote': 'An agent turn was refused by this MCP server (HTTP 401), and a freshly refreshed token was refused too. Agent turns cannot use this MCP until you sign in again.',
@@ -7205,6 +7208,7 @@ export const en = {
   'agents.mcp.where.otherOperator': 'another device',
   'agents.mcp.missingHere': 'not defined on this Mac',
   'agents.mcp.missingOnHere': 'not defined on this Mac — runs without this MCP',
+  'agents.mcp.linkConnect': "Connect from External tools →",
   'agents.mcp.linkAdd': "Add in External tools →",
   'agents.mcp.linkSignIn': "Sign in from External tools →",
   'agents.mcp.linkSignInAgain': "Sign in again from External tools →",
@@ -7215,7 +7219,6 @@ export const en = {
   'agents.mcp.authWord.error': 'sign-in error',
   'agents.mcp.authWord.needed': 'sign-in needed',
   'agents.mcp.stateUnknown': 'status unknown',
-  'agents.mcp.stateReady': '✓ Ready',
   'agents.mcp.reenable': "turn off and on again to use",
   'agents.mcp.stateConfigured': 'configured',
   'agents.mcp.stateSigningIn': 'waiting for sign-in',
@@ -7231,17 +7234,19 @@ export const en = {
   'agents.mcp.warnNoDefinitionRemote': 'If {host} has no {name} definition, this agent runs without it there. To use it, add it on that device.',
   'agents.mcp.restartNow': 'Restart now',
   'agents.mcp.cancel': 'Cancel',
-  'agents.mcp.confirmPersonal': 'This server uses your personal credentials. Turning it on sets this agent to personal credentials, so only you (the owner) can call it. Continue?',
+  'agents.mcp.confirmPersonal': 'This server uses your personal credentials. Turning it on sets this agent to personal credentials, so only you (the owner) can call it. This can’t be undone: others can’t call it again even if you turn the tool off. Continue?',
   'agents.mcp.confirmPersonalTeams': "This agent is a member of {teams}. When someone else calls the team, this agent will not wake — the message shows it as blocked. Only you can wake it, directly or through the team.",
   'agents.teams.scope.heading': "Who can call this team",
   'agents.teams.scope.note': "Same four choices as an agent. Passing the team is not enough: each member's own call scope is checked again, so a team never opens a member wider than that member allows.",
   'agents.teams.scope.owner': "Owner: @{handle}",
   'agents.teams.scope.errOwnerRequired': "“Owner only” needs an owner, and this team has none.",
   'agents.mcp.confirmYes': 'Continue',
-  'agents.mcp.restartNeeded': "Saved. It takes effect from the next run. If the server needs sign-in, the agent will report that it needs sign-in.",
+  'agents.mcp.confirmTitle': "Limit calls to you",
+  'agents.mcp.confirmTeamsChecking': "Checking whether it’s in a team…",
+  'agents.mcp.confirmTeamsUnknown': "Couldn’t check whether it’s in a team. If it is, it won’t wake when someone else calls the team.",
+  'agents.mcp.restartNeeded': "Saved.",
   'agents.mcp.errNotPrivileged': 'Registering a new MCP name needs the agent.privileged permission. Ask an admin to register it.',
   'agents.mcp.errUrl': 'Enter an http(s) URL.',
-  'agents.scope.mcp': 'External tools',
   'agents.scope.mcpLoading': 'Reading the registry…',
   'agents.scope.mcpListFailed': 'The MCP registry could not be read',
   'agents.scope.errInvariant': 'Personal credentials go together with owner-only calls: set both, and a personal MCP server needs personal credentials.',
@@ -7544,6 +7549,7 @@ export const en = {
   'secrets.why.deviceNotRunning': "agent can't run on that device",
   'secrets.why.deviceUnchecked': "couldn't check the device",
   'secrets.why.keyDevice': "device not chosen for this key",
+  'secrets.why.execEntered': 'key for AI connections only',
   'secrets.why.ownerInactive': 'owner inactive',
   'connectors.heading': 'API connections',
   'connectors.note': 'Agents use only the connection name and a path. The address and key are attached as set here; agents never see the key.',
@@ -7591,7 +7597,7 @@ export const en = {
   'connectors.headerHint': 'Letters, digits and - only.',
   'connectors.key': 'Key',
   'connectors.keyPick': 'Choose one of my secrets…',
-  'connectors.keyHint': "Only your own text secrets. Add keys in Secrets & APIs.",
+  'connectors.keyHint': "Only your own text secrets. Add keys in Secrets & APIs. Keys entered in AI connections aren’t listed.",
   'connectors.methods': 'Allowed methods',
   'connectors.methodsHint': 'The most an agent can be given. What each agent may use is set per agent.',
   'connectors.create': 'Create',
@@ -7601,6 +7607,7 @@ export const en = {
   'connectors.errHeader': 'That header name cannot carry the key.',
   'connectors.errSecret': 'That secret is not one of yours.',
   'connectors.errSecretKind': 'The key must be a text secret.',
+  'connectors.errEnteredKey': 'A key entered in AI connections can’t be used here. Add the key separately in Secrets & APIs, then pick it.',
   'connectors.errForbidden': 'You cannot change this connection.',
   'connectors.errFailed': 'Failed: {reason}',
   'apiGrant.heading': 'API calls',
@@ -7877,8 +7884,31 @@ export const en = {
   'mcpLogin.state.waiting': "Waiting for sign-in",
   'mcpLogin.state.ok': "Connected",
   'mcpLogin.state.relogin': "Sign in again",
+  'mcpLogin.state.reloginOn': "Sign in again on {device}",
+  'mcpLogin.state.reloginOnMany': "Sign in again on {n} devices",
   'mcpLogin.state.unknown': "Couldn't check",
+  'mcpLogin.state.perDevice': "Signed in per device",
+  'mcpLogin.move.none': "You no longer need to sign in on each device",
+  'mcpLogin.move.noneNote': "Sign in once to move a tool below. Until then it keeps using its current sign-ins.",
+  'mcpLogin.move.some': "Moved {n} of {all}",
+  'mcpLogin.move.someNote': "Until moved, these keep using their sign-ins on each device: {tools}.",
+  'mcpLogin.onDevice.tag': "only where signed in",
+  'mcpLogin.onDevice.here': "this Mac",
+  'mcpLogin.onDevice.where': "Works only on {devices}, and you sign in on that device. Elsewhere agents work without {tool}.",
+  'mcpLogin.onDevice.nowhere': "Works only on devices where you’re signed in. You sign in on the device itself.",
   'mcpLogin.connect': "Connect",
+  'mcpLogin.reloginNote': "Until you sign in again, agents work without {tool}.",
+  'mcpLogin.noAgents': "No agents use it yet. Turn it on under “External tools” in the agent’s settings.",
+  'mcpLogin.migrate': "Sign in once to move",
+  'mcpLogin.firstNote': "Sign in once and use it on all your devices.",
+  'mcpLogin.pick.title': "Agents that use this tool",
+  'mcpLogin.pick.narrows': "only you can call it once this is on, and this can’t be undone",
+  'mcpLogin.pick.confirm': "Only you (the owner) will be able to call: {names}. This can’t be undone: others can’t call them again even if you turn the tool off. Continue?",
+  'mcpLogin.pick.confirmTeams': "{name} is in {teams}. It won’t wake when someone else calls the team.",
+  'mcpLogin.pick.save': "Save",
+  'mcpLogin.pick.later': "Later",
+  'mcpLogin.pick.changed': "{name}’s settings changed in the meantime. Change it in the agent’s settings.",
+  'mcpLogin.pick.failed': "Couldn’t change: {names}. {reason}",
   'mcpLogin.again': "Sign in again",
   'mcpLogin.disconnect': "Disconnect",
   'mcpLogin.stop': "Stop using server sign-in",
@@ -7917,6 +7947,7 @@ export const en = {
   'mcpLogin.error.timeout': "Sign-in wasn't finished in time. Try again.",
   'mcpLogin.error.denied': "{tool} didn't allow the sign-in.",
   'mcpLogin.error.bad_address': "The server's sign-in address isn't a {tool} address, so it wasn't opened.",
+  'mcpLogin.error.still_stopping': "The {tool} sign-in you stopped is still being turned off. Try again in a moment.",
   'mcpLogin.error.failed': "Couldn't receive the sign-in. Try again.",
   'mcpLogin.undoFailed': "Stopped, but server sign-in couldn't be turned off. If it stays on, the {tool} sign-in on your devices will be removed. Choose “Stop using server sign-in” in the menu.",
   'mcpLogin.erased': "{tool} sign-in was already removed on: {devices}. Sign in again on that device to keep using it.",
@@ -8042,6 +8073,8 @@ export const en = {
   'mcpServers.cell.agentCount': { one: '{count} agent', other: '{count} agents' },
   'mcpServers.confirmAffected': '{n} agents have it on · {agents}',
   'mcpServers.removeHereAffected': '{n} agents on this Mac have it on · {agents}',
+  'agents.devices.headingOf': "Devices running {name}",
+  'agents.devices.online': "Online",
   'agents.devices.heading': "Devices running this agent",
   'agents.devices.count': "Runs on {n} devices ({online} online)",
   'agents.devices.restartAll': "Restart all",
@@ -8064,6 +8097,12 @@ export const en = {
   'agents.devices.needLineNone': "No connection can be used on {name}. Sign in on that device or add an API key.",
   'agents.devices.newThreadNone': 'No usable connection on this device',
   'agents.devices.baseNote': 'The default device is set under “Device to run on” and can’t be removed here. Added devices run only while there is a default device.',
+  'agents.devices.makeBase': "Make default",
+  'agents.devices.clearBase': "Clear default device",
+  'agents.devices.clearBaseTitle': "Clear the default device?",
+  'agents.devices.clearBaseDetail': "Added devices ({devices}) are removed from the list too, so this agent won’t run on any device. If you set a default again, you’ll have to add them back one by one.",
+  'agents.devices.clearBaseDetailUnknown': "Any added devices are removed from the list too, so this agent won’t run on any device. If you set a default again, you’ll have to add them back one by one.",
+  'agents.devices.baseNoteMenu': "Change the default device from the ⋯ menu on its row. Added devices run only while there is a default device.",
   'agents.devices.sentAll': 'Restart sent to {sent} of {n} devices. Each finishes its current work and starts again. Offline devices start with the new settings when they reconnect.',
   'agents.devices.sentOne': "Restarting {name} only — other devices keep running.",
   'agents.devices.notAllowed': "{name} can no longer run this agent (removed elsewhere or revoked). The list was reloaded.",
@@ -8099,13 +8138,14 @@ export const en = {
   'agents.local.removed': 'This device can no longer run it',
   'agents.local.failed': 'Not saved: {reason}',
   'agents.local.note': 'A device only runs agents allowed here. You also have to pick this device under “Device to run on”.',
+  'agents.local.noteListed': "A device only runs agents allowed here. This device also has to be in the list of devices running the agent.",
   'agents.assignment.label': 'Device to run on',
   'agents.assignment.none': 'No device to run on — it cannot start work when called.',
   'agents.assignment.current': 'Runs on {name}',
   'agents.assignment.currentOffline': 'Runs on {name} — currently disconnected, so it cannot start new work',
   'agents.assignment.unknownOperator': 'a device you cannot see',
   'agents.assignment.pick': 'Choose a device…',
-  'agents.assignment.unassign': 'Unassign',
+  'agents.assignment.alsoOn': "Also ran recently on: {devices}",
   'agents.assignment.noOperators': 'No device is registered yet. Register one under {menu} in Settings first.',
   'agents.assignment.failed': 'The assignment was not saved: {reason}',
   'agents.assignment.refusedPersonal': 'That device refused to start it: it uses personal credentials and the device is not the owner\u2019s.',

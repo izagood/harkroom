@@ -1,5 +1,5 @@
 /**
- * 권한 어휘 — 스펙 `docs/specs/2026-09-20-operator-and-permissions-design.md` §6.
+ * 권한 어휘.
  *
  * 세 층으로 나뉜다: 역할(누가 권한을 줄 수 있나) · capability grant(무엇을 할 수 있나) ·
  * 소유(내가 만든 것은 grant 없이). 판정은 서버 `auth/permissions.ts::can()` 하나가 한다 —
@@ -40,7 +40,7 @@ export const CAPABILITIES = [
 export type Capability = typeof CAPABILITIES[number];
 
 /**
- * member 가 grant 없이 갖는 것. 스펙 §6 확정: `operator.register` 만 — 자기 에이전트를 자기
+ * member 가 grant 없이 갖는 것은 `operator.register` 뿐이다 — 자기 에이전트를 자기
  * 기기에서 돌리는 것은 에이전트를 가진 사람의 기본 행위다. `agent.create` 는 **아니다**
  * (요구 4 "권한 부여 받으면"; 에이전트 하나 = 러너 하나 = 호스트 비용).
  */

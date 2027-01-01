@@ -12,7 +12,7 @@ import { MessageItem } from '../src/components/MessageItem';
 import { acc, accountsResult, fakeApi, fakeWsFactory, grp, msg, tm } from './helpers/fakeApi';
 
 /**
- * **집합 호출의 결과를 화면이 말한다** — 정본 문서 `docs/desktop-design-directions.html`.
+ * **집합 호출의 결과를 화면이 말한다.**
  *
  * 진단: *"집합 호출의 결과가 안 보인다. 셋을 불러 둘만 깨어나도 화면은 아무 말도 하지
  * 않는다."*

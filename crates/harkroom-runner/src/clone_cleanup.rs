@@ -97,9 +97,28 @@ pub fn kind_of(root: &Path) -> Kind {
     }
 }
 
+/// 잠금 파일 — 버릴 때 **풀고** 닫는다.
+///
+/// 닫기만 하면 늦게 풀릴 수 있다. 다른 스레드가 그때 막 띄운 자식은 제 프로그램으로 바뀌기 전까지 이 파일을 함께 열고 있고,
+/// 잠금은 연 쪽이 모두 닫아야 풀린다.
+pub(crate) struct LockFile(File);
+
+impl std::ops::Deref for LockFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// 러너 프로세스끼리의 잠금 파일. 폴더마다 나뉘도록 이름의 해시로 [`LOCKS`] 개 가운데 하나를 고른다 — 지우지 않으므로 늘지 않게 한다.
 /// 해시가 같은 다른 폴더는 함께 기다린다.
-fn lock_file(root: &Path) -> std::io::Result<File> {
+fn lock_file(root: &Path) -> std::io::Result<LockFile> {
     let dir = records_dir(root).ok_or(ErrorKind::InvalidInput)?;
     let name = root.file_name().ok_or(ErrorKind::InvalidInput)?;
     let hash = Sha256::digest(name.as_encoded_bytes());
@@ -109,10 +128,11 @@ fn lock_file(root: &Path) -> std::io::Result<File> {
         .truncate(false)
         .write(true)
         .open(dir.join(format!("lock-{n}")))
+        .map(LockFile)
 }
 
 /// 러너 프로세스끼리의 잠금 — 쥐고 있는 동안이 잠금이다.
-pub(crate) fn lock_records(root: &Path) -> std::io::Result<File> {
+pub(crate) fn lock_records(root: &Path) -> std::io::Result<LockFile> {
     let f = lock_file(root)?;
     f.lock()?;
     Ok(f)
@@ -239,6 +259,18 @@ fn sweep_trash(base: &Path) {
 
 // ── 살피기 ───────────────────────────────────────────────────────────────────
 
+/// [`SAFE_GIT_ARGS`] 에 더하는 것.
+const EXTRA: [&str; 8] = [
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.commitGraph=false",
+];
+
 pub(crate) fn safe_command() -> Command {
     let mut c = Command::new("git");
     for (k, _) in std::env::vars_os() {
@@ -247,10 +279,7 @@ pub(crate) fn safe_command() -> Command {
         }
     }
     c.args(SAFE_GIT_ARGS)
-        .args(["-c", "core.excludesFile=/dev/null"])
-        .args(["-c", "core.attributesFile=/dev/null"])
-        .args(["-c", "core.untrackedCache=false"])
-        .args(["-c", "core.commitGraph=false"])
+        .args(EXTRA)
         .envs(git_env())
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null());
@@ -259,6 +288,12 @@ pub(crate) fn safe_command() -> Command {
 
 /// `root` 의 저장소에 묻는다. 저장소 자리와 작업 폴더는 우리가 정한다.
 fn git(root: &Path, args: &[&str], stdin: Stdio, limit: Duration) -> Result<Vec<u8>, Why> {
+    let more = EXTRA.iter().map(|a| a.as_ref());
+    let more = more.chain(args.iter().map(|a| a.as_ref() as &std::ffi::OsStr));
+    if let Some(mut c) = crate::box_git::command(root, limit, more) {
+        c.stdin(stdin);
+        return run(c, limit);
+    }
     let mut c = safe_command();
     c.arg("--git-dir")
         .arg(root.join(".git"))
@@ -416,10 +451,15 @@ fn known_settings(root: &Path, config: &Path, limit: Duration) -> Result<(), Why
     if !fs::symlink_metadata(config).is_ok_and(|m| m.is_file()) {
         return Err("저장소 설정을 읽지 못했다");
     }
-    let mut c = safe_command();
-    c.args(["config", "--no-includes", "--null", "--list", "--file"])
-        .arg(config)
-        .current_dir(root.parent().unwrap_or(root));
+    let list = ["config", "--no-includes", "--null", "--list", "--file"];
+    let boxed = list.iter().map(|a| a.as_ref()).chain([config.as_os_str()]);
+    let c = crate::box_git::command(root, limit, boxed).unwrap_or_else(|| {
+        let mut c = safe_command();
+        c.args(list)
+            .arg(config)
+            .current_dir(root.parent().unwrap_or(root));
+        c
+    });
     let out = String::from_utf8(run(c, limit)?).map_err(|_| "저장소 설정을 읽지 못했다")?;
     let all_known = out
         .split('\0')

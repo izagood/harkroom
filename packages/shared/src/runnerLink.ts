@@ -1,5 +1,5 @@
 /**
- * 러너 ↔ 오퍼레이터 링크 — 스펙 2026-09-20 §5 PTY 행. **러너는 서버를 모른다.**
+ * 러너 ↔ 오퍼레이터 링크. **러너는 서버를 모른다.**
  *
  * 러너가 쓰는 말은 옛 릴레이 프레임(`RelayRunnerFrame`/`RelayServerFrame`) 그대로다 — 러너
  * 쪽에서 바뀐 것은 소켓의 상대(서버 WS → 오퍼레이터 unix 소켓)와 첫 줄(`hello`)뿐이고, 그것이
@@ -104,7 +104,7 @@ export const RUNNER_LINK_ENV_KEYS = [
 /**
  * 러너가 오퍼레이터 소켓에 보내는 첫 줄. secret 은 spawn 때 env 로 받은 1회성 값이다.
  *
- * `kind` — 같은 자격으로 붙는 소켓이 둘이다(스펙 §5): 러너 코어의 **relay**(PTY 프레임과
+ * `kind` — 같은 자격으로 붙는 소켓이 둘이다: 러너 코어의 **relay**(PTY 프레임과
  * 요청/응답 전부, 러너당 하나)와, 하네스가 띄우는 `harkroom-operator mcp-bridge` 프로세스의
  * **bridge**(요청/응답만, 러너당 여럿일 수 있다 — 하네스가 MCP 서버를 여러 번 띄운다).
  * 생략은 relay 다.
@@ -165,7 +165,7 @@ export const TURN_KEYS_PATH = '/agent/turn-keys';
 export const TURN_KEYS_END_PATH = '/agent/turn-keys/end';
 
 // ---------------------------------------------------------------------------
-// 요청/응답 — 러너가 서버에 하던 말을 오퍼레이터가 대신 한다(스펙 §5 MCP 행).
+// 요청/응답 — 러너가 서버에 하던 말을 오퍼레이터가 대신 한다.
 //
 // 러너 코어의 MCP 클라이언트와 하네스의 stdio 브릿지는 JSON-RPC 메시지 한 개를 `mcp.request`
 // 로 싣고, 오퍼레이터가 그것을 서버 `/mcp` 에 HTTPS POST 로 넘긴다(오퍼레이터 토큰 +

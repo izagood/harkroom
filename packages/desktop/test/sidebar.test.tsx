@@ -342,7 +342,7 @@ describe('Sidebar', () => {
   });
 
   it('shows dm with peer handle, state on the avatar, unread badge', () => {
-    // 상태를 담는 자리가 점에서 아바타로 옮겨갔다(`docs/desktop-rail.html` 2단계 ·
+    // 상태를 담는 자리가 점에서 아바타로 옮겨갔다(레일 개편 2단계 ·
     // `Sidebar.tsx` 의 `dmRow`). 여기서 `u2` 는 **에이전트**라 `faceState` 가 판정하고,
     // 붙어 있고(`online`) 러너 기록이 없으므로 `ok` 다.
     fakeController();
@@ -366,8 +366,8 @@ describe('Sidebar', () => {
   });
 
   /*
-   * 계정 메뉴 테스트가 여기 있었다(#113). **`rail.test.tsx` 로 갔다** — 정본 문서
-   * `docs/desktop-rail.html` 이 그 메뉴를 레일 맨 아래로 옮겼고, 계약을 재는 자리는
+   * 계정 메뉴 테스트가 여기 있었다(#113). **`rail.test.tsx` 로 갔다** — 레일 개편이
+   * 그 메뉴를 레일 맨 아래로 옮겼고, 계약을 재는 자리는
    * 그것이 사는 자리를 따라간다. 테스트가 사라진 것이 아니라 옮겨 간 것이다.
    */
 });

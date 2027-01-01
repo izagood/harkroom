@@ -273,6 +273,14 @@ export interface ExecDevicesProps {
   isAdmin: boolean;
   myId: string | undefined;
   disabled?: boolean;
+  /** 「도는 기기」 목록이 기본 기기까지 보이고 있나 — 그동안 부모는 「돌릴 기기」 고르개를 접는다. */
+  onListed?: (listed: boolean) => void;
+  onMakeBase?: (operatorId: string) => Promise<string | null>;
+  agentName?: string;
+  /** 기본 기기 말고 러너가 최근에 돈 기기의 이름. */
+  others?: string[];
+  onUnassign?: () => Promise<string | null>;
+  flash?: boolean;
 }
 
 /** 서버의 이름 규칙(`label(n, 64)`)과 같은 길이 — 앞뒤 공백은 서버도 깎는다. */
@@ -711,6 +719,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
         {runsOnOperatorId
           ? data === null ? t('execCred.dev.loading') : t(runLive === false ? 'execCred.runBand.off' : 'execCred.runBand', { device: loaded?.opNames.get(runsOnOperatorId) ?? noName })
           : t('execCred.runBand.noDevice')}
+        {data !== null && (devices?.others?.length ?? 0) > 0 && <span className="block text-meta text-fg-muted">{t('agents.assignment.alsoOn', { devices: devices!.others!.join(' · ') })}</span>}
       </div>}
       {loaded?.opsState === 'stale' && (
         <ReasonNote mark="unknown" tone="info" testId="exec-devices-stale" short={t('execCred.dev.stale')}
@@ -1444,6 +1453,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
                 statusUnknown={data.opsState !== 'ok'}
                 onAddMode={setAddDevices}
                 addRequest={deviceRequest}
+                agentName={devices.agentName}
+                onListed={devices.onListed}
+                onMakeBase={devices.onMakeBase}
+                onUnassign={devices.onUnassign}
+                flash={devices.flash}
                 isAdmin={devices.isAdmin}
                 myId={devices.myId}
                 disabled={devices.disabled || busy}

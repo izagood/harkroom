@@ -1,0 +1,40 @@
+                                                                                                                        
+  /w/project                                                                                   0 / 200k │ [Dashboard]  
+                                                                                                                        
+                                                                                                                        
+     ❯ PROBE-CALL turn 0 한글                                                                                9:03 PM    
+       긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄                 
+       abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef 긴 줄 abcdef …              
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+   ⠸ Waiting for response… 0.0s                                                                            0.1s [stop]  
+                                                                                                                        
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │ ❯                                                                                                                │  
+  ╰──────────────────────────────────────────────────────────────────────────── grok-harkroom-lane · always-approve ─╯  
+                                                                                                                        
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts                                                      [unified]  
+                                                                                                                        

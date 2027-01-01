@@ -61,6 +61,7 @@ pub mod tools;
 pub mod ts_down;
 pub mod turn_cancel;
 pub mod turn_context;
+pub mod turn_credential;
 pub mod turn_wake;
 pub mod workitem;
 pub mod writes;
@@ -183,6 +184,8 @@ pub const TOOLS: &[ToolSpec] = &[
     // 지정된 에이전트의 설정 읽기·바꾸기. 스위치 `HARKROOM_SETTING_CHANGE` 가 켜졌을 때만 목록에 실린다([`settings`]).
     t("settings.get", R, false),
     t("settings.change", W, false),
+    // 자기 다음 턴의 연결 지정. 스위치 `HARKROOM_RUN_PICK` 이 켜졌을 때만 목록에 실린다([`turn_credential`]).
+    t(turn_credential::NAME, W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

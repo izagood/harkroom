@@ -103,6 +103,11 @@ fn channel_key(channel: &str) -> Result<&'static str, String> {
     }
 }
 
+/// 화면이 본 `(channel, version)` 의 판을 꺼낸다 — 사람이 누른 설치와 자동 설치(`idle_update.rs`)가 같은 대조를 지난다.
+pub fn pending_for(pending: &PendingUpdate, channel: &str, version: &str) -> Result<Update, String> {
+    pending.take_for(channel_key(channel)?, version, |u| u.version.as_str())
+}
+
 #[tauri::command]
 pub async fn app_update_check<R: Runtime>(
     app: AppHandle<R>,
@@ -131,9 +136,8 @@ pub async fn app_update_install(
     channel: String,
     version: String,
 ) -> Result<(), String> {
-    let key = channel_key(&channel)?;
     // 잠금은 await 앞에서 놓는다(take_for 안에서 끝난다).
-    let update = pending.take_for(key, &version, |u| u.version.as_str())?;
+    let update = pending_for(&pending, &channel, &version)?;
     update
         .download_and_install(|_, _| {}, || {})
         .await

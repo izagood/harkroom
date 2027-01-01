@@ -125,6 +125,16 @@ pub const RUNNER_TURN_THREAD_ENV: &str = crate::codex_rules::TURN_THREAD_ENV;
 pub const RUNNER_TURN_KEY_SHELL_ENV: &str = "HARKROOM_TURN_GRANT";
 pub const RUNNER_TURN_KEY_BRIDGE_ENV: &str = "HARKROOM_TURN_BRIDGE_KEY";
 pub const RUNNER_LINK_SECRET_ENV: &str = "HARKROOM_RUNNER_SECRET";
+/// grok 의 `config.toml` 이 harkroom 다리에 넘기는 이름들. grok 은 env 에 없는 이름을 글자 그대로(`${이름}`) 넘기므로,
+/// 비어 있더라도 늘 env 에 둔다(다리는 빈 값을 「없음」으로 읽는다).
+pub const GROK_BRIDGE_ENV: [&str; 6] = [
+    crate::config::RUNNER_LINK_ENV_KEYS[0],
+    crate::config::RUNNER_LINK_ENV_KEYS[1],
+    RUNNER_LINK_SECRET_ENV,
+    RUNNER_TURN_CAUSE_ENV,
+    RUNNER_TURN_ID_ENV,
+    RUNNER_TURN_KEY_BRIDGE_ENV,
+];
 pub const GH_CONFIG_DIR_ENV: &str = "GH_CONFIG_DIR";
 
 /// 정본 `PROVIDER_LANE_ENV_KEYS` — lane 이 넣을 수 있는 키. 없는 하네스는 lane 을 못 쓴다.
@@ -137,6 +147,7 @@ pub fn provider_lane_keys(h: AgentHarness) -> Option<&'static [&'static str]> {
         Codex => Some(&["HARKROOM_LANE_API_KEY", "HARKROOM_LANE_BASE_URL"]),
         Omp => Some(&["HARKROOM_OMP_LANE_BASE_URL", "HARKROOM_OMP_LANE_KEY_FILE"]),
         Pi => Some(&["HARKROOM_PI_LANE_BASE_URL", "HARKROOM_PI_LANE_KEY_FILE"]),
+        Grok => Some(&["HARKROOM_GROK_LANE_KEY", "HARKROOM_GROK_LANE_BASE_URL"]),
         Gemini => None,
     }
 }
@@ -148,6 +159,7 @@ pub fn provider_lane_argv_only_keys(h: AgentHarness) -> &'static [&'static str] 
         Codex => &["HARKROOM_LANE_BASE_URL"],
         Omp => &["HARKROOM_OMP_LANE_BASE_URL", "HARKROOM_OMP_LANE_KEY_FILE"],
         Pi => &["HARKROOM_PI_LANE_BASE_URL", "HARKROOM_PI_LANE_KEY_FILE"],
+        Grok => &["HARKROOM_GROK_LANE_BASE_URL"],
         _ => &[],
     }
 }
@@ -233,6 +245,7 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
         Kilo => &[".kilo/bin"],
         Pi => &[".pi/agent/bin"],
         Omp => &[".local/bin"],
+        Grok => &[".grok/bin"],
         _ => &[],
     }
 }
@@ -317,6 +330,7 @@ pub struct ChildEnvInput<'a> {
     pub claude_config_dir: Option<&'a Path>,
     pub opencode_home: Option<&'a Path>,
     pub pi_home: Option<&'a Path>,
+    pub grok_home: Option<&'a Path>,
     pub omp_home: Option<&'a Path>,
     pub omp_agent_dir: Option<&'a Path>,
     pub cause_message_id: Option<&'a str>,
@@ -355,6 +369,7 @@ impl<'a> ChildEnvInput<'a> {
             claude_config_dir: None,
             opencode_home: None,
             pi_home: None,
+            grok_home: None,
             omp_home: None,
             omp_agent_dir: None,
             cause_message_id: None,
@@ -580,6 +595,15 @@ pub fn child_env(
         && input.provider_env.is_none()
     {
         add_git_credential_env(&mut env, bin);
+    }
+    if let Some(p) = input.grok_home {
+        for k in crate::grok_home::DROPPED_ENV {
+            env.remove(k);
+        }
+        set(&mut env, "GROK_HOME", p);
+        for k in GROK_BRIDGE_ENV {
+            env.entry(k.into()).or_default();
+        }
     }
     let path = harness_path(h, env.get("PATH").map(String::as_str), home);
     if !path.is_empty() {

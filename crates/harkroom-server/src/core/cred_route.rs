@@ -14,6 +14,7 @@ use super::cred_limit::Limit;
 use super::cred_line::{LINE_KEY_PREFIX, plain_label};
 use super::cred_tier::{Miss, Pref, PrefOut, Tier, TierRow};
 use super::lease_pick::Turn;
+use super::run_pick::Kind;
 
 /// 줄 meta 의 종류.
 pub const LINE_KIND: &str = "cred.route";
@@ -32,6 +33,8 @@ pub struct Now {
     /// 비켜 간 줄이 쓸 수 없는 모델 — 선호한 줄의 것([`Miss::Model`]), 아니면 첫 단계의 첫 안 맞는 줄의 것.
     /// 빈 글자면 모델을 아직 고르지 않은 줄이다([`super::model_pair::From::Missing`]).
     pub model: Option<String>,
+    /// 선호 종류의 줄 id 들 — 앞 임대가 그 종류로 돌았는지 본다.
+    pub of_kind: Vec<String>,
 }
 
 /// 바로 앞 임대.
@@ -69,6 +72,20 @@ pub enum Route {
         to_tier: i16,
         to: String,
     },
+    /// 턴에 지정한 줄(`from`)을 못 써서 다른 줄로 돈다. 지정은 한 번이라 앞 임대와 견주지 않고 늘 적는다.
+    TurnMiss {
+        miss: Miss,
+        from: Option<String>,
+        to: String,
+        model: Option<String>,
+    },
+    /// 선호 종류를 못 써서 다른 줄로 돈다.
+    KindMiss {
+        miss: Miss,
+        kind: Kind,
+        to: String,
+        model: Option<String>,
+    },
 }
 
 impl Route {
@@ -78,6 +95,8 @@ impl Route {
             Route::PrefBack { .. } => "pref_back",
             Route::Down { .. } => "tier_down",
             Route::Up { .. } => "tier_up",
+            Route::TurnMiss { .. } => "turn_miss",
+            Route::KindMiss { .. } => "kind_miss",
         }
     }
 }
@@ -93,12 +112,15 @@ pub fn now_of(rows: &[TierRow], tier: &Tier, pref: &Pref, out: PrefOut) -> Optio
     else {
         return None;
     };
-    let first_tier = rows.iter().map(|r| r.tier).min()?;
+    // 선호 종류로 골랐으면 그 종류의 줄만 놓고 단계를 센다 — 비켜 간 것이 아니라 보지 않은 단계다.
+    let seen = |r: &&TierRow| out != PrefOut::KindHit || Kind::of(r) == pref.kind;
+    let first_tier = rows.iter().filter(seen).map(|r| r.tier).min()?;
     let by_pref = out == PrefOut::Miss(Miss::Model);
-    let passed = |r: &&TierRow| match (by_pref, &pref.credential_id, &pref.harness) {
-        (true, Some(id), _) => r.row.id.as_ref() == Some(id),
-        (true, None, Some(h)) => r.row.harness == *h,
-        _ => r.tier == first_tier,
+    let turn = pref.turn.as_ref().and_then(|t| t.credential_id.as_ref());
+    let passed = |r: &&TierRow| match out {
+        PrefOut::TurnMiss(_) => r.row.id.as_ref() == turn,
+        PrefOut::KindMiss(_) => Kind::of(r) == pref.kind,
+        _ => seen(r) && passed_tier(r, by_pref, pref, first_tier),
     };
     Some(Now {
         cred: chosen.id()?.to_owned(),
@@ -109,13 +131,27 @@ pub fn now_of(rows: &[TierRow], tier: &Tier, pref: &Pref, out: PrefOut) -> Optio
         out,
         lead_limit: rows
             .iter()
+            .filter(seen)
             .filter(|r| r.tier == first_tier)
             .find_map(|r| r.limited_here),
         model: rows
             .iter()
             .filter(passed)
             .find_map(|r| r.misfit.as_ref().map(|m| m.model.clone())),
+        of_kind: rows
+            .iter()
+            .filter(|r| pref.kind.is_some() && Kind::of(r) == pref.kind)
+            .filter_map(|r| r.row.id.clone())
+            .collect(),
     })
+}
+
+fn passed_tier(r: &TierRow, by_pref: bool, pref: &Pref, first_tier: i16) -> bool {
+    match (by_pref, &pref.credential_id, &pref.harness) {
+        (true, Some(id), _) => r.row.id.as_ref() == Some(id),
+        (true, None, Some(h)) => r.row.harness == *h,
+        _ => r.tier == first_tier,
+    }
 }
 
 fn on_pref(p: &Prev, pref: &Pref) -> bool {
@@ -126,6 +162,10 @@ fn on_pref(p: &Prev, pref: &Pref) -> bool {
             .harness
             .as_deref()
             .is_none_or(|h| p.harness.as_deref() == Some(h))
+}
+
+fn on_kind(p: &Prev, now: &Now) -> bool {
+    p.cred.as_ref().is_some_and(|c| now.of_kind.contains(c))
 }
 
 /// 바뀔 때만 줄(순수, D6·D9).
@@ -148,6 +188,28 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
                 model: now.model.clone().filter(|_| miss == Miss::Model),
             })
         }
+        PrefOut::TurnHit => None,
+        PrefOut::TurnMiss(miss) => Some(Route::TurnMiss {
+            miss,
+            from: now.pref.turn.as_ref().and_then(|t| t.credential_id.clone()),
+            to: now.cred.clone(),
+            model: now.model.clone().filter(|_| miss == Miss::Model),
+        }),
+        PrefOut::KindMiss(miss) => {
+            let kind = now.pref.kind?;
+            let changed = prev
+                .is_none_or(|p| on_kind(p, now) || p.cred.as_deref() != Some(now.cred.as_str()));
+            changed.then(|| Route::KindMiss {
+                miss,
+                kind,
+                to: now.cred.clone(),
+                model: now.model.clone().filter(|_| miss == Miss::Model),
+            })
+        }
+        PrefOut::KindHit if prev.is_some_and(|p| !on_kind(p, now)) => Some(Route::PrefBack {
+            to: now.cred.clone(),
+            harness: now.harness.clone(),
+        }),
         PrefOut::Hit if prev.is_some_and(|p| !on_pref(p, &now.pref)) => Some(Route::PrefBack {
             to: now.cred.clone(),
             harness: now.harness.clone(),
@@ -155,7 +217,7 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
         // 자격 선호로 고른 줄은 단계를 건너뛴 것이라 넘김이 아니다. 하네스 선호는 `T*` 안에서만 고르므로(security ①)
         // 그 단계가 뒤 단계면 단계 넘어감·돌아옴 줄은 선호가 없을 때와 같다.
         PrefOut::Hit if now.pref.credential_id.is_some() => None,
-        PrefOut::Hit | PrefOut::Unset => {
+        PrefOut::Hit | PrefOut::Unset | PrefOut::KindHit => {
             let prev_tier = prev.and_then(|p| p.tier);
             if now.tier > now.first_tier && prev_tier != Some(now.tier) {
                 Some(Route::Down {
@@ -223,6 +285,21 @@ fn miss_why(m: Miss) -> &'static str {
         Miss::Limited => "선호한 연결이 한도 소진·로그인 끊김",
         Miss::NotHere => "이 기기에서 쓸 수 없음",
         Miss::Busy => "선호한 연결이 바쁨",
+    }
+}
+
+/// 턴 지정·선호 종류를 비켜 간 까닭. 빈 모델은 아직 고르지 않은 것이다.
+fn passed_why(m: Miss, model: Option<&str>) -> String {
+    match model.map(plain_label).as_deref() {
+        Some("") => "쓸 모델을 아직 고르지 않음".to_owned(),
+        Some(m) => format!("{m} 모델을 쓸 수 없음"),
+        None => super::run_pick::why(m).to_owned(),
+    }
+}
+
+fn put_model(detail: &mut serde_json::Value, model: Option<&str>) {
+    if let Some(m) = model.map(plain_label).filter(|m| !m.is_empty()) {
+        detail["model"] = serde_json::json!(m);
     }
 }
 
@@ -328,6 +405,48 @@ pub fn route_line(
                 "system.credRoute.tierUp",
             )
         }
+        Route::TurnMiss {
+            miss,
+            from,
+            to,
+            model,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let from_name = from.as_deref().and_then(label).map(|(n, _)| n);
+            let why = passed_why(*miss, model.as_deref());
+            let mut detail = json!({ "miss": miss.tag(), "from": { "name": from_name },
+                        "to": { "name": to_name, "kind": to_kind } });
+            put_model(&mut detail, model.as_deref());
+            let from_txt =
+                from_name.map_or_else(|| "지정한 연결".to_owned(), |n| format!("「{n}」"));
+            (
+                format!(
+                    "↪ {who}: 이 턴에 지정한 {from_txt} 대신 「{to_name}」(으)로 돎 — 까닭: {why}"
+                ),
+                detail,
+                "system.credRoute.turnMiss",
+            )
+        }
+        Route::KindMiss {
+            miss,
+            kind,
+            to,
+            model,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let why = passed_why(*miss, model.as_deref());
+            let mut detail = json!({ "miss": miss.tag(), "prefKind": kind.tag(),
+                        "to": { "name": to_name, "kind": to_kind } });
+            put_model(&mut detail, model.as_deref());
+            (
+                format!(
+                    "↪ {who}: 선호하는 {} 대신 「{to_name}」(으)로 돎 — 까닭: {why}",
+                    kind.label()
+                ),
+                detail,
+                "system.credRoute.kindMiss",
+            )
+        }
     };
     let mut meta = serde_json::Map::new();
     meta.insert("accountId".into(), json!(agent));
@@ -380,6 +499,11 @@ pub async fn announce_on(
         Route::PrefBack { to, .. } | Route::Down { to, .. } | Route::Up { to, .. } => {
             ids.push(to.clone())
         }
+        Route::TurnMiss { from, to, .. } => {
+            ids.push(to.clone());
+            ids.extend(from.clone());
+        }
+        Route::KindMiss { to, .. } => ids.push(to.clone()),
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as(NAMES_SQL)
         .bind(&ids)
@@ -446,8 +570,40 @@ mod tests {
             out,
             lead_limit: Some(Limit::Quota),
             model: None,
+            of_kind: Vec::new(),
         }
     }
+    #[test]
+    fn a_missed_turn_pick_is_told_every_time_and_a_missed_kind_once() {
+        let p = Pref {
+            turn: Some(crate::core::run_pick::TurnPick {
+                credential_id: Some("a".into()),
+                required: false,
+            }),
+            ..Pref::default()
+        };
+        let n = now(PrefOut::TurnMiss(Miss::Limited), 1, p);
+        for before in [None, Some(prev("a", 1)), Some(prev("b", 1))] {
+            let r = route_of(&n, before.as_ref()).expect("told");
+            assert_eq!(r.tag(), "turn_miss");
+        }
+        let kind = Pref {
+            kind: Some(Kind::ApiKey),
+            ..Pref::default()
+        };
+        let mut n = now(PrefOut::KindMiss(Miss::Limited), 1, kind.clone());
+        n.of_kind = vec!["k".into()];
+        let tag = |p: Option<Prev>, n: &Now| route_of(n, p.as_ref()).map(|r| r.tag());
+        assert_eq!(tag(None, &n), Some("kind_miss"));
+        assert_eq!(tag(Some(prev("k", 1)), &n), Some("kind_miss"));
+        assert_eq!(tag(Some(prev("b", 1)), &n), None, "바뀔 때만");
+        let mut back = now(PrefOut::KindHit, 1, kind);
+        back.cred = "k".into();
+        back.of_kind = vec!["k".into()];
+        assert_eq!(tag(Some(prev("b", 1)), &back), Some("pref_back"));
+        assert_eq!(tag(Some(prev("k", 1)), &back), None);
+    }
+
     fn prev(cred: &str, tier: i16) -> Prev {
         Prev {
             cred: Some(cred.into()),
@@ -459,6 +615,7 @@ mod tests {
         Pref {
             credential_id: Some("a".into()),
             harness: None,
+            ..Pref::default()
         }
     }
 
@@ -505,6 +662,7 @@ mod tests {
         let h = Pref {
             credential_id: None,
             harness: Some("claude-code".into()),
+            ..Pref::default()
         };
         let mut down = now(PrefOut::Hit, 2, h.clone());
         down.cred = "b".into();
@@ -555,6 +713,7 @@ mod tests {
             pref: Pref {
                 credential_id: Some("a".into()),
                 harness: Some("codex".into()),
+                ..Pref::default()
             },
             to: "b".into(),
             harness: "claude-code".into(),
@@ -572,6 +731,7 @@ mod tests {
                 pref: Pref {
                     credential_id: id,
                     harness: Some("codex".into()),
+                    ..Pref::default()
                 },
                 to: "b".into(),
                 harness: "claude-code".into(),

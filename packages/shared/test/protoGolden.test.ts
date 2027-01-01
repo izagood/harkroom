@@ -248,7 +248,7 @@ function buildRoots() {
   };
 }
 
-// Windows named pipe 이름 규칙(§2.1) — SID 는 꾸민 값이다.
+// Windows named pipe 이름 규칙 — SID 는 꾸민 값이다.
 const SIDS: readonly [string, string] = ['S-1-5-21-1000000000-2000000000-3000000000-1001', 'S-1-5-21-1000000000-2000000000-3000000000-1002'];
 function buildPipe() {
   const prefix = pipeNamePrefix(SIDS[0], BASES[0]!);
