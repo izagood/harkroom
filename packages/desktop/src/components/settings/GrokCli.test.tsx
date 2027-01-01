@@ -15,10 +15,11 @@ const base = { supported: true, targetVersion: '2.0.31', source: SOURCE, downloa
 
 let pools: { name: string; accounts: unknown[] }[];
 let status: HarnessInstallStatus | Error;
+let loginStart: (p: { pool: string; account: string }) => void;
 let calls: { verb: string; harness: string; payload: unknown }[];
 
 beforeEach(() => {
-  pools = []; calls = [];
+  pools = []; calls = []; loginStart = () => undefined;
   status = { ...base, state: 'ready', version: '2.0.31' };
   usePrefsStore.setState({ locale: 'ko' });
   vi.stubGlobal('__TAURI_INTERNALS__', {
@@ -33,6 +34,7 @@ beforeEach(() => {
       if (verb === 'Configure') pools = Object.keys(payload!.order!).map((name) => ({ name, accounts: pools.find((p) => p.name === name)?.accounts ?? [] }));
       if (verb === 'Install') status = { ...base, state: 'installing', receivedBytes: 42, totalBytes: 100 };
       if (verb === 'InstallStatus') { if (status instanceof Error) throw status; return status; }
+      if (verb === 'LoginStart') loginStart(payload as unknown as { pool: string; account: string });
       return verb === 'LoginStart' ? { loginId: 'l1' } : {};
     }),
   });
@@ -155,6 +157,37 @@ describe('Grok 연결 상자', () => {
     expect(within(b).queryByText('계정 추가')).toBeNull();
     fireEvent.click(within(b).getByTestId('grok-pool-login-grok'));
     await waitFor(() => expect(sent('LoginStart')).toHaveLength(1));
+  });
+
+  const addAccount = ({ pool, account }: { pool: string; account: string }): void => {
+    pools = pools.map((p) => (p.name !== pool || p.accounts.some((a) => (a as { name: string }).name === account) ? p
+      : { ...p, accounts: [...p.accounts, { name: account, status: { loggedIn: false } }] }));
+  };
+  const names = () => sent('LoginStart').map((c) => (c.payload as { account: string }).account);
+
+  it('터미널 열기가 실패했는데 계정이 남았으면, 다시 누를 때 그 계정을 쓴다', async () => {
+    pools = [{ name: 'grok', accounts: [] }];
+    loginStart = (p) => { addAccount(p); throw new Error('open failed'); };
+    render(<ProviderAccountsSettings />);
+    fireEvent.click(within(await box()).getByTestId('grok-pool-login-grok'));
+    const again = await screen.findByTestId('grok-account-terminal-login');
+    await waitFor(async () => expect((await box()).textContent).toContain('open failed'));
+    fireEvent.click(again);
+    await waitFor(() => expect(names()).toHaveLength(2));
+    expect(new Set(names()).size).toBe(1);
+    expect(pools[0]!.accounts).toHaveLength(1);
+  });
+
+  it('목록을 다시 읽기 전에 두 번 눌러도 계정은 하나다', async () => {
+    pools = [{ name: 'grok', accounts: [] }];
+    loginStart = addAccount;
+    render(<ProviderAccountsSettings />);
+    const button = within(await box()).getByTestId('grok-pool-login-grok');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByTestId('grok-account-terminal-login');
+    expect(names()).toHaveLength(1);
+    expect(pools[0]!.accounts).toHaveLength(1);
   });
 
   it('로그인됐으면 메뉴는 머리에 하나뿐이고 이름표를 적지 않는다', async () => {

@@ -253,6 +253,8 @@ export function HarnessAccountsSection({ spec, page }: {
   const [terminalOpened, setTerminalOpened] = useState<string | null>(null);
   /** 터미널에서 돌아와 표식이 사라진 계정(`pool/account`). 한 번 알리고 다음 조회 때 내린다. */
   const [terminalBack, setTerminalBack] = useState<string | null>(null);
+  /** 로그인 터미널을 여는 중인 연결. */
+  const openingLogin = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     if (!available) return;
@@ -456,14 +458,20 @@ export function HarnessAccountsSection({ spec, page }: {
    * 「터미널을 열었다」 안내로 둔다. 있는 계정에도 같은 길이다(데몬은 있는 폴더도 받는다, designer #3122 ②).
    */
   const openLoginTerminal = async (pool: string, account: string): Promise<void> => {
+    // 목록을 다시 읽기 전에 또 누르면 「계정 없음」으로 알고 새 이름을 지어 둘째 계정을 만든다.
+    if (openingLogin.current.has(pool)) return;
+    openingLogin.current.add(pool);
     try {
       await api.loginStart(pool, account);
       setTerminalOpened(`${pool}/${account}`);
       setTerminalBack(null);
-      setError(null);
-      void refresh();
+      await refresh();
     } catch (err) {
+      // 실패했어도 계정 폴더가 남았을 수 있다 — 다시 읽어 다음 누름이 그 계정을 쓰게 한다. 까닭은 그 뒤에 세운다(읽기가 지운다).
+      await refresh();
       setError(errorText(err, t), pool);
+    } finally {
+      openingLogin.current.delete(pool);
     }
   };
 

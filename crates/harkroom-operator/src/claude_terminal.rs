@@ -184,13 +184,33 @@ pub fn open_login_terminal(
     };
     let harkroom_accounts::HomeKind::Env(home_env) = spec.home;
     let dir = under(root, &[pool, account])?;
+    let is_new = !dir.exists();
     harkroom_os::privfs::create_dir_all_private(&dir).map_err(|e| e.to_string())?;
+    let opened = write_and_open_login(root, pool, account, &dir, home_env, tool_dir, command, open);
+    if opened.is_err() && is_new {
+        // 창이 안 열렸는데 폴더가 남으면 로그인한 적 없는 계정이 목록에 선다. 빈 폴더만 지운다.
+        let _ = fs::remove_dir(&dir);
+    }
+    opened
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_and_open_login(
+    root: &Path,
+    pool: &str,
+    account: &str,
+    dir: &Path,
+    home_env: &str,
+    tool_dir: Option<&Path>,
+    command: &str,
+    open: &OpenInTerminal<'_>,
+) -> Result<(), String> {
     let base = root.join(".terminal");
     harkroom_os::privfs::create_dir_all_private(&base).map_err(|e| e.to_string())?;
     let work_dir = make_session_dir(&base)?;
     let script = base.join(format!("{pool}-{account}.command"));
     let body = login_script(
-        &dir,
+        dir,
         &work_dir,
         home_env,
         tool_dir,
@@ -302,6 +322,28 @@ mod h11c_login_tests {
         assert!(body.contains("export PI_CODING_AGENT_DIR=") && body.contains("\npi\n"));
         assert!(open_login_terminal(&root, "team", "a1", H::Codex, None, &open).is_err());
         assert!(open_login_terminal(&root, "..", "a1", H::Kilo, None, &open).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_open_leaves_no_new_account_but_keeps_an_existing_one() {
+        let root = std::env::temp_dir().join(format!("hk-login-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("grok")).unwrap();
+        use harkroom_accounts::AccountHarness as H;
+        let fail = |_: &Path| Err("open failed".to_string());
+        let run = |account: &str, open: &OpenInTerminal<'_>| {
+            open_login_terminal(&root, "grok", account, H::Grok, None, open)
+        };
+        assert_eq!(run("a1", &fail).unwrap_err(), "open failed");
+        assert!(!root.join("grok/a1").exists(), "새로 만든 폴더는 지운다");
+        assert!(root.join("grok").is_dir(), "연결은 남는다");
+        run("b2", &|_: &Path| Ok(())).unwrap();
+        let accounts = fs::read_dir(root.join("grok")).unwrap().count();
+        assert_eq!(accounts, 1, "다시 누르면 계정은 하나다");
+        // 있던 계정은 비어 있어도 지우지 않는다.
+        assert!(run("b2", &fail).is_err());
+        assert!(root.join("grok/b2").is_dir());
         let _ = fs::remove_dir_all(&root);
     }
 }
