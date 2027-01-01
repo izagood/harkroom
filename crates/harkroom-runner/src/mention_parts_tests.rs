@@ -107,6 +107,7 @@ fn parts<'a>(
     p.state_dir = w.root.join("state");
     std::fs::create_dir_all(&p.state_dir).unwrap();
     p.new_workspace_dir = "/ws/new".into();
+    p.workspace_base_dir = p.state_dir.join("workspaces");
     p.home = w.root.join("home");
     p
 }
@@ -1051,7 +1052,6 @@ fn prepare_keeps_outside_settings_before_clearing_them() {
         std::fs::create_dir_all(person.join(".claude")).unwrap();
         std::fs::write(&settings, "mine").unwrap();
         p.new_workspace_dir = person.to_string_lossy().into_owned();
-        p.workspace_base_dir = w.root.join("state/workspaces");
         p.list_skills = Some(Box::new(|| Ok(vec![])));
         let kept = w.root.join("state/kept-claude-settings");
         if !can_keep {
@@ -1098,7 +1098,6 @@ fn prepare_moves_a_settings_folder_or_does_not_start() {
         std::fs::create_dir_all(dot.join("settings.json")).unwrap();
         std::fs::write(dot.join("settings.json/x"), "mine").unwrap();
         p.new_workspace_dir = person.to_string_lossy().into_owned();
-        p.workspace_base_dir = w.root.join("state/workspaces");
         p.list_skills = Some(Box::new(|| Ok(vec![])));
         let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
         if !can_move {
