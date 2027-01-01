@@ -748,8 +748,8 @@ enum PickEnd {
 }
 
 /// 이 스레드의 턴에 지정된 연결을 끝내거나 잇는다. `refused` 는 러너가 자격 거절로 알린 실패인가 — 이미 시작한 턴은 그때만 「꼭 이
-/// 연결로」 의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. 지정은 이 스레드에서 불린 턴과 러너의 실패 글만 다룬다.
-/// 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+/// 연결로」 의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. `call` 은 실패한 턴을 띄운 글이다 — 이 스레드의
+/// 글이 아니거나 모르면 지정을 건드리지 않는다. 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
 #[allow(clippy::too_many_arguments)]
 async fn turn_pick_failed(
     w: &sqlx::PgPool,
@@ -758,27 +758,24 @@ async fn turn_pick_failed(
     channel: &str,
     refused: bool,
     waits: bool,
-    cause: Option<&str>,
-    turn: Option<&str>,
+    call: Option<&str>,
 ) -> Option<PickEnd> {
     use crate::core::{cred_tier, run_pick};
     let read = async {
         if !run_pick::on(agent) {
             return Ok(None);
         }
-        // 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패다.
-        let ours = match cause {
-            Some(c) => run_pick::in_thread(w, c, root).await?,
-            None => turn.is_none(),
+        let Some(call) = call else {
+            return Ok(None);
         };
-        if !ours {
+        if !run_pick::in_thread(w, call, root).await? {
             return Ok(None);
         }
-        // 지우기 전에 까닭을 읽는다.
-        let miss = cred_tier::turn_miss_now(w, agent, root, channel).await?;
-        let Some(s) = run_pick::live_on_fail(w, agent, root).await? else {
+        let Some(s) = run_pick::live_on_fail(w, agent, root, call).await? else {
             return Ok(None);
         };
+        // 지우기 전에 까닭을 읽는다.
+        let miss = cred_tier::turn_miss_now(w, agent, root, channel).await?;
         let stops = s.required && (!s.started || refused);
         if !stops && waits {
             return Ok(Some(PickEnd::Carry(s.held)));
@@ -1130,6 +1127,8 @@ pub async fn answer_fail(
     {
         let waits =
             wait_mode == crate::core::quota_wait::Switch::On && fail_wait(&f, keep_code).is_some();
+        // 원인 글이 먼저다. 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패라 `mentionId` 를 믿는다.
+        let call = cause.or(f.mention_id.as_deref().filter(|_| turn.is_none()));
         match turn_pick_failed(
             &st.write,
             &me.id,
@@ -1137,8 +1136,7 @@ pub async fn answer_fail(
             &f.args.channel,
             f.lane_code == Some("combo_unusable"),
             waits,
-            cause,
-            turn,
+            call,
         )
         .await
         {

@@ -146,6 +146,13 @@ macro_rules! rung {
     };
 }
 
+/// 쓴 부름이 임대를 받은 적이 있나.
+macro_rules! leased {
+    () => {
+        "exists (select 1 from secret_turn_lease l where l.agent_id = p.agent_id and l.cause_message_id = p.used_cause_id)"
+    };
+}
+
 /// 임대 밖(문지기·기동 답)에서 읽는 살아 있는 지정 — 아직 안 썼고 적은 턴이 끝났거나, 쓴 부름이 아직 열려 있다.
 const LIVE: &str = concat!(
     "((p.used_cause_id is null and ",
@@ -346,7 +353,7 @@ pub async fn in_thread(pool: &sqlx::PgPool, cause: &str, root: &str) -> sqlx::Re
 }
 
 /// 지정을 적는다(있으면 덮는다). `cause` 는 적는 턴을 띄운 글, `by_owner` 는 주인이 시킨 턴인가. 기한 안의 안 쓴 주인 쪽 지정이나
-/// 한도 대기 줄이 쥔 주인 쪽 지정을 다른 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
+/// 한도 대기 줄이 쥔(줄이 울린 뒤 그 턴이 임대를 받기 전까지) 주인 쪽 지정을 다른 사람이 시킨 턴이 덮으려 하면 그대로 두고 `false` 다.
 pub async fn set_turn(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -364,7 +371,11 @@ pub async fn set_turn(
            used_cause_id = null, set_at = now() \
          where excluded.set_by_owner or not p.set_by_owner or (p.used_cause_id is not null and not ",
         parked!(),
-        ") or (p.used_cause_id is null and not ",
+        " and not (",
+        rung!(),
+        " and not ",
+        leased!(),
+        ")) or (p.used_cause_id is null and not ",
         fresh!(),
         ")"
     ))
@@ -437,27 +448,32 @@ pub struct Held {
     used_cause: Option<String>,
 }
 
-/// 이 스레드에서 실패한 턴의 살아 있는 지정을 읽는다. 꺼져 있으면 읽지 않는다. 끝내기는 [`end`], 잇기는 [`carry_to`] 다.
+/// 이 스레드에서 실패한 부름 `call`(그 턴을 띄운 글)의 살아 있는 지정을 읽는다 — 다른 부름이 쓴 지정과 이 부름이 다음 턴에 적은 지정은
+/// 이 부름의 것이 아니다. 꺼져 있으면 읽지 않는다. 끝내기는 [`end`], 잇기는 [`carry_to`] 다.
 pub async fn live_on_fail(
     pool: &sqlx::PgPool,
     agent: &str,
     root: &str,
+    call: &str,
 ) -> sqlx::Result<Option<Spent>> {
     if !on(agent) {
         return Ok(None);
     }
     let sql = format!(
         "select p.required, \
-                p.used_cause_id is not null and exists (select 1 from secret_turn_lease l \
-                  where l.agent_id = p.agent_id and l.cause_message_id = p.used_cause_id), \
+                p.used_cause_id is not null and {leased}, \
                 c.name, p.credential_id::text, p.used_cause_id::text \
            from turn_run_pick p left join exec_credential c on c.id = p.credential_id \
-          where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {LIVE}"
+          where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and {LIVE} \
+            and case when p.used_cause_id is null then p.set_cause_id is distinct from $3::uuid \
+                     else p.used_cause_id = $3::uuid end",
+        leased = leased!()
     );
     type Row = (bool, bool, Option<String>, Option<String>, Option<String>);
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(agent)
         .bind(root)
+        .bind(call)
         .fetch_optional(pool)
         .await?;
     Ok(row.map(

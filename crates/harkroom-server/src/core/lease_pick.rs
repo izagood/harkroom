@@ -81,6 +81,7 @@ pub fn tier_wait(pick: &LeasePick) -> Option<i16> {
 /// - 오퍼레이터가 바라는 자격은 받지 않는다 — 서버가 임대의 스레드·채널로만 고른다.
 /// - 키 줄도 적는다(값은 아직 안 연다). 턴 답이 이 값을 읽고 그 줄로 값 사슬을 지난다.
 /// - 고르기가 DB 오류로 실패해도 임대는 나가야 한다 — 저장점(savepoint) 안에서 고르고, 실패면 저장점만 되돌려 빈 칸으로 둔다(E5).
+///   턴 지정([`super::run_pick`])이 켜져 있으면 줄이나 지정을 못 읽은 것은 기다림이다.
 pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::Result<LeasePick> {
     use super::measure::LeaseGap;
     use sqlx::Connection as _;
@@ -171,6 +172,10 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         "front: lease credential tier pick failed ({})",
                         crate::db_trace::kind(&e)
                     );
+                    // 지정이 있는지도 모른 채 정한 줄로 돌지 않는다 — 지정을 못 읽은 것과 같이 기다린다.
+                    if super::run_pick::on(t.agent_id) {
+                        return Ok(LeasePick::Wait { t_star: 1 });
+                    }
                     sp = tx.begin().await?;
                     None
                 }

@@ -188,19 +188,28 @@ impl X {
         .await
     }
 
-    /// 러너가 올리는 실패 글 — 선 글의 본문.
-    async fn fail(&self, root: &str) -> String {
-        self.fail_from(root, None, None).await
+    /// 러너가 부름 `call` 의 실패로 올리는 글 — 선 글의 본문.
+    async fn fail(&self, root: &str, call: &str) -> String {
+        self.fail_from(root, Some(call), None, None).await
     }
 
-    async fn fail_from(&self, root: &str, cause: Option<&str>, turn: Option<&str>) -> String {
+    async fn fail_from(
+        &self,
+        root: &str,
+        mention: Option<&str>,
+        cause: Option<&str>,
+        turn: Option<&str>,
+    ) -> String {
         let post = PostState {
             read: self.pool.clone(),
             write: self.pool.clone(),
             implicit_ok: true,
         };
-        let args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
+        let mut args = json!({ "channelId": self.ch, "threadRootId": root, "body": "러너 글", "retryable": false,
                            "waitUntil": "2999-01-01T00:00:00+09:00", "code": "provider_lane", "laneCode": "combo_unusable" });
+        if let Some(m) = mention {
+            args["mentionId"] = json!(m);
+        }
         let out = answer_fail(&post, &self.me(), &args, cause, turn, true)
             .await
             .expect("failure post");
@@ -447,7 +456,7 @@ async fn a_pick_follows_its_call_through_a_limit() {
         x.limit(&last).await;
         x.fire(&again).await;
         assert_eq!(x.turn(&root, &again).await.0, "combo_unusable");
-        assert!(x.fail(&root).await.contains("「rp-last」"));
+        assert!(x.fail(&root, &again).await.contains("「rp-last」"));
         assert_eq!(x.picks().await, "0");
         x.unlimit().await;
     }
@@ -471,6 +480,56 @@ async fn a_pick_follows_its_call_through_a_limit() {
     x.fire(&line).await;
     assert_eq!(x.turn(&root, &line).await.0, "combo_unusable");
     x.unlimit().await;
+}
+
+/// 대기 줄이 울린 뒤 그 턴이 임대를 받기 전에 다른 부름이 실패하거나 지정해도, 이어질 턴의 지정은 그대로다.
+#[tokio::test]
+async fn a_rung_line_keeps_its_pick_from_other_calls() {
+    // SAFETY: 위와 같다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    // 다른 부름의 실패 — 보통 실패, 한도, 429.
+    for other in [None, Some("quota"), Some("rate_limited")] {
+        let root = x.call(None, &x.owner).await;
+        x.pick(&root, &last, true, &root).await;
+        let c = x.call(Some(&root), &x.owner).await;
+        assert_eq!(x.turn(&root, &c).await.0, last);
+        x.hit_limit(&root, &c, None).await;
+        let line = x.line().await;
+        let guest = x.call(Some(&root), &x.other).await;
+        x.fire(&line).await;
+
+        match other {
+            None => assert_eq!(x.fail(&root, &guest).await, "러너 글"),
+            Some("quota") => {
+                x.hit_limit(&root, &guest, None).await;
+            }
+            code => {
+                x.hit_limit(&root, &guest, code).await;
+            }
+        }
+        assert_eq!(x.stop_meta(&root).await, Value::Null, "{other:?}");
+        let held = "select coalesce(max(used_cause_id::text), '') from turn_run_pick where thread_root_id = $1::uuid";
+        assert_eq!(one(&x.pool, held, &[&root]).await, line, "{other:?}");
+
+        // 다른 사람이 시킨 턴은 이 틈에도 주인 쪽 지정을 덮지 못한다.
+        let out = x.pick(&root, &first, false, &guest).await;
+        assert!(out.contains("owner_pick"), "{out}");
+        assert_eq!(x.turn(&root, &line).await.0, last, "{other:?}");
+
+        // 이어진 턴이 임대를 받았으면 그 지정은 쓰였다 — 다음 턴을 지정할 수 있다.
+        let out = x.pick(&root, &first, false, &guest).await;
+        assert!(!out.contains("\"isError\":true"), "{out}");
+        run(
+            &x.pool,
+            "update agent_wake set canceled_at = now() where fired_at is null",
+            &[],
+        )
+        .await;
+    }
 }
 
 /// 이어질 턴이 없으면 지정은 실패와 함께 끝난다. 멈춘 글에는 429 표지가 있어도 대기 줄이 없다.
@@ -540,6 +599,43 @@ async fn an_unreadable_pick_does_not_start_the_turn() {
     let a = cc::turn_credential_as_owner(&x.st, &x.bot, &x.op, &i.lease_id, &i.token).await;
     assert!(matches!(a.unwrap(), Answer::Refused(d) if d.reason() == "turn_pick"));
     run(&x.pool, show, &[]).await;
+    x.again(&c).await;
+    assert_eq!(x.turn(&root, &c).await.0, last);
+}
+
+/// 「쓰는 차례」의 줄을 못 읽어도 기본 줄로 시작하지 않는다. 스위치가 꺼져 있으면 기본 줄로 돈다.
+#[tokio::test]
+async fn unreadable_lines_do_not_start_the_turn() {
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    x.pick(&root, &last, true, &root).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    run(
+        &x.pool,
+        "alter table credential_presence rename to credential_presence_hidden",
+        &[],
+    )
+    .await;
+    let got = issue(&x.pool, &x.bot, &x.op, &c, None).await.unwrap();
+    assert!(matches!(got, Issue::TierWait { .. }), "{got:?}");
+    x.switch("off").await;
+    let free = x.call(None, &x.owner).await;
+    let i = x.issued(&free).await;
+    assert!(
+        matches!(i.pick.as_deref(), Some(lp::LeasePick::Noted { id, .. }) if *id == first),
+        "{:?}",
+        i.pick
+    );
+    x.switch("on").await;
+    run(
+        &x.pool,
+        "alter table credential_presence_hidden rename to credential_presence",
+        &[],
+    )
+    .await;
     x.again(&c).await;
     assert_eq!(x.turn(&root, &c).await.0, last);
 }
@@ -650,7 +746,7 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
     x.tool(set(&last, true), &c5).await;
     let c6 = x.call(Some(&root), &x.owner).await;
     assert_eq!(x.turn(&root, &c6).await.0, "combo_unusable");
-    let body = x.fail(&root).await;
+    let body = x.fail(&root, &c6).await;
     assert!(
         body.contains("「rp-last」") && body.contains("사용 한도"),
         "{body}"
@@ -666,7 +762,7 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
         "멈춘 부름은 기다렸다 다시 뜨지 않는다"
     );
     assert_eq!(
-        x.fail(&root).await,
+        x.fail(&root, &c6).await,
         "러너 글",
         "지정이 없으면 러너 글 그대로"
     );
@@ -684,9 +780,12 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
         let none = turn_credential::answer(&x.pool, &x.write, &x.me(), &args, None).await;
         assert!(none.unwrap().contains("other_thread"));
     }
-    assert_eq!(x.fail_from(&root, Some(&far), None).await, "러너 글");
+    assert_eq!(x.fail_from(&root, None, Some(&far), None).await, "러너 글");
     let turn = Some("00000000-0000-4000-8000-000000000003");
-    assert_eq!(x.fail_from(&root, None, turn).await, "러너 글");
+    assert_eq!(x.fail_from(&root, Some(&c), None, turn).await, "러너 글");
+    // 부름을 모르는 러너 글과, 지정을 적은 턴 자신의 실패도 마찬가지다.
+    assert_eq!(x.fail_from(&root, None, None, None).await, "러너 글");
+    assert_eq!(x.fail(&root, &c).await, "러너 글");
     assert_eq!(x.picks().await, "1");
 
     // ── 4-2. 주인이 시킨 턴의 지정은 다른 사람이 시킨 턴이 덮거나 거두지 못한다. 주인이 시킨 턴은 된다.
@@ -742,7 +841,7 @@ async fn a_turn_pick_is_used_once_and_a_required_one_stops() {
     )
     .await;
     assert_eq!(x.turn(&root, &c7).await.0, "combo_unusable");
-    assert!(x.fail(&root).await.contains("지정한 연결"));
+    assert!(x.fail(&root, &c7).await.contains("지정한 연결"));
 
     // ── 6. 사람이 스레드의 연결을 골라 두었으면 지정하지 않는다.
     run(&x.pool, "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by_kind) values ($1::uuid, $2::uuid, $3::uuid, 'human')", &[&root, &x.bot, &first]).await;
