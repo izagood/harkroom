@@ -331,10 +331,11 @@ describe('이 기기의 연결 상자', () => {
   });
   it.each([
     // 서버 값은 work 에만 있다. night 의 같은 계정도 번호 1로 센다.
-    ['한 연결에만 서버 값이 있어도', [], '✓ 여유 1', ['여유 1/1', '여유 1/1']],
-    ['다른 기기의 night 에 같은 구독이 있어도', [acct('x', { label: 'Studio-A', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1']],
-    ['이름만 같은 다른 구독은 따로 세면서', [acct('x', { label: 'Studio-A', group: 2 }), acct('y', { label: 'Studio-A', group: 1, session: 100 })], '✓ 여유 2', null],
-  ] as const)('%s 이 기기의 두 연결에 있는 같은 계정은 맨 위에서 한 번만 센다', async (_n, far, counts, heads) => {
+    ['한 연결에만 서버 값이 있어도', [], '✓ 여유 1', ['여유 1/1', '여유 1/1'], []],
+    ['다른 기기의 night 에 같은 구독이 있어도', [acct('x', { label: 'Studio-A', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], ['c2/g1']],
+    ['이름만 같은 다른 구독은 따로 세면서', [acct('x', { label: 'Studio-A', group: 2 }), acct('y', { label: 'Studio-A', group: 1, session: 100 })], '✓ 여유 2', ['여유 1/1', '여유 2/2'], ['c2/g1']],
+    ['이름이 달라도 번호가 같으면', [acct('x', { label: 'Renamed', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], ['c2/g1']],
+  ] as const)('%s 이 기기의 두 연결에 있는 같은 계정은 맨 위에서 한 번만 센다. 줄과 연결 머리도 번호로 견준다', async (_n, far, counts, heads, marked) => {
     const same = signedIn('a', 'Studio-A');
     machine([], []);
     const tauri = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): Promise<unknown> } }).__TAURI_INTERNALS__;
@@ -347,7 +348,8 @@ describe('이 기기의 연결 상자', () => {
     ]), {}, [cred('c1', 'work'), cred('c2', 'night')]);
     render(<ProviderAccountsSettings />);
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe(counts));
-    if (heads) expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(heads);
+    expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(heads);
+    expect(screen.queryAllByText(/같은 구독일 수 있다/).map((x) => x.closest('[data-testid^="usage-remote-"]')!.getAttribute('data-testid'))).toEqual(marked.map((k) => `usage-remote-${k}`));
   });
   it('이 기기의 읽기 실패도 서버와 같은 낱말로 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [{ pool: 'work', account: 'a', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'http-429' }]);
@@ -385,6 +387,14 @@ describe('새로고침', () => {
     await waitFor(() => expect(api.providerUsage).toHaveBeenCalledTimes(2));
     await press();
     await waitFor(() => expect(api.refreshProviderUsage).toHaveBeenCalledWith(['d1']));
+  });
+  it('모두 실패한 기기의 띠는 로그인 풀린 계정의 시각을 쓰지 않는다', async () => {
+    const at = (ago: number) => new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(-ago)));
+    setup(() => payload([dev('d1', { refresh: { state: 'done', startedAt: iso(-2), endsAt: iso(-1) }, pools: [pool('c1', 'work', [acct('a', { failure: 'timeout', ago: 25 }), acct('b', { failure: 'signed_out', ago: 5 })])] })]));
+    render(<ProviderAccountsSettings />);
+    const band = await screen.findByTestId('usage-band-d1');
+    expect(band.textContent).toContain(at(25));
+    expect(band.textContent).not.toContain(at(5));
   });
   it('누른 직후의 한 줄은 60초 뒤 사라진다. 다시 누르면 그때부터 새로 세고, 시작하지 못했다는 줄은 남는다', async () => {
     let fail = false;

@@ -146,6 +146,7 @@ describe('첫 답 전 — 기능이 켜졌는지 아직 모른다', () => {
 });
 
 describe('사람이 바뀔 때', () => {
+  interface Late { ok(v: unknown): void; no(e: unknown): void }
   /** 그린 것마다 누구의 화면이었는지와 어느 키의 값을 들었는지를 적는다. */
   function watch(answer: () => unknown) {
     setController({ api: { baseUrl: 'https://example.com', keyUsage: vi.fn(async () => answer()) } } as unknown as Controller);
@@ -182,6 +183,25 @@ describe('사람이 바뀔 때', () => {
     expect(seen.at(-1)).toEqual({ me: 'u2', key: 'of-u2' });
     expect(seen.some((x) => x.me === 'u2' && x.key === 'of-u1')).toBe(false);
   });
+  it.each([
+    ['켜짐', false, (go: Late) => go.ok(own('of-u1'))],
+    ['꺼짐', true, (go: Late) => go.ok({ enabled: false })],
+    ['길이 없음(404)', true, (go: Late) => go.no(new ApiError(404, 'not_found', 'x'))],
+  ])('버려진 답(%s)은 앞사람의 켜짐 기억을 바꾸지 않는다', async (_n, wasOn, reply) => {
+    const me = (id: string) => act(() => useActiveStore.getState().set({ me: acc(id, 'x') } as never));
+    /** u1 의 첫 그리기가 새 화면인가 — 켜짐을 기억하면 답 전부터 그렇다. */
+    const remembers = () => { setController({ api: { baseUrl: 'https://example.com', keyUsage: () => new Promise(() => {}) } } as unknown as Controller); me('u1'); const { result, unmount } = renderHook(() => useKeyUsage('k')); const on = !result.current.off; unmount(); return on; };
+    if (wasOn) { const seen = watch(() => own('of-u1')); await waitFor(() => expect(seen.at(-1)!.key).toBe('of-u1')); cleanup(); }
+    expect(remembers()).toBe(wasOn);
+    const late: Late[] = [];
+    watch(() => new Promise((ok, no) => { late.push({ ok, no }); }));
+    await waitFor(() => expect(late).toHaveLength(1));
+    swap();
+    await waitFor(() => expect(late).toHaveLength(2));
+    await act(async () => { reply(late[0]!); await new Promise((r) => setTimeout(r, 0)); });
+    cleanup();
+    expect(remembers()).toBe(wasOn);
+  });
 });
 
 describe('서버 값이 비거나 늦을 때', () => {
@@ -217,6 +237,12 @@ describe('서버 값이 비거나 늦을 때', () => {
 });
 
 describe('수와 줄', () => {
+  it('긴 주소는 점 뒤에서 꺾이되 마지막 점 뒤에서는 꺾이지 않는다', async () => {
+    setup((d) => keyUsage(d, [usageKey('k1', some)]), [{ ...key('k1', 'other'), baseUrl: 'https://llm.gateway.example.com' }]);
+    await waitFor(() => expect(numbers()).toHaveLength(4));
+    const name = [...(await card()).querySelectorAll('span')].find((x) => x.querySelector(':scope > wbr'))!;
+    expect(name.innerHTML).toContain('llm.<wbr>gateway.<wbr>example.com');
+  });
   it('접은 줄은 합계, 펼치면 많이 쓴 모델부터. 이름 모르는 모델은 맨 끝, 줄이지 않은 수는 title 에', async () => {
     setup((d) => keyUsage(d, [usageKey('k1', [model(null, 9_000_000, 0), ...[...some].reverse()])]));
     await waitFor(() => expect(numbers()).toHaveLength(4));
