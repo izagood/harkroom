@@ -231,6 +231,45 @@ async fn random_threads_match_the_old_query() {
     }
 }
 
+/// 서버가 에이전트 이름으로 세운 알림 줄(조용할 때 한 줄·막힘 풀림)은 막힌 줄을 내리지 않는다 — 그 에이전트가 실제로 말하면 내려간다.
+#[tokio::test]
+async fn server_lines_keep_a_failure_listed() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind)
+        select ('00000000-0000-0000-0001-00000000000' || g)::uuid, '00000000-0000-0000-0000-0000000000c1',
+               '00000000-0000-0000-0000-0000000000a1', 'root', 'user' from generate_series(1, 3) g;
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta)
+        select channel_id, id, '00000000-0000-0000-0000-0000000000b1', 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}'
+          from message order by id;
+      insert into inbox(account_id, message_id, reason)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message where thread_root_id is not null;
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000001', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"quietLine\":{\"minutes\":40,\"hidden\":true}}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"stuckResolved\":{\"cardId\":\"k\"}}'),
+        ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress', '{}');").await;
+    let blocked = async || {
+        let body = open_body(&pool, ME, true, false).await.unwrap();
+        let mut roots: Vec<String> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "blocked")
+            .map(|i| i["threadRootId"].as_str().unwrap()[35..].to_owned())
+            .collect();
+        roots.sort();
+        roots
+    };
+    assert_eq!(blocked().await, ["1", "2"]);
+    exec(&pool, "
+      insert into message(channel_id, thread_root_id, author_id, body, kind)
+        select channel_id, id, '00000000-0000-0000-0000-0000000000b1', 'done', 'user' from message where thread_root_id is null;").await;
+    assert!(blocked().await.is_empty());
+}
+
 /// 화면이 스레드를 열지 않고 그릴 값 — 제목·추천·실패 표지·부를 수 있나·막힌 부름·권한 카드.
 #[tokio::test]
 async fn items_carry_the_values_the_list_draws() {
@@ -620,6 +659,43 @@ async fn cards_and_failures_come_from_the_index_without_losing_any() {
         let plan = plan.join("\n");
         assert!(plan.contains("message_ask_failure_created_idx"), "{plan}");
     }
+}
+
+/// 첫 글이 실패 글보다 뒤 차례(`seq`)여도 같은 판정이다 — 서버 알림 줄이면 막힌 줄이 남고, 그 에이전트의 보통 진행 글이면 내려간다.
+/// 서버는 알림 줄을 답글로만 세운다. `fails` 가 첫 글과 답글을 따로 보므로 두 자리의 조건이 갈리지 않게 지킨다.
+#[tokio::test]
+async fn a_server_line_as_the_first_post_keeps_a_failure_listed() {
+    let Some(pool) = pool().await else { return };
+    exec(&pool, PEOPLE).await;
+    exec(&pool, "
+      insert into message(id, channel_id, author_id, body, kind, meta) values
+        ('00000000-0000-0000-0001-000000000001', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"quietLine\":{\"minutes\":40,\"hidden\":true}}'),
+        ('00000000-0000-0000-0001-000000000002', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress',
+         '{\"stuckResolved\":{\"cardId\":\"k\"}}'),
+        ('00000000-0000-0000-0001-000000000003', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 'l', 'progress', '{}');
+      insert into message(channel_id, thread_root_id, author_id, body, kind, meta)
+        select channel_id, id, author_id, 'f', 'user', '{\"kind\":\"failure\",\"failure\":{\"reason\":\"x\"}}' from message order by id;
+      insert into inbox(account_id, message_id, reason)
+        select '00000000-0000-0000-0000-0000000000a1', id, 'mention' from message where thread_root_id is not null;
+      update message set seq = default where thread_root_id is null;").await;
+    let late: i64 = sqlx::query_scalar(
+        "select count(*) from message f join message r on r.id = f.thread_root_id where r.seq > f.seq",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(late, 3, "첫 글이 실패 글보다 뒤여야 한다");
+    let body = open_body(&pool, ME, true, false).await.unwrap();
+    let mut roots: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "blocked")
+        .map(|i| &i["threadRootId"].as_str().unwrap()[35..])
+        .collect();
+    roots.sort();
+    assert_eq!(roots, ["1", "2"]);
 }
 
 /// 글이 많은 스레드에 실패가 여럿 섞인 모양 — 옛 판정과 같은 줄이 서고, 실패마다 스레드를 통째로 읽지 않는다.

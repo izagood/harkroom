@@ -1,5 +1,6 @@
 import { loopOf } from './loopWake';
 import { isAskOpen, isServerLine, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
+import { resolvesFailure } from './threadState';
 import type { ThreadRead } from './threadTurns';
 import type { ThreadTurn } from './threadProgress';
 
@@ -107,7 +108,7 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     if (fm != null && fm.code !== 'canceled') {
       failure = m;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
-    } else if (failure && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failure.authorId)) {
+    } else if (failure && resolvesFailure(m, failure.authorId)) {
       failure = null;
       gateMine = false;
     }

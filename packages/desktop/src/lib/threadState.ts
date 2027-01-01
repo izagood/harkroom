@@ -133,11 +133,15 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
  * 사람이 "왜 안 돼?"라고 되묻는 것은 **풀지 않는다.** 그때는 정말로 막혀 있는 것이고,
  * 그것을 '끝남'으로 칠하는 것이 반대쪽 거짓말이다.
  *
+ * **서버가 에이전트 이름으로 세운 알림 줄(`isServerLine`)도 풀지 않는다.** 종류는 `progress` 이고 글쓴이도 그 에이전트지만
+ * 에이전트가 움직인 것이 아니다 — 두 조건에 다 걸리므로 맨 앞에서 뺀다.
+ *
  * 서버의 `unresolved_failure_count` 와 **같은 규칙이어야 한다**(services/messages.ts) —
  * 두 입구가 같은 답을 내는 것이 이 파일 전체의 요점이므로, 한쪽만 고치면 채널에서 본
  * 상태와 스레드를 열어 본 상태가 갈라진다.
  */
-function resolvesFailure(m: MessageRow, failedBy: string | null): boolean {
+export function resolvesFailure(m: MessageRow, failedBy: string | null): boolean {
+  if (isServerLine(m)) return false;
   if (m.kind === 'progress' || m.kind === 'wake') return true;
   if (readReportMeta(m.meta) != null) return true;
   return failedBy != null && m.authorId === failedBy;
