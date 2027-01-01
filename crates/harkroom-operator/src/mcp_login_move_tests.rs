@@ -170,3 +170,91 @@ fn a_held_name_is_not_refreshed() {
     assert!(o.refresh_due().unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
 }
+
+/// 인가 서버 정보를 주는 가짜 공급자. `on_ask` 는 답하기 전에 부른다.
+fn provider(on_ask: impl Fn() + Send + 'static) -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let b = base.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            on_ask();
+            let (status, body) = if req.contains(" /.well-known/oauth-authorization-server") {
+                let meta = json!({"authorization_endpoint": format!("{b}/authorize"),
+                                  "token_endpoint": format!("{b}/token")});
+                (200, meta.to_string())
+            } else {
+                (404, "{}".to_string())
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("{base}/mcp")
+}
+
+/// 옮긴 것을 아는 도구만 기기 로그인을 거절한다. 모르는 동안·옮기지 않은 도구·이 길이 없는 서버에서는 전처럼 시작한다.
+#[test]
+fn a_moved_tool_does_not_start_a_device_login() {
+    let mut w = world("start", Some(true));
+    w.gate.attach(&w.m.oauth);
+    let url = provider(|| {});
+    let oauth = Arc::clone(&w.m.oauth);
+    let start = |name: &str| oauth.start(name, &url, Some("c"), None);
+    let pending = |name: &str| oauth.status(name, &url, None).unwrap()["state"] == "pending";
+
+    // 아직 답을 못 들었다.
+    w.m.tick();
+    start("slack").unwrap();
+    assert!(pending("slack"));
+
+    // 옮긴 것을 알게 되면 도는 흐름을 닫고 새로 시작하지 않는다.
+    w.say(200, &["slack"], &[]);
+    w.m.tick();
+    assert!(!pending("slack"));
+    let e = start("slack").unwrap_err();
+    assert!(e.message.starts_with("server_login: "), "{}", e.message);
+    assert!(!pending("slack"));
+    for name in ["jira", "wiki"] {
+        start(name).unwrap();
+        assert!(pending(name));
+    }
+
+    // 서버에 닿지 못해도 아는 것은 남는다.
+    w.say(503, &[], &[]);
+    w.m.tick();
+    assert!(start("slack").is_err());
+
+    // 그만 쓰면 다시 된다.
+    w.say(200, &[], &[]);
+    w.m.tick();
+    start("slack").unwrap();
+    w.say(200, &["slack"], &[]);
+    w.m.tick();
+    w.say(404, &[], &[]);
+    w.m.tick();
+    start("slack").unwrap();
+}
+
+/// 공급자에 묻는 사이 옮겨도 흐름이 남지 않는다.
+#[test]
+fn a_tool_moved_while_starting_is_refused() {
+    let w = world("race", Some(true));
+    w.gate.attach(&w.m.oauth);
+    let gate = Arc::clone(&w.gate);
+    let url = provider(move || gate.set(BTreeSet::from(["slack".to_string()])));
+    let e = w.m.oauth.start("slack", &url, Some("c"), None).unwrap_err();
+    assert!(e.message.starts_with("server_login: "), "{}", e.message);
+    assert_ne!(
+        w.m.oauth.status("slack", &url, None).unwrap()["state"],
+        "pending"
+    );
+}

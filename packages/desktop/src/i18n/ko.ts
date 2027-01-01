@@ -5419,6 +5419,7 @@ export const ko = {
   'agents.mcp.auth.start': "로그인",
   'agents.mcp.auth.again': "다시 로그인",
   'agents.mcp.auth.failed': "로그인을 시작하지 못했다: {reason}",
+  'agents.mcp.auth.serverLogin': "이 도구는 서버 로그인을 쓴다. 「서버 로그인 그만 쓰기」를 방금 눌렀으면 잠시 뒤 다시 한다.",
   'agents.mcp.auth.note': "한 번 로그인하면 이 컴퓨터의 모든 에이전트가 어느 AI 계정으로 일하든 같은 로그인을 쓴다. 다음 실행부터 적용된다.",
   'agents.mcp.preset': '서버',
   'agents.mcp.custom': '기타 (직접 입력)',
