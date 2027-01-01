@@ -80,11 +80,17 @@ shown under GitHub **Settings → Emails**:
 git config user.email "<id>+<username>@users.noreply.github.com"
 ```
 
+Set it before your first push. An email you have already pushed can remain on GitHub even after you
+rewrite the commits.
+
 If the check fails on commits you already made, set the address and rewrite them:
 
 ```sh
 git rebase -x 'git commit --amend --no-edit --reset-author' origin/main
 ```
+
+This command fixes only the author and committer. It does not change `Co-authored-by` lines; edit those
+in the commit messages yourself.
 
 ## Language Convention
 

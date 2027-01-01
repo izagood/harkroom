@@ -71,5 +71,5 @@ body:
     id: logs
     attributes:
       label: 로그 · 스크린샷
-      description: 토큰(PAT)·비밀번호·사내 주소는 지우고 붙인다
+      description: Remove tokens (PATs), passwords and internal addresses before you paste logs or attach screenshots. 로그와 스크린샷 모두 토큰(PAT)·비밀번호·사내 주소는 지우고 붙인다
       render: text
