@@ -494,7 +494,6 @@ fn wakes(e: &Value, account: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 async fn wait_then_respond(
     pool: &PgPool,
     fold: Option<&PgPool>,

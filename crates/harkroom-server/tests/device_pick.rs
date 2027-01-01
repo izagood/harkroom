@@ -326,7 +326,7 @@ async fn polls_hide_calls_of_other_devices() {
     for op in [Some(x.a.clone()), None] {
         assert_eq!(
             hidden(op).await.into_iter().collect::<Vec<_>>(),
-            [m.clone()]
+            std::slice::from_ref(&m)
         );
     }
 }
@@ -373,4 +373,464 @@ async fn a_move_fires_only_after_a_normal_end() {
         wake_loop::sweep(&x.pool).await.unwrap();
         assert_eq!(state().await, if normal { "fired" } else { "canceled" });
     }
+}
+
+// ── 도구와 라우트 ──
+
+mod common;
+
+use harkroom_server::auth::{Account, AuthPools, hash_token};
+use harkroom_server::core::mcp::{device_list, msg_post::answer_call, turn_wake};
+use harkroom_server::core::msg_post::{PostState, RestState, routes};
+use harkroom_server::core::wake_origin;
+use serde_json::{Value, json};
+
+/// 도구 답의 본문(JSON). 오류면 `{ "error": … }` 다.
+fn said(out: &str) -> Value {
+    let v: Value = serde_json::from_str(out).unwrap();
+    serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn code(out: &str) -> String {
+    said(out)["error"]["code"].as_str().unwrap_or("").to_owned()
+}
+
+impl X {
+    fn st(&self) -> PostState {
+        PostState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+            implicit_ok: true,
+        }
+    }
+
+    async fn me(&self, id: &str) -> Account {
+        let handle = one(
+            &self.pool,
+            "select handle from account where id = $1::uuid",
+            &[id],
+        )
+        .await;
+        Account {
+            id: id.into(),
+            handle: handle.clone(),
+            display_name: handle,
+            kind: "agent".into(),
+            is_admin: false,
+            role: "member".into(),
+            status: "online".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        }
+    }
+
+    /// 같은 주인의 다른 에이전트 — 같은 줄로 두 기기에서 돈다.
+    async fn second(&self, handle: &str, owner: &str) -> String {
+        let id = one(&self.pool, "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text", &[handle]).await;
+        run(&self.pool, "insert into agent_config(account_id, owner_account_id, invoke_scope) values ($1::uuid, $2::uuid, 'community')", &[&id, owner]).await;
+        run(&self.pool, "insert into agent_exec_credential(agent_id, credential_id, added_by) select $1::uuid, credential_id, added_by from agent_exec_credential where agent_id = $2::uuid", &[&id, &self.bot]).await;
+        self.online(&id).await;
+        id
+    }
+
+    async fn online(&self, id: &str) {
+        run(&self.pool, "insert into agent_presence(account_id, expires_at) values ($1::uuid, now() + interval '5 minutes')", &[id]).await;
+    }
+
+    async fn token(&self, account: &str, token: &str) {
+        run(&self.pool, "insert into session(token_hash, account_id, expires_at) values ($1, $2::uuid, now() + interval '1 day')", &[&hash_token(token), account]).await;
+    }
+
+    /// 사람이 실제 길(`POST /channels/{id}/messages`)로 봇을 부른다.
+    async fn post(&self, token: &str, root: Option<&str>) -> String {
+        let rest = routes(
+            RestState {
+                post: self.st(),
+                models: false,
+                chat_decide: false,
+                chat: None,
+            },
+            AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        let base = format!("http://{}", common::serve(rest.router).await);
+        let mut body = json!({ "body": "@dp-bot go" });
+        if let Some(r) = root {
+            body["threadRootId"] = json!(r);
+        }
+        let bearer = format!("Bearer {token}");
+        let (s, _, b) = common::send(
+            &base,
+            axum::http::Method::POST,
+            &format!("/channels/{}/messages", self.ch),
+            &[
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(s.as_u16(), 201, "{b}");
+        serde_json::from_str::<Value>(&b).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn lease(&self, op: &str, cause: &str) -> String {
+        match issue(&self.pool, &self.bot, op, cause, None).await.unwrap() {
+            Issue::Ok(l) => l.lease_id,
+            other => panic!("no lease: {other:?}"),
+        }
+    }
+
+    async fn end(&self, lease: &str) {
+        run(
+            &self.pool,
+            "update secret_turn_lease set ended_at = now() where id = $1::uuid",
+            &[lease],
+        )
+        .await;
+        dp::lease_ended(&self.write, lease, &self.bot).await;
+    }
+
+    async fn count(&self, sql: &str) -> String {
+        one(&self.pool, sql, &[]).await
+    }
+}
+
+/// 실제 길로 부를 수 있게 한다 — 사람 둘의 세션과 봇의 접속·호출 범위.
+async fn people(x: &X) {
+    wake_origin::enable();
+    harkroom_server::core::principal_shadow::enable();
+    x.token(&x.owner, "dp-owner-token").await;
+    x.token(&x.other, "dp-other-token").await;
+    run(
+        &x.pool,
+        "update agent_config set invoke_scope = 'community' where account_id = $1::uuid",
+        &[&x.bot],
+    )
+    .await;
+    run(
+        &x.pool,
+        "update channel set visibility = 'public' where id = $1::uuid",
+        &[&x.ch],
+    )
+    .await;
+    x.online(&x.bot).await;
+}
+
+const PICKS: &str = "select count(*)::text from turn_device_pick";
+const AUDITS: &str = "select count(*)::text from audit_log where action = 'device.pick'";
+
+#[tokio::test]
+async fn a_call_carries_its_devices_only_when_the_owner_asked() {
+    let Some(x) = setup().await else { return };
+    people(&x).await;
+    let to = x.second("dp-two", &x.owner).await;
+    let theirs = x.second("dp-theirs", &x.other).await;
+    let me = x.me(&x.bot).await;
+    let st = x.st();
+    let root = x.post("dp-owner-token", None).await;
+    let lease = x.lease(&x.a, &root).await;
+    let call = |cause: Option<String>, to: Value, devices: Value| {
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "body": "do it", "to": to, "expect": "none", "devices": devices });
+        let (st, me) = (&st, &me);
+        async move {
+            answer_call(st, me, &args, cause.as_deref(), None, cause.is_some(), true)
+                .await
+                .expect("answered")
+        }
+    };
+    let cause = || Some(root.clone());
+    // 시킨 사람을 모르거나, 부를 에이전트의 주인이 시킨 것이 아니면 거절한다 — 글도 서지 않는다.
+    let before = x.count("select count(*)::text from message").await;
+    assert_eq!(
+        code(&call(None, json!([to]), json!([x.b])).await),
+        "device_owner_only"
+    );
+    assert_eq!(
+        code(&call(cause(), json!([theirs]), json!([x.b])).await),
+        "device_owner_only"
+    );
+    assert_eq!(
+        code(&call(cause(), json!([to]), json!([x.foreign])).await),
+        "device_unavailable"
+    );
+    for (to, devices) in [
+        (json!([to, theirs]), json!([x.b])),
+        (json!([to]), json!([])),
+        (json!([to]), json!("dp-b")),
+    ] {
+        assert_eq!(code(&call(cause(), to, devices).await), "bad_request");
+    }
+    // 나를 부르는 쪼개기에는 기기를 적지 않는다 — 옮기는 길은 `turn.wake` 다.
+    let own = json!({ "channelId": x.ch, "threadRootId": root, "body": "do it", "to": [x.bot], "expect": "report", "devices": [x.b] });
+    let out = answer_call(&st, &me, &own, Some(&root), None, true, true)
+        .await
+        .unwrap();
+    assert_eq!(code(&out), "bad_request");
+    assert!(out.contains("turn.wake"), "{out}");
+    assert_eq!(x.count("select count(*)::text from message").await, before);
+    assert_eq!(x.count(PICKS).await, "0");
+    // 주인이 시킨 턴이면 글과 함께 적히고 감사에 남는다.
+    let out = call(cause(), json!([to]), json!([x.b, x.a])).await;
+    assert_eq!(code(&out), "", "{out}");
+    let kept = one(&x.pool, "select (p.devices = array[$2, $3]::uuid[] and p.owner_id = $4::uuid and w.account_id = p.agent_id)::text from turn_device_pick p join wake w on w.message_id = p.message_id where p.agent_id = $1::uuid", &[&to, &x.b, &x.a, &x.owner]).await;
+    assert_eq!(kept, "true");
+    let audit = one(&x.pool, "select (actor_id = $1::uuid and detail->>'askedBy' = $2 and detail->>'tool' = 'agent.call')::text from audit_log where action = 'device.pick'", &[&x.bot, &x.owner]).await;
+    assert_eq!(audit, "true");
+    // 꺼져 있으면 모르는 칸처럼 버린다.
+    x.switch("off").await;
+    let out = call(cause(), json!([to]), json!([x.b])).await;
+    assert_eq!(code(&out), "", "{out}");
+    assert_eq!(
+        (x.count(PICKS).await, x.count(AUDITS).await),
+        ("1".into(), "1".into())
+    );
+    x.switch("on").await;
+    x.end(&lease).await;
+    // 다른 사람이 시킨 턴.
+    let asked = x.post("dp-other-token", Some(&root)).await;
+    x.lease(&x.a, &asked).await;
+    assert_eq!(
+        code(&call(Some(asked), json!([to]), json!([x.b])).await),
+        "device_owner_only"
+    );
+}
+
+#[tokio::test]
+async fn a_moved_turn_keeps_its_work_and_who_asked() {
+    let Some(x) = setup().await else { return };
+    people(&x).await;
+    // 예약으로 깬 턴의 임대에 시킨 사람을 잇는 스위치다 — 꺼져 있으면 옮긴 턴은 시킨 사람을 모르는 턴이 된다.
+    run(&x.pool, "insert into switch_value (key, scope, value) values ('HARKROOM_PRINCIPAL_WAKE', 'all', 'on')", &[]).await;
+    switches::reload(&x.pool).await.unwrap();
+    let me = x.me(&x.bot).await;
+    let st = x.st();
+    let root = x.post("dp-owner-token", None).await;
+    let wake = |cause: Option<String>, devices: Value| {
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "notBeforeSec": 60, "reason": "move", "devices": devices });
+        let (st, me) = (&st, &me);
+        async move {
+            turn_wake::answer(st, me, &args, cause.as_deref(), None, cause.is_some())
+                .await
+                .expect("answered")
+        }
+    };
+    let cause = || Some(root.clone());
+    // 도는 턴이 없으면 기다릴 것이 없다.
+    assert_eq!(code(&wake(None, json!([x.b])).await), "device_owner_only");
+    assert_eq!(code(&wake(cause(), json!([x.b])).await), "no_running_turn");
+    let lease = x.lease(&x.a, &root).await;
+    x.live(&x.b, false).await;
+    assert_eq!(code(&wake(cause(), json!([x.b])).await), "devices_off");
+    x.live(&x.b, true).await;
+    assert_eq!(x.count("select count(*)::text from agent_wake").await, "0");
+    let out = wake(cause(), json!([x.b])).await;
+    let v = said(&out);
+    assert_eq!(v["move"]["devices"], json!([x.b]), "{out}");
+    let line = v["message"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        v["message"]["body"], "move",
+        "일을 이었으면 덧붙는 줄이 없다"
+    );
+    wake_loop::sweep(&x.pool).await.unwrap();
+    assert_eq!(
+        x.count("select count(*)::text from agent_wake where fired_at is null")
+            .await,
+        "1"
+    );
+    x.end(&lease).await;
+    wake_loop::sweep(&x.pool).await.unwrap();
+    // 울린 깨움은 앞 턴과 같은 일이고, 그 기기에만 임대가 나간다.
+    let same = one(&x.pool, "select (n.auth_work_id is not null and n.auth_work_id = o.auth_work_id)::text from wake n, wake o where n.message_id = $1::uuid and o.message_id = $2::uuid and n.account_id = $3::uuid and o.account_id = $3::uuid", &[&line, &root, &x.bot]).await;
+    assert_eq!(same, "true");
+    assert!(matches!(
+        issue(&x.pool, &x.bot, &x.a, &line, None).await.unwrap(),
+        Issue::NoClaim { .. }
+    ));
+    let moved = x.lease(&x.b, &line).await;
+    let asker = |id: String| {
+        let pool = x.pool.clone();
+        async move {
+            one(&pool, "select coalesce(principal_account_id::text, '') from secret_turn_lease where id = $1::uuid", &[&id]).await
+        }
+    };
+    assert_eq!(asker(moved.clone()).await, x.owner);
+    assert_eq!(asker(lease).await, x.owner);
+    assert_eq!(x.count(AUDITS).await, "1");
+    // 옮긴 턴도 다시 옮길 수 있다 — 여전히 주인이 시킨 턴이다.
+    assert_eq!(code(&wake(Some(line), json!([x.a])).await), "");
+}
+
+#[tokio::test]
+async fn a_move_without_known_work_says_so() {
+    let Some(x) = setup().await else { return };
+    people(&x).await;
+    // 일이 적히지 않은 부름.
+    let root = x.call(None).await;
+    x.lease(&x.a, &root).await;
+    let args = json!({ "channelId": x.ch, "threadRootId": root, "notBeforeSec": 60, "reason": "move", "devices": [x.b] });
+    let out = turn_wake::answer(&x.st(), &x.me(&x.bot).await, &args, Some(&root), None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        said(&out)["message"]["body"],
+        "move\n시킨 사람을 잇지 못했다",
+        "{out}"
+    );
+    let work = x
+        .count("select count(auth_work_id)::text from agent_wake")
+        .await;
+    assert_eq!(work, "0", "짐작해서 채우지 않는다");
+}
+
+#[tokio::test]
+async fn the_device_list_is_for_turns_of_the_owner() {
+    let Some(x) = setup().await else { return };
+    people(&x).await;
+    let me = x.me(&x.bot).await;
+    let root = x.post("dp-owner-token", None).await;
+    let lease = x.lease(&x.a, &root).await;
+    x.prefer(Some(&root), Some((&x.b, true))).await;
+    x.live(&x.b, false).await;
+    let args = json!({ "threadRootId": root });
+    let list = |cause: Option<String>| {
+        let (x, me, args) = (&x, &me, &args);
+        async move {
+            device_list::answer(&x.write, me, args, cause.as_deref())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        said(&list(Some(root.clone())).await),
+        json!({
+            "devices": [
+                { "id": x.a, "name": "dp-a", "live": true, "commandApproval": "모름" },
+                { "id": x.b, "name": "dp-b", "live": false, "commandApproval": "모름" },
+            ],
+            "agentDevice": null,
+            "threadDevice": { "deviceId": x.b, "only": true },
+        })
+    );
+    assert_eq!(code(&list(None).await), "device_owner_only");
+    x.end(&lease).await;
+    x.prefer(Some(&root), None).await;
+    let asked = x.post("dp-other-token", Some(&root)).await;
+    x.lease(&x.a, &asked).await;
+    assert_eq!(code(&list(Some(asked)).await), "device_owner_only");
+    x.switch("off").await;
+    assert_eq!(code(&list(Some(root.clone())).await), "device_pick_off");
+}
+
+#[tokio::test]
+async fn a_thread_claim_follows_the_same_answer() {
+    let Some(x) = setup().await else { return };
+    let m = x.call(None).await;
+    x.pick(&m, &[&x.b], None).await;
+    for cause in [Some(m.as_str()), None] {
+        assert_eq!(
+            dp::claim_gate(&x.write, &x.bot, &m, cause, &x.a).await,
+            Gate::NotHere
+        );
+        assert_eq!(
+            dp::claim_gate(&x.write, &x.bot, &m, cause, &x.b).await,
+            HERE
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_the_owner_sets_the_device() {
+    use axum::http::Method;
+    use harkroom_server::core::exec_combo_routes::ExecComboState;
+    use harkroom_server::core::exec_credential_routes;
+    use std::sync::Arc;
+    let Some(x) = setup().await else { return };
+    let admin = one(&x.pool, "insert into account(handle, display_name, kind, login_id, role, is_admin) values ('dp-admin', 'dp-admin', 'human', 'dp-admin', 'admin', true) returning id::text", &[]).await;
+    for (who, t) in [
+        (&x.owner, "dp-owner"),
+        (&x.other, "dp-other"),
+        (&admin, "dp-admin"),
+        (&x.bot, "dp-bot"),
+    ] {
+        x.token(who, t).await;
+    }
+    run(
+        &x.pool,
+        "update channel set visibility = 'public' where id = $1::uuid",
+        &[&x.ch],
+    )
+    .await;
+    let root = x.call(None).await;
+    let app = exec_credential_routes::routes(
+        ExecComboState {
+            write: x.write.clone(),
+            trust: Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
+        },
+        AuthPools {
+            read: x.pool.clone(),
+            write: Some(x.pool.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        false,
+        false,
+        true,
+    )
+    .router;
+    let base = format!("http://{}", common::serve(app).await);
+    let path = format!("/exec/agents/{}/device", x.bot);
+    let send = |who: &'static str, method: Method, query: String, body: String| {
+        let (base, path) = (base.clone(), format!("{path}{query}"));
+        async move {
+            let bearer = format!("Bearer {who}");
+            let headers = [
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+            ];
+            let (s, _, b) = common::send(&base, method, &path, &headers, &body).await;
+            (s.as_u16(), b)
+        }
+    };
+    let put = |who: &'static str, body: Value| {
+        let r = send(who, Method::PUT, String::new(), body.to_string());
+        async move { r.await.0 }
+    };
+    for who in ["dp-other", "dp-admin", "dp-bot"] {
+        assert_eq!(put(who, json!({ "deviceId": x.a })).await, 403, "{who}");
+        assert_eq!(
+            send(who, Method::GET, String::new(), String::new()).await.0,
+            403,
+            "{who}"
+        );
+    }
+    for bad in [
+        json!({}),
+        json!({ "deviceId": x.foreign }),
+        json!({ "deviceId": [x.a, x.b] }),
+        json!({ "deviceId": null, "only": true }),
+        json!({ "deviceId": x.a, "threadRootId": x.ch }),
+    ] {
+        assert_eq!(put("dp-owner", bad.clone()).await, 400, "{bad}");
+    }
+    assert_eq!(put("dp-owner", json!({ "deviceId": x.a })).await, 204);
+    let only = json!({ "deviceId": x.b, "only": true, "threadRootId": root });
+    assert_eq!(put("dp-owner", only).await, 204);
+    let q = format!("?threadRootId={root}");
+    let (s, b) = send("dp-owner", Method::GET, q, String::new()).await;
+    assert_eq!(s, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["agentDevice"], json!({ "deviceId": x.a, "only": false }));
+    assert_eq!(v["threadDevice"], json!({ "deviceId": x.b, "only": true }));
+    assert_eq!(v["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(put("dp-owner", json!({ "deviceId": null })).await, 204);
+    let sets = "select count(*)::text from audit_log where action = 'device.preference_set'";
+    assert_eq!(x.count(sets).await, "3");
+    x.switch("off").await;
+    assert_eq!(put("dp-owner", json!({ "deviceId": x.a })).await, 409);
 }

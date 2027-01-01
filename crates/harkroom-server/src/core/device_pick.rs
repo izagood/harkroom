@@ -820,6 +820,7 @@ pub const DROP_SQL: &str = "with gone as ( \
        from shut where m.id = shut.message_id and jsonb_typeof(m.meta->'wake') = 'object'";
 
 /// 정한 기기를 바꾼다 — 주인이 아니면 `false`. `pick` 이 없으면 거둔다. `thread` 가 없으면 에이전트의 기본 기기다.
+/// 그 사이 주인이 바뀌면 적힌 줄의 `set_by` 가 지금 주인이 아니라서 쓰이지 않는다([`PREFS_SQL`]) — 주인 줄을 잠그지 않는다.
 pub async fn set_pref(
     pool: &PgPool,
     owner: &str,
@@ -829,7 +830,7 @@ pub async fn set_pref(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let mine: Option<bool> = sqlx::query_scalar(
-        "select owner_account_id = $2::uuid from agent_config where account_id = $1::uuid for share",
+        "select owner_account_id = $2::uuid from agent_config where account_id = $1::uuid",
     )
     .bind(agent)
     .bind(owner)
