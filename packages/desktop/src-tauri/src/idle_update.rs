@@ -1,0 +1,332 @@
+//! 쓰지 않을 때 자동 업데이트 — Rust 쪽 절반(macOS). 웹뷰 쪽은 `src/lib/idleUpdate.ts`.
+//!
+//! - **박자**: 숨거나 가려진 웹뷰는 타이머가 멎는다. 1분마다 여기서 이벤트를 보내 웹뷰가 판정하게 한다.
+//! - **에이전트 턴**: 재시작한 앱은 옛 판 오퍼레이터를 내리고 새로 띄운다(`daemon_client::should_retire_daemon`). 러너는 살아남아
+//!   턴을 마저 끝내도록 되어 있지만, 그 교체를 도는 턴 위에서 하지 않는다. 읽지 못했거나 낡은 값은 **돌고 있는 것으로** 본다.
+//! - **설치**: 내려받은 뒤, 바꾸기 직전에 한 번 더 본다. 관리자 암호를 물어야 하는 자리면 하지 않는다 — 아무도 없는 화면에 암호 창을
+//!   띄우지 않는다.
+//! - **조용한 재시작**: 표지를 남겨 새 앱이 앞으로 나오지 않게 하고, 숨겨 둔 창은 숨긴 채로 둔다.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_updater::Update;
+
+use crate::{app_windows, community_root, daemon_client, update_channel};
+
+pub const TICK_EVENT: &str = "idle-update://tick";
+const TICK: Duration = Duration::from_secs(60);
+/// 오퍼레이터는 10초마다 장부의 자기 줄을 고친다. 이보다 오래됐으면 모르는 것이다.
+const ROW_FRESH_MS: u64 = 60_000;
+const QUIET_FILE: &str = "restart-quiet";
+const QUIET_FRESH_S: u64 = 120;
+
+/// 내려받아 서명까지 확인한 판. 바꾸기 전에 다시 볼 것이 있어 내려받기와 설치를 나눈다.
+#[derive(Default)]
+pub struct Downloaded(Mutex<Option<(Update, Vec<u8>)>>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Agents {
+    Idle,
+    Busy,
+    /// 읽지 못했다 — 부르는 쪽은 `Busy` 와 같게 다룬다.
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdleUpdateState {
+    supported: bool,
+    agents: Agents,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn alive(pid: i64) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: 신호 0 은 아무것도 보내지 않고 그 pid 가 있는지만 본다.
+    pid > 0 && unsafe { libc::kill(pid, 0) == 0 }
+}
+#[cfg(not(unix))]
+fn alive(_pid: i64) -> bool {
+    true
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// 이 앱의 오퍼레이터들(커뮤니티마다 하나)이 쥔 턴. `roots` 는 오퍼레이터 뿌리, `slots` 는 기기 공용 턴 장부(`turn-slots.json`).
+fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> bool) -> Agents {
+    let ledger = read_json(slots);
+    let rows = ledger.as_ref().and_then(|v| v.get("rows")).and_then(Value::as_array);
+    for root in roots {
+        let dir = root.join("operator");
+        // 회수 중 러너 — 앞 판에서 넘어온 턴을 아직 끝내는 중이다. 턴 장부에는 안 보일 수 있다.
+        let runners_file = dir.join("runners-v1.json");
+        if runners_file.exists() {
+            let Some(file) = read_json(&runners_file) else { return Agents::Unknown };
+            let Some(runners) = file.get("runners").and_then(Value::as_array) else { return Agents::Unknown };
+            let finishing = |r: &Value| {
+                r.get("retiring").is_some_and(|x| !x.is_null()) && r.get("pid").and_then(Value::as_i64).is_some_and(&alive)
+            };
+            if runners.iter().any(finishing) {
+                return Agents::Busy;
+            }
+        }
+        let pid_file = dir.join("operator-v1.pid");
+        if !pid_file.exists() {
+            continue;
+        }
+        let Some(pid) = read_json(&pid_file).and_then(|v| v.get("pid").and_then(Value::as_i64)) else {
+            return Agents::Unknown;
+        };
+        if !alive(pid) {
+            continue;
+        }
+        let row = rows.and_then(|a| a.iter().find(|r| r.get("pid").and_then(Value::as_i64) == Some(pid)));
+        let held = row.and_then(|r| r.get("held")).and_then(Value::as_u64);
+        let at = row.and_then(|r| r.get("at")).and_then(Value::as_u64);
+        match (held, at) {
+            (Some(held), _) if held > 0 => return Agents::Busy,
+            (Some(_), Some(at)) if now.saturating_sub(at) < ROW_FRESH_MS => {}
+            _ => return Agents::Unknown,
+        }
+    }
+    Agents::Idle
+}
+
+fn agents(app: &AppHandle) -> Agents {
+    let (Ok(data), Ok(home)) = (app.path().app_data_dir(), app.path().home_dir()) else {
+        return Agents::Unknown;
+    };
+    let Ok(roots) = community_root::all_roots(&daemon_client::app_data_root(&data)) else {
+        return Agents::Unknown;
+    };
+    agents_at(&roots, &home.join(".harkroom-agent").join("turn-slots.json"), now_ms(), alive)
+}
+
+/// 관리자 암호 없이 바꿀 수 있는 `.app` 안에서 도는가.
+#[cfg(target_os = "macos")]
+fn replaceable() -> bool {
+    let Some(bundle) = std::env::current_exe().ok().and_then(|exe| crate::restart_front::bundle_root(&exe)) else {
+        return false;
+    };
+    let writable = |p: &Path| {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: 널로 끝나는 경로 하나를 넘기고 접근 가능 여부만 받는다.
+        std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 })
+    };
+    writable(&bundle) && bundle.parent().is_some_and(writable)
+}
+#[cfg(not(target_os = "macos"))]
+fn replaceable() -> bool {
+    false
+}
+
+/// 1분마다 웹뷰를 깨운다. 바꿀 수 없는 자리(개발 빌드·다른 OS)면 세우지 않는다.
+pub fn spawn_tick(app: &AppHandle) {
+    if !replaceable() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(TICK);
+        let _ = app.emit_to(app_windows::MAIN_LABEL, TICK_EVENT, ());
+    });
+}
+
+#[tauri::command(async)]
+pub fn idle_update_state(app: AppHandle) -> IdleUpdateState {
+    IdleUpdateState { supported: replaceable(), agents: agents(&app) }
+}
+
+/// 화면이 본 `(channel, version)` 을 내려받아 쥔다. 설치하지 않는다.
+#[tauri::command]
+pub async fn idle_update_download(
+    pending: State<'_, update_channel::PendingUpdate>,
+    held: State<'_, Downloaded>,
+    channel: String,
+    version: String,
+) -> Result<(), String> {
+    let update = update_channel::pending_for(&pending, &channel, &version)?;
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    *held.0.lock().map_err(|e| e.to_string())? = Some((update, bytes));
+    Ok(())
+}
+
+/// 쥔 판으로 바꾼다. 턴이 돌고 있으면 버리고 `false`. 바꾼 뒤 재시작은 웹뷰가 부른다.
+#[tauri::command(async)]
+pub fn idle_update_apply(app: AppHandle, window: WebviewWindow, held: State<'_, Downloaded>) -> Result<bool, String> {
+    let (update, bytes) =
+        held.0.lock().map_err(|e| e.to_string())?.take().ok_or_else(|| "nothing was downloaded".to_string())?;
+    if !replaceable() || agents(&app) != Agents::Idle {
+        return Ok(false);
+    }
+    let shown = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    update.install(bytes).map_err(|e| e.to_string())?;
+    mark_quiet(&dir, shown, now_ms() / 1000);
+    Ok(true)
+}
+
+/// 내려받은 것을 버린다(그 사이 사람이 돌아왔다).
+#[tauri::command]
+pub fn idle_update_discard(held: State<'_, Downloaded>) {
+    if let Ok(mut h) = held.0.lock() {
+        *h = None;
+    }
+}
+
+fn mark_quiet(dir: &Path, shown: bool, now: u64) {
+    let word = if shown { "shown" } else { "hidden" };
+    if let Err(e) = std::fs::write(dir.join(QUIET_FILE), format!("{word} {now}")) {
+        eprintln!("harkroom: 조용한 재시작 표지를 못 적었다 — {e}");
+    }
+}
+
+/// 옛 앱: 지금 끝나는 것이 조용한 재시작인가(표지는 새 앱이 읽도록 둔다).
+pub fn is_quiet(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(QUIET_FILE)).is_ok_and(|t| parse_quiet(&t, now_ms() / 1000).is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quiet {
+    /// 재시작 전에 메인 창이 보였는가.
+    pub shown: bool,
+}
+
+/// 새 앱: 표지를 읽고 지운다.
+pub fn take_quiet(dir: &Path) -> Option<Quiet> {
+    let file = dir.join(QUIET_FILE);
+    let text = std::fs::read_to_string(&file).ok()?;
+    // 지우지 못한 표지는 쓰지 않는다 — 다음 실행이 또 읽는다.
+    std::fs::remove_file(&file).ok()?;
+    parse_quiet(&text, now_ms() / 1000)
+}
+
+fn parse_quiet(text: &str, now: u64) -> Option<Quiet> {
+    let (word, at) = text.trim().split_once(' ')?;
+    let fresh = now.checked_sub(at.parse().ok()?)? <= QUIET_FRESH_S;
+    let shown = match word {
+        "shown" => true,
+        "hidden" => false,
+        _ => return None,
+    };
+    fresh.then_some(Quiet { shown })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 10_000_000;
+
+    struct Site {
+        dir: PathBuf,
+    }
+    impl Site {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("hk-idle-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("a/operator")).unwrap();
+            std::fs::create_dir_all(dir.join("b/operator")).unwrap();
+            Self { dir }
+        }
+        fn write(&self, rel: &str, v: Value) {
+            std::fs::write(self.dir.join(rel), v.to_string()).unwrap();
+        }
+        /// pid 900 만 죽었다.
+        fn judge(&self) -> Agents {
+            agents_at(&[self.dir.join("a"), self.dir.join("b")], &self.dir.join("slots.json"), NOW, |p| p != 900)
+        }
+    }
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn 오퍼레이터가_없으면_턴도_없다() {
+        let s = Site::new("none");
+        assert_eq!(s.judge(), Agents::Idle);
+        s.write("a/operator/operator-v1.pid", json!({"pid": 900}));
+        assert_eq!(s.judge(), Agents::Idle);
+    }
+
+    #[test]
+    fn 어느_커뮤니티든_턴을_쥐면_바쁘다() {
+        let s = Site::new("busy");
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        s.write("b/operator/operator-v1.pid", json!({"pid": 2}));
+        let rows = |a: u64, b: u64| json!({"v": 1, "rows": [{"pid": 1, "held": a, "at": NOW}, {"pid": 2, "held": b, "at": NOW}]});
+        s.write("slots.json", rows(0, 0));
+        assert_eq!(s.judge(), Agents::Idle);
+        s.write("slots.json", rows(0, 1));
+        assert_eq!(s.judge(), Agents::Busy);
+        // 다른 앱이 띄운 오퍼레이터의 턴은 이 앱의 재시작이 건드리지 않는다.
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW}, {"pid": 2, "held": 0, "at": NOW}, {"pid": 3, "held": 4, "at": NOW}]}));
+        assert_eq!(s.judge(), Agents::Idle);
+    }
+
+    #[test]
+    fn 못_읽었거나_낡았으면_모른다고_한다() {
+        let s = Site::new("unknown");
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        assert_eq!(s.judge(), Agents::Unknown, "장부 없음");
+        s.write("slots.json", json!({"rows": [{"pid": 2, "held": 0, "at": NOW}]}));
+        assert_eq!(s.judge(), Agents::Unknown, "내 줄 없음");
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW - ROW_FRESH_MS}]}));
+        assert_eq!(s.judge(), Agents::Unknown, "낡은 줄");
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW}]}));
+        assert_eq!(s.judge(), Agents::Idle);
+        std::fs::write(s.dir.join("a/operator/runners-v1.json"), "{").unwrap();
+        assert_eq!(s.judge(), Agents::Unknown, "깨진 러너 장부");
+    }
+
+    #[test]
+    fn 앞_판에서_넘어온_턴을_끝내는_러너가_있으면_바쁘다() {
+        let s = Site::new("retiring");
+        let runner = |pid: i64, retiring: bool| {
+            let mut r = json!({"agentId": "a", "pid": pid});
+            if retiring {
+                r["retiring"] = json!({"holding": [7], "done": []});
+            }
+            json!({"version": 1, "runners": [r]})
+        };
+        s.write("a/operator/runners-v1.json", runner(5, false));
+        assert_eq!(s.judge(), Agents::Idle);
+        s.write("a/operator/runners-v1.json", runner(5, true));
+        assert_eq!(s.judge(), Agents::Busy);
+        s.write("a/operator/runners-v1.json", runner(900, true));
+        assert_eq!(s.judge(), Agents::Idle);
+    }
+
+    #[test]
+    fn 조용한_재시작_표지는_방금_것만_한_번_읽는다() {
+        assert_eq!(parse_quiet("shown 1000", 1000), Some(Quiet { shown: true }));
+        assert_eq!(parse_quiet("hidden 1000", 1120), Some(Quiet { shown: false }));
+        for (t, now) in [("shown 1000", 1121), ("shown 1000", 999), ("", 0), ("shown", 0), ("front 1000", 1000)] {
+            assert_eq!(parse_quiet(t, now), None, "{t:?}");
+        }
+        let s = Site::new("quiet");
+        assert_eq!(take_quiet(&s.dir), None);
+        mark_quiet(&s.dir, false, now_ms() / 1000);
+        assert!(is_quiet(&s.dir));
+        assert_eq!(take_quiet(&s.dir), Some(Quiet { shown: false }));
+        assert!(!is_quiet(&s.dir));
+    }
+}

@@ -213,6 +213,27 @@ async function installUpdate(version: string): Promise<void> {
 }
 
 /**
+ * 쓰지 않을 때의 자동 설치(`idleUpdate.ts`)가 지나는 문. 찾아 둔 새 판이 있을 때만 `run` 을 부르고, 그동안 확인·수동 설치와
+ * 겹치지 않게 막는다. 다시 시작하지 않고 돌아오면 「새 판이 있다」로 되돌린다 — 사람이 누르는 설치는 그대로 남는다.
+ */
+export async function runIdleInstall<T>(run: (channel: UpdateChannel, version: string) => Promise<T>): Promise<T | 'no-update'> {
+  const u = updater();
+  const channel = snap.answeredChannel;
+  const before = snap.status;
+  if (installing || inflight || !channel || before.kind !== 'available') return 'no-update';
+  installing = true;
+  publish({ status: { kind: 'installing', version: before.version } });
+  try {
+    return await run(channel, before.version);
+  } finally {
+    if (u === owner) {
+      installing = false;
+      publish({ status: before });
+    }
+  }
+}
+
+/**
  * 구독한다. 표면이 있고 **아직 아무도 묻지 않았으면** 한 번 묻는다. `intervalMs` 를 주면
  * 그 주기로 다시 묻는다 — 주기는 앱을 쓰는 동안 늘 서 있는 자리(사이드바 알림) 하나만 준다.
  *

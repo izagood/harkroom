@@ -3760,6 +3760,8 @@ export const en = {
   'settings.updates.checking': 'Checking…',
   'settings.updates.notChecked': 'Not checked yet',
   'settings.updates.checkNow': 'Check now',
+  'settings.updates.idle': 'Install automatically when not in use',
+  'settings.updates.idleNote': 'Installs a new version and restarts once you have been away from harkroom for 10 minutes and no agent is working on this device. Waits if you have unsaved text or extra windows open.',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': 'Release channel',
   'settings.updates.ludicrous': 'Get new builds first',

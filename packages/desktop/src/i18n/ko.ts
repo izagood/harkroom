@@ -2706,6 +2706,8 @@ export const ko = {
   'settings.updates.checking': '확인하는 중…',
   'settings.updates.notChecked': '아직 확인 안 함',
   'settings.updates.checkNow': '지금 확인',
+  'settings.updates.idle': '쓰지 않을 때 자동으로 설치',
+  'settings.updates.idleNote': '하크룸을 10분 넘게 쓰지 않고 이 기기에서 일하는 에이전트가 없을 때 새 버전을 설치하고 다시 시작한다. 쓰던 글이나 열어 둔 창이 있으면 기다린다.',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': '받을 판',
   'settings.updates.ludicrous': '새 판을 먼저 받기',

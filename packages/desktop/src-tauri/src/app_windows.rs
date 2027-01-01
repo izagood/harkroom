@@ -108,8 +108,16 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         })
         .build()?;
     allow_script_windows(&main);
-    if config.visible && !at_login {
-        show_after_restore(&main);
+    let quiet = app.path().app_data_dir().ok().and_then(|dir| crate::idle_update::take_quiet(&dir));
+    match quiet {
+        // 쓰지 않을 때의 자동 업데이트로 다시 떴다 — 숨겨 둔 창은 숨긴 채로, 보이던 창은 초점을 빼앗지 않고 보인다.
+        Some(q) => {
+            if q.shown {
+                show_behind(&main);
+            }
+        }
+        None if config.visible && !at_login => show_after_restore(&main),
+        None => {}
     }
     Ok(())
 }
@@ -136,6 +144,25 @@ pub fn window_state_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R>
 /// 위치를 저장·복원할 창인가 — 메인과 앱이 연 새 창(`win-*`). 그 밖의 창은 앱에 없지만, 생겨도 여기 들지 않는다.
 pub fn tracks_state(label: &str) -> bool {
     label == MAIN_LABEL || label.starts_with(POPUP_PREFIX)
+}
+
+/// 창을 보이되 앱을 앞으로 가져오지 않는다 — 다른 앱을 쓰는 사람의 초점과 화면을 빼앗지 않는다.
+#[cfg(target_os = "macos")]
+fn show_behind<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(ns) = w.ns_window() else { return };
+        // SAFETY: 메인 스레드에서, 살아 있는 창에 부른다. `orderBack:` 은 앱을 활성으로 만들지 않는다.
+        unsafe {
+            use objc2::{msg_send, runtime::AnyObject};
+            let ns = ns as *mut AnyObject;
+            let _: () = msg_send![ns, orderBack: std::ptr::null::<AnyObject>()];
+        }
+    });
+}
+#[cfg(not(target_os = "macos"))]
+fn show_behind<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let _ = window.show();
 }
 
 /// 플러그인이 위치를 되살린 **뒤에** 창을 보인다. 플러그인의 복원은 창이 붙을 때 `run_on_main_thread` 로 줄을 서므로

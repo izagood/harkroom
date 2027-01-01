@@ -1,6 +1,8 @@
 import { useId, type ReactNode } from 'react';
 import { setUpdateChannel, useUpdateCheck } from '../../lib/useUpdateCheck';
 import type { UpdateChannel } from '../../lib/updateChannel';
+import { setIdleUpdateEnabled, useIdleUpdateEnabled } from '../../lib/idleUpdate';
+import { desktopOs } from '../../lib/platform';
 import { useLocale, useT } from '../../i18n/useT';
 import type { Locale } from '../../i18n';
 import { Button, SettingsPage } from './primitives';
@@ -42,6 +44,7 @@ function checkedLabel(at: number, locale: Locale): string {
 export function UpdatesSettings() {
   const t = useT();
   const locale = useLocale();
+  const idle = useIdleUpdateEnabled();
   const { status, checkedAt, checking, recheckFailure, channel, answeredChannel, installedChannel, check, install } = useUpdateCheck();
   const busy = checking || status.kind === 'installing';
   const ludicrous = channel === 'ludicrous';
@@ -112,6 +115,16 @@ export function UpdatesSettings() {
             )}
           </span>
         </SettingRow>
+        {/* 바꿀 수 있는 것은 맥의 `.app` 뿐이다(`idle_update.rs`). */}
+        {desktopOs() === 'mac' && (
+          <SwitchRow
+            testId="updates-idle"
+            label={t('settings.updates.idle')}
+            note={t('settings.updates.idleNote')}
+            checked={idle}
+            onChange={setIdleUpdateEnabled}
+          />
+        )}
       </SettingBox>
       {/*
         재시작이 무엇을 건드리는지(아래 안내 줄). **에이전트 문장**이 참인 까닭: 러너는 앱이 아니라 오퍼레이터가
