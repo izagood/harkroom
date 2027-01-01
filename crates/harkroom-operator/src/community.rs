@@ -7,8 +7,8 @@
 //! - 러너 종료 사유(`runnerExitReason(tailLines)`)는 serve.rs 가 종료 꼬리로 가려 넘긴다(`runner_log::runner_exit_reason`).
 //! - `/operators/self` 의 operator id 를 `operator.json` 에 적는 일(`rememberOperatorId`)은 하지 않는다 — 앱 기본값용이고 아직 TS 몫.
 use crate::assignments::{
-    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN, Sig,
-    SpawnError, SpawnResult, Task,
+    AssignOutcome, AssignmentDeps, AssignmentReconciler, Cancel, LocalAgent, OWNER_UNKNOWN,
+    PERSONAL_ON_FOREIGN, Sig, SpawnError, SpawnResult, Task,
 };
 use crate::forward::Transport;
 use crate::local_agents::LocalAgents;
@@ -692,7 +692,7 @@ impl Worker {
         if !here || now != Some(seq) {
             // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
             // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
-            if dropped || now.is_none() {
+            if now.is_none() || (dropped && now == Some(seq)) {
                 self.pending.remove(&agent_id);
                 if local.auto {
                     self.rec.on_unassign(&self.base_url, &agent_id, true);
@@ -705,6 +705,8 @@ impl Worker {
             Ok(AssignOutcome::Refused(reason)) => {
                 if reason == OWNER_UNKNOWN {
                     self.owner_wait.insert(agent_id.clone(), (def, seq));
+                } else if reason == PERSONAL_ON_FOREIGN {
+                    self.rec.drop_replaced(&agent_id);
                 }
                 self.refused(agent_id, reason);
             }

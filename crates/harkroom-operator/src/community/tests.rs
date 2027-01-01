@@ -1463,6 +1463,42 @@ fn a_sweep_or_wake_before_this_link_confirms_is_deferred_not_lost() {
     }
 }
 
+/// 정의가 이 기기가 받을 수 없는 개인 자격으로 바뀌어 거절했다 — 앞서 받은 옛 정의로도 띄우지 않는다.
+#[test]
+fn a_refused_personal_assign_drops_the_old_one_and_its_held_start() {
+    for wake in [false, true] {
+        let (f, frames, _sent) = parked_then_cut(&["a1", "other"]);
+        *lock(&f.owner) = Some("me".into());
+        let pool = pool_local(true);
+        // 다시 붙어 확인되기 전에 깨움이나 훑기가 왔다 — 띄우기를 미뤄 둔다.
+        if wake {
+            frames.on_wake("a1");
+            frames.on_wake("other");
+            assert!(frames.flush(WAIT));
+        } else {
+            run_tasks(&f);
+        }
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("someone-else"))),
+            &pool,
+        );
+        frames.on_frame(&synced(&["a1", "other"]), &pool);
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 0, "wake={wake}");
+        assert_eq!(spawns_of(&f, "other"), 1, "wake={wake}");
+
+        // 받을 수 있는 정의가 다시 오면 뜬다.
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("me"))),
+            &pool,
+        );
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 1, "wake={wake}");
+    }
+}
+
 /// 띄우기 전에 실행 조합을 서버에 묻는 동안 끊겼다 — 답이 와도 지난 연결의 배정으로 띄우지 않는다.
 #[test]
 fn a_cut_while_asking_the_boot_mode_defers_the_start() {

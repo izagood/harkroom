@@ -372,6 +372,9 @@ fn hold_unconfirmed(st: &mut State, agent_id: &str, from_wake: bool) -> bool {
 /// 이 기기의 소유자를 확인하지 못해 거절한 personal 배정의 사유 코드. 「소유자가 아니다」와 다르다 — 확인되면 다시 띄운다.
 pub const OWNER_UNKNOWN: &str = "operator_owner_unknown";
 
+/// 개인 자격증명을 쓰는 에이전트인데 이 기기의 소유자가 그 주인이 아니라 거절한 사유 코드.
+pub const PERSONAL_ON_FOREIGN: &str = "personal_on_foreign_operator";
+
 /// 다시 띄우려는데 소유자를 모를 때 또 보는 간격.
 const OWNER_UNKNOWN_RETRY_MS: u64 = 30_000;
 
@@ -478,9 +481,7 @@ impl AssignmentReconciler {
                     "배정을 거절한다: agent={} — personal 자격증명인데 이 오퍼레이터의 소유자가 아니다",
                     definition.handle
                 ));
-                return Ok(AssignOutcome::Refused(
-                    "personal_on_foreign_operator".into(),
-                ));
+                return Ok(AssignOutcome::Refused(PERSONAL_ON_FOREIGN.into()));
             }
         }
         let mcp_path = match self.deps.mcp_config(&definition) {
@@ -781,6 +782,12 @@ impl AssignmentReconciler {
                 }
             }
         }
+    }
+
+    /// 새 배정을 이 기기가 받을 수 없다 — 앞서 받은 배정과 미룬 띄우기·예약을 지워 옛 정의로 뜨지 않게 한다.
+    /// 떠 있는 러너에는 신호를 보내지 않는다.
+    pub fn drop_replaced(&self, agent_id: &str) {
+        self.forget(agent_id);
     }
 
     /// 배정과 그것에 달린 표지·예약을 지운다. 회수 예약(`reclaims`)은 둔다 — 물러나는 러너의 SIGKILL 이 남아야 한다.
