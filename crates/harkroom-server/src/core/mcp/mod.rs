@@ -283,6 +283,17 @@ mod tests {
         assert!(checked > 0);
     }
 
+    /// 공통 판정기의 도구 표와 여기 [`TOOLS`] 가 같다. 도구를 더하거나 빼면 판정기 쪽 표도 고친다.
+    #[test]
+    fn the_judge_knows_every_tool() {
+        use harkroom_proto::judge::{ASKED_AS_WRAPPERS, HARKROOM_TOOLS};
+        let mut here: Vec<_> = TOOLS.iter().map(|t| t.name).collect();
+        let mut judge = [HARKROOM_TOOLS, ASKED_AS_WRAPPERS].concat();
+        here.sort_unstable();
+        judge.sort_unstable();
+        assert_eq!(here, judge);
+    }
+
     #[test]
     fn error_shape() {
         let v = tool_error("agent_only", "x");
