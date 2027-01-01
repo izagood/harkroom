@@ -95,10 +95,10 @@ function ModelLine({ m, now }: { m: ModelUsage; now: number }) {
   );
 }
 
-/** 긴 주소가 낱말 중간보다 점 뒤에서 먼저 꺾이게 한다. */
+/** 긴 주소가 낱말 중간보다 점 뒤에서 먼저 꺾이게 한다. 마지막 점 뒤는 뺀다 — 「com」만 다음 줄에 남는다. */
 function DotBreaks({ text }: { text: string }) {
   const parts = text.split('.');
-  return parts.map((p, i) => <Fragment key={i}>{p}{i < parts.length - 1 && <>.<wbr /></>}</Fragment>);
+  return parts.map((p, i) => <Fragment key={i}>{p}{i < parts.length - 1 && '.'}{i < parts.length - 2 && <wbr />}</Fragment>);
 }
 
 /**
@@ -132,7 +132,8 @@ export function KeyUsageCard({ testId, title, tags, sub, row, loading, now, user
           </div>
         </div>
         {row === null
-          ? <div className="col-span-full min-h-[1lh] @min-[760px]:col-span-5">{loading && <div aria-hidden="true" className="h-2.5 animate-pulse rounded-full bg-border motion-reduce:animate-none" />}</div>
+          // 이름이 윗줄을 쓰는 배치에서는 막대가 오른쪽 위의 ⋯ 바로 아래에 온다 — 닿지 않게 띄운다.
+          ? <div className="col-span-full min-h-[1lh] pt-1.5 @min-[760px]:col-span-5 @min-[760px]:pt-0">{loading && <div aria-hidden="true" className="h-2.5 animate-pulse rounded-full bg-border motion-reduce:animate-none" />}</div>
           : (
             <>
               {models.length > 0 ? <Numbers n={sumTokens(models)} strong /> : (
