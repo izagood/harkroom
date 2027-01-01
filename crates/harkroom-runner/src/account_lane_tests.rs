@@ -675,7 +675,10 @@ fn pool_axis_sources_are_registry_pool_turns_rows_without_claude() {
     let harnesses: Vec<_> = got.iter().map(|s| s.harness).collect();
     {
         use harkroom_accounts::AccountHarness as A;
-        assert_eq!(harnesses, vec![A::Codex, A::Opencode, A::Kilo, A::Pi, A::Grok]);
+        assert_eq!(
+            harnesses,
+            vec![A::Codex, A::Opencode, A::Kilo, A::Pi, A::Grok]
+        );
     }
     let old = LaneSource::codex_from_env(&env, home, "agent-1");
     assert_eq!(got[0].root, old.root);

@@ -172,9 +172,7 @@ static FACTS: LazyLock<Vec<(Harness, ScreenFacts)>> = LazyLock::new(|| {
         (
             Harness::Grok,
             ScreenFacts {
-                ready: re(
-                    r"(?-u:\b)[0-9]+(?:\.[0-9]+)?[kM]? / [0-9]+(?:\.[0-9]+)?[kM](?-u:\b)",
-                ),
+                ready: re(r"(?-u:\b)[0-9]+(?:\.[0-9]+)?[kM]? / [0-9]+(?:\.[0-9]+)?[kM](?-u:\b)"),
                 busy: Some(re(
                     r"Ctrl\+c:cancel|Waiting for response…|Starting session…|Resuming session…",
                 )),

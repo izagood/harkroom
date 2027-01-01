@@ -1833,12 +1833,20 @@ mod tests {
         let pick = |rows: &[TierRow], p: &Pref| picked(&pick_with(rows, p, OP, None).0);
         let none = Pref::default();
         // 첫 줄 grok: 쓸 수 있으면 그 줄, 한도면 뒤 줄로 가지 않는다(같은 단계·다음 단계 모두).
-        let mut rows = vec![grok("g", "pool", 1), row("p", "pool", 1), row("l", "local", 2)];
+        let mut rows = vec![
+            grok("g", "pool", 1),
+            row("p", "pool", 1),
+            row("l", "local", 2),
+        ];
         assert_eq!(pick(&rows, &none).as_deref(), Some("g"));
         limit(&mut rows[0]);
         assert_eq!(pick(&rows, &none), None);
         // 앞 줄이 한도여도 grok 으로 오지 않고, 그다음 줄로는 지금처럼 간다.
-        let mut rows = vec![row("p", "pool", 1), grok("g", "pool", 2), row("l", "local", 3)];
+        let mut rows = vec![
+            row("p", "pool", 1),
+            grok("g", "pool", 2),
+            row("l", "local", 3),
+        ];
         limit(&mut rows[0]);
         assert_eq!(pick(&rows, &none).as_deref(), Some("l"));
         rows.truncate(2);

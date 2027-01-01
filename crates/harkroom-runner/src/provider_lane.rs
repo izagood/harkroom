@@ -65,8 +65,10 @@ pub const TURN_MCP_DIR: &str = "turn-mcp";
 
 /// 정본 `PROVIDER_LANE_NEEDS_MODEL` 를 보는 `laneModelMissing` — 모델이 비었거나 문법에 안 맞는가.
 pub fn lane_model_missing(lane: bool, harness: AgentHarness, model: Option<&str>) -> bool {
-    lane && matches!(harness, AgentHarness::Codex | AgentHarness::Pi | AgentHarness::Grok)
-        && provider_lane_model_id(model).is_none()
+    lane && matches!(
+        harness,
+        AgentHarness::Codex | AgentHarness::Pi | AgentHarness::Grok
+    ) && provider_lane_model_id(model).is_none()
 }
 
 /// 정본 `LANE_TURN_FILE_ENV` — 키 대신 턴 파일 경로를 받는 env 이름.

@@ -51,7 +51,10 @@ fn config_closes_other_vendors_and_models_in_every_home() {
         }
         assert!(t.contains("allowed_models = [\"grok-*\"]"));
         assert!(t.contains("prompt_suggestions = false"));
-        assert_eq!(t.contains("env_key = \"HARKROOM_GROK_LANE_KEY\""), l.is_some());
+        assert_eq!(
+            t.contains("env_key = \"HARKROOM_GROK_LANE_KEY\""),
+            l.is_some()
+        );
     }
     assert!(config_toml(&Map::new(), Some(&lane)).contains("base_url = \"https://api.x.ai/v1\""));
 }
@@ -110,7 +113,14 @@ fn key_home_refuses_a_login_and_pool_accounts() {
 #[test]
 fn only_xai_models_pass() {
     assert!(grok_model_ok("grok-4.6"));
-    for m in ["claude-opus-4-6", "gpt-5", "grok", "", "grok-4\n", "x/grok-4"] {
+    for m in [
+        "claude-opus-4-6",
+        "gpt-5",
+        "grok",
+        "",
+        "grok-4\n",
+        "x/grok-4",
+    ] {
         assert!(!grok_model_ok(m), "{m:?}");
     }
 }

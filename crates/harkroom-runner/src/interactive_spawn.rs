@@ -495,7 +495,10 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             None => c.pi.as_ref().map(|x| x.home.clone()),
         };
         let grok_home = if crate::adapter::uses_grok_home(harness) {
-            let base = c.grok.as_ref().ok_or_else(|| "grok 홈이 없다".to_string())?;
+            let base = c
+                .grok
+                .as_ref()
+                .ok_or_else(|| "grok 홈이 없다".to_string())?;
             let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
                 Some((pool, a)) => base
                     .for_pool_account(&pool, &a.name, &a.config_dir)

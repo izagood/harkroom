@@ -1803,7 +1803,8 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         if let Some(m) = pi_lane_model
             .as_deref()
             .or(omp_lane_model.as_deref())
-            .or(grok_lane_model) {
+            .or(grok_lane_model)
+        {
             cmd.model = Some(m);
         }
         cmd.gate_file = markers.gate.as_deref();
