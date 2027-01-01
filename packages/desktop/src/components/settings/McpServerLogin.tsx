@@ -216,7 +216,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
         <span>
           <span className={`font-medium ${tone}`} role="status"><span aria-hidden="true">{mark} </span>{t(off ? 'mcpLogin.state.off' : `mcpLogin.state.${state}`)}</span>
           {login && state !== 'waiting' && <span className="text-fg-muted"> · {t('mcpLogin.connectedAt', { time: stampLabel(login.connectedAt, locale) })}</span>}
-          {!cleared && !off && state !== 'unused' && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { n: agents.length })}</span>}
+          {!cleared && !off && state !== 'unused' && agents && agents.length > 0 && <span className="text-fg-muted" title={agents.map((a) => a.name).join(', ')}> · {t('mcpLogin.agents', { count: agents.length })}</span>}
         </span>
         {error && <span role="alert" className="text-danger">{error}</span>}
         {state === 'ok' && again.length > 0 && (

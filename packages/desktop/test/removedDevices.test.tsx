@@ -7,6 +7,7 @@ import { usePrefsStore } from '../src/state/prefsStore';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { DevicesSettings } from '../src/components/settings/DevicesSettings';
 import { unrevokedCount, type McpLoginsView, type RemovedToken } from '../src/lib/mcpServerLogin';
+import { stampLabel } from '../src/lib/day';
 import { acc } from './helpers/fakeApi';
 
 const NOW = new Date().toISOString();
@@ -23,7 +24,7 @@ beforeEach(() => {
   usePrefsStore.getState().setLocale('ko');
   useActiveStore.getState().reset();
   useActiveStore.getState().set({ me: acc('u1', 'me') });
-  disconnect = vi.fn(async () => undefined);
+  disconnect = vi.fn(async () => { view = logins({ logins: [], removed: removed([token('slack', { tries: 2, loginEnded: true })]) }); });
   devices = [];
   setController({
     operators: async () => devices, listAgents: async () => [], operatorCapabilities: async () => ({ agentIds: [], harnesses: {} }),
@@ -40,7 +41,7 @@ describe('지운 기기', () => {
     [{ state: 'done' as const, tries: null }, '✓ 토큰을 취소했다', false],
     [{ state: 'expired' as const, tries: null }, '✓ 토큰이 만료됐다', false],
     [{ until: later(-1), tries: 3 }, '✓ 토큰이 만료됐다', false],
-    [{ tries: 2 }, '✕ 토큰을 취소하지 못했다이 기기의 slack 토큰이 최대', true],
+    [{ tries: 2 }, '✕ 토큰을 취소하지 못했다앞서 준 slack 토큰이 최대', true],
     [{ tries: 2, loginEnded: true }, '✕ 토큰을 취소하지 못했다', false],
   ])('도구의 상태(%o)를 말하고, 끊을 연결이 있을 때만 단추를 둔다', async (extra, said, button) => {
     view = logins({ removed: removed([token('slack', extra)]) });
@@ -53,7 +54,21 @@ describe('지운 기기', () => {
   it('연결을 끊었는데도 취소하지 못했으면 그렇게 말한다', async () => {
     view = logins({ logins: [], removed: removed([token('slack', { tries: 1, loginEnded: true })]) });
     render(<DevicesSettings />);
-    expect(await text('slack')).toContain('slack 연결은 끊었다.');
+    expect(await text('slack')).toContain('slack 연결은 끊었다. 앞서 준 slack 토큰이 최대');
+  });
+
+  it('다시 등록한 기기와 헷갈리지 않게 지운 시각과 까닭을 말한다', async () => {
+    const at = new Date();
+    view = logins({ removed: removed([token('slack', {})]) });
+    render(<DevicesSettings />);
+    expect(await text('slack')).toContain(`old-mac · slack · ${stampLabel(NOW, 'ko', at)}에 지움`);
+    expect(screen.getByTestId('removed-devices').textContent).toContain('다시 등록하면서 없어진 앞의 등록도 여기에 보인다.');
+    cleanup();
+    const old = new Date(at.getFullYear(), at.getMonth(), at.getDate() - 1, 9).toISOString();
+    view = logins({ removed: [{ ...view.removed![0]!, at: old }] });
+    render(<DevicesSettings />);
+    expect(await text('slack')).toContain(`old-mac · slack · ${stampLabel(old, 'ko')}에 지움`);
+    expect(stampLabel(old, 'ko')).toContain(String(new Date(old).getFullYear()));
   });
 
   it('토큰을 받은 기기가 없거나 옛 서버면 칸이 없다', async () => {
@@ -69,12 +84,17 @@ describe('지운 기기', () => {
   it('「연결 끊기…」는 먼저 묻는다', async () => {
     view = logins({ removed: removed([token('slack', { tries: 2 })]) });
     render(<DevicesSettings />);
-    fireEvent.click(await screen.findByTestId('removed-disconnect-op-1-slack'));
+    const open = await screen.findByTestId('removed-disconnect-op-1-slack');
+    open.focus();
+    fireEvent.click(open);
     expect(screen.getByRole('dialog').textContent).toContain('slack 연결을 끊을까?');
     expect(disconnect).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('confirm-ok'));
     await waitFor(() => expect(disconnect).toHaveBeenCalledWith('slack'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // 단추가 사라진 뒤에도 초점은 이 칸에 남는다.
+    await waitFor(() => expect(screen.queryByTestId('removed-disconnect-op-1-slack')).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId('removed-devices'));
   });
 
   it('기기를 지우면 칸이 서고 그리로 내린다', async () => {

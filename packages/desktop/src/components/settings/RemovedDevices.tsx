@@ -20,6 +20,9 @@ export function RemovedDevices({ view, justRemoved, onShown, onChanged }: {
   const untilLabel = useUntilLabel();
   const box = useRef<HTMLDivElement>(null);
   const [asking, setAsking] = useState<ServerLoginTool | null>(null);
+  /** 연결을 끊으면 누른 단추가 사라진다 — 초점이 화면 맨 앞으로 튀지 않게 이 칸이 받는다. */
+  const [ended, setEnded] = useState(0);
+  useEffect(() => { if (ended > 0) box.current?.focus(); }, [ended]);
   const removed = view?.removed ?? [];
   const arrived = justRemoved !== null && removed.some((d) => d.operatorId === justRemoved);
   useEffect(() => {
@@ -30,8 +33,8 @@ export function RemovedDevices({ view, justRemoved, onShown, onChanged }: {
   if (!view || removed.length === 0) return null;
 
   return (
-    <div ref={box} data-testid="removed-devices">
-      <SettingBox title={t('devices.removed')}>
+    <div ref={box} tabIndex={-1} role="group" aria-label={t('devices.removed')} className="outline-none" data-testid="removed-devices">
+      <SettingBox title={t('devices.removed')} hint={t('devices.removed.hint')}>
         {removed.flatMap((d) => d.tools.map((x) => {
           const tool = x.provider;
           const state = tokenRevokeState(x);
@@ -48,7 +51,7 @@ export function RemovedDevices({ view, justRemoved, onShown, onChanged }: {
           }[state];
           return (
             <SettingRow key={`${d.operatorId}-${tool}`} testId={`removed-${d.operatorId}-${tool}`}
-              label={<>{d.name} <span className="font-normal text-fg-muted">· {tool}</span></>}
+              label={<>{d.name} <span className="font-normal text-fg-muted">· {tool} · {t('devices.removed.at', { time: untilLabel(d.at) })}</span></>}
               note={<>
                 <span className={text.tone}>{text.mark && <span aria-hidden="true" className="font-semibold">{text.mark} </span>}{text.label}</span>
                 {text.note && <span className="block">{text.note}</span>}
@@ -61,7 +64,7 @@ export function RemovedDevices({ view, justRemoved, onShown, onChanged }: {
         }))}
       </SettingBox>
       {asking && (
-        <DisconnectLogin tool={asking} until={view.logins.find((l) => l.provider === asking)?.until} onClose={() => setAsking(null)} onDone={onChanged} />
+        <DisconnectLogin tool={asking} until={view.logins.find((l) => l.provider === asking)?.until} onClose={() => setAsking(null)} onDone={() => { setEnded((n) => n + 1); onChanged(); }} />
       )}
     </div>
   );
