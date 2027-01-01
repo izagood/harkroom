@@ -108,8 +108,10 @@ export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'lo
 /** 고르는 목록의 묶음 순서. */
 const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest, onListed, onMakeBase, onUnassign, agentName }: {
   agentId: string;
+  /** 칸 제목에 적는 에이전트 이름 — 화면 일부만 보아도 누구의 목록인지 알게 한다. */
+  agentName?: string;
   assignedOperatorId: string | null;
   operators: OperatorView[] | 'error' | null;
   isAdmin: boolean;
@@ -145,6 +147,12 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   onAddMode?: (mode: AddDevicesMode) => void;
   /** 이 기기를 고른 채로 더하기를 연다(누를 때마다 `seq` 가 는다). */
   addRequest?: { operatorId: string; seq: number } | null;
+  /** 이 목록이 기본 기기까지 보인다(`true`) — 부모는 같은 것을 말하는 「돌릴 기기」 고르개를 접는다. */
+  onListed?: (listed: boolean) => void;
+  /** 이 줄을 기본 기기로 바꾼다 — 성공했는지를 돌려준다. */
+  onMakeBase?: (operatorId: string) => Promise<boolean>;
+  /** 기본 기기를 비운다. */
+  onUnassign?: () => void;
 }) {
   const t = useT();
   const [view, setView] = useState<AllowedOperatorsView | null>(null);
@@ -205,7 +213,11 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
 
   // 처음부터 못 읽은 기기 목록은 줄째 숨기지 않는다 — 설정은 그대로이고 이름만 모르는 것이다.
   const list = Array.isArray(operators) ? operators : statusUnknown ? [] : null;
-  if (!view || modeOf(view) !== 'on' || list === null) return null;
+  const drawn = !!view && modeOf(view) === 'on' && list !== null;
+  const listed = drawn && assignedOperatorId !== null;
+  useEffect(() => { onListed?.(listed); }, [listed, onListed]);
+  useEffect(() => () => onListed?.(false), [onListed]);
+  if (!view || !drawn || list === null) return null;
 
   const rows = deviceRows(view, assignedOperatorId, list, myId);
   const labels = operatorPickerLabels(list);
@@ -278,6 +290,11 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
     } finally { setBusy(false); }
   };
 
+  const makeBase = async (operatorId: string) => {
+    setBusy(true); setNotice(null); setMenuFor(null);
+    try { if (await onMakeBase?.(operatorId)) { await reload(); onChanged?.(); } } finally { setBusy(false); }
+  };
+
   const showMerge = async (operatorId: string) => {
     setMenuFor(null);
     setMerge({ operatorId, data: 'loading' });
@@ -309,7 +326,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   return (
     <div className="rounded-row border border-border p-3" data-testid="agent-extra-devices">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-meta font-medium text-fg-muted">{t('agents.devices.heading')}</span>
+        <span className="text-meta font-medium text-fg-muted">{agentName ? t('agents.devices.headingOf', { name: agentName }) : t('agents.devices.heading')}</span>
         <span className="text-meta text-fg-subtle" data-testid="agent-extra-devices-count">
           {statusUnknown ? t('agents.devices.countOnly', { count: running.length }) : t('agents.devices.count', { n: String(running.length), online: String(online) })}
         </span>
@@ -328,11 +345,12 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
             <div className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-2 px-2 py-1.5">
               <span
                 aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${statusUnknown ? 'border border-dashed border-fg-muted' : r.online ? 'bg-success' : 'border border-fg-subtle'}`}
+                className={`h-2 w-2 rounded-full ${statusUnknown ? 'border border-dashed border-fg-muted' : r.online ? 'bg-state-active' : 'border border-fg-subtle'}`}
               />
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-meta text-fg" title={nameOf(r.operatorId)}>{nameOf(r.operatorId)}</span>
-                {r.base && <span className="shrink-0 rounded-full bg-success-surface px-1.5 text-meta text-success">{t('agents.devices.base')}</span>}
+                {r.base && <span className="shrink-0 rounded-full border border-state-active px-1.5 text-meta font-medium text-state-active">{t('agents.devices.base')}</span>}
+                {!statusUnknown && r.online && <span className="shrink-0 text-meta text-fg-muted">{t('agents.devices.online')}</span>}
                 {(statusUnknown || !r.online) && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{statusUnknown ? <><span aria-hidden>? </span>{t('execCred.dev.state')}</> : t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
                 {r.foreign && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{t('agents.devices.notOwner')}</span>}
@@ -377,6 +395,18 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                   onClick={() => void showMerge(r.operatorId)}>
                   {t('agents.devices.mergeLine')}
                 </button>
+                {!r.base && r.effective && onMakeBase && (
+                  <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
+                    onClick={() => void makeBase(r.operatorId)}>
+                    {t('agents.devices.makeBase')}
+                  </button>
+                )}
+                {r.base && onUnassign && (
+                  <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
+                    onClick={() => { setMenuFor(null); onUnassign(); }}>
+                    {t('agents.assignment.unassign')}
+                  </button>
+                )}
                 {!r.base && (
                   <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-danger hover:bg-surface-sunken"
                     onClick={() => void remove(r.operatorId)}>
@@ -477,7 +507,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           {notice.text}
         </p>
       )}
-      <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.devices.baseNote')}</p>
+      <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t(onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
     </div>
   );
 }

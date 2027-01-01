@@ -28,6 +28,8 @@ import { useLocalOperatorId } from '../../lib/useLocalOperatorId';
 import { requestMcpFocus } from '../../lib/mcpFocus';
 import { operatorNameOf } from '../../lib/operatorName';
 import { McpServerDialog } from './McpServerDialog';
+import { Switch } from './primitives';
+import { Mark, Tag } from './rows';
 import { isServerLoginTool } from '../../lib/mcpServerLogin';
 import { useMcpLogins } from './McpServerLogin';
 import { remoteMcpState } from '../../lib/mcpRemote';
@@ -259,22 +261,39 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
   );
 
   const serverStatus = (n: string, st: NonNullable<ReturnType<typeof serverLogin>>) => {
-    if (st === 'ok') return <span className="text-success" data-testid={`agent-mcp-ready-${n}`}>{t('agents.mcp.stateReady')}</span>;
+    if (st === 'ok') return <span data-testid={`agent-mcp-ready-${n}`}><Mark kind="ok">{t('mcpLogin.state.ok')}</Mark></span>;
+    if (st === 'relogin') {
+      return (
+        <>
+          <span data-testid={`agent-mcp-auth-${n}`}><Mark kind="off">{t('mcpLogin.state.relogin')}</Mark></span>
+          {link(t('agents.mcp.linkSignInAgain'), n, `agent-mcp-link-${n}`)}
+        </>
+      );
+    }
     if (st === 'unknown') return unknownLine(n, t('mcpLogin.unknownNote'));
     if (st === 'reenable') return <span className="text-warning" data-testid={`agent-mcp-reenable-${n}`}>{MARK.warn}{t('agents.mcp.reenable')}</span>;
     return (
       <>
-        {authLine(n, st === 'none', t(st === 'relogin' ? 'agents.mcp.authWord.rejected' : 'agents.mcp.authWord.needed'))}
-        {link(t(st === 'relogin' ? 'agents.mcp.linkSignInAgain' : 'agents.mcp.linkSignIn'), n, `agent-mcp-link-${n}`)}
+        {authLine(n, true, t('agents.mcp.authWord.needed'))}
+        {link(t('agents.mcp.linkSignIn'), n, `agent-mcp-link-${n}`)}
       </>
     );
   };
 
   /** 줄 끝의 상태. 손이 필요 없어도 적는다 — 비워 두면 괜찮은 것과 모르는 것이 같아 보인다. */
   const status = (row: McpServerRow, on: boolean) => {
-    const server = on ? serverLogin(row.name) : null;
-    if (server) return serverStatus(row.name, server);
-    const problem = trouble(row, on);
+    const server = serverLogin(row.name);
+    if (server && on) return serverStatus(row.name, server);
+    // 서버 로그인으로 쓰는 도구는 기기의 정의·로그인을 말하지 않는다 — 꺼 두었으면 꺼짐뿐이다.
+    if (server === 'none') {
+      return (
+        <>
+          <span className="text-fg-muted" data-testid={`agent-mcp-off-${row.name}`}><span aria-hidden="true">◌ </span>{t('mcpLogin.state.none')}</span>
+          {link(t('agents.mcp.linkConnect'), row.name, `agent-mcp-link-${row.name}`)}
+        </>
+      );
+    }
+    const problem = server ? null : trouble(row, on);
     if (problem) return problem;
     if (!on) return <span className="text-fg-subtle" data-testid={`agent-mcp-off-${row.name}`}>{t('agents.mcp.stateOff')}</span>;
     if (where.kind === 'here' && !definedHere(row.name)) {
@@ -286,7 +305,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     const remote = where.kind === 'remote' ? remoteState(row.name) : null;
     const found = here ? settled(here.transport, here.oauth, here.auth?.state)
       : remote?.kind === 'defined' ? settled(remote.entry.transport, remote.entry.oauth, remote.entry.auth) : 'unknown';
-    if (found === 'ready') return <span className="text-success" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
+    if (found === 'ready') return <span className="text-state-active" data-testid={`agent-mcp-ready-${row.name}`}>{t('agents.mcp.stateReady')}</span>;
     if (found === 'unknown') return unknownLine(row.name);
     return <span className="text-fg-subtle" data-testid={`agent-mcp-${found}-${row.name}`}>{t(found === 'configured' ? 'agents.mcp.stateConfigured' : 'agents.mcp.stateSigningIn')}</span>;
   };
@@ -356,7 +375,18 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     return null;
   };
 
+  /** 기기마다 로그인하는 도구(rcms 등)가 하나라도 있나 — 없으면 어디서 도는지는 도구와 상관없는 이야기다. */
+  const anyOnDevice = !Array.isArray(registry) || registry.length === 0 || registry.some((r) => serverLogin(r.name) === null);
+  /** 기기마다 로그인하는 도구 — 서버 로그인이 있는 서버에서, 로그인이 있는 도구로 확인된 것만. */
+  const loginPerDevice = (n: string) => {
+    if (!logins.view || isServerLoginTool(n)) return false;
+    const here = where.kind === 'here' ? definedHere(n) : null;
+    if (here) return here.transport !== 'stdio' && !!here.auth;
+    const st = where.kind === 'remote' ? remoteState(n) : null;
+    return st?.kind === 'defined' && st.entry.transport !== 'stdio' && !!st.entry.auth;
+  };
   const head = (() => {
+    if (!anyOnDevice) return null;
     if (where.kind === 'here') return { text: t('agents.mcp.where.here'), remote: false };
     if (where.kind === 'remote') return { text: t('agents.mcp.where.remote', { host: where.name }), remote: true };
     if (where.kind === 'none') return { text: t('agents.mcp.where.none'), remote: false };
@@ -367,7 +397,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
     <div className="mt-3" data-testid="agent-mcp-servers">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-meta text-fg-muted">
-          {t('agents.scope.mcp')}
+          <span className="font-medium">{t('agents.mcp.titleOf', { name: agent.displayName || agent.handle })}</span>
           {head && (
             <span data-testid="agent-mcp-where">
               {' · '}<span className="text-fg-subtle">{head.text}</span>
@@ -391,17 +421,17 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
         <p className="mt-1 text-meta text-fg-subtle">{t('agents.mcp.none')}</p>
       )}
       {Array.isArray(registry) && registry.length > 0 && (
-        <ul className="mt-1 flex flex-col gap-1">
+        <ul className="mt-1 flex flex-col divide-y divide-border">
           {registry.map((row) => {
             const on = mcpServers.includes(row.name);
             return (
-              <li key={row.name} className="flex flex-wrap items-center gap-2 text-meta" data-testid={`agent-mcp-row-${row.name}`}>
-                <label className="flex items-center gap-1 text-fg">
-                  <input type="checkbox" className="app-check" aria-label={row.name} checked={on} disabled={off} onChange={() => toggle(row.name, on)} />
+              <li key={row.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-meta" data-testid={`agent-mcp-row-${row.name}`}>
+                <label className="flex min-w-32 items-center gap-2 text-body text-fg">
+                  <Switch ariaLabel={row.name} checked={on} disabled={off} onChange={() => toggle(row.name, on)} />
                   {row.name}
                 </label>
-                <span className="text-fg-subtle">{t(`mcpServers.kind.${row.credentialKind}`)}</span>
                 {status(row, on)}
+                {loginPerDevice(row.name) && <Tag>{t('mcpLogin.onDevice.tag')}</Tag>}
               </li>
             );
           })}
@@ -413,7 +443,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
           ...(byServer.length > 0 ? [t('agents.mcp.serverLoginHint')] : []),
         ].join(' ')}
       </p>}
-      {where.kind === 'none' && <p className="mt-2 text-meta text-fg-subtle">{t('agents.mcp.unassignedHint')}</p>}
+      {where.kind === 'none' && anyOnDevice && <p className="mt-2 text-meta text-fg-subtle">{t('agents.mcp.unassignedHint')}</p>}
 
       {adding && Array.isArray(registry) && (
         <McpServerDialog mode={{ kind: 'add' }} registry={registry} canEdit={canEdit}
@@ -445,7 +475,7 @@ export function AgentMcpSection({ agent, disabled, onUpdated, onOpenSection }: {
       {warn && <p role="status" className="mt-2 text-meta text-warning" data-testid="agent-mcp-warn">{warn}</p>}
       {notice && (
         <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-meta text-fg-muted" data-testid="agent-mcp-notice">
-          <span>{notice}</span>
+          <span><span aria-hidden="true" className="font-semibold text-state-active">✓ </span>{notice}</span>
           {/* 러너 config 는 기동 때 만든다 — 지금 쓰려면 갈아 띄운다(#869 `agent.restart`). 멈춰 둔 에이전트는 되살리지 않는다. */}
           {!agent.stopRequestedAt && !restarted && (
             <button className="rounded-row border border-border px-2 py-0.5 font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"

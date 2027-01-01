@@ -137,6 +137,20 @@ describe('연동 — 원격 operator 칸', () => {
     expect(screen.getByTestId('mcp-server-local-slack')).toBe(before);
   });
 
+  it('더한 기기에서 도는 에이전트도 그 기기의 수에 든다 — 기본 기기가 없으면 세지 않는다', async () => {
+    const on = { status: { turns: { running: 0, max: null }, mcp: [{ name: 'slack', defined: true, source: 'operator' as const, transport: 'http' as const, oauth: true, auth: 'ok' as const }], receivedAt: '' } };
+    const extra = [{ operatorId: 'op-vm', version: '1' }];
+    setup({
+      local: [slackLocal({ state: 'ok' })], operators: [op('op-mac', 'mac'), op('op-vm', 'dev-vm-01', on)],
+      agents: [{ ...ag('a', 'alpha', 'op-mac', ['slack']), runnerDevices: extra }, { ...ag('b', 'beta', 'op-mac', ['slack']), assignment: null, runnerDevices: extra }],
+    });
+    render(<McpServersSection />);
+    await openOthers('slack');
+    const cell = screen.getByTestId('mcp-cell-slack-op-vm');
+    await waitFor(() => expect(cell.textContent).toContain('에이전트 1'));
+    expect(screen.getByTestId('mcp-cell-slack-local').textContent).toContain('에이전트 1');
+  });
+
   it('내가 주인인 원격 operator 만 칸이 된다 — 남의 것·거둔 것·이 맥은 원격 칸이 아니다', async () => {
     setup({
       local: [slackLocal({ state: 'ok' })],

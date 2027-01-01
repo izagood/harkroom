@@ -385,4 +385,23 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     expect(screen.queryByTestId('agent-extra-device-refused-why')).toBeNull();
     expect(screen.queryByTestId('agent-extra-device-missing-mcp')).toBeNull();
   });
+
+  it('⋯ 에서 기본 기기를 바꾸고 푼다 — 기본 기기가 있을 때만 목록이 그것까지 보인다고 알린다', async () => {
+    setController({ listAllowedOperators: vi.fn(async () => ({ allowed: [row(A), row(B)], mode: 'on' })) } as unknown as Controller);
+    const onMakeBase = vi.fn(async () => true); const onUnassign = vi.fn(); const onListed = vi.fn();
+    const ui = (base: string | null) => <ExtraDevicesSection agentId="ag" assignedOperatorId={base} operators={OPS} isAdmin myId={ME} onMakeBase={onMakeBase} onUnassign={onUnassign} onListed={onListed} />;
+    const { rerender } = render(ui(A));
+    await screen.findByTestId('agent-extra-devices');
+    expect(onListed).toHaveBeenLastCalledWith(true);
+    const menus = screen.getAllByRole('button', { name: /메뉴$/ });
+    fireEvent.click(menus[0]!);
+    expect(screen.queryByText('기본 기기로 바꾸기')).toBeNull();
+    fireEvent.click(screen.getByText('배정 풀기'));
+    expect(onUnassign).toHaveBeenCalledOnce();
+    fireEvent.click(menus[1]!);
+    fireEvent.click(screen.getByText('기본 기기로 바꾸기'));
+    await waitFor(() => expect(onMakeBase).toHaveBeenCalledWith(B));
+    rerender(ui(null));
+    await waitFor(() => expect(onListed).toHaveBeenLastCalledWith(false));
+  });
 });

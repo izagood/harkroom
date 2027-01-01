@@ -22,7 +22,7 @@ const EMPTY: McpLoginsView = { logins: [], uses: [], cleared: [], revokes: [] };
 
 let log: string[];
 let view: McpLoginsView;
-function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView>; ui?: JSX.Element; use?: (on: boolean) => Promise<void>; finish?: () => Promise<void>; local?: unknown[] | (() => unknown[]) } = {}) {
+function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Promise<string>; mcpLogins?: () => Promise<McpLoginsView>; ui?: JSX.Element; use?: (on: boolean) => Promise<void>; finish?: () => Promise<void>; local?: unknown[] | (() => unknown[]); agents?: () => Promise<unknown[]>; updateAgent?: (id: string, patch: unknown) => Promise<unknown> } = {}) {
   log = [];
   const ops = over.ops ?? [op('mac', true), op('mini', false)];
   const api = {
@@ -34,7 +34,8 @@ function world(over: { ops?: OperatorView[]; authUrl?: string; wait?: () => Prom
   };
   setController({
     api, mcpServers: async () => [{ name: 'slack', credentialKind: 'personal', createdBy: null, createdAt: '' }, { name: 'rcms', credentialKind: 'personal', createdBy: null, createdAt: '' }],
-    operators: async () => ops, listAgents: async () => [{ id: 'a1', handle: 'dev', displayName: 'dev', ownerAccountId: 'me', mcpServers: ['slack'] }, { id: 'a2', handle: 'other', displayName: 'other', ownerAccountId: 'you', mcpServers: ['slack'] }],
+    operators: async () => ops, listAgents: over.agents ?? (async () => [{ id: 'a1', handle: 'dev', displayName: 'dev', ownerAccountId: 'me', mcpServers: ['slack'] }, { id: 'a2', handle: 'other', displayName: 'other', ownerAccountId: 'you', mcpServers: ['slack'] }]),
+    ...(over.updateAgent ? { updateAgent: over.updateAgent } : {}),
   } as unknown as Controller);
   (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
@@ -214,8 +215,9 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect(screen.getByTestId('agent-mcp-auth-start-slack')).toBeTruthy();
     expect(screen.getByTestId('mcp-login-connect-slack')).toBeTruthy();
     // 기기 로그인으로 잘 쓰고 있을 수 있다 — 고장처럼 말하지 않는다.
-    expect((await row()).textContent).toContain('서버 로그인 안 씀');
-    expect((await row()).textContent).not.toMatch(/아직 연결 안 함|쓰는 에이전트/);
+    expect((await row()).textContent).toContain('기기마다 로그인해 쓰는 중');
+    expect((await row()).textContent).not.toContain('아직 연결 안 함');
+    expect(screen.getByTestId('mcp-login-move').textContent).toContain('이제 기기마다 로그인하지 않아도 된다');
     cleanup();
     view = { ...EMPTY, logins: [login('ok')], uses: ['slack'] };
     world({ local, ops: [] });
@@ -332,7 +334,7 @@ describe('서버가 맡는 MCP 로그인', () => {
     show({ logins: [login('ok')], reenable: [{ provider: 'slack', agentId: 'a1' }] });
     expect((await screen.findByTestId('agent-mcp-reenable-slack')).textContent).toBe('△ 껐다가 다시 켜야 쓸 수 있다');
     show({ logins: [login('relogin')] });
-    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕ 다시 로그인 필요');
+    expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('✕다시 로그인 필요');
     expect(screen.getByTestId('agent-mcp-link-slack')).toBeTruthy();
     show({});
     expect((await screen.findByTestId('agent-mcp-auth-slack')).textContent).toBe('! 로그인 필요');
@@ -355,5 +357,100 @@ describe('서버가 맡는 MCP 로그인', () => {
     await waitFor(async () => expect(await hint()).toMatch(/그 기기에서 고친다\. 서버 로그인을 쓰는 도구는/));
     show(['rcms']);
     await waitFor(async () => expect(await hint()).toMatch(/그 기기에서 고친다\.$/));
+  });
+
+  describe('처음 연결한 뒤 쓸 에이전트 고르기', () => {
+    const mine = (id: string, over: object = {}) => ({ id, handle: id, displayName: id, ownerAccountId: 'me', credentialScope: 'personal', mcpServers: ['rcms'], ...over });
+    const admin = () => useActiveStore.setState({ me: { ...acc('me', 'me'), capabilities: ['agent.privileged'] } } as never);
+
+    it('켠 것은 체크된 채로 고르게 하고, 저장할 때의 도구 목록에서 이 도구만 바꾼다. 좁아지는 에이전트에는 그렇게 적는다', async () => {
+      admin();
+      const agents = [mine('a1'), mine('a2', { credentialScope: 'none' }), mine('a3', { mcpServers: ['slack', 'rcms'] }), mine('x', { ownerAccountId: 'you' })];
+      const updateAgent = vi.fn(async () => ({}));
+      world({ ops: [], agents: async () => structuredClone(agents), updateAgent });
+      await connect();
+      const box = await screen.findByTestId('mcp-login-pick-slack');
+      const checks = [...box.querySelectorAll('label')].map((l) => l.textContent);
+      expect(checks).toEqual(['a1', 'a2 · 켜면 나만 부를 수 있다', 'a3']);
+      // 화면을 연 뒤 다른 곳에서 켠 도구를 지우지 않는다.
+      agents[0]!.mcpServers = ['rcms', 'jira'];
+      for (const c of box.querySelectorAll('input')) fireEvent.click(c);
+      fireEvent.click(screen.getByTestId('mcp-login-pick-save-slack'));
+      await waitFor(() => expect(screen.queryByTestId('mcp-login-pick-slack')).toBeNull());
+      expect(updateAgent.mock.calls).toEqual([
+        ['a1', { mcpServers: ['rcms', 'jira', 'slack'] }],
+        ['a2', { mcpServers: ['rcms', 'slack'], credentialScope: 'personal', invokeScope: 'owner' }],
+        ['a3', { mcpServers: ['rcms'] }],
+      ]);
+    });
+
+    it('고른 뒤 좁아지는 조건이 바뀌었으면 켜지 않고 이름을 댄다', async () => {
+      admin();
+      const agents = [mine('a1')];
+      const updateAgent = vi.fn(async () => ({}));
+      world({ ops: [], agents: async () => structuredClone(agents), updateAgent });
+      await connect();
+      fireEvent.click((await screen.findByTestId('mcp-login-pick-slack')).querySelector('input')!);
+      agents[0]!.credentialScope = 'none';
+      fireEvent.click(screen.getByTestId('mcp-login-pick-save-slack'));
+      expect((await screen.findByRole('alert')).textContent).toContain('a1');
+      expect(updateAgent).not.toHaveBeenCalled();
+    });
+
+    it('옮겨 오기거나 바꿀 권한이 없으면 묻지 않는다', async () => {
+      admin();
+      world({ ops: [], agents: async () => [mine('a1', { mcpServers: ['slack'] }), mine('a2')], local: [{ name: 'slack', source: 'operator', transport: 'http', target: 'https://mcp.slack.com/mcp', args: [], envKeys: [], headerKeys: [], oauth: true, auth: { state: 'ok' } }] });
+      await screen.findByText('한 번 로그인해서 옮기기');
+      await connect();
+      await waitFor(async () => expect((await row()).dataset.state).toBe('ok'));
+      expect(screen.queryByTestId('mcp-login-pick-slack')).toBeNull();
+      expect(screen.getByTestId('mcp-login-agents-slack').textContent).toBe('쓰는 에이전트 1a1');
+      cleanup(); view = structuredClone(EMPTY);
+      useActiveStore.setState({ me: { ...acc('me', 'me'), capabilities: [] } } as never);
+      world({ ops: [], agents: async () => [mine('a1')] });
+      await connect();
+      expect((await screen.findByTestId('mcp-login-no-agents-slack')).textContent).toContain('아직 쓰는 에이전트가 없다');
+      expect(screen.queryByTestId('mcp-login-pick-slack')).toBeNull();
+    });
+  });
+
+  it('기기에서 쓰던 도구는 「옮기기」이고, 상태를 모르는 기기가 있으면 기기 로그인이 지워진다는 말을 빼지 않는다', async () => {
+    const button = async () => (await screen.findByTestId('mcp-login-connect-slack')).textContent;
+    world({ ops: [], local: [{ name: 'slack', source: 'operator', transport: 'http', target: 'https://mcp.slack.com/mcp', args: [], envKeys: [], headerKeys: [], oauth: true, auth: { state: 'ok' } }] });
+    await waitFor(async () => expect(await button()).toBe('한 번 로그인해서 옮기기'));
+    cleanup();
+    world({ ops: [] });
+    await waitFor(async () => expect((await row()).textContent).toContain('한 번 로그인하면 모든 내 기기에서 쓴다'));
+    expect(await button()).toBe('연결');
+    cleanup();
+    world({ ops: [op('mini', false)] });
+    await waitFor(async () => expect((await row()).textContent).toContain('모든 내 기기에서 slack 로그인을 지우고'));
+  });
+
+  it('에이전트 설정: 서버 로그인 도구만 있으면 기기 이야기를 하지 않고, 꺼 둔 도구는 꺼짐뿐이다', async () => {
+    view = { ...EMPTY, uses: ['slack', 'rcms'], logins: [login('ok')] };
+    const agent = { id: 'a1', handle: 'dev', displayName: '릴리스 도우미', ownerAccountId: 'me', credentialScope: 'personal', mcpServers: [], assignment: { operatorId: 'mini' } } as unknown as AgentView;
+    world({ ui: <AgentMcpSection agent={agent} onUpdated={() => {}} onOpenSection={() => {}} /> });
+    await waitFor(() => expect(screen.getByTestId('agent-mcp-off-slack').textContent).toBe('꺼짐'));
+    expect(screen.getByTestId('agent-mcp-servers').textContent).toContain('릴리스 도우미의 외부 도구');
+    // rcms 는 기기에서 로그인하는 도구라 어디서 도는지가 남는다.
+    expect(await screen.findByTestId('agent-mcp-where')).toBeTruthy();
+  });
+
+  it('기기에서 로그인하는 도구는 어느 기기에서 붙는지 말하고, 손볼 기기가 있으면 그 상태가 먼저다', async () => {
+    view = { ...EMPTY, uses: ['slack'], logins: [login('ok')] };
+    const rcms = (auth: unknown) => [{ name: 'rcms', source: 'operator', transport: 'http', target: 'https://rcms.example.com', args: [], envKeys: [], headerKeys: [], oauth: true, auth }];
+    world({ ops: [], local: rcms({ state: 'ok' }) });
+    expect((await screen.findByTestId('mcp-device-login-rcms')).textContent).toContain('이 맥에서 일할 때만 붙고');
+    expect(screen.getByTestId('mcp-server-rcms').textContent).toMatch(/연결됨.*로그인한 기기에서만/);
+    cleanup();
+    world({ ops: [], local: rcms({ state: 'expired' }) });
+    expect((await screen.findByTestId('mcp-device-login-rcms')).textContent).toContain('로그인도 그 기기에서 한다');
+    expect(screen.getByTestId('mcp-server-rcms').textContent).toContain('다시 로그인 필요');
+    // 로그인이 없는 도구(명령)에는 로그인 이야기를 하지 않는다.
+    cleanup();
+    world({ ops: [], local: [{ ...rcms(undefined)[0], transport: 'stdio' }] });
+    await screen.findByTestId('mcp-server-local-rcms');
+    expect(screen.queryByTestId('mcp-device-login-rcms')).toBeNull();
   });
 });
