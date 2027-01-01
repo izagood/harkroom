@@ -57,6 +57,8 @@ pub struct GrokPrep {
     pub mcp_config_path: PathBuf,
     /// `auth.json` 원본이 있는 폴더. lane 이면 쓰지 않는다.
     pub login_dir: PathBuf,
+    /// 러너가 물려받은 PATH 와 사람 홈 — 띄울 `grok` 의 판을 물을 때 쓴다.
+    pub base_path: Option<String>,
     /// 사람 홈 — 그 안의 `.grok` 은 프로젝트 설정이 아니다.
     pub user_home: PathBuf,
 }
@@ -227,7 +229,35 @@ fn trust_rows(workspace: &Path) -> std::io::Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// 못 쓰는 판일 때 사람이 보는 문장.
+pub const GROK_VERSION_REFUSED: &str = "이 기기에 grok 2.0.31 이 없거나 판을 읽지 못해 턴을 띄우지 않았다 — 설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다.";
+
+/// `grok --version` 출력으로 막을지 정한다. 못 읽은 것도 막는다 — 모르는 판에서는 이 모듈의 설정이 듣는지 알 수 없다.
+fn version_gate(raw: Option<&str>) -> Result<(), String> {
+    if raw.is_some_and(harkroom_accounts::grok_version_supported) {
+        Ok(())
+    } else {
+        Err(GROK_VERSION_REFUSED.into())
+    }
+}
+
 impl GrokPrep {
+    /// 띄울 `grok` 이 [`harkroom_accounts::GROK_VERSION`] 인가. 턴마다 묻는다 — 판은 러너 모르게 바뀐다.
+    pub fn check_version(&self) -> Result<(), String> {
+        let raw = crate::lane_version::read_harness_version(
+            crate::adapter::AgentHarness::Grok,
+            self.base_path.as_deref(),
+            &self.user_home,
+            None,
+            None,
+            None,
+        );
+        if raw.is_none() {
+            eprintln!("grok 의 판을 읽지 못했다");
+        }
+        version_gate(raw.as_deref())
+    }
+
     /// 풀 계정 하나의 홈. 계정 폴더는 [`crate::pool_login::verify_pool_login`] 을 지나야 한다.
     pub fn for_pool_account(
         &self,

@@ -499,6 +499,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 .grok
                 .as_ref()
                 .ok_or_else(|| "grok 홈이 없다".to_string())?;
+            base.check_version()?;
             let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
                 Some((pool, a)) => base
                     .for_pool_account(&pool, &a.name, &a.config_dir)

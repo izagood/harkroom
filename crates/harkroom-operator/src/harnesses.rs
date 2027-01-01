@@ -87,6 +87,9 @@ pub fn detect_harnesses(
         if !installed && let Some(rel) = fallback_bin_dir(harness) {
             installed = bin_in(&[home.join(rel)], bin, exists);
         }
+        if !installed && harness == "grok" {
+            installed = bin_in(&[home.join(harkroom_accounts::GROK_BIN_DIR)], bin, exists);
+        }
         let cred = credential_file(harness, env, home);
         let logged_in = if harness == "pi" {
             // `{}` 만 있는 auth.json 은 로그인 전이다. models.json(API 키 설정)은 있음만 본다.
@@ -191,6 +194,9 @@ mod tests {
         assert_eq!(v["kilo"], json!({"installed": true, "loggedIn": false}));
         assert_eq!(v["pi"], json!({"installed": false, "loggedIn": true}));
         assert_eq!(v["omp"], json!({"installed": true, "loggedIn": true}));
+        // 하크룸이 전용 폴더에 받은 grok 도 설치된 것이다.
+        let v = run(None, &[], &["/h/.harkroom-agent/tools/grok/bin/grok"]);
+        assert_eq!(v["grok"]["installed"], json!(true));
     }
 
     #[test]
