@@ -130,12 +130,13 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
   const listed = [...rows.filter((g) => !g.hidden), ...rows.filter((g) => g.hidden).sort((a, b) => until(a) - until(b) || 0)];
   return (
     // 규칙이 길어 좁은 폭에서는 표가 무너진다(시안 ④) — 줄마다 카드로 쌓고, 넓으면 같은 칸이 줄 맞춰 선다.
-    <ul className="mt-1 divide-y divide-border rounded-row border border-border text-meta" data-testid="agent-tool-allows">
+    // 칸은 목록 전체가 한 grid 이고 줄은 subgrid 다 — 줄마다 grid 를 두면 버튼이 더 있는 줄만 나머지 칸이 밀린다.
+    <ul className="mt-1 grid grid-cols-1 gap-x-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] divide-y divide-border rounded-row border border-border text-meta" data-testid="agent-tool-allows">
       {listed.map((g) => {
         // 못 보는 채널의 줄 — 서버가 명령·채널·누른 사람을 싣지 않는다. 남은 것은 기한과 거두기뿐이다.
         if (g.hidden) {
           return (
-            <li key={g.id} data-testid={`agent-tool-allow-hidden-${g.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 text-fg">
+            <li key={g.id} data-testid={`agent-tool-allow-hidden-${g.id}`} className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 text-fg">
               <span className="min-w-0 flex-1">{t('toolAllow.for.hidden')}</span>
               <span className="text-fg-subtle">{g.expiresAt === null ? t('agents.grants.noExpiry') : (<>
                 {t('agents.grants.expiresOn', { when: new Date(g.expiresAt).toLocaleDateString(locale) })}
@@ -167,7 +168,7 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
         const dead = !expired && g.placeState === 'closed';
         const canRenew = canGrant && short && !placeMatters(g) && (whose === null || whose === 'mine');
         return (
-          <li key={g.id ?? g.scope} className={`grid grid-cols-1 gap-x-3 gap-y-1 px-2 py-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'} ${dead ? 'bg-surface-sunken' : ''}`}
+          <li key={g.id ?? g.scope} className={`col-span-full grid grid-cols-subgrid gap-y-1 px-2 py-1 sm:items-start ${expired ? 'text-fg-subtle' : 'text-fg'} ${dead ? 'bg-surface-sunken' : ''}`}
             data-testid={`agent-tool-allow-${rule}`} data-expired={expired || undefined}>
             <span className="min-w-0 break-all">
               <span className={`font-mono ${dead ? 'line-through' : ''}`}>{rule}</span>
@@ -200,7 +201,7 @@ export function ToolAllowList({ rows, canGrant, canRevoke, off, onRenew, onRevok
                 <span className="mt-0.5 block text-warning" data-testid={`tool-allow-uncapped-${rule}`}>{t(canRenew ? 'toolAllow.uncappedWarning' : 'toolAllow.uncappedRevoke')}</span>
               )}
               {looksCardGranted(g) && (
-                <span className="ml-2 rounded-row bg-accent-surface px-1 text-accent-text" data-testid={`tool-allow-card-${rule}`}>{t('toolAllow.viaCard')}</span>
+                <span className="ml-2 whitespace-nowrap rounded-row bg-accent-surface px-1 text-accent-text" data-testid={`tool-allow-card-${rule}`}>{t('toolAllow.viaCard')}</span>
               )}
             </span>
             <span className="flex gap-2 sm:justify-end">
