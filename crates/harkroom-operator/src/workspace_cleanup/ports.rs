@@ -46,7 +46,7 @@ pub struct GitPorts {
 }
 
 impl GitPorts {
-    /// 지우는 호출. 읽기는 [`ScanDeps::read`] 다.
+    /// 샌드박스를 쓰지 않는 기기에서 지우는 호출. 읽기는 [`ScanDeps::read`] 다.
     fn git(&self, a: &[&str]) -> crate::local_merge::ExecResult {
         (self.deps.exec)(
             &self.deps.git_path,
@@ -191,6 +191,14 @@ impl CleanupPorts for GitPorts {
             eprintln!("작업 폴더 청소: 지우지 않는다({why}) — {}", item.path);
             return Err(why);
         }
+        // 브랜치는 끝이 검사한 커밋 그대로일 때만 지운다(`update-ref -d <ref> <old>` 는 값이 다르면 거절한다).
+        let branch = item
+            .branch
+            .as_deref()
+            .filter(|b| branch_ok(b) && sha_ok(head));
+        if (self.deps.boxed)() {
+            return super::scan::remove_in_box(repo, &item.path, branch, head);
+        }
         // --force 없이: 변경이 있으면 git 이 거절한다.
         let r = self.git(&["-C", repo, "worktree", "remove", &item.path]);
         if r.code != 0 {
@@ -201,10 +209,7 @@ impl CleanupPorts for GitPorts {
                 e.to_string()
             });
         }
-        // 브랜치는 끝이 검사한 커밋 그대로일 때만 지운다(`update-ref -d <ref> <old>` 는 값이 다르면 거절한다).
-        if let Some(b) = item.branch.as_deref().filter(|b| branch_ok(b))
-            && sha_ok(head)
-        {
+        if let Some(b) = branch {
             let r = format!("refs/heads/{b}");
             let _ = self.git(&["-C", repo, "update-ref", "-d", &r, head]);
         }
