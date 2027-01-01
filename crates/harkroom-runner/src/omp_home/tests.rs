@@ -126,6 +126,82 @@ fn ensure_thread_git_inits_and_copies_shared_files_0600() {
     );
 }
 
+/// `.git` 자리에 이미 있는 것은 덮지 않는다. 진짜 폴더면 그대로 쓰고 아니면 띄우지 않는다.
+#[test]
+fn whatever_sits_at_the_git_dir_is_never_replaced() {
+    let root = tmpdir();
+    let home = root.0.join("omp-home");
+    ensure_omp_home(&home, &Map::new()).unwrap();
+    let ensure = |key: &str| ensure_omp_thread(&home, key, path_env().as_deref());
+    let cwd = |key: &str| {
+        let d = omp_thread_dirs(&home, key).cwd;
+        fs::create_dir_all(&d).unwrap();
+        d
+    };
+
+    let d = cwd("file");
+    fs::write(d.join(".git"), "mine").unwrap();
+    assert!(matches!(ensure("file"), Err(OmpHomeError::GitInit { .. })));
+    assert_eq!(fs::read_to_string(d.join(".git")).unwrap(), "mine");
+
+    for (key, inside) in [("empty", false), ("full", true)] {
+        let d = cwd(key).join(".git");
+        fs::create_dir(&d).unwrap();
+        if inside {
+            fs::write(d.join("mine"), "x").unwrap();
+        }
+        ensure(key).unwrap();
+        assert_eq!(list_names(&d).len(), usize::from(inside), "{key}");
+    }
+
+    #[cfg(unix)]
+    for (key, to) in [("link", root.0.clone()), ("dangling", root.0.join("none"))] {
+        let at = cwd(key).join(".git");
+        std::os::unix::fs::symlink(&to, &at).unwrap();
+        assert!(matches!(ensure(key), Err(OmpHomeError::GitInit { .. })));
+        assert_eq!(fs::read_link(&at).unwrap(), to);
+        assert!(!root.0.join("none").exists());
+    }
+
+    // 새로 만든 것은 옮겨지고, 만들던 폴더는 남지 않는다.
+    let t = ensure("new").unwrap();
+    assert!(t.cwd.join(".git").join("HEAD").is_file());
+    assert!(!t.cwd.join(".git").join("hooks").exists());
+    assert!(list_names(&home.join("init")).is_empty());
+}
+
+/// 확인과 옮기기 사이에 생긴 것도 덮지 않는다.
+#[test]
+fn moving_into_place_never_replaces() {
+    let root = tmpdir();
+    let (from, to) = (root.0.join("from"), root.0.join("to"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("a"), "new").unwrap();
+    let refused = || {
+        assert!(harkroom_os::privfs::rename_new(&from, &to).is_err());
+        assert!(from.join("a").exists());
+    };
+    fs::write(&to, "mine").unwrap();
+    refused();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "mine");
+    fs::remove_file(&to).unwrap();
+    fs::create_dir(&to).unwrap();
+    refused();
+    assert!(list_names(&to).is_empty());
+    fs::write(to.join("b"), "mine").unwrap();
+    refused();
+    assert_eq!(list_names(&to), ["b"]);
+    fs::remove_dir_all(&to).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.0.join("none"), &to).unwrap();
+        refused();
+        fs::remove_file(&to).unwrap();
+    }
+    harkroom_os::privfs::rename_new(&from, &to).unwrap();
+    assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "new");
+}
+
 // Windows 의 `Command` 는 자식 PATH 에 없어도 부모 PATH·System32 에서 `git` 을 찾는다 — 이 시험의 전제가 없다.
 #[cfg(unix)]
 #[test]

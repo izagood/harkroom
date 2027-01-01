@@ -165,6 +165,33 @@ pub fn check_owned_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `from` 을 `to` 로 옮긴다. `to` 에 무엇이든(빈 폴더·링크도) 있으면 덮지 않고 실패한다. 이 옮기기를 모르는 파일 시스템에서도 실패한다.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: 둘 다 NUL 로 끝나는 살아 있는 경로다.
+    #[cfg(target_os = "linux")]
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: 위와 같다.
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
