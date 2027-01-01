@@ -4921,6 +4921,9 @@ export const ko = {
   'system.credRoute.kindMiss': '{agentId}: 선호하는 {kind} 대신 「{to}」(으)로 돎 — 까닭: {why}',
   'credRoute.pickNamed': '「{name}」',
   'credRoute.pickUnnamed': '연결(지워짐)',
+  // 까닭 뒤에 붙는다 — 구독과 API 키 사이를 넘었을 때만.
+  'credRoute.crossed.api_key': ' · 구독에서 API 키로 넘어감',
+  'credRoute.crossed.subscription': ' · API 키에서 구독으로 넘어감',
   // 「꼭 이 연결로」 때문에 시작하지 않은 턴 — ✕ 는 거터에 그린다.
   'credRoute.stop': '{agent}: 이번 턴을 시작하지 않음 — 꼭 「{name}」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',
   'credRoute.stopUnnamed': '{agent}: 이번 턴을 시작하지 않음 — 꼭 정한 연결로만 돌기로 했는데 쓸 수 없음. 까닭: {why}. 다시 부르면 평소 순서대로 돎',

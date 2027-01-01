@@ -414,7 +414,7 @@ pub async fn issue(
             // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
             let harness = super::lease_pick::lease_harness(i.pick.as_deref()).map(str::to_owned);
             match i.pick.clone() {
-                Some(p) => super::lease_pick::after_commit(&turn, *p),
+                Some(p) => super::lease_pick::after_commit(&turn, *p).await,
                 None => super::lease_pick::lease_pick_off(&agent_id, &i.lease_id),
             }
             let mut lease = json!({

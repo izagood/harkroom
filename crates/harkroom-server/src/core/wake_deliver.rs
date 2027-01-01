@@ -363,6 +363,13 @@ pub async fn ack(pool: &PgPool, operator_id: &str, wake_id: &str) -> Result<u64,
         .rows_affected())
 }
 
+static KNOWN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 이 프로세스가 깨움을 보내지 못하는 것을 안다(권한 없음·확인 실패). 아직 확인하는 중이면 아니다.
+pub fn known_off() -> bool {
+    KNOWN_OFF.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// 이벤트가 당긴 훑기의 때(순수) — 기다리는 훑기는 많아야 하나다.
 #[derive(Debug, Default)]
 pub struct Hint {
@@ -416,10 +423,12 @@ pub fn spawn(write: PgPool, hub: OperatorHub, events: super::events::Hub, every:
             Ok(m) if m.is_empty() => {}
             // 꺼질 때도 한 줄은 남긴다.
             Ok(m) => {
+                KNOWN_OFF.store(true, std::sync::atomic::Ordering::SeqCst);
                 eprintln!("core: wake delivery off (missing {})", m.join(", "));
                 return;
             }
             Err(_) => {
+                KNOWN_OFF.store(true, std::sync::atomic::Ordering::SeqCst);
                 eprintln!("core: wake delivery off (privilege check failed)");
                 return;
             }

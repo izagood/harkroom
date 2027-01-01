@@ -37,7 +37,10 @@ async fn connect(base: &str, token: &str) -> Ws {
         .unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(req).await.unwrap().0
+    let (ws, answer) = tokio_tungstenite::connect_async(req).await.unwrap();
+    // 오퍼레이터는 이 표시로 서버가 풀 러너를 깨울 줄 아는지 안다.
+    assert_eq!(answer.headers()[harkroom_proto::POOL_WAKE_HEADER], "1");
+    ws
 }
 
 /// 닫기 코드가 올 때까지 읽는다(그 사이 오는 프레임은 버린다).

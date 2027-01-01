@@ -1286,6 +1286,17 @@ impl OperatorHub {
             .any(|e| e.wake_frames && e.pool_agents.contains(agent_id))
     }
 
+    /// 그 기기가 마지막 박동에서 동시 턴 상한까지 찼다고 알렸는가. 박동이 없거나 상한이 없으면 아니다.
+    pub fn turns_full(&self, operator_id: &str) -> bool {
+        let s = self.lock();
+        let Some(status) = s.live.get(operator_id).and_then(|e| e.status.as_ref()) else {
+            return false;
+        };
+        let max = status["turns"]["max"].as_u64().filter(|n| *n != 0);
+        let running = status["turns"]["running"].as_u64().unwrap_or(0);
+        max.is_some_and(|m| running >= m)
+    }
+
     pub fn is_online(&self, operator_id: &str) -> bool {
         self.lock().live.contains_key(operator_id)
     }

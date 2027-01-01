@@ -431,6 +431,7 @@ TESTS=(
   turn_settle
   turn_cancel
   cancel_requester
+  terminal_boot
   health
   scheduled
   stale

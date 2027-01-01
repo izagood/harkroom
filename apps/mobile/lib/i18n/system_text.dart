@@ -354,6 +354,19 @@ String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, String
   return t.credRouteStop(agent, name, why);
 }
 
+/// 구독과 API 키 사이를 넘었으면 까닭 뒤에 붙일 말(데스크톱 `crossedText` 와 같다). 넘지 않았거나 모르면(칸 없음) 빈 글자,
+/// 재료가 틀리면 `null`.
+String? _crossedText(Map route, Strings t) {
+  if (!route.containsKey('crossed')) return '';
+  final c = route['crossed'];
+  if (c is! Map) return null;
+  return switch ((c['from'], c['to'])) {
+    ('subscription', 'api_key') => t.credRouteCrossedToApiKey,
+    ('api_key', 'subscription') => t.credRouteCrossedToSubscription,
+    _ => null,
+  };
+}
+
 /// 자격 길 줄의 문장 재료(데스크톱 `credRouteArgs` 와 같은 검사). 하나라도 틀리면 `null` — 본문으로 물러난다.
 Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
   final route = credRouteOf(m);
@@ -390,11 +403,12 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
     case 'turn_miss':
       final from = r['from'];
       final why = _pickWhy(r['miss'], r['model'], t);
-      if (from is! Map || why == null) return null;
+      final crossed = _crossedText(r, t);
+      if (from is! Map || why == null || crossed == null) return null;
       // 지정한 뒤 지워진 연결은 이름이 없다.
       final name = _routeText(from['name']);
       if (from['name'] != null && name == null) return null;
-      return {'from': name == null ? t.credRoutePickUnnamed : t.credRoutePickNamed(name), 'to': toName, 'why': why};
+      return {'from': name == null ? t.credRoutePickUnnamed : t.credRoutePickNamed(name), 'to': toName, 'why': why + crossed};
     case 'kind_miss':
       final kind = switch (r['prefKind']) {
         'api_key' => t.prefKindApiKey,
@@ -405,7 +419,8 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
       final why = r['miss'] == 'not_listed'
           ? t.credRouteWhy['pick.kindNotListed']?.replaceFirst('{kind}', kind)
           : _pickWhy(r['miss'], r['model'], t);
-      return why == null ? null : {'kind': kind, 'to': toName, 'why': why};
+      final crossed = _crossedText(r, t);
+      return why == null || crossed == null ? null : {'kind': kind, 'to': toName, 'why': why + crossed};
   }
   return null;
 }
