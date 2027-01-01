@@ -368,6 +368,20 @@ fn the_same_folder_is_handed_out_one_at_a_time() {
     });
 }
 
+/// 푼 잠금은 그때 막 띄운 자식이 같은 파일을 아직 열고 있어도 풀린다. `try_clone` 은 자식이 물려받은 것과 같은 꼴이다.
+#[test]
+fn a_released_lock_is_free_even_if_a_child_still_has_the_file_open() {
+    let f = fx("inherited");
+    f.folder(&f.src, true).unwrap();
+    let left = f.beside(PARTIAL);
+    fs::create_dir_all(&left).unwrap();
+    let one = lock_records(&f.dir).unwrap();
+    let _child = one.try_clone().unwrap();
+    drop(one);
+    crate::clone_cleanup::sweep(f.dir.parent().unwrap());
+    assert!(!left.exists());
+}
+
 /// 만들다 만 폴더는 그 스레드의 턴이 다시 오지 않아도 치워진다. 지금 만드는 중인 것과 비슷한 이름은 둔다.
 #[test]
 fn unfinished_clones_are_swept_unless_someone_is_making_them() {

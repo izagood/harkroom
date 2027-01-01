@@ -89,15 +89,28 @@ describe('에이전트 배정', () => {
     expect(line()).toContain('gpu-box');
   });
 
-  it('배정이 있으면 어느 오퍼레이터인지 보이고, 해제는 unassignAgent 에 닿는다', async () => {
+  it('배정이 있으면 어느 오퍼레이터인지 보이고, 비우기는 더한 기기도 지워질 수 있다고 물은 뒤에만 unassignAgent 에 닿는다', async () => {
     const a = agent({ assignment: { agentId: AGENT_ID, operatorId: 'op-2', assignedBy: ME_ID, assignedAt: '2026-09-21T00:00:00Z' } });
     const c = setup(a, [op('op-1', 'alice-mbp'), op('op-2', 'gpu-box')]);
     render(<AgentsSettings />);
     (await screen.findByRole('button', { name: /alpha/ })).click();
     fireEvent.click(await screen.findByTestId('agent-tab-run'));
     await waitFor(() => expect(screen.getByTestId('agent-assignment-current').textContent).toContain('gpu-box'));
-    fireEvent.click(screen.getByRole('button', { name: '배정 풀기' }));
-    await waitFor(() => expect(c.unassignAgent).toHaveBeenCalledWith(AGENT_ID));
+    const open = () => { fireEvent.click(screen.getByRole('button', { name: '기본 기기 비우기' })); return screen.getByRole('dialog'); };
+    const ask = open();
+    expect(ask.textContent).toContain('더한 기기가 있으면 목록에서 모두 함께 빠져');
+    fireEvent.click(within(ask).getByRole('button', { name: '취소' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(c.unassignAgent).not.toHaveBeenCalled();
+    // 실패하면 창을 닫지 않고 그 안에 까닭을 적는다.
+    c.unassignAgent.mockRejectedValueOnce(new Error('offline'));
+    const again = open();
+    fireEvent.click(within(again).getByRole('button', { name: '기본 기기 비우기' }));
+    await waitFor(() => expect(again.textContent).toContain('배정을 저장하지 못했다'));
+    fireEvent.click(within(again).getByRole('button', { name: '기본 기기 비우기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(c.unassignAgent).toHaveBeenLastCalledWith(AGENT_ID);
+    expect(screen.getByTestId('agent-assignment-current').textContent).toContain('돌릴 기기 없음');
   });
 
   it('등록된 기기가 없으면 고르개 대신 등록하는 메뉴를 말한다', async () => {

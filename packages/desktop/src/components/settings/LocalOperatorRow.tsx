@@ -13,7 +13,12 @@ import { errorText } from '../../lib/errorText';
 
 interface LocalState { registered: boolean; present: boolean; workingDir: string }
 
-export function LocalOperatorRow({ agentId, disabled }: { agentId: string; disabled?: boolean }) {
+export function LocalOperatorRow({ agentId, disabled, listed = false }: {
+  agentId: string;
+  disabled?: boolean;
+  /** 「도는 기기」 목록이 보인다 — 접힌 「돌릴 기기」 대신 그것을 가리킨다. */
+  listed?: boolean;
+}) {
   const t = useT();
   const available = hasOperatorLocalSurface();
   const baseUrl = getController().api?.baseUrl ?? null;
@@ -100,7 +105,7 @@ export function LocalOperatorRow({ agentId, disabled }: { agentId: string; disab
             </div>
           )}
           {notice && <p className="mt-1 text-meta text-fg-subtle" data-testid="agent-local-notice">{notice}</p>}
-          <p className="mt-1 text-meta text-fg-subtle">{t('agents.local.note')}</p>
+          <p className="mt-1 text-meta text-fg-subtle">{t(listed ? 'agents.local.noteListed' : 'agents.local.note')}</p>
         </>
       )}
     </div>

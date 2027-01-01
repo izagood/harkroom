@@ -286,6 +286,46 @@ fn turning_it_off_finishes_a_half_done_revoke_only() {
     }
 }
 
+/// 기록을 지우지 못하면 지울 때까지 다시 하고, 그동안은 막아 둔다 — 새로 한 로그인을 지우지 않게.
+#[test]
+fn a_half_done_revoke_is_retried_until_the_record_is_gone() {
+    for (tag, answer) in [
+        ("partly", Asked::Later { partly: true }),
+        ("done", Asked::Done(true)),
+    ] {
+        for off in [200, 404] {
+            let mut w = world(&format!("retry-{tag}{off}"), answer);
+            let store = w.dir.join("mcp-oauth.json");
+            let old = w.text("mcp-oauth.json");
+            // 공급자에 묻는 사이 파일이 못 읽게 된다.
+            let broken = store.clone();
+            w.m.revoke = Box::new(move |_, _| {
+                std::fs::write(&broken, "{broken").unwrap();
+                answer
+            });
+            w.say(200, &["slack"], &["slack"]);
+            w.m.tick();
+            w.say(off, &[], &[]);
+            for _ in 0..2 {
+                // 지우기만 실패할 때와 읽기부터 실패할 때.
+                assert_eq!(w.m.tick(), EVERY);
+                assert!(w.gate.holds("slack") && !w.gate.holds("jira"));
+                assert!(w.posts().is_empty());
+            }
+            std::fs::write(&store, &old).unwrap();
+            w.m.revoke = Box::new(move |_, _| answer);
+            w.m.tick();
+            assert!(!w.text("mcp-oauth.json").contains("OLD"));
+            assert_eq!(w.posts().len(), 1);
+            assert!(!w.gate.holds("slack"));
+            let fresh = json!({"slack": {"url": "u", "accessToken": "NEW", "status": "ok"}});
+            std::fs::write(&store, fresh.to_string()).unwrap();
+            w.m.tick();
+            assert!(w.text("mcp-oauth.json").contains("NEW"));
+        }
+    }
+}
+
 /// 깨진 목록 뒤에 쓴 파일은 아는 것만 담겼다고 적는다 — 다시 띄워도 나머지를 「맡지 않음」으로 읽지 않는다.
 #[test]
 fn a_list_written_after_a_broken_one_is_still_partial_when_read_again() {

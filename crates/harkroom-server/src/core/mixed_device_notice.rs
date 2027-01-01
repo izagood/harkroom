@@ -10,8 +10,9 @@
 //! - 권한이 없으면 `main.rs` 가 켜지 않는다. 기기 목록의 표시는 이 알림과 상관없이 나온다.
 use super::msg_post::{Origin, Outcome, PostBody, PostState, channel_is_dm, post_in_tx};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// 알림이 더 읽고 쓰는 것 — DM·글 쓰기 칸은 각자의 검사가 본다.
 pub const NOTICE_PRIVILEGES: &[(&str, &str)] = &[
@@ -48,6 +49,10 @@ const SAVE_SQL: &str = "insert into operator_mixed_notice (device_id) values ($1
 static POST: OnceLock<PostState> = OnceLock::new();
 /// 이 프로세스가 더 볼 것 없다고 아는 기기 — 박동마다 DB 를 묻지 않게 한다.
 static SETTLED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+/// 미룬 기기를 다시 보기까지.
+const RECHECK: Duration = Duration::from_secs(60);
+/// 기기마다 마지막으로 본 때. 더 볼 것이 없어지면 지운다.
+static LOOKED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
 /// 한 프로세스의 알림은 한 번에 하나 — 잠금을 쥔 연결과 글 쓰기 연결, 둘만 쓴다.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -56,23 +61,41 @@ pub fn enable(post: PostState) {
     let _ = POST.set(post);
 }
 
+fn looked() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    LOOKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn settled() -> std::sync::MutexGuard<'static, HashSet<String>> {
     SETTLED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 섞였다는 박동이 왔다 — 기다리지 않는다. 꺼져 있거나 이미 알린 기기면 아무것도 안 한다.
-pub(super) fn heard(operator: &str) {
+/// 다른 확인이 도는 중이거나 이 기기를 방금 봤으면 줄 서지 않고 버린다 — 다음 박동이 다시 본다.
+pub fn heard(operator: &str) {
     let (Some(post), Ok(rt)) = (POST.get(), tokio::runtime::Handle::try_current()) else {
         return;
     };
     if settled().contains(operator) {
         return;
     }
+    let now = Instant::now();
+    if looked()
+        .get(operator)
+        .is_some_and(|at| now.duration_since(*at) < RECHECK)
+    {
+        return;
+    }
+    let Ok(one) = ONE_AT_A_TIME.try_lock() else {
+        return;
+    };
     let operator = operator.to_owned();
+    looked().insert(operator.clone(), now);
     rt.spawn(async move {
-        match check(post, &operator).await {
+        let _one = one;
+        match look(post, &operator).await {
             Ok(true) => {
-                settled().insert(operator);
+                settled().insert(operator.clone());
+                looked().remove(&operator);
             }
             Ok(false) => {}
             Err(e) => eprintln!(
@@ -114,6 +137,11 @@ pub fn notice_line(operator: &str, name: &str) -> (String, Map<String, Value>) {
 /// 아직이면 알리고 적는다. 더 볼 것이 없으면 `true`, 말할 에이전트가 없어 미뤘으면 `false`.
 pub async fn check(post: &PostState, operator: &str) -> sqlx::Result<bool> {
     let _one = ONE_AT_A_TIME.lock().await;
+    look(post, operator).await
+}
+
+/// [`ONE_AT_A_TIME`] 을 쥐고 부른다.
+async fn look(post: &PostState, operator: &str) -> sqlx::Result<bool> {
     // 보기·적기를 줄 세우는 트랜잭션(서버가 여럿이어도) — 글은 `post_in_tx` 가 제 트랜잭션으로 쓴다.
     let mut held = post.write.begin().await?;
     sqlx::query(LOCK_SQL)
