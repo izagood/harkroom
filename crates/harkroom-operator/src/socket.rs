@@ -1333,11 +1333,14 @@ impl ServerState {
             }
             "harnessPoolLoginStart" => {
                 let (h, port) = self.harness_pools(payload)?;
-                // 옛 1.x 로 로그인하면 2.x 가 못 쓰는 자리에 로그인이 남는다 — 쓸 수 있는 판이 있을 때만 창을 연다.
+                // 다른 판으로 로그인하면 러너가 못 쓰는 자리에 로그인이 남을 수 있다 — 쓸 수 있는 판이 있을 때만 창을 연다.
                 let tool_dir = if h == harkroom_accounts::AccountHarness::Grok {
                     let g = self.grok_install()?;
                     if !g.ready() {
-                        return Err(bad("grok 2.x 가 이 기기에 없다 — 먼저 설치한다".into()));
+                        return Err(bad(format!(
+                            "grok {} 이 이 기기에 없다 — 먼저 설치한다",
+                            harkroom_accounts::GROK_VERSION
+                        )));
                     }
                     Some(g.bin_dir())
                 } else {

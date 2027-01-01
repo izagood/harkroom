@@ -255,7 +255,7 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
 pub const PATH_LIST_SEP: &str = if cfg!(windows) { ";" } else { ":" };
 
 pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> String {
-    // 하크룸이 받은 grok 은 **앞에** 붙인다 — 사람 PATH 에 못 쓰는 옛 1.x 가 남아 있어도 받은 2.x 로 돈다.
+    // 하크룸이 받은 grok 은 **앞에** 붙인다 — 사람 PATH 에 못 쓰는 다른 판이 있어도 받은 판으로 돈다.
     let own = (h == AgentHarness::Grok).then(|| {
         home.join(harkroom_accounts::GROK_BIN_DIR)
             .to_string_lossy()

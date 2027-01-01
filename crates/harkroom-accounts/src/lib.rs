@@ -671,9 +671,12 @@ pub fn grok_version_number(raw: &str) -> Option<&str> {
     v.starts_with(|c: char| c.is_ascii_digit()).then_some(v)
 }
 
-/// 지원하는 grok 인가 — 통합판 2.x 만. 1.x 는 설정·화면이 달라 돌리지 않는다.
+/// 돌리는 grok 의 판 — 하나뿐이다. 올리려면 그 판으로 설정·화면·실행 시험을 다시 통과해야 한다.
+pub const GROK_VERSION: &str = "2.0.31";
+
+/// 돌려도 되는 grok 인가 — [`GROK_VERSION`] 만.
 pub fn grok_version_supported(raw: &str) -> bool {
-    grok_version_number(raw).is_some_and(|v| v.split('.').next() == Some("2"))
+    grok_version_number(raw) == Some(GROK_VERSION)
 }
 
 #[cfg(test)]
@@ -687,7 +690,8 @@ mod grok_version_tests {
             Some("2.0.31")
         );
         assert!(grok_version_supported("grok 2.0.31 (x)"));
-        assert!(grok_version_supported("grok 2.4.0"));
+        assert!(!grok_version_supported("grok 2.4.0"));
+        assert!(!grok_version_supported("grok 2.0.310"));
         for bad in [
             "grok 1.0.122",
             "grok 20.1.0",

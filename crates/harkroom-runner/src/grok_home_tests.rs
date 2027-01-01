@@ -131,7 +131,7 @@ fn only_xai_models_pass() {
     }
 }
 
-/// 진짜 실행 파일로 묻는다 — PATH 의 1.x 는 막고, 하크룸이 받은 2.x 가 있으면 그것이 먼저다.
+/// 진짜 실행 파일로 묻는다 — PATH 의 다른 판은 막고, 하크룸이 받은 판이 있으면 그것이 먼저다.
 #[cfg(unix)]
 #[test]
 fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
@@ -147,12 +147,15 @@ fn an_old_grok_is_refused_unless_harkroom_installed_a_new_one() {
         let g = d.prep(lane);
         let own = d.0.join("home").join(harkroom_accounts::GROK_BIN_DIR);
         let _ = std::fs::remove_dir_all(&own);
-        put(d.0.join("bin"), "grok 1.4.2 (abc)");
-        assert_eq!(g.check_version(), Err(GROK_VERSION_REFUSED.to_string()));
+        for says in ["grok 1.4.2 (abc)", "grok 2.4.0 (abc)", "모르는 말"] {
+            put(d.0.join("bin"), says);
+            assert_eq!(g.check_version(), Err(GROK_VERSION_REFUSED.to_string()));
+        }
         put(own, "grok 2.0.31 (abc) [unified]");
         assert_eq!(g.check_version(), Ok(()));
     }
-    assert_eq!(version_gate(None), Ok(()), "못 읽었으면 막지 않는다");
+    assert!(version_gate(None).is_err(), "못 읽었으면 막는다");
+    assert!(GROK_VERSION_REFUSED.contains(harkroom_accounts::GROK_VERSION));
 }
 
 #[test]

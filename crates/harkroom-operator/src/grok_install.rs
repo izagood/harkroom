@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// 받는 판.
-pub const GROK_VERSION: &str = "2.0.31";
+pub use harkroom_accounts::GROK_VERSION;
 const BASE_URL: &str = "https://x.ai/cli/unified";
 /// 받는 바이트 상한 — 2.0.31 은 330~373MB 다.
 const MAX_BYTES: u64 = 600 * 1024 * 1024;
@@ -235,7 +235,7 @@ impl GrokInstall {
             .find(|p| p.is_file())
     }
 
-    /// 쓸 수 있는 판(2.x)인가 — 로그인 창을 열기 전에 본다.
+    /// 쓸 수 있는 판인가 — 로그인 창을 열기 전에 본다.
     pub fn ready(&self) -> bool {
         self.found()
             .and_then(|p| (self.version)(&p))

@@ -73,6 +73,7 @@ export function GrokCliRow({ cli, quiet = false }: { cli: GrokCli; quiet?: boole
   const busy = s.state === 'installing';
   const percent = busy && s.totalBytes ? Math.min(100, Math.floor(((s.receivedBytes ?? 0) / s.totalBytes) * 100)) : null;
   const at = found(s);
+  const target = s.targetVersion ?? '';
   return (
     <div data-testid="grok-cli" data-state={s.state} className="grid gap-x-4 gap-y-1 px-3.5 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
       <span className="font-medium text-fg">{t('grok.cli')}</span>
@@ -82,14 +83,14 @@ export function GrokCliRow({ cli, quiet = false }: { cli: GrokCli; quiet?: boole
           <span role="status">
             {s.state === 'ready' ? <Mark kind="ok">{s.version ? t('grok.installed', { version: s.version }) : t('aiConn.thisDevice')}</Mark>
               : busy ? <span className="font-medium text-state-active"><span aria-hidden="true">◌ </span>{t('grok.installing')}</span>
-                : <Mark kind="attention">{t(at.key, { version: at.version })}</Mark>}
+                : <Mark kind="attention">{t(at.key, { version: at.version, target })}</Mark>}
           </span>
           {/* 1초마다 바뀌는 수라 읽어 주는 칸(status) 밖에 둔다. */}
           {percent !== null && <span data-testid="grok-cli-percent" className="tabular-nums text-fg-muted">{percent}%</span>}
           </span>
           {s.state !== 'ready' && s.supported && (
             <Button variant={quiet ? 'secondary' : 'solid'} disabled={busy} ariaBusy={busy} testId="grok-install" onClick={cli.install}>
-              {t(s.state === 'failed' ? 'common.retry' : s.state === 'old' ? 'grok.installNew' : 'grok.install')}
+              {t(s.state === 'failed' ? 'common.retry' : s.state === 'old' ? 'grok.installNew' : 'grok.install', { target })}
             </Button>
           )}
         </div>
