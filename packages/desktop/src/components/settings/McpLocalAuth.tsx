@@ -27,6 +27,8 @@ import { errorText } from '../../lib/errorText';
 /** 흐름의 수명과 같다(오퍼레이터가 5분에 닫는다). */
 const WAIT_MS = 5 * 60_000;
 const POLL_MS = 1500;
+/** 서버 로그인으로 옮긴 도구라 오퍼레이터가 거절했다(`mcp_oauth.rs` 의 `SERVER_LOGIN`). 앞의 낱말은 소켓 오류 코드다. */
+const SERVER_LOGIN = /^internal: server_login: /;
 
 /**
  * 인증 흐름(브라우저 열기 → 끝날 때까지 상태 묻기)과 해제. 버튼 모양은 부르는 쪽이 정한다 — 연동 화면의
@@ -51,7 +53,9 @@ export function useMcpSignIn(name: string, onChanged: () => void, onError: (mess
     return () => clearInterval(timer);
   }, [waiting, name, onChanged]);
 
-  const fail = (e: unknown) => onError(t('agents.mcp.auth.failed', { reason: errorText(e, t) }));
+  const fail = (e: unknown) => onError(t('agents.mcp.auth.failed', {
+    reason: SERVER_LOGIN.test(errorText(e, t)) ? t('agents.mcp.auth.serverLogin') : errorText(e, t),
+  }));
   const signIn = () => void (async () => {
     try {
       flowCommunity.current = getController().api?.baseUrl ?? null;
