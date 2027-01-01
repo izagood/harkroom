@@ -7778,7 +7778,14 @@ impl World {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
-        let got = j::judge(&self.pool, &ask, &[self.a.0.id.clone()], &gates, now).await;
+        let got = j::judge(
+            &self.pool,
+            &ask,
+            std::slice::from_ref(&self.a.0.id),
+            &gates,
+            now,
+        )
+        .await;
         match got.closed {
             Some(c) => c.into(),
             None => got.via.unwrap().into(),
