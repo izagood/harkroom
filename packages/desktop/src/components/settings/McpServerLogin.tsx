@@ -4,7 +4,7 @@
  *
  * 취소를 「됐다」고 단정하지 않는다 — 요청했다는 것과, 실패하면 언제까지 통할 수 있는지만 말한다.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore, useCommunityRegistry } from '../../state/communities';
@@ -38,7 +38,20 @@ function loginErrorText(e: unknown, tool: string, t: Translate): string {
  */
 export interface McpLogins { view: McpLoginsView | null; stale: boolean; known: boolean; reload: () => void }
 
+const SharedLogins = createContext<McpLogins | null>(null);
+/** 이 안의 [`useMcpLogins`] 는 따로 묻지 않고 `value` 를 함께 쓴다. */
+export const SharedMcpLogins = SharedLogins.Provider;
+
 export function useMcpLogins(): McpLogins {
+  const shared = useContext(SharedLogins);
+  const own = usePolledMcpLogins(shared === null);
+  // 이미 읽어 둔 것이 있으면 화면을 열 때 한 번 새로 읽는다.
+  const refresh = useRef(shared && (shared.known || shared.stale) ? shared.reload : null);
+  useEffect(() => { refresh.current?.(); refresh.current = null; }, []);
+  return shared ?? own;
+}
+
+function usePolledMcpLogins(on: boolean): McpLogins {
   const meId = useActiveStore((s) => s.me?.id ?? null);
   const activeKey = useCommunityRegistry((r) => r.activeId);
   const [view, setView] = useState<McpLoginsView | null>(null);
@@ -62,9 +75,9 @@ export function useMcpLogins(): McpLogins {
   }, []);
   useEffect(() => {
     setView(null); setLast('none');
-    if (meId) reload();
+    if (on && meId) reload();
     return () => { seq.current += 1; clearTimeout(timer.current); };
-  }, [meId, activeKey, reload]);
+  }, [on, meId, activeKey, reload]);
   return { view, stale: last === 'failed', known: last === 'ok', reload };
 }
 
@@ -194,7 +207,7 @@ export function McpServerLogin({ tool, logins, view, devices, localOperatorId, a
     return at ? t('mcpLogin.dated', { name: nameOf(x), date: shortStampLabel(at, locale) }) : nameOf(x);
   }).join(' · ');
   // 연결을 끊은 뒤의 취소만 본다 — 새로 연결했으면 앞 연결의 일은 끝난 이야기다.
-  const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait' && Date.parse(r.until) > Date.now());
+  const revokes = login ? [] : view.revokes.filter((r) => r.provider === tool && r.reason === 'disconnect' && r.what === 'access' && r.state === 'wait');
   const failing = revokes.filter((r) => r.tries > 0);
   const latest = (xs: { until: string }[]) => xs.reduce((a, r) => (r.until > a ? r.until : a), xs[0]!.until);
 

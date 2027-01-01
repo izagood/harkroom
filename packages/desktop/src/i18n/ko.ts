@@ -6169,6 +6169,7 @@ export const ko = {
   'mcpLogin.error.timeout': "시간 안에 로그인이 끝나지 않았다. 다시 한다.",
   'mcpLogin.error.denied': "{tool}에서 로그인을 허락하지 않았다.",
   'mcpLogin.error.bad_address': "서버가 준 로그인 주소가 {tool}의 주소가 아니라서 열지 않았다.",
+  'mcpLogin.error.still_stopping': "앞서 그만둔 {tool} 로그인을 아직 끄는 중이다. 잠시 뒤 다시 한다.",
   'mcpLogin.error.failed': "로그인을 받지 못했다. 다시 한다.",
   'mcpLogin.undoFailed': "그만뒀지만 「서버 로그인 사용」을 끄지 못했다. 그대로 두면 기기의 {tool} 로그인이 지워진다. 메뉴에서 「서버 로그인 그만 쓰기」를 누른다.",
   'mcpLogin.erased': "그만두기 전에 {tool} 로그인이 지워진 기기: {devices}. 계속 쓰려면 그 기기에서 다시 로그인한다.",

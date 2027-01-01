@@ -199,6 +199,34 @@ describe('서버가 맡는 MCP 로그인', () => {
     expect(view.uses).toEqual(['slack']);
   });
 
+  it('앞 흐름의 끄기가 답을 못 받으면 상한까지만 기다리고, 그동안 그만둘 수 있다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answer = () => {};
+    world({ ops: [op('mac', true)], use: (on) => (on ? Promise.resolve() : new Promise<void>((r) => { answer = r; })) });
+    await connect();
+    await screen.findByText(/지우는 중/);
+    cleanup();
+    await waitFor(() => expect(log).toContain('use slack false'));
+    const before = [...log];
+    render(<McpServersSection />);
+    await connect();
+    fireEvent.click(await screen.findByTestId('mcp-login-cancel-slack'));
+    await waitFor(() => expect(screen.getByTestId('mcp-login-connect-slack')).toBeTruthy());
+    expect(screen.queryByRole('alert')).toBeNull();
+    // 물러난 흐름 다음의 흐름도 첫 흐름의 끄기를 기다린다.
+    await connect();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect((await screen.findByRole('alert')).textContent).toBe('앞서 그만둔 slack 로그인을 아직 끄는 중이다. 잠시 뒤 다시 한다.');
+    expect(log).toEqual(before);
+    // 끄기가 끝나면 다시 된다.
+    await connect();
+    answer();
+    await waitFor(() => expect(log.slice(before.length)).toContain('use slack true'));
+    expect(view.uses).toEqual(['slack']);
+  });
+
   it('브라우저를 연 뒤 실패하면 끄지 않고, 서버의 영어 원문 대신 앱 언어로 말한다', async () => {
     world({ ops: [], finish: async () => { throw new ApiError(502, 'provider_unreachable', 'the provider did not give a usable answer'); } });
     await connect();
