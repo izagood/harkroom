@@ -355,6 +355,20 @@ fn take_and_cancel<T>(map: &mut HashMap<String, T>, key: &str) -> Option<T> {
     map.remove(key)
 }
 
+/// 이번 연결이 아직 확인하지 않은 배정이면 풀 띄우기를 미루고 `true`.
+fn hold_unconfirmed(st: &mut State, agent_id: &str, from_wake: bool) -> bool {
+    if !st.unconfirmed.contains(agent_id) {
+        return false;
+    }
+    // 먼저 미룬 다시 띄우기가 있으면 그대로 둔다. 깨움은 훑기를 이긴다(빈 훑기로 세지 않게).
+    let want = if from_wake { Held::Wake } else { Held::Sweep };
+    let held = st.held.entry(agent_id.to_string()).or_insert(want);
+    if from_wake && *held == Held::Sweep {
+        *held = Held::Wake;
+    }
+    true
+}
+
 /// 이 기기의 소유자를 확인하지 못해 거절한 personal 배정의 사유 코드. 「소유자가 아니다」와 다르다 — 확인되면 다시 띄운다.
 pub const OWNER_UNKNOWN: &str = "operator_owner_unknown";
 
@@ -1205,7 +1219,7 @@ impl AssignmentReconciler {
     /// `from_wake` 는 깨움 프레임이 부른 것인가 — 예약(훑기·칸 재시도)이 불렀으면 거짓이다.
     fn pool_borrow(&self, agent_id: &str, from_wake: bool) -> PoolWake {
         let now = self.deps.now_ms();
-        let (cur, sweep_at, others) = {
+        let (sweep_at, others) = {
             let mut st = self.st();
             let Some(cur) = st.assigned.get(agent_id).cloned() else {
                 return PoolWake::NotMine;
@@ -1219,13 +1233,7 @@ impl AssignmentReconciler {
                 st.woke.insert(agent_id.to_string());
                 return PoolWake::Running;
             }
-            if st.unconfirmed.contains(agent_id) {
-                // 먼저 미룬 다시 띄우기가 있으면 그대로 둔다. 깨움은 훑기를 이긴다(빈 훑기로 세지 않게).
-                let want = if from_wake { Held::Wake } else { Held::Sweep };
-                let held = st.held.entry(agent_id.to_string()).or_insert(want);
-                if from_wake && *held == Held::Sweep {
-                    *held = Held::Wake;
-                }
+            if hold_unconfirmed(&mut st, agent_id, from_wake) {
                 return PoolWake::Deferred;
             }
             // 기한이 안 적혀 있으면(있을 수 없는 자리) 찬 것으로 본다 — 안전망 쪽으로.
@@ -1240,7 +1248,7 @@ impl AssignmentReconciler {
                 })
                 .filter_map(|(a, _)| st.current_runner.get(a).cloned())
                 .collect();
-            (cur, at, others)
+            (at, others)
         };
         // 훑기 기한이 찬 것은 칸이 없어도 띄운다 — 러너가 제 차례를 기다린다(오늘의 상주 러너와 같다). 안전망이 칸에 막히지 않게.
         let due = now >= sweep_at;
@@ -1249,6 +1257,17 @@ impl AssignmentReconciler {
             return PoolWake::WaitFull;
         }
         self.seed_boot_mode(agent_id);
+        // 서버에 묻는 동안 배정이 빠졌거나 연결이 바뀌었을 수 있다 — 지금 배정으로 다시 본다.
+        let cur = {
+            let mut st = self.st();
+            let Some(cur) = st.assigned.get(agent_id).cloned() else {
+                return PoolWake::NotMine;
+            };
+            if hold_unconfirmed(&mut st, agent_id, from_wake) {
+                return PoolWake::Deferred;
+            }
+            cur
+        };
         let handle = cur.definition.handle.clone();
         match self.on_assign(&cur.base_url, cur.definition, cur.local) {
             Ok(AssignOutcome::Spawned) | Ok(AssignOutcome::Already) => {

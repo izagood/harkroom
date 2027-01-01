@@ -668,27 +668,31 @@ impl Worker {
             local.pool = true;
         }
         // 큐에서 기다리는 사이 연결이 바뀌었으면 지난 연결의 배정이다 — 띄우지 않는다. 다시 붙으면 서버가 다시 보낸다.
-        {
+        let (here, dropped) = {
             let st = lock(&self.synced);
-            if st.keep.is_none() && !st.defs.contains(&seq) {
-                return;
+            let (here, dropped) = match &st.keep {
+                Some(keep) => (keep.contains(&agent_id), !keep.contains(&agent_id)),
+                None => (st.defs.contains(&seq), false),
+            };
+            if here {
+                self.rec.confirm(&agent_id);
             }
-            self.rec.confirm(&agent_id);
-        }
+            (here, dropped)
+        };
         // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
         let now = {
             let live = lock(&self.live);
             let now = live.seqs.get(&agent_id).copied();
-            if now == Some(seq) {
+            if here && now == Some(seq) {
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), Accepted::of(&def));
             }
             now
         };
-        if now != Some(seq) {
+        if !here || now != Some(seq) {
             // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
             // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
-            if now.is_none() {
+            if dropped || now.is_none() {
                 self.pending.remove(&agent_id);
                 if local.auto {
                     self.rec.on_unassign(&self.base_url, &agent_id, true);

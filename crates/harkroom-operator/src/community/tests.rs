@@ -22,6 +22,7 @@ struct Fake {
     /// 작업 스레드를 세워 둘 자리 — 시험이 프레임 순서를 정한다.
     mcp_gate: Mutex<Option<Gate>>,
     consent_gate: Mutex<Option<Gate>>,
+    combo_gate: Mutex<Option<Gate>>,
     /// 자동으로 받을지 물은 에이전트.
     consents: Mutex<Vec<String>>,
     tasks: Mutex<Vec<Task>>,
@@ -115,6 +116,10 @@ impl AssignmentDeps for Fake {
     fn log(&self, _line: &str) {}
     fn now_ms(&self) -> u64 {
         0
+    }
+    fn combo_boot(&self, _agent_id: &str) -> Result<crate::assignments::ComboWant, String> {
+        stop_at(&self.combo_gate);
+        Err("묻지 못함".into())
     }
 }
 
@@ -1456,6 +1461,30 @@ fn a_sweep_or_wake_before_this_link_confirms_is_deferred_not_lost() {
         assert_eq!(spawns_of(&f, "kept"), 1, "wake={wake}");
         assert_eq!(spawns_of(&f, "gone"), 0, "wake={wake}");
     }
+}
+
+/// 띄우기 전에 실행 조합을 서버에 묻는 동안 끊겼다 — 답이 와도 지난 연결의 배정으로 띄우지 않는다.
+#[test]
+fn a_cut_while_asking_the_boot_mode_defers_the_start() {
+    let (f, frames, _sent) = setup();
+    let pool = pool_local(true);
+    frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &pool);
+    frames.on_frame(&synced(&["a1"]), &pool);
+    assert!(frames.flush(WAIT));
+    *lock(&f.alive) = false;
+    frames.on_runner_exit("a1", Some(0), None);
+    lock(&f.spawns).clear();
+    let (g, at, go) = gate();
+    *lock(&f.combo_gate) = Some(g);
+    frames.on_wake("a1");
+    at.recv_timeout(WAIT).expect("서버에 묻는 중");
+    frames.reset_synced();
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.spawns).is_empty(), "이번 연결이 확인하기 전");
+    frames.on_frame(&synced(&["a1"]), &pool);
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "a1"), 1);
 }
 
 /// 끊기기 전에 받았지만 아직 처리하지 못한 배정은 이번 연결의 배정이 아니다.
