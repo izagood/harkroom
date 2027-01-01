@@ -583,9 +583,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && !src.mirror && !decideHere && src.request?.kind === 'tool' && (
-        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingName : null} />
+        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingShort : null} />
       )}
-      {pending && canChoose && canDecide && !src.mirror && decideHere && src.request?.kind === 'tool' && <BundleReach ids={src.request.alsoThreads} wide={standing ? standingName : null} canDeny={canDeny} />}
+      {pending && canChoose && canDecide && !src.mirror && decideHere && src.request?.kind === 'tool' && <BundleReach ids={src.request.alsoThreads} wide={standing ? standingShort : null} canDeny={canDeny} />}
       {pending && canChoose && canDecide && (
         // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.
         <div className="mt-2 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal">

@@ -265,6 +265,23 @@ describe('눌렀는데 거절됨', () => {
     await waitFor(() => expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']));
     expect(screen.queryByTestId('card-decide-refused')).toBeNull();
   });
+  it('다시 읽지 못했다고 적은 뒤, 뒤에서 새 답을 받으면 단추가 돌아오고 그 줄은 지운다', async () => {
+    await press(new Error('boom'));
+    expect(buttons()).toEqual([]);
+    decideCheck.mockResolvedValue(reply(once));
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    now.mockRestore();
+    await waitFor(() => expect(buttons()).toEqual(['approve_once', 'approve_turn', 'deny']));
+    expect(screen.queryByTestId('card-decide-refused')).toBeNull();
+  });
+  it('까닭을 아는 거절 문구는 뒤에서 새 답을 받아도 남는다', async () => {
+    await press(once);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    now.mockRestore();
+    expect(text('card-decide-refused')).toContain('2단계로 바뀌어');
+  });
   it('옛 서버 — 지금 문구 그대로', async () => {
     decideCheck.mockResolvedValue(reply());
     answerAsk.mockResolvedValue({ status: 403, code: 'forbidden', message: 'x' });
@@ -343,6 +360,21 @@ describe('머지 카드', () => {
     await waitFor(() => expect(grants()).toEqual(['approve*', 'approve_once', 'decline']));
     expect(text('card-caption')).toContain('책임자');
     expect(screen.getByTestId('card-grant-hint')).toBeTruthy();
+  });
+  it('계정은 책임자만 고른다 — 다른 사람에게는 누가 고르는지만 적는다', async () => {
+    const withAccount = JSON.parse(JSON.stringify(ui)) as typeof ui;
+    withAccount[1]!.updateComponents!.components.push({ id: 'acc', component: 'AccountSelect' } as never);
+    (withAccount[1]!.updateComponents!.components[0] as { children: string[] }).children.push('acc');
+    const draw = () => render(<CardUi ui={withAccount} origin="server_grant" message={{ ...command(), meta } as MessageRow} deps={deps() as never} fallback={<p>old</p>} />);
+    draw();
+    await waitFor(() => expect(text('merge-once-operator-picks')).toBe('계정: 실행 기기가 고름 (기본)'));
+    expect(screen.queryByTestId('card-account-open')).toBeNull();
+    cleanup();
+    useActiveStore.getState().set({ me: acc(OWNER, 'alice') });
+    decideCheck.mockResolvedValue({ ...reply(), asOwner: true });
+    draw();
+    await waitFor(() => expect(screen.getByTestId('card-account-open')).toBeTruthy());
+    expect(screen.queryByTestId('merge-once-operator-picks')).toBeNull();
   });
   it('거절됨 — 다시 읽어 단추와 까닭을 같이 바꾼다', async () => {
     decideCheck.mockResolvedValueOnce(reply(week));
