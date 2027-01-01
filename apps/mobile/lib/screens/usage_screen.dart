@@ -146,12 +146,17 @@ class _UsageScreenState extends State<UsageScreen> {
     final t = context.t;
     final app = context.app;
     final usage = app.providerUsage;
-    if (usage == null || !usage.canRefresh || usage.needsNotice || !usage.hasPools) return null;
-    final busy = app.usageRefreshing || buildUsageBoard(usage, widget.clock()).refresh.reading;
+    if (usage == null) return null;
+    // 구독 없이 키만 있으면 물을 기기가 없다 — 키 사용량만 다시 읽는다.
+    final keysOnly = !usage.hasPools;
+    if (keysOnly ? !app.keyUsage.visible : !usage.canRefresh || usage.needsNotice) return null;
+    final busy = keysOnly
+        ? app.keyUsageReading
+        : app.usageRefreshing || buildUsageBoard(usage, widget.clock()).refresh.reading;
     return IconButton(
       key: const Key('usage-refresh'),
       tooltip: busy ? t.usageRefreshing : t.usageRefresh,
-      onPressed: busy ? null : _refresh,
+      onPressed: busy ? null : (keysOnly ? app.refreshKeyUsage : _refresh),
       icon: busy
           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.refresh),
@@ -567,7 +572,9 @@ class _AccountRow extends StatelessWidget {
     final muted = TextStyle(fontSize: HarkroomType.meta, color: k.fgMuted);
     final side = [
       if (row.sameAs != null) t.usageSameAs(row.sameAs!) else if (row.onlyOn != null) t.usageOnlyOn(row.onlyOn!),
-      if (row.notUpdated && row.readAt != null) t.usageNotUpdated(usageTimeLabel(row.readAt!, now, t)),
+      // 「옛 값」이면 줄 끝이 같은 시각을 이미 적는다.
+      if (row.notUpdated && row.readAt != null)
+        t.usageNotUpdated(row.status == UsageStatus.stale ? null : usageTimeLabel(row.readAt!, now, t)),
     ].join(' · ');
     final (icon, word, color) = switch (row.status) {
       UsageStatus.available => (Icons.check, t.usageStatusAvailable, k.link),

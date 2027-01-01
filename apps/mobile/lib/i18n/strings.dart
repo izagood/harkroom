@@ -42,7 +42,9 @@ abstract class Strings {
   String usageBandNoResponse(String device);
   String usageBandFrom(String device, String time);
   String get usageReread;
-  String usageNotUpdated(String time);
+
+  /// [time] 은 보이는 값을 읽은 때. 줄이 이미 그 시각을 적었으면 비운다.
+  String usageNotUpdated(String? time);
   String usageOutdated(String device);
   String usageFileOff(String device);
   String get usagePressNoneOnline;
