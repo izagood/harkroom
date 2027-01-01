@@ -352,16 +352,17 @@ pub fn plan(before: &State, op: &Op) -> Result<Change, No> {
     let old = broken(before);
     // 이미 어긋나 있던 것은 두되, 이 변경이 켜는 스위치의 것은 언제나 막는다.
     let turning_on = !matches!(op, Op::Off { .. });
-    for (behind, need, _) in broken(&s)
+    let now = broken(&s);
+    let wrong: Vec<&str> = now
         .iter()
         .filter(|b| !old.contains(*b) || (turning_on && b.0 == sw.key))
-    {
-        return Err(if *behind == sw.key {
-            No::NeedsEarlier
-        } else {
-            debug_assert!(!need.is_empty());
-            No::HasDependents
-        });
+        .map(|b| b.0)
+        .collect();
+    if wrong.contains(&sw.key) {
+        return Err(No::NeedsEarlier);
+    }
+    if !wrong.is_empty() {
+        return Err(No::HasDependents);
     }
     Ok(c)
 }
