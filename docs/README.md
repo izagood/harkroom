@@ -18,4 +18,4 @@
 |---|---|
 | [`work-model.md`](work-model.md) | 에이전트가 불리고, 깨어나고, 맡은 일을 끝맺고, 어느 기기에서 도는가 |
 | [`migrations.md`](migrations.md) | 마이그레이션 쓰기 — 잠금 표, 큰 이관 떼기, FK·NOT NULL·인덱스 패턴, 머지 전 확인 |
-| [`design.md`](design.md) | 2026-08 의 첫 설계. 채팅·avcs 투영·인증·오류 처리의 뼈대는 그대로지만, 에이전트를 부르고 깨우는 부분과 MCP 도구 목록은 그 뒤로 바뀌었다 → `work-model.md` |
+| [`design.md`](design.md) | 지금 구조 — 구성 요소, 데이터, 실시간 연결, 인증, 배포의 뼈대 |
