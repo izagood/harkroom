@@ -3761,14 +3761,14 @@ export const en = {
   'settings.updates.notChecked': 'Not checked yet',
   'settings.updates.checkNow': 'Check now',
   'settings.updates.idle': 'Install automatically when not in use',
-  'settings.updates.idleNote': 'Installs a new version and restarts once you have been away from harkroom for 10 minutes and no agent is working on this device. Waits if you have unsaved text or extra windows open.',
+  'settings.updates.idleNote': 'Installs a new version and restarts once you have been away from harkroom for 10 minutes and no agent is working on this device. Waits if you have unsaved text, extra windows or a terminal open.',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': 'Release channel',
   'settings.updates.ludicrous': 'Get new builds first',
   'settings.updates.ludicrousNote': 'Get the newest build as soon as it ships. Less tested. When off, you only get tested (Stable) builds.',
   'settings.updates.ludicrousWarn': 'Builds installed while this is on stay installed after you turn it off. Once a tested build is newer than that, you get those again.',
   'settings.updates.aheadNote': '{version} came from Ludicrous. harkroom won’t downgrade: it stays on this build and picks up Stable again once Stable ships something newer than {version}.',
-  'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. Open threads have to be opened again.',
+  'settings.updates.restartNote': 'Installing restarts harkroom. Work your agents are doing is not interrupted, and unsent messages are kept. If you install it yourself, open threads have to be opened again.',
 
   'projection.banner.stalled': "New change proposals were last read {ago}",
   /**

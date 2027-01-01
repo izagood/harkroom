@@ -13,6 +13,7 @@ import { useAppWindows } from '../src/lib/appWindows';
 
 const T0 = new Date('2026-12-01T00:00:00Z').getTime();
 let stop: () => void = () => {};
+let latest: Awaited<ReturnType<AppUpdater['check']>>;
 let calls: string[];
 let agents: 'idle' | 'busy' | 'unknown';
 let manual: ReturnType<typeof vi.fn<AppUpdater['downloadAndInstall']>>;
@@ -37,7 +38,8 @@ beforeEach(() => {
   calls = [];
   agents = 'idle';
   manual = vi.fn<AppUpdater['downloadAndInstall']>(async () => undefined);
-  setAppUpdater({ check: async () => ({ version: '9.9.9' }), downloadAndInstall: manual });
+  latest = { version: '9.9.9' };
+  setAppUpdater({ check: async () => latest, downloadAndInstall: manual });
   resetIdleUpdateForTest();
   setIdleUpdateSurface(surface());
   document.body.innerHTML = '<div data-testid="workspace"></div>';
@@ -94,6 +96,17 @@ describe('언제 설치하나', () => {
       expect(await idleUpdateTick()).toBe('agents');
     }
     expect(calls).not.toContain('relaunch');
+  });
+
+  it('설치하기 직전에 다시 물어, 그 사이 거둬들인 판은 깔지 않는다', async () => {
+    setIdleUpdateSurface(surface({ download: async () => { throw new Error('offline'); } }));
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('failed');
+    setIdleUpdateSurface(surface());
+    latest = null;
+    away(RETRY_AFTER_MS[0]);
+    expect(await idleUpdateTick()).toBe('no-update');
+    expect(calls).toEqual([]);
   });
 
   it('내려받는 동안 사람이 돌아오면 버린다', async () => {

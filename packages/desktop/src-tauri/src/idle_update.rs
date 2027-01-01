@@ -74,25 +74,33 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
     for root in roots {
         let dir = root.join("operator");
         // 회수 중 러너 — 앞 판에서 넘어온 턴을 아직 끝내는 중이다. 턴 장부에는 안 보일 수 있다.
+        let mut live_runner = false;
         let runners_file = dir.join("runners-v1.json");
         if runners_file.exists() {
             let Some(file) = read_json(&runners_file) else { return Agents::Unknown };
             let Some(runners) = file.get("runners").and_then(Value::as_array) else { return Agents::Unknown };
-            let finishing = |r: &Value| {
-                r.get("retiring").is_some_and(|x| !x.is_null()) && r.get("pid").and_then(Value::as_i64).is_some_and(&alive)
-            };
-            if runners.iter().any(finishing) {
-                return Agents::Busy;
+            for r in runners.iter().filter(|r| r.get("pid").and_then(Value::as_i64).is_some_and(&alive)) {
+                if r.get("retiring").is_some_and(|x| !x.is_null()) {
+                    return Agents::Busy;
+                }
+                live_runner = true;
             }
         }
         let pid_file = dir.join("operator-v1.pid");
         if !pid_file.exists() {
+            // 오퍼레이터 없이 살아 있는 러너의 턴은 장부로 알 수 없다(아래도 같다).
+            if live_runner {
+                return Agents::Unknown;
+            }
             continue;
         }
         let Some(pid) = read_json(&pid_file).and_then(|v| v.get("pid").and_then(Value::as_i64)) else {
             return Agents::Unknown;
         };
         if !alive(pid) {
+            if live_runner {
+                return Agents::Unknown;
+            }
             continue;
         }
         let row = rows.and_then(|a| a.iter().find(|r| r.get("pid").and_then(Value::as_i64) == Some(pid)));
@@ -102,7 +110,7 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
             (Some(held), _) if held > 0 => return Agents::Busy,
             (Some(_), Some(at)) if now.saturating_sub(at) < ROW_FRESH_MS => {}
             // 등록 전 오퍼레이터는 서버에 붙지 않아 턴을 받지 않고, 자기 줄도 뜰 때 한 번만 적는다.
-            (Some(_), _) if !registered(&dir) => {}
+            (Some(_), _) if !live_runner && !registered(&dir) => {}
             _ => return Agents::Unknown,
         }
     }
@@ -178,8 +186,12 @@ pub fn idle_update_apply(app: AppHandle, window: WebviewWindow, held: State<'_, 
     }
     let shown = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let front = shown && app_is_active();
     update.install(bytes).map_err(|e| e.to_string())?;
-    mark_quiet(&dir, shown, now_ms() / 1000);
+    // 하크룸을 맨 앞에 둔 채 자리를 비웠으면 표지를 남기지 않는다 — 수동 설치처럼 앞으로 돌아온다.
+    if !front {
+        mark_quiet(&dir, shown, now_ms() / 1000);
+    }
     Ok(true)
 }
 
@@ -189,6 +201,21 @@ pub fn idle_update_discard(held: State<'_, Downloaded>) {
     if let Ok(mut h) = held.0.lock() {
         *h = None;
     }
+}
+
+/// 이 앱이 지금 맨 앞 앱인가.
+#[cfg(target_os = "macos")]
+fn app_is_active() -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    // SAFETY: NSRunningApplication 은 어느 스레드에서나 읽을 수 있다. 널이면 읽지 않는다.
+    unsafe {
+        let me: *mut AnyObject = msg_send![class!(NSRunningApplication), currentApplication];
+        !me.is_null() && msg_send![me, isActive]
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn app_is_active() -> bool {
+    false
 }
 
 fn mark_quiet(dir: &Path, shown: bool, now: u64) {
@@ -337,11 +364,29 @@ mod tests {
             }
             json!({"version": 1, "runners": [r]})
         };
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW}]}));
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
         s.write("a/operator/runners-v1.json", runner(5, false));
         assert_eq!(s.judge(), Agents::Idle);
         s.write("a/operator/runners-v1.json", runner(5, true));
         assert_eq!(s.judge(), Agents::Busy);
         s.write("a/operator/runners-v1.json", runner(900, true));
+        assert_eq!(s.judge(), Agents::Idle);
+    }
+
+    #[test]
+    fn 오퍼레이터_없이_살아_있는_러너가_있으면_모른다고_한다() {
+        let s = Site::new("orphan");
+        let runner = |pid: i64| json!({"version": 1, "runners": [{"agentId": "a", "pid": pid}]});
+        s.write("a/operator/runners-v1.json", runner(5));
+        assert_eq!(s.judge(), Agents::Unknown, "pid 파일 없음");
+        s.write("a/operator/operator-v1.pid", json!({"pid": 900}));
+        assert_eq!(s.judge(), Agents::Unknown, "죽은 오퍼레이터");
+        // 등록 전 오퍼레이터여도 러너가 살아 있으면 낡은 줄을 믿지 않는다.
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        s.write("slots.json", json!({"rows": [{"pid": 1, "held": 0, "at": NOW - ROW_FRESH_MS}]}));
+        assert_eq!(s.judge(), Agents::Unknown, "등록 전 오퍼레이터");
+        s.write("a/operator/runners-v1.json", runner(900));
         assert_eq!(s.judge(), Agents::Idle);
     }
 

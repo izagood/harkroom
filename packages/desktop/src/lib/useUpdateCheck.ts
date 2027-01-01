@@ -212,6 +212,9 @@ async function installUpdate(version: string): Promise<void> {
   }
 }
 
+/** 찾아 둔 새 판. */
+export const availableVersion = (): string | null => (snap.status.kind === 'available' ? snap.status.version : null);
+
 /**
  * 쓰지 않을 때의 자동 설치(`idleUpdate.ts`)가 지나는 문. 찾아 둔 새 판이 있을 때만 `run` 을 부르고, 그동안 확인·수동 설치와
  * 겹치지 않게 막는다. 다시 시작하지 않고 돌아오면 「새 판이 있다」로 되돌린다 — 사람이 누르는 설치는 그대로 남는다.

@@ -2707,14 +2707,14 @@ export const ko = {
   'settings.updates.notChecked': '아직 확인 안 함',
   'settings.updates.checkNow': '지금 확인',
   'settings.updates.idle': '쓰지 않을 때 자동으로 설치',
-  'settings.updates.idleNote': '하크룸을 10분 넘게 쓰지 않고 이 기기에서 일하는 에이전트가 없을 때 새 버전을 설치하고 다시 시작한다. 쓰던 글이나 열어 둔 창이 있으면 기다린다.',
+  'settings.updates.idleNote': '하크룸을 10분 넘게 쓰지 않고 이 기기에서 일하는 에이전트가 없을 때 새 버전을 설치하고 다시 시작한다. 저장하지 않은 글이나 열어 둔 창·터미널이 있으면 기다린다.',
   /** 받을 판(Stable / Ludicrous) 카드 — 시안 v1. */
   'settings.updates.channelGroup': '받을 판',
   'settings.updates.ludicrous': '새 판을 먼저 받기',
   'settings.updates.ludicrousNote': '가장 새 판을 나오자마자 받는다. 덜 검증됐다. 끄면 검증된 판(Stable)만 받는다.',
   'settings.updates.ludicrousWarn': '켠 동안 설치한 판은 꺼도 낮은 판으로 되돌아가지 않는다. 검증된 판이 그보다 새로 나오면 그때부터 이어서 받는다.',
   'settings.updates.aheadNote': '{version:은는} Ludicrous에서 받은 판이다. 낮은 판으로 내려가지 않고 이 판에 머물다가, Stable이 {version}보다 새 판을 내면 그때부터 이어서 받는다.',
-  'settings.updates.restartNote': '설치하면 하크룸이 다시 시작한다. 에이전트가 하던 일은 끊기지 않고, 보내지 않은 글도 남는다. 열어 둔 스레드는 다시 열어야 한다.',
+  'settings.updates.restartNote': '설치하면 하크룸이 다시 시작한다. 에이전트가 하던 일은 끊기지 않고, 보내지 않은 글도 남는다. 직접 설치하면 열어 둔 스레드는 다시 열어야 한다.',
 
   'projection.banner.stalled': "{ago}부터 새 변경 제안을 읽지 못하고 있다",
   /** 한 번도 못 폴링했다 — **모르는 것을 숫자로 꾸미지 않는다**. */

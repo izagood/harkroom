@@ -16,7 +16,7 @@ import { getActiveEntry, useCommunityRegistry } from '../state/communities';
 import { lastChannelScope } from './prefs';
 import { listenTray } from './tray';
 import { updateChannelStorage, type UpdateChannel } from './updateChannel';
-import { checkForUpdate, runIdleInstall } from './useUpdateCheck';
+import { availableVersion, checkForUpdate, runIdleInstall } from './useUpdateCheck';
 import type { RailPanel } from '../components/Rail';
 
 export const IDLE_UPDATE_TICK = 'idle-update://tick';
@@ -198,7 +198,9 @@ async function once(): Promise<TickResult> {
   const { supported, agents } = await surface.state();
   if (!supported) return 'off';
   if (agents !== 'idle') return 'agents';
-  if (Date.now() - lastCheckAt >= CHECK_EVERY_MS) {
+  // 설치하려는 참이면 다시 묻는다 — 몇 시간 전에 찾은 판은 그 사이 거둬들였거나 더 새 판이 나왔을 수 있다.
+  const known = availableVersion();
+  if (Date.now() - lastCheckAt >= CHECK_EVERY_MS || (known !== null && mayTry(known, Date.now()))) {
     lastCheckAt = Date.now();
     await checkForUpdate();
   }

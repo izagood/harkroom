@@ -144,7 +144,7 @@ export function UpdatesSettings() {
           disabled={status.kind === 'installing'}
           onChange={(on) => { setUpdateChannel(on ? 'ludicrous' : 'stable'); }}
         />
-        {/* 켜는 것만으로는 바뀌는 것이 없다 — 되돌릴 수 없는 순간은 설치다. 그래서 모달 없이 켜져 있는 동안 한 줄(#3). */}
+        {/* 되돌릴 수 없는 순간은 설치다(위 스위치가 켜져 있으면 쓰지 않을 때 저절로 설치된다). 모달 없이 켜져 있는 동안 한 줄(#3). */}
         {ludicrous && (
           <p id={warnId} data-testid="updates-ludicrous-warn" className="break-keep rounded-b-card bg-warning-surface px-3.5 py-2.5 text-meta text-warning">
             {/* 표지는 눈으로만 본다 — 스크린리더가 「경고 표지」부터 읽지 않게(designer n1). */}
