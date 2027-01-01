@@ -26,7 +26,7 @@ import { useNames } from './accountNames';
 import { DeviceLogins, SideBand, SidePanel, SideTag, sideLines } from './AccountSide';
 import { AddKeyPanel, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded, type Service } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
-import { GrokCliRow, grokBlocked, useGrokCli } from './GrokCli';
+import { GrokCliRow, GrokNoLoginNote, grokBlocked, grokNoLogin, useGrokCli } from './GrokCli';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
 import { ConfirmBand, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow, Skeleton, Tag } from './rows';
@@ -380,7 +380,7 @@ function LoginChooser({ harnesses, sums, onKey, onStart, onClose }: {
           {harnesses.map((h) => <option key={h.harness} value={h.harness}>{serviceName(h.runnerHarness)}</option>)}
         </select>
       </Line>
-      {harness === 'grok' && <GrokCliRow cli={grok} />}
+      {harness === 'grok' && (grokNoLogin(grok) ? <GrokNoLoginNote /> : <GrokCliRow cli={grok} />)}
       {!one && <Line label={t('aiConn.intoPool')} htmlFor={`${id}-p`} note={t('aiConn.intoPoolNote')}>
         <select id={`${id}-p`} className={field} value={isNew ? '' : pool} disabled={pools === null} onChange={(e) => setPicked(e.target.value)}>
           {named.map((p) => <option key={p} value={p}>{p}</option>)}

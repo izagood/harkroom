@@ -305,6 +305,26 @@ describe('이 기기의 연결 상자', () => {
     expect(within(line).queryByTestId('claude-account-signed-out-chip')).toBeNull();
     expect(within(line).getByTestId('claude-account-signed-out-reauth').textContent).toBe('다시 로그인');
   });
+  it('로그인한 적 없는 터미널 로그인 계정은 「로그인 풀림」이 아니라 「로그인 필요」다', async () => {
+    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+    const snap = { root: '', mode: 'pools', defaultPool: null, agents: {}, order: {}, strays: [], pools: [] as unknown[] };
+    (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async (cmd: string, args?: { verb?: string }) => (cmd === 'operator_agents_list' ? { communities: [{ baseUrl: BASE, registered: true, operatorId: 'd1', agents: {} }] }
+        : cmd !== 'harness_accounts_request' ? snap
+          : args?.verb === 'Harnesses' ? { harnesses: [grok] }
+            : args?.verb === 'InstallStatus' ? { state: 'ready', supported: true, version: '2.0.31' }
+              : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
+    };
+    setup(() => payload([dev('d1', { pools: [] })]));
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
+    render(<ProviderAccountsSettings />);
+    const line = await screen.findByTestId('grok-account-grok-a');
+    await waitFor(() => expect(line.textContent).toContain('⏻ 로그인 필요'));
+    expect(line.textContent).toContain('로그인하면 쓸 수 있다');
+    expect((await screen.findByTestId('usage-counts')).textContent).toBe('⏻ 로그인 필요 1');
+    expect(document.body.textContent).not.toMatch(/로그인 풀림|다시 로그인하면/);
+  });
   it('맨 위와 연결 머리는 줄에 적힌 상태대로 센다 — 「확인 필요」는 따로, 다른 기기의 로그인 풀림과 로그인 안 된 계정도 함께', async () => {
     machine([signedIn('a', 'Alpha', { authFailure: { atMs: Date.now() } }), signedIn('b', 'Beta'), { name: 'c', status: { loggedIn: false } }, signedIn('d', 'Delta')],
       [read('a', 10), { pool: 'work', account: 'b', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'unauthorized' }, read('d', 10)]);

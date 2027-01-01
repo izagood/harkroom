@@ -252,6 +252,7 @@ impl GrokInstall {
     pub fn status(&self) -> Value {
         let mut out = json!({
             "supported": self.build.is_some(),
+            "canLogin": crate::claude_terminal::CAN_OPEN_TERMINAL,
             "targetVersion": GROK_VERSION,
             "source": self.build.as_ref().map(|b| b.url.as_str()),
             "downloadBytes": self.build.as_ref().map(|b| b.bytes),

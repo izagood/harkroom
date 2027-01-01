@@ -1335,6 +1335,11 @@ impl ServerState {
                 let (h, port) = self.harness_pools(payload)?;
                 // 다른 판으로 로그인하면 러너가 못 쓰는 자리에 로그인이 남을 수 있다 — 쓸 수 있는 판이 있을 때만 창을 연다.
                 let tool_dir = if h == harkroom_accounts::AccountHarness::Grok {
+                    if !crate::claude_terminal::CAN_OPEN_TERMINAL {
+                        return Err(bad(
+                            "이 기기에서는 아직 Grok 구독으로 로그인할 수 없다. 대신 API 키를 넣어 쓸 수 있다.".into(),
+                        ));
+                    }
                     let g = self.grok_install()?;
                     if !g.ready() {
                         return Err(bad(format!(
@@ -1355,7 +1360,12 @@ impl ServerState {
                     tool_dir.as_deref(),
                     &crate::claude_terminal::os_open_in_terminal,
                 )
-                .map_err(bad)?;
+                .map_err(|e| {
+                    bad(format!(
+                        "{}: {e}",
+                        crate::claude_terminal::LOGIN_TERMINAL_FAILED
+                    ))
+                })?;
                 eprintln!("{} 계정 로그인 터미널 열기: {pool}/{account}", h.as_str());
                 // 로그인은 사람이 터미널에서 끝낸다 — 따라갈 진행이 없으니 취소할 것도 없는 표지 id 다.
                 Ok(json!({ "loginId": format!("terminal-{pool}-{account}") }))
