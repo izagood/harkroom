@@ -377,6 +377,12 @@ fn stays(rows: &[TierRow], turn: &TurnPick) -> bool {
     turn.required || no_switch_line(rows, turn.credential_id.as_deref()).is_some()
 }
 
+/// 이 턴을 한 줄에 묶어 둔 지정([`stays`]). 칩이 고른 줄이 전환에서 뺀 하네스면 지정은 보지 않으므로 없다.
+fn binding_turn<'a>(rows: &[TierRow], pref: &'a Pref) -> Option<&'a TurnPick> {
+    let chip_own = no_switch_line(rows, pref.credential_id.as_deref()).is_some();
+    pref.turn.as_ref().filter(|t| !chip_own && stays(rows, t))
+}
+
 /// 칩·턴 지정이 빗나간 뒤 선호 종류와 단계 규칙이 볼 줄의 자리(`None` 이면 전부). 고르기와 기다림 안내가 같이 쓴다.
 /// 칩이 고른 줄이 전환에서 뺀 하네스면 그 줄 하나다. 칩이나 턴이 고른 줄이 한도면 그런 줄을 모두 뺀다. 그 밖에는 [`switchable`] 이다 —
 /// 선호 종류로 거르기 **전의** 목록으로 정하므로, 종류를 거르고 남은 첫 줄이 그런 줄이 되어 넘어가는 일이 없다.
@@ -1173,22 +1179,28 @@ pub async fn mismatch_now(
     Ok(mismatch_of(&rows, channel_id))
 }
 
-/// 실패 글에 적을, 턴에 지정한 줄을 못 쓰는 까닭. 살아 있는 지정이 없거나 지금은 쓸 수 있으면 `None`. 기기를 가리지 않는 물음이라 그 줄이
+/// 실패 글이 볼, 턴에 지정한 줄의 지금.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnNow {
+    /// 못 써도 다른 줄로 넘기지 않는 지정인가([`binding_turn`]).
+    pub binds: bool,
+    /// 못 쓰는 까닭. 살아 있는 지정이 없거나 지금은 쓸 수 있으면 `None`.
+    pub miss: Option<Miss>,
+}
+
+/// 실패 글에 적을, 턴에 지정한 줄의 지금. 기기를 가리지 않는 물음이라 그 줄이
 /// 있던 기기의 한도(기기마다 다르다)는 표지를 따로 본다.
-pub async fn turn_miss_now(
+pub async fn turn_now(
     pool: &sqlx::PgPool,
     agent_id: &str,
     thread_root_id: &str,
     channel_id: &str,
-) -> sqlx::Result<Option<Miss>> {
+) -> sqlx::Result<TurnNow> {
     let multi = multi_of(mode(), harness_pick_enabled());
     let mut c = pool.acquire().await?;
     let pref = load_pref_or_none(&mut c, agent_id, thread_root_id, multi).await?;
-    let Some(turn) = pref.turn else {
-        return Ok(None);
-    };
-    let Some(id) = turn.credential_id else {
-        return Ok(Some(Miss::NotListed));
+    let Some(turn) = &pref.turn else {
+        return Ok(TurnNow::default());
     };
     let rows = load_with(
         &mut c,
@@ -1200,7 +1212,21 @@ pub async fn turn_miss_now(
     )
     .await?
     .unwrap_or_default();
-    let Some(r) = rows.iter().find(|r| r.row.id.as_deref() == Some(&id)) else {
+    let binds = binding_turn(&rows, &pref).is_some();
+    let miss = turn_miss(&mut c, &rows, turn, channel_id).await?;
+    Ok(TurnNow { binds, miss })
+}
+
+async fn turn_miss(
+    conn: &mut sqlx::PgConnection,
+    rows: &[TierRow],
+    turn: &TurnPick,
+    channel_id: &str,
+) -> sqlx::Result<Option<Miss>> {
+    let Some(id) = &turn.credential_id else {
+        return Ok(Some(Miss::NotListed));
+    };
+    let Some(r) = rows.iter().find(|r| r.row.id.as_deref() == Some(id)) else {
         return Ok(Some(Miss::NotListed));
     };
     if r.misfit.is_some() {
@@ -1215,8 +1241,8 @@ pub async fn turn_miss_now(
     let limited: bool = sqlx::query_scalar(
         "select exists (select 1 from exec_credential_limit where credential_id = $1::uuid and until > now())",
     )
-    .bind(&id)
-    .fetch_one(&mut *c)
+    .bind(id)
+    .fetch_one(conn)
     .await?;
     Ok(Some(if limited {
         Miss::Limited
@@ -1924,8 +1950,7 @@ fn wait_lines(
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> Vec<usize> {
-    let chip_own = no_switch_line(rows, pref.credential_id.as_deref()).is_some();
-    if let Some(t) = pref.turn.as_ref().filter(|t| !chip_own && stays(rows, t)) {
+    if let Some(t) = binding_turn(rows, pref) {
         return (0..rows.len())
             .filter(|&i| rows[i].row.id == t.credential_id)
             .collect();
@@ -2478,6 +2503,18 @@ mod tests {
             pick_with(&rows[..2], &turn("k", false), OP, None).0,
             Tier::Refused(Miss::Limited)
         );
+    }
+
+    #[test]
+    fn a_turn_pick_binds_when_it_is_required_or_names_grok() {
+        let rows = [row("p", "pool", 1), grok(row("g", "pool", 2))];
+        let binds = |p: &Pref| binding_turn(&rows, p).is_some();
+        assert!(binds(&turn("g", false)) && binds(&turn("p", true)));
+        assert!(!binds(&turn("p", false)) && !binds(&Pref::default()));
+        // 칩이 고른 grok 이 먼저다.
+        let mut p = turn("g", false);
+        p.credential_id = Some("g".into());
+        assert!(!binds(&p));
     }
 
     #[test]

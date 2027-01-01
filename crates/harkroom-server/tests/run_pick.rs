@@ -690,6 +690,84 @@ async fn a_pick_that_never_switches_does_not_fall_back_after_the_lease() {
     assert_eq!(answer().await, "turn_pick");
 }
 
+/// 표시 없는 지정이 거절되면, 자동 전환에서 뺀 하네스의 줄일 때만 지정 때문에 멈췄다는 글이 선다.
+#[tokio::test]
+async fn only_a_pick_that_never_switches_explains_an_unmarked_refusal() {
+    // SAFETY: 시험마다 프로세스가 하나이고, 스위치를 읽기 전에 적는다.
+    unsafe { std::env::set_var("HARKROOM_QUOTA_WAIT", "on") };
+    let Some(x) = setup().await else { return };
+    let first = x.pool_line("rp-first", "1", "0").await;
+    let last = x.pool_line("rp-last", "2", "1").await;
+    x.switch("on").await;
+    let root = x.call(None, &x.owner).await;
+    let set = async || {
+        run_pick::set_turn(&x.pool, &x.bot, &root, &last, false, None, true)
+            .await
+            .unwrap()
+    };
+
+    // 다른 연결로 넘길 수 있는 지정이면 거절돼도 러너 글 그대로다.
+    assert!(set().await);
+    x.limit(&last).await;
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, first);
+    assert_eq!(x.fail(&root, &c).await, "러너 글");
+    assert_eq!(x.stop_meta(&root).await, Value::Null);
+    run(&x.pool, "delete from turn_run_pick", &[]).await;
+    run(&x.pool, "delete from agent_wake", &[]).await;
+
+    for sql in [
+        "update agent_config set harness = 'grok' where account_id = $1::uuid",
+        "update exec_credential set harnesses = array['grok'], pool_harness = 'grok' where kind = 'pool' and $1::uuid is not null",
+    ] {
+        run(&x.pool, sql, &[&x.bot]).await;
+    }
+
+    // 넘기지 않는 지정이면 까닭이 서고, 지정은 끝나며 기다렸다 다시 뜨지 않는다.
+    assert!(set().await);
+    let c = x.call(Some(&root), &x.owner).await;
+    assert_eq!(x.turn(&root, &c).await.0, "combo_unusable");
+    let body = x.fail(&root, &c).await;
+    assert!(
+        body.contains("「rp-last」") && body.contains("사용 한도"),
+        "{body}"
+    );
+    assert_eq!(
+        x.stop_meta(&root).await,
+        json!({ "name": "rp-last", "miss": "limited" })
+    );
+    assert_eq!((x.picks().await, x.waits().await), ("0".into(), "0".into()));
+
+    // 자격 거절이 아닌 실패는 지정과 상관없다 — 시작하기 전이든 뒤든 러너 글 그대로다.
+    x.unlimit().await;
+    for started in [false, true] {
+        assert!(set().await);
+        let c = x.call(Some(&root), &x.owner).await;
+        if started {
+            assert_eq!(x.turn(&root, &c).await.0, last);
+        }
+        let post = PostState {
+            read: x.pool.clone(),
+            write: x.pool.clone(),
+            implicit_ok: true,
+        };
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "body": "다른 실패", "retryable": false, "mentionId": c });
+        let out = answer_fail(&post, &x.me(), &args, None, None, true)
+            .await
+            .expect("failure post");
+        assert!(!out.contains("\"isError\":true"), "{out}");
+        let body = one(
+            &x.pool,
+            "select body from message where thread_root_id = $1::uuid and meta->>'kind' = 'failure' order by seq desc limit 1",
+            &[&root],
+        )
+        .await;
+        assert_eq!(body, "다른 실패", "started={started}");
+        assert_eq!(x.stop_meta(&root).await, Value::Null, "started={started}");
+        assert_eq!(x.picks().await, "0", "started={started}");
+    }
+}
+
 /// 지정을 못 읽으면 없는 것으로 보지 않는다 — 임대를 내지 않고, 읽히면 지정대로 돈다.
 #[tokio::test]
 async fn an_unreadable_pick_does_not_start_the_turn() {
