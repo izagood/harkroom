@@ -28,6 +28,10 @@ pub const DEVICE_PICK_PRIVILEGES: &[(&str, &str)] = &[
     ("operator", "SELECT"),
     ("agent_config", "SELECT"),
     ("audit_log", "INSERT"),
+    // [`DROP_SQL`] — 정상으로 끝나지 않은 턴의 옮기기를 접는다.
+    ("secret_turn_lease", "SELECT"),
+    ("agent_wake.canceled_at", "UPDATE"),
+    ("message.meta", "UPDATE"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);

@@ -162,8 +162,9 @@ fn uuid_of(o: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// 기기를 옮기는 예약에 덧붙는 한 줄 — 이 턴의 일을 몰라 다음 턴에 잇지 못할 때. 짐작해서 채우지 않는다.
-const NOT_LINKED: &str = "시킨 사람을 잇지 못했다";
+/// 기기를 옮기는 예약의 사유 앞에 붙는 말 — 이 턴의 일을 몰라 다음 턴에 잇지 못할 때. 짐작해서 채우지 않는다.
+/// 대기 줄은 한 줄로 잘려 보이므로 앞에 둔다.
+const NOT_LINKED: &str = "맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다";
 
 /// 옮길 기기 — 예약 줄에 이어 적는다.
 struct Move {
@@ -562,6 +563,16 @@ pub async fn answer(
     } else {
         None
     };
+    // 데스크톱은 본문을, 폰은 `meta.wake.reason` 을 그린다 — 둘에 같은 글이 간다.
+    if moving.is_some() {
+        let mut c = st.write.acquire().await.ok()?;
+        if crate::core::wake_origin::handed_work(&mut c, &me.id, chain_cause)
+            .await
+            .is_none()
+        {
+            a.reason = format!("{NOT_LINKED} · {}", a.reason);
+        }
+    }
     let meta = wake_meta(
         &wake_at,
         &a.reason,
@@ -601,18 +612,8 @@ pub async fn answer(
         before_commit: None,
         service_call: false,
     };
-    let mut body = a.reason.clone();
-    if moving.is_some() {
-        let mut c = st.write.acquire().await.ok()?;
-        if crate::core::wake_origin::handed_work(&mut c, &me.id, chain_cause)
-            .await
-            .is_none()
-        {
-            body = format!("{body}\n{NOT_LINKED}");
-        }
-    }
     let post = PostBody {
-        body,
+        body: a.reason.clone(),
         attachment_ids: vec![],
         thread_root: Some(a.thread.clone()),
         also_in_channel: false,

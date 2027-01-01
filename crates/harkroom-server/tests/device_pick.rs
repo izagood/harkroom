@@ -678,11 +678,10 @@ async fn a_move_without_known_work_says_so() {
     let out = turn_wake::answer(&x.st(), &x.me(&x.bot).await, &args, Some(&root), None, true)
         .await
         .unwrap();
-    assert_eq!(
-        said(&out)["message"]["body"],
-        "move\n시킨 사람을 잇지 못했다",
-        "{out}"
-    );
+    let message = &said(&out)["message"];
+    let line = "맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다 · move";
+    assert_eq!(message["body"], line, "{out}");
+    assert_eq!(message["meta"]["wake"]["reason"], line, "{out}");
     let work = x
         .count("select count(auth_work_id)::text from agent_wake")
         .await;

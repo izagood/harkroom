@@ -284,7 +284,7 @@ TURN_END_JUDGE_GRANTS=("${TURN_LEASE_GRANTS[@]}" "${WORK_GRANTS[@]}")
 ACCOUNT_SIDE_GRANTS=('update (account_side) on exec_credential' 'insert on audit_log' 'insert on credential_presence' 'insert on secret_version')
 
 # 턴이 쓸 연결 고르기(마이그 336): 에이전트의 다음 턴 지정·사람이 정한 선호 종류. 운영 쓰기 역할에도 이 두 표의 권한이 있어야 켜진다.
-DEVICE_PICK_GRANTS=('insert, update, delete on agent_device_pref' 'insert, update, delete on turn_device_pick' 'insert on audit_log')
+DEVICE_PICK_GRANTS=('insert, update, delete on agent_device_pref' 'insert, update, delete on turn_device_pick' 'insert on audit_log' 'update (canceled_at) on agent_wake' 'update (meta) on message')
 RUN_PICK_GRANTS=('insert, update, delete on turn_run_pick' 'insert, update, delete on agent_credential_pref' 'insert on audit_log')
 
 # 정리 회차를 보통 턴으로(마이그 233): 임대를 내고 끝내는 역할·글 쓰는 역할·sweep 역할이 bg_job 에 새 GRANT 없이 회차를 옮기는지 본다.

@@ -20,7 +20,7 @@ fn schema() -> String {
     let id = |d: &str| json!({ "type": "string", "format": "uuid", "description": d });
     json!({
         "name": NAME,
-        "description": "에이전트가 돌 수 있는 기기를 읽는다 — id·이름·켜져 있나(live)·주인이 정해 둔 기기(agentDevice·threadDevice, only 는 「여기서만」)·명령 허락 방식(commandApproval: 새 방식·옛 방식·모름). 여기 나온 id 를 agent.call·turn.wake 의 devices 에 차례대로 적는다. 그 에이전트의 주인이 시킨 턴에서만 답한다",
+        "description": "에이전트가 돌 수 있는 기기를 읽는다 — id·이름·켜져 있나(live)·주인이 정해 둔 기기(agentDevice·threadDevice, only 는 「여기서만」)·명령 허락 방식(commandApproval: 새 방식·옛 방식·모름). 여기 나온 id 를 agent.call·turn.wake 의 devices 에 차례대로 적는다. 기기 이름은 주인의 것이니 글에 옮겨 적지 않는다. 그 에이전트의 주인이 시킨 턴에서만 답한다",
         "inputSchema": {
             "type": "object",
             "properties": {
