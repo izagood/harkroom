@@ -1,4 +1,4 @@
-//! 사람 카드로 스위치를 바꾸는 길(352)을 실제 스키마와 라우트로 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+//! 사람 카드로 스위치를 바꾸는 길(353)을 실제 스키마와 라우트로 본다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
 //! 시험 하나가 프로세스 하나다(스위치 사본과 env 가 프로세스에 하나다).
 use axum::http::Method;
 use harkroom_server::core::mcp::switch_change::handle;
@@ -425,32 +425,27 @@ fn session(x: &World) -> harkroom_server::auth::Auth {
     }
 }
 
-/// 기동 때 보는 권한만 가진 역할로 눌러도 끝까지 된다.
+/// 읽기와 기동 때 보는 쓰기 권한만 가진 역할로 눌러도, 청한 에이전트를 깨우는 데까지 된다.
 #[tokio::test]
 async fn the_checked_privileges_are_enough_to_press() {
-    use harkroom_server::core::decide_approve::APPROVE_PRIVILEGES;
     use harkroom_server::core::decide_routes::Taken;
-    use harkroom_server::core::permission_card::{LINK_PUSH_PRIVILEGES, REQUEST_WRITE_PRIVILEGES};
     let Some((x, m)) = world().await else { return };
     let first = raise(&x, &m, canary(&x, OWNER_ASK.key, 2)).await;
     let role = format!("sp_{}", std::process::id());
-    let mut sql = vec![format!("create role {role} login password '{role}'")];
-    for (target, what) in [
-        switch_card::PRIVILEGES,
-        REQUEST_WRITE_PRIVILEGES,
-        LINK_PUSH_PRIVILEGES,
-        APPROVE_PRIVILEGES,
-    ]
-    .concat()
-    {
+    let mut sql = vec![
+        format!("create role {role} login password '{role}'"),
+        format!("grant pg_read_all_data to {role}"),
+    ];
+    let (tables, sequences) = switch_card::needed();
+    for (target, what) in tables {
         sql.push(match target.split_once('.') {
             Some((t, c)) => format!("grant {what} ({c}) on {t} to {role}"),
             None => format!("grant {what} on {target} to {role}"),
         });
     }
-    sql.push(format!(
-        "grant usage on all sequences in schema public to {role}"
-    ));
+    for (seq, what) in sequences {
+        sql.push(format!("grant {what} on sequence {seq} to {role}"));
+    }
     for s in sql {
         sqlx::query(sqlx::AssertSqlSafe(s))
             .execute(&x.pool)
@@ -475,6 +470,8 @@ async fn the_checked_privileges_are_enough_to_press() {
         Taken::Hand => 0,
     };
     assert_eq!(press(&first).await, 200);
+    let woken = "select count(*) from wake where reason = 'ask_answered'";
+    assert_eq!(count(&x, woken).await, 1);
     let second = raise(&x, &m, on(OWNER_ASK.key)).await;
     assert_eq!(press(&second).await, 200);
     assert_eq!(read(&OWNER_ASK), "on");
@@ -521,4 +518,159 @@ async fn a_role_without_the_new_table_reads_the_old_one() {
             .await
             .unwrap();
     }
+}
+
+/// 묶음에 담겨도 묶음의 승인 입구는 켜지 못한다. 카드에서 직접 누르는 길은 그대로다.
+#[tokio::test]
+async fn a_bundled_card_is_not_approved_from_the_bundle() {
+    use harkroom_server::core::ask_bundle_add::{Added, Args, add};
+    let Some((x, m)) = world().await else { return };
+    let card = raise(&x, &m, on(OWNER_ASK.key)).await;
+    let bundle: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, kind, body, meta, thread_root_id) values ($1::uuid, $2::uuid, 'user', 'b', \
+            '{\"kind\":\"askBundle\",\"askBundle\":{\"items\":[]}}', $3::uuid) returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&x.bot.id)
+    .bind(&m)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let args = Args {
+        channel: &x.ch,
+        thread_root: &m,
+        bundle: Some(&bundle),
+        roots: vec![&card],
+    };
+    let got = add(&x.pool, &x.pool, &x.bot, &args, None).await.unwrap();
+    assert!(matches!(got, Added::Bundle(_)), "{got:?}");
+    let base = format!("/channels/{}/messages/{bundle}/ask-bundle", x.ch);
+    let answer = format!("{base}/answer");
+    for option in ["approve_once", "approve", "__text__"] {
+        let body = json!({ "rootId": card, "optionId": option });
+        let (s, b) = x.http(Method::POST, &answer, &x.a.1, body).await;
+        assert!(s >= 400, "{option} {s} {b}");
+    }
+    let all = format!("{base}/accept-recommended");
+    x.http(Method::POST, &all, &x.a.1, json!({})).await;
+    untouched(&x).await;
+    assert_eq!(status(&x, &card).await, "pending");
+    assert_eq!(press(&x, &x.a.1, &card, "approve_once").await.0, 200);
+    assert_eq!(read(&OWNER_ASK), "on");
+}
+
+#[tokio::test]
+async fn a_card_past_its_time_changes_nothing() {
+    let Some((x, m)) = world().await else { return };
+    let card = raise(&x, &m, on(OWNER_ASK.key)).await;
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 second' where card_message_id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    let got = press(&x, &x.a.1, &card, "approve_once").await;
+    assert_eq!(got, (409, "request_expired".into()));
+    untouched(&x).await;
+    // 카드는 살아 있어도 예행의 끝이 지났으면 켜지 않고 카드를 닫는다.
+    let card = raise(&x, &m, canary(&x, OWNER_ASK.key, 1)).await;
+    x.run(
+        "update switch_request set op = jsonb_set(op, '{until}', '1') \
+          where request_id = (select id from permission_request where card_message_id = $1::uuid)",
+        &[&card],
+    )
+    .await;
+    let got = press(&x, &x.a.1, &card, "approve_once").await;
+    assert_eq!(got, (409, "canary_over".into()));
+    assert_eq!(status(&x, &card).await, "obsolete");
+    untouched(&x).await;
+}
+
+#[tokio::test]
+async fn waiting_cards_are_limited_but_turning_off_is_not() {
+    let Some((x, m)) = world().await else { return };
+    for key in [
+        OWNER_ASK.key,
+        "HARKROOM_OWNER_MEMORY",
+        "HARKROOM_PRINCIPAL_READ",
+        "HARKROOM_RELAY_OTHERS",
+        "HARKROOM_GRANT_PRINCIPAL",
+    ] {
+        raise(&x, &m, on(key)).await;
+    }
+    let one_more = canary(&x, OWNER_ASK.key, 1);
+    assert_eq!(code(&x, &m, one_more).await, "too_many_cards");
+    let off = json!({ "op": "off", "key": PRINCIPAL_ASK.key });
+    let card = raise(&x, &m, off).await;
+    assert_eq!(press(&x, &x.a.1, &card, "approve_once").await.0, 200);
+    assert_eq!(read(&PRINCIPAL_ASK), "off");
+}
+
+/// 순서로 묶인 스위치와 예행 중인 스위치는 시험을 열 수 없고, 아무 줄도 쓰지 않는다.
+#[tokio::test]
+async fn a_trial_cannot_open_on_a_switch_that_cards_manage() {
+    use harkroom_server::core::switch_trial::{Refusal, SPECS, open};
+    use harkroom_server::core::switches::find;
+    let Some((x, m)) = world().await else { return };
+    let free = "HARKROOM_WAIT_BASIS";
+    let trial = async |key: &str| {
+        let sw = find(key).unwrap();
+        let (who, by) = (&x.third.id, &x.bot.id);
+        open(&x.pool, sw, "on", &SPECS[0], who, by, &x.ch, &m, None)
+            .await
+            .unwrap()
+            .map(|_| ())
+    };
+    assert_eq!(trial(OWNER_ASK.key).await, Err(Refusal::CardManaged));
+    x.run(
+        "insert into switch_canary(key, account_id, value, expires_at) values ($1, $2::uuid, 'on', now() + interval '1 hour')",
+        &[free, &x.second.id],
+    )
+    .await;
+    assert_eq!(trial(free).await, Err(Refusal::CardManaged));
+    assert_eq!(count(&x, "select count(*) from switch_trial").await, 0);
+    x.run("delete from switch_canary", &[]).await;
+    assert_eq!(trial(free).await, Ok(()));
+}
+
+/// 장치가 꺼져 있으면 새 표를 아예 건드리지 않는다 — 표가 없어도 읽기·시험·답하기가 전과 같다.
+#[tokio::test]
+async fn with_the_device_off_the_new_tables_are_never_touched() {
+    use harkroom_server::core::switch_trial::{SPECS, open};
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    unsafe { std::env::remove_var("HARKROOM_SWITCH_CARD") };
+    let x = build(&url).await;
+    unsafe { std::env::set_var("HARKROOM_SWITCH_TRIAL_OPENERS", &x.bot.id) };
+    switch_card::enable();
+    set(&x, PRINCIPAL_ASK.key, "on").await;
+    x.run("drop table switch_canary, switch_request", &[]).await;
+    assert_eq!(reload(&x.pool).await.unwrap(), 1);
+    assert!(!canary_read() && !switch_card::open());
+    assert_eq!(read_for(&PRINCIPAL_ASK, Some(&x.second.id)), "on");
+    assert_eq!(read(&PRINCIPAL_WAKE), "off");
+    let m = x.say(&x.a, None, "@sd-bot switch it").await;
+    x.turn(&x.bot, &m).await;
+    assert_eq!(code(&x, &m, on(OWNER_ASK.key)).await, "switch_card_off");
+    let (who, by) = (&x.third.id, &x.bot.id);
+    let opened = open(
+        &x.pool, &OWNER_ASK, "on", &SPECS[0], who, by, &x.ch, &m, None,
+    );
+    assert!(opened.await.unwrap().is_ok());
+    // 보통 선택 카드의 답도 전처럼 된다.
+    let meta = json!({ "kind": "ask", "ask": { "to": { "kind": "human" },
+        "options": [{ "id": "approve_once", "label": "x" }, { "id": "b", "label": "y" }] } });
+    let plain: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, kind, body, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'user', 'm', $3::jsonb, $4::uuid) returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&x.bot.id)
+    .bind(meta.to_string())
+    .bind(&m)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    assert_eq!(press(&x, &x.a.1, &plain, "approve_once").await.0, 200);
 }

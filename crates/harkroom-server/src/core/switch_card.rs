@@ -1,4 +1,4 @@
-//! 사람 카드로 스위치를 바꾼다 — 예행(정한 계정에만 만료까지), 전체 켜기, 끄기. 표는 `switch_request`·`switch_canary`(352).
+//! 사람 카드로 스위치를 바꾼다 — 예행(정한 계정에만 만료까지), 전체 켜기, 끄기. 표는 `switch_request`·`switch_canary`(353).
 //!
 //! - 에이전트는 `switch.change` 로 청하기만 한다([`ask`]). 청할 수 있는 이는 시험을 여는 목록([`trial::OPENERS_ENV`])과 같다.
 //! - **켜는 것은 사람이다.** 청한 에이전트의 소유자이면서 워크스페이스 역할이 `owner` 인 사람의 로그인 세션이 카드를 눌러야 한다([`answer`]).
@@ -50,8 +50,8 @@ pub const MAX_REASON: usize = 200;
 const MAX_OPEN: i64 = 5;
 const APPROVE: &str = "approve_once";
 
-/// 쓰기 역할이 더 쓰는 것(카드·승인의 권한은 부르는 쪽이 따로 본다).
-pub const PRIVILEGES: &[(&str, &str)] = &[
+/// 이 길이 더 쓰는 것. 전부는 [`needed`] 다.
+const PRIVILEGES: &[(&str, &str)] = &[
     ("switch_request", "SELECT"),
     ("switch_request", "INSERT"),
     ("switch_canary", "SELECT"),
@@ -73,6 +73,29 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease", "SELECT"),
     ("permission_request", "SELECT"),
 ];
+
+/// (표나 시퀀스, 권한)들.
+type Needs = Vec<(&'static str, &'static str)>;
+
+/// 카드를 세우고 누르는 데 쓰기 역할이 가져야 하는 것 전부 — (표, 시퀀스). 하나라도 없으면 [`enable`] 을 부르지 않는다.
+/// 함께 쓰는 길이 읽는 표는 적지 않는다 — 쓰기 역할의 읽기는 `pg_read_all_data` 다([`crate::write::REQUIRED_PRIVILEGES`]).
+pub fn needed() -> (Needs, Needs) {
+    use super::{ask, wake_only, wake_write};
+    let tables = [
+        PRIVILEGES,
+        pc::REQUEST_WRITE_PRIVILEGES,
+        pc::LINK_PUSH_PRIVILEGES,
+        da::APPROVE_PRIVILEGES,
+        ask::ASK_PRIVILEGES,
+        wake_write::WAKE_WRITE_PRIVILEGES,
+        wake_only::WAKE_ONLY_ON_PRIVILEGES,
+    ];
+    let sequences = [
+        ask::ASK_SEQUENCE_PRIVILEGES,
+        wake_write::WAKE_ALONE_SEQUENCES,
+    ];
+    (tables.concat(), sequences.concat())
+}
 
 pub fn device_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

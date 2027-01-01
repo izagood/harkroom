@@ -3197,17 +3197,11 @@ async fn main() {
     };
     // 사람 카드로 스위치를 바꾸는 길(352) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절되고 스위치 읽기는 그대로다.
     if harkroom_server::core::switch_card::device_on() {
-        use harkroom_server::core::{decide_approve, permission_card, switch_card};
-        let needed = [
-            switch_card::PRIVILEGES,
-            permission_card::REQUEST_WRITE_PRIVILEGES,
-            permission_card::LINK_PUSH_PRIVILEGES,
-            decide_approve::APPROVE_PRIVILEGES,
-        ]
-        .concat();
+        use harkroom_server::core::switch_card;
+        let (tables, sequences) = switch_card::needed();
         match &state.write {
             None => eprintln!("front: switch cards off — no write pool"),
-            Some(w) => match write::missing_in(w, &needed, &[]).await {
+            Some(w) => match write::missing_in(w, &tables, &sequences).await {
                 Ok(m) if m.is_empty() => {
                     switch_card::enable();
                     eprintln!(
