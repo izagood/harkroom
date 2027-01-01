@@ -191,7 +191,9 @@ impl T {
             repo: "O/R".into(),
             branch: branch.into(),
             head_sha: sha(head),
-            remote_at: None,
+            remote_at: branch
+                .starts_with("early/")
+                .then(|| "2020-01-01T00:00:00Z".into()),
         };
         note(&self.pool, agent, &self.operator, &b).await.unwrap();
         pr_link::pushed(&self.pool, &b).await;
@@ -269,6 +271,20 @@ fn row(state: &str, head: &str, checks: &str) -> Option<(String, String, String)
 
 fn said(kind: &str, subject: String) -> (String, String) {
     (kind.into(), subject)
+}
+
+/// GitHub 이 말한 올린 시각이 임대보다 이르면 그 턴이 올린 것이 아니라 잇지 않는다.
+#[tokio::test]
+async fn a_head_that_was_there_before_the_turn_is_not_linked() {
+    let Some(t) = T::new("on", true).await else {
+        return;
+    };
+    let root = t.post(None, &t.human).await;
+    let (d, m) = t.call(&root, &t.bot).await;
+    t.push(&t.bot, &root, &m, Some(&d), "early/x", 'a').await;
+    assert_eq!(t.via('a').await, None);
+    t.push(&t.bot, &root, &m, Some(&d), "feat/x", 'b').await;
+    assert_eq!(t.via('b').await, Some((d, "lease".into())));
 }
 
 /// 완료 보고로 위임이 닫힌 뒤 CI 가 실패하고, 새 커밋을 올려 고치고, 6시간도 넘겨 머지된다 — 모두 그 위임에 적히고 줄도 깨움도 없다.

@@ -8036,6 +8036,130 @@ async fn a_named_merge_counts_only_from_a_fresh_untouched_post() {
     assert_eq!(x.asked(&x.bot, &l, "z").await, "branch_shared");
 }
 
+/// 막는 말은 시킨 사람의 글 전부에서 읽는다 — 아무도 부르지 않은 글, 일을 넘겨받은 스레드의 글도. 분명히 시킨 말만 그것을 푼다.
+#[tokio::test]
+async fn a_ban_is_read_wherever_the_work_went_and_only_an_order_lifts_it() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let now = async || x.asked(&x.bot, &l, "feat/x").await;
+    let post = async |who: &(Account, String), root: &str, body: &str| {
+        x.say_in(who, &x.ch, Some(root), body).await
+    };
+    let drop = async |m: &str| {
+        x.run(
+            "update message set deleted_at = now() where id = $1::uuid",
+            &[m],
+        )
+        .await
+    };
+    assert_eq!(now().await, "pushed");
+    // 다른 사람의 말, 다른 PR 의 말, 이 일과 무관한 스레드의 말은 막지 않는다.
+    post(&x.b, &head, "머지 마").await;
+    post(&x.a, &head, "o/r#8 머지하지 마").await;
+    let apart = x.say(&x.a, None, "따로 여는 글").await;
+    post(&x.a, &apart, "머지 마").await;
+    assert_eq!(now().await, "pushed");
+
+    let ban = post(&x.a, &head, "머지 마").await;
+    assert_eq!(now().await, "told_not");
+    for body in ["@aw-bot o/r#7 머지됐어?", "@aw-bot 진행해", "o/r#7 머지해"] {
+        // 마지막 글은 아무도 부르지 않아 시킨 글이 아니다.
+        let m = post(&x.a, &head, body).await;
+        assert_eq!(now().await, "told_not", "{body}");
+        drop(&m).await;
+    }
+    let order = post(&x.a, &head, "@aw-bot o/r#7 머지해").await;
+    assert_eq!(now().await, "pushed");
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "named");
+    let stop = post(&x.a, &head, "아니다 하지 마").await;
+    assert_eq!(now().await, "told_not");
+    drop(&stop).await;
+    let when = post(&x.a, &head, "CI 초록이면").await;
+    assert_eq!(now().await, "pushed");
+    assert_eq!(x.asked(&x.bot, &l, "z").await, "not_ours");
+    for m in [&when, &order, &ban] {
+        drop(m).await;
+    }
+
+    // 다른 스레드로 넘긴 일: 그 스레드에 쓴 말도 읽는다.
+    x.end(&l).await;
+    let (m, _, _) = x.started(&x.a, Some(&head)).await;
+    let away = x.say(&x.b, None, "다른 스레드").await;
+    let given = x
+        .call(&x.bot, Some(&m), &x.ch, &away, "aw-second", "report")
+        .await;
+    let ls = x.lease_of(&second, &given).await;
+    assert_eq!(x.asked(&second, &ls, "feat/x").await, "pushed");
+    let ban = post(&x.a, &away, "머지하면 안 돼").await;
+    assert_eq!(x.asked(&second, &ls, "feat/x").await, "told_not");
+    assert_eq!(now().await, "told_not");
+    drop(&ban).await;
+    assert_eq!(now().await, "pushed");
+}
+
+/// 거둔 줄은 만든 차례가 아니라 거둔 때로 본다. 거절한 머지 카드는 그 뒤에 분명히 시키거나 허락할 때까지 닫는다.
+#[tokio::test]
+async fn a_later_revoke_or_a_denied_card_closes() {
+    let Some(x) = world().await else { return };
+    let (head, _, l) = x.started(&x.a, None).await;
+    x.pushed_at(&l, "feat/x", HEAD, Some(1)).await;
+    let now = async || x.asked(&x.bot, &l, "feat/x").await;
+    let wide = x.open_line(&head, "{}", "button").await;
+    let narrow = x.open_line(&head, "{}", "button").await;
+    x.run(
+        "update mandate_line set scope = 'repo:o/*', created_at = now() - interval '2 hours' where id = $1::uuid",
+        &[&wide],
+    )
+    .await;
+    x.run(
+        "update mandate_line set created_at = now() - interval '1 hour' where id = $1::uuid",
+        &[&narrow],
+    )
+    .await;
+    assert_eq!(now().await, "pushed");
+    for (ago, want) in [("90 minutes", "pushed"), ("1 minute", "line_revoked")] {
+        x.run(
+            "update mandate_line set revoked_at = now() - $2::text::interval where id = $1::uuid",
+            &[&wide, ago],
+        )
+        .await;
+        assert_eq!(now().await, want, "{ago}");
+    }
+    x.run("delete from mandate_line", &[]).await;
+
+    // PR 번호를 비우면 PR 을 적지 않은 카드다.
+    let card = async |pr: &str, thread: &str, status: &str| {
+        x.run(
+            "with d as (insert into merge_denial (agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at) \
+                  select $1::uuid, 'repo:o/r', nullif($3, '')::int, $4, $2::uuid, $5::uuid, $6::uuid, now() + interval '1 hour' \
+                   where $3 <> '' returning id) \
+             insert into permission_request (agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, status, decided_at, denial_id) \
+             select $1::uuid, 'merge', 'repo:o/r', 'r', $2::uuid, $5::uuid, now() + interval '1 hour', $7, clock_timestamp(), (select id from d)",
+            &[&x.bot.id, &x.ch, pr, HEAD, thread, &l, status],
+        )
+        .await;
+    };
+    let apart = x.say(&x.a, None, "따로 여는 글").await;
+    card("8", &head, "denied").await;
+    card("", &apart, "denied").await;
+    card("7", &head, "expired").await;
+    assert_eq!(now().await, "pushed");
+    for (pr, thread) in [("7", &apart), ("", &head)] {
+        card(pr, thread, "denied").await;
+        assert_eq!(now().await, "card_denied", "{pr}");
+        x.say(&x.a, Some(&head), "@aw-bot 진행해").await;
+        assert_eq!(now().await, "card_denied", "{pr}");
+        x.say(&x.a, Some(&head), "@aw-bot o/r#7 머지해").await;
+        assert_eq!(now().await, "pushed", "{pr}");
+    }
+    card("7", &head, "denied").await;
+    assert_eq!(now().await, "card_denied");
+    card("7", &head, "granted").await;
+    assert_eq!(now().await, "pushed");
+}
+
 /// 공개이거나 비공개인지 모르는 저장소는, 이 head·이 대상 브랜치의 살아 있는 OK 기록이 있어야 한다. 머지하는 에이전트 자신의 기록은 세지 않는다.
 #[tokio::test]
 async fn a_public_repo_needs_the_review_of_this_head() {
