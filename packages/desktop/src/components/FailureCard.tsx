@@ -239,6 +239,23 @@ export function FailureCard({ message, inThread = false, onOpenSettings }: {
             {t('failure.resetModelAndRetry')}
           </button>
         )}
+        {/* 모델이 연결과 안 맞거나 아직 고르지 않았다 — 막힌 그 연결을 골라 둔 채 고르개를 연다. 고르면 작성창만 채운다. */}
+        {lane && failure.modelMismatch && author && (
+          <AgentModelChip
+            agentId={message.authorId}
+            handle={author.handle}
+            value={null}
+            mode="thread"
+            thread={{ channelId: message.channelId, rootId }}
+            connectionId={failure.credentialId ?? null}
+            trigger={t('threadModel.pickModel')}
+            onApply={(v) => (v.credentialId
+              ? getController().setThreadAgentModel(message.channelId, rootId, message.authorId, v.model, v.effort, null, v.credentialId)
+              : getController().setThreadAgentModel(message.channelId, rootId, message.authorId, v.model, v.effort, v.harness))
+              .then(() => setDraft(scope, t('speech.failure.retryDraft', { handle: author.handle })))}
+            onReset={() => getController().setThreadAgentModel(message.channelId, rootId, message.authorId, null, null)}
+          />
+        )}
         {/* 다른 모델로 바꾸는 길 — 스레드 머리의 칩과 같은 고르개다. */}
         {modelRejected && author && (
           <AgentModelChip

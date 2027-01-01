@@ -59,7 +59,8 @@ function setup(opts: {
     },
   };
   const c = {
-    api: { baseUrl: BASE },
+    // 로그인을 맡지 않는 서버다 — 없으면 「읽지 못했다」가 된다.
+    api: { baseUrl: BASE, mcpLogins: async () => null },
     mcpServers: vi.fn(async () => (opts.rows ?? [{ name: 'slack', credentialKind: 'personal' }]).map((r) => ({ ...r, createdBy: null, createdAt: '' }))),
     putMcpServer: vi.fn(async () => undefined),
     deleteMcpServer: vi.fn(async () => undefined),

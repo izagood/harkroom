@@ -1,0 +1,14 @@
+-- 339 — 다시 등록한 기기가 **어느 기기에서 이어졌는지** 적는다. 다시 등록하면 같은 기기에 새 id 가 서고 옛 줄은 폐기되는데,
+-- 이름·배정·키를 쓸 기기는 새 id 로 옮기면서 「그 에이전트가 이 기기에서 돈 적이 있다」는 기록은 옛 id 에만 남는다.
+--
+-- - `operator.first_operator_id`: 이어진 등록 가운데 맨 처음 것의 id. 비면 다시 등록한 적이 없다(자기 id 가 곧 기기다).
+--   그래서 두 줄이 같은 기기인지는 `coalesce(first_operator_id, id)` 가 같은지로 본다 — 여러 번 다시 등록해도 한 번에 견준다.
+-- - 쓰는 곳은 다시 등록(`core/operator_rest.rs` 의 `replaces`)뿐이고, 읽는 곳은 도는 기기 셈(`core/run_device.rs`)뿐이다.
+-- - `operator.machine_id`(105)와 다르다: 그것은 오퍼레이터가 스스로 알리는 머신 묶음표라 한 머신의 여러 오퍼레이터가 같고 비어 있을 수 있다.
+-- - 외래 키를 걸지 않는다 — 맨 처음 줄이 지워져도 남은 등록들이 같은 기기라는 것은 그대로다.
+--
+-- 채우기는 없다: 이 판 전에 다시 등록한 기기는 비어 있고, 전처럼 새 id 에서 돈 기록으로만 본다.
+-- 역할: 새 표가 없다. 표 단위 권한이면 그대로 되고, `operator` 를 칸 단위로 읽는 역할에는 이 칸의 SELECT 가 더 든다.
+-- 롤링 배포: 옛 서버는 이 칸을 모른 채 돈다(그 사이 다시 등록한 기기는 비어 있다).
+-- 되돌리기: 서버를 먼저 앞 판으로 돌린 뒤 alter table operator drop column first_operator_id;
+alter table operator add column if not exists first_operator_id uuid;

@@ -20,6 +20,7 @@ use super::operator_assign::{DEFINITION_SQL, held_back, mark_pool};
 use super::operator_hub::OperatorHub;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// 이 에이전트의 일이 걸린 스레드 — 살아 있는 턴 · 넘겨받은 일 · 넘긴 일 · 예약.
@@ -148,6 +149,7 @@ pub async fn push_lines(
     agent: &str,
     only: Option<&str>,
 ) -> sqlx::Result<()> {
+    super::run_device_notice::check_soon(agent);
     let sent = in_order(async {
         let mut tx = read_tx(pool).await?;
         if held_back(&mut *tx, agent).await? {
@@ -260,6 +262,26 @@ pub(super) async fn with_retry<T, F: Future<Output = sqlx::Result<T>>>(
     }
 }
 
+/// `job` 을 한 번 해 보고, 실패하면 부른 쪽을 세우지 않게 따로 띄워 다시 해 본다([`retry_after`]). 끝내 안 되면 로그 한 줄이다.
+/// `job` 은 다시 할 때마다 지금 값을 읽어야 한다 — 그 사이 바뀐 것을 옛 값으로 덮지 않게.
+pub(super) async fn now_or_later<F: Future<Output = sqlx::Result<()>> + Send + 'static>(
+    what: &'static str,
+    job: impl Fn() -> F + Send + Sync + 'static,
+) {
+    let Err(failed) = job().await else {
+        return;
+    };
+    log(what, &failed);
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            if let Err(e) = retry_after(failed, job).await {
+                log(what, &e);
+            }
+        },
+    ));
+}
+
 /// `job` 이 `failed` 로 한 번 실패한 뒤 — [`PUSH_RETRY`] 만큼 쉬며 다시 해 본다. 끝내 안 되면 마지막 오류다.
 async fn retry_after<T, F: Future<Output = sqlx::Result<T>>>(
     mut failed: sqlx::Error,
@@ -330,6 +352,172 @@ async fn withdraw_removed_once(
         Ok(gone)
     })
     .await
+}
+
+/// 책임자가 `former` 에서 바뀐 것을 커밋한 뒤 — 옛 책임자의 기기에서 거두고([`withdraw_former_once`]) 새로 셈한 기기에 정의를 보낸다.
+/// 도는 기기를 줄에서 정할 때만 한다. 요청 밖에서 돌고, 거두기는 될 때까지 다시 한다([`until_ok`]).
+/// 앞 변경의 일이 아직 끝나지 않았으면 그 몫까지 이어받는다 — 다시 하는 일은 에이전트마다 하나다([`OwnerMoves`]).
+pub(super) fn spawn_owner_changed(pool: &PgPool, agent: String, former: Option<String>) {
+    let Some(hub) = super::operator_hub::process_hub().filter(|_| super::run_device::on()) else {
+        return;
+    };
+    let pool = pool.clone();
+    let turn = OWNER_MOVES.add(&agent, former);
+    tokio::spawn(crate::db_trace::scope(
+        crate::db_trace::work_name(),
+        async move {
+            until_ok("former owner withdraw", || async {
+                match OWNER_MOVES.formers(&agent, turn) {
+                    Some(formers) => withdraw_former_once(&pool, &hub, &agent, &formers).await,
+                    None => Ok(()),
+                }
+            })
+            .await;
+            // 그 사이 또 바뀌었으면 정의도 그 변경의 일이 보낸다.
+            if !OWNER_MOVES.finish(&agent, turn) {
+                return;
+            }
+            if let Err(e) = with_retry(|| push_lines(&pool, &hub, &agent, None)).await {
+                log("line push", &e);
+            }
+        },
+    ));
+}
+
+static OWNER_MOVES: OwnerMoves = OwnerMoves(std::sync::Mutex::new(Moves {
+    turn: 0,
+    open: BTreeMap::new(),
+}));
+
+/// 거두기가 아직 끝나지 않은 책임자 변경. 마지막 변경의 일만 거두고, 앞의 일은 다음에 깰 때 자기 번호가 밀린 것을 보고 끝난다.
+struct OwnerMoves(std::sync::Mutex<Moves>);
+
+#[derive(Default)]
+struct Moves {
+    /// 마지막으로 준 번호.
+    turn: u64,
+    /// 에이전트 → (마지막 변경의 번호, 거쳐 간 책임자들).
+    open: BTreeMap<String, (u64, Vec<String>)>,
+}
+
+impl OwnerMoves {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Moves> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 변경 하나를 더하고 그 번호를 준다.
+    fn add(&self, agent: &str, former: Option<String>) -> u64 {
+        let mut s = self.lock();
+        s.turn += 1;
+        let turn = s.turn;
+        let (last, formers) = s.open.entry(agent.to_owned()).or_default();
+        *last = turn;
+        formers.extend(former.filter(|f| !formers.contains(f)));
+        turn
+    }
+
+    /// 거둘 옛 책임자들. 더 새 변경이 이어받았으면 `None`.
+    fn formers(&self, agent: &str, turn: u64) -> Option<Vec<String>> {
+        let s = self.lock();
+        let (last, formers) = s.open.get(agent)?;
+        (*last == turn).then(|| formers.clone())
+    }
+
+    /// 다 거뒀다 — 잊는다. 더 새 변경이 이어받았으면 그대로 두고 `false`.
+    fn finish(&self, agent: &str, turn: u64) -> bool {
+        let mut s = self.lock();
+        let mine = s.open.get(agent).is_some_and(|(last, _)| *last == turn);
+        if mine {
+            s.open.remove(agent);
+        }
+        mine
+    }
+}
+
+/// 다시 붙은 기기가 돌린다고 알린 에이전트 가운데 책임자가 그 기기의 주인이 아닌 것을 바로 거두고 중계도 끊는다 —
+/// 책임자가 바뀔 때 붙어 있지 않던 기기는 [`spawn_owner_changed`] 의 신호를 받지 못했다. 도는 기기를 줄에서 정할 때만 한다.
+/// 될 때까지 다시 하되, `conn` 이 지금 연결이 아니면 그만둔다(새 연결은 그 hello 가 다시 본다).
+pub(super) async fn withdraw_foreign(hub: &OperatorHub, operator: &str, conn: u64) {
+    if !super::run_device::on() {
+        return;
+    }
+    until_ok("foreign agent withdraw", || async {
+        if hub.conn_of(operator) != Some(conn) {
+            return Ok(());
+        }
+        let seen = hub.announced_agents(operator);
+        // 거의 늘 없다 — 차례는 거둘 것이 있을 때만 선다.
+        let found = super::run_device::foreign_among(operator, &seen).await?;
+        if found.is_empty() {
+            return Ok(());
+        }
+        in_order(async {
+            // 차례를 기다리는 사이 책임자가 되돌아왔을 수 있다.
+            for a in super::run_device::foreign_among(operator, &found).await? {
+                if hub.send_on(operator, conn, &unassign_frame(&a))
+                    && let Some(link) = super::relay_link::process_link()
+                {
+                    link.cut(operator, &a);
+                }
+            }
+            Ok(())
+        })
+        .await
+    })
+    .await;
+}
+
+/// 옛 책임자들(`formers`)의 기기와 배정·허용 기기 가운데 지금 돌릴 수 없는 곳에서 거둔다.
+/// 지금 책임자의 것이 아닌 기기에서는 도는 턴을 기다리지 않고(`drain:false`) 중계도 끊는다 — 그 기기의 요청은 이미 거절된다.
+/// 언제 다시 해도 된다: 그때의 책임자·기기로 판정하고, 보내기와 끊기가 한 차례 안이라 뒤에 가는 `assign` 을 건드리지 않는다.
+async fn withdraw_former_once(
+    pool: &PgPool,
+    hub: &OperatorHub,
+    agent: &str,
+    formers: &[String],
+) -> sqlx::Result<()> {
+    in_order(async {
+        let mut tx = read_tx(pool).await?;
+        let reach: Vec<(String, bool)> = sqlx::query_as(super::run_device::FORMER_SQL)
+            .bind(agent)
+            .bind(formers)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let now = if resting_among(pool, &[agent.to_owned()]).await?.is_empty() {
+            super::gate_shadow::targets_in_turn(pool, agent).await?
+        } else {
+            vec![]
+        };
+        for (op, owners) in &reach {
+            if now.iter().any(|(n, _)| n == op) {
+                continue;
+            }
+            if *owners {
+                hub.send(op, &super::device_allow::withdraw_frame(agent));
+                continue;
+            }
+            hub.send(op, &unassign_frame(agent));
+            if let Some(link) = super::relay_link::process_link() {
+                link.cut(op, agent);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// [`PUSH_RETRY`] 뒤에도 안 되면 이 간격으로 계속한다.
+const KEEP_TRYING: Duration = Duration::from_secs(60);
+
+/// `job` 이 될 때까지 다시 한다. 끝을 두지 않는다 — 붙어 있는 기기는 다음 재접속까지 아무도 다시 거두지 않는다.
+/// 서버가 다시 시작하면 이 일도 사라지지만, 그때는 모든 기기가 다시 붙으며 새로 판정받는다.
+async fn until_ok<F: Future<Output = sqlx::Result<()>>>(what: &str, job: impl Fn() -> F) {
+    let mut waits = PUSH_RETRY.into_iter();
+    while let Err(e) = job().await {
+        log(what, &e);
+        tokio::time::sleep(waits.next().unwrap_or(KEEP_TRYING)).await;
+    }
 }
 
 /// 재접속 묶음의 끝 — 보낸 것(`sent`) 가운데 그 사이 이 기기에서 빠졌거나 쉬게 된 에이전트를 거두고, 남은 것으로 `assign.synced` 를 보낸다.
@@ -424,5 +612,48 @@ pub async fn enabled(write: &PgPool, agent: &str) {
     // 못 읽으면 밀지 않는다 — 다음 hello 가 다시 판정한다.
     if let Err(e) = push_lines(write, &hub, agent, None).await {
         log("definition push", &e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn the_last_owner_change_takes_over_the_unfinished_ones() {
+        let moves = OwnerMoves(std::sync::Mutex::default());
+        let of = |ids: &[&str]| Some(ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let first = moves.add("a", Some("x".into()));
+        let other = moves.add("b", Some("x".into()));
+        assert_eq!(moves.formers("a", first), of(&["x"]));
+        moves.add("a", None);
+        let last = moves.add("a", Some("y".into()));
+        // 앞의 일은 그만두고, 마지막 일이 거쳐 간 책임자를 모두 거둔다.
+        assert_eq!(moves.formers("a", first), None);
+        assert!(!moves.finish("a", first));
+        assert_eq!(moves.formers("a", last), of(&["x", "y"]));
+        assert!(moves.finish("a", last));
+        // 끝나면 잊는다 — 다음 변경은 새 번호로 처음부터 센다. 다른 에이전트는 따로다.
+        let next = moves.add("a", Some("z".into()));
+        assert_eq!(moves.formers("a", next), of(&["z"]));
+        assert_eq!(moves.formers("a", first), None);
+        assert_eq!(moves.formers("b", other), of(&["x"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_withdrawal_is_tried_until_it_works() {
+        let (start, tries) = (tokio::time::Instant::now(), Cell::new(0));
+        until_ok("test", || async {
+            tries.set(tries.get() + 1);
+            if tries.get() < 8 {
+                return Err(sqlx::Error::PoolTimedOut);
+            }
+            Ok(())
+        })
+        .await;
+        assert_eq!(tries.get(), 8);
+        // 2초 · 10초, 그 뒤로는 1분마다.
+        assert_eq!(start.elapsed().as_secs(), 2 + 10 + 60 * 5);
     }
 }

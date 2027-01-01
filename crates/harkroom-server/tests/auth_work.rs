@@ -6979,7 +6979,15 @@ async fn a_command_look_is_placed_by_its_live_lease() {
         let look = parse_body(Some(&sent)).unwrap();
         place(&x.pool, &who.id, &x.operator, &look).await.unwrap()
     };
-    assert_eq!(seen(&x.bot, TOKEN).await.map(|p| p.1), Some(head));
+    let on = async || seen(&x.bot, TOKEN).await.map(|p| (p.1, p.2));
+    assert_eq!(on().await, Some((head.clone(), true)));
+    // 일이 안 적힌 임대는 누가 시켰는지 모르는 턴이다.
+    x.run(
+        "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
+        &[&l],
+    )
+    .await;
+    assert_eq!(on().await, Some((head, false)));
     assert_eq!(seen(&x.bot, "wrong").await, None);
     assert_eq!(seen(&second, TOKEN).await, None);
     x.run(
@@ -7688,7 +7696,12 @@ async fn a_tool_card_offers_only_what_reaches_the_turn() {
     assert_eq!(x.count(requests).await, n + 1, "{out}");
     x.end(&l).await;
 
-    // 사람이 시킨 일의 카드는 그대로다.
+    // 사람이 시킨 일의 카드는 그대로다(앞에서 기다리던 같은 요청은 치운다 — 남아 있으면 그 카드에 모인다).
+    x.run(
+        "update permission_request set status = 'denied' where status = 'pending'",
+        &[],
+    )
+    .await;
     let (head, _, _) = x.started(&x.a, None).await;
     let (card, _) = x.tool_card(&head, &head).await;
     assert_eq!(options(&x.meta(&card).await), all);
@@ -7703,9 +7716,11 @@ async fn a_skipped_card_is_not_approved() {
     harkroom_server::core::tool_work_judge::enable(x.pool.clone());
     let pending = "select count(*) from permission_request where status = 'pending'";
     let mut cards = Vec::new();
-    for _ in 0..2 {
+    // 규칙이 같으면 카드 한 장으로 모인다 — 두 장이 서게 다르게 청한다.
+    for rule in [RULE, "Bash(git log:*)"] {
         let (head, _, l) = x.started(&x.a, None).await;
-        let (card, _) = x.tool_card(&head, &head).await;
+        let out = x.asks_for(&head, &head, "tool", rule).await;
+        let card = out["cardMessageId"].as_str().unwrap().to_owned();
         x.end(&l).await;
         cards.push((head, format!("harkroom://message/{card}")));
     }
@@ -14641,4 +14656,404 @@ async fn an_unreadable_closing_turn_changes_nothing_else() {
     assert_eq!(old, Some(true));
     assert_eq!(root, Some(false));
     assert!(!third.id.is_empty());
+}
+
+/// 같은 요청은 카드 한 장 — 도우미.
+impl World {
+    /// `cause` 로 도는 `bot` 의 턴이 `root` 스레드에서 청한다. 답은 도구 결과의 JSON.
+    async fn asks_for(&self, cause: &str, root: &str, kind: &str, what: &str) -> Value {
+        let mut args =
+            json!({ "channelId": self.ch, "threadRootId": root, "kind": kind, "reason": "r" });
+        args[if kind == "command" { "command" } else { "rule" }] = json!(what);
+        use harkroom_server::core::permission_command::{Digest, Header};
+        let files = match kind {
+            "command" => Header::Digests(vec![Digest {
+                path: "/tmp/k".into(),
+                sha256: "0".repeat(64),
+                size: 1,
+                preview: None,
+            }]),
+            _ => Header::Absent,
+        };
+        let out = harkroom_server::core::mcp::permission_request::accept(
+            &self.pool,
+            Some(&self.st),
+            &self.bot,
+            &args,
+            (Some(cause), None, Some(&self.operator)),
+            &files,
+            None,
+        )
+        .await
+        .expect("no answer");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let v = v.get("result").cloned().unwrap_or(v);
+        serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// 사람이 카드(또는 거울)에서 고른다.
+    async fn picks(&self, base: &str, who: &(Account, String), card: &str, option: &str) {
+        let h = [
+            ("authorization", who.1.as_str()),
+            ("content-type", "application/json"),
+        ];
+        let (s, _, b) = common::send(
+            base,
+            axum::http::Method::POST,
+            &format!("/channels/{}/messages/{card}/ask-answer", self.ch),
+            &h,
+            &json!({ "optionId": option }).to_string(),
+        )
+        .await;
+        assert!(s.is_success(), "{s} {b}");
+    }
+
+    /// `bot` 이 그 글로 깬 까닭들.
+    async fn woke(&self, msg: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "select reason from wake where account_id = $1::uuid and message_id = $2::uuid and state <> 'canceled' order by 1",
+        )
+        .bind(&self.bot.id)
+        .bind(msg)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn body(&self, msg: &str) -> String {
+        sqlx::query_scalar("select body from message where id = $1::uuid")
+            .bind(msg)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn requests(&self) -> i64 {
+        self.count("select count(*) from permission_request where status = 'pending'")
+            .await
+    }
+
+    /// A 가 연 스레드 셋에서 같은 도구 규칙을 청한다 — (카드, 거울 둘). 도는 턴은 모두 끝났다.
+    async fn one_card_three_threads(&self) -> (String, [String; 2]) {
+        let (head, _, l) = self.started(&self.a, None).await;
+        let first = self.asks_for(&head, &head, "tool", RULE).await;
+        self.end(&l).await;
+        let card = first["cardMessageId"].as_str().unwrap().to_owned();
+        let mut mirrors = Vec::new();
+        for _ in 0..2 {
+            let (head, _, l) = self.started(&self.a, None).await;
+            let out = self.asks_for(&head, &head, "tool", RULE).await;
+            assert_eq!(out["cardMessageId"], json!(card), "{out}");
+            assert_eq!(out["requestId"], first["requestId"]);
+            // 같은 스레드에서 다시 보내도 줄이 늘지 않는다.
+            let again = self.asks_for(&head, &head, "tool", RULE).await;
+            assert_eq!(again["mirrorMessageId"], out["mirrorMessageId"], "{again}");
+            self.end(&l).await;
+            mirrors.push(out["mirrorMessageId"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(self.requests().await, 1);
+        (card, mirrors.try_into().unwrap())
+    }
+}
+
+/// 세 스레드의 같은 요청은 카드 한 장이고, 답·거절·만료가 세 스레드의 턴을 모두 깨운다. 어느 줄에서 눌러도 같다.
+#[tokio::test]
+async fn one_card_answers_every_thread_that_asked_the_same() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let base = x.ask_base().await;
+
+    // 허락 — 원래 카드에서, 그다음에는 거울에서 누른다. 깬 턴마다 그 규칙이 실린다.
+    for from_mirror in [false, true] {
+        let (card, mirrors) = x.one_card_three_threads().await;
+        let meta = x.meta(&mirrors[0]).await;
+        assert_eq!(meta["ask"]["mirrorOf"], json!(card));
+        assert_eq!(meta["permissionMirror"]["sameRequest"], true);
+        assert!(meta.get("permissionRequest").is_none());
+        let also = x.meta(&card).await["permissionRequest"]["alsoThreads"].clone();
+        assert_eq!(also.as_array().unwrap().len(), 2, "{also}");
+        let line = x.body(&mirrors[0]).await;
+        assert!(line.contains("기다린다") && line.contains(&card), "{line}");
+        let at = if from_mirror { &mirrors[1] } else { &card };
+        x.picks(&base, &x.a, at, "approve_mandate").await;
+        for m in [&card, &mirrors[0], &mirrors[1]] {
+            assert_eq!(x.woke(m).await, ["ask_answered"], "{m} of {card}");
+            assert_eq!(x.meta(m).await["ask"]["answeredWith"], "approve_mandate");
+            let l = x.lease(m).await;
+            assert_eq!(x.rules(&x.bot, m).await, [RULE], "{m} of {card}");
+            x.end(&l).await;
+        }
+        assert!(x.body(&mirrors[0]).await.starts_with("✓ 허락됨"));
+        x.run("delete from account_grant", &[]).await;
+        x.run("delete from mandate_line", &[]).await;
+    }
+
+    // 거절.
+    let (card, mirrors) = x.one_card_three_threads().await;
+    x.picks(&base, &x.a, &card, "deny").await;
+    for m in [&card, &mirrors[0], &mirrors[1]] {
+        assert_eq!(x.woke(m).await, ["ask_answered"], "{m}");
+        assert_eq!(x.meta(m).await["ask"]["answeredWith"], "deny");
+    }
+    assert!(x.body(&mirrors[1]).await.starts_with("✗ 거절됨"));
+
+    // 「이번 턴만」은 카드를 세운 스레드에만 통한다 — 다른 스레드의 턴은 규칙 없이 깨고, 다시 청하면 제 카드가 선다.
+    let (card, mirrors) = x.one_card_three_threads().await;
+    x.picks(&base, &x.a, &card, "approve_turn").await;
+    let l = x.lease(&card).await;
+    assert_eq!(x.rules(&x.bot, &card).await, [RULE]);
+    x.end(&l).await;
+    assert_eq!(x.woke(&mirrors[0]).await, ["ask_answered"]);
+    assert!(
+        x.body(&mirrors[0])
+            .await
+            .starts_with("다른 스레드에만 허락됨")
+    );
+    let l = x.lease(&mirrors[0]).await;
+    assert!(x.rules(&x.bot, &mirrors[0]).await.is_empty());
+    let root: String =
+        sqlx::query_scalar("select thread_root_id::text from message where id = $1::uuid")
+            .bind(&mirrors[0])
+            .fetch_one(&x.pool)
+            .await
+            .unwrap();
+    let out = x.asks_for(&mirrors[0], &root, "tool", RULE).await;
+    assert!(out.get("mirrorMessageId").is_none(), "{out}");
+    assert_eq!(x.requests().await, 1);
+    x.end(&l).await;
+    x.run(
+        "update permission_request set status = 'denied' where status = 'pending'",
+        &[],
+    )
+    .await;
+
+    // 만료.
+    let (card, mirrors) = x.one_card_three_threads().await;
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 minute' where status = 'pending'",
+        &[],
+    )
+    .await;
+    let gone = harkroom_server::loops::permission_expire::expire_permission_requests(&x.pool, None)
+        .await
+        .unwrap();
+    assert_eq!(gone.len(), 1);
+    for m in [&card, &mirrors[0], &mirrors[1]] {
+        assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
+        assert_eq!(x.meta(m).await["ask"]["closedReason"], "expired");
+    }
+    assert!(x.body(&mirrors[0]).await.starts_with("시간이 지나 닫힘"));
+}
+
+/// 허락이 닿는 곳이 다른 요청은 한 장이 되지 않는다 — 다른 규칙, 다른 사람이 시킨 일, 다른 채널, 스레드에 묶이는 명령, 「이번 턴만」인 턴.
+#[tokio::test]
+async fn requests_that_reach_elsewhere_keep_their_own_card() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    harkroom_server::core::tool_work_judge::enable(x.pool.clone());
+    let own = |v: &Value| {
+        assert!(v.get("mirrorMessageId").is_none(), "{v}");
+        v["cardMessageId"].as_str().expect("no card").to_owned()
+    };
+    let (head, _, l) = x.started(&x.a, None).await;
+    let mut cards = vec![own(&x.asks_for(&head, &head, "tool", RULE).await)];
+    let cmd = "kubectl --kubeconfig /tmp/k --context c get pods";
+    cards.push(own(&x.asks_for(&head, &head, "command", cmd).await));
+    x.end(&l).await;
+
+    let (head, _, l) = x.started(&x.a, None).await;
+    cards.push(own(&x
+        .asks_for(&head, &head, "tool", "Bash(git log:*)")
+        .await));
+    cards.push(own(&x.asks_for(&head, &head, "command", cmd).await));
+    x.end(&l).await;
+
+    let (head, _, l) = x.started(&x.b, None).await;
+    cards.push(own(&x.asks_for(&head, &head, "tool", RULE).await));
+    x.end(&l).await;
+
+    // 사람에게서 이어지지 않은 턴 — [이번 턴만] 카드는 남의 카드에 기대지 않고, 남도 그 카드에 기대지 않는다.
+    let post = x.automation_post("aw-bot").await;
+    let l = x.lease(&post).await;
+    let out = x.asks_for(&post, &post, "tool", RULE).await;
+    x.end(&l).await;
+    if out.get("cardMessageId").is_some() {
+        cards.push(own(&out));
+    }
+
+    let mut uniq = cards.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), cards.len());
+    assert_eq!(x.requests().await, cards.len() as i64);
+
+    // 다른 채널.
+    let other: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-other', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.a.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    x.run(
+        "update permission_request set channel_id = $1::uuid where card_message_id = $2::uuid",
+        &[&other, &cards[0]],
+    )
+    .await;
+    let (head, _, l) = x.started(&x.a, None).await;
+    own(&x.asks_for(&head, &head, "tool", RULE).await);
+    x.end(&l).await;
+}
+
+/// 여러 스레드가 나란히 청해도 카드는 한 장이고, 답이 거울과 겹쳐도 깨지 않는 스레드가 없다.
+#[tokio::test]
+async fn racing_requests_and_answers_lose_no_thread() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    let base = x.ask_base().await;
+    for round in 0..6 {
+        let mut heads = Vec::new();
+        let mut leases = Vec::new();
+        for _ in 0..3 {
+            let (h, _, l) = x.started(&x.a, None).await;
+            heads.push(h);
+            leases.push(l);
+        }
+        let rule = format!("Bash(git show r{round}:*)");
+        let (a, b) = tokio::join!(
+            x.asks_for(&heads[0], &heads[0], "tool", &rule),
+            x.asks_for(&heads[1], &heads[1], "tool", &rule),
+        );
+        assert_eq!(a["cardMessageId"], b["cardMessageId"], "{a} {b}");
+        assert_eq!(x.requests().await, 1);
+        let card = a["cardMessageId"].as_str().unwrap().to_owned();
+        // 셋째 스레드가 청하는 사이에 답이 온다.
+        let (c, ()) = tokio::join!(
+            x.asks_for(&heads[2], &heads[2], "tool", &rule),
+            x.picks(&base, &x.a, &card, "deny"),
+        );
+        let mut told = vec![card.clone()];
+        for v in [&a, &b, &c] {
+            if let Some(m) = v["mirrorMessageId"].as_str() {
+                told.push(m.to_owned());
+            }
+        }
+        assert!(told.len() >= 2);
+        for m in &told {
+            assert_eq!(x.woke(m).await, ["ask_answered"], "round {round} {m} {c}");
+        }
+        if c.get("mirrorMessageId").is_none() {
+            assert_eq!(x.requests().await, 1, "늦게 온 요청은 제 카드가 선다: {c}");
+            x.run(
+                "update permission_request set status = 'denied' where status = 'pending'",
+                &[],
+            )
+            .await;
+        }
+        for l in &leases {
+            x.end(l).await;
+        }
+    }
+}
+
+/// 카드를 답 없이 닫는 순간에 온 같은 요청은 닫힌 카드를 기다리지 않고 제 카드를 세운다.
+#[tokio::test]
+async fn a_request_that_meets_a_closing_card_gets_its_own() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    for how in [
+        "update message set meta = jsonb_set(meta, '{ask,closedAt}', to_jsonb(now())) where id = $1::uuid",
+        "update message set deleted_at = now() where id = $1::uuid",
+    ] {
+        let (head, _, l) = x.started(&x.a, None).await;
+        let first = x.asks_for(&head, &head, "tool", RULE).await;
+        x.end(&l).await;
+        let card = first["cardMessageId"].as_str().unwrap().to_owned();
+        let (head, _, l) = x.started(&x.a, None).await;
+        // 닫기를 커밋하지 않은 채 붙잡아, 청하는 쪽이 열린 카드를 읽고 난 뒤에 닫히게 한다.
+        let mut tx = x.pool.begin().await.unwrap();
+        sqlx::query(how)
+            .bind(&card)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (out, ()) = tokio::join!(x.asks_for(&head, &head, "tool", RULE), async {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            tx.commit().await.unwrap();
+        });
+        x.end(&l).await;
+        assert!(out.get("mirrorMessageId").is_none(), "{out}");
+        assert_ne!(out["cardMessageId"], json!(card), "{out}");
+        let left: i64 = sqlx::query_scalar(
+            "select count(*) from message where meta->'ask'->>'mirrorOf' = $1 and deleted_at is null",
+        )
+        .bind(&card)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+        x.run(
+            "update permission_request set status = 'denied' where status = 'pending'",
+            &[],
+        )
+        .await;
+    }
+}
+
+/// 카드 글을 지우면 다른 스레드의 줄도 닫히고 그 스레드의 턴이 깬다 — 시한을 기다리지 않고, 두 번 깨우지 않는다.
+#[tokio::test]
+async fn deleting_the_card_wakes_the_threads_that_wait_on_it() {
+    use harkroom_server::loops::permission_expire::{
+        close_lines_of_deleted_cards, expire_permission_requests,
+    };
+    let Some(x) = world().await else { return };
+    harkroom_server::core::principal_shadow::enable();
+    x.switch_on().await;
+    x.keyed("on").await;
+    let (card, mirrors) = x.one_card_three_threads().await;
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 0);
+    x.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 1);
+    assert_eq!(close_lines_of_deleted_cards(&x.pool).await.unwrap(), 0);
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 minute' where status = 'pending'",
+        &[],
+    )
+    .await;
+    expire_permission_requests(&x.pool, None).await.unwrap();
+    for m in &mirrors {
+        assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
+        assert!(x.meta(m).await["ask"]["closedAt"].is_string());
+        assert!(x.body(m).await.starts_with("카드가 닫힘"));
+    }
+
+    // 루프보다 시한이 먼저 와도 같다.
+    let (card, mirrors) = x.one_card_three_threads().await;
+    x.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    x.run(
+        "update permission_request set expires_at = now() - interval '1 minute' where status = 'pending'",
+        &[],
+    )
+    .await;
+    expire_permission_requests(&x.pool, None).await.unwrap();
+    for m in &mirrors {
+        assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
+    }
 }

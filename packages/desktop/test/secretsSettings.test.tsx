@@ -305,7 +305,8 @@ describe('SecretsSettings', () => {
       render(<SecretsSettings targetId="id-b" />);
       const b = await screen.findByTestId('secret-b');
       await waitFor(() => expect(b.getAttribute('data-flash')).toBe('true'));
-      expect(scroll).toHaveBeenCalledTimes(1);
+      // 강조가 그려진 뒤의 효과가 스크롤한다 — 강조만 보고 바로 세면 아직 0번일 수 있다.
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
       expect(scroll.mock.contexts[0]).toBe(b);
       expect(screen.getByTestId('secret-a').getAttribute('data-flash')).toBeNull();
       cleanup();
@@ -313,6 +314,8 @@ describe('SecretsSettings', () => {
       setup({}, [secret('a')]);
       render(<SecretsSettings targetId="gone" />);
       await screen.findByTestId('secret-a');
+      // 바로 보면 늦게 오는 스크롤을 놓친다 — 효과가 돌 틈을 준 뒤 본다.
+      await act(() => new Promise<void>((done) => { setTimeout(done, 50); }));
       expect(scroll).not.toHaveBeenCalled();
       expect(screen.getByTestId('secret-a').getAttribute('data-flash')).toBeNull();
     } finally {
@@ -524,6 +527,28 @@ describe('정지된 부여 다시 허락', () => {
     const dlg = await screen.findByRole('dialog');
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     expect(await within(dlg).findByText(/alpha 는 정해진 실행 기기가 없다/)).toBeTruthy();
+  });
+
+  it('기본 기기에서 돌지 않는 에이전트에게 주면(operator_not_allowed) 다음에 할 일을 말한다', async () => {
+    setup({ putSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'that operator cannot run this agent'); }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    await screen.findByTestId('secret-grant-alpha');
+    pickAgent('gamma');
+    fireEvent.click(screen.getByRole('button', { name: '주기' }));
+    expect(await screen.findByText(/지금 실행 기기에서 돌지 않는다.*「쓰는 차례」/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('that operator');
+  });
+
+  it('사용 중지한 에이전트라 거절되면 「쓰는 차례」가 아니라 [다시 쓰기]를 말한다', async () => {
+    setup({ putSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
+    useActiveStore.getState().set({ accounts: { ...useActiveStore.getState().accounts, 'agent-3': acc('agent-3', 'gamma', 'agent', false, { ownerAccountId: ME, disabled: true }) } });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    await screen.findByTestId('secret-grant-alpha');
+    pickAgent('gamma');
+    fireEvent.click(screen.getByRole('button', { name: '주기' }));
+    expect((await screen.findByTestId('secret-grants-error')).textContent).toBe('사용 중지한 에이전트라 주지 못했다. 에이전트 설정에서 [다시 쓰기]를 누른 뒤 준다.');
   });
 
   it('비밀을 준 기기에서 돌지 않으면(operator_not_allowed) 거두고 다시 주라고 말한다', async () => {

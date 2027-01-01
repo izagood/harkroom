@@ -22,6 +22,8 @@ import { requestMcpFocus, takeMcpFocus } from '../src/lib/mcpFocus';
 
 function fake(rows: { name: string; credentialKind: 'community' | 'personal' }[] = []) {
   const c = {
+    // 로그인을 맡지 않는 서버다 — 없으면 「읽지 못했다」가 된다.
+    api: { mcpLogins: async () => null },
     mcpServers: vi.fn(async () => rows.map((r) => ({ ...r, createdBy: null, createdAt: '' }))),
     putMcpServer: vi.fn(async (name: string, credentialKind: string) => ({ name, credentialKind, createdBy: null, createdAt: '' })),
     deleteMcpServer: vi.fn(async () => undefined),
@@ -688,7 +690,7 @@ describe('McpServersSettings — 이 맥에 배정된 에이전트', () => {
       },
     };
     const c = {
-      api: { baseUrl: BASE },
+      api: { baseUrl: BASE, mcpLogins: async () => null },
       mcpServers: vi.fn(async () => rows.map((r) => ({ ...r, createdBy: null, createdAt: '' }))),
       putMcpServer: vi.fn(async () => undefined),
       deleteMcpServer: vi.fn(async () => undefined),

@@ -569,7 +569,10 @@ async fn a_new_custom_key_waits_for_its_model() {
             && body.contains("「모델과 연결」에서 이 연결의 모델을 정한 뒤"),
         "{body}"
     );
-    assert!(failure.get("modelMismatch").is_none());
+    assert_eq!(
+        failure["modelMismatch"],
+        json!({ "connection": "team key", "from": "missing" })
+    );
 
     let member = fx.member("lm-member").await;
     let set = async |who: &str, model: Option<&str>| {

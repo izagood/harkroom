@@ -23,8 +23,8 @@ use crate::codex_hook::{
 };
 use crate::hook_cli::{
     HOOK_STDIN_MAX, LANE_HOOK_DENY_REASON, LOOK_GUARD_FAILED_REASON, count_turn_denials,
-    decide_hook, decide_lane_hook, decide_permission_hook, decide_tail_hook, decode_guard_skills,
-    guard_look, lane_deny, note_look, notify_gate_line, post_tool_output,
+    decide_hook, decide_lane_hook, decide_permission_hook, decide_secret_hook, decide_tail_hook,
+    decode_guard_skills, guard_look, lane_deny, note_look, notify_gate_line, post_tool_output,
 };
 use crate::local_merge::iso_from_ms;
 use crate::merge::ToolReply;
@@ -52,6 +52,10 @@ pub struct HookArgs {
     pub event: String,
     pub lane: Option<(String, LaneMode)>,
     pub codex: bool,
+    /// 앞부분 규칙이 비밀 읽기를 열지 않게 막을 규칙들(`pretool --secrets <값>`, 구독형 턴).
+    pub secrets: Option<String>,
+    /// `--secrets` 와 함께 「정확한 명령」 승인도 묻는가.
+    pub exact: bool,
     /// `look` 이 막는 hook 인가.
     pub guard: bool,
     /// 막는 hook 이 부르게 두는 스킬 이름. 러너가 적지 않았거나 읽지 못하면 비어 있다(모두 막는다).
@@ -86,6 +90,8 @@ pub fn parse_hook_args(argv: &[String]) -> HookArgs {
         event: event.clone(),
         lane: None,
         codex: false,
+        secrets: None,
+        exact: false,
         // 모르는 옵션이면 막는 쪽이다.
         guard: event == LOOK_EVENT && flag.is_some(),
         skills: match argv.get(2).map(String::as_str) {
@@ -103,6 +109,13 @@ pub fn parse_hook_args(argv: &[String]) -> HookArgs {
     if flag == Some("--codex") {
         return HookArgs {
             codex: true,
+            ..base
+        };
+    }
+    if event == "pretool" && flag == Some("--secrets") {
+        return HookArgs {
+            secrets: Some(at(2)),
+            exact: argv.get(3).map(String::as_str) == Some("--exact"),
             ..base
         };
     }
@@ -446,7 +459,7 @@ pub fn hook_fallback(
         "posttool" | "notify" => quiet(),
         "permission" => permission_incident(env, temp_dir, now_ms, error),
         LOOK_EVENT if args.guard => block(Some(lane_deny(LOOK_GUARD_FAILED_REASON))),
-        "pretool" if args.codex || args.lane.is_some() => block(None),
+        "pretool" if args.codex || args.lane.is_some() || args.secrets.is_some() => block(None),
         crate::codex_permission::EVENT if args.codex => codex_permission_out(
             crate::codex_permission::decision(false, Some(crate::codex_permission::DENY_TIMEOUT)),
         ),
@@ -534,6 +547,30 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
                             _ => Some(lane_deny(LANE_HOOK_DENY_REASON)),
                         })
                     }
+                };
+            }
+            if let Some(rules) = &args.secrets {
+                let Some(raw) = read_capped(io.stdin, HOOK_STDIN_MAX) else {
+                    return block(None);
+                };
+                let denial = match decode_lane_hook_rules(rules) {
+                    None => Some(lane_deny(LANE_HOOK_DENY_REASON)),
+                    Some(r) => decide_secret_hook(&raw, &r),
+                };
+                // 소유자가 이 명령 전체를 승인했으면 그것이 먼저다.
+                let allowed = if args.exact {
+                    decide_hook(&raw, |n, a| (io.ask)(n, a))
+                } else {
+                    None
+                };
+                return match (allowed, denial) {
+                    (Some(d), _) => HookOutcome {
+                        stdout: Some(format!("{d}\n")),
+                        stderr: None,
+                        exit: 0,
+                    },
+                    (None, Some(d)) => block(Some(d)),
+                    (None, None) => quiet(),
                 };
             }
             let Some(raw) = read_capped(io.stdin, HOOK_STDIN_MAX) else {

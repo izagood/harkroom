@@ -144,6 +144,42 @@ update projection_cursor set last_log_index = 0
 **복구 후에 감사 행을 정리할 수 없다.** 보존 정책이 필요하면 트리거를 의도적으로 내리고
 지운 뒤 다시 세운다 — 그 의도성이 append-only 장치의 목적이다.
 
+### 3-D. 옛 시점으로 되돌리면 지운 AI 사용량이 돌아온다
+
+`provider_usage`(§6-4)에는 그 시점 뒤에 지운 값이 되살아나고, 그 뒤에 끈 「사용량 올리기」는 켜짐으로 돌아간다. 서버를 띄우기
+**전에** 표를 비운다(표가 없던 시점이면 건너뛴다). 비워도 잃는 것은 없다 — 기기가 다시 올린다.
+
+```sql
+truncate provider_usage;
+```
+
+그다음 되돌린 시점 뒤에 스위치를 끈 기기를 찾는다. 되돌리기 전 DB 를 읽을 수 있으면 아래로 끈 기기를 적어 둔다.
+
+```sql
+select id, owner_account_id from operator where not usage_upload and revoked_at is null;
+```
+
+되돌린 DB 에서 그 기기들이 켜짐이면 서버를 띄우기 전에 다시 끈다.
+
+```sql
+update operator set usage_upload = false where id in ('<적어 둔 기기 id>');
+```
+
+되돌리기 전 DB 를 읽을 수 없으면 누가 껐는지 모른다. 그대로 띄우면 꺼 둔 기기가 다시 올릴 수 있으므로, 서버를 띄우기 **전에** 모든
+기기를 끈다.
+
+```sql
+update operator set usage_upload = false where usage_upload and revoked_at is null;
+```
+
+그다음 서버를 띄운다. 기능은 켜져 있어도 끈 기기는 올리지 않는다. 기기 주인들에게 「사용량 올리기」가 모두 꺼졌다고 알리고, 원하는
+기기만 데스크톱의 「설정 › 실행 기기」에서 다시 켜 달라고 한다. 옛 버전 기기는 하크룸을 업데이트한 뒤에 켤 수 있다.
+
+마이그레이션 340 앞의 시점으로 되돌렸으면 `usage_upload` 칸이 없으니 위 고침을 건너뛴다. 안내를 확인한 기록도 함께 사라져, 주인이 다시
+확인하기 전에는 어느 기기도 올리지 않는다.
+
+기능을 끈 채 띄우고 주인들에게 스위치를 봐 달라고 하지 않는다 — **꺼진 서버에서는 앱에 스위치가 보이지 않는다.**
+
 ## 4. 첨부 볼륨의 순서 위험 (도입 시)
 
 `pgdata`와 `attachments`는 **다른 시점으로 뜰 수 있다.** DB가 더 새로우면 메시지가 존재하지
@@ -581,6 +617,77 @@ BIN=/Applications/Harkroom.app/Contents/MacOS/harkroom-operator
 - 직접 길이 여럿이면 iroh 가 하나로 정리하는 동안 고른 길이 잠깐 빈다. 이때는 최대 1초 기다리고 새 요청을 보내지 않는다. 직접 길이
   다시 서면 그대로 잇고, 릴레이를 고르거나 1초가 넘으면 닫는다.
 
+## 6-4. 내 기기들의 AI 사용량 (`provider_usage`)
+
+기기가 올린 AI 구독 사용량을 기기 주인에게만 보여 주는 기능의 표다. 마이그레이션 340 이 만든다. 올리기 전 안내를 확인한 사람은
+`provider_usage_notice`(343)에 적는다.
+
+- **권한**: 쓰기 역할에 아래 둘을 **함께** 준다. 하나라도 없으면 이 기능만 꺼지고(앱에 안내도 뜨지 않는다) 서버 로그에
+  `core: provider usage off` 가 한 줄 남는다. 준 뒤에는 서버를 다시 띄운다. 기기 폐기와 계정 삭제는 권한과 상관없이 된다.
+
+  ```sql
+  begin;
+  grant select, insert on provider_usage_notice to <쓰기 역할>;
+  grant select, insert, update, delete on provider_usage to <쓰기 역할>;
+  commit;
+  ```
+- **올리기 전 안내**: 안내를 확인한 사람의 기기만 올린다. 사람마다, 이 서버에서 한 번 확인한다. 확인 전에는 기기에 꺼짐을 알리고
+  보고가 와도 저장하지 않는다. 확인해도 스위치를 끈 기기는 꺼져 있다.
+- **서버 키**: 새로 만들 것이 없다. `HARKROOM_MACHINE_ID_KEY` 가 있으면 그 키로 「같은 구독인가」를 견주는 값을 섞는다. 없으면 같은
+  구독도 기기마다 따로 보이고, 같은 자리에 다른 계정이 로그인한 것을 알아채지 못한다.
+- **보관**: 읽은 때부터 7일. 한 시간마다 늘 지운다(`HARKROOM_RETENTION_DELETE` 와 무관). 권한을 거둬 기능을 끄면 이 지우기도 멈춘다.
+- **끄기**: 화면의 「사용량 올리기」(서버에 저장)로 끈다. 기기에서 직접 끄려면 그 커뮤니티의 `operator.json` 최상위에
+  `"usageUpload": false` 를 적는다 — 오퍼레이터를 다시 띄우지 않아도 15초 안에 듣고, 서버는 그 기기의 값을 지운다. 둘 중 하나라도
+  꺼져 있으면 올라가지 않는다. 둘 다 커뮤니티마다 따로다. 파일이 깨져 읽히지 않으면 아무것도 올리지 않는다.
+- **기능을 오래 끌 때**: 권한을 거두면 화면에서는 사라져도 표의 값은 남는다. 아래 차례로 표를 비운다. 비워도 잃는 것은 없다 — 다시
+  켜면 기기가 새로 올린다. 기기마다 켜고 끈 것은 `operator` 에 있어 그대로다.
+  1. 쓰기 권한을 거둔다: `revoke insert, update, delete on provider_usage from <쓰기 역할>;`
+  2. 서버를 다시 띄우고 로그에 `core: provider usage off` 가 있는지 본다. superuser 로 붙는 서버에는 `revoke` 가 듣지 않으니 먼저
+     superuser 가 아닌 쓰기 역할로 바꾼다.
+  3. 표 주인이나 superuser 로 `truncate provider_usage;` 를 돌린다. 서버가 아직 켜져 있을 때 비우면 기기가 다시 채운다.
+- **계정 이름**: 팀 이름이나 메일은 암호문으로만 저장한다(341). 키는 `HARKROOM_MACHINE_ID_KEY` 에서 이 용도로 따로 만들고 DB 에는
+  두지 않는다. 키가 없으면 이름을 저장하지 않는다. 사용률·시각·기기 안의 계정 자리 이름은 암호화하지 않는다.
+- **서버 키를 바꾸면**: 이름과 사용률이 함께 빈다. 이름은 기기의 첫 보고에서 돌아오고, 사용률은 새로 잰 값이 올 때까지 비어 있다.
+- **권한을 주는 때**: 아래 둘이 **모두** 끝난 뒤에만 위 권한을 준다. 앞 판으로 되돌릴 때는 권한부터 거둔다.
+  - 이름 암호화(341)와 안내 확인(343)이 둘 다 든 서버 판이 모든 서버 프로세스에 올라갔다. 341 의 앞 판은 이름을 평문으로 적어 백업에
+    남기고, 343 의 앞 판은 안내를 확인하지 않은 사람의 값도 받는다. 그래서 341 만 든 판은 운영에 올리지 않는다.
+  - 「사용량 올리기」 스위치가 든 데스크톱 앱이 나왔다. 안내가 데스크톱에서 끌 수 있다고 말하기 때문이다.
+- **서버가 표 주인이나 superuser 로 DB 에 붙으면**: 권한을 주지 않아도 이 기능이 켜진다. 새 표의 권한을 처음부터 갖기 때문이라, 판을
+  올리면 바로 켜진다. 표 주인의 권한은 `revoke` 로 거둘 수 있지만 superuser 의 권한은 거둘 수 없다.
+- **백업**: DB 전체를 뜨는 물리 백업과 WAL 보관은 표 하나를 빼지 못한다. 화면에서 끄거나 7일이 지나 지운 값도 그 백업이 지워질
+  때까지 남는다 — 이름은 암호문으로, 사용률과 시각은 그대로. **키를 DB 백업과 같은 곳에 두지 않는다**(둘이 모이면 이름이 풀린다).
+  `pg_dump` 로 뜨는 곳이면 `--exclude-table-data=public.provider_usage` 로 내용을 뺄 수 있다. 다시 재면 생기는 값이다.
+- **복구**: 옛 시점으로 되돌렸으면 §3-D 를 따른다.
+
+## 6-5. API 키별·모델별 토큰 사용량 (`key_usage`)
+
+에이전트가 API 키로 쓴 토큰을 키 연결 × 모델 × 날(한국 시간)로 모아 **키 주인에게만** 보여 주는 기능이다. 마이그레이션 345 가 표를,
+346 이 임대 색인을 만든다. 하크룸에서 쓴 양만 세고, 「사용량 올리기」 스위치와 안내 확인과는 상관없이 센다.
+
+- **권한**: 쓰기 역할에 아래를 준다. 하나라도 없으면 이 기능만 꺼지고 서버 로그에 `front: loop key.usage off` 와 모자란 권한이 남는다.
+  준 뒤에는 서버를 다시 띄운다. 꺼져 있던 동안의 기록은 켠 뒤에 채워진다. 계정 삭제는 권한과 상관없이 된다.
+
+  ```sql
+  begin;
+  grant select, insert, update, delete on key_usage, key_usage_day to <쓰기 역할>;
+  grant select, insert, delete on key_usage_seen to <쓰기 역할>;
+  grant select, update on key_usage_cursor to <쓰기 역할>;
+  grant select (id, kind, account_id, detail, created_at) on measure_event to <쓰기 역할>;
+  commit;
+  ```
+
+  마지막 줄은 표 단위 SELECT 나 `pg_read_all_data` 가 이미 있으면 필요 없다. 화면은 읽기 역할로 읽으므로 읽기 역할에도 네 표의
+  SELECT 가 있어야 한다.
+- **채우기**: 턴 끝 토큰 기록(`measure_event`)을 30초마다 접어 넣는다. 화면에는 1~2분 늦게 보인다. 처음 켜지면 90일 전부터 여섯 시간씩
+  나눠 채운다. 그때 이미 지워진 키 연결의 기록은 주인을 확인할 수 없어 채우지 않는다. 어디까지 왔는지는 `select upto from key_usage_cursor;`.
+  턴의 임대가 끝나고 하루 안에 온 기록만 센다.
+- **보관**: 90일. 한 시간마다 늘 지운다(`HARKROOM_RETENTION_DELETE` 와 무관). 지운 키의 기록도 같다. 계정을 지우면 바로 지운다.
+  **지워지는 것은 모아 둔 이 표들(`key_usage*`)뿐이다.** 재료인 `measure_event` 의 `turn.tokens` 줄은 90일이 지나거나 계정을 지워도 남는다.
+  그 줄에는 턴마다 키 연결 id·모델 이름·토큰 수·시도 id 등이 있다. 지우는 작업은 아직 없다.
+- **백업**: 물리 백업과 WAL 보관은 표 하나를 빼지 못하므로, 지운 기록도 그 백업이 지워질 때까지 남는다. 표에는 키 값도 키 연결 이름도
+  없고, 키 연결과 주인의 id·모델 이름·날짜·수만 있다.
+- **복구**: 옛 시점으로 되돌리면 그 뒤에 지운 계정의 줄이 계정과 함께 돌아온다. 90일이 지난 줄은 서버가 뜨면 다시 지워진다.
+
 ## 7. 관측 지점
 
 문제가 났을 때 먼저 볼 곳:
@@ -965,6 +1072,13 @@ PAT 절에서 폐기한다.
 3. `~/.config/harkroom/operator-<8자>.env` 에 `BASE_URL=<서버 주소>` (필요하면 `EXTRA_ARGS=`).
 4. `systemctl --user enable --now harkroom-operator@<8자>` 와 `loginctl enable-linger "$USER"`(로그아웃 뒤에도 돈다).
 
+셸 명령을 가두는 상자(`box-helper`, **아직 어느 턴도 쓰지 않는다**)의 장부는 OS 사용자마다 한 곳, 계정 홈의 `~/.harkroom-box` 다.
+도우미가 `books_version` 이나 `books_not_private` 로 안 뜨면 그 폴더의 판이나 권한이 맞지 않는 것이다. `books_version` 이면 먼저
+오퍼레이터를 새 판으로 올려 본다. 그래도 안 되면 이 사용자의 오퍼레이터를 모두 멈춘 뒤 폴더를 다른 이름으로 옮기고 다시 띄운다.
+옮기기 전에 도우미가 강제로 죽은 적이 있으면 작업 폴더에 빈 `AGENTS.md`·`CLAUDE.md` 같은 것이 남을 수 있다 — 비어 있는지 보고 지운다.
+다시 띄우기 전에, 옮긴 폴더의 `*.absent` 에 적힌 파일도 작업 폴더에 있으면 지운다. 경로는 작업 폴더 기준이고 NUL 로 나뉘어 있다. 옮긴 폴더
+안에서 이렇게 보면 작업 폴더(`==` 줄)와 그 파일들이 나온다: `for f in *.absent; do echo "== $(cat "${f%.absent}.use")"; tr '\0' '\n' < "$f"; done`
+
 판올림은 **오퍼레이터가 스스로 한다**(묶음으로 깔고 systemd 아래에서 돌 때 기본 켬). `serve` 가 30분마다 릴리스의 서명된
 목록(`operator-manifest.json` + `.sig`)을 구운 공개키로 검증하고, 새 판이면 도는 턴이 없을 때(2시간 넘게 안 비면 그때)
 오퍼레이터와 러너를 함께 받아 크기·sha256 을 맞춘 뒤 바꾸고 끝난다 — 유닛의 `Restart=always` 가 새 판으로 띄운다. 이전
@@ -999,6 +1113,20 @@ systemd 가 아닌 감독(다시 띄워 주는 것) 아래라면 `--auto-update`
 붙인 뒤 **반드시 죽여서 확인한다**: `kill -9 <PID>` → `launchctl list` 의 PID 가 바뀌고
 로그에 서버 재접속(`서버에 붙었다`)이 찍히는지. 감독이 붙었다는 것과 감독이 동작한다는 것은
 다른 사실이다.
+
+### 스레드별 복제 폴더의 정리
+
+작업 폴더 정리가 켜져 있으면 오래 쉰 스레드의 폴더를 러너가 지운다. 그 폴더가 스레드별 복제(제 `.git` 을 가진 `…-git` 폴더)면 지우기
+직전에 살핀다. 커밋하지 않은 변경이나 origin 에 없는 커밋이 있거나, 저장소를 끝까지 읽지 못하면 폴더와 세션 기록을 모두 남긴다. 까닭은 러너
+로그의 `[cleanup] … 복제 폴더를 남긴다` 줄에 있다.
+
+다음은 살피지 않고 폴더와 함께 지운다. 남겨야 하면 폴더 밖으로 옮긴다.
+
+- `.gitignore` 로 무시되는 파일(`.env`, 빌드 결과 등)
+- 브랜치·태그·stash 어디에도 없고 reflog 에만 남은 커밋
+- push 한 커밋에 단 태그의 글, 커밋이 아닌 것(파일 내용)을 가리키는 태그
+
+복제 폴더의 시작 목록과 마지막으로 쓴 때는 작업 폴더 뿌리 옆 `thread-clones/` 에 있다. 이 파일을 지우면 그 폴더는 자동으로 지워지지 않는다.
 
 ## 9. 클라이언트 주소가 보이지 않는다 (프록시 없이 띄울 때)
 
@@ -1140,16 +1268,33 @@ owner 혼자 잠긴 경우는 이 길로 풀 수 없다 — 아래 운영 도구
 옛 글 복사와 큰 색인 둘은 오래 걸려 **사람이 아래 차례로 한다.** 검색은 14-6 에서 바꾸기 전까지 `message` 의 색인을 읽으므로,
 이 절차를 하지 않거나 도중에 멈춰도 글 저장과 검색은 그대로다.
 
+**새로 만드는 DB 는 이 절차가 필요 없다.** 글이 한 줄도 없을 때 마이그레이션 312 가 돌면 새 표의 색인을 만들고 `message` 의 옛 색인 둘을
+지운다. 그 DB 에서는 스위치 둘(`HARKROOM_MESSAGE_SEARCH_READ`·`HARKROOM_MESSAGE_SEARCH_WORKER`)이 없어도 서버가 새 표로 찾고 작업을
+켠다. 역할을 나눠 쓰면 14-1(쓰기 역할)과 14-6(읽기 역할)의 권한을 **둘 다** 줘야 한다. 빠진 쪽에 따라 다르게 나타나고, 어느 쪽이든 기동
+로그에 `ALERT` 가 남는다.
+
+| 빠진 권한 | 검색 | 대기줄 | 기동 로그 |
+|---|---|---|---|
+| 읽기 역할(14-6) | 옛 검색에 남는다. 답은 맞지만 색인이 없어 느리다 | `message_search_copy` 를 읽지 못하면 작업도 켜지지 않아 쌓인다 | `front: ALERT message search reads message without its search index` |
+| 쓰기 역할(14-1) | 새 표로 찾는다. 밀린 글은 원본에서 함께 찾아 답은 맞지만, 줄이 길어질수록 느려진다 | 작업이 뜨지 못해 쌓인다 | `front: ALERT loop message.search off — missing privileges […]` |
+
+권한을 준 뒤 서버를 다시 띄운다(둘 다 기동 때 한 번만 본다). 쌓인 대기줄은 작업이 이어서 처리한다.
+
+글이 있던 DB 는 312 가 색인도 검색 길도 바꾸지 않는다. 어느 쪽인지는
+`select read_by_default from message_search_copy;` 가 `t` 인지로 본다.
+
 - 트리거는 마이그레이션이 끝난 때부터 새 글·편집·삭제를 `message_search_queue` 에 적는다. 작업이 꺼져 있으면 줄이 쌓이기만 한다.
   새 글·본문 편집·삭제 하나에 한 줄이고, 한 줄은 색인까지 약 150바이트다(칸 크기로 셈한 값). 하루 1만 줄이면 약 1.5MB 다.
   오래 꺼 둘 때 치우는 법은 14-5 에 있다.
-- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다. 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
+- 뒤쪽 작업은 `HARKROOM_MESSAGE_SEARCH_WORKER=on` 일 때만 돈다. 기본은 꺼짐이다(위의 새 DB 는 켜짐, 끄려면 `off`). 켜면 파드마다 쓰기 역할 연결이 1개 더 필요하다.
 - 도구는 서버 이미지를 `HARKROOM_MESSAGE_SEARCH_TOOL=copy|drain|status|compare|check` 로 한 번 돌리는 Job 이다. 앞의 셋은
   `DATABASE_WRITE_URL`, 뒤의 둘은 `DATABASE_URL`(읽기 역할)이 필요하고, 끝나면 0, 실패하면 1 로 나간다. **서버 Deployment 에는 이 값을 넣지 않는다** — 서버가 뜨지 않고 도구만 돌고 끝난다.
 
 ### 14-1. 권한
 
-쓰기 역할에 준다. 없으면 작업과 도구만 뜨지 않고, 글 저장은 영향을 받지 않는다(트리거는 표 주인 권한으로 돈다).
+쓰기 역할에 준다. 없으면 작업과 도구만 뜨지 않고, 글 저장은 영향을 받지 않는다(트리거는 표 주인 권한으로 돈다). 그때 검색이 이미 새 표를
+읽고 있으면 대기줄이 줄지 않아 검색이 점점 느려진다 — 기동 로그의 `front: ALERT loop message.search off — <까닭>` 이 그것이다. 작업
+전용 연결을 맺지 못해도(`connect failed`) 같은 줄이 남는다. 까닭을 고치고 다시 띄운다.
 
 ```sql
 grant select, insert, update, delete on message_search to <쓰기 역할>;
@@ -1212,10 +1357,10 @@ update message_search_queue set failed_at = null, attempts = 0, retry_at = now()
 
 ### 14-5. 끄기와 되돌리기
 
-- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 빼고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다. 검색이 새 표를
-  읽는 중이었다면 이때 옛 검색으로 함께 돌아온다.
+- **작업만 끄기**: `HARKROOM_MESSAGE_SEARCH_WORKER` 를 `off` 로 바꾸고 다시 띄운다. 대기줄은 남아서, 다시 켜면 이어서 처리한다. 검색이 새 표를
+  읽는 중이었다면 이때 옛 검색으로 함께 돌아온다. `message` 의 옛 색인을 지웠다면 끄기 전에 14-6 의 「되돌리기」대로 색인부터 만든다.
 - **서버를 옛 판으로 내리기**: DB 는 그대로 둔다. 옛 판이 쓴 글도 트리거가 대기줄에 넣는다.
-- **오래 꺼 둘 때 대기줄 치우기**: 먼저 검색이 옛 길인지 본다(14-6 — 새 표를 읽는 동안 비우면 글이 검색에서 사라진다). 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다. 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
+- **오래 꺼 둘 때 대기줄 치우기**: 먼저 검색이 옛 길인지 본다(14-6 — 새 표를 읽는 동안 비우면 글이 검색에서 사라진다). 세 표를 함께 비우고, 다시 쓸 때 14-2 부터 한다(새 DB 였어도 이제 스위치 둘을 적어야 새 표로 찾는다). 대기줄만 비우면 그 사이의 편집·삭제가 빠진다.
   `truncate message_search_queue, message_search_copy, message_search;`
 - **구조째 걷기**: 작업과 도구를 끈 뒤 `298_message_search_table.sql` 머리말의 되돌리기 문장을 한 트랜잭션으로 돌린다. 검색을 새 표로
   바꾼 뒤에는 검색부터 되돌린다.
@@ -1254,6 +1399,32 @@ grant select on message_search, message_search_queue, message_search_copy to <�
 데만 시한 5초가 다 가므로(계산값), **대기줄이 1,000을 넘은 채 줄지 않으면 되돌린다.** 작업의 경보는 100부터 울린다.
 흔한 낱말은 대기줄이 비어 있어도 옛 검색보다 디스크를 두 배쯤 읽는다(같은 시험에서 1.5~2.3배) — 2) 의 `new_ms` 로 확인한다.
 
-**5) 되돌리기.** `HARKROOM_MESSAGE_SEARCH_READ` 를 빼고 다시 띄운다. 두 검색 모두 읽기만 하므로 DB 에 되돌릴 것이 없다. 검색이 느려지거나
-(`search_timeout` 503) 결과가 이상하면 바로 되돌린다. **`message` 의 옛 색인을 지운 뒤에는 옛 검색이 시한 안에 끝나지 않으므로, 되돌리려면
-옛 색인부터 다시 만들어야 한다.**
+**5) 옛 색인 지우기.** 전환한 뒤 충분히 지켜보고, 3) 의 대조가 다시 0 일 때 한다. DB 주인 역할로 **한 문장씩, 트랜잭션 밖에서** 돌린다.
+글을 저장할 때 이 색인을 고치는 일이 없어진다. 지운 뒤에는 바로 되돌릴 수 없다.
+
+```sql
+drop index concurrently if exists message_body_trgm_idx;
+drop index concurrently if exists message_search_idx;
+```
+
+**6) 되돌리기.** 검색이 느려지거나(`search_timeout` 503) 결과가 이상하면 되돌린다. 두 검색 모두 읽기만 하므로 글이나 사본에는 되돌릴 것이 없다.
+
+1. **옛 색인부터 다시 만든다**(5)를 했거나 새 DB 일 때). 색인 없이 스위치부터 바꾸면 옛 검색이 `message` 를 통째로 훑어, 글이 많은
+   DB 에서는 시한 안에 끝나지 않는다. 14-3 과 같은 세션 설정·멈출 기준으로, 한 문장씩 트랜잭션 밖에서 돌린다.
+
+   ```sql
+   create index concurrently message_search_idx on message using gin (search);
+   create index concurrently message_body_trgm_idx on message using gin (lower(body) gin_trgm_ops);
+   ```
+
+   둘 다 `indisvalid` 가 `t` 인지 본다. `f` 면 `drop index concurrently <이름>;` 뒤 다시 만든다.
+
+   ```sql
+   select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid
+    where i.indrelid = 'message'::regclass and c.relname in ('message_search_idx', 'message_body_trgm_idx');
+   ```
+
+2. `HARKROOM_MESSAGE_SEARCH_READ` 를 `message` 로 바꾸고 다시 띄운다. 값을 빼도 되지만, 새 DB 는 값이 없으면 새 표로 찾으므로 `message` 라고
+   적는다. 기동 로그에 `message search reads message without its search index` 가 보이면 1 이 안 된 것이다.
+
+색인을 다시 만들면 글을 저장할 때 그 색인을 고치는 일도 돌아온다 — 밀린 정리를 글 하나가 떠안아 글 쓰기가 멈출 수 있다.

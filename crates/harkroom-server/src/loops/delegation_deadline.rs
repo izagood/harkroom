@@ -259,6 +259,8 @@ pub async fn sweep(pool: &PgPool, v2: bool) -> Result<(), sqlx::Error> {
     // FX2b — 판정을 놓친 턴 끝을 늦게 판정한다(60초에 한 번, 스위치 `HARKROOM_LATE_JUDGE` 가 꺼져 있으면 아무것도 하지 않는다).
     // 맞춤 뒤에 돈다 — 방금 뒤늦게 닫힌 아래 작업의 윗 작업을 다음 훑기에서 줍는다. 실패는 그 안에서 삼킨다.
     crate::core::turn_end_judge::late_sweep().await;
+    // 사람이 멈춘 턴이 남긴 열린 뿌리를 마저 닫는다(60초에 한 번). 실패는 그 안에서 삼킨다.
+    crate::core::turn_end_judge::stopped_sweep().await;
     // P4 — 닫힌 부름의 보고처 목적을 다시 부른다(닫힌 지 3분이 지나도록 위임자가 보고처에 쓰지 않았을 때 한 번).
     // 목적 루프가 `on` 이 아니면 아무것도 하지 않는다.
     crate::core::objective_loop::sweep_report_to().await;

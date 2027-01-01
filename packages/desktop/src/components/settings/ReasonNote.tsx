@@ -17,12 +17,13 @@ const CLOSE_DELAY_MS = 150;
 const POP_WIDTH = 460;
 const EDGE_GAP = 8;
 
-export type ReasonMark = 'ok' | 'no' | 'unknown';
+export type ReasonMark = 'ok' | 'no' | 'warn' | 'unknown';
 export interface ReasonAction { label: string; onClick: () => void; disabled?: boolean }
 
 const MARK: Record<ReasonMark, { glyph: string; cls: string }> = {
   ok: { glyph: '✓', cls: 'text-link' },
   no: { glyph: '✗', cls: 'rounded-sm bg-accent text-fg-on-strong' },
+  warn: { glyph: '!', cls: 'text-warning' },
   unknown: { glyph: '?', cls: 'rounded-full border border-dashed border-fg-muted text-fg-muted' },
 };
 

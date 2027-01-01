@@ -313,6 +313,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
+        // 새 판정기의 답 기록 — 임대의 일이 비었는지 읽기만 한다.
+        ("src/core/command_look.rs", 1, 0, 0),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()
