@@ -5,7 +5,7 @@
  * 취소를 「됐다」고 단정하지 않는다 — 요청했다는 것과, 실패하면 언제까지 통할 수 있는지만 말한다.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentView, OperatorView } from '@harkroom/shared';
+import type { OperatorView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore, useCommunityRegistry } from '../../state/communities';
 import {
@@ -18,6 +18,7 @@ import { errorText } from '../../lib/errorText';
 import { operatorDisplayName } from '../../lib/operatorName';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
+import type { AgentView } from '@harkroom/shared';
 import { McpLoginAgents } from './McpLoginAgents';
 import { Mark, Tag } from './rows';
 import { useLocale, useT } from '../../i18n/useT';
