@@ -101,6 +101,8 @@ fn agents_at(roots: &[PathBuf], slots: &Path, now: u64, alive: impl Fn(i64) -> b
         match (held, at) {
             (Some(held), _) if held > 0 => return Agents::Busy,
             (Some(_), Some(at)) if now.saturating_sub(at) < ROW_FRESH_MS => {}
+            // 등록 전 오퍼레이터는 서버에 붙지 않아 턴을 받지 않고, 자기 줄도 뜰 때 한 번만 적는다.
+            (Some(_), _) if !registered(&dir) => {}
             _ => return Agents::Unknown,
         }
     }
@@ -227,6 +229,14 @@ fn parse_quiet(text: &str, now: u64) -> Option<Quiet> {
     fresh.then_some(Quiet { shown })
 }
 
+/// 오퍼레이터 토큰이 있는가. 못 읽으면 있는 것으로 본다.
+fn registered(operator_dir: &Path) -> bool {
+    match std::fs::read_dir(operator_dir.join("secrets")) {
+        Ok(mut files) => files.any(|f| f.map_or(true, |f| f.file_name().to_string_lossy().starts_with("operator-token."))),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +257,11 @@ mod tests {
         }
         fn write(&self, rel: &str, v: Value) {
             std::fs::write(self.dir.join(rel), v.to_string()).unwrap();
+        }
+        fn register(&self, root: &str) {
+            let secrets = self.dir.join(root).join("operator/secrets");
+            std::fs::create_dir_all(&secrets).unwrap();
+            std::fs::write(secrets.join("operator-token.0123456789abcdef"), "t").unwrap();
         }
         /// pid 900 만 죽었다.
         fn judge(&self) -> Agents {
@@ -286,6 +301,7 @@ mod tests {
     fn 못_읽었거나_낡았으면_모른다고_한다() {
         let s = Site::new("unknown");
         s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        s.register("a");
         assert_eq!(s.judge(), Agents::Unknown, "장부 없음");
         s.write("slots.json", json!({"rows": [{"pid": 2, "held": 0, "at": NOW}]}));
         assert_eq!(s.judge(), Agents::Unknown, "내 줄 없음");
@@ -295,6 +311,20 @@ mod tests {
         assert_eq!(s.judge(), Agents::Idle);
         std::fs::write(s.dir.join("a/operator/runners-v1.json"), "{").unwrap();
         assert_eq!(s.judge(), Agents::Unknown, "깨진 러너 장부");
+    }
+
+    #[test]
+    fn 등록_전_오퍼레이터는_줄이_낡아도_막지_않는다() {
+        let s = Site::new("unregistered");
+        let slots = |held: u64| json!({"rows": [{"pid": 1, "held": held, "at": NOW - ROW_FRESH_MS}]});
+        s.write("a/operator/operator-v1.pid", json!({"pid": 1}));
+        s.write("slots.json", slots(0));
+        assert_eq!(s.judge(), Agents::Idle);
+        s.write("slots.json", slots(1));
+        assert_eq!(s.judge(), Agents::Busy);
+        s.write("slots.json", slots(0));
+        s.register("a");
+        assert_eq!(s.judge(), Agents::Unknown, "등록 뒤에는 낡은 줄을 믿지 않는다");
     }
 
     #[test]
