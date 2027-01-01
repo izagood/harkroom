@@ -99,7 +99,9 @@ export function modelMismatchText(t: Translate, raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') return null;
   const { connection, model, from, holdsTier } = raw as Record<string, unknown>;
   const ok = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= 200;
-  if (!ok(connection) || !ok(model)) return null;
+  if (!ok(connection)) return null;
+  if (from === 'missing') return t('lane.mismatch.missing', { connection });
+  if (!ok(model)) return null;
   switch (from) {
     case 'agent': return t('lane.mismatch.agent', { connection, model });
     case 'thread': return t(holdsTier === true ? 'lane.mismatch.threadHeld' : 'lane.mismatch.thread', { connection, model });

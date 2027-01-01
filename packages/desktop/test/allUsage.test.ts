@@ -1,6 +1,6 @@
 /** 내 모든 기기의 사용량 — 응답 읽기, 합치기, 상태, 새로고침 셈. 모바일의 `provider_usage_test.dart` 와 같은 규칙을 잰다. */
 import { describe, expect, it } from 'vitest';
-import { boardReadAt, buildPools, judge, parseAllUsage, pressNote, refreshView, type AllUsage } from '../src/lib/allUsage';
+import { boardReadAt, buildPools, judge, localFailure, parseAllUsage, pressNote, refreshView, type AllUsage, type RefreshState } from '../src/lib/allUsage';
 import { findTwins } from '../src/components/settings/usageBoard';
 import { acct, dev, iso, NOW, payload, pool } from './helpers/allUsageData';
 
@@ -13,6 +13,14 @@ describe('응답 읽기', () => {
     expect(parseAllUsage({ devices: [], now: iso(0) })).toBeNull();
     expect(parseAllUsage(null)).toBeNull();
     expect(parseAllUsage({ devices: 'x', needsNotice: true })).toBeNull();
+  });
+  it('enabled 를 그대로 읽고, 없으면 모름이다. 꺼진 서버에서는 새로고침이 없다', () => {
+    const d = [dev('d1', { refresh: { state: 'done', startedAt: null, endsAt: null } })];
+    const { enabled: _, ...old } = payload(d);
+    expect([read(d), read(d, { enabled: false }), parseAllUsage(old)!].map((u) => [u.enabled, u.canRefresh, u.devices[0]!.refresh?.state ?? null])).toEqual([[true, true, 'done'], [false, false, null], [null, true, 'done']]);
+  });
+  it('이 기기의 실패 낱말을 서버의 낱말로 바꾼다', () => {
+    expect(['unauthorized', 'no-credentials', 'http-429', 'timeout', 'network', 'cli-error', 'http-500', null].map(localFailure)).toEqual(['signed_out', 'signed_out', 'rate_limited', 'timeout', 'network', 'other', 'other', null]);
   });
   it('이상한 칸은 버리고 나머지를 읽는다 — %는 0~100 으로 자른다', () => {
     const u = read([{ nope: 1 }, dev('d1', { pools: [pool('c1', 'work', [acct('a', { session: 250 }), { label: 'x' }])] })]);
@@ -95,13 +103,28 @@ describe('새로고침', () => {
     const v = refreshView(u, { id: 'me', reading: false, failed: false, has: true, asked: true });
     expect([v.total, v.done]).toEqual([2, 2]);
   });
+  it('로그인 풀린 계정을 뺀 나머지가 모두 실패면 읽은 기기가 아니다', () => {
+    const with_ = (...accounts: unknown[]) => refreshView(read([dev('a', { refresh: ref('done'), pools: [pool('c1', 'w', accounts)] })]), local);
+    const out = acct('x', { failure: 'signed_out' });
+    const bad = acct('b', { failure: 'timeout' });
+    expect([with_(out, bad), with_(out, bad, acct('c')), with_(out)].map((v) => [v.bands[0]?.kind ?? null, v.done, v.total])).toEqual([['all', 0, 1], ['accounts', 1, 1], [null, 1, 1]]);
+  });
   it('누른 직후의 말', () => {
-    expect(pressNote(0, ['offline', 'offline'], false)).toBe('noneOnline');
-    expect(pressNote(0, ['offline', 'unsupported'], false)).toBe('noneReadable');
-    expect(pressNote(0, ['done'], false)).toBe('justRead');
-    expect(pressNote(0, ['failed', 'done'], false)).toBe('soon');
-    expect(pressNote(0, ['reading'], false)).toBeNull();
-    expect(pressNote(0, ['offline'], true)).toBeNull();
+    const say = (started: number, states: RefreshState[], localRead = false, empty: RefreshState[] = []) =>
+      pressNote(started, [...states.map((state) => ({ state, nothing: false })), ...empty.map((state) => ({ state, nothing: true }))], localRead);
+    expect(say(0, ['offline', 'offline'])).toBe('noneOnline');
+    expect(say(0, ['offline', 'unsupported'])).toBe('noneReadable');
+    expect(say(0, ['done'])).toBe('justRead');
+    expect(say(0, ['failed', 'done'])).toBe('soon');
+    expect(say(0, ['reading'])).toBeNull();
+    expect(say(0, ['offline'], true)).toBeNull();
+    // 받을 값이 없는 기기는 읽는 중에도 모두 읽음에도 세지 않지만, 붙어 있으면 「연결된 기기가 없다」고 하지 않는다.
+    expect(say(0, [], false, ['done'])).toBe('noneReadable');
+    expect(say(1, [], false, ['reading'])).toBe('noneReadable');
+    expect(say(0, ['offline'], false, ['done'])).toBe('noneReadable');
+    expect(say(0, ['offline'], false, ['offline'])).toBe('noneOnline');
+    expect(say(0, ['failed'], false, ['done'])).toBe('soon');
+    expect(say(0, [], true, ['done'])).toBeNull();
   });
   it('머리의 읽은 시각은 연결된 기기 가운데 가장 오래된 것이다', () => {
     const u = read([dev('a', { pools: p({ ago: 5 }) }), dev('b', { pools: p({ ago: 12 }) }), dev('c', { online: false, pools: p({ ago: 500 }) })]);

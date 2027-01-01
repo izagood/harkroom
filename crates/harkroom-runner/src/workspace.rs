@@ -5,7 +5,8 @@
 //! - 정의에 `workingDir` 가 없으면 `<뿌리>/<이름>` 을 만들어 쓴다. 있으면 avcs 워크스페이스를 그 자리에 투영한다
 //!   (`avcs workspace project <이름> --out <폴더>`, cwd = 저장소). 이미 있는 폴더면 다시 부르지 않는다. 저장소가 avcs 가 아니면
 //!   (`not an AVCS repo`) 격리 없이 저장소 폴더를 쓴다. 그 밖의 실패·폴더 자리에 파일이 있는 경우는 오류다.
-//! - avcs 가 이 기기에 없으면(README: 선택 사항) 스레드마다 그 저장소의 git worktree `<뿌리>/<이름>-git` 을 쓴다. git 으로 나눌 수
+//! - avcs 가 이 기기에 없으면(README: 선택 사항) 스레드마다 그 저장소의 git worktree `<뿌리>/<이름>-git` 을 쓴다(`HARKROOM_THREAD_CLONE=1` 이면
+//!   그 자리에 저장소를 따로 복제한다 — [`crate::thread_clone`]). git 으로 나눌 수
 //!   없는 폴더면 지정한 폴더를 그대로 쓴다([`crate::workspace_git`]).
 
 use std::collections::HashMap;
@@ -70,7 +71,7 @@ pub fn resolve_workspace_dir(
     let git_dir = base.join(format!("{name}-git"));
     // avcs 없이 시작한 스레드는 나중에 avcs 를 깔아도 하던 폴더에서 잇는다.
     if git_dir.is_dir() {
-        return without_avcs(repo_dir, base, &name, &git_dir);
+        return without_avcs(repo_dir, &git_dir);
     }
     let out = dir.to_string_lossy().into_owned();
     let ran = exec(
@@ -85,7 +86,7 @@ pub fn resolve_workspace_dir(
             if !repo_dir.is_dir() {
                 return Err(format!("지정한 작업 폴더가 없다: {repo}"));
             }
-            return without_avcs(repo_dir, base, &name, &git_dir);
+            return without_avcs(repo_dir, &git_dir);
         }
         Err(e) => return Err(format!("avcs 를 부르지 못했다: {e}")),
     };
@@ -100,24 +101,41 @@ pub fn resolve_workspace_dir(
 }
 
 /// avcs 가 없는 기기의 작업 폴더.
-fn without_avcs(repo: &Path, base: &Path, name: &str, git_dir: &Path) -> Result<PathBuf, String> {
-    use crate::workspace_git::{Made, keep_settings, thread_worktree};
-    match thread_worktree(repo, git_dir)? {
+fn without_avcs(repo: &Path, git_dir: &Path) -> Result<PathBuf, String> {
+    use crate::workspace_git::{Made, thread_folder};
+    match thread_folder(repo, git_dir, crate::thread_clone::enabled())? {
         Made::Dir(d) => Ok(d),
         Made::NotIsolable => {
             eprintln!(
                 "[workspace] avcs 가 없고 {} 는 git 으로 나눌 수 없다 — 격리 없이 그 폴더를 쓴다(스레드끼리 같은 파일을 본다)",
                 repo.display()
             );
-            let keep = base
-                .parent()
-                .unwrap_or(base)
-                .join("kept-claude-settings")
-                .join(name);
-            keep_settings(repo, &keep)?;
             Ok(repo.to_path_buf())
         }
     }
+}
+
+/// 턴 준비가 지울 설정의 사본 자리 — 작업 폴더 뿌리 옆 `kept-claude-settings/<이름>`.
+fn kept_settings_dir(base: &Path, name: &str) -> PathBuf {
+    base.parent()
+        .unwrap_or(base)
+        .join("kept-claude-settings")
+        .join(name)
+}
+
+/// 작업 폴더가 러너가 만든 것이 아니면(사람이 지정한 폴더를 그대로 쓴다) 지울 설정의 사본을 먼저 남긴다.
+/// 멘션 턴과 터미널 모두 설정을 지우기 직전에 이것을 부른다.
+pub fn keep_outside_settings(
+    base: &Path,
+    agent_id: &str,
+    thread_key: &str,
+    workspace_dir: &Path,
+) -> Result<(), crate::workspace_git::KeepError> {
+    if workspace_dir.starts_with(base) {
+        return Ok(());
+    }
+    let name = resolve_workspace_name(base, agent_id, thread_key);
+    crate::workspace_git::keep_settings(workspace_dir, &kept_settings_dir(base, &name))
 }
 
 /// `cmd` 가 PATH 어딘가에 있는가 — 끊어진 링크도 「있다」(깔렸는데 망가진 것이다).

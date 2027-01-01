@@ -142,4 +142,140 @@ void main() {
     expect((row.label, row.status), (null, UsageStatus.unknown));
     expect(u.needsNotice, isFalse, reason: '칸이 없는 서버에서는 안내를 띄우지 않는다');
   });
+
+  group('새로고침', () {
+    List<Object?> acc(String ref, {String? failure, int group = 1}) =>
+        [account(ref, label: ref, group: group, weekly: 10, failure: failure)];
+
+    test('분모에는 끊김·옛 판·끈 기기와 받을 값이 없는 기기를 넣지 않는다', () {
+      final v = board([
+        device('ok', pools: [pool('p', acc('a'))], refresh: refreshed('done')),
+        device('busy', pools: [pool('p', acc('b', group: 2))], refresh: refreshed('reading')),
+        device('gone', online: false, pools: [pool('p', acc('c', group: 3))], refresh: refreshed('offline')),
+        device('old', pools: [pool('p', acc('d', group: 4))], refresh: refreshed('unsupported')),
+        device('file', pools: [pool('p', [])], refresh: refreshed('off')),
+        device('gpt', pools: [pool('g', [], harness: 'codex')], refresh: refreshed('reading')),
+        device('never', pools: [pool('p', acc('e', group: 5))]),
+      ]).refresh;
+      expect((v.done, v.total, v.reading), (1, 2, true));
+      expect(v.outdated.map((d) => d.id), ['old']);
+      expect(v.bands, isEmpty);
+    });
+
+    test('ChatGPT 연결도 값이 오면 센다', () {
+      final v = board([
+        device('gpt', pools: [pool('g', acc('a'), harness: 'codex')], refresh: refreshed('done')),
+      ]).refresh;
+      expect((v.done, v.total), (1, 1));
+    });
+
+    test('일부 계정만 못 읽은 기기는 읽은 것으로, 하나도 못 읽은 기기는 못 읽은 것으로 센다', () {
+      final b = board([
+        device('some', pools: [
+          pool('p', [...acc('a'), ...acc('b', group: 2, failure: 'timeout')]),
+        ], refresh: refreshed('done')),
+        device('none', pools: [pool('q', acc('c', group: 3, failure: 'network'))], refresh: refreshed('done')),
+      ]);
+      expect((b.refresh.done, b.refresh.total), (1, 2));
+      expect(b.refresh.bands.map((x) => (x.device.id, x.kind, x.count)),
+          [('some', UsageBandKind.accounts, 1), ('none', UsageBandKind.all, 1)]);
+      expect({for (final p in b.pools) for (final r in p.rows) r.label: r.notUpdated}, {'a': false, 'b': true, 'c': true});
+    });
+
+    test('로그인 풀림과, 같은 구독을 다른 기기가 새로 읽은 계정은 실패가 아니다', () {
+      final b = board([
+        device('d1', pools: [
+          pool('p', [...acc('a', failure: 'timeout'), ...acc('b', group: 2, failure: 'signed_out')]),
+        ], refresh: refreshed('done')),
+        device('d2', pools: [pool('p', acc('a2'))], refresh: refreshed('done')),
+      ]);
+      expect(b.refresh.bands, isEmpty);
+      expect(b.pools.single.rows.any((r) => r.notUpdated), isFalse);
+    });
+
+    test('로그인 풀린 계정을 뺀 나머지가 모두 실패면 하나도 못 읽은 기기다', () {
+      final b = board([
+        device('d1', pools: [
+          pool('p', [
+            account('a', group: 1, weekly: 1, readAgo: 90, failure: 'timeout'),
+            account('b', group: 2, weekly: 1, readAgo: 5, failure: 'signed_out'),
+          ]),
+        ], refresh: refreshed('done')),
+      ]);
+      expect((b.refresh.done, b.refresh.total), (0, 1));
+      final band = b.refresh.bands.single;
+      expect((band.kind, band.count), (UsageBandKind.all, 1));
+      expect(band.readAt!.isAtSameMomentAs(usageNow.subtract(const Duration(minutes: 90))), isTrue,
+          reason: '로그인 풀린 계정의 시각을 이 기기의 값이라고 적지 않는다');
+      expect(b.readAt, isNull);
+    });
+
+    test('모두 로그인이 풀린 기기는 실패로 세지 않는다', () {
+      final v = board([
+        device('d1', pools: [pool('p', acc('a', failure: 'signed_out'))], refresh: refreshed('done')),
+      ]).refresh;
+      expect((v.done, v.total), (1, 1));
+      expect(v.bands, isEmpty);
+    });
+
+    test('누른 뒤 끊긴 기기는 분모에 남고 띠에는 나오지 않는다', () {
+      final v = board([
+        device('d1', pools: [pool('p', acc('a'))], refresh: refreshed('done')),
+        device('d2', online: false, pools: [pool('p', acc('b', group: 2))], refresh: refreshed('no_response')),
+      ]).refresh;
+      expect((v.done, v.total), (1, 2));
+      expect(v.bands, isEmpty);
+    });
+
+    test('끈 기기와 상태가 빈 기기는 진행에 없다. 모르는 상태도 빈 것이다', () {
+      final v = board([
+        device('off', upload: false, pools: [pool('p', acc('a'))], refresh: refreshed('reading')),
+        device('odd', pools: [pool('p', acc('b', group: 2))], refresh: refreshed('someday')),
+      ]).refresh;
+      expect((v.total, v.reading), (0, false));
+    });
+
+    test('「읽음」 시각은 띠에 나온 기기와 계정을 뺀다', () {
+      final fresh = device('ok', pools: [
+        pool('p', [account('a', group: 1, weekly: 1, readAgo: 1), account('b', group: 2, weekly: 1, readAgo: 0, failure: 'timeout')]),
+      ], refresh: refreshed('done'));
+      final silent =
+          device('bad', pools: [pool('q', [account('c', group: 3, weekly: 1, readAgo: 200)])], refresh: refreshed('no_response'));
+      expect(board([fresh, silent]).readAt!.isAtSameMomentAs(usageNow.subtract(const Duration(minutes: 1))), isTrue);
+      expect(board([silent]).readAt, isNull);
+      expect(board([silent]).hasValues, isTrue);
+    });
+
+    test('다른 기기가 새로 읽은 계정은 기다리는 줄이 아니다', () {
+      final rows = board([
+        device('d1', pools: [pool('p', acc('a'))], refresh: refreshed('done')),
+        device('d2', pools: [pool('p', [...acc('a2'), ...acc('b', group: 2)])], refresh: refreshed('reading')),
+      ]).pools.single.rows;
+      expect({for (final r in rows) r.sources.last.account.account: r.reading}, {'a2': false, 'b': true});
+    });
+
+    test('옛 서버(refresh 칸 없음)와 기능을 끈 서버에서는 새로고침할 수 없다', () {
+      final d = device('d1');
+      expect(ProviderUsage.fromJson({'devices': [d]}).canRefresh, isTrue);
+      expect(ProviderUsage.fromJson({'devices': [d], 'enabled': false}).canRefresh, isFalse);
+      expect(ProviderUsage.fromJson({'devices': [{...d}..remove('refresh')]}).canRefresh, isFalse);
+    });
+
+    test('누른 직후의 한 줄', () {
+      UsagePressNote? note(int started, List<String> states, {Set<String> idle = const {}}) => usagePressNote(
+          UsageRefreshStart.fromJson({
+            'started': started,
+            'devices': [for (final (i, s) in states.indexed) {'operatorId': 'd$i', 'state': s}],
+          }),
+          idle);
+      expect(note(1, ['reading', 'offline']), isNull);
+      expect(note(0, ['reading', 'done']), isNull, reason: '이미 도는 것이 있으면 그 진행을 이어서 보인다');
+      expect(note(0, ['offline', 'offline']), UsagePressNote.noneOnline);
+      expect(note(0, ['offline', 'unsupported']), UsagePressNote.noneReadable);
+      expect(note(0, []), UsagePressNote.noneReadable);
+      expect(note(0, ['done', 'offline']), UsagePressNote.justRead);
+      expect(note(0, ['done', 'no_response']), UsagePressNote.soon);
+      expect(note(1, ['reading'], idle: {'d0'}), UsagePressNote.noneReadable, reason: '받을 값이 없는 기기는 세지 않는다');
+    });
+  });
 }

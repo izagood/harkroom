@@ -721,7 +721,7 @@ const NO_AUTH_MARK: &str = "lm.reason <> 'auth'";
 ///
 /// 임대의 때(`limit_noted_at`)는 사용 한도 알림도 적는다. 그래서 15분 안에 한도를 알렸고 그 한도가 이미 풀린 에이전트는, 이웃의 로그인
 /// 없음 표지가 그 사이 서면 남은 몇 분을 같이 비켜 간다.
-fn with_login_missing(sql: &str) -> String {
+pub fn with_login_missing(sql: &str) -> String {
     sql.replace(
         NO_AUTH_MARK,
         &format!(

@@ -87,10 +87,8 @@ const ASSIGNED_SQL: &str = "select agent_id::text, operator_id::text from agent_
 /// 접속하지 않은 대상을 깨울 수 있는 (에이전트, 오퍼레이터) — 풀 에이전트 판정([`pool_wakeable`])에만 쓴다. 배정된 오퍼레이터이고,
 /// 도는 기기를 「쓰는 차례」의 줄에서 정하면([`crate::core::run_device::on`]) 그 셈의 기기 전부다: 배정 기기가 꺼져 있어도 풀이 있는
 /// 다른 기기가 깨어난다(깨움을 보내는 기기와 같은 셈이다). 못 읽으면 빈 목록 — 예전처럼 접속한 대상만 부른다.
-pub(super) async fn wake_devices(
-    db: impl sqlx::PgExecutor<'_>,
-    offline: &[String],
-) -> Vec<(String, String)> {
+/// 부르는 쪽은 연결을 쥔 채 부르지 않는다 — 켜져 있으면 여기서 연결을 따로 빌린다.
+pub(super) async fn wake_devices(db: &sqlx::PgPool, offline: &[String]) -> Vec<(String, String)> {
     match crate::core::run_device::devices_now(offline).await {
         Ok(Some(rows)) => Ok(rows),
         Ok(None) => {

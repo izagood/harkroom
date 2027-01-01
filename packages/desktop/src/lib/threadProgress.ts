@@ -1,4 +1,5 @@
 import { isAskOpen, readAskMeta, readFailureMeta, readReportMeta, type MessageRow, type PlanProgress } from '@harkroom/shared';
+import { resolvesFailure } from './threadState';
 
 /**
  * 스레드 진행 띠(R2)의 재료 — 「무엇이 돌고 · 막혔고 · 끝났는지」를 상태별 **수**로 센다.
@@ -80,14 +81,14 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
   for (const m of messages) {
     const fm = readFailureMeta(m.meta);
     // 사람이 멈춘 것(`canceled`)은 막힘이 아니라 「멈춤」이다 — 같은 규칙으로 켜고 끈다(서버 `thread_status_facts` 와 같다).
-    if (stoppedBy && moves(m, stoppedBy)) stoppedBy = null;
+    if (stoppedBy && resolvesFailure(m, stoppedBy)) stoppedBy = null;
     if (fm?.code === 'canceled') stoppedBy = m.authorId;
     if (fm != null && fm.code !== 'canceled') {
       failed = true;
       failedBy = m.authorId;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
       quiet = fm.code === 'slow_start';
-    } else if (failed && moves(m, failedBy)) {
+    } else if (failed && resolvesFailure(m, failedBy)) {
       failed = false;
       failedBy = null;
       gateMine = false;
@@ -118,11 +119,6 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
     lastDoneAt,
     lastReplyAt,
   };
-}
-
-/** 이 글이 `by` 의 실패·멈춤을 푸는가 — `threadState` 의 `resolvesFailure` 와 같은 규칙. */
-function moves(m: MessageRow, by: string | null): boolean {
-  return m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === by;
 }
 
 /** 띠에 설 칸이 하나도 없는가(「진행 중인 일 없음」 한 줄로 줄인다). 「모름」은 칸이다. */

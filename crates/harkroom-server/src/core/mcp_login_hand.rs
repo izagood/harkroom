@@ -118,6 +118,13 @@ const ALIVE_SQL: &str = "select id::text from account where id = any(array[$1::u
 const DEVICE_SQL: &str = "select (exists (select 1 from agent_assignment s where s.agent_id = $3::uuid and s.operator_id = o.id) \
            or exists (select 1 from agent_operator_allow al where al.agent_id = $3::uuid and al.operator_id = o.id)) \
        from operator o where o.id = $1::uuid and o.owner_account_id = $2::uuid and o.revoked_at is null for share of o";
+/// [`DEVICE_SQL`] 의 줄 판 — 도는 기기를 「쓰는 차례」의 줄에서 정하면([`super::run_device::on`]) 배정·허용 대신 그 셈을 본다.
+/// 회수되지 않은 책임자의 기기여야 하는 것과 잠금은 같다.
+const DEVICE_LINES_SQL: &str = concat!(
+    "select ",
+    super::run_device::runs_on_sql!("a.id = $3::uuid", "o.id"),
+    " from operator o where o.id = $1::uuid and o.owner_account_id = $2::uuid and o.revoked_at is null for share of o"
+);
 /// 책임자가 그대로이고, 책임자만 부르는 개인 자격 에이전트인가. 책임자가 바뀌었으면 줄이 없다.
 const CONFIG_SQL: &str = "select credential_scope = 'personal' and invoke_scope = 'owner' from agent_config \
       where account_id = $1::uuid and owner_account_id = $2::uuid for share";
@@ -166,7 +173,12 @@ async fn attempt(ctx: &Ctx, a: Ask<'_>, refreshed: bool) -> Result<Step, StoreEr
     if alive.len() != 2 {
         deny!(Inactive);
     }
-    let device: Option<bool> = sqlx::query_scalar(DEVICE_SQL)
+    let device_sql = if super::run_device::on() {
+        DEVICE_LINES_SQL
+    } else {
+        DEVICE_SQL
+    };
+    let device: Option<bool> = sqlx::query_scalar(device_sql)
         .bind(a.operator_id)
         .bind(&owner)
         .bind(a.agent_id)
@@ -418,31 +430,44 @@ pub async fn forget_enabled(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
 }
 
 /// 꺼진 채 도는 서버는 정의가 바뀐 것을 적지 못한다. 도는 동안 켠 사람을 비워 두어, 다시 켰을 때 그 사이 바뀐 정의로 토큰이 나가지 않게 한다.
-/// DB 가 잠깐 안 되면 될 때까지 다시 한다. 권한이나 칸이 없으면 켠 적이 없다는 뜻이라 멈춘다.
+/// 권한이나 칸이 없어도 멈추지 않는다 — 켠 뒤에 빠진 것일 수 있다. 그동안은 한 번만 적는다.
 pub fn spawn_forget_enabled(pool: sqlx::PgPool) {
+    use std::time::Duration;
+    spawn_forget_every(pool, Duration::from_secs(300), Duration::from_secs(30));
+}
+
+/// [`spawn_forget_enabled`] — 간격을 준다(시험). `soon` 은 DB 가 잠깐 안 될 때 다시 하기까지다.
+pub fn spawn_forget_every(
+    pool: sqlx::PgPool,
+    every: std::time::Duration,
+    soon: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut denied = false;
         loop {
             let wait = match forget_enabled(&pool).await {
                 Ok(n) => {
+                    denied = false;
                     if n > 0 {
                         eprintln!(
                             "front: mcp login off — {n} tools need their owner to turn them on again"
                         );
                     }
-                    300
+                    every
                 }
                 Err(e) => {
                     let code = e.as_database_error().and_then(|d| d.code());
-                    if matches!(code.as_deref(), Some("42501" | "42703" | "42P01")) {
-                        return;
+                    let no_access = matches!(code.as_deref(), Some("42501" | "42703" | "42P01"));
+                    if !(no_access && denied) {
+                        eprintln!("mcp login forget: {}", crate::db_trace::kind(&e));
                     }
-                    eprintln!("mcp login forget: {}", crate::db_trace::kind(&e));
-                    30
+                    denied = no_access;
+                    if no_access { every } else { soon }
                 }
             };
-            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            tokio::time::sleep(wait).await;
         }
-    });
+    })
 }
 
 /// 끄기 전 비우기 — 연결을 모두 끊어 취소 목록에 넣고, 켠 사람을 비운다. 다시 켜면 로그인과 도구 켜기부터 다시 한다. 남은 취소 수를 준다.

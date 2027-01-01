@@ -375,10 +375,12 @@ pub fn route_line(
                     format!("{from_tier}단계에 지금 {m} 모델로 돌 수 있는 연결이 없음")
                 }
                 (None, Limit::Quota) => {
-                    format!("{from_tier}단계 모두 사용 한도 소진·로그인 끊김")
+                    format!(
+                        "{from_tier}단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)"
+                    )
                 }
                 (None, Limit::Unreachable) => {
-                    format!("{from_tier}단계 모두 모델 서버에 닿지 못함")
+                    format!("{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)")
                 }
             };
             let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());
@@ -752,7 +754,7 @@ mod tests {
         };
         assert_eq!(
             route_line("agent-1", "bot", &d, &name).unwrap().0,
-            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김"
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)"
         );
         // 모델이 안 맞아 비켜 갔으면 한도가 아니라 모델을 적는다.
         let m = Route::Down {

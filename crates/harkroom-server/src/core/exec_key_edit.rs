@@ -3,7 +3,7 @@
 //!
 //! | 줄 | 하는 일 |
 //! |---|---|
-//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames }` |
+//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames, lineModels }` |
 //! | `PUT /exec/keys/{credentialId}/settings` | `{ baseUrl?, model?, env?, value? }` → 200 `{ id }` |
 //!
 //! - 누가: **그 비밀의 주인인 사람의 로그인 세션**만. 커스텀 설정은 넣을 때와 같이 관리자이기도 해야 한다. 없는 것·남의 것은
@@ -170,7 +170,7 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::String(m)) if m.trim().is_empty() => Some(None),
-        Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+        Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
             Some(Some(m.trim().to_owned()))
         }
         Some(_) => return Err(ComboError::Invalid("model")),
@@ -276,7 +276,7 @@ pub async fn read(
     Ok(json!({
         "provider": provider_of(&base_url),
         "custom": is_custom(&base_url, model.as_deref(), &env),
-        "baseUrl": base_url, "model": model, "envNames": names,
+        "baseUrl": base_url, "model": model, "envNames": names, "lineModels": true,
     }))
 }
 
@@ -454,6 +454,8 @@ pub async fn edit_route(
         Ok(v) => v,
         Err(e) => return fail(e.into()),
     };
+    // 고치기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
     let value = value.as_ref().map(|v| -> &[u8] { v });
     match edit(&st, &me, &auth, &credential_id, &input, value).await {
         Ok(done) => {
@@ -474,6 +476,9 @@ pub async fn edit_route(
         }
         Err(e) => fail(e),
     }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 pub fn routes(

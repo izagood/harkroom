@@ -150,7 +150,18 @@ pub(super) fn json_text(body: String) -> Response {
         .into_response()
 }
 
-/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. MCP 칸은 주인에게만(viewer 가 없으면 그대로).
+/// 박동에서 기기 주인만 보는 칸(`mcp`·`mixedTurns`)을 남에게는 뺀다. viewer 가 없으면 그대로다.
+fn for_viewer(mut status: Value, owner: &str, viewer: Option<&str>) -> Value {
+    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
+        && v != owner
+    {
+        m.remove("mcp");
+        m.remove("mixedTurns");
+    }
+    status
+}
+
+/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. 주인에게만 보내는 칸은 [`for_viewer`] 가 뺀다.
 fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
     let parsed: Value = serde_json::from_str(row).unwrap_or(Value::Null);
     let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
@@ -158,12 +169,7 @@ fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
         .get("ownerAccountId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let mut status = core.hub.status(id).unwrap_or(Value::Null);
-    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
-        && v != owner
-    {
-        m.remove("mcp");
-    }
+    let status = for_viewer(core.hub.status(id).unwrap_or(Value::Null), owner, viewer);
     let head = row.strip_suffix('}').unwrap_or(row);
     format!(
         r#"{head},"online":{},"status":{status}}}"#,
@@ -220,6 +226,10 @@ pub fn parse_claim(body: &Body) -> Result<(String, String, Option<String>), &'st
     Ok((code, name, replaces))
 }
 
+/// 다시 등록한 기기(`$2`)가 옛 등록(`$1`)과 같은 기기라고 적는다. 여러 번 다시 등록해도 맨 처음 id 를 잇는다.
+const FIRST_SQL: &str = "update operator n set first_operator_id = coalesce(o.first_operator_id, o.id) \
+      from operator o where o.id = $1::uuid and n.id = $2::uuid";
+
 /// `POST /operators/claim` — 인증 없음(코드가 인증). 새 행·옛 행 폐기·배정 이동·비밀 grant 세우기는 한 트랜잭션.
 pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
     let (body, _, parts) = tri!(body_auth(req).await);
@@ -264,6 +274,11 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             .await
         );
         if let Some(label) = hit {
+            db!(sqlx::query(FIRST_SQL)
+                .bind(old)
+                .bind(&new_id)
+                .execute(&mut *tx)
+                .await);
             db!(super::mcp_login_revoke::on_device_revoked(&mut tx, old).await);
             if let Some(label) = label {
                 row = db!(sqlx::query_scalar(concat!(
@@ -710,6 +725,17 @@ pub async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_only_status_fields_are_dropped_for_others() {
+        let status = json!({ "turns": { "running": 1 }, "mcp": [], "mixedTurns": true });
+        assert_eq!(for_viewer(status.clone(), "u1", Some("u1")), status);
+        assert_eq!(for_viewer(status.clone(), "u1", None), status);
+        assert_eq!(
+            for_viewer(status, "u1", Some("u2")),
+            json!({ "turns": { "running": 1 } })
+        );
+    }
 
     #[test]
     fn label_normalize_matches_shared_cases() {

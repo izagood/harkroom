@@ -429,7 +429,7 @@ pub fn build_turn_command(
         AgentHarness::ClaudeCode => Parts {
             command: claude::COMMAND,
             session: claude::session(sid, o.is_first_turn),
-            always: claude::always_args(o.mode),
+            always: claude::always_args(),
             permission: if mention {
                 claude::permission(p, provider_lane)
             } else {

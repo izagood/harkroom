@@ -262,6 +262,25 @@ pub fn terminal_harness(def: AgentHarness, pick: Option<AgentHarness>) -> (Agent
     }
 }
 
+/// 띄우기 직전의 작업 폴더 준비 — 폴더의 Claude Code 설정을 걷고(멘션 턴과 같다) 관문(신뢰·bypass)을 적는다.
+/// 이미 도는 턴에 붙을 때는 부르지 않는다.
+fn prepare_workspace(
+    harness: AgentHarness,
+    workspace_dir: &str,
+    claude_dir: Option<&Path>,
+    codex_home: Option<&Path>,
+    home: &Path,
+) {
+    crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir));
+    crate::workspace_trust::prepare_harness_gates(
+        harness,
+        workspace_dir,
+        claude_dir,
+        codex_home,
+        home,
+    );
+}
+
 impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
     /// 새 터미널 턴을 띄운다(정본 `spawn`). 이미 도는 턴이 있으면 거기 붙는다(`created: false`).
     pub fn interactive_open(
@@ -278,6 +297,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         }
         let c = &self.cfg;
         let key = crate::mention_ledger::thread_key(&req.channel_id, Some(&req.thread_root_id));
+        // 터미널이 사는 동안 청소기가 이 스레드의 폴더를 지우지 않는다.
+        let hold = crate::cleanup_report::hold_open(&key);
 
         // 정의는 매번 새로 읽는다(하네스·모델이 UI 에서 바뀐다).
         let def = self
@@ -340,6 +361,12 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 }
             }
         };
+        // 세션 기록의 폴더를 그대로 쓰는 길은 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
+        crate::clone_cleanup::note_use(&c.workspace_base_dir, Path::new(&rec.workspace_dir))
+            .map_err(|e| {
+                eprintln!("[interactive] {e}");
+                "작업 폴더를 준비하지 못했다".to_string()
+            })?;
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
@@ -579,8 +606,28 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             cx.sync_link("interactive", &|l| eprintln!("{l}"));
         }
 
-        // 관문 — 신뢰·bypass(사람이 매번 경고 화면에 답하지 않게). codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것을 지운다.
-        crate::workspace_trust::prepare_harness_gates(
+        let kept = crate::workspace::keep_outside_settings(
+            &c.workspace_base_dir,
+            &c.me_id,
+            &key,
+            Path::new(&rec.workspace_dir),
+        );
+        if let Err(e) = kept {
+            eprintln!("[interactive] {e}");
+            self.finish(
+                control,
+                &key,
+                req,
+                &rec,
+                None,
+                claude_dir.as_deref(),
+                &session,
+            );
+            self.interactive.remove(roster_id);
+            return Err(e.notice().to_string());
+        }
+        // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것을 지운다.
+        prepare_workspace(
             harness,
             &rec.workspace_dir,
             claude_dir.as_deref(),
@@ -624,6 +671,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let spawned = std::thread::Builder::new()
             .name("interactive-turn".into())
             .spawn(move || {
+                let _hold = hold;
                 let mut sink = Sink {
                     session: Arc::clone(&spawn_session),
                     live: Arc::clone(&live),
@@ -928,6 +976,31 @@ mod roster_tests {
         let rec = |l: &str| seen.borrow_mut().push(l.to_string());
         assert!(extra_mcp_for(AgentHarness::Codex, &d.join("none.json"), &rec).is_empty());
         assert_eq!(seen.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn terminal_clears_workspace_settings_before_it_starts() {
+        let d = std::env::temp_dir().join(format!("hk-ispawn-prep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (ws, account) = (d.join("ws"), d.join("account"));
+        std::fs::create_dir_all(ws.join(".claude/skills")).unwrap();
+        std::fs::create_dir_all(&account).unwrap();
+        for name in ["settings.json", "settings.local.json"] {
+            std::fs::write(ws.join(".claude").join(name), "{}").unwrap();
+        }
+        std::fs::write(account.join("settings.json"), "{}").unwrap();
+        prepare_workspace(
+            AgentHarness::ClaudeCode,
+            &ws.to_string_lossy(),
+            Some(&account),
+            None,
+            &d,
+        );
+        assert!(!ws.join(".claude/settings.json").exists());
+        assert!(!ws.join(".claude/settings.local.json").exists());
+        assert!(ws.join(".claude/skills").exists(), "스킬은 남긴다");
+        assert!(account.join("settings.json").exists(), "계정 설정은 남긴다");
         let _ = std::fs::remove_dir_all(&d);
     }
 

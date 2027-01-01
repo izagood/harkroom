@@ -12,17 +12,20 @@
 //! - 답은 했는데 끝났다고 적지 않은 일은 멈춤이 아니라 [`Verdict::Quiet`] 다. 근거를 찾지 못한 일은 [`Verdict::Unknown`] 이다.
 //! - 아래 일은 맨 아래까지 따라간다. 하나라도 움직이거나 기다리면 기다림이고, 모두 멈췄으면 멈춤(`child`)이다.
 //!
-//! 상한: 문장마다 [`STATEMENT_MS`], 훑기마다 [`SWEEP_MAX`], 작업 [`MAX_WORKS`] 개. 시간에 걸린 훑기는 판정을 버리고 `cut` 으로만 적는다.
+//! 상한: 문장마다 [`STATEMENT_MS`], 적을 때의 잠금 대기 [`LOCK_MS`], 훑기마다 [`SWEEP_MAX`], 작업 [`MAX_WORKS`] 개. 상한에 걸린 훑기는 판정을
+//! 버리고 `cut` 으로만 적는다. 닫힌 지 90일이 지난 멈춤과 90일이 지난 훑기 줄은 지운다.
 use super::plan_dispose::{self, Disposition, Facts, Shape};
 use super::plan_dispose_snapshot::Snapshot;
 use super::plan_progress::{self, Card};
 use super::wake_deliver::is_uuid_shaped;
+use crate::directory::is_lock_timeout;
 use crate::loops::plan_dispose::{STEP_DELEGATIONS_SQL, WATCHED_SQL, account_ids};
 use crate::loops::plan_progress::{AGENTS_SQL, CARDS_SQL, LEASES_SQL, PLANS_SQL};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -55,10 +58,15 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.expires_at", "SELECT"),
 ];
 
-/// 한 훑기가 보는 작업 수. 새 것부터 본다.
-pub const MAX_WORKS: i64 = 500;
+/// 한 훑기가 보는 작업 수. 오래된 것부터 본다 — 넘치면 갓 생긴 일이 빠지고 오래 멈춘 일은 남는다.
+pub const MAX_WORKS: i64 = 5_000;
+/// 자리의 사실([`SEATS_SQL`])을 한 문장에 읽는 수 — 일이 많아도 문장 하나가 [`STATEMENT_MS`] 에 걸리지 않게 나눠 읽는다.
+const SEATS_AT_ONCE: usize = 500;
 /// 문장 하나의 시간 상한(밀리초).
 pub const STATEMENT_MS: u32 = 5_000;
+/// 판정을 적을 때 잠금 하나를 기다리는 상한(밀리초). 채널·글 지우기와 겹치면 이쪽이 먼저 물러난다 — DB 의 교착 검사(`deadlock_timeout`,
+/// 기본 1초)보다 짧아야 한다.
+pub const LOCK_MS: u32 = 300;
 /// 훑기 하나의 시간 상한.
 pub const SWEEP_MAX: Duration = Duration::from_secs(20);
 /// 사용 한도를 기다림으로 보는 시간(초). 넘으면 멈춤이다.
@@ -132,6 +140,8 @@ struct Seat {
     card_elsewhere: bool,
     /// 답할 사람이 없는 열린 카드, 또는 마지막 턴 뒤로 답 없이 만료된 카드.
     card_dead: bool,
+    /// 마지막 턴 뒤로 결과 없이 만료된 PR 감시.
+    watch_dead: bool,
     /// 마지막 턴이 끝난 때.
     turn_end: Option<i64>,
     /// 마지막 턴에서 글을 냈다 · 그 마지막 글이 실패다.
@@ -176,6 +186,8 @@ impl Seat {
             Some("not_started")
         } else if self.card_dead {
             Some("card_dead")
+        } else if self.watch_dead {
+            Some("watch_dead")
         } else {
             None
         }
@@ -226,6 +238,21 @@ struct World {
     seats: HashMap<(String, String), Seat>,
     /// 서버가 세운 멈춤 카드가 열려 있는 스레드.
     carded: HashSet<String>,
+    /// 위의 `works`·`steps` 를 찾는 색인. 처음 쓸 때 짓는다.
+    index: OnceLock<Index>,
+}
+
+/// [`World`] 의 번호 색인 — 일마다 전체를 훑지 않게 한다. 값은 `works` 의 번호이고 오름차순이다.
+#[derive(Debug, Default)]
+struct Index {
+    /// 부모 작업 → 아래 작업.
+    parent: HashMap<String, Vec<usize>>,
+    /// (넘긴 에이전트, 넘긴 스레드나 보고받을 스레드) → 넘긴 일.
+    handed: HashMap<(String, String), Vec<usize>>,
+    /// (스레드, 단계) → 그 단계로 넘긴 일.
+    step: HashMap<(String, String), Vec<usize>>,
+    /// 끝나지 않은 단계가 있는 (스레드, 담당이나 관리자).
+    planned: HashSet<(String, String)>,
 }
 
 /// 적을 것 하나.
@@ -247,15 +274,61 @@ impl World {
         self.seats.get(&(thread.to_owned(), who.to_owned()))
     }
 
-    /// 작업의 바로 아래 작업들 — 부모로 이어졌거나, 이 담당이 이 스레드에서(또는 이 스레드로 보고받기로) 넘긴 것.
-    fn children<'a>(&'a self, w: &'a Work) -> impl Iterator<Item = usize> + 'a {
-        self.works.iter().enumerate().filter_map(move |(n, c)| {
-            let handed = c.lead.is_some()
-                && c.lead == w.who
-                && c.who != w.who
-                && (c.thread == w.thread || c.report_to.as_ref() == Some(&w.thread));
-            (c.id != w.id && (c.parent.as_ref() == Some(&w.id) || handed)).then_some(n)
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| {
+            let mut x = Index::default();
+            for (n, w) in self.works.iter().enumerate() {
+                if let Some(p) = &w.parent {
+                    x.parent.entry(p.clone()).or_default().push(n);
+                }
+                if let Some(lead) = &w.lead {
+                    let threads: BTreeSet<&String> = [Some(&w.thread), w.report_to.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    for t in threads {
+                        x.handed
+                            .entry((lead.clone(), t.clone()))
+                            .or_default()
+                            .push(n);
+                    }
+                }
+                if let Some(s) = &w.step {
+                    x.step
+                        .entry((w.thread.clone(), s.clone()))
+                        .or_default()
+                        .push(n);
+                }
+            }
+            for s in &self.steps {
+                for a in [&s.who, &s.manager].into_iter().flatten() {
+                    x.planned.insert((s.thread.clone(), a.clone()));
+                }
+            }
+            x
         })
+    }
+
+    /// 작업의 바로 아래 작업들 — 부모로 이어졌거나, 이 담당이 이 스레드에서(또는 이 스레드로 보고받기로) 넘긴 것.
+    fn children(&self, w: &Work) -> Vec<usize> {
+        let x = self.index();
+        let handed = w
+            .who
+            .as_ref()
+            .and_then(|a| x.handed.get(&(a.clone(), w.thread.clone())))
+            .into_iter()
+            .flatten()
+            .filter(|&&n| self.works[n].who != w.who);
+        let all: BTreeSet<usize> = x
+            .parent
+            .get(&w.id)
+            .into_iter()
+            .flatten()
+            .chain(handed)
+            .copied()
+            .filter(|&n| self.works[n].id != w.id)
+            .collect();
+        all.into_iter().collect()
     }
 
     /// 아래 일들의 판정을 하나로. 아래 일이 없으면 `None`.
@@ -307,7 +380,7 @@ impl World {
         if let Some(v) = seat.basis(self.now) {
             return v;
         }
-        let kids: Vec<usize> = self.children(w).collect();
+        let kids = self.children(w);
         let below = self.below(&kids, memo, path);
         if below == Some(Verdict::Waiting("child")) {
             return Verdict::Waiting("child");
@@ -331,10 +404,10 @@ impl World {
                 return Verdict::Waiting("human");
             }
             let left = w.delegation.is_some()
-                || self.steps.iter().any(|s| {
-                    s.thread == w.thread
-                        && (s.who.as_deref() == Some(who) || s.manager.as_deref() == Some(who))
-                });
+                || self
+                    .index()
+                    .planned
+                    .contains(&(w.thread.clone(), who.to_owned()));
             return if left {
                 Verdict::Stalled("failed")
             } else {
@@ -350,11 +423,12 @@ impl World {
     fn step(&self, s: &Step, memo: &mut [Option<Verdict>]) -> Option<Verdict> {
         let assignee = s.who.as_deref().and_then(|w| self.seat(&s.thread, w));
         let manager = s.manager.as_deref().and_then(|w| self.seat(&s.thread, w));
-        let kids: Vec<usize> = (0..self.works.len())
-            .filter(|&n| {
-                self.works[n].thread == s.thread && self.works[n].step.as_ref() == Some(&s.id)
-            })
-            .collect();
+        let kids = self
+            .index()
+            .step
+            .get(&(s.thread.clone(), s.id.clone()))
+            .cloned()
+            .unwrap_or_default();
         Some(match s.disposition {
             Disposition::Done | Disposition::Closed => return None,
             Disposition::Moving if kids.is_empty() => {
@@ -461,7 +535,7 @@ fn judge(w: &World) -> Vec<Line> {
 }
 
 /// 닫히지 않은 작업 — `$1` 상한. 받을 사람은 일을 시킨 사람, 없으면 요청한 계정이 사람일 때 그 사람이다. 둘째 칸은 닫히지 않은 작업 전체의 수다.
-const WORKS_SQL: &str = "with w as materialized (select * from work where closed_at is null order by created_at desc, id limit $1) \
+const WORKS_SQL: &str = "with w as materialized (select * from work where closed_at is null order by created_at, id limit $1) \
      select jsonb_build_object('id', w.id, 'thread', w.thread_root_id, 'who', case when a.kind = 'agent' and a.deleted_at is null then a.id end, \
               'parent', w.parent_id, 'delegation', w.delegation_id, 'lead', d.lead_account_id, 'report_to', d.report_to_root_id, \
               'step', d.plan_step_id, 'person', coalesce(p.id, q.id), 'created', extract(epoch from w.created_at)::int8)::text, \
@@ -492,6 +566,7 @@ macro_rules! answerable {
 }
 
 /// 자리(`$1` 스레드, `$2` 계정 — 나란한 배열)마다의 사실. `$3` 턴이 뜨기를 기다려 주는 초.
+/// 다른 스레드의 카드(`asks`)는 계정마다 한 번만 읽는다 — 자리마다 읽으면 같은 때에 턴이 몰린 에이전트에서 글 수 × 자리 수만큼 읽는다.
 const SEATS_SQL: &str = concat!(
     "with seat as materialized (select distinct s.t, s.a from unnest($1::uuid[], $2::uuid[]) as s(t, a)), \
      due as materialized ( \
@@ -503,20 +578,34 @@ const SEATS_SQL: &str = concat!(
          from wake w join message m on m.id = w.message_id \
         where w.state in ('pending', 'delivered') and w.created_at > now() - interval '7 days' \
           and not exists (select 1 from secret_turn_lease x where x.agent_id = w.account_id and x.cause_message_id = w.message_id) \
-     ) select jsonb_build_object('thread', s.t, 'who', s.a, \
+     ), last as materialized ( \
+       select s.t, s.a, x.created_at, coalesce(x.ended_at, least(x.expires_at, now())) as over from seat s cross join lateral ( \
+         select y.created_at, y.ended_at, y.expires_at from secret_turn_lease y where y.agent_id = s.a and y.thread_root_id = s.t \
+          order by y.created_at desc limit 1) x \
+     ), asks as materialized ( \
+       select q.author_id as a, coalesce(q.thread_root_id, q.id) as t, q.created_at \
+         from (select a, min(created_at) as lo, max(over) as hi from last group by a) r \
+         join message q on q.author_id = r.a and q.created_at between r.lo and r.hi where ",
+    open_card!(),
+    " and ",
+    answerable!(),
+    ") select jsonb_build_object('thread', s.t, 'who', s.a, \
         'live', exists (select 1 from secret_turn_lease l where l.agent_id = s.a and l.thread_root_id = s.t and l.ended_at is null and l.expires_at > now()), \
         'fresh', coalesce(c.fresh, false) or coalesce(b.just, false), 'unstarted', coalesce(c.old, false), \
         'booked', coalesce(b.booked, false), 'overdue', coalesce(b.overdue, false), \
         'quota_since', case when b.quota_until is not null then extract(epoch from least(b.quota_at, h.at))::int8 end, \
         'quota_until', extract(epoch from b.quota_until)::int8, \
         'watch', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
-                          where pw.state = 'open' and u.account_id = s.a and u.thread_root_id = s.t), \
-        'card', coalesce(k.good, false), 'card_dead', coalesce(k.bad, false) and not coalesce(k.good, false), \
-        'card_elsewhere', l.id is not null and exists (select 1 from message q where q.author_id = s.a and ",
-    open_card!(),
-    " and q.created_at between l.created_at and l.over and coalesce(q.thread_root_id, q.id) <> s.t and ",
-    answerable!(),
-    "), 'turn_end', extract(epoch from l.over)::int8, 'spoke', f.at is not null, 'failed', coalesce(f.failed, false), \
+                          where pw.state = 'open' and pw.expires_at > now() and u.account_id = s.a and u.thread_root_id = s.t), \
+        'watch_dead', exists (select 1 from pr_watch_subscriber u join pr_watch pw on pw.id = u.watch_id \
+                          where (pw.state = 'expired' or (pw.state = 'open' and pw.expires_at <= now())) and u.account_id = s.a \
+                            and u.thread_root_id = s.t and coalesce(pw.ended_at, pw.expires_at) > coalesce(l.over, '-infinity')), \
+        'card', coalesce(k.good, false), 'card_dead', not coalesce(k.good, false) and (coalesce(k.bad, false) \
+          or exists (select 1 from message q where q.thread_root_id = s.t and q.author_id = s.a and q.deleted_at is null \
+                       and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedReason' = 'expired' \
+                       and (q.meta->'ask'->>'closedAt')::timestamptz > coalesce(l.over, '-infinity'))), \
+        'card_elsewhere', exists (select 1 from asks q where q.a = s.a and q.created_at between l.created_at and l.over and q.t <> s.t), \
+        'turn_end', extract(epoch from l.over)::int8, 'spoke', f.at is not null, 'failed', coalesce(f.failed, false), \
         'human_after', f.at is not null and exists (select 1 from message y join account ya on ya.id = y.author_id and ya.kind = 'human' \
              where y.thread_root_id = s.t and y.kind = 'user' and y.deleted_at is null and y.created_at > f.at), \
         'handed', (select count(*) from team_delegation d join team_delegation_item i on i.delegation_id = d.id and i.outcome is null \
@@ -528,8 +617,7 @@ const SEATS_SQL: &str = concat!(
               bool_or(not quota and wake_at <= now() - make_interval(secs => $3)) as overdue, \
               min(created_at) filter (where quota) as quota_at, max(wake_at) filter (where quota) as quota_until \
          from due where due.a = s.a and (due.t = s.t or lower(due.r) = s.t::text)) b on true \
-       left join lateral (select x.agent_id as id, x.created_at, coalesce(x.ended_at, least(x.expires_at, now())) as over \
-         from secret_turn_lease x where x.agent_id = s.a and x.thread_root_id = s.t order by x.created_at desc limit 1) l on true \
+       left join last l on l.a = s.a and l.t = s.t \
        left join lateral (select q.created_at as at, q.meta->>'kind' = 'failure' as failed from message q \
          where q.thread_root_id = s.t and q.author_id = s.a and q.kind = 'user' and q.deleted_at is null and q.created_at >= coalesce(l.created_at, '-infinity') \
          order by q.seq desc limit 1) f on true \
@@ -721,16 +809,21 @@ async fn load(pool: &PgPool) -> sqlx::Result<World> {
         }))
         .collect();
     let (threads, accounts): (Vec<&str>, Vec<&str>) = pairs.into_iter().unzip();
-    let rows: Vec<String> = sqlx::query_scalar(SEATS_SQL)
-        .bind(&threads)
-        .bind(&accounts)
-        .bind(START_SEC as f64)
-        .fetch_all(&mut *tx)
-        .await?;
     let mut seats = HashMap::new();
-    for r in rows {
-        let s: Seat = parse(&r)?;
-        seats.insert((s.thread.clone(), s.who.clone()), s);
+    for (t, a) in threads
+        .chunks(SEATS_AT_ONCE)
+        .zip(accounts.chunks(SEATS_AT_ONCE))
+    {
+        let rows: Vec<String> = sqlx::query_scalar(SEATS_SQL)
+            .bind(t)
+            .bind(a)
+            .bind(START_SEC as f64)
+            .fetch_all(&mut *tx)
+            .await?;
+        for r in rows {
+            let s: Seat = parse(&r)?;
+            seats.insert((s.thread.clone(), s.who.clone()), s);
+        }
     }
     let carded = sqlx::query_scalar(CARDED_SQL)
         .bind(&threads)
@@ -746,6 +839,7 @@ async fn load(pool: &PgPool) -> sqlx::Result<World> {
         steps,
         seats,
         carded,
+        index: OnceLock::new(),
     })
 }
 
@@ -794,10 +888,13 @@ async fn write(pool: &PgPool, w: &World, lines: &[Line]) -> sqlx::Result<()> {
     }
     let seen: Vec<&str> = lines.iter().map(|l| l.subject.as_str()).collect();
     let mut tx = pool.begin().await?;
-    sqlx::query("select set_config('statement_timeout', $1, true)")
-        .bind(STATEMENT_MS.to_string())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "select set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)",
+    )
+    .bind(STATEMENT_MS.to_string())
+    .bind(LOCK_MS.to_string())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(CLEAR_SQL)
         .bind(&cleared)
         .bind(&hows)
@@ -826,7 +923,7 @@ async fn write(pool: &PgPool, w: &World, lines: &[Line]) -> sqlx::Result<()> {
 pub enum Swept {
     Off,
     Done,
-    /// 시간 상한에 걸렸다 — 아무 판정도 적지 않았다.
+    /// 시간이나 잠금 대기의 상한에 걸렸다 — 아무 판정도 적지 않았다.
     Cut,
 }
 
@@ -852,6 +949,10 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<Swept> {
     .await;
     let (cut, missed, counts) = match run {
         Ok(Ok((missed, counts))) => (false, missed, counts),
+        Ok(Err(e)) if is_lock_timeout(&e) => {
+            eprintln!("loop stalled.work: lock wait over {LOCK_MS}ms, nothing recorded");
+            (true, 0, BTreeMap::new())
+        }
         Ok(Err(e)) if !canceled(&e) => return Err(e),
         _ => (true, 0, BTreeMap::new()),
     };

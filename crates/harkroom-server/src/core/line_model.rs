@@ -29,6 +29,11 @@ const LINE_SQL: &str = "select coalesce(g.harness, 'claude-code'), x.harness, k.
        left join exec_key_link k on k.id = c.key_link_id and c.kind = 'key' \
       where x.agent_id = $1::uuid and x.credential_id = $2::uuid";
 
+/// 직접 정한 주소의 연결에 적을 수 있는 모델 이름인가 — 러너가 받는 꼴이다. 키 등록·고치기도 이것을 쓴다.
+pub fn custom_model_ok(model: &str) -> bool {
+    model_ok(model) && axis_valid(Some(model))
+}
+
 /// 허용 목록에 없으면 `None`.
 pub async fn line(pool: &PgPool, agent: &str, credential: &str) -> sqlx::Result<Option<Line>> {
     let r: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(LINE_SQL)
@@ -68,7 +73,7 @@ pub async fn model_error(
                 "model_required",
                 "직접 정한 주소의 연결은 모델을 골라야 한다".to_owned(),
             )),
-            Some(m) if !model_ok(m) => bad(),
+            Some(m) if !custom_model_ok(m) => bad(),
             Some(_) => None,
         });
     }
@@ -174,6 +179,16 @@ mod tests {
             json!({ "model": "m", "setBy": "x" }),
         ] {
             assert_eq!(ok(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_custom_model_is_a_name_the_runner_takes() {
+        for ok in ["glm-4.6", "vendor/model-2.7", "m[1m]"] {
+            assert!(custom_model_ok(ok), "{ok}");
+        }
+        for bad in ["", "-m", "a b", "모델", "m@1", &"m".repeat(121)] {
+            assert!(!custom_model_ok(bad), "{bad}");
         }
     }
 

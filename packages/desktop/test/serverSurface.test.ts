@@ -36,6 +36,7 @@
 // `/exec/keys/:p/settings` 둘(넣은 키의 설정 고치기)도 같다 — 읽기가 404 면 폼은 키 값만 바꾸는 옛 길로 물러나고, 고치기는 읽기가 답한 뒤에만
 // 부른다(`connectionKeys.test.tsx`). `0.5.999` 는 아직 서버에 없다는 뜻이다 — 서버 판이 나가면 그 번호로 고친다.
 // `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`). `0.5.999` 의 뜻도 아래와 같다.
+// `…/credential-preference` 둘(선호 연결)도 같다 — 읽기가 404·409·403 이면 칸을 그리지 않고, 쓰기는 읽은 뒤에만 부른다(`preferConnection.test.tsx`).
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
 // `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —
@@ -50,6 +51,7 @@
 // `/exec/credentials/:p/account-side`(회사·개인 표시)도 같다 — `/setting-delegates` 가 켜졌다고 답한 서버에서만 표시를 그리고 부른다(`accountSide.test.tsx`).
 // `/accounts/me/provider-usage…` 셋과 `/operators/:p/usage-upload`(내 모든 기기의 AI 사용량)도 같다 — 읽기가 404 이거나 답에 `needsNotice` 가 없으면 앞 화면
 // 그대로 서고, 나머지는 읽기가 답한 뒤에만 부른다(`allUsageScreen.test.tsx`). `0.5.999` 의 뜻도 같다.
+// `/accounts/me/key-usage`(API 키 사용량)도 같다 — 읽기가 404 면 키 줄이 앞 모습 그대로 선다(`keyUsageScreen.test.tsx`).
 // `/skills/:p/confirm`·`/restore`(에이전트가 바로 쓴 스킬의 확인)도 같다 — 새 서버만 싣는 `unconfirmedAt` 이 있는 줄에서만 부른다(`skillConfirm.test.tsx`).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —

@@ -844,11 +844,13 @@ impl RunnerLinkHandler for LinkHandler {
             key_combo,
             pick_harness.as_deref(),
         ) {
+            crate::turn_mix::note(&req, &r);
             return Some(r);
         }
         // 칸 잠금은 이 문장에서 놓는다 — 장부는 그 뒤에 잠근다(두 잠금을 겹쳐 쥐지 않는다).
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
+            crate::turn_mix::note(&req, &r);
             // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
             let r = crate::provider_lane_mount::with_turn_pick(
                 r,

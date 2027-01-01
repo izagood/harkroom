@@ -4,10 +4,12 @@
 //! 갱신 멈춤 → 공급자에 취소 요청 → 기록 삭제 → 서버에 알림(`POST /operator/mcp-logins/cleared`)을 한다. 꺼져 있던 기기는 다시 떴을 때 한다.
 //!
 //! - 서버의 답을 들을 때까지, 그리고 옮긴 도구는 갱신하지 않는다([`Gate`]). 꺼져 있던 기기의 갱신이 서버의 새 로그인을 밀어내지 않게 한다.
+//! - 옮긴 것을 아는 도구는 기기 로그인을 시작하지 않는다. 아직 모르면 시작한다 — 옮긴 것이었으면 답을 들은 뒤 치운다.
 //! - 이 길이 없는 서버(404)는 옮긴 것이 없다는 뜻이다 — 지금처럼 기기가 갱신한다.
+//! - 취소가 반만 된 채 사람이 서버 로그인을 끄면 마저 지우고 알린다 — 갱신되지 않는 로그인을 쓸 수 있는 것처럼 남기지 않는다.
 //! - 취소 요청을 공급자가 받았다는 것(`accepted`)은 토큰이 죽었다는 뜻이 아니다.
 use crate::forward::Transport;
-use crate::mcp_oauth::{McpOAuth, Moved};
+use crate::mcp_oauth::{Asked, McpOAuth, Moved};
 use crate::turn_mcp_tokens::{SERVER_LOGIN_NAMES, TurnMcpTokens};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -43,6 +45,18 @@ impl Gate {
             }
     }
 
+    /// 옮긴 것을 아는가. 아직 답을 못 들었으면 거짓이다 — 서버에 닿지 못하는 동안 기기 로그인까지 막지 않는다.
+    pub fn moved(&self, name: &str) -> bool {
+        matches!(&*self.0.lock().unwrap_or_else(|p| p.into_inner()), Known::Names(s) if s.contains(name))
+    }
+
+    /// 갱신과 기기 로그인 시작이 이 판단을 따르게 한다.
+    pub fn attach(self: &Arc<Self>, oauth: &McpOAuth) {
+        let (held, moved) = (Arc::clone(self), Arc::clone(self));
+        oauth.set_held(Box::new(move |name| held.holds(name)));
+        oauth.set_moved(Box::new(move |name| moved.moved(name)));
+    }
+
     fn set(&self, names: BTreeSet<String>) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Known::Names(names);
     }
@@ -50,8 +64,8 @@ impl Gate {
 
 /// (메서드, 경로, 본문) → (상태, 본문). 이 오퍼레이터의 자격으로 서버를 부른다.
 pub type Http = Box<dyn Fn(&str, &str, Option<String>) -> Result<(u16, String), String> + Send>;
-/// 공급자에 취소를 부탁한다. 답을 못 받았으면 `None`.
-pub type Revoker = Box<dyn Fn(&str, &Map<String, Value>) -> Option<bool> + Send>;
+/// 공급자에 취소를 부탁한다.
+pub type Revoker = Box<dyn Fn(&str, &Map<String, Value>) -> Asked + Send>;
 
 pub fn http(
     transport: Arc<dyn Transport>,
@@ -79,6 +93,8 @@ pub struct Mover {
     pub http: Http,
     pub revoke: Revoker,
     tries: HashMap<String, u32>,
+    /// 취소가 반만 된 채 남겨 둔 이름.
+    partly: BTreeSet<String>,
 }
 
 impl Mover {
@@ -96,6 +112,7 @@ impl Mover {
             http,
             revoke,
             tries: HashMap::new(),
+            partly: BTreeSet::new(),
         }
     }
 
@@ -106,6 +123,7 @@ impl Mover {
             Err(_) => return EVERY,
         };
         if status == 404 {
+            self.finish_partly(&BTreeSet::new());
             self.gate.set(BTreeSet::new());
             return EVERY_ABSENT;
         }
@@ -124,6 +142,7 @@ impl Mover {
         let (200, Some(moved), Some(ask)) = (status, names("moved"), names("ask")) else {
             return EVERY;
         };
+        self.finish_partly(&moved);
         // 갱신을 먼저 멈춘다.
         self.gate.set(moved.clone());
         self.tries.retain(|n, _| moved.contains(n));
@@ -133,6 +152,16 @@ impl Mover {
         EVERY
     }
 
+    /// 반만 취소된 채 더는 옮긴 도구가 아니게 된 것을 마저 지운다. 막은 것([`Gate`])을 풀기 전에 부른다 — 그 사이 새로 한 로그인을 지우지 않게.
+    fn finish_partly(&mut self, moved: &BTreeSet<String>) {
+        let left: Vec<String> = self.partly.difference(moved).cloned().collect();
+        for name in left {
+            self.tries.insert(name.clone(), REVOKE_TRIES);
+            self.clear(&name, false);
+            self.partly.remove(&name);
+        }
+    }
+
     fn clear(&mut self, name: &str, asked: bool) {
         let tries = self.tries.entry(name.to_string()).or_default();
         let last = *tries + 1 >= REVOKE_TRIES;
@@ -140,8 +169,11 @@ impl Mover {
             .oauth
             .move_away(name, &|rec| (self.revoke)(name, rec), last)
         {
-            Ok(Moved::Kept) => {
+            Ok(Moved::Kept { partly }) => {
                 *tries += 1;
+                if partly {
+                    self.partly.insert(name.to_string());
+                }
                 return;
             }
             Ok(Moved::Gone { accepted }) => {
@@ -159,6 +191,7 @@ impl Mover {
             }
         };
         *tries = 0;
+        self.partly.remove(name);
         // 주소만 남은 정의도 뺀다 — 하네스가 따로 저장한 로그인으로 붙을 수 있다. 다른 사람의 에이전트는 다음 턴에 되돌아온다.
         self.turn.take_everywhere(name);
         let body = json!({"provider": name, "accepted": accepted}).to_string();

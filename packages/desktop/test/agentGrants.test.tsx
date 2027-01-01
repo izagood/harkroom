@@ -446,7 +446,7 @@ describe('AgentGrantsSection — 저장소 읽기(repo.read)', () => {
   });
 
   it('d4: [머지로 올리기] → 확인창(만료 기본 = 읽기 줄 그대로) → 머지 PUT 먼저, 읽기 DELETE 다음', async () => {
-    const until = '2027-03-01T00:00:00.000Z';
+    const until = '2099-03-01T00:00:00.000Z';
     let rows: GrantRow[] = [read('repo:acme/lib', { expiresAt: until })];
     const order: string[] = [];
     const c = setup({

@@ -183,7 +183,7 @@ pub fn parse_with(
             let model = match o.get("model") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(m)) if m.trim().is_empty() => None,
-                Some(Value::String(m)) if harkroom_proto::exec_key_env::model_ok(m.trim()) => {
+                Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
                     Some(m.trim().to_owned())
                 }
                 Some(_) => return Err(ComboError::Invalid("model")),
@@ -624,74 +624,79 @@ pub async fn enter_route(
         .get("env")
         .and_then(parse_env)
         .and_then(|e| seal_env(&st.keyring, &secret_id, &e));
-    let s = Sealed {
-        secret_id: &secret_id,
-        sealed: &sealed,
-        size_bytes: value.len() as i32,
-        env: env.as_deref(),
-    };
-    match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
-        Ok(done) => {
-            super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
-            let ip = crate::writes_settings::ip_of(&parts, &st.trust);
-            crate::write::record_audit(
-                &st.write,
-                crate::write::AuditEntry {
-                    action: "exec.key.entered",
-                    actor_id: Some(&me.id),
-                    actor_handle: Some(&me.handle),
-                    target: Some(&agent_id),
-                    ip: ip.as_deref(),
-                    detail: serde_json::json!({
-                        "credentialId": done.credential_id,
-                        "provider": done.provider.unwrap_or("custom"),
-                        "harness": done.harness,
-                        "operatorId": done.device,
-                    }),
-                },
-            )
-            .await;
-            // 「키 넣기」는 로그인 세션만 받는다.
-            super::grant_pause::notify_line(&me, true, done.stopped.clone());
-            if let Some(h) = &done.new_harness {
-                // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
-                for (action, detail) in [
-                    (
-                        "agent.harnesses.auto",
-                        serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
-                    ),
-                    (
-                        "secret.grant.suspended",
-                        serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
-                            "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
-                    ),
-                ] {
-                    crate::write::record_audit(
-                        &st.write,
-                        crate::write::AuditEntry {
-                            action,
-                            actor_id: Some(&me.id),
-                            actor_handle: Some(&me.handle),
-                            target: Some(&agent_id),
-                            ip: ip.as_deref(),
-                            detail,
-                        },
-                    )
-                    .await;
+    // 저장부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let s = Sealed {
+            secret_id: &secret_id,
+            sealed: &sealed,
+            size_bytes: value.len() as i32,
+            env: env.as_deref(),
+        };
+        match enter(&st.write, &me, &auth, &agent_id, &body, s).await {
+            Ok(done) => {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
+                let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+                crate::write::record_audit(
+                    &st.write,
+                    crate::write::AuditEntry {
+                        action: "exec.key.entered",
+                        actor_id: Some(&me.id),
+                        actor_handle: Some(&me.handle),
+                        target: Some(&agent_id),
+                        ip: ip.as_deref(),
+                        detail: serde_json::json!({
+                            "credentialId": done.credential_id,
+                            "provider": done.provider.unwrap_or("custom"),
+                            "harness": done.harness,
+                            "operatorId": done.device,
+                        }),
+                    },
+                )
+                .await;
+                // 「키 넣기」는 로그인 세션만 받는다.
+                super::grant_pause::notify_line(&me, true, done.stopped.clone());
+                if let Some(h) = &done.new_harness {
+                    // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
+                    for (action, detail) in [
+                        (
+                            "agent.harnesses.auto",
+                            serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
+                        ),
+                        (
+                            "secret.grant.suspended",
+                            serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+                                "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
+                        ),
+                    ] {
+                        crate::write::record_audit(
+                            &st.write,
+                            crate::write::AuditEntry {
+                                action,
+                                actor_id: Some(&me.id),
+                                actor_handle: Some(&me.handle),
+                                target: Some(&agent_id),
+                                ip: ip.as_deref(),
+                                detail,
+                            },
+                        )
+                        .await;
+                    }
                 }
+                json_ok(
+                    StatusCode::CREATED,
+                    serde_json::json!({ "id": done.credential_id, "deviceRecorded": done.device.is_some() }),
+                )
             }
-            json_ok(
-                StatusCode::CREATED,
-                serde_json::json!({ "id": done.credential_id, "deviceRecorded": done.device.is_some() }),
-            )
+            Err(EnterError::Combo(e)) => fail(e),
+            Err(EnterError::TooMany) => json_err(
+                StatusCode::CONFLICT,
+                "too_many_keys",
+                "this agent already has the maximum number of entered keys",
+            ),
         }
-        Err(EnterError::Combo(e)) => fail(e),
-        Err(EnterError::TooMany) => json_err(
-            StatusCode::CONFLICT,
-            "too_many_keys",
-            "this agent already has the maximum number of entered keys",
-        ),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub fn routes(

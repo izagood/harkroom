@@ -7,15 +7,16 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use harkroom_server::auth::{AuthPools, hash_token};
+use harkroom_server::auth::{Account, Auth, AuthPools, Via, hash_token};
 use harkroom_server::core::events::Hub;
+use harkroom_server::core::exec_credential::allow_add_harness;
 use harkroom_server::core::mcp_login_hand::{self as hand, Ask, Denial, Handed};
 use harkroom_server::core::mcp_login_refresh::Ctx;
 use harkroom_server::core::mcp_login_routes::{McpLoginState, Mode, routes};
 use harkroom_server::core::mcp_login_store::{self as store, Issued, LoginBox, Token};
 use harkroom_server::core::mcp_login_wire::{Call, Reply, Wire};
 use harkroom_server::core::operator::{OpTiming, OperatorCore, router};
-use harkroom_server::core::operator_hub::OperatorHub;
+use harkroom_server::core::operator_hub::{OpOut, OperatorHub};
 use harkroom_server::core::relay::{RelayHub, RunnerReg, set_process_relay};
 use harkroom_server::core::{account_delete, agent_create, mcp_login_revoke as revoke};
 use serde_json::{Value, json};
@@ -61,6 +62,8 @@ struct World {
     ctx: Ctx,
     base: String,
     log: Log,
+    events: Hub,
+    ops: OperatorHub,
 }
 
 async fn run(pool: &PgPool, sql: &str) {
@@ -164,12 +167,13 @@ async fn world(down: bool) -> Option<World> {
     };
     let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
     let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+    let (events, ops) = (Hub::new(), OperatorHub::new());
     let core = OperatorCore::new(
         pool.clone(),
         pool.clone(),
         trust.clone(),
-        Hub::new(),
-        OperatorHub::new(),
+        events.clone(),
+        ops.clone(),
         OpTiming::default(),
     );
     let logins = McpLoginState {
@@ -198,7 +202,13 @@ async fn world(down: bool) -> Option<World> {
         )
         .merge(routes(Arc::new(logins), auth(), cors).router);
     let base = format!("http://{}", common::serve(app).await);
-    Some(World { ctx, base, log })
+    Some(World {
+        ctx,
+        base,
+        log,
+        events,
+        ops,
+    })
 }
 
 async fn connect(ctx: &Ctx) {
@@ -475,6 +485,22 @@ async fn revoking_the_device_queues_what_it_was_given_and_shows_it_to_its_owner_
         (&json!("slack"), &json!("wait"), &json!(true), &json!(false)),
         "{b}"
     );
+    // 내 목록에는 지운 기기의 이름과 도구까지, 관리자의 목록에는 아무것도 없다.
+    let list = async |tok: &'static str| {
+        w.req(Method::GET, "/mcp-logins", tok, Value::Null).await.1["removed"].clone()
+    };
+    let d = list("so").await;
+    assert_eq!(
+        (&d[0]["operatorId"], &d[0]["name"]),
+        (&json!(DEVICE), &json!("d"))
+    );
+    let t = &d[0]["tools"][0];
+    assert_eq!(
+        (&t["provider"], &t["state"], &t["tries"]),
+        (&json!("slack"), &json!("wait"), &json!(0)),
+        "{d}"
+    );
+    assert_eq!(list("sa").await, json!([]));
     // 관리자의 답에는 도구 이름도 시각도 없다.
     let (_, b) = w.req(Method::GET, &view, "sa", Value::Null).await;
     assert_eq!(b, json!({ "unrevoked": true }));
@@ -483,6 +509,14 @@ async fn revoking_the_device_queues_what_it_was_given_and_shows_it_to_its_owner_
     assert_eq!(b, json!({ "unrevoked": false }));
     let (_, b) = w.req(Method::GET, &view, "so", Value::Null).await;
     assert_eq!(b["revokes"][0]["state"], "done");
+    // 다 끝난 것은 하루 동안만 보인다.
+    assert_eq!(list("so").await[0]["tools"][0]["state"], "done");
+    run(
+        &w.ctx.pool,
+        "update mcp_login_revoke set ended_at = now() - interval '25 hours'",
+    )
+    .await;
+    assert_eq!(list("so").await, json!([]));
 }
 
 /// 같은 토큰을 받은 기기 둘 — 줄이 기기마다 따로라 둘 다 남은 취소가 보인다.
@@ -942,6 +976,114 @@ async fn replacing_a_device_stops_the_turns_running_on_it() {
     assert_eq!(*stopped.lock().unwrap(), [DEVICE]);
 }
 
+/// 다른 서버 프로세스가 거둔 기기가 여기에 붙어 있다 — 연결을 끊기 전에 그 기기의 턴만 멈춘다.
+#[tokio::test]
+async fn a_device_revoked_by_another_server_stops_its_turns_before_it_is_cut() {
+    let Some(w) = world(false).await else { return };
+    let (_relay, _regs, stopped) = running();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _link = w.ops.add_operator(DEVICE, tx);
+    let changed = json!({ "type": "operator.changed", "operatorId": DEVICE, "audience": "all" });
+    let cut = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<OpOut>| {
+        tokio::time::timeout(Duration::from_millis(500), async {
+            while let Some(o) = rx.recv().await {
+                if matches!(o, OpOut::Close(4401, _)) {
+                    return;
+                }
+            }
+        })
+        .await
+        .is_ok()
+    };
+    // 이름만 바뀐 기기는 그대로 둔다.
+    w.events.emit(changed.clone());
+    assert!(!cut(&mut rx).await);
+    assert!(stopped.lock().unwrap().is_empty());
+    run(&w.ctx.pool, "update operator set revoked_at = now()").await;
+    w.events.emit(changed);
+    assert!(cut(&mut rx).await);
+    assert_eq!(*stopped.lock().unwrap(), [DEVICE]);
+}
+
+/// 칸을 못 읽는 동안에도 멈추지 않고, 읽히면 켠 사람을 비운다.
+#[tokio::test]
+async fn forgetting_goes_on_after_it_was_denied() {
+    let Some(w) = world(false).await else { return };
+    let pool = &w.ctx.pool;
+    run(
+        pool,
+        "alter table agent_mcp_server rename column enabled_by to hidden",
+    )
+    .await;
+    let every = Duration::from_millis(50);
+    let task = hand::spawn_forget_every(pool.clone(), every, every);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!task.is_finished());
+    run(
+        pool,
+        "alter table agent_mcp_server rename column hidden to enabled_by",
+    )
+    .await;
+    for _ in 0..100 {
+        if count(pool, "agent_mcp_server where enabled_by is not null").await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
+    task.abort();
+}
+
+/// 새 하네스는 정의가 바뀐 것과 같다 — 책임자가 로그인해서 더하면 남고, API 토큰으로 더하면 멈춘다.
+#[tokio::test]
+async fn a_new_harness_halts_the_tools_unless_the_owner_signed_in() {
+    let Some(w) = world(false).await else { return };
+    let pool = &w.ctx.pool;
+    let owner = Account {
+        id: OWNER.into(),
+        handle: "o".into(),
+        display_name: "O".into(),
+        kind: "human".into(),
+        is_admin: true,
+        role: "admin".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let add = async |via: Via, name: &str, harness: &str| -> Option<String> {
+        let line: String = sqlx::query_scalar(
+            "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+             values ($1, 'pool', array[$2], $3::uuid, $2, $1) returning id::text",
+        )
+        .bind(name)
+        .bind(harness)
+        .bind(DEVICE)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let auth = Auth {
+            account: Some(owner.clone()),
+            operator: None,
+            credential_hash: None,
+            via: Some(via),
+        };
+        allow_add_harness(pool, &owner, &auth, AGENT, &line)
+            .await
+            .unwrap()
+            .new_harness
+    };
+    assert_eq!(
+        add(Via::Session, "p1", "codex").await.as_deref(),
+        Some("codex")
+    );
+    w.give().await.unwrap();
+    // 있던 하네스의 줄이 하나 느는 것은 정의를 바꾸지 않는다.
+    assert_eq!(add(Via::Pat, "p2", "codex").await, None);
+    w.give().await.unwrap();
+    assert!(add(Via::Pat, "p3", "opencode").await.is_some());
+    assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
+}
+
 /// 커밋이 도는 사이 요청이 끊겨도 멈춤까지 간다.
 #[tokio::test]
 async fn a_dropped_revoke_request_still_stops_the_turns() {
@@ -972,6 +1114,56 @@ async fn a_dropped_revoke_request_still_stops_the_turns() {
         count(pool, "operator where revoked_at is not null").await,
         1
     );
+}
+
+/// 도는 기기를 「쓰는 차례」의 줄에서 정하면 배정·허용이 아니라 그 셈이 토큰을 주는 기기를 정한다.
+#[tokio::test]
+async fn turned_on_the_lines_decide_the_device() {
+    let Some(w) = world(false).await else { return };
+    let pool = &w.ctx.pool;
+    run(
+        pool,
+        &format!(
+            "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+               values ('mh', 'pool', '{{claude-code}}', '{DEVICE}', 'claude-code', 'mh'); \
+             insert into credential_presence(credential_id, operator_id, usable, capacity) \
+               select id, '{DEVICE}', 1, 1 from exec_credential where name = 'mh'; \
+             insert into agent_exec_credential_set(agent_id, set_by) values ('{AGENT}', '{OWNER}') on conflict do nothing"
+        ),
+    )
+    .await;
+    let line = format!(
+        "insert into agent_exec_credential(agent_id, credential_id, added_by) \
+           select '{AGENT}', id, '{OWNER}' from exec_credential where name = 'mh'"
+    );
+    // 꺼짐 — 배정 기기면 줄이 없어도 준다.
+    assert!(w.give().await.is_ok());
+    harkroom_server::core::run_device::enable(pool.clone());
+    assert_eq!(w.give().await.unwrap_err(), Denial::Device);
+    run(pool, &line).await;
+    run(
+        pool,
+        "delete from agent_assignment; delete from agent_operator_allow",
+    )
+    .await;
+    assert!(w.give().await.is_ok());
+    // 줄에 맞아도 회수된 기기와 남의 기기는 닫힌다.
+    for (off, on) in [
+        (
+            "update operator set revoked_at = now()".to_owned(),
+            "update operator set revoked_at = null".to_owned(),
+        ),
+        (
+            format!("update operator set owner_account_id = '{ADMIN}'"),
+            format!("update operator set owner_account_id = '{OWNER}'"),
+        ),
+    ] {
+        run(pool, &off).await;
+        assert_eq!(w.give().await.unwrap_err(), Denial::Device);
+        run(pool, &on).await;
+    }
+    run(pool, "update credential_presence set usable = 0").await;
+    assert_eq!(w.give().await.unwrap_err(), Denial::Device);
 }
 
 #[tokio::test]

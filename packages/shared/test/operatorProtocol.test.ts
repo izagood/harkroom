@@ -122,6 +122,12 @@ describe('박동(status) — 원격 호스트 관리 P2a', () => {
     for (const v of [undefined, null, 'cpu', { cpu: true }]) expect(wait(v)).not.toHaveProperty('waitReasons');
   });
 
+  it('섞임은 참·거짓·모름(null)만 받고, 없음과 모름을 가른다', () => {
+    const mixed = (mixedTurns: unknown) => parseOperatorStatus({ turns: { running: 1 }, mixedTurns });
+    for (const v of [true, false, null]) expect(mixed(v)?.mixedTurns).toBe(v);
+    for (const v of [undefined, 'true', 1, {}]) expect(mixed(v)).not.toHaveProperty('mixedTurns');
+  });
+
   it('turns.running 이 없거나 틀리면 박동 전체를 버린다. 상한 0 은 상한 없음', () => {
     expect(parseOperatorStatus({ turns: {} })).toBeNull();
     expect(parseOperatorStatus({ turns: { running: -1 } })).toBeNull();

@@ -284,6 +284,11 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
+/// 명령의 앞뒤에서 셸도 버리는 글자만 뗀다. 다른 공백류는 셸이 인자에 넣는다.
+pub fn trim_command(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n'])
+}
+
 fn positionals(words: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 1;
@@ -632,10 +637,10 @@ pub fn validate_tool_rule(input: &str) -> ToolRuleVerdict {
     let Some(inner) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
         return Refused("unsupported_tool");
     };
-    let mut body = js_trim(inner);
+    let mut body = trim_command(inner);
     let prefix = body.ends_with(":*");
     if prefix {
-        body = js_trim(&body[..body.len() - 2]);
+        body = trim_command(&body[..body.len() - 2]);
     }
     if body.is_empty() || body == "*" {
         return Refused("too_broad");
@@ -973,7 +978,7 @@ fn command_file_args(head: &str, words: &[&str]) -> Result<Vec<CommandFileArg>, 
 /// 「정확한 명령」 판정과 정규형 — TS `validateExactCommand`.
 pub fn validate_exact_command(input: &str) -> ExactCommandVerdict {
     use ExactCommandVerdict::Refused;
-    let command = js_trim(input);
+    let command = trim_command(input);
     if command.is_empty() {
         return Refused("empty");
     }
