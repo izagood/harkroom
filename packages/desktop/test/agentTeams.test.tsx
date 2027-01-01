@@ -27,7 +27,7 @@ import { acc, accountsResult, chan, fakeApi, fakeWsFactory } from './helpers/fak
  * - public 채널에는 멤버십이 없다(`#156`) → 진입점 자체를 만들지 않는다.
  * - 비활성 팀원은 팀에 **남고** 채널에 넣을 때 걸러진다 → 화면이 그 둘을 다 말해야 한다.
  *
- * ## 화면이 옮겨 갔다 (`docs/desktop-agent-cards.html` 4단계)
+ * ## 화면이 옮겨 갔다 (에이전트 카드 개편 4단계)
  *
  * 앞 판은 `TeamsSettings`(설정 › Teams, 왼쪽 목록 + 오른쪽 상세)를 세웠다. 4단계가 그
  * 화면을 없애고 팀을 **설정 › 에이전트 안의 묶음**으로 옮겼으므로, 이 파일이 세우는

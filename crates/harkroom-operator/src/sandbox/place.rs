@@ -9,7 +9,8 @@
 //! - 치울 것이 적힌 장부(`*.made`·`*.absent`)가 남아 있으면 `*.use` 도 남는다 — 어느 작업 폴더의 것인지는 거기에만 적혀 있다.
 //! - `*.use` 를 만들고 지우고 쥐는 일은 모두 `all` 을 쥔 채 한다. 그래서 지운 파일을 누가 쥐고 있는 일이 없다.
 
-use std::ffi::{CStr, CString, OsStr};
+use harkroom_os::boxes::{books_in, home, home_after_name};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -17,7 +18,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const DIR: &str = ".harkroom-box";
 const VERSION: &[u8] = b"1\n";
 
 #[derive(Debug)]
@@ -64,61 +64,6 @@ pub fn books_dir(user: &str) -> Result<PathBuf, PlaceError> {
         .or_else(|| home_after_name(user))
         .ok_or(PlaceError::NoHome)?;
     Ok(books_in(&home))
-}
-
-pub(super) fn books_in(home: &Path) -> PathBuf {
-    home.join(DIR)
-}
-
-/// 번호로 찾은 홈. 링크를 푼다.
-pub(super) fn home() -> Option<PathBuf> {
-    fs::canonicalize(home_of_uid()?).ok()
-}
-
-/// 이름으로 한 번 찾은 뒤 번호로 다시 묻는다.
-pub(super) fn home_after_name(user: &str) -> Option<PathBuf> {
-    let name = CString::new(user).ok()?;
-    entry(|e, buf, len, found| {
-        // SAFETY: NUL 로 끝나는 이름이고, 나머지는 `entry` 가 준 살아 있는 값들이다.
-        unsafe { libc::getpwnam_r(name.as_ptr(), e, buf, len, found) }
-    });
-    home()
-}
-
-fn home_of_uid() -> Option<PathBuf> {
-    entry(|e, buf, len, found| {
-        // SAFETY: `entry` 가 준 살아 있는 값들이다.
-        unsafe { libc::getpwuid_r(libc::getuid(), e, buf, len, found) }
-    })
-}
-
-/// 계정 정보의 한 줄을 `ask` 로 찾아 그 홈을 돌려준다.
-fn entry(
-    ask: impl Fn(
-        *mut libc::passwd,
-        *mut libc::c_char,
-        libc::size_t,
-        *mut *mut libc::passwd,
-    ) -> libc::c_int,
-) -> Option<PathBuf> {
-    let mut buf = vec![0u8; 4096];
-    loop {
-        // SAFETY: 0 으로 채운 값이 올바른 값이다.
-        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut found = std::ptr::null_mut();
-        let r = ask(&mut entry, buf.as_mut_ptr().cast(), buf.len(), &mut found);
-        if r == libc::ERANGE && buf.len() < 1 << 20 {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        if r != 0 || found.is_null() || entry.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: 찾았으면 `buf` 안의 NUL 로 끝나는 글자를 가리킨다.
-        let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
-        let dir = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
-        return dir.is_absolute().then_some(dir);
-    }
 }
 
 pub(super) fn lock_file(p: &Path) -> io::Result<File> {

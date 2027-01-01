@@ -37,6 +37,7 @@ pub const GATED: &[&str] = &[
     "thread.decision",
     "thread.title",
     "thread.continue",
+    "turn.credential",
     "attachment.fetch",
     "inbox.poll",
     "message.askBundle",

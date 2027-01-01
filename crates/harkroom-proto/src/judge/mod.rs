@@ -86,4 +86,6 @@ use state;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod tests;

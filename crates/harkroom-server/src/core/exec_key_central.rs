@@ -104,7 +104,8 @@ macro_rules! secret_connections {
         ", 'connections', (select coalesce(json_agg(json_build_object(\
            'credentialId', xc.id, 'name', coalesce(xc.name, xk.name), 'baseUrl', xk.base_url, \
            'provider', case xk.base_url when 'https://api.anthropic.com' then 'anthropic' \
-             when 'https://api.openai.com' then 'openai' else 'custom' end) \
+             when 'https://api.openai.com' then 'openai' \
+             when 'https://api.x.ai' then 'xai' else 'custom' end) \
            order by xk.created_at, xk.id, xc.name), '[]'::json) \
            from exec_key_link xk left join exec_credential xc on xc.key_link_id = xk.id where xk.secret_id = s.id)"
     };
@@ -425,7 +426,10 @@ async fn give_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let new_harness = xc::line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let new_harness = xc::line_new_harness(&mut *tx, agent_id, credential_id)
+        .await
+        .ok()
+        .flatten();
     sqlx::query_scalar::<_, i32>(xc::allow_add_sql(xc::wide_devices(), xc::tier_on()))
         .bind(actor)
         .bind(agent_id)

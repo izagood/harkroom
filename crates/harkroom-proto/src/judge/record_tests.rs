@@ -23,15 +23,26 @@ fn can(backstop: Backstop, rewrite: bool) -> Can {
     }
 }
 
-fn unsure() -> Result<Verdict, NoAnswer> {
+fn ask(act: &Act, mode: Mode, can: Can) -> Ask {
+    Ask {
+        act: act.clone(),
+        place: "/w".into(),
+        turn_dir: "/w".into(),
+        lane: lane(mode),
+        can,
+    }
+}
+
+fn unsure(_: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Unsure {
         why: Unsure::Unread,
     })
 }
 
-fn allowed() -> Result<Verdict, NoAnswer> {
+fn allowed(ask: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Allow(Box::new(Allow::policy(
         PolicyLine::TurnDirRead,
+        ask,
     ))))
 }
 
@@ -46,22 +57,20 @@ fn wrapper() -> Act {
 
 #[test]
 fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
-    let go = |b, rewrite, answer| {
-        settle(&shell(), &lane(Mode::Auto), &can(b, rewrite), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |b, rewrite, answer: Answer| {
+        let ask = ask(&shell(), Mode::Auto, can(b, rewrite));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer), allowed] {
-        assert_eq!(go(Backstop::Box, true, answer()), "box");
-        assert_eq!(go(Backstop::Box, false, answer()), "refuse");
-        assert_eq!(go(Backstop::Classifier, true, answer()), "harness");
-        assert_eq!(go(Backstop::OwnSandbox, true, answer()), "harness");
-        assert_eq!(go(Backstop::Unknown, true, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer), allowed] {
+        assert_eq!(go(Backstop::Box, true, answer), "box");
+        assert_eq!(go(Backstop::Box, false, answer), "refuse");
+        assert_eq!(go(Backstop::Classifier, true, answer), "harness");
+        assert_eq!(go(Backstop::OwnSandbox, true, answer), "harness");
+        assert_eq!(go(Backstop::Unknown, true, answer), "refuse");
     }
     let Do::RunInBox { reach } = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Box, true),
+        &ask(&shell(), Mode::Auto, can(Backstop::Box, true)),
         Err(NoAnswer),
     ) else {
         panic!("not a box");
@@ -73,17 +82,16 @@ fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
 #[test]
 fn a_command_pinned_to_a_copy_never_runs_without_a_box() {
     let closed = Closed::new("/home/u", []).unwrap();
-    let facts = serde_json::from_value(json!({
+    let facts: ApprovalFacts = serde_json::from_value(json!({
         "id": "11111111-1111-4111-8111-111111111111",
         "scope": { "kind": "command", "pin": { "command": "x", "place": "/w", "filesDigest": "a".repeat(64) } },
     }))
     .unwrap();
-    let allow = Allow::approved(Approval::from_server(facts, &closed).unwrap());
+    let approval = Approval::from_server(facts, &closed).unwrap();
     let go = |b| {
-        let v = Verdict::Allow(Box::new(allow.clone()));
-        settle(&shell(), &lane(Mode::Auto), &can(b, true), Ok(v))
-            .name()
-            .to_owned()
+        let ask = ask(&shell(), Mode::Auto, can(b, true));
+        let v = Verdict::Allow(Box::new(Allow::approved(approval.clone(), &ask)));
+        settle(&ask, Ok(v)).name()
     };
     assert_eq!(go(Backstop::Box), "box");
     assert_eq!(go(Backstop::Classifier), "refuse");
@@ -98,27 +106,27 @@ fn other_tools_and_wrappers_are_refused_when_nobody_judged() {
     let write = Act::Write {
         paths: vec!["/w/a".into()],
     };
-    let go = |act: &Act, mode, b, answer| {
-        settle(act, &lane(mode), &can(b, true), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |act: &Act, mode, b, answer: Answer| {
+        let ask = ask(act, mode, can(b, true));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer)] {
-        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer)] {
+        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer), "refuse");
         assert_eq!(
-            go(&read, Mode::Auto, Backstop::Classifier, answer()),
+            go(&read, Mode::Auto, Backstop::Classifier, answer),
             "harness"
         );
         for b in [Backstop::Box, Backstop::Classifier, Backstop::OwnSandbox] {
-            assert_eq!(go(&wrapper(), Mode::Auto, b, answer()), "refuse");
+            assert_eq!(go(&wrapper(), Mode::Auto, b, answer), "refuse");
         }
     }
-    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed()), "proceed");
+    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed), "proceed");
     for mode in [Mode::ReadOnly, Mode::Unknown] {
         for act in [&write, &shell(), &wrapper()] {
-            assert_eq!(go(act, mode, Backstop::Box, allowed()), "refuse");
+            assert_eq!(go(act, mode, Backstop::Box, allowed), "refuse");
         }
-        assert_eq!(go(&read, mode, Backstop::Box, allowed()), "proceed");
+        assert_eq!(go(&read, mode, Backstop::Box, allowed), "proceed");
     }
 }
 
@@ -130,9 +138,7 @@ fn a_card_never_makes_the_turn_wait() {
     };
     let v = Verdict::AskHuman(card.clone());
     let done = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Unknown, false),
+        &ask(&shell(), Mode::Auto, can(Backstop::Unknown, false)),
         Ok(v),
     );
     assert_eq!(done, Do::AskAndGoOn { card });
@@ -864,6 +870,10 @@ fn reading_a_line_stops_at_its_limits() {
         let line = format!("find . {}", one.repeat(60_000 / one.len()));
         assert!(of(&line).blind, "{one}");
     }
+    for one in ["xargs -I{} ", "xargs -Ia a", "find {} -exec xargs -i "] {
+        let line = format!("ls | {}", one.repeat(60_000 / one.len()));
+        assert!(of(&line).blind, "{one}");
+    }
     // 긴 줄도 끝까지 읽는다.
     assert!(of(&format!("echo {}", "a ".repeat(32_000))).is_empty());
     // 느린 기기에서도 넉넉한 값이다.
@@ -1083,4 +1093,176 @@ fn many_different_words_are_read_once() {
     }
     // 느린 기기에서도 넉넉한 값이다.
     assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_place_filled_by_another_program_is_read_like_a_variable() {
+    let lines = [
+        "ls | xargs -I{} sed '{}' a",
+        "ls | xargs -I % sed % a",
+        "ls | xargs -0I{} sed -e '{}' a",
+        "ls | xargs -i sed '{}' a",
+        "ls | xargs -i% sed % a",
+        "ls | xargs --replace sed '{}' a",
+        "ls | xargs --replace=% sed % a",
+        "ls | xargs -J % sed % a",
+        "ls | xargs -I{} awk '{}' a",
+        "ls | xargs -I{} tar '{}' a",
+        "ls | xargs -I{} {} a",
+        "ls | xargs -I{} sh -c 'ls {}'",
+        "ls | xargs -I{} git bisect {}",
+        "ls | xargs -I\"$P\" ls a",
+        "ls | xargs -I{} -n 2 tar",
+        "find . -exec sed {} a \\;",
+        "find . -exec awk {} a +",
+        "find . -exec tar {} a \\;",
+        "find . -exec sh -c 'ls {}' \\;",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs -I{} cp {} a",
+        "ls | xargs -I{} sed -i 's/a/b/' {}",
+        "ls | xargs -I{} sed 's/a/{}/' b",
+        "ls | xargs -I{} awk '{ print $1 }' {}",
+        "ls | xargs -I{} tar czf {}.tgz {}",
+        "ls | xargs -I{} sort",
+        "ls | xargs -n 2 -I{} ls {}",
+        "ls | xargs -I{} -n 1 ls {}",
+        "ls | xargs -I% find % -name a",
+        "find . -exec sed -n 1p {} \\;",
+        "find . -exec tar rf a.tar {} +",
+        "find . -exec rsync {} a \\;",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+    // 안쪽에서 읽은 것도 남는다.
+    let n = of("ls | xargs -I{} sh -c 'kubectl delete app {}'");
+    assert_eq!((n.reconciler, n.blind), (Reconciler::Named, true));
+    let fresh = |n: &Needs| (n.hosts.fresh, n.blind) == (1, false);
+    let far = [
+        "ls | xargs -I{} curl https://a.example.com/{}",
+        "ls | xargs -I{} kubectl apply -f {}",
+    ];
+    assert_eq!(wrong(&far, fresh), [""; 0]);
+    let n = of("find . -exec kubectl apply -f {} \\;");
+    assert_eq!((n.hosts.fresh, n.blind), (0, false));
+}
+
+#[test]
+fn words_added_at_the_end_can_be_options() {
+    let lines = [
+        "ls | xargs git bisect",
+        "ls | xargs git rebase",
+        "ls | xargs git clone",
+        "ls | xargs git clone --depth 1",
+        "ls | xargs git fetch -q",
+        "ls | xargs git merge",
+        "ls | xargs git bisect view",
+        "ls | xargs find",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs git add",
+        "ls | xargs git checkout --",
+        "ls | xargs git rebase main",
+        "ls | xargs git bisect good",
+        "ls | xargs find . -name",
+        "ls | xargs -I{} git rebase",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_reads_names_and_short_options_as_git_does() {
+    let lines = [
+        "git bisect view gitx",
+        "git bisect visualize tigx -a",
+        "git bisect \"$A\"",
+        "git merge -s x a",
+        "git merge -qsx a",
+        "git merge --strategy=x a",
+        "git merge --strategy x a",
+        "git merge -s ours -s x a",
+        "git merge -s \"$S\" a",
+        "git rebase -s x a",
+        "git pull -s x",
+        "git cherry-pick --strategy x a",
+        "git revert --strategy=x a",
+        "git config --fil user.a core.hooksPath ./x",
+        "git config --fil=user.a core.hooksPath ./x",
+        "git config --typ path core.hooksPath ./x",
+        "git config -t path core.hooksPath ./x",
+        "git config --renam user.a alias",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git bisect view",
+        "git bisect view --stat",
+        "git bisect start a b",
+        "git merge -s ours a",
+        "git merge --strategy=ort -X theirs -m '-s x' a",
+        "git rebase -s recursive a",
+        "git cherry-pick -s a",
+        "git revert -s a",
+        "git config --fil a user.name b",
+        "git config -t bool user.useConfigOnly true",
+        "git config --unse core.hooksPath",
+        "git config --lis",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn awk_reads_its_other_option_form() {
+    let lines = [
+        "gawk -W file=a b",
+        "gawk -Wfile=a b",
+        "gawk -W fil=a b",
+        "gawk -bW file=a b",
+        "gawk -W source='BEGIN { system(\"x\") }'",
+        "awk -W exec a b",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "gawk -W posix '{ print }' a",
+        "gawk -W source='{ print }' a",
+        "gawk -F W '{ print }' a",
+        "gawk -vW=1 '{ print W }' a",
+        "gawk '{ print }' -- -W",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn a_chart_is_found_before_an_option_and_its_value() {
+    let lines = [
+        "helm template a \"$C\" --api-versions x",
+        "helm template a \"$C\" -a x",
+        "helm template a \"$C\" --kube-version 1.30",
+        "helm template a \"$C\" --output-dir x",
+        "helm template \"$C\" --name-template x",
+        "helm upgrade a \"$C\" --ca-file x -l a=b",
+        "helm pull \"$C\" --untardir x",
+        "helm package \"$C\" --app-version 1",
+        "kubectl kustomize \"$D\" --load-restrictor LoadRestrictionsNone",
+    ];
+    assert_eq!(wrong(&lines, |n| n.hosts.fresh == 1), [""; 0]);
+    let near = [
+        "helm template a ./c --api-versions \"$V\" --kube-version \"$K\"",
+        "helm template a \"$PWD/c\"",
+        "helm template a ./c -f \"$(pwd)/v.yaml\"",
+        "helm template a ./c --set-file b=\"${PWD}/v\"",
+        "kubectl kustomize \"$PWD\"",
+        "rsync \"$PWD/a\" b",
+    ];
+    assert_eq!(wrong(&near, Needs::is_empty), [""; 0]);
+    let here = [
+        "kubectl apply -f \"$PWD/x.yaml\"",
+        "kubectl apply -f `pwd`/x.yaml",
+    ];
+    assert_eq!(wrong(&here, |n| n.hosts.fresh == 0), [""; 0]);
+    let far = [
+        "kubectl apply -f \"$PWDX/x\"",
+        "kubectl apply -f \"$PWD$X\"",
+    ];
+    assert_eq!(wrong(&far, |n| n.hosts.fresh == 1), [""; 0]);
 }

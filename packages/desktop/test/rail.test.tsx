@@ -21,7 +21,7 @@ beforeEach(() => usePrefsStore.getState().setLocale('ko'));
 afterEach(() => usePrefsStore.getState().setLocale('system'));
 
 /**
- * 레일 — 정본 문서 [`docs/desktop-rail.html`](../../../docs/desktop-rail.html) **1단계**.
+ * 레일 — 레일 개편 **1단계**.
  *
  * 문서의 진단: 커뮤니티 · 채널 · 이동 · DM · 에이전트 · 기다리는 것 · 나 일곱 가지가 한 열에
  * 세로로 쌓여, 채널이 서른이면 *"밀려나는 쪽이 하필 DM 과 에이전트"* 다. 그래서 축을 하나 더
@@ -480,7 +480,7 @@ describe('축이 실제로 하나 늘었다 — 밀려나던 둘이 세로를 �
   });
 
   /**
-   * **재는 것은 그대로고 찾는 방법만 바뀌었다**(`docs/desktop-rail.html` 3단계).
+   * **재는 것은 그대로고 찾는 방법만 바뀌었다**(레일 개편 3단계).
    *
    * 앞 판본은 `getByText('@codex')` 였다 — 그 칸이 `@handle` 목록이던 때의 모양이다.
    * 3단계가 그것을 얼굴 그리드로 바꾸면서 카드의 이름줄은 `@` 없는 핸들이 됐고(설정 ›

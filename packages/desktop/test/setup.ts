@@ -6,8 +6,7 @@ import { vi } from 'vitest';
 // 모듈을 import 하지 않고 전역 값으로 켜는 이유도 거기 있다.
 (globalThis as Record<string, unknown>).__harkroomEagerMessageToolbar = true;
 
-// #392: 지연 주입 통제 실험 전용. 무엇을 어떻게 쟀고 무엇이 빨개졌는지는
-// docs/specs/2026-09-05-timing-delay-injection.md 에 있다 — 실측 결과가 이슈의 산출물이다.
+// #392: 지연 주입 통제 실험 전용. 무엇을 어떻게 쟀고 무엇이 빨개졌는지는 그 이슈가 다룬다.
 // HARKROOM_TEST_DELAY_MS 를 안 주면 이 블록은 아무 것도
 // 안 한다(바이트 하나 안 바뀐 채 기존 스위트가 돈다). env 를 주면 React scheduler 가 매
 // 렌더마다 예약하는 macrotask 펌프(Node/jsdom 은 setImmediate, 없으면 MessageChannel)를

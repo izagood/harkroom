@@ -76,6 +76,8 @@ pub struct MakerConfig {
     pub opencode: Option<crate::opencode_prep::OpencodePrep>,
     /// pi 격리 홈(p2, 정본 `piHome`) — main.rs 가 기동 때 정한다. 없으면 pi 턴은 조립에서 안 뜬다(`MissingHome`).
     pub pi: Option<crate::pi_prep::PiPrep>,
+    /// grok 러너 홈 자리.
+    pub grok: Option<crate::grok_home::GrokPrep>,
     /// omp 러너 전용 홈(o2, 정본 `ompHome`) — main.rs 가 기동 때 정한다. 없으면 omp 턴은 준비에서 안 뜬다.
     pub omp: Option<crate::omp_prep::OmpPrep>,
     /// 에이전트별 codex 쓰기 폴더를 실제 경로로 확인하는 관문(홈·에이전트 데이터 폴더) — 기본값이면 홈을 몰라 모든 쓰기 폴더를 버린다.
@@ -275,6 +277,10 @@ impl<L: AgentLink> RunnerMaker<L> {
     }
 
     /// pi 격리 홈을 정한다(p2, main.rs 가 기동 때 한 번).
+    pub fn set_grok(&mut self, grok: crate::grok_home::GrokPrep) {
+        self.cfg.grok = Some(grok);
+    }
+
     pub fn set_pi(&mut self, pi: crate::pi_prep::PiPrep) {
         self.cfg.pi = Some(pi);
     }
@@ -568,6 +574,7 @@ where
                 p.pi_home = Some(pi.home.clone());
                 p.pi = Some(pi);
             }
+            p.grok = c.grok.clone();
             if let Some(omp) = c.omp.clone() {
                 p.omp_home = Some(omp.home.clone());
                 p.omp = Some(omp);

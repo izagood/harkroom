@@ -1,6 +1,6 @@
 // 실패 어휘 — 여덟 가지 말 중 유일하게 **에이전트가 먼저 사람을 부르는** 말이다.
 //
-// 계획서에 이 어휘를 세우는 Task 가 없어 Task 5 가 우회해 두었던 자리를 여기서 닫는다
+// 이 어휘를 세우는 단계가 따로 없어 Task 5 가 우회해 두었던 자리를 여기서 닫는다
 // (`lib/agentExchange.ts::addressesHuman`). Task 6(`stuck`)·Task 7(교착)이 이것을 전제로 한다.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
@@ -115,7 +115,7 @@ describe('FailureCard', () => {
 });
 
 /**
- * Task 5 가 남겨 둔 자리를 닫는다. 계획서의 원래 요구가 **"구간 안에 실패가 있으면 접지
+ * Task 5 가 남겨 둔 자리를 닫는다. 원래 요구가 **"구간 안에 실패가 있으면 접지
  * 않는다"** 였고, 이제 실패 어휘가 생겼으므로 그대로 지킬 수 있다.
  */
 describe('실패는 에이전트 주고받기에 접히지 않는다', () => {

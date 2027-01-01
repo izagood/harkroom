@@ -31,7 +31,7 @@
 #
 # ## 판정 이슈
 #
-# 시험(docs/release-stable.md)을 통과한 판만 올린다. 이슈 `Stable 판정 vX` 에 `stable-verdict-pass` 이름표가
+# 릴리즈 판정 시험을 통과한 판만 올린다. 이슈 `Stable 판정 vX` 에 `stable-verdict-pass` 이름표가
 # 있어야 하고, 그 이름표를 마지막으로 붙인 사람이 지금 쓰기 권한 이상이어야 하며, 본문에 ❌ 가 없어야 한다.
 # `allow_older` 로도 건너뛰지 않는다.
 #
@@ -148,7 +148,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "current=$current" >> "$GITHUB_OUTPUT"
 
-      # 시험 없이 승격되는 것을 막는다(docs/release-stable.md 「판정 이슈」). 판정은 이 저장소의 이슈
+      # 시험 없이 승격되는 것을 막는다(위 「판정 이슈」). 판정은 이 저장소의 이슈
       # `Stable 판정 vX` 에 `stable-verdict-pass` 이름표로 남긴다 — 이름표는 쓰기 권한이 있어야 붙일 수
       # 있지만, 권한이 나중에 줄었을 수도 있으니 **마지막으로 붙인 사람의 지금 권한**을 다시 본다.
       # `allow_older` 로도 건너뛰지 못한다: 되돌리기도 고친 판 X+1 의 승격이고, 그 판도 판정이 있어야 한다.
@@ -166,7 +166,7 @@ jobs:
             --jq "[.[] | select(.pull_request == null and .title == \"$title\") | .number]" | jq -s 'add // []')
           count=$(jq length <<< "$issues")
           if [ "$count" = 0 ]; then
-            echo "::error::'$title' 이슈에 $LABEL 이름표가 없다 — 판정(docs/release-stable.md 3 단계) 뒤에 승격한다"
+            echo "::error::'$title' 이슈에 $LABEL 이름표가 없다 — 판정 이슈에 이름표를 붙인 뒤 승격한다"
             exit 1
           fi
           if [ "$count" != 1 ]; then

@@ -291,6 +291,7 @@ pub mod root_cascade;
 pub mod run_device;
 pub mod run_device_notice;
 pub mod run_device_shadow;
+pub mod run_pick;
 pub mod run_resolve;
 pub mod runner_device;
 pub mod saved;

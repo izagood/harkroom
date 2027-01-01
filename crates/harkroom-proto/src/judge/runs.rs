@@ -1,7 +1,7 @@
 //! 글이나 파일을 다루는 프로그램이 옵션이나 스크립트로 다른 명령을 돌리는가. 세는 데만 쓴다([`super::needs`]).
 //!
 //! 읽지 못한 스크립트는 「돌린다」로 센다.
-use super::options::{Args, Spec, full_names};
+use super::options::{Args, Spec, full_names, only_options};
 use crate::shell_scan::Word;
 
 /// 셸이 채우는 자리를 바꿔 적는 글자.
@@ -71,11 +71,27 @@ const GIT_GREP: Risky = Risky {
 const GIT_PACK: Risky = long_only("", &["--upload-pack", "--receive-pack", "--exec"], &[]);
 const GIT_CLONE: Spec = Spec {
     short: "ucbjo",
-    long: &["--upload-pack", "--config", "--template"],
+    long: &[
+        "--upload-pack",
+        "--config",
+        "--template",
+        "--depth",
+        "--branch",
+        "--origin",
+        "--jobs",
+        "--reference",
+        "--reference-if-able",
+        "--separate-git-dir",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--server-option",
+        "--filter",
+        "--bundle-uri",
+    ],
     switches: ("", &[]),
 };
 const GIT_CONFIG: Spec = Spec {
-    short: "f",
+    short: "ft",
     long: &[
         "--file",
         "--blob",
@@ -87,6 +103,57 @@ const GIT_CONFIG: Spec = Spec {
     ],
     switches: ("", &[]),
 };
+/// `git config` 가 값을 적는 것 말고 하는 일.
+const GIT_CONFIG_ACTS: &[&str] = &[
+    "--get",
+    "--get-all",
+    "--get-regexp",
+    "--unset",
+    "--unset-all",
+    "--rename-section",
+    "--remove-section",
+    "--list",
+];
+const MERGE_LONG: &[&str] = &[
+    "--strategy",
+    "--strategy-option",
+    "--message",
+    "--file",
+    "--into-name",
+    "--cleanup",
+    "--onto",
+    "--exec",
+    "--mainline",
+];
+/// 하위 명령마다 합치는 방법을 받는 옵션. `-s` 는 `cherry-pick`·`revert` 에서 다른 뜻이다.
+const MERGE: Spec = Spec {
+    short: "mFsX",
+    long: MERGE_LONG,
+    switches: ("", &[]),
+};
+const PULL: Spec = Spec {
+    short: "sXjo",
+    long: MERGE_LONG,
+    switches: ("", &[]),
+};
+const REBASE: Spec = Spec {
+    short: "xCsX",
+    long: MERGE_LONG,
+    switches: ("", &[]),
+};
+const PICK: Spec = Spec {
+    short: "mX",
+    long: MERGE_LONG,
+    switches: ("", &[]),
+};
+/// git 에 든 합치는 방법.
+const STRATEGIES: &[&str] = &["ort", "recursive", "resolve", "octopus", "ours", "subtree"];
+/// 이름이나 옵션에 따라 다른 명령을 돌리는 하위 명령.
+#[rustfmt::skip]
+const GIT_LOOSE: &[&str] = &[
+    "bisect", "submodule", "rebase", "grep", "clone", "init", "remote", "fetch", "pull", "push", "ls-remote",
+    "archive", "fetch-pack", "send-pack", "merge", "cherry-pick", "revert",
+];
 /// 옵션만 보면 되는 하위 명령. 여기 없으면 다른 명령을 돌릴 수 있는 것으로 본다 — 별칭도 그렇다.
 #[rustfmt::skip]
 const GIT_SUBS: &[&str] = &[
@@ -136,7 +203,7 @@ const SED: Spec = Spec {
 /// `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
 pub(super) fn runs_another(base: &str, words: &[Word], more: bool) -> bool {
     let listed = matches!(base, "awk" | "gawk" | "sed") || RISKY.iter().any(|r| r.program == base);
-    if more && listed && words.iter().all(|w| w.text.starts_with('-')) {
+    if more && listed && only_options(words) {
         // 스크립트나 옵션이 뒤에 붙을 수 있다.
         return true;
     }
@@ -147,9 +214,9 @@ pub(super) fn runs_another(base: &str, words: &[Word], more: bool) -> bool {
         "zip" if words.iter().any(|w| dashed(w) && w.text.contains("TT")) => true,
         // 옛 꼴은 `-` 없이 첫 낱말에 글자를 모아 적는다.
         "tar"
-            if words
-                .first()
-                .is_some_and(|w| !w.text.starts_with('-') && w.text.contains(['I', 'F'])) =>
+            if words.first().is_some_and(|w| {
+                !w.text.starts_with('-') && (w.open || w.text.contains(['I', 'F']))
+            }) =>
         {
             true
         }
@@ -202,23 +269,61 @@ pub(super) fn git(words: &[Word], more: bool) -> bool {
         return more;
     };
     let first = rest.iter().find(|w| !w.text.starts_with('-'));
+    let unread = first.is_some_and(|w| w.open);
     let first = first.map(|w| w.text.as_str());
     let outside = || rest.iter().any(|w| w.text.starts_with("ext::"));
     sub.open
         || !GIT_SUBS.contains(&sub.text.as_str())
+        || (more && GIT_LOOSE.contains(&sub.text.as_str()) && nameless(&sub.text, rest))
         || match sub.text.as_str() {
-            "bisect" => first == Some("run"),
-            "submodule" => first == Some("foreach") || outside(),
-            "rebase" => GIT_REBASE.used(rest),
+            "bisect" => unread || first == Some("run") || bisect_view(rest, more),
+            "submodule" => unread || first == Some("foreach") || outside(),
+            "rebase" => GIT_REBASE.used(rest) || merges(rest, &REBASE),
+            "merge" => merges(rest, &MERGE),
+            "cherry-pick" | "revert" => merges(rest, &PICK),
             "grep" => GIT_GREP.used(rest),
             "config" => git_config(rest, more),
             "clone" | "init" => git_clone(rest) || outside(),
             "remote" => outside(),
             "fetch" | "pull" | "push" | "ls-remote" | "archive" | "fetch-pack" | "send-pack" => {
-                GIT_PACK.used(rest) || outside()
+                GIT_PACK.used(rest) || outside() || (sub.text == "pull" && merges(rest, &PULL))
             }
             _ => false,
         }
+}
+
+/// 옵션과 그 값만 있나.
+fn nameless(sub: &str, words: &[Word]) -> bool {
+    let spec = match sub {
+        "clone" | "init" => &GIT_CLONE,
+        "rebase" => &REBASE,
+        "merge" => &MERGE,
+        "pull" => &PULL,
+        "cherry-pick" | "revert" => &PICK,
+        _ => return only_options(words),
+    };
+    Args::read(&full_names(words, spec.long), spec)
+        .names
+        .is_empty()
+}
+
+/// 이름을 받아 보여 주는가.
+fn bisect_view(words: &[Word], more: bool) -> bool {
+    let Some((verb, rest)) = words.split_first() else {
+        return false;
+    };
+    matches!(verb.text.as_str(), "view" | "visualize")
+        && rest.first().map_or(more, |w| !w.text.starts_with('-'))
+}
+
+/// git 에 들지 않은 방법으로 합치는가.
+fn merges(words: &[Word], spec: &Spec) -> bool {
+    let words = full_names(words, spec.long);
+    let a = Args::read(&words, spec);
+    a.opts
+        .iter()
+        .filter(|o| matches!(o.name, "s" | "--strategy"))
+        .any(|o| !o.value.is_some_and(|(v, _)| STRATEGIES.contains(&v)))
 }
 
 /// 다른 프로그램이나, 그것이 든 틀을 받는가.
@@ -235,7 +340,8 @@ fn git_clone(words: &[Word]) -> bool {
 
 /// 프로그램을 가리킬 수 있는 설정을 적는가.
 fn git_config(words: &[Word], more: bool) -> bool {
-    let a = Args::read(words, &GIT_CONFIG);
+    let words = full_names(words, &[GIT_CONFIG.long, GIT_CONFIG_ACTS].concat());
+    let a = Args::read(&words, &GIT_CONFIG);
     let reads = |n: &str| {
         n.starts_with("--get") || n.starts_with("--unset") || matches!(n, "-l" | "--list")
     };
@@ -320,8 +426,39 @@ fn is_filled(text: &str) -> bool {
     text.trim().chars().all(|c| c == FILLED) && text.contains(FILLED)
 }
 
+/// `-W 이름` 을 `--이름` 으로 바꾼다.
+fn awk_names(words: &[Word]) -> Vec<Word> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut rest = words.iter();
+    while let Some(w) = rest.next() {
+        if w.text == "--" {
+            out.push(w.clone());
+            break;
+        }
+        let at = w
+            .text
+            .find('W')
+            .filter(|at| dashed(w) && !w.text[1..*at].contains(|c| AWK.short.contains(c)));
+        let named = match at.map(|at| &w.text[at + 1..]) {
+            Some("") => rest.next(),
+            Some(_) => Some(w),
+            None => None,
+        };
+        let Some(named) = named else {
+            out.push(w.clone());
+            continue;
+        };
+        let mut word = named.clone();
+        let glued = at.filter(|_| std::ptr::eq(named, w)).map_or(0, |at| at + 1);
+        word.text = format!("--{}", &named.text[glued..]);
+        out.push(word);
+    }
+    out.extend(rest.cloned());
+    out
+}
+
 fn awk(words: &[Word]) -> bool {
-    let words = &full_names(words, AWK.long);
+    let words = &full_names(&awk_names(words), AWK.long);
     let a = Args::read(words, &AWK);
     // 스크립트나 확장이 파일에 있다.
     if a.has(&[

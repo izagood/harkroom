@@ -616,7 +616,7 @@ struct Worker {
 }
 
 impl Worker {
-    /// 양쪽 동의(스펙 §3)에서 이 기기 몫 — 사람이 넣은 칸이면 그것, 아니면 자동으로 받을지 잰다.
+    /// 양쪽 동의(서버의 배정과 이 기기의 로컬 설정)에서 이 기기 몫 — 사람이 넣은 칸이면 그것, 아니면 자동으로 받을지 잰다.
     fn consent(&self, def: &AgentDefinition, local: Option<LocalAgent>) -> Option<LocalAgent> {
         match local {
             Some(l) if !l.auto => Some(l),

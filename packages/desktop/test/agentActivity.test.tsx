@@ -229,7 +229,7 @@ describe('lastTurnLabel', () => {
   });
 
   /**
-   * **계산이 한 벌인 것을 잠근다** (`docs/desktop-agent-cards.pdf` 2쪽이 이 값을 카드에도
+   * **계산이 한 벌인 것을 잠근다** (에이전트 카드 시안이 이 값을 카드에도
    * 올렸다).
    *
    * 계산은 `lib/lastTurn.ts` 의 `lastTurnAgo` 로 나갔고 이 함수는 접두만 붙인다. 나눈

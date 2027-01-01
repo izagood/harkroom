@@ -83,7 +83,7 @@ describe('소유자의 에이전트 설정 화면 (#299)', () => {
     expect(screen.getByTestId('legacy-pats')).toBeTruthy();
   });
 
-  it('5b. 배정도 소유자에게 열린다(스펙 2026-09-20 §3) — 자기 에이전트를 어디서 돌릴지는 소유자가 정한다', async () => {
+  it('5b. 배정도 소유자에게 열린다 — 자기 에이전트를 어디서 돌릴지는 소유자가 정한다', async () => {
     await openAsOwner();
     expect(screen.getByText('돌릴 기기')).toBeTruthy();
   });
