@@ -10,7 +10,7 @@
 //!   없는 폴더면 지정한 폴더를 그대로 쓴다([`crate::workspace_git`]).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -18,11 +18,15 @@ use sha2::{Digest, Sha256};
 /// 바깥 명령을 부른다(실물 `std::process::Command`). (종료 코드, stderr).
 pub type Exec<'a> = &'a dyn Fn(&str, &[&str], &Path) -> std::io::Result<(i32, String)>;
 
-/// 정본 `workspaceName`.
-pub fn workspace_name(agent_id: &str, thread_key: &str, existing: &[String]) -> String {
+fn name_suffix(thread_key: &str) -> String {
     let digest = Sha256::digest(thread_key.as_bytes());
     let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    let suffix = format!("-{hash}");
+    format!("-{hash}")
+}
+
+/// 정본 `workspaceName`.
+pub fn workspace_name(agent_id: &str, thread_key: &str, existing: &[String]) -> String {
+    let suffix = name_suffix(thread_key);
     existing
         .iter()
         .find(|n| n.ends_with(&suffix))
@@ -123,7 +127,21 @@ fn kept_settings_dir(base: &Path, name: &str) -> PathBuf {
         .join(name)
 }
 
-/// 작업 폴더가 러너가 만든 것이 아니면(사람이 지정한 폴더를 그대로 쓴다) 지울 설정의 사본을 먼저 남긴다.
+/// 이 스레드의 이름으로 뿌리 바로 아래에 만든 폴더(또는 그 안)인가 — `<이름>` 이나 `<이름>-git`.
+fn made_for_thread(base: &Path, thread_key: &str, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(base) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    let Some(Component::Normal(first)) = parts.next() else {
+        return false;
+    };
+    let first = first.to_string_lossy();
+    let name = first.strip_suffix("-git").unwrap_or(&first);
+    name.ends_with(&name_suffix(thread_key)) && parts.all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// 작업 폴더가 러너가 만든 것이 아니면(사람이 지정한 폴더를 그대로 쓴다) 지울 설정의 사본을 먼저 남긴다. 뿌리 안쪽을 지정했어도 그렇다.
 /// 멘션 턴과 터미널 모두 설정을 지우기 직전에 이것을 부른다.
 pub fn keep_outside_settings(
     base: &Path,
@@ -131,7 +149,7 @@ pub fn keep_outside_settings(
     thread_key: &str,
     workspace_dir: &Path,
 ) -> Result<(), crate::workspace_git::KeepError> {
-    if workspace_dir.starts_with(base) {
+    if made_for_thread(base, thread_key, workspace_dir) {
         return Ok(());
     }
     let name = resolve_workspace_name(base, agent_id, thread_key);
