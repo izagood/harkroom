@@ -4,7 +4,7 @@
 //! - 종류와 짧은 이름은 각 프로젝트가 배포하는 CRD 파일의 `spec.names` 와 쿠버네티스 문서의 자원 표에서 옮겼다.
 
 use super::needs::{Link, Reconciler};
-use super::options::{Args, Spec};
+use super::options::{Args, Spec, is_here};
 use crate::shell_scan::{Piece, Word};
 
 /// 다른 프로그램이 대신 배포하거나 비밀·인증서·정책·권한을 다루게 하는 API 그룹. 그 아래 그룹까지다.
@@ -113,7 +113,8 @@ const KUBECTL: Spec = Spec {
         "--prune-allowlist", "--raw", "--replicas", "--request-timeout", "--resource", "--resource-name",
         "--resource-version", "--role", "--selector", "--server", "--serviceaccount", "--session-affinity",
         "--subresource", "--target-port", "--template", "--timeout", "--tls-server-name", "--token",
-        "--type", "--user", "--username", "--verb",
+        "--type", "--user", "--username", "--verb", "--helm-api-versions", "--helm-command", "--helm-kube-version",
+        "--load-restrictor", "--mount", "--network-name",
     ],
     switches: ("ARhiqtw", &[
         "--all", "--all-namespaces", "--allow-missing-template-keys", "--cascade", "--disable-compression",
@@ -125,14 +126,17 @@ const KUBECTL: Spec = Spec {
 };
 #[rustfmt::skip]
 const HELM: Spec = Spec {
-    short: "fnos",
+    short: "fnosal",
     long: &[
         "--repo", "--values", "--set-file", "--set", "--set-string", "--set-json", "--set-literal", "--version",
         "--timeout", "--description", "--username", "--password", "--show-only", "--output", "--post-renderer",
         "--post-renderer-args", "--labels", "--history-max", "--keyring", "--destination", "--max",
         "--burst-limit", "--color", "--kube-apiserver", "--kube-as-group", "--kube-as-user", "--kube-ca-file",
         "--kube-context", "--kube-tls-server-name", "--kube-token", "--kubeconfig", "--namespace", "--qps",
-        "--registry-config", "--repository-cache", "--repository-config",
+        "--registry-config", "--repository-cache", "--repository-config", "--api-versions", "--kube-version",
+        "--output-dir", "--name-template", "--ca-file", "--cert-file", "--key-file", "--key", "--passphrase-file",
+        "--app-version", "--untardir", "--jsonpath", "--template", "--revision", "--cascade", "--selector",
+        "--filter", "--filters", "--offset", "--time-format", "--max-col-width",
     ],
     switches: ("h", &["--debug", "--help", "--kube-insecure-skip-tls-verify"]),
 };
@@ -392,7 +396,7 @@ pub(super) fn fetched<'a>(
 
 /// 처음부터 셸이 채우는 값 — 무엇의 주소인지 모른다.
 fn is_filled(value: &str) -> bool {
-    value.starts_with(['$', '`'])
+    value.starts_with(['$', '`']) && !is_here(value)
 }
 
 /// 낱말 전체가 주소인가. `이름=https://…` 는 넣는 값이다.

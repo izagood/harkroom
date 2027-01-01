@@ -1080,7 +1080,21 @@ async fn a_new_harness_halts_the_tools_unless_the_owner_signed_in() {
     // 있던 하네스의 줄이 하나 느는 것은 정의를 바꾸지 않는다.
     assert_eq!(add(Via::Pat, "p2", "codex").await, None);
     w.give().await.unwrap();
-    assert!(add(Via::Pat, "p3", "opencode").await.is_some());
+    // 새 하네스인지 답을 못 들으면 든 것으로 본다 — 책임자가 로그인해서 더한 것은 그래도 남는다.
+    let ask = "function agent_exec_line_new_harness(uuid, uuid)";
+    run(pool, &format!("alter {ask} rename to hidden_new_harness")).await;
+    assert_eq!(add(Via::Session, "p3", "codex").await, None);
+    w.give().await.unwrap();
+    assert_eq!(add(Via::Pat, "p4", "codex").await, None);
+    assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
+    run(
+        pool,
+        "alter function hidden_new_harness(uuid, uuid) rename to agent_exec_line_new_harness",
+    )
+    .await;
+    run(pool, "update agent_mcp_server set halted_at = null").await;
+    w.give().await.unwrap();
+    assert!(add(Via::Pat, "p5", "opencode").await.is_some());
     assert_eq!(w.give().await.unwrap_err(), Denial::NotEnabled);
 }
 

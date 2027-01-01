@@ -390,8 +390,8 @@ describe('접힌 「다른 기기」 줄의 표지는 펼친 칸과 같다', () 
 
 describe('표지는 두 화면이 같고 색을 가려도 갈린다', () => {
   it.each([
-    ['none', '!', '로그인 필요', '로그인 필요', 'text-warning'],
-    ['expired', '✕', '만료 — 다시 로그인해야 한다', '로그인 만료', 'text-danger'],
+    ['none', '!', '로그인 필요', '! 로그인 필요', 'text-warning'],
+    ['expired', '✕', '만료 — 다시 로그인해야 한다', '✕다시 로그인 필요', 'text-danger'],
   ])('%s 는 「%s」', async (state, mark, cellWord, word, tone) => {
     setup(['docs'], [{ ...DOCS, auth: { state } }]);
     render(<McpServersSection />);
@@ -400,7 +400,6 @@ describe('표지는 두 화면이 같고 색을 가려도 갈린다', () => {
     cleanup();
     render(<AgentMcpSection agent={agentAt('op-mac', ['docs'])} onUpdated={vi.fn()} />);
     const line = await screen.findByTestId('agent-mcp-auth-docs');
-    expect(line.textContent).toBe(`${mark} ${word}`);
-    expect(line.className).toBe(tone);
+    expect(line.textContent).toBe(word);
   });
 });

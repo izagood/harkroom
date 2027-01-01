@@ -47,6 +47,7 @@ import { poolGateEditable, poolGateOf, poolOrderUnused } from '../../lib/poolGat
 import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentMcpSection } from './AgentMcpSection';
+import { agentDeviceIds } from '../../lib/agentDevices';
 import { AgentScopeSection } from './AgentScopeSection';
 import { RoleSection } from './RoleSection';
 import { UseGrantsSection } from './UseGrantsSection';
@@ -477,6 +478,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const [operators, setOperators] = useState<OperatorView[] | 'error' | null>(null);
   const [assigning, setAssigning] = useState(false);
+  /** 기본 기기를 비울지 묻는 중인 에이전트 — 다른 에이전트로 옮기면 묻던 것이 남지 않게 id 로 둔다. */
+  const [clearingBase, setClearingBase] = useState<{ agentId: string; error: string | null } | null>(null);
+  /** 「도는 기기」 목록이 기본 기기까지 보이는 동안은 같은 기기를 두 칸에서 말하지 않는다. */
+  const [devicesListed, setDevicesListed] = useState(false);
   /**
    * **이 기기의 오퍼레이터** — 만들기 화면의 기본 배정처(#856).
    *
@@ -1699,6 +1704,64 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   /** [재시작] — 배정은 두고 러너만 갈아 띄운다. 새 MCP config·지시문이 여기서 읽힌다. */
   const [restartSent, setRestartSent] = useState(false);
+  /** 기본 기기를 정한다 — 「돌릴 기기」 고르개와 「도는 기기」 목록의 ⋯ 가 함께 쓴다. 못 정했으면 그 까닭을 돌려준다. */
+  const assignTo = (operatorId: string): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
+    setError(null);
+    setAssigning(true);
+    // controller 는 **여기서 한 번** 잡는다 — 응답을 기다리는 사이 커뮤니티를 바꾸면
+    // 늦게 다시 부른 `getController()` 는 다른 커뮤니티의 주소를 명령에 찍는다.
+    const controller = getController();
+    const baseUrl = controller.api?.baseUrl ?? null;
+    const agentId = selected.id;
+    return controller.assignAgent(agentId, operatorId)
+      .then((assignment) => {
+        // 응답의 배정을 **그대로** 앉힌다 — 목록을 다시 읽지 않아도 방금 고른
+        // 것이 화면에 선다(`requestStop` 과 같은 규율).
+        const updated = { ...selected, assignment };
+        setSelected(updated);
+        setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+        return null;
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === 'not_capable') {
+          // 앱이 없는 기기(리눅스 서버 등)는 로컬 목록을 CLI 로만 채운다 — 그대로 칠 수 있는
+          // 명령을 문장 아래 칸에 따로 보인다. 주소를 모르면 칸을 뺀다: 자리표시 글자(`<url>`)가
+          // 든 명령은 붙여 넣는 순간 셸이 리다이렉트로 읽는다.
+          const text = t('agents.assignment.notCapable');
+          setError(text);
+          setErrorCommand(baseUrl
+            ? { forError: text, command: t('agents.assignment.notCapableCmd', { id: agentId, baseUrl }) }
+            : null);
+          return text;
+        }
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
+      })
+      .finally(() => setAssigning(false));
+  };
+  const unassign = (): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
+    setError(null);
+    setAssigning(true);
+    return getController().unassignAgent(selected.id)
+      .then(() => {
+        const updated = { ...selected, assignment: null };
+        setSelected(updated);
+        setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+        return null;
+      })
+      .catch((err: unknown) => {
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
+      })
+      .finally(() => setAssigning(false));
+  };
+  /** 기본 기기 말고 러너가 최근에 돈 기기의 이름 — 더한 기기 목록은 관리자만 읽으므로, 책임자에게는 이것으로 알린다. */
+  const otherDevices = selected ? agentDeviceIds(selected).slice(1).map((id) =>
+    operatorNameOf(Array.isArray(operators) ? operators.find((o) => o.id === id) : undefined) ?? t('agents.assignment.unknownOperator')) : [];
   const restartRunner = async () => {
     if (!selected) return;
     setError(null);
@@ -2613,7 +2676,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           .finally(() => setPoolGateBusy(false));
                       }}
                       onGoToAssignment={() => {
-                        document.querySelector('[data-testid="agent-assignment-section"]')
+                        document.querySelector(`[data-testid="${devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
                           ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                         setAssignmentFlash(true);
                         window.setTimeout(() => setAssignmentFlash(false), 1600);
@@ -2705,6 +2768,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       isAdmin,
                       myId,
                       disabled: busy || assigning,
+                      others: otherDevices,
+                      agentName: selected.displayName || selected.handle,
+                      onListed: setDevicesListed,
+                      onMakeBase: assignTo,
+                      onUnassign: unassign,
+                      flash: devicesListed && assignmentFlash,
                     } : undefined}
                   />
                 )}
@@ -2797,8 +2866,9 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   서버에 배정을 쓰면 그 오퍼레이터가 러너를 띄운다. 러너 실행·중지 절 바로 뒤에
                   두는 이유: 그 절의 '실행'이 실제로 무엇을 켜는지가 이 배정으로 정해진다. */}
               {selected && (isAdmin || isOwner) && (
-                <div data-testid="agent-assignment-section" data-flash={assignmentFlash || undefined}
-                  className={`rounded-row border p-3 transition-shadow ${assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
+                <div data-testid="agent-assignment-section" data-flash={(!devicesListed && assignmentFlash) || undefined}
+                  className={devicesListed && !hasOperatorLocalSurface() ? '' : `rounded-row border p-3 transition-shadow ${!devicesListed && assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
+                  {!devicesListed && (<>
                   <div className="text-meta font-medium text-fg-muted">{t('agents.assignment.heading')}</div>
                   <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-current">
                     {(() => {
@@ -2811,6 +2881,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         : t('agents.assignment.current', { name });
                     })()}
                   </p>
+                  {otherDevices.length > 0 && (
+                    <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-also">
+                      {t('agents.assignment.alsoOn', { devices: otherDevices.join(' · ') })}
+                    </p>
+                  )}
                   {/* 오퍼레이터가 배정을 거절한 사유(스펙 §7·§6). 서버 메모리의 사실이라 러너가 뜨면 사라진다 —
                       이것이 없으면 사람은 "배정했는데 왜 안 뜨나"를 오퍼레이터 로그에서 찾아야 한다. */}
                   {selected.runnerRefusal && (
@@ -2836,36 +2911,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         onChange={(e) => {
                           const operatorId = e.target.value;
                           if (!operatorId || operatorId === selected.assignment?.operatorId) return;
-                          setError(null);
-                          setAssigning(true);
-                          // controller 는 **여기서 한 번** 잡는다 — 응답을 기다리는 사이 커뮤니티를 바꾸면
-                          // 늦게 다시 부른 `getController()` 는 다른 커뮤니티의 주소를 명령에 찍는다.
-                          const controller = getController();
-                          const baseUrl = controller.api?.baseUrl ?? null;
-                          const agentId = selected.id;
-                          void controller.assignAgent(agentId, operatorId)
-                            .then((assignment) => {
-                              // 응답의 배정을 **그대로** 앉힌다 — 목록을 다시 읽지 않아도 방금 고른
-                              // 것이 화면에 선다(`requestStop` 과 같은 규율).
-                              const updated = { ...selected, assignment };
-                              setSelected(updated);
-                              setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                            })
-                            .catch((err: unknown) => {
-                              if (err instanceof ApiError && err.code === 'not_capable') {
-                                // 앱이 없는 기기(리눅스 서버 등)는 로컬 목록을 CLI 로만 채운다 — 그대로 칠 수 있는
-                                // 명령을 문장 아래 칸에 따로 보인다. 주소를 모르면 칸을 뺀다: 자리표시 글자(`<url>`)가
-                                // 든 명령은 붙여 넣는 순간 셸이 리다이렉트로 읽는다.
-                                const text = t('agents.assignment.notCapable');
-                                setError(text);
-                                setErrorCommand(baseUrl
-                                  ? { forError: text, command: t('agents.assignment.notCapableCmd', { id: agentId, baseUrl }) }
-                                  : null);
-                                return;
-                              }
-                              setError(t('agents.assignment.failed', { reason: errorText(err, t) }));
-                            })
-                            .finally(() => setAssigning(false));
+                          void assignTo(operatorId);
                         }}
                       >
                         <option value="">{t('agents.assignment.pick')}</option>
@@ -2880,30 +2926,34 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <button
                           className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
                           disabled={assigning || busy}
-                          onClick={() => {
-                            setError(null);
-                            setAssigning(true);
-                            void getController().unassignAgent(selected.id)
-                              .then(() => {
-                                const updated = { ...selected, assignment: null };
-                                setSelected(updated);
-                                setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                              })
-                              .catch((err: unknown) => setError(
-                                t('agents.assignment.failed', { reason: errorText(err, t) }),
-                              ))
-                              .finally(() => setAssigning(false));
-                          }}
+                          onClick={() => setClearingBase({ agentId: selected.id, error: null })}
                         >
-                          {t('agents.assignment.unassign')}
+                          {t('agents.devices.clearBase')}
                         </button>
                       )}
                     </div>
                   )}
+                  {/* 이 고르개는 더한 기기 목록을 못 읽을 때 선다 — 없다고 단정하지 않고 늘 묻는다(서버가 더한 기기도 함께 지운다). */}
+                  {clearingBase?.agentId === selected.id && (
+                    <ConfirmDialog
+                      title={t('agents.devices.clearBaseTitle')}
+                      detail={t('agents.devices.clearBaseDetailUnknown')}
+                      detailKind="note"
+                      confirmLabel={t('agents.devices.clearBase')}
+                      cancelLabel={t('agents.devices.addCancel')}
+                      danger
+                      busy={assigning}
+                      error={clearingBase.error}
+                      onConfirm={() => void unassign().then((failed) =>
+                        setClearingBase((prev) => (prev?.agentId === selected.id ? (failed ? { ...prev, error: failed } : null) : prev)))}
+                      onCancel={() => setClearingBase(null)}
+                    />
+                  )}
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
+                  </>)}
                   {/* 「추가로 돌릴 기기」(MO6)는 실행 탭의 실행 줄 목록 안으로 옮겼다(RT6) — 기기를 더할 때 그 기기에서 쓸 줄을 함께 고른다. */}
                   {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
-                  <LocalOperatorRow agentId={selected.id} disabled={busy} />
+                  <LocalOperatorRow agentId={selected.id} disabled={busy} listed={devicesListed} />
                 </div>
               )}
 
