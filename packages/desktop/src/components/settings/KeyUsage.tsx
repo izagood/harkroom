@@ -159,7 +159,7 @@ export function KeyUsageCard({ testId, title, tags, sub, row, loading, now, user
               <span className="block font-medium text-fg"><span aria-hidden="true">? </span>{t('keyUsage.missed', { count: missed })}</span>{t('keyUsage.missedNote')}
             </div>
           )}
-          {users.length > 0 && <p className="border-t border-border py-2 pl-10 pr-3.5 text-meta text-fg-muted [overflow-wrap:anywhere]">{t('aiKeys.usedBy', { names: users.join(', ') })}</p>}
+          {users.length > 0 && <p className="border-t border-border py-2 pl-10 pr-3.5 text-meta text-fg-muted [overflow-wrap:anywhere]">{t('keyUsage.agents', { names: users.join(', ') })}</p>}
           {deleted && <p className="break-keep border-t border-border py-2 pl-10 pr-3.5 text-meta text-fg-muted">{t('keyUsage.deletedNote')}</p>}
         </div>
       )}
