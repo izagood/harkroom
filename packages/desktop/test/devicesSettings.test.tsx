@@ -130,6 +130,24 @@ describe('기기 목록', () => {
     expect(screen.getByTestId('operator-hostname-op-1').textContent).toBe('host-1');
   });
 
+  it('지우기 창은 서버 로그인 상태를 못 읽어도 다시 로그인할 수 있다고 말하고, 그 기능이 없는 서버면 말하지 않는다', async () => {
+    const ask = async (mcpLogins: () => Promise<unknown>) => {
+      cleanup();
+      Object.assign(fakeController([op('op-1', 'mine')]).api, { mcpLogins });
+      render(<DevicesSettings />);
+      await menu('op-1', '지우기');
+      return screen.findByRole('dialog');
+    };
+    const view = { logins: [{ provider: 'slack', state: 'ok', connectedAt: '2026-09-21T00:00:00Z', refreshedAt: null, refreshExpiresAt: null }], uses: ['slack'], cleared: [], revokes: [] };
+    const known = await ask(async () => view);
+    expect(known.textContent).toContain('이 기기에 줬을 수 있는 slack 토큰도 취소를 요청한다');
+    expect(known.textContent).toContain('그 도구의 설정에서 직접 끊는다');
+    const unknown = await ask(async () => { throw new Error('down'); });
+    await waitFor(() => expect(unknown.textContent).toContain('slack·jira에 다시 로그인해야 할 수 있다'));
+    const none = await ask(async () => { throw new ApiError(404, 'unknown', 'HTTP 404'); });
+    expect(none.textContent).not.toContain('slack');
+  });
+
   it('지우기는 확인을 거쳐 닿고 목록을 다시 읽는다 — 그만두면 아무 일도 없다', async () => {
     const c = fakeController([op('op-1', 'old-host', { label: '옛 기기' })]);
     render(<DevicesSettings />);

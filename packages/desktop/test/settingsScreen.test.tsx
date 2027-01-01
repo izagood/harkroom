@@ -18,10 +18,10 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 /** 무엇을 물어도 답이 오지 않는 컨트롤러 — 어느 섹션이든 「읽는 중」으로 선다. */
-function silentController(): Controller {
+function silentController(answers: object = {}): Controller {
   const never = () => new Promise(() => undefined);
   const deaf = (extra: object = {}) => new Proxy(extra, { get: (t, k) => (k in t ? (t as Record<PropertyKey, unknown>)[k] : k === 'then' ? undefined : never) });
-  return deaf({ api: deaf({ onAccessChange: () => () => undefined }) }) as unknown as Controller;
+  return deaf({ ...answers, api: deaf({ onAccessChange: () => () => undefined }) }) as unknown as Controller;
 }
 
 describe('SettingsScreen', () => {
@@ -107,9 +107,10 @@ describe('SettingsScreen', () => {
    * **목차의 모든 줄이 제 화면을 연다**(설정 10판에서 묶음을 다시 짰다). 줄은 남았는데 렌더 분기가 빠지면
    * 본문이 빈다 — 누른 줄마다 같은 이름의 제목이 정확히 하나 서는지 본다.
    */
-  it('목차의 모든 줄이 같은 이름의 화면을 연다', () => {
-    setController(silentController());
+  it('목차의 모든 줄이 같은 이름의 화면을 연다', async () => {
+    setController(silentController({ settingDelegates: async () => ({ enabled: true, delegates: [] }) }));
     render(<SettingsScreen onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);
+    await screen.findByTestId('settings-nav-setting-changes');
     for (const id of SETTINGS_GROUPS.flatMap((g) => g.items.map((i) => i.id))) {
       const nav = screen.getByTestId(`settings-nav-${id}`);
       fireEvent.click(nav);
@@ -198,7 +199,7 @@ describe('SettingsScreen', () => {
   });
 
   /** 앱의 다른 자리(카드·배너·메뉴·딥링크)가 부르는 섹션 id 전부. 하나라도 목차에서 빠지면 프로필이 대신 열린다. */
-  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'shared-instructions', 'profile'] as const)(
+  it.each(['agents', 'secrets', 'claude-accounts', 'operators', 'communities', 'integrations', 'skills', 'setting-changes', 'shared-instructions', 'profile'] as const)(
     '다른 곳에서 %s 로 바로 열 수 있다', (id) => {
       setController(silentController());
       render(<SettingsScreen initialSection={id} onBack={vi.fn()} onSignOut={vi.fn()} onCommunitiesEmpty={vi.fn()} />);

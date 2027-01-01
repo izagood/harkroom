@@ -70,8 +70,12 @@ export function SwitchRow({ label, suffix, note, describedBy = [], checked, disa
  * 몇 개 중 하나. 고른 칸은 **✓ 와 테두리**로도 갈린다 — 색만으로 말하지 않는다.
  * 라디오 묶음이라 Tab 은 고른 칸 하나에만 서고, 화살표로 옮기면 바로 골라진다.
  */
-export function ChoiceSeg<T extends string | number>({ label, describedBy, value, options, onChange }: {
+export function ChoiceSeg<T extends string | number>({ label, describedBy, value, options, dense = false, disabled = false, onChange }: {
   label: string; describedBy?: string; value: T;
+  /** 칸이 많은 묶음 — 옆 여백을 줄여 한 줄에 들어가게 한다. */
+  dense?: boolean;
+  /** 저장하는 동안 — 초점은 남기고 고르기만 막는다. */
+  disabled?: boolean;
   options: { value: T; label: string; ariaLabel?: string }[];
   onChange(next: T): void;
 }) {
@@ -80,6 +84,7 @@ export function ChoiceSeg<T extends string | number>({ label, describedBy, value
     const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
     if (!step) return;
     e.preventDefault();
+    if (disabled) return;
     const next = (Math.max(at, 0) + step + options.length) % options.length;
     onChange(options[next]!.value);
     e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
@@ -95,12 +100,13 @@ export function ChoiceSeg<T extends string | number>({ label, describedBy, value
             type="button"
             role="radio"
             aria-checked={on}
+            aria-disabled={disabled || undefined}
             aria-label={o.ariaLabel}
             tabIndex={on || (at < 0 && i === 0) ? 0 : -1}
-            className={`flex-auto whitespace-nowrap px-3.5 py-1.5 ${on
+            className={`flex-auto whitespace-nowrap ${dense ? 'px-2.5' : 'px-3.5'} py-1.5 ${on
               ? 'bg-state-active-surface font-semibold text-fg ring-2 ring-inset ring-state-active'
-              : 'bg-surface-raised text-fg hover:bg-surface-hover'}`}
-            onClick={() => onChange(o.value)}
+              : 'bg-surface-raised text-fg hover:bg-surface-hover'}${disabled ? ' cursor-default opacity-60' : ''}`}
+            onClick={() => { if (!disabled) onChange(o.value); }}
           >
             {on && <span aria-hidden="true" className="text-state-active">✓ </span>}
             {o.label}

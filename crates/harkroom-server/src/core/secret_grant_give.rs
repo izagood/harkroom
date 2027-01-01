@@ -3,7 +3,7 @@
 //! - 판정 순서는 TS 와 같다: `requireAccount`(401) → 사람만(403 `forbidden`) → 로그인 세션만(403 `session_required`) → 경로 id(400) → 소유자·admin 아니면 404 →
 //!   소유자만 403 `owner_only` → 본문(400 `bad_request`) → 만료 409 `secret_expired` → 에이전트 없음 404 →
 //!   내 에이전트가 아님 403 `not_own_agent` → 채널 없음 404 → `operator: current` 인데 배정 없음 409 `not_assigned` →
-//!   upsert → 감사 `secret.grant.given` → 200 `{grantId, operatorId}`.
+//!   이 비밀의 멈춘 부여가 이 에이전트에 있음 409 `grant_suspended`(TS 에 없던 판정 — 푸는 길은 다시 승인뿐이다) → upsert → 감사 `secret.grant.given` → 200 `{grantId, operatorId}`.
 //! - 판정 읽기는 읽기 풀, upsert·감사는 쓰기 풀. 권한은 [`SECRET_GRANT_GIVE_PRIVILEGES`] — 없으면 TS 에 남는다.
 //! - 다시 승인 `POST /secrets/:id/grants/:grantId/reapprove`([`reapprove`])도 여기서 맡는다 — 같은 상태·같은 권한 묶음.
 use crate::auth::{Account, Auth, RequireAccount};
@@ -73,7 +73,8 @@ const UPSERT_SQL: &str = "insert into secret_grant (secret_id, agent_id, channel
        values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid) \
        on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
        do update set operator_id = excluded.operator_id, granted_by = excluded.granted_by, \
-                     granted_at = now(), suspended_at = null, suspend_reason = null \
+                     granted_at = now() \
+       where secret_grant.suspended_at is null \
        returning id::text";
 
 #[derive(Debug, PartialEq)]
@@ -215,7 +216,10 @@ pub async fn give(
         g.device.clone()
     };
     // MO4 — 기기를 고르면 그 기기가 이 에이전트에 열리는지 쓰기 문장 안에서 다시 읽는다. 없는·회수된·허용 안 된 기기는 같은 409.
-    let sql = if g.device.is_some() {
+    // 줄에서 정하면 배정 기기도 에이전트가 도는 기기가 아닐 수 있어, 기기에 묶는 부여는 모두 다시 읽는다.
+    let sql = if bound.is_some() && super::run_device::on() {
+        super::secret_device::GIVE_ON_DEVICE_LINES_SQL
+    } else if g.device.is_some() {
         super::secret_device::GIVE_ON_DEVICE_SQL
     } else {
         UPSERT_SQL
@@ -223,6 +227,9 @@ pub async fn give(
     let written = async {
         let mut tx = st.write.begin().await?;
         super::grant_keep::lock(&mut tx, &g.agent_id).await?;
+        if super::grant_keep::paused(&mut tx, &id, &g.agent_id).await? {
+            return Ok(Err(paused()));
+        }
         let grant: Option<String> = sqlx::query_scalar(sql)
             .bind(&id)
             .bind(&g.agent_id)
@@ -231,13 +238,18 @@ pub async fn give(
             .bind(&me.id)
             .fetch_optional(&mut *tx)
             .await?;
+        // 0줄 — 그 사이 멈췄거나, 고른 기기가 이 에이전트에 열리지 않는다.
+        if grant.is_none() && super::grant_keep::paused(&mut tx, &id, &g.agent_id).await? {
+            return Ok(Err(paused()));
+        }
         tx.commit().await?;
-        Ok::<_, sqlx::Error>(grant)
+        Ok::<_, sqlx::Error>(Ok(grant))
     }
     .await;
     let grant_id: String = match written {
-        Ok(Some(v)) => v,
-        Ok(None) => {
+        Ok(Ok(Some(v))) => v,
+        Ok(Err(refused)) => return refused,
+        Ok(Ok(None)) => {
             return json_err(
                 StatusCode::CONFLICT,
                 "operator_not_allowed",
@@ -290,16 +302,30 @@ const RE_CHANGED_SQL: &str = concat!(
     ")"
 );
 const RE_UPDATE_SQL: &str = concat!(
-    "update secret_grant g set operator_id = $3::uuid, granted_by = $4::uuid, granted_at = now(), \
+    "update secret_grant g set granted_by = $4::uuid, granted_at = now(), \
        suspended_at = null, suspend_reason = null \
       where g.id = $1::uuid and g.secret_id = $2::uuid and g.suspended_at is not null \
         and exists (select 1 from account a join agent_config c on c.account_id = a.id \
                      where a.id = g.agent_id and a.deleted_at is null and a.disabled_at is null and c.owner_account_id = $4::uuid) \
         and not exists (select 1 from secret x where x.id = g.secret_id and x.expires_at <= now()) \
-        and ($3::uuid is null or exists (select 1 from agent_assignment asg where asg.agent_id = g.agent_id and asg.operator_id = $3::uuid)) \
+        and g.operator_id is not distinct from $3::uuid \
         and not exists (",
     re_newer!("$5"),
     ")"
+);
+
+/// 부여의 기기(`$2`)에서 그 에이전트(`$1`)가 돌 수 있나 — 기기 고르기([`device_pick_on`])가 꺼져 있으면 배정된 기기뿐이다.
+const RE_DEVICE_ASSIGNED_SQL: &str = "select exists (select 1 from agent_assignment asg \
+      where asg.agent_id = $1::uuid and asg.operator_id = $2::uuid)";
+/// [`RE_DEVICE_ASSIGNED_SQL`] 의 기기 고르기 켬 판 — 기기를 골라 줄 때와 같은 조건이다.
+const RE_DEVICE_SQL: &str = concat!(
+    "select ",
+    super::secret_device::bound_ok_sql!("$1::uuid", "$2::uuid")
+);
+/// [`RE_DEVICE_SQL`] 의 줄 판.
+const RE_DEVICE_LINES_SQL: &str = concat!(
+    "select ",
+    super::run_device::runs_on_sql!("a.id = $1::uuid", "$2::uuid")
 );
 
 /// zod `{ seenChangedAt: datetime({offset:true}).nullable() }.strict()` — 본문이 없으면 `{}`(→ 거절).
@@ -327,10 +353,17 @@ fn conflict(code: &str, msg: &str) -> Response {
     json_err(StatusCode::CONFLICT, code, msg)
 }
 
+/// 멈춘 부여에 온 주기 — [`reapprove`] 로 보낸다.
+fn paused() -> Response {
+    use super::grant_keep::{PAUSED_CODE, PAUSED_MESSAGE};
+    conflict(PAUSED_CODE, PAUSED_MESSAGE)
+}
+
 /// `POST /secrets/:id/grants/:grantId/reapprove` — 정지된 부여를 소유자가 다시 승인한다(TS 같은 줄).
+/// 부여의 기기는 바꾸지 않는다 — 다른 기기에 주려면 거두고 다시 준다.
 /// 순서: 401 → 로그인 세션만 403 `session_required` → 사람·불러오기(`load`) → 소유자만 403 `owner_only` → grantId uuid 아니면 404 → 본문 400 →
 /// 없거나 지운 에이전트 404 → 정지 아님 409 → 만료 409 → 내 에이전트 아님 403 → 꺼짐 409 → 배정 없음 409 →
-/// 본 뒤 바뀜 409 `changed_since` → 조건부 갱신 0 줄이면 409 `state_changed` → 감사 `secret.grant.reapproved` → 200.
+/// 본 뒤 바뀜 409 `changed_since` → 부여의 기기에서 에이전트가 돌 수 없음 409 `operator_not_allowed` → 조건부 갱신 0 줄이면 409 `state_changed` → 감사 `secret.grant.reapproved` → 200.
 pub async fn reapprove(
     State(st): State<Arc<SecretsReadState>>,
     Path((id, grant_id)): Path<(String, String)>,
@@ -433,14 +466,13 @@ pub async fn reapprove(
         Ok(None) => {}
         Err(e) => return internal(e),
     }
-    let bound = operator_id.is_some();
-    if bound && assigned.is_none() {
+    if operator_id.is_some() && assigned.is_none() && !device_pick_on() && !super::run_device::on()
+    {
         return conflict(
             "not_assigned",
-            "the agent is not assigned to an operator; assign it first or grant again with operator: \"any\"",
+            "the agent is not assigned to an operator; assign it first, or revoke this grant and grant again with operator: \"any\"",
         );
     }
-    let bound_operator = if bound { assigned } else { None };
     match sqlx::query(RE_CHANGED_SQL)
         .bind(&grant_id)
         .bind(&seen)
@@ -460,21 +492,44 @@ pub async fn reapprove(
     let written = async {
         let mut tx = st.write.begin().await?;
         super::grant_keep::lock(&mut tx, &agent_id).await?;
+        if let Some(device) = &operator_id {
+            let sql = if super::run_device::on() {
+                RE_DEVICE_LINES_SQL
+            } else if device_pick_on() {
+                RE_DEVICE_SQL
+            } else {
+                RE_DEVICE_ASSIGNED_SQL
+            };
+            let runs: bool = sqlx::query_scalar(sql)
+                .bind(&agent_id)
+                .bind(device)
+                .fetch_one(&mut *tx)
+                .await?;
+            if !runs {
+                return Ok(None);
+            }
+        }
         let n = sqlx::query(RE_UPDATE_SQL)
             .bind(&grant_id)
             .bind(&id)
-            .bind(&bound_operator)
+            .bind(&operator_id)
             .bind(&me.id)
             .bind(&seen)
             .execute(&mut *tx)
             .await?
             .rows_affected();
         tx.commit().await?;
-        Ok::<_, sqlx::Error>(n)
+        Ok::<_, sqlx::Error>(Some(n))
     }
     .await;
     let n = match written {
-        Ok(n) => n,
+        Ok(Some(n)) => n,
+        Ok(None) => {
+            return conflict(
+                "operator_not_allowed",
+                "the agent no longer runs on the device of this grant; revoke the grant and give it again",
+            );
+        }
         Err(e) => return internal(e),
     };
     if n == 0 {
@@ -494,13 +549,13 @@ pub async fn reapprove(
             ip: ip.as_deref(),
             detail: json!({
                 "name": s.name, "grantId": grant_id, "agentId": agent_id, "channelId": channel_id,
-                "operatorId": bound_operator, "previousOperatorId": operator_id,
+                "operatorId": operator_id, "previousOperatorId": operator_id,
                 "suspendReason": suspend_reason, "suspendedAt": suspended_at,
             }),
         },
     )
     .await;
-    json_ok(json!({ "grantId": grant_id, "operatorId": bound_operator }).to_string())
+    json_ok(json!({ "grantId": grant_id, "operatorId": operator_id }).to_string())
 }
 
 pub fn routes(
@@ -595,6 +650,8 @@ mod tests {
             RE_DISABLED_SQL,
             RE_CHANGED_SQL,
             RE_UPDATE_SQL,
+            RE_DEVICE_ASSIGNED_SQL,
+            RE_DEVICE_SQL,
         ] {
             assert!(!q.contains("sealed"), "{q}");
         }
@@ -625,6 +682,16 @@ mod tests {
         assert!(RE_UPDATE_SQL.contains("a.disabled_at is null"));
         assert!(RE_UPDATE_SQL.contains("g.suspended_at is not null"));
         assert!(!RE_UPDATE_SQL.contains("$6"));
+        assert!(!RE_UPDATE_SQL.contains("set operator_id"));
+        assert!(RE_UPDATE_SQL.contains("g.operator_id is not distinct from $3::uuid"));
+    }
+
+    #[test]
+    fn giving_never_revives_a_paused_grant() {
+        for q in [UPSERT_SQL, super::super::secret_device::GIVE_ON_DEVICE_SQL] {
+            assert!(!q.contains("suspended_at = null"), "{q}");
+            assert!(q.contains("where secret_grant.suspended_at is null"), "{q}");
+        }
     }
 
     #[test]

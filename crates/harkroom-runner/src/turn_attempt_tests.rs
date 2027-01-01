@@ -65,6 +65,7 @@ fn turn() -> OpenTurn {
         turn_id: "t1".into(),
         cause: Some("m1".into()),
         keys: issue_turn_keys(),
+        workspace: None,
     }
 }
 
@@ -306,6 +307,7 @@ fn turn_files(root: &std::path::Path) -> (crate::turn_mcp_plan::TurnFiles, std::
         mcp_config_path: f.clone(),
         opencode_turn_config: None,
         owned_turn_config: None,
+        lane_shell_env: None,
     };
     (crate::turn_mcp_plan::TurnFiles::of(&plan, root, "t1"), f)
 }
@@ -453,4 +455,41 @@ fn lease_needles_checked_tells_missing_from_unreadable() {
     std::os::unix::fs::symlink(d.join("K"), l.join("K")).unwrap();
     assert_eq!(lease_needles_checked(&l), Err(LeaseUnreadable));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 키의 추가 설정에서 비밀로 본 값은 임대 폴더에 없어도 기록·통지에서 가려지고, 보통 설정값은 그대로 보인다.
+#[test]
+fn extra_setting_values_are_masked_in_records_and_notices() {
+    let root = std::env::temp_dir().join(format!("hk-attempt-extra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let lane: BTreeMap<String, String> = [
+        ("MY_TOKEN", "opaque-value-1"),
+        ("DB_PASSWORD", "hunter2-hunter2"),
+        ("AWS_REGION", "us-east-1"),
+        ("DEBUG", "true"),
+        ("LEVEL", "1"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .into();
+    let secrets = TurnSecrets::build("", &[], None)
+        .with_values(&crate::secret_mask::lane_secret_values(&lane));
+    let plain = "region=us-east-1 debug=true level=1";
+    let printed = format!("opaque-value-1 hunter2-hunter2 {plain}");
+    let t = root.join("sid.jsonl");
+    std::fs::write(&t, &printed).unwrap();
+    scrub_after_run(
+        "k",
+        AgentHarness::ClaudeCode,
+        Some(&t),
+        Some("sid"),
+        &secrets,
+    );
+    let masked = format!("*** *** {plain}");
+    assert_eq!(std::fs::read_to_string(&t).unwrap(), masked);
+    // 실패 인용·통지도 같은 목록을 쓴다.
+    let notice = secrets.notice_secrets().guard_body(&printed).unwrap();
+    assert!(!notice.contains("opaque-value-1") && !notice.contains("hunter2"));
+    assert!(notice.contains(plain), "{notice}");
+    let _ = std::fs::remove_dir_all(&root);
 }

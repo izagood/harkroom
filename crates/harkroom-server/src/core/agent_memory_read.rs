@@ -412,7 +412,9 @@ async fn bg_state(read: &PgPool, id: &str) -> Result<(bool, Vec<&'static str>), 
     for k in BG_KINDS {
         let st: Vec<String> = sqlx::query_scalar(
             "select status from bg_job where account_id = $1::uuid and kind = $2 \
-               and status in ('done', 'failed', 'skipped') order by created_at desc limit $3",
+               and status in ('done', 'failed', 'skipped') \
+               and not exists (select 1 from bg_job r where r.retry_of = bg_job.id) \
+               order by created_at desc limit $3",
         )
         .bind(id)
         .bind(k)

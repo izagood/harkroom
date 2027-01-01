@@ -91,7 +91,7 @@ fn stale_returns_old_then_swaps_in_background() {
     t.fetch_add(5000, Ordering::SeqCst);
     let stale = CacheOpts {
         stale: true,
-        force: false,
+        ..Default::default()
     };
     assert_eq!(c.get("a", counting(&n, 2.0), stale).fetched_at_ms, 1.0);
     for _ in 0..200 {
@@ -114,7 +114,7 @@ fn stale_without_old_value_waits() {
     let n = Arc::new(AtomicUsize::new(0));
     let stale = CacheOpts {
         stale: true,
-        force: false,
+        ..Default::default()
     };
     assert_eq!(c.get("a", counting(&n, 4.0), stale).fetched_at_ms, 4.0);
 }
@@ -126,8 +126,8 @@ fn force_skips_ttl_and_caches_result() {
     let n = Arc::new(AtomicUsize::new(0));
     c.get("a", counting(&n, 1.0), CacheOpts::default());
     let force = CacheOpts {
-        stale: false,
         force: true,
+        ..Default::default()
     };
     assert_eq!(c.get("a", counting(&n, 2.0), force).fetched_at_ms, 2.0);
     assert_eq!(
@@ -148,7 +148,7 @@ fn forget_drops_and_late_revalidate_does_not_resurrect() {
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let stale = CacheOpts {
         stale: true,
-        force: false,
+        ..Default::default()
     };
     assert_eq!(
         c.get(
@@ -223,4 +223,55 @@ fn panic_in_load_drops_entry() {
             .fetched_at_ms,
         5.0
     );
+}
+
+/// 새로고침 — 1분 안에 잰 값과 재는 중인 값에는 붙고, 그보다 오래됐으면 TTL 안이어도 새로 잰다.
+#[test]
+fn within_skips_recent_values_and_joins_a_running_one() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let c2 = clock.clone();
+    let c = UsageCache::new(120_000.0, move || c2.load(Ordering::SeqCst) as f64);
+    let n = Arc::new(AtomicUsize::new(0));
+    let fresh = CacheOpts {
+        within_ms: Some(60_000.0),
+        ..Default::default()
+    };
+    c.get("a", counting(&n, 1.0), CacheOpts::default());
+    clock.fetch_add(59_000, Ordering::SeqCst);
+    c.get("a", counting(&n, 2.0), fresh);
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+    clock.fetch_add(1_000, Ordering::SeqCst);
+    c.get("a", counting(&n, 3.0), CacheOpts::default());
+    assert_eq!(n.load(Ordering::SeqCst), 1, "평소 물음은 2분을 지킨다");
+    c.get("a", counting(&n, 4.0), fresh);
+    assert_eq!(n.load(Ordering::SeqCst), 2);
+
+    // 오래 걸리는 재기 — 시작한 지 1분이 넘었어도 하나 더 띄우지 않는다.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (up, started) = std::sync::mpsc::channel::<()>();
+    let slow = {
+        let c = c.clone();
+        std::thread::spawn(move || {
+            c.get(
+                "b",
+                move || {
+                    up.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Measured::failed(7.0, "slow")
+                },
+                CacheOpts::default(),
+            )
+        })
+    };
+    started.recv().unwrap();
+    clock.fetch_add(70_000, Ordering::SeqCst);
+    let joined = {
+        let (c, n) = (c.clone(), n.clone());
+        std::thread::spawn(move || c.get("b", counting(&n, 5.0), fresh))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    go.send(()).unwrap();
+    slow.join().unwrap();
+    assert_eq!(joined.join().unwrap().error.as_deref(), Some("slow"));
+    assert_eq!(n.load(Ordering::SeqCst), 2);
 }

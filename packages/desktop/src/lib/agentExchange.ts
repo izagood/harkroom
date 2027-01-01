@@ -1,6 +1,6 @@
 import { ASK_TEXT_OPTION_ID, parseSystemI18n,
-  isAskOpen, mentionedIds, mentionScanText, readAskMeta, readDelegationMeta, readFailureMeta, readReportMeta,
-  type MessageRow,
+  isAskOpen, isServerLine, mentionedIds, mentionScanText, readAskMeta, readDelegationMeta, readFailureMeta, readReportMeta, readStuckCard,
+  type AskMeta, type MessageRow,
 } from '@harkroom/shared';
 import type { Slot } from './progressGroup';
 
@@ -192,6 +192,9 @@ export function groupAgentExchanges(
       continue;
     }
 
+    // 서버가 세운 알림 줄은 사람이 읽을 소식이다 — 접지 않고, 누구의 답으로도 세지 않는다.
+    if (isServerLine(m)) { flush(); out.push(slot); continue; }
+
     /**
      * **결과는 언제나 채팅 칸에 선다**(s127 A). 미리보기·사람에게 온 카드·머지 줄·실패는 작업 칸
      * 글이어도 띠에 들지 않는다 — 띠가 그 자리에서 둘로 갈라지고 시간 순서는 그대로다.
@@ -281,6 +284,11 @@ export function groupAgentExchanges(
   return out;
 }
 
+/** 사람에게 온 선택인가 — 사람 아무나 앞이거나, 요청한 사람 계정 앞에 서는 막힘 카드다. */
+function askToPerson(m: MessageRow, ask: AskMeta['ask']): boolean {
+  return ask.to.kind === 'human' || readStuckCard(m.meta) !== null;
+}
+
 /**
  * 이 말이 **사람에게 오는가**. 온다면 에이전트가 쓴 말이라도 접지 않는다 — 사슬의 끝은
  * 언제나 사람이고, 사람에게 온 말이 접힌 줄 뒤로 사라지면 안 된다.
@@ -303,7 +311,7 @@ function addressesHuman(m: MessageRow, isAgent: IsAgent): boolean {
   if (readFailureMeta(m.meta) != null) return true;
   const ask = readAskMeta(m.meta);
   // 답했거나 닫힌 선택은 더 이상 아무도 막지 않는다 — 기록일 뿐이므로 접혀도 된다.
-  if (ask != null && isAskOpen(ask) && ask.to.kind === 'human') return true;
+  if (ask != null && isAskOpen(ask) && askToPerson(m, ask)) return true;
   // 자기 자신을 부른 것은 사람을 부른 것이 아니다(에이전트가 제 handle 을 인용할 수 있다).
   return mentionedIds(mentionScanText(m.body)).some((id) => id !== m.authorId && !isAgent(id));
 }
@@ -551,7 +559,7 @@ export function isResult(m: MessageRow): boolean {
   if (readFailureMeta(m.meta) != null) return true;
   if (isMergeLine(m)) return true;
   const ask = readAskMeta(m.meta);
-  return ask != null && ask.to.kind === 'human';
+  return ask != null && askToPerson(m, ask);
 }
 
 /** 접힌 띠에 붙는 칩 — 안에 든 미리보기·머지·카드 수(0이면 그리지 않는다). */

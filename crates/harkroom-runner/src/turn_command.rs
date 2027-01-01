@@ -14,6 +14,7 @@ use crate::adapter::{
     AgentHarness, MentionPermission, TurnKeyDelivery, readonly_tools_for, turn_key_delivery_of,
     uses_omp_home, uses_pi_home, uses_xdg_home,
 };
+use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
 use crate::pi_home::pi_sessions_dir;
 use crate::turn_env::{ChildEnvError, ChildEnvInput, TurnKeys, child_env, lane_gh_config_dir};
@@ -25,6 +26,7 @@ use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
     claude, codex, omp, opencode, pi, preset_of,
 };
+use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env};
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -427,13 +429,21 @@ pub fn build_turn_command(
         AgentHarness::ClaudeCode => Parts {
             command: claude::COMMAND,
             session: claude::session(sid, o.is_first_turn),
-            always: claude::always_args(o.mode),
+            always: claude::always_args(),
             permission: if mention {
                 claude::permission(p, provider_lane)
             } else {
                 Vec::new()
             },
-            rules: claude::permission_rules(o.mode, p, &rule_args)?,
+            // 읽기 전용·대화형 턴은 권한 조각에 `--settings` 가 없다 — 모드와 상관없이 여기서 한 번 싣는다.
+            rules: with_lane_shell_env(
+                turn_off_plan_plugin(claude::permission_rules(o.mode, p, &rule_args)?)
+                    .map_err(TurnPresetError::from)?,
+                o.provider_env
+                    .and_then(|e| e.get(LANE_SHELL_ENV_FILE))
+                    .map(String::as_str),
+            )
+            .map_err(TurnPresetError::from)?,
             chrome: claude::chrome(o.chrome),
             mcp: claude::mcp(o.mcp_config_path),
             lane: Vec::new(),

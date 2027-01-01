@@ -192,6 +192,19 @@ pub enum Effort {
     ConfigOverride(&'static str),
 }
 
+/// 턴 토큰을 어느 기록에서 읽는가([`crate::turn_tokens`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRecord {
+    /// claude 세션 기록의 assistant 줄 + `<세션 id>/subagents/`.
+    ClaudeTranscript,
+    /// codex rollout 의 `token_usage_record` 줄(하위 세션은 제 rollout 이 따로 있다).
+    CodexRollout,
+    /// opencode·kilo DB 의 `step-finish` 조각.
+    OpencodeStore,
+    /// pi·omp 세션 기록의 `usage` 칸(omp 의 하위 에이전트는 `<기록 이름>/` 아래).
+    PiSession,
+}
+
 /// 화면 계약(정본 `HarnessAdapter.screen`). 정규식은 프로세스 수명 동안 한 번만 만든다.
 pub struct Screen {
     pub ready: &'static Regex,
@@ -220,6 +233,7 @@ pub struct HarnessAdapter {
     pub transcript: Option<TranscriptSource>,
     pub last_said_record: Option<LastSaidRecord>,
     pub turn_end_record: Option<TurnEndRecord>,
+    pub token_record: Option<TokenRecord>,
     pub file_memory_dir_under_config: Option<&'static str>,
     pub account: Option<AccountAxis>,
     pub xdg_app: Option<XdgApp>,
@@ -291,6 +305,7 @@ static CLAUDE_CODE: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     }),
     last_said_record: None,
     turn_end_record: None,
+    token_record: Some(TokenRecord::ClaudeTranscript),
     file_memory_dir_under_config: Some("projects"),
     account: Some(AccountAxis {
         config_dir_env: &["CLAUDE_CONFIG_DIR"],
@@ -337,6 +352,7 @@ static CODEX: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     }),
     last_said_record: Some(LastSaidRecord::CodexRollout),
     turn_end_record: Some(TurnEndRecord::CodexRollout),
+    token_record: Some(TokenRecord::CodexRollout),
     file_memory_dir_under_config: None,
     // C1b — codex 도 계정 축을 돈다(풀 계정마다 격리 홈 `codex-pool-homes/<풀>/<계정>`). 풀 설정이 없으면 축은 `[None]` 이라
     // 지금 길(`active.json` 계정 하나)과 같다.
@@ -383,6 +399,7 @@ fn opencode_like(
         transcript: Some(OPENCODE_CLI),
         last_said_record,
         turn_end_record: None,
+        token_record: Some(TokenRecord::OpencodeStore),
         file_memory_dir_under_config: None,
         // H11c-2 B2 — 계정 폴더(XDG 데이터 뿌리)마다 격리 홈(`opencode-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
         // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
@@ -456,6 +473,7 @@ static PI: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     // 화면 답 추출이 비는 턴(끝말이 코드·경로 줄뿐)도 끝말을 옮긴다 — 세션 기록에서 읽는다.
     last_said_record: Some(LastSaidRecord::PiSession),
     turn_end_record: None,
+    token_record: Some(TokenRecord::PiSession),
     file_memory_dir_under_config: None,
     // H11c-2 B3 — 계정 폴더(`PI_CODING_AGENT_DIR` 뿌리)마다 격리 홈(`pi-pool-homes/<풀>/<계정>`)을 지어 시도마다 바꿔 끼운다.
     // 실제로 풀을 돌리는 것은 등록부 `pool_turns` 까지 켜졌을 때다([`own_pool_axis`], C s144).
@@ -500,6 +518,7 @@ static OMP: LazyLock<HarnessAdapter> = LazyLock::new(|| HarnessAdapter {
     transcript: None,
     last_said_record: None,
     turn_end_record: Some(TurnEndRecord::OmpSession),
+    token_record: Some(TokenRecord::PiSession),
     file_memory_dir_under_config: None,
     account: Some(AccountAxis {
         config_dir_env: &["PI_CODING_AGENT_DIR", "HOME"],
@@ -713,6 +732,10 @@ pub fn harness_command(h: AgentHarness) -> Result<&'static str, Unsupported> {
 
 pub fn last_said_record_of(h: AgentHarness) -> Option<LastSaidRecord> {
     adapter(h).and_then(|a| a.last_said_record)
+}
+
+pub fn token_record_of(h: AgentHarness) -> Option<TokenRecord> {
+    adapter(h).and_then(|a| a.token_record)
 }
 
 pub fn turn_end_record_of(h: AgentHarness) -> Option<TurnEndRecord> {

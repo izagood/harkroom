@@ -74,12 +74,7 @@ fn last_api_error_picks_last_and_skips_broken_lines() {
         ],
     );
     let got = read_last_api_error(AgentHarness::ClaudeCode, Some("s1"), dirs(&t.0), None);
-    assert_eq!(
-        got,
-        Some(HarnessApiError {
-            text: "second".into()
-        })
-    );
+    assert_eq!(got, Some("second".into()));
 }
 
 #[test]
@@ -723,4 +718,33 @@ fn skill_use_before_long_record_is_counted() {
     let tail = read_transcript_tail("s1", dirs(&t.0)).unwrap();
     assert!(!tail.contains("deploy"), "꼬리 창에는 그 호출이 없다");
     assert_eq!(read_skill_uses(C, Some("s1"), dirs(&t.0), 0), ["deploy"]);
+}
+
+/// 계정 거절은 기록의 `error` 칸으로 가른다 — 아는 코드만 싣고, 마지막 오류의 글과 코드가 같이 온다.
+#[test]
+fn last_api_error_carries_only_known_credential_codes() {
+    let coded = |at: &str, code: &str| {
+        json!({"isApiErrorMessage": true, "timestamp": at, "error": code,
+            "message": {"content": [{"type": "text", "text": code}]}})
+        .to_string()
+    };
+    for (code, want) in [
+        ("oauth_org_not_allowed", Some("oauth_org_not_allowed")),
+        ("authentication_failed", Some("authentication_failed")),
+        ("rate_limit", None),
+        ("server_error", None),
+    ] {
+        let t = TempDir::new();
+        write_session(
+            &t.0,
+            "s1",
+            &[
+                coded("2026-09-09T10:00:00.000Z", "authentication_failed"),
+                coded("2026-09-09T10:05:00.000Z", code),
+            ],
+        );
+        let got = read_last_api_error(AgentHarness::ClaudeCode, Some("s1"), dirs(&t.0), None)
+            .expect("기록에 오류가 있다");
+        assert_eq!((got.text.as_str(), got.credential_code), (code, want));
+    }
 }

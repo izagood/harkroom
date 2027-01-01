@@ -56,6 +56,21 @@ const mergeOnceMeta = {
   },
 };
 
+describe('막힘 카드', () => {
+  it('받는 사람에게만 선택지를 그리고, 다른 사람에게는 누가 고르는지 적는다', () => {
+    useActiveStore.setState({ me: { id: 'me', kind: 'human' }, accounts: { bob: { handle: 'bob' } } } as never);
+    const show = (accountId: string) => render(<CardUi ui={askTree} origin="server_choice" deps={deps()} fallback={null}
+      message={msg({ meta: { ...askMeta, ask: { ...askMeta.ask, to: { kind: 'account', accountId } }, stuckCard: { stage: 'checks', minutes: 31 } } })} />);
+    const { unmount } = show('me');
+    expect(screen.getAllByTestId('card-choice')).toHaveLength(2);
+    unmount();
+    show('bob');
+    expect(screen.queryByTestId('card-choice')).toBeNull();
+    expect(screen.getByTestId('card-other-picks').textContent).toContain('bob');
+    expect(screen.getByTestId('card-frame').dataset.mine).toBeUndefined();
+  });
+});
+
 describe('agent tier (m.ui)', () => {
   it('GrantButton in m.ui → whole-tree refusal box', () => {
     const ui = tree([
@@ -119,6 +134,21 @@ describe('server tiers', () => {
     render(<CardUi ui={[{ junk: 1 }]} origin="server_choice" message={msg({ meta: askMeta })} deps={deps()} fallback={<p data-testid="old-card">old</p>} />);
     expect(screen.getByTestId('old-card')).toBeTruthy();
     expect(screen.queryByTestId('card-frame')).toBeNull();
+  });
+
+  it('a card with a folder, or a tool card with no 7-day option, is drawn by the app', () => {
+    const line = { cap: 'tool', scope: 'Bash(make test)', limits: { approve_turn: { turn: true } } };
+    const place = { repo: 'acme/web', path: 'packages/api' };
+    const drawn = (meta: Record<string, unknown>) => serverCardUi(msg({ meta: { ...askMeta, ...meta }, uiOrigin: 'server_choice', cardUi: askTree })) !== null;
+    const request = (over: Record<string, unknown>) => drawn({ permissionRequest: { kind: 'tool', line, ...over } });
+    const mirror = (over: Record<string, unknown>) => drawn({ permissionMirror: { rootId: 'r1', neutral: false, kind: 'tool', line, ...over } });
+    expect(request({})).toBe(true);
+    expect(mirror({})).toBe(true);
+    expect(request({ place })).toBe(false);
+    expect(request({ noWeek: 'place_unknown' })).toBe(false);
+    expect(mirror({ place })).toBe(false);
+    expect(mirror({ noWeek: 'moves_folder' })).toBe(false);
+    expect(request({ kind: 'command', line: { ...line, cap: 'command' }, place })).toBe(false);
   });
 
   it('account list fetched only on press', async () => {

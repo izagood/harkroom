@@ -957,6 +957,33 @@ mod tests {
     }
 
     #[test]
+    fn 셸이_다르게_읽을_줄은_읽지_않는다() {
+        for line in [
+            "make test 2>&1\u{2028}",
+            "make test 2>&1 \u{a0}",
+            "make test 2>/dev/null \u{b}",
+            "make test \"2\">&1",
+            "make test ''2>/dev/null",
+            "make test \"\"=x",
+            "kubectl get pods | tail \"2\">&1",
+        ] {
+            assert!(!opens(line), "{line:?}");
+            assert_eq!(
+                longest_approval(line, Os::Mac),
+                Longest::OnceOrTurn,
+                "{line:?}"
+            );
+        }
+        for line in [
+            "make test 2>&1 \t",
+            "make test '2' 2>&1",
+            "make test \"\" 2",
+        ] {
+            assert!(read_line(line, Os::Mac).is_some(), "{line:?}");
+        }
+    }
+
+    #[test]
     fn 못_읽은_줄은_1회_이번_턴까지만() {
         for line in [
             "make test && echo push",

@@ -432,3 +432,34 @@ fn a_constraint_only_skips_its_own_rows() {
         .unwrap();
     assert_eq!(left, 1);
 }
+
+/// 읽기만 하는 연결 — 다른 연결이 쓰는 중이어도 커밋된 줄까지 읽고, 쓰지는 못한다.
+#[test]
+fn read_only_connection_reads_beside_a_writer() {
+    for mode in ["WAL", "DELETE"] {
+        let root = dir(&format!("ro-{mode}"));
+        let db = root.0.join("a.db");
+        let w = Connection::open(&db).unwrap();
+        w.query_row(&format!("PRAGMA journal_mode={mode}"), [], |_| Ok(()))
+            .unwrap();
+        w.execute_batch("CREATE TABLE t (n integer); INSERT INTO t VALUES (1); BEGIN IMMEDIATE; INSERT INTO t VALUES (2);")
+            .unwrap();
+        let count = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+                .unwrap()
+        };
+        let c = open_read_only(&db).unwrap();
+        assert_eq!(count(&c), 1, "{mode}");
+        assert!(c.execute("INSERT INTO t VALUES (3)", []).is_err());
+        drop(c);
+        w.execute_batch("COMMIT").unwrap();
+        drop(w);
+        // 쓰던 쪽이 닫혀 WAL 이 없어도 연다. 읽은 뒤에도 다시 쓸 수 있다.
+        assert_eq!(count(&open_read_only(&db).unwrap()), 2, "{mode}");
+        let again = open(&db).unwrap();
+        again.execute("INSERT INTO t VALUES (3)", []).unwrap();
+        assert_eq!(count(&again), 3, "{mode}");
+        assert!(open_read_only(&root.0.join("none.db")).is_err());
+        assert!(!root.0.join("none.db").exists());
+    }
+}

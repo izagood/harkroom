@@ -24,6 +24,8 @@ const agent = (overrides: Partial<AgentView> = {}): AgentView => ({
 
 function setup(over: Partial<Record<string, unknown>> = {}) {
   const c = {
+    // 로그인을 맡지 않는 서버다 — 없으면 「읽지 못했다」가 된다.
+    api: { mcpLogins: async () => null },
     updateAgent: vi.fn(async (_id: string, patch: Record<string, unknown>) => agent(patch as Partial<AgentView>)),
     addInvoker: vi.fn(async (_id: string, accountId: string) => agent({ invokeScope: 'list', invokers: [accountId] })),
     removeInvoker: vi.fn(async () => agent({ invokeScope: 'list', invokers: [], delegates: [] })),
@@ -191,7 +193,7 @@ const ON_VM = { ...HERE, operatorId: 'op-vm' };
 /** 컨트롤러에 이 커뮤니티 주소와 오퍼레이터 목록을 더한다 — 「이 맥」 판정과 원격 이름의 재료. */
 function setupOps(over: Partial<Record<string, unknown>> = {}) {
   return setup({
-    api: { baseUrl: BASE },
+    api: { baseUrl: BASE, mcpLogins: async () => null },
     operators: vi.fn(async () => [{ id: 'op-vm', ownerAccountId: ME_ID, name: 'dev-vm-01', label: null, createdAt: '', lastSeenAt: null, revokedAt: null, online: true, version: null }]),
     ...over,
   });

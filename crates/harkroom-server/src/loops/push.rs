@@ -59,6 +59,7 @@ pub const PUSH_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_grant", "SELECT"),
     ("secret", "SELECT"),
     ("secret_version", "SELECT"),
+    ("exec_key_link", "SELECT"),
 ];
 
 struct Golden {
@@ -228,6 +229,7 @@ impl LeakGuard {
             };
             secrets.push(LeakSecret::new(LeakHit { id, name }, value));
         }
+        secrets.extend(crate::core::leak_guard::env_secrets(pool, keyring, agent_id).await?);
         Ok(find_in_texts(&secrets, &[body]))
     }
 }
@@ -513,7 +515,7 @@ impl<S: PushSender> PushSweeper<S> {
         }))
     }
 
-    /// TS `safePreview` — 에이전트의 글에 그 에이전트의 비밀 값이 있으면 미리보기를 뺀다.
+    /// TS `safePreview` — 에이전트의 글에 그 에이전트의 비밀 값이 있으면 미리보기를 뺀다. 막힘 카드는 사람이 읽을 것만 싣는다.
     async fn safe_preview(&self, live: &Live) -> sqlx::Result<Option<String>> {
         if live.author_is_agent
             && !self
@@ -524,7 +526,13 @@ impl<S: PushSender> PushSweeper<S> {
         {
             return Ok(None);
         }
-        Ok(Some(live.body.clone()))
+        let text = crate::core::stuck_card::people_text(&live.body).into_owned();
+        // 서버가 대신 쓴 끝 글은 굵은 글씨 표시와 PR 링크 주소를 뗀다.
+        use crate::core::report_post::{END_FAILED_KIND, END_KEY, plain};
+        Ok(Some(match live.meta_kind.as_deref() {
+            Some(END_KEY | END_FAILED_KIND) => plain(&text),
+            _ => text,
+        }))
     }
 
     /// TS `settle` — 기기 하나의 결과 정리.

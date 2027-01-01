@@ -1,4 +1,4 @@
-//! 정의(지시문·하네스·작업 폴더·MCP·Chrome 제어·codex 샌드박스)를 고칠 때의 비밀 허락(`core/grant_keep.rs`)과, 허락을 주고 다시 켜는 두 길의 로그인 확인
+//! 정의(지시문·하네스·작업 폴더·MCP·Chrome 제어·codex 샌드박스·멘션 권한)를 고칠 때의 비밀 허락(`core/grant_keep.rs`)과, 허락을 주고 다시 켜는 두 길의 로그인 확인
 //! (`core/secret_grant_give.rs`)을 라우트와 실제 스키마로 본다. 쓰기는 운영 GRANT 만 가진 역할로 돈다.
 //! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `db-tests` 잡이 넘긴다).
 mod common;
@@ -46,9 +46,10 @@ const ALICE: &[(&str, &str)] = &[("authorization", "Bearer gk-alice")];
 const BOSS: &[(&str, &str)] = &[("authorization", "Bearer gk-boss")];
 const ROBOT: &[(&str, &str)] = &[("authorization", "Bearer gk-robot")];
 
-/// 고치는 네 칸.
-fn edits() -> [(&'static str, Value); 4] {
+/// 고치는 다섯 칸.
+fn edits() -> [(&'static str, Value); 5] {
     [
+        ("mentionPermission", json!("readonly")),
         ("instructions", json!("New text.")),
         ("harness", json!("codex")),
         ("workingDir", json!("/srv/work")),
@@ -65,7 +66,7 @@ fn device_edits() -> [(&'static str, Value, Value); 2] {
     ]
 }
 
-/// 사람이 고칠 수 있는 여섯 칸 — 두 칸은 여는 쪽이다.
+/// 사람이 고칠 수 있는 일곱 칸 — 두 칸은 여는 쪽이다.
 fn all_edits() -> Vec<(&'static str, Value)> {
     let device = device_edits().map(|(field, _, open)| (field, open));
     edits().into_iter().chain(device).collect()
@@ -112,6 +113,15 @@ impl World {
         };
         let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
         let trust = Arc::new(harkroom_server::trust_proxy::TrustProxy::None);
+        let shared = si::routes(
+            si::SharedInstructionsState {
+                write: rw.clone(),
+                trust: trust.clone(),
+            },
+            auth(),
+            cors.clone(),
+        )
+        .router;
         let app = agent_create::routes(
             agent_create::AgentCreateState {
                 pool: pool.clone(),
@@ -137,7 +147,8 @@ impl World {
                 cors,
             )
             .router,
-        );
+        )
+        .merge(shared);
         let base = format!("http://{}", common::serve(app).await);
         let mut ids = vec![];
         for (h, kind, role) in [
@@ -295,11 +306,16 @@ impl World {
 
     /// 이 DB 에서 advisory 잠금을 기다리는 연결이 `n` 개가 될 때까지.
     async fn waiting(&self, n: i64) {
+        self.waiting_for("advisory", n).await;
+    }
+
+    async fn waiting_for(&self, kind: &str, n: i64) {
         for _ in 0..200 {
             let now: i64 = sqlx::query_scalar(
-                "select count(*) from pg_locks where locktype = 'advisory' and not granted \
+                "select count(*) from pg_locks where locktype = $1 and not granted \
                     and database = (select oid from pg_database where datname = current_database())",
             )
+            .bind(kind)
             .fetch_one(&self.pool)
             .await
             .unwrap();
@@ -309,6 +325,49 @@ impl World {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("no {n} waiters");
+    }
+
+    /// 공통 지시문을 받는 에이전트.
+    async fn receiver(&self, handle: &str) -> String {
+        let id = self.agent(handle).await;
+        one(
+            &self.pool,
+            "update agent_config set shared_instructions = true where account_id = $1::uuid returning 'ok'",
+            &[&id],
+        )
+        .await;
+        id
+    }
+
+    /// 공통 지시문을 바꾸는 두 요청 — 새 판 저장과 받기 끄기. 미리보기의 확인 표를 붙인 (경로, 본문).
+    async fn shared_edits(&self, agent: &str, base: i64) -> [(&'static str, Value); 2] {
+        let save = json!({ "body": format!("Shared {base}."), "baseRevision": base });
+        let off =
+            json!({ "receivers": [{ "agentId": agent, "receive": false }], "baseRevision": base });
+        let mut out = [
+            ("/shared-instructions", save),
+            ("/shared-instructions/receivers", off),
+        ];
+        for (_, body) in &mut out {
+            let path = "/shared-instructions/preview";
+            let (s, p) = self.call(Method::POST, path, BOSS, body).await;
+            assert_eq!(s, 200, "{p}");
+            body["token"] = p["token"].clone();
+        }
+        out
+    }
+
+    /// 새 판 하나를 저장하고 그 판 번호를 돌려준다.
+    async fn publish(&self, agent: &str) -> i64 {
+        let base: i64 = sqlx::query_scalar(
+            "select coalesce(max(revision), 0)::bigint from shared_instructions_revision",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let [(path, body), _] = self.shared_edits(agent, base).await;
+        assert_eq!(self.call(Method::PUT, path, BOSS, &body).await.0, 200);
+        base + 1
     }
 }
 
@@ -324,7 +383,7 @@ fn as_operator(robot: &str) -> [(&str, &str); 2] {
     ]
 }
 
-/// 1 — 주인이 고치면 본인 비밀의 허락만 남는다. 여섯 칸 모두, 두 저장 길 모두.
+/// 1 — 주인이 고치면 본인 비밀의 허락만 남는다. 일곱 칸 모두, 두 저장 길 모두.
 #[tokio::test]
 async fn the_owners_edit_keeps_only_their_own_secrets() {
     let Some(w) = World::new(true).await else {
@@ -462,7 +521,7 @@ async fn a_failed_suspension_or_audit_rolls_the_edit_back() {
         return;
     };
     let state = "select concat_ws('|', c.instructions, c.working_dir, c.shared_instructions, \
-           c.chrome_enabled, c.codex_sandbox, \
+           c.mention_permission, c.chrome_enabled, c.codex_sandbox, \
            (select count(*) from agent_mcp_server m where m.agent_id = c.account_id)) \
          from agent_config c where c.account_id = $1::uuid";
     for (i, (table, check)) in [
@@ -483,13 +542,14 @@ async fn a_failed_suspension_or_audit_rolls_the_edit_back() {
         {
             body["instructions"] = json!("New text.");
             body["workingDir"] = json!("/srv/work");
+            body["mentionPermission"] = json!("readonly");
             for (field, _, open) in device_edits() {
                 body[field] = open;
             }
             let bot = w.agent(&format!("gk-e-{i}-{j}")).await;
             let mine = w.grant(&w.alice, &bot).await.1;
             assert_eq!(w.patch(&bot, BOSS, &body).await.0, 500, "{table} {body}");
-            assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|f|0");
+            assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|auto|f|0");
             assert!(w.live(&mine).await);
         }
         run(
@@ -667,9 +727,7 @@ async fn only_the_secret_owners_session_grants_and_reapproves() {
     }
     assert_eq!(w.reapprove(&mine, ALICE, Some(&seen)).await.0, 200);
     assert!(w.live(&mine.1).await);
-    let by_boss = json!({ "instructions": "Admin again." });
-    assert_eq!(w.patch(&bot, BOSS, &by_boss).await.0, 200);
-    assert!(!w.live(&mine.1).await);
+    // 살아 있는 허락은 다시 줄 수 있다.
     assert_eq!(w.call(Method::PUT, &put, ALICE, &give).await.0, 200);
     assert!(w.live(&mine.1).await);
 }
@@ -758,5 +816,305 @@ async fn chrome_and_codex_sandbox_compare_after_the_lock() {
         let (r, ()) = tokio::join!(w.patch(&bot, BOSS, &body), release);
         assert_eq!((r.0, &r.1[field]), (200, &closed));
         assert!(!w.live(&mine).await, "{field}");
+    }
+}
+
+/// 12 — 멘션 권한도 같은 규칙이다. 넓히든 좁히든 같고, 같은 값이면 누가 저장해도 멈추지 않는다. 앞에 선 저장 뒤의 값과 견준다.
+#[tokio::test]
+async fn mention_permission_follows_the_same_rule() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    let op = as_operator(&w.robot);
+    for (d, (from, to)) in [("auto", "readonly"), ("readonly", "auto")]
+        .into_iter()
+        .enumerate()
+    {
+        for (n, who) in [
+            ("alice", ALICE),
+            ("boss", BOSS),
+            ("robot", ROBOT),
+            ("op", &op[..]),
+        ] {
+            let bot = w.agent(&format!("gk-l-{d}-{n}")).await;
+            let body = json!({ "mentionPermission": from });
+            assert_eq!(w.patch(&bot, ALICE, &body).await.0, 200);
+            let mine = w.grant(&w.alice, &bot).await.1;
+            let theirs = w.grant(&w.boss, &bot).await.1;
+            assert_eq!(w.patch(&bot, who, &body).await.0, 200);
+            assert!(w.live(&mine).await && w.live(&theirs).await, "{n} {from}");
+            assert_eq!(w.audits(&bot).await, 0);
+
+            let body = json!({ "mentionPermission": to });
+            let (s, r) = w.patch(&bot, who, &body).await;
+            assert_eq!((s, &r["mentionPermission"]), (200, &json!(to)));
+            assert_eq!(w.live(&mine).await, n == "alice", "{n} {to}");
+            assert!(!w.live(&theirs).await, "{n} {to}");
+            assert_eq!(w.audits(&bot).await, 1);
+        }
+    }
+
+    let bot = w.agent("gk-l-late").await;
+    let mine = w.grant(&w.alice, &bot).await.1;
+    let mut held = w.pool.begin().await.unwrap();
+    grant_keep::lock(&mut held, &bot).await.unwrap();
+    let release = async {
+        w.waiting(1).await;
+        sqlx::query(
+            "update agent_config set mention_permission = 'readonly' where account_id = $1::uuid",
+        )
+        .bind(&bot)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        held.commit().await.unwrap();
+    };
+    let body = json!({ "mentionPermission": "auto" });
+    let (r, ()) = tokio::join!(w.patch(&bot, BOSS, &body), release);
+    assert_eq!(r.0, 200);
+    assert!(!w.live(&mine).await);
+}
+
+/// 13 — 받기와 함께 저장하다 공통 지시문의 판이 어긋나면(409) 아무 칸도 바뀌지 않는다. 요청 때 이미 어긋났든 줄을 선 사이 어긋났든 같다.
+#[tokio::test]
+async fn a_revision_conflict_leaves_every_field_as_it_was() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    let state = "select concat_ws('|', instructions, mention_permission, chrome_enabled, codex_sandbox, shared_instructions) \
+         from agent_config where account_id = $1::uuid";
+    let bot = w.agent("gk-m").await;
+    let mine = w.grant(&w.alice, &bot).await.1;
+    let mut body = json!({ "mentionPermission": "readonly", "sharedInstructions": false });
+    for (field, _, open) in device_edits() {
+        body[field] = open;
+    }
+    body["sharedInstructionsRevision"] = json!(7);
+    let (s, r) = w.patch(&bot, BOSS, &body).await;
+    assert_eq!((s, code(&r)), (409, "revision_conflict"));
+    assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|auto|f");
+
+    body["sharedInstructionsRevision"] = json!(0);
+    let mut held = w.pool.begin().await.unwrap();
+    grant_keep::lock(&mut held, &bot).await.unwrap();
+    let release = async {
+        w.waiting(1).await;
+        sqlx::query("insert into shared_instructions_revision(revision, body, author_id) values (1, 'x', $1::uuid)")
+            .bind(&w.boss)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+    };
+    let ((s, r), ()) = tokio::join!(w.patch(&bot, BOSS, &body), release);
+    assert_eq!((s, code(&r)), (409, "revision_conflict"));
+    assert_eq!(one(&w.pool, state, &[&bot]).await, "Old text.|auto|f");
+    assert!(w.live(&mine).await);
+    assert_eq!(w.audits(&bot).await, 0);
+}
+
+/// 14 — 허락 주기는 멈춘 허락에 409 다. 채널이나 기기를 달리해도 같고, 거두면 새로 줄 수 있다.
+#[tokio::test]
+async fn giving_a_paused_grant_is_refused() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    let room = one(
+        &w.pool,
+        "insert into channel(name, kind, visibility) values ('gk-room', 'standard', 'public') returning id::text",
+        &[],
+    )
+    .await;
+    let bot = w.agent("gk-n").await;
+    let mine = w.grant(&w.alice, &bot).await;
+    let put = format!("/secrets/{}/grants", mine.0);
+    let all = json!({ "agentId": bot, "operator": "any" });
+    let in_room = json!({ "agentId": bot, "operator": "any", "channelId": room });
+    let by_boss = json!({ "instructions": "Admin text." });
+    assert_eq!(w.patch(&bot, BOSS, &by_boss).await.0, 200);
+    let rows = "select count(*)::text from secret_grant where secret_id = $1::uuid";
+    for body in [&all, &in_room] {
+        let (s, v) = w.call(Method::PUT, &put, ALICE, body).await;
+        assert_eq!((s, code(&v)), (409, "grant_suspended"), "{body}");
+        assert!(!w.live(&mine.1).await);
+        assert_eq!(one(&w.pool, rows, &[&mine.0]).await, "1");
+    }
+    // 같은 에이전트의 다른 비밀, 같은 비밀의 다른 에이전트는 막지 않는다.
+    let other = w.agent("gk-n-other").await;
+    let body = json!({ "agentId": other, "operator": "any" });
+    assert_eq!(w.call(Method::PUT, &put, ALICE, &body).await.0, 200);
+    let fresh = w.grant(&w.alice, &other).await.0;
+    let path = format!("/secrets/{fresh}/grants");
+    assert_eq!(w.call(Method::PUT, &path, ALICE, &all).await.0, 200);
+
+    one(
+        &w.pool,
+        "delete from secret_grant where id = $1::uuid returning 'ok'",
+        &[&mine.1],
+    )
+    .await;
+    for body in [&all, &in_room] {
+        assert_eq!(w.call(Method::PUT, &put, ALICE, body).await.0, 200);
+    }
+
+    // 주기가 줄을 선 사이 멈췄어도 같다.
+    let bot = w.agent("gk-n-late").await;
+    let mine = w.grant(&w.alice, &bot).await;
+    let put = format!("/secrets/{}/grants", mine.0);
+    let mut held = w.pool.begin().await.unwrap();
+    grant_keep::lock(&mut held, &bot).await.unwrap();
+    let release = async {
+        w.waiting(1).await;
+        sqlx::query("update secret_grant set suspended_at = now(), suspend_reason = 'x' where id = $1::uuid")
+            .bind(&mine.1)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+    };
+    let body = json!({ "agentId": bot, "operator": "any" });
+    let ((s, v), ()) = tokio::join!(w.call(Method::PUT, &put, ALICE, &body), release);
+    assert_eq!((s, code(&v)), (409, "grant_suspended"));
+    assert!(!w.live(&mine.1).await);
+}
+
+/// 15 — 공통 지시문 저장과 받기 바꾸기도 다시 승인과 줄을 선다. 저장이 끝나기 앞에 본 시각으로는 풀리지 않는다.
+#[tokio::test]
+async fn shared_instruction_saves_line_up_with_reapproval() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    for i in 0..2 {
+        let bot = w.receiver(&format!("gk-o-{i}")).await;
+        let base = w.publish(&bot).await;
+        let mine = w.grant(&w.alice, &bot).await;
+        let by_boss = json!({ "instructions": "Admin text." });
+        assert_eq!(w.patch(&bot, BOSS, &by_boss).await.0, 200);
+        let seen = w.last_change(&bot).await;
+        let before = w.audits(&bot).await;
+        let (path, body) = w.shared_edits(&bot, base).await[i].clone();
+        // 저장을 정지 뒤·감사 앞에 세워 둔다.
+        let mut held = w.pool.begin().await.unwrap();
+        sqlx::query("lock table audit_log in share mode")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let again = async {
+            w.waiting_for("relation", 1).await;
+            let release = async {
+                w.waiting(1).await;
+                held.commit().await.unwrap();
+            };
+            tokio::join!(w.reapprove(&mine, ALICE, Some(&seen)), release).0
+        };
+        let (saved, (s, v)) = tokio::join!(w.call(Method::PUT, path, BOSS, &body), again);
+        assert_eq!(saved.0, 200, "{path} {}", saved.1);
+        assert_eq!((s, code(&v)), (409, "state_changed"), "{path}");
+        assert!(!w.live(&mine.1).await, "{path}");
+        assert_eq!(w.audits(&bot).await, before + 1);
+    }
+}
+
+/// 16 — 공통 지시문 저장이 줄을 선 사이 허락이 늘면, 화면이 본 영향과 달라 저장이 거절된다.
+#[tokio::test]
+async fn a_shared_save_counts_grants_after_the_lock() {
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    for i in 0..2 {
+        let bot = w.receiver(&format!("gk-p-{i}")).await;
+        let base = w.publish(&bot).await;
+        let (path, body) = w.shared_edits(&bot, base).await[i].clone();
+        let mut held = w.pool.begin().await.unwrap();
+        grant_keep::lock(&mut held, &bot).await.unwrap();
+        let release = async {
+            w.waiting(1).await;
+            let late = w.grant(&w.alice, &bot).await.1;
+            held.commit().await.unwrap();
+            late
+        };
+        let ((s, v), late) = tokio::join!(w.call(Method::PUT, path, BOSS, &body), release);
+        assert_eq!((s, code(&v)), (409, "preview_stale"), "{path}");
+        assert!(w.live(&late).await);
+    }
+}
+
+/// 17 — 정의 저장·공통 지시문 저장·받기·허락 주기·다시 승인·「키 넣기」가 여러 에이전트에 한꺼번에 몰려도 서로 물리지 않는다.
+#[tokio::test]
+async fn saves_grants_and_keys_never_deadlock() {
+    use harkroom_server::core::{exec_key_central as kc, exec_key_enter as ke};
+    let Some(w) = World::new(true).await else {
+        return;
+    };
+    let mut bots = vec![];
+    let mut grants = vec![];
+    for i in 0..4 {
+        let bot = w.receiver(&format!("gk-q-{i}")).await;
+        grants.push(w.grant(&w.alice, &bot).await);
+        bots.push(bot);
+    }
+    let me = harkroom_server::auth::Account {
+        id: w.alice.clone(),
+        handle: "gk-alice".into(),
+        display_name: "gk-alice".into(),
+        kind: "human".into(),
+        is_admin: true,
+        role: "owner".into(),
+        status: "active".into(),
+        status_text: None,
+        avatar_attachment_id: None,
+    };
+    let auth = harkroom_server::auth::Auth {
+        via: Some(harkroom_server::auth::Via::Session),
+        ..Default::default()
+    };
+    let ok = |s: u16, v: &Value| assert!(matches!(s, 200 | 409), "{s} {v}");
+    for round in 0..12 {
+        let base = w.publish(&bots[0]).await;
+        let [(save, body), (recv, off)] = w.shared_edits(&bots[1], base).await;
+        let patches = async {
+            for (i, bot) in bots.iter().enumerate().rev() {
+                let body = json!({ "instructions": format!("Text {round} {i}."),
+                    "sharedInstructions": true, "sharedInstructionsRevision": base });
+                let (s, v) = w.patch(bot, ALICE, &body).await;
+                ok(s, &v);
+            }
+        };
+        let gives = async {
+            for ((secret, grant), bot) in grants.iter().zip(&bots) {
+                let path = format!("/secrets/{secret}/grants");
+                let body = json!({ "agentId": bot, "operator": "any" });
+                let (s, v) = w.call(Method::PUT, &path, ALICE, &body).await;
+                ok(s, &v);
+                let ids = (secret.clone(), grant.clone());
+                let (s, v) = w.reapprove(&ids, ALICE, None).await;
+                ok(s, &v);
+            }
+        };
+        let keys = async {
+            let secret = one(&w.pool, ke::NEW_ID_SQL, &[]).await;
+            let mut body = json!({ "provider": "anthropic", "value": "k", "agentIds": bots });
+            let (input, agents) = kc::parse(&mut body, &me, &auth).unwrap();
+            let s = ke::Sealed {
+                secret_id: &secret,
+                sealed: "m",
+                size_bytes: 1,
+                env: None,
+            };
+            if round < 6 {
+                kc::enter(&w.pool, &me, &auth, &input, &agents, s)
+                    .await
+                    .unwrap();
+            }
+        };
+        let saves = async {
+            let (a, b) = tokio::join!(
+                w.call(Method::PUT, save, BOSS, &body),
+                w.call(Method::PUT, recv, BOSS, &off)
+            );
+            ok(a.0, &a.1);
+            ok(b.0, &b.1);
+        };
+        tokio::join!(patches, gives, keys, saves);
     }
 }

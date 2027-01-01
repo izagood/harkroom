@@ -157,6 +157,7 @@ pub fn kind(e: &sqlx::Error) -> &'static str {
         sqlx::Error::Database(_) => "db",
         sqlx::Error::PoolTimedOut => "pool_timeout",
         sqlx::Error::PoolClosed => "pool_closed",
+        _ if crate::core::read_gate::is_busy(e) => "read_gate",
         sqlx::Error::Io(_) => "io",
         sqlx::Error::Tls(_) => "tls",
         sqlx::Error::Protocol(_) => "protocol",

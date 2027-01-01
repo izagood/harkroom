@@ -7,7 +7,9 @@ import '../api/agent_meta.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/setting_ask.dart';
 import '../i18n/i18n.dart';
+import '../i18n/system_text.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -21,6 +23,7 @@ import 'agent_rows.dart';
 import 'ask_bundle_card.dart';
 import 'ask_card.dart';
 import 'owner_ask_card.dart';
+import 'setting_ask_card.dart';
 import 'composer_attachments.dart';
 import 'feed_pin.dart';
 import 'mention_button.dart';
@@ -28,6 +31,7 @@ import 'message_feed.dart';
 import 'message_tile.dart';
 import 'search_screen.dart';
 import 'thread_screen.dart';
+import 'channel_elsewhere.dart';
 import 'attachments.dart';
 
 /// 한 채널의 말들 + 작성칸. P0 의 마지막 화면이다.
@@ -207,7 +211,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
     }
 
     final label = channelLabel(channel);
-    return StatusBarScroll(controller: _scroll, child: GallerySource(
+    return ChannelElsewhere(channelId: widget.channelId, child: StatusBarScroll(controller: _scroll, child: GallerySource(
       // 크게 보기에서 넘겨 볼 그림의 범위(그림 넘겨 보기 사양 1·5).
       messages: () => (app.messages[widget.channelId] ?? const <MessageRow>[]).where((m) => m.inChannelFeed).toList(),
       child: Scaffold(
@@ -348,7 +352,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
           ],
         ),
       )),
-    )));
+    ))));
   }
 }
 
@@ -370,6 +374,8 @@ Widget buildFeedItem(
   Widget row;
   if (wake != null) {
     row = WakeRow(message: m, wake: wake);
+  } else if (m.isServerLine) {
+    row = ServerLineRow(message: m);
   } else {
     // 판정 순서가 있다: `meta` 가 아는 모양이면 카드를 **덧붙이고**, 아니면 본문만.
     // 카드는 줄을 대신하지 않는다 — 대신하면 무엇을 묻는지와 누가 묻는지가 사라졌다.
@@ -379,8 +385,11 @@ Widget buildFeedItem(
     final failure = ask == null && bundle == null && report == null ? FailureMeta.read(m.meta) : null;
     // R5 카드 통합 B: 서버 카드 그림이 그 층 검사를 지나면 B 틀, 아니면 아래 옛 카드(B6).
     final ownerAsk = OwnerAsk.read(m.meta);
+    final settingAsk = SettingAsk.read(m.meta);
     final Widget? card = ownerAsk != null
         ? OwnerAskCard(message: m, ask: ownerAsk)
+        : settingAsk != null
+        ? SettingAskCard(message: m, ask: settingAsk)
         : serverCardEntry(m) ??
         (ask != null
         ? AskCard(message: m, ask: ask)
@@ -388,7 +397,7 @@ Widget buildFeedItem(
             ? AskBundleCard(message: m, bundle: bundle)
             : report != null
             ? ReportCard(message: m, report: report)
-            : failure != null
+            : failure != null && turnPickStopText(m, context.app.accounts, context.t) == null
                 ? FailureCard(message: m, failure: failure)
                 : null);
     row = MessageTile(

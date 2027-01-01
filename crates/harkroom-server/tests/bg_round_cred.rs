@@ -86,7 +86,6 @@ fn tag(a: &Answer) -> String {
         Answer::Chosen(Chosen::Pool { name, .. }) => format!("pool:{name}"),
         Answer::Chosen(Chosen::Key { .. }) => "key-without-value".into(),
         Answer::Refused(d) => d.code().into(),
-        Answer::KeyCap => "key_cap".into(),
         Answer::KeyOwnerOnly => "key_owner_only".into(),
         Answer::CredentialKey { .. } => "key".into(),
     }
@@ -107,6 +106,13 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let st = reveal::load_state(pool.clone())
         .await
         .unwrap()
@@ -171,7 +177,7 @@ async fn round_lease_alone_opens_channel_bound_grant_on_exec_path() {
         .await;
         run(
             &pool,
-            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by) values ($1::uuid, $2::uuid, true, $3::uuid)",
+            "insert into agent_exec_credential(agent_id, credential_id, is_default, added_by, devices_open) values ($1::uuid, $2::uuid, true, $3::uuid, true)",
             &[a, &key, &owner],
         )
         .await;

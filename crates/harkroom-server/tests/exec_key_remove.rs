@@ -94,6 +94,7 @@ async fn enter(
         secret_id: &secret_id,
         sealed: "kr-sealed-marker",
         size_bytes: 6,
+        env: None,
     };
     ke::enter(pool, who, &session(), agent_id, &body, s)
         .await

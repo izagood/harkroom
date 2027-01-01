@@ -502,6 +502,28 @@ fn prepare_trusts_in_attempt_account_folder() {
     );
 }
 
+/// API 키 턴: 전용 폴더가 비어 있어도 띄우기 전 준비가 첫 실행 표시와 신뢰를 함께 적는다 — 없으면 첫 턴이 테마 선택 화면에 선다.
+#[test]
+fn prepare_marks_first_run_done_in_api_key_folder() {
+    let w = world("lane-onboard");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    let ws = w.root.join("ws3");
+    p.new_workspace_dir = ws.to_string_lossy().into_owned();
+    let lane = crate::account_lane::provider_lane_account(&p.state_dir);
+    crate::account_lane::ensure_lane_dir(&lane.config_dir).unwrap();
+
+    p.prepare(&target(), Some(&lane), true, "t-1").unwrap();
+
+    let doc = read_json(&lane.config_dir.join(".claude.json"));
+    assert_eq!(doc["hasCompletedOnboarding"], json!(true));
+    assert_eq!(
+        doc["projects"][ws.to_str().unwrap()]["hasTrustDialogAccepted"],
+        json!(true)
+    );
+}
+
 // ── T3: PTY 옵션은 이 시도의 값으로 ─────────────────────────────────────────────
 
 fn ws_dir(tag: &str) -> PathBuf {
@@ -1013,6 +1035,49 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
             !ws.join(".claude").join("settings.json").exists(),
             "작업 폴더 설정은 걷는다(lane={lane})"
         );
+    }
+}
+
+/// 사람이 지정한 폴더에서 도는 멘션 턴은 설정을 걷기 전에 사본을 남기고, 못 남기면 띄우지 않고 설정도 그대로 둔다.
+#[test]
+fn prepare_keeps_outside_settings_before_clearing_them() {
+    for can_keep in [true, false] {
+        let w = world(if can_keep { "keep-ok" } else { "keep-fail" });
+        let store = SessionStore::new(w.root.join("sessions.json"));
+        let stale = PathBuf::from("/x");
+        let mut p = parts(&w, &store, &stale, false);
+        let person = w.root.join("person");
+        let settings = person.join(".claude/settings.json");
+        std::fs::create_dir_all(person.join(".claude")).unwrap();
+        std::fs::write(&settings, "mine").unwrap();
+        p.new_workspace_dir = person.to_string_lossy().into_owned();
+        p.workspace_base_dir = w.root.join("state/workspaces");
+        p.list_skills = Some(Box::new(|| Ok(vec![])));
+        let kept = w.root.join("state/kept-claude-settings");
+        if !can_keep {
+            // 사본 폴더 자리에 파일이 있어 만들 수 없다.
+            std::fs::create_dir_all(w.root.join("state")).unwrap();
+            std::fs::write(&kept, "x").unwrap();
+        }
+
+        let ran = p.prepare(&target(), None, true, "t-1");
+
+        assert_eq!(ran.is_ok(), can_keep);
+        if let Err(e) = &ran {
+            // 스레드의 실패 글에 이 문장이 실린다. 이 기기의 디스크가 거의 찼으면 디스크 문장이 먼저다.
+            assert!(
+                e.message.contains("설정의 사본을") || e.message.contains("디스크가 가득 차"),
+                "{}",
+                e.message
+            );
+            assert_ne!(e.message, PREPARE_FAILED);
+        }
+        assert_eq!(settings.exists(), !can_keep);
+        if can_keep {
+            let dir = std::fs::read_dir(&kept).unwrap().next().unwrap().unwrap();
+            let copy = std::fs::read_to_string(dir.path().join("settings.json.0")).unwrap();
+            assert_eq!(copy, "mine");
+        }
     }
 }
 

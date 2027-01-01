@@ -74,7 +74,13 @@ fn real_plan_passes_the_executor_checks() {
     assert_eq!(at("--tools").as_deref(), Some("ToolSearch"));
     assert_eq!(at("--permission-mode").as_deref(), Some("dontAsk"));
     assert_eq!(at("--model").as_deref(), Some("opus"));
-    assert!(!args.iter().any(|a| a == "--settings" || a == "--chrome"));
+    // 원 턴의 설정은 따라오지 않는다 — 내장 계획 플러그인을 끄는 한 벌뿐이다.
+    assert_eq!(
+        at("--settings").as_deref(),
+        Some(r#"{"enabledPlugins":{"cc-plugin-plan@builtin":false}}"#)
+    );
+    assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
+    assert!(!args.iter().any(|a| a == "--chrome"));
     let written = std::fs::read_to_string(at("--mcp-config").unwrap()).unwrap();
     let v: Value = serde_json::from_str(&written).unwrap();
     let names: Vec<&String> = v["mcpServers"].as_object().unwrap().keys().collect();
@@ -85,6 +91,13 @@ fn real_plan_passes_the_executor_checks() {
         acct.to_str()
     );
     assert!(p.env.values().any(|v| v == &format!("bg:{}", job.id)));
+    // 정리 회차도 기기 안 자동 메모리를 끄고 뜬다.
+    assert_eq!(
+        p.env
+            .get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+            .map(String::as_str),
+        Some("1")
+    );
     // 열쇠가 든 설정은 턴 끝에 지운다.
     let path = mcp.mcp_config_path.clone();
     assert_eq!(TurnFiles::of(&mcp, &c.state_dir, "t-1").remove_now(), 1);

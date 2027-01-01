@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import { useId, type MouseEvent, type ReactNode } from 'react';
 import { useT } from '../../i18n/useT';
 import { navKey, type SectionId } from './sections';
 
@@ -498,7 +498,7 @@ export function Segmented({ value, onChange, options, label, wrap = false }: {
  */
 export function Button({ children, onClick, variant = 'secondary', disabled, ariaDisabled, type = 'button', ariaLabel, ariaBusy, testId }: {
   children: ReactNode;
-  onClick?(): void;
+  onClick?(e: MouseEvent<HTMLButtonElement>): void;
   /** `solid` 는 검정 채움 — 설정 10판의 주 버튼. 주황(`primary`)은 아직 안 옮긴 화면의 것이다. */
   variant?: 'primary' | 'solid' | 'secondary' | 'danger';
   disabled?: boolean;

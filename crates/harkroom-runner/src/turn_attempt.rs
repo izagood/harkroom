@@ -74,9 +74,11 @@ pub fn setup_failure_end(step: LaunchStep, code: &str) -> TurnEnd {
         },
         LaunchStep::TurnKeys => TurnEnd::Other {
             err_text: "턴 자격을 오퍼레이터에 맡기지 못했다 — 오퍼레이터가 이 판을 모르면 앱을 업데이트하라".to_string(),
+            rate_limited: false,
         },
         LaunchStep::Secrets => TurnEnd::Other {
             err_text: "이 턴의 비밀을 받지 못했다".to_string(),
+            rate_limited: false,
         },
     }
 }
@@ -284,6 +286,18 @@ impl TurnSecrets {
         self
     }
 
+    /// 키의 추가 설정에서 비밀로 본 값([`lane_secret_values`](crate::secret_mask::lane_secret_values))의 바늘을 더한다.
+    pub fn with_values(mut self, values: &[String]) -> Self {
+        let mut lists = vec![self.needles];
+        lists.extend(
+            values
+                .iter()
+                .map(|v| crate::secret_scrub::scrub_needles(v.as_bytes())),
+        );
+        self.needles = crate::secret_scrub::merge_needles(lists);
+        self
+    }
+
     /// 임대 폴더를 못 읽어 무엇을 가릴지 모른다 — 결과 글·턴 뒤 글은 화면·꼬리 인용을 빼야 한다.
     pub fn lease_unreadable(&self) -> bool {
         self.lease_unreadable
@@ -310,7 +324,7 @@ impl TurnSecrets {
 }
 
 /// 실제 `after_run` — 이 턴의 **모든** 기록 경로([`turn_record_paths`](crate::turn_launch::turn_record_paths): 기록 파일과
-/// `<sessionId>/`)를 [`TurnSecrets`] 의 바늘(결과 접기·턴 뒤 글과 같은 목록)과, 기록 안에 이름표와 함께 적힌 러너 링크 비밀
+/// 옆 폴더)를 [`TurnSecrets`] 의 바늘(결과 접기·턴 뒤 글과 같은 목록)과, 기록 안에 이름표와 함께 적힌 러너 링크 비밀
 /// ([`labeled_needles`](crate::link_secrets::labeled_needles))로 가린다. 임대가 끝나기 전에 불려야 한다
 /// (`attempt_once` 가 그 순서를 지킨다).
 pub fn scrub_after_run(

@@ -125,7 +125,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
     }
     if (await run('form', id, async () => {
       const r = await getController().patchConnector(id, body(d));
-      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }) });
+      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { count: r.suspendedGrants }) });
     })) setEditing(null);
   };
   /** 주소·인증·키·토큰 주소·보내는 값이 바뀌면 그 연결의 권한이 멈춘다(서버와 같은 판정) — 권한이 있는 연결이면 확인창을 먼저 띄운다. */
@@ -183,7 +183,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                         ? t('connectors.keyToken', { name: keyName, host: hostOf(tokenUrlOrigin(c.tokenUrl ?? '')!) })
                         : t('connectors.keyTokenNoHost', { name: keyName }))
                       : t(c.authKind === 'bearer' ? 'connectors.keyBearer' : 'connectors.keyHeader', { name: keyName, header: c.authHeader ?? '' })}`}
-                    {` · ${c.methods.join(' ')} ${t('connectors.grantCount', { n: String(c.grantCount) })}`}
+                    {` · ${c.methods.join(' ')} ${t('connectors.grantCount', { count: c.grantCount })}`}
                   </div>
                 </div>
                 {noKey && <Mark kind="attention">{t('connectors.noKey')}</Mark>}
@@ -203,7 +203,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                     </>
                   )}>
                     <b>{t('connectors.deleteTitle', { name: c.name })}</b>{' '}
-                    {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { n: String(c.grantCount) })} `}{t('connectors.deleteDetail')}
+                    {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { count: c.grantCount })} `}{t('connectors.deleteDetail')}
                   </ConfirmBand>
                   {error?.at === 'remove' && error.id === c.id && errorLine}
                 </div>
@@ -223,7 +223,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
       {confirming && (
         <ConfirmDialog
           title={t('connectors.changeTitle')}
-          detail={t('connectors.changeDetail', { n: String(confirming.grants) })}
+          detail={t('connectors.changeDetail', { count: confirming.grants })}
           detailKind="note"
           confirmLabel={t('connectors.changeConfirm')}
           cancelLabel={t('secrets.cancel')}

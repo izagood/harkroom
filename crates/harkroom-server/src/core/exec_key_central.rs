@@ -238,11 +238,13 @@ const HAS_LINE_SQL: &str = "select exists (select 1 from agent_exec_credential w
 const ACTIVE_GRANTS_SQL: &str =
     "select count(*) from secret_grant where agent_id = $1::uuid and suspended_at is null";
 
-/// 부여 — 모든 채널·기기 안 고름. 전에 받은 부여가 남아 있으면 다시 켠다(그때 고른 기기는 넓히지 않는다). 목록에 **새로** 들 때만 부른다.
+/// 부여 — 모든 채널·기기 안 고름. 전에 받은 부여가 살아 있으면 그대로 쓴다(그때 고른 기기는 넓히지 않는다). 멈춰 있던 부여는 풀지 않는다
+/// (0줄) — **이 tx 가** 멈춘 것(`now()`, 새 하네스의 247 트리거)만 다시 켠다. 목록에 **새로** 들 때만 부른다.
 pub const GRANT_GIVE_SQL: &str = "insert into secret_grant (secret_id, agent_id, channel_id, operator_id, granted_by) \
      values ($1::uuid, $2::uuid, null, null, $3::uuid) \
      on conflict (secret_id, agent_id, coalesce(channel_id, '00000000-0000-0000-0000-000000000000'::uuid)) \
-     do update set granted_by = excluded.granted_by, granted_at = now(), suspended_at = null, suspend_reason = null";
+     do update set granted_by = excluded.granted_by, granted_at = now(), suspended_at = null, suspend_reason = null \
+       where secret_grant.suspended_at is null or secret_grant.suspended_at = now()";
 
 /// 한곳에서 넣은 키를 에이전트 목록에서 뺄 때 그 에이전트의 부여도 거둔다 — 키가 남으니 부여도 남는다. `$1` 뺀 사람(비밀 주인).
 pub const KEPT_REVOKE_SQL: &str = "delete from secret_grant g \
@@ -301,7 +303,7 @@ pub const IMPACT_SQL: &str = "with mine as ( \
                 and coalesce((select max(x.position) from agent_harness x where x.agent_id = m.id), 1) < 16) as fresh \
            from mine m) \
      select coalesce(json_agg(json_build_object('agentId', j.id, 'has', j.has, \
-              'newHarness', case when j.fresh then j.h end, \
+              'lineModels', true, 'newHarness', case when j.fresh then j.h end, \
               'grantsToSuspend', case when j.fresh then (select count(*) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end, \
               'secretsToSuspend', case when j.fresh then (select count(distinct g.secret_id) from secret_grant g where g.agent_id = j.id and g.suspended_at is null) else 0 end) \
               order by j.id), '[]'::json)::text from judged j";
@@ -365,7 +367,7 @@ async fn lock(tx: &mut sqlx::PgConnection, sql: &'static str, id: &str) -> Resul
     sqlx::query(sql).bind(id).execute(tx).await.map(|_| ())
 }
 
-/// 줄 하나를 에이전트 하나의 목록 끝에 넣고 부여한다. 목록 잠금·줄 잠금을 잡은 tx 에서만 부른다. 실패하면 부른 쪽이 tx 를 버린다.
+/// 줄 하나를 에이전트 하나의 목록 끝에 넣고 부여한다. 그 비밀의 부여가 멈춰 있으면 거절한다. 목록·정의·줄 잠금을 잡은 tx 에서만 부른다. 실패하면 부른 쪽이 tx 를 버린다.
 async fn give_in(
     tx: &mut sqlx::PgConnection,
     actor: &str,
@@ -400,6 +402,9 @@ async fn give_in(
                 .await?;
         return Ok(out);
     }
+    if super::grant_keep::paused(&mut *tx, secret_id, agent_id).await? {
+        return Err(ComboError::GrantSuspended.into());
+    }
     // 줄 하네스 판이 꺼진 서버는 기본 하네스로만 고른다 — 맞지 않는 키는 넣어도 쓰이지 않으니 받지 않는다.
     if !xc::line_harness_on() && !harnesses.contains(&base) {
         return Err(ComboError::Invalid("harness").into());
@@ -429,12 +434,9 @@ async fn give_in(
         .await?
         .ok_or(ComboError::Forbidden)?;
     // 부여는 줄을 넣은 뒤에 건다 — 새 하네스로 앞의 부여가 멈춰도 방금 준 이 키의 부여는 산다(`exec_key_enter::enter` 와 같다).
-    sqlx::query(GRANT_GIVE_SQL)
-        .bind(secret_id)
-        .bind(agent_id)
-        .bind(actor)
-        .execute(&mut *tx)
-        .await?;
+    if !grant_in(&mut *tx, actor, agent_id, secret_id).await? {
+        return Err(ComboError::GrantSuspended.into());
+    }
     out.device =
         super::exec_line_device::record_in(&mut *tx, actor, agent_id, credential_id, device)
             .await?;
@@ -453,7 +455,7 @@ async fn give_in(
     Ok(out)
 }
 
-/// 한 tx 로 저장한다: 고른 에이전트 목록 잠금 → 주인 잠금·상한 → 비밀 → 봉인 1판 → 키 연결(남긴다) → 키 줄 → 에이전트마다 주기.
+/// 한 tx 로 저장한다: 고른 에이전트 목록 잠금 → 정의 잠금 → 주인 잠금·상한 → 비밀 → 봉인 1판 → 키 연결(남긴다) → 키 줄 → 에이전트마다 주기.
 /// 에이전트 하나라도 안 되면 키도 저장되지 않는다.
 pub async fn enter(
     pool: &PgPool,
@@ -467,6 +469,9 @@ pub async fn enter(
     let mut tx = pool.begin().await?;
     for id in agents {
         lock(&mut tx, xc::ALLOW_LOCK_SQL, id).await?;
+    }
+    for id in agents {
+        super::grant_keep::lock(&mut tx, id).await?;
     }
     lock(&mut tx, OWNER_LOCK_SQL, actor).await?;
     if agents.is_empty() {
@@ -493,18 +498,14 @@ pub async fn enter(
         .bind(actor)
         .execute(&mut *tx)
         .await?;
-    let env: serde_json::Map<String, Value> = input
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
+    let env = ke::env_column(&input.env, s.env)?;
     let link_id: String = sqlx::query_scalar(KEPT_LINK_INSERT_SQL)
         .bind(actor)
         .bind(&link_name)
         .bind(&input.base_url)
         .bind(s.secret_id)
         .bind(input.model.as_deref())
-        .bind(Value::Object(env).to_string())
+        .bind(env)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ComboError::Forbidden)?;
@@ -553,6 +554,7 @@ pub async fn give(
     uuid(agent_id, "agentId")?;
     let mut tx = pool.begin().await?;
     lock(&mut tx, xc::ALLOW_LOCK_SQL, agent_id).await?;
+    super::grant_keep::lock(&mut tx, agent_id).await?;
     lock(&mut tx, rm::CREDENTIAL_LOCK_SQL, credential_id).await?;
     let (secret_id, _, harnesses): (String, String, Vec<String>) = sqlx::query_as(OWNED_SQL)
         .bind(actor)
@@ -595,19 +597,20 @@ pub fn key_grant(account: &Account, auth: &Auth) -> KeyGrant {
 }
 
 /// 목록에 **새로** 넣은 「키 넣기」 줄의 비밀을 그 에이전트에게 준다. 줄을 넣은 뒤에 부른다(까닭은 [`give_in`] 과 같다).
+/// `false` 면 멈춰 있던 부여라 주지 않았다 — 부른 쪽은 **tx 를 버려야 한다**.
 pub(crate) async fn grant_in(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
     secret_id: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query(GRANT_GIVE_SQL)
         .bind(secret_id)
         .bind(agent_id)
         .bind(actor)
         .execute(tx)
         .await
-        .map(|_| ())
+        .map(|done| done.rows_affected() > 0)
 }
 
 /// 목록에서 뺀 **뒤** 같은 tx 에서 부른다 — 「키 넣기」로 만든 내 키면 그 에이전트의 부여를 거두고 `true`. 한곳에서 넣은 키는 전부,
@@ -992,30 +995,39 @@ pub async fn enter_route(
             kind: crate::secrets::keyring::SecretKind::Text,
         },
     );
-    let s = Sealed {
-        secret_id: &secret_id,
-        sealed: &sealed,
-        size_bytes: value.len() as i32,
-    };
-    match enter(&st.write, &me, &auth, &input, &agents, s).await {
-        Ok(done) => {
-            let id = &done.credential_id;
-            let detail = json!({ "credentialId": id, "provider": done.provider.unwrap_or("custom"),
-                "kept": true, "agents": done.given.len() });
-            audit(&st, &parts, &me, "exec.key.entered", id, detail).await;
-            let stopped = done.given.iter().flat_map(|g| g.stopped.clone()).collect();
-            super::grant_pause::notify_line(&me, true, stopped);
-            for g in &done.given {
-                audit_given(&st, &parts, &me, id, g, input.device.as_deref()).await;
+    let env = ke::seal_env(&st.keyring, &secret_id, &input.env);
+    // 저장부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let s = Sealed {
+            secret_id: &secret_id,
+            sealed: &sealed,
+            size_bytes: value.len() as i32,
+            env: env.as_deref(),
+        };
+        match enter(&st.write, &me, &auth, &input, &agents, s).await {
+            Ok(done) => {
+                let given = done.given.iter().map(|g| g.agent_id.clone()).collect();
+                super::exec_credential_push::agents_changed(&st.write, given);
+                let id = &done.credential_id;
+                let detail = json!({ "credentialId": id, "provider": done.provider.unwrap_or("custom"),
+                    "kept": true, "agents": done.given.len() });
+                audit(&st, &parts, &me, "exec.key.entered", id, detail).await;
+                let stopped = done.given.iter().flat_map(|g| g.stopped.clone()).collect();
+                super::grant_pause::notify_line(&me, true, stopped);
+                for g in &done.given {
+                    audit_given(&st, &parts, &me, id, g, input.device.as_deref()).await;
+                }
+                let agents: Vec<Value> = done.given.iter().map(Given::json).collect();
+                super::exec_combo_routes::json_ok(
+                    StatusCode::CREATED,
+                    json!({ "id": id, "agents": agents }),
+                )
             }
-            let agents: Vec<Value> = done.given.iter().map(Given::json).collect();
-            super::exec_combo_routes::json_ok(
-                StatusCode::CREATED,
-                json!({ "id": id, "agents": agents }),
-            )
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 /// 주기 요청의 본문 — 비었으면(옛 앱) 기기 없음, 있으면 `{ operatorId? }`.
@@ -1045,23 +1057,81 @@ pub async fn give_route(
         Ok(v) => v,
         Err(e) => return fail(e.into()),
     };
-    let given = give(
-        &st.write,
-        &me,
-        &auth,
-        &credential_id,
-        &agent_id,
-        device.as_deref(),
-    )
-    .await;
-    match given {
-        Ok(g) => {
-            super::grant_pause::notify_line(&me, true, g.stopped.clone());
-            audit_given(&st, &parts, &me, &credential_id, &g, device.as_deref()).await;
-            super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
+    // 주기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let given = give(
+            &st.write,
+            &me,
+            &auth,
+            &credential_id,
+            &agent_id,
+            device.as_deref(),
+        )
+        .await;
+        match given {
+            Ok(g) => {
+                super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
+                super::grant_pause::notify_line(&me, true, g.stopped.clone());
+                audit_given(&st, &parts, &me, &credential_id, &g, device.as_deref()).await;
+                super::exec_combo_routes::json_ok(StatusCode::OK, g.json())
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
+}
+
+/// `PUT /exec/keys/{credentialId}/agents/{agentId}/devices` — `{ operatorIds }` → 200 `{ agentId, operatorIds }`. 그 에이전트가 이 키를
+/// 쓸 기기를 통째로 바꾼다. 키 값·부여는 건드리지 않는다. 권한이 없는 서버는 404.
+pub async fn devices_route(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path((credential_id, agent_id)): Path<(String, String)>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::exec_line_device as ld;
+    if !ld::set_on() {
+        return crate::directory::json_err(StatusCode::NOT_FOUND, "not_found", "not found");
     }
+    if !may_enter(&me, &auth) {
+        return fail(ComboError::Forbidden.into());
+    }
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let out = async {
+            uuid(&credential_id, "credentialId")?;
+            uuid(&agent_id, "agentId")?;
+            let devices = ld::devices_of(&super::exec_combo_routes::body_json(&raw)?)?;
+            ld::set(
+                &st.write,
+                actor(&me, &auth)?,
+                &agent_id,
+                &credential_id,
+                &devices,
+            )
+            .await
+        }
+        .await;
+        match out {
+            Ok(c) => {
+                if !c.added.is_empty() || !c.removed.is_empty() {
+                    super::exec_credential_push::agents_changed(&st.write, vec![agent_id.clone()]);
+                    let detail = json!({ "credentialId": credential_id, "added": c.added, "removed": c.removed });
+                    let action = "exec.credential.devices_changed";
+                    audit(&st, &parts, &me, action, &agent_id, detail).await;
+                }
+                super::exec_combo_routes::json_ok(
+                    StatusCode::OK,
+                    json!({ "agentId": agent_id, "operatorIds": c.devices }),
+                )
+            }
+            Err(e) => fail(e.into()),
+        }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 /// `PUT /exec/keys/{credentialId}/value` — `{ value }` → 200 `{ id }`.
@@ -1083,24 +1153,29 @@ pub async fn replace_route(
     let Some(value) = rp::value_of(&raw) else {
         return fail(ComboError::Invalid("value").into());
     };
-    let seal =
-        |secret_id: &str, version: i32| rp::seal_text(&st.keyring, &value, secret_id, version);
-    match replace(&st.write, &me, &auth, &credential_id, seal).await {
-        Ok(done) => {
-            let detail = json!({ "credentialId": credential_id, "version": done.version });
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.key.replaced",
-                &credential_id,
-                detail,
-            )
-            .await;
-            super::exec_combo_routes::json_ok(StatusCode::OK, json!({ "id": credential_id }))
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let seal =
+            |secret_id: &str, version: i32| rp::seal_text(&st.keyring, &value, secret_id, version);
+        match replace(&st.write, &me, &auth, &credential_id, seal).await {
+            Ok(done) => {
+                let detail = json!({ "credentialId": credential_id, "version": done.version });
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.key.replaced",
+                    &credential_id,
+                    detail,
+                )
+                .await;
+                super::exec_combo_routes::json_ok(StatusCode::OK, json!({ "id": credential_id }))
+            }
+            Err(e) => fail(e.into()),
         }
-        Err(e) => fail(e.into()),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 /// `DELETE /exec/keys/{credentialId}` → 204.
@@ -1110,14 +1185,20 @@ pub async fn delete_route(
     Path(credential_id): Path<String>,
     parts: Parts,
 ) -> Response {
-    match delete(&st.write, &me, &auth, &credential_id).await {
-        Ok(agents) => {
-            let detail = json!({ "credentialId": credential_id, "agents": agents });
-            audit(&st, &parts, &me, "exec.key.deleted", &credential_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 지우기부터 답까지 한 일이다 — 요청이 끊겨도, 지워졌으면 기기에 보내기와 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match delete(&st.write, &me, &auth, &credential_id).await {
+            Ok(agents) => {
+                super::exec_credential_push::agents_changed(&st.write, agents.clone());
+                let detail = json!({ "credentialId": credential_id, "agents": agents });
+                audit(&st, &parts, &me, "exec.key.deleted", &credential_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e.into()),
         }
-        Err(e) => fail(e.into()),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 pub fn routes(
@@ -1125,12 +1206,23 @@ pub fn routes(
     auth: crate::auth::AuthPools,
     cors: Arc<crate::cors::Cors>,
 ) -> crate::route_table::Routes<()> {
+    use super::exec_key_models as km;
     use crate::route_table::Table;
-    let t = Table::<Arc<KeyEnterState>>::new()
+    let mut t = Table::<Arc<KeyEnterState>>::new();
+    if km::enabled() {
+        t = t
+            .get("/exec/keys/{credentialId}/models", km::read_route)
+            .put("/exec/keys/{credentialId}/models", km::save_route);
+    }
+    let t = t
         .get("/exec/keys", list_route)
         .post("/exec/keys", enter_route)
         .get("/exec/keys/impact", impact_route)
         .put("/exec/keys/{credentialId}/agents/{agentId}", give_route)
+        .put(
+            "/exec/keys/{credentialId}/agents/{agentId}/devices",
+            devices_route,
+        )
         .put("/exec/keys/{credentialId}/value", replace_route)
         .delete("/exec/keys/{credentialId}", delete_route)
         .map(|r| {

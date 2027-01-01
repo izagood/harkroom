@@ -179,6 +179,8 @@ fn every_git_call_carries_the_safe_args_and_env() {
     }
     assert!(git_env().contains(&("GIT_CONFIG_NOSYSTEM", "1")));
     assert!(git_env().contains(&("GIT_CONFIG_GLOBAL", "/dev/null")));
+    assert!(git_env().contains(&("GIT_NO_LAZY_FETCH", "1")));
+    assert!(git_env().contains(&("GIT_ALLOW_PROTOCOL", "none")));
 }
 
 /// 실행되면 `mark` 파일을 남기는 스크립트.
@@ -249,4 +251,71 @@ fn entries_the_safe_args_cover_do_not_run_and_the_mark_still_works() {
     std::fs::write(d.join("a.txt"), "changed").expect("edit");
     assert_eq!(s.finish(&[]), Some(true));
     assert!(!ran.exists(), "덮은 칸이 돌았다");
+}
+
+/// 일부만 받은 저장소(partial clone) 꼴 — `HEAD` 의 tree 가 이 기기에 없고, 원격에 물으면 `asked` 가 생긴다.
+#[cfg(unix)]
+fn partial(name: &str) -> (PathBuf, PathBuf) {
+    let d = repo(name);
+    let out = tmp(&format!("{name}-out"));
+    let asked = out.join("asked");
+    let remote = out.join("remote.sh");
+    // 답하지 않고 바로 끝난다 — 입력을 기다리면 git 과 서로 기다린다.
+    std::fs::write(
+        &remote,
+        format!("#!/bin/sh\n: > '{}'\nexit 1\n", asked.display()),
+    )
+    .expect("remote");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    for (k, v) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", &*out.to_string_lossy()),
+        ("remote.origin.uploadpack", &*remote.to_string_lossy()),
+    ] {
+        sh(&d, &["config", k, v]);
+    }
+    let tree = git(&d, &["rev-parse", "HEAD^{tree}"]).expect("tree");
+    let tree = String::from_utf8_lossy(&tree).trim().to_string();
+    let (a, b) = tree.split_at(2);
+    std::fs::remove_file(d.join(".git/objects").join(a).join(b)).expect("drop the tree");
+    (d, asked)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_clone_is_read_locally_and_is_unknown_when_an_object_is_missing() {
+    let (d, asked) = partial("partial");
+    let s = scope(&[&d]).start();
+    assert_eq!(
+        s.finish(&[]),
+        None,
+        "못 읽은 상태를 「그대로」로 치지 않는다"
+    );
+    assert!(!asked.exists(), "원격에 물었다");
+}
+
+/// `GIT_ALLOW_PROTOCOL` 혼자서도 원격에 묻지 않는다. 둘 다 없으면 묻는다 — 그래야 이 시험이 무엇을 재는지 확실하다.
+/// (`GIT_NO_LAZY_FETCH` 를 모르는 옛 git 이 있어 그것만 둔 경우는 재지 않는다.)
+#[cfg(unix)]
+#[test]
+fn the_protocol_setting_alone_keeps_reads_local() {
+    let ask = |name: &str, drop: &[&str]| {
+        let (d, asked) = partial(name);
+        let mut c = git_cmd(&d, &["status", "--porcelain"]);
+        for k in drop {
+            c.env_remove(k);
+        }
+        let ok = c.output().expect("git").status.success();
+        (ok, asked.exists())
+    };
+    assert_eq!(
+        ask("ask-none", &["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]),
+        (false, true)
+    );
+    assert_eq!(ask("ask-protocol", &["GIT_NO_LAZY_FETCH"]), (false, false));
 }

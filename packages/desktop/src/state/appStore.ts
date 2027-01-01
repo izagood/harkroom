@@ -453,6 +453,12 @@ export interface AppState {
    * 없다 — 인박스를 훑으며 스레드를 여는 기본 동작이 그것으로 산다(#783).
    */
   channelRevealSeq: number;
+  /** 스레드를 열 때마다 오른다(이미 열린 스레드를 다시 열어도). 스레드를 덮고 있던 화면이 비켜 준다(`Workspace`). */
+  threadOpenSeq: number;
+  /** 좁은 창에서 메인 창의 채널 칸이 접혔다 — 보고 있는 채널의 새 글도 안 읽은 수로 센다(`Controller.setChannelFolded`). */
+  channelFolded: boolean;
+  /** 좁은 창에서 메인 창의 스레드·터미널을 다른 화면이 덮었다(`Workspace`) — 열려 있어도 보고 있는 것이 아니다. */
+  sideCovered: boolean;
   /** 에이전트별 러너 실행 상태. agentId → state */
   runnerStates: Record<string, RunnerState>;
   /**
@@ -513,6 +519,8 @@ export interface AppState {
    * 목록을 여기 담지 않는 이유는 `skillsRevision` 과 같다.
    */
   operatorsRevision: number;
+  /** 내 기기들의 AI 사용량이 바뀐 횟수(`usage.changed`). 사용량을 그리는 화면이 다시 읽는다. */
+  usageRevision: number;
   /**
    * `terminalTarget` 이 바뀌면 그 자리의 관문 카드를 함께 내린다 — 그 터미널을 연 것이
    * 곧 관문에 응한 것이다. 터미널을 여는 문이 여럿(카드·턴 줄·참여자·타워)이라 각 문이
@@ -626,9 +634,9 @@ const initial = {
   channelPrefs: {}, channelSections: null, pins: {}, channelDocs: {}, channelMembers: {}, channelAutoMentions: {}, threadAgentModels: {}, threadPlans: {}, threadPlanDenied: {}, planAsks: {}, planFocus: null, drafts: {}, stickyMentions: {}, uploads: {},
   history: [], historyIndex: -1, notices: [], attachmentSaving: {}, saveToast: null, gates: [], openedGates: [], notifiedGaps: {}, projectionBannerDismissed: null, serverCompatBannerDismissed: null, operatorStartupIssue: null, operatorStartupBannerDismissed: null,
   ownSendIds: {}, sendsInFlight: {},
-  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0,
+  highlightedMessageId: null, highlightIn: null, channelRevealSeq: 0, threadOpenSeq: 0, channelFolded: false, sideCovered: false,
   runnerStates: {}, daemonRunners: {}, appVersion: null, savedIds: [], savedCount: 0, savedChange: null, goneMessageIds: [] as string[], savedEdit: null,
-  linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0,
+  linkPreviewReadyAt: {}, skillsRevision: 0, operatorsRevision: 0, usageRevision: 0,
 };
 
 /**

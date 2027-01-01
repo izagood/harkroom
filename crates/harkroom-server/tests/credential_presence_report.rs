@@ -130,7 +130,8 @@ async fn reported_sizes_land_on_the_owners_presence_only() {
     );
 
     // 있음 표를 못 쓰는 DB(판올림 전 권한 없음과 같은 꼴)에서도 줄 세우기와 hello 는 그대로다 — 쓰기 실패는 삼킨다.
-    sqlx::raw_sql("drop table credential_presence")
+    // `cascade` 는 이 표를 가리키는 외래 키(`provider_usage`, 340)만 떼어 낸다.
+    sqlx::raw_sql("drop table credential_presence cascade")
         .execute(&pool)
         .await
         .unwrap();

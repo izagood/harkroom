@@ -5,6 +5,7 @@ import {
   readAskBundleMeta,
   readAskMeta,
   readLoopStall,
+  readStuckCard,
   type MessageRow,
 } from '@harkroom/shared';
 import {
@@ -20,7 +21,7 @@ import {
 import { getController } from '../state/controller';
 import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
-import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { LoopStallGoal, LoopStallWhy, StuckCardThread } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import type { Translate } from '../i18n';
 import { optionLimits, standingLabel } from '../lib/mandateLabels';
@@ -47,6 +48,7 @@ import {
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
 import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiModalOpenLabel, A2uiTabsBox, A2uiVideo, InModalTrigger } from './A2uiV9';
+import { needsAppCard } from './MandateLineBody';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -1104,6 +1106,8 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
   const bodyGone = !!root && (ctx.folded || settled) && foldsAway(byId.get(A2UI_ROOT_ID) ?? root);
   const ownerId = ownerIdOf(message.meta);
   const mine = origin === 'server_choice' && !!ask && !answered && !closed && askIsForMe(ask.to, myId);
+  // 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지·답 칸 대신 누가 고르는지 적는다.
+  const pickerId = origin === 'server_choice' && ask && !answered && !closed && !mine && ask.to.kind === 'account' && readStuckCard(message.meta) ? ask.to.accountId : null;
   const reopen = canReopen && !pickAnyway && ask
     ? (
       <button type="button" data-testid="card-pick-anyway" onClick={() => setPickAnyway(true)}
@@ -1130,7 +1134,9 @@ export function CardUi({ ui, origin, message, host = 'message', deps, fallback }
         {/* 멈춤 카드(`meta.loopStall`) — 까닭 한 줄과 목적 글 링크. 서버 트리에는 없는 줄이라 같은 글의 meta·본문에서 그린다(옛 AskCard 와 같은 줄). */}
         {origin === 'server_choice' && ask?.closedReason !== 'superseded' && <LoopStallWhy message={message} className="mb-1.5" />}
         {origin === 'server_choice' && <LoopStallGoal message={message} className="mb-1.5" />}
-        {!bodyGone && (holding
+        {origin === 'server_choice' && <StuckCardThread message={message} className="mb-1.5" />}
+        {pickerId && <p data-testid="card-other-picks" className="text-meta text-fg-muted">{t('speech.ask.agentPicks', { name: nameOf(accounts, pickerId) })}</p>}
+        {!bodyGone && !pickerId && (holding
           ? <div data-testid="card-holding" aria-busy="true" className="pointer-events-none opacity-60"><Node id={A2UI_ROOT_ID} /></div>
           : <Node id={A2UI_ROOT_ID} />)}
       </CardFrame>
@@ -1239,9 +1245,11 @@ function CardStatus({ ask, meta, myId, nameOf: name }: { ask: AskState; meta: Re
       </p>
     );
   }
+  // 막힘 카드를 서버가 닫았으면 까닭(풀림·끝남)을 말한다.
+  const ended = readStuckCard(meta)?.ended;
   return (
     <p role="status" data-testid="card-status" data-state="closed" className="mt-2 first:mt-0 text-meta text-fg-muted">
-      {t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
+      {ended ? `${t(`ask.stuck.ended.${ended}` as const)} ${timeOf(ask.closedAt)}`.trim() : t('cardUi.status.closed', { time: timeOf(ask.closedAt) })}
       {by && <span data-testid="card-status-by"> · {t('cardUi.status.closedBy', { name: by })}</span>}
     </p>
   );
@@ -1283,7 +1291,7 @@ export function uiRevOf(editedAt: string | null | undefined): number {
 export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server_grant'; ui: unknown[] } | null {
   const origin = readUiOrigin(m);
   const ui = (m as { cardUi?: unknown }).cardUi;
-  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui)) return null;
+  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui) || needsAppCard(m.meta)) return null;
   return judgeTree(ui, origin).ok ? { origin, ui } : null;
 }
 
