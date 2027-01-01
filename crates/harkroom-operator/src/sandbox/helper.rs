@@ -27,6 +27,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::limits::wait_for_memory;
 use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
 use super::run::{self, BoxError, Running, What};
@@ -34,8 +35,8 @@ use super::tickets::is_ticket_no;
 
 /// 표를 물은 답을 기다리는 시간.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// 한꺼번에 도는 상자.
-const BOXES_MAX: usize = 32;
+/// 한 턴에서 한꺼번에 도는 상자.
+const BOXES_MAX: usize = 8;
 const REQUEST_MAX: u64 = 256;
 /// 상자 하나가 도는 시간의 상한.
 const RUN_MAX: Duration = Duration::from_secs(2 * 3600);
@@ -254,6 +255,9 @@ impl Helper {
             return Err("stopping");
         }
         let job = self.redeem(&ask.ticket).ok_or("bad_ticket")?;
+        if !wait_for_memory(|| self.stopping() || gone(s, 0)) {
+            return Err("low_memory");
+        }
         let code = self.run(&job, s).map_err(|e| e.code())?;
         drop(slot);
         Ok(code)
@@ -313,19 +317,24 @@ impl Helper {
     }
 }
 
-/// 셸 쪽이 떠나거나, 시한이 지나거나, 도우미가 끝내는 중이면 상자를 죽인다.
+/// 셸 쪽이 떠났는가. `ms` 만큼 기다려 본다.
+fn gone(peer: &UnixStream, ms: i32) -> bool {
+    let mut p = libc::pollfd {
+        fd: peer.as_raw_fd(),
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+}
+
+/// 셸 쪽이 떠나거나, 상한을 넘거나, 시한이 지나거나, 도우미가 끝내는 중이면 상자를 죽인다.
 fn watch(peer: &UnixStream, running: &mut Running, over: &AtomicBool, stopping: &AtomicBool) {
     let end = Instant::now() + RUN_MAX;
     while !over.load(Ordering::SeqCst) {
-        let mut p = libc::pollfd {
-            fd: peer.as_raw_fd(),
-            events: libc::POLLRDHUP,
-            revents: 0,
-        };
-        // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
-        let n = unsafe { libc::poll(&mut p, 1, 20) };
+        let left = gone(peer, 20);
         let cut = Instant::now() > end || stopping.load(Ordering::SeqCst);
-        if n > 0 || cut {
+        if left || cut || running.over().is_some() {
             running.kill();
             if cut {
                 // 받지 않는 셸에 쓰느라 멈춰 있으면 정리로 넘어가지 못한다.

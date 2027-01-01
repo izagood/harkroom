@@ -44,6 +44,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # 상자마다 거는 메모리·작업 수 상한은 사용자 systemd 가 건다.
+      - name: 사용자 systemd 켜기
+        run: |
+          set -euo pipefail
+          sudo loginctl enable-linger "$USER"
+          timeout 30 bash -c 'until [ -S "/run/user/$(id -u)/systemd/private" ]; do sleep 0.2; done'
       - name: cargo fmt · clippy · test (crate 마다)
         env:
           # 상자가 안 뜨면 건너뛰지 않고 실패한다.
