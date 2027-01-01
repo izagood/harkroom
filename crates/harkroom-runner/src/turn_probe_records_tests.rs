@@ -26,8 +26,8 @@ impl ProbeRecords for FakeRecords {
     fn recorded_api_error(&mut self) -> Option<String> {
         self.recorded.clone()
     }
-    fn api_error(&mut self) -> Option<String> {
-        self.api.clone()
+    fn api_error(&mut self) -> Option<crate::harness_errors::HarnessApiError> {
+        self.api.as_deref().map(Into::into)
     }
     fn harness_turn_error(&mut self) -> Option<HarnessTurnError> {
         self.turn_error.clone()

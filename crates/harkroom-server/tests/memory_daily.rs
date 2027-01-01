@@ -136,7 +136,7 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
         .await
         .unwrap();
     assert!(
-        claim(&p, &p, &on, noon, false)
+        claim(&p, &p, &on, noon, false, None)
             .await
             .unwrap()
             .contains("none")
@@ -145,10 +145,10 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
         .execute(&p)
         .await
         .unwrap();
-    let got = claim(&p, &p, &on, noon, false).await.unwrap();
+    let got = claim(&p, &p, &on, noon, false, None).await.unwrap();
     assert!(got.contains("cleanup") && got.contains("daily"), "{got}");
     assert!(
-        claim(&p, &p, &on, noon, false)
+        claim(&p, &p, &on, noon, false, None)
             .await
             .unwrap()
             .contains("none")
@@ -197,7 +197,7 @@ async fn daily_cleanup_runs_once_and_skips_idle() {
     .await
     .unwrap();
     assert!(
-        claim(&p, &p, &on, noon, true)
+        claim(&p, &p, &on, noon, true, None)
             .await
             .unwrap()
             .contains("none")

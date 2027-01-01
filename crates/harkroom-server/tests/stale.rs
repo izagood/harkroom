@@ -34,7 +34,7 @@ async fn request(admin: &PgPool, ch: &str, human: &str, to: &str, age: &str) -> 
 }
 
 async fn notices(admin: &PgPool, root: &str) -> i64 {
-    sqlx::query_scalar("select count(*) from message where thread_root_id = $1::uuid and body = $2 and meta->>'kind' = 'failure'")
+    sqlx::query_scalar("select count(*) from message where thread_root_id = $1::uuid and body = $2 and meta->>'kind' = 'failure' and meta->>'failureFrom' = 'server'")
         .bind(root).bind(STALE_BODY).fetch_one(admin).await.unwrap()
 }
 

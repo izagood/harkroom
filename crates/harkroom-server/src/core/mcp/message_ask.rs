@@ -316,6 +316,9 @@ fn supersede_refusal(
     if truthy(meta.get("permissionRequest")) || truthy(meta.get("chainBackstop")) {
         return Some("supersedes_permission_card");
     }
+    if meta.get(crate::core::stuck_card::META_KEY).is_some() {
+        return Some("supersedes_stuck_card");
+    }
     let old_root = root.as_deref().unwrap_or(old);
     if ch != channel || thread.is_none_or(|t| t != old_root) {
         return Some("supersedes_other_thread");
@@ -344,6 +347,9 @@ fn supersede_message(code: &str) -> &'static str {
         }
         "supersedes_permission_card" => {
             "a permission-request card ends only by the owner approving or denying it"
+        }
+        "supersedes_stuck_card" => {
+            "the server raised this card for a blocked task — only the person it is addressed to can answer or close it"
         }
         _ => "that card is already answered, declined, or replaced",
     }
@@ -596,6 +602,33 @@ async fn neutral_mirror(read: &PgPool, root: &str, channel: &str) -> Option<Neut
         owner.flatten().as_deref(),
         chip,
     )
+}
+
+/// 같은 요청이 다른 스레드의 카드에서 기다릴 때 이 스레드에 세우는 거울의 (본문, meta) — `message.ask` 의 권한 거울과 같은 꼴에
+/// `permissionMirror.sameRequest`(와 청한 것 `target`)를 더하고, 본문은 상태 한 줄이다([`crate::core::ask_sync::same_request_line`]).
+pub(super) async fn same_request_mirror(
+    read: &PgPool,
+    root: &str,
+    channel: &str,
+    target: &str,
+) -> Option<(String, Map<String, Value>)> {
+    let mut r = neutral_mirror(read, root, channel).await?;
+    let mirror = r.mirror.as_object_mut()?;
+    mirror.insert("sameRequest".into(), Value::Bool(true));
+    mirror.insert("target".into(), Value::from(target));
+    let mut ask = Map::new();
+    ask.insert("to".into(), serde_json::json!({ "kind": "human" }));
+    ask.insert("options".into(), r.options);
+    if let Some(p) = r.prompt {
+        ask.insert("prompt".into(), p);
+    }
+    ask.insert("mirrorOf".into(), Value::from(root));
+    let mut meta = Map::new();
+    meta.insert("kind".into(), Value::from("ask"));
+    meta.insert("ask".into(), Value::Object(ask));
+    meta.insert("permissionMirror".into(), r.mirror);
+    let body = crate::core::ask_sync::same_request_line(root, target, None, None);
+    Some((body, meta))
 }
 
 /// 원본 요청의 위임장(`permissionRequest.mandate.id`). 없으면 `Some(None)`, 꼴이 어긋나면 `None`(→ TS).
@@ -859,6 +892,7 @@ pub const OPEN_CARD_SQL: &str = "select id::text from message
         and meta->'ask'->'to'->>'kind' = 'human'
         and meta->'ask'->>'mirrorOf' is null
         and not (meta ? 'permissionRequest') and not (meta ? 'chainBackstop') and not (meta ? 'mergeDenial')
+        and not (meta ? 'stuckCard')
       order by seq";
 
 /// [`OPEN_CARD_SQL`] 이 읽는 칸 — 읽기 풀의 기존 `message` SELECT 뿐이다(새 GRANT 없음).
@@ -1548,6 +1582,7 @@ pub const SUPERSEDE_ASK_SQL: &str = "update message
         and meta->'ask'->>'answeredWith' is null
         and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held'))
         and not (meta ? 'permissionRequest')
+        and not (meta ? 'stuckCard')
       returning id::text";
 
 /// TS `supersedeAsk` — 옛 카드를 닫고, `message.updated` 를 알리고, 거울을 따라 닫는다(`syncAskMirrors`, [`crate::core::ask_sync`]).
@@ -2098,6 +2133,7 @@ mod tests {
             "'{ask,repliedBy}', to_jsonb(coalesce(meta->'ask'->>'closedBy', ''))",
             "meta->'ask'->>'closedReason' in ('replied', 'held')",
             "not (meta ? 'permissionRequest')",
+            "not (meta ? 'stuckCard')",
         ] {
             assert!(SUPERSEDE_ASK_SQL.contains(frag), "{frag}");
         }
@@ -2138,6 +2174,12 @@ mod tests {
         assert_eq!(
             r(row(perm, me, None), Some(D)),
             Some("supersedes_permission_card")
+        );
+        let mut stuck = card(json!({}));
+        stuck["stuckCard"] = json!({ "id": "c" });
+        assert_eq!(
+            r(row(stuck, me, None), Some(D)),
+            Some("supersedes_stuck_card")
         );
         assert_eq!(
             r(row(card(json!({})), me, None), None),

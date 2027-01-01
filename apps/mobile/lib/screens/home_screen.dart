@@ -7,14 +7,10 @@ import 'package:flutter/scheduler.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
-import '../time.dart';
-import '../ui/parts.dart';
 import '../ui/status_bar_scroll.dart';
-import '../ui/states.dart';
 import '../ui/working_chip.dart';
+import 'agents_screen.dart';
 import 'channel_list_screen.dart';
-import 'message_list_screen.dart';
-import 'thread_screen.dart';
 import 'search_screen.dart';
 import 'tab_nav.dart';
 import '../ui/tokens.dart';
@@ -35,7 +31,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 다른 커뮤니티의 수를 받는 시계(D5). 홈이 떠 있는 동안만 돈다.
   Timer? _others;
 
-  /// 일하는 에이전트 수를 맞추는 느린 확인. 평소에는 신호([AppState.threadTurnsChanged])가 먼저 알린다.
+  /// 돌고 있는 일의 수를 맞추는 느린 확인. 평소에는 신호([AppState.threadTurnsChanged])가 먼저 알린다.
   static const _workingPoll = Duration(seconds: 30);
 
   /// 줄지어 오는 신호를 한 번의 읽기로 묶는 창.
@@ -194,8 +190,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       TabItem(key: const Key('tab-home'), icon: Icons.home_outlined, selectedIcon: Icons.home, label: t.tabHome),
                       TabItem(key: const Key('tab-dms'), icon: Icons.mail_outline, selectedIcon: Icons.mail, label: t.tabDms, badge: dmUnread),
                       TabItem(key: const Key('tab-agents'), icon: Icons.smart_toy_outlined, selectedIcon: Icons.smart_toy, label: t.tabAgents,
-                          working: WorkingChip(count: app.workingAgentCount, unknown: app.workingAgentsUnknown),
-                          semanticsLabel: switch (app.workingAgentCount) {
+                          working: WorkingChip(count: app.workingTaskCount, unknown: app.workingAgentsUnknown),
+                          semanticsLabel: switch (app.workingTaskCount) {
                             final int n => t.tabAgentsWorking(n),
                             null => app.workingAgentsUnknown ? t.tabAgentsUnknown : null,
                           }),
@@ -223,7 +219,7 @@ class TabItem {
   final String label;
   final int badge;
 
-  /// 아이콘 옆에 늘 서는 것(일하는 에이전트 수). 안 읽음 배지와 자리·모양·색이 모두 다르다.
+  /// 아이콘 옆에 늘 서는 것(돌고 있는 일의 수). 안 읽음 배지와 자리·모양·색이 모두 다르다.
   final Widget? working;
 
   /// 화면 읽기 이름. 없으면 [label].
@@ -378,154 +374,6 @@ class FloatingSearchButton extends StatelessWidget {
         ),
       ),
       ),
-    );
-  }
-}
-
-/// 에이전트 탭 — S7(도는 턴·기다리는 것) 전까지의 빈 자리.
-/// 에이전트 탭(개정판 3.7, S7) — **읽기 전용**. 지금 도는 턴 · 스스로 걸어 둔 예약 · 에이전트 전체.
-///
-/// 보이는 범위는 서버가 정한다: **그 채널을 볼 수 있으면 본다**(`?scope=visible`, 결정 A). 줄을 누르면
-/// 그 스레드로 간다. 터미널 붙기·그만두기 버튼은 **두지 않는다** — 줄에 스레드 제목이 없어 다른 일을 멈추기 쉽다. 내가 시킨 줄에는
-/// 「내가 시킴」만 붙이고, 멈추기는 그 스레드의 작성칸 위([RequestedTurns])에 있다.
-class AgentsScreen extends StatelessWidget {
-  const AgentsScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.t;
-    final app = context.app;
-    final k = context.tokens;
-    final now = DateTime.now();
-    final agents = app.accounts.values.where((a) => a.isAgent && !a.isDisabled).toList(growable: false)
-      ..sort((a, b) => a.handle.toLowerCase().compareTo(b.handle.toLowerCase()));
-    final running = {for (final x in app.agentActivity) x.agentAccountId};
-
-    Widget head(String text, String key) => Padding(
-          key: Key(key),
-          padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 14, HarkroomSize.gutter, 4),
-          child: Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: k.fgMuted)),
-        );
-    String channelName(String id) {
-      for (final c in app.channels) {
-        if (c.id == id) return c.isDm ? c.name : '#${c.name}';
-      }
-      return '';
-    }
-
-    Future<void> open(String channelId, String? rootId) async {
-      await app.openChannel(channelId);
-      if (!context.mounted) return;
-      await openChannelScreen(
-        context,
-        channelId,
-        (_) => rootId == null
-            ? MessageListScreen(channelId: channelId)
-            : ThreadScreen(channelId: channelId, rootId: rootId),
-      );
-    }
-
-    // [inset] = 반투명 머리 + 끊김 띠 높이 — 목록은 화면 맨 위부터 그리고 그만큼 비운다.
-    Widget body(double inset) {
-    if (app.agentsLoad == LoadState.failed && app.agentActivity.isEmpty && app.agentWakes.isEmpty) {
-      return Padding(
-        padding: EdgeInsets.only(top: inset),
-        child: FailedState(
-          title: t.agentsLoadFailed,
-          cause: app.failures['agents'] ?? LoadFailure.network,
-          onRetry: app.loadAgents,
-        ),
-      );
-    } else if (app.agentsLoad == LoadState.loading && app.agentActivity.isEmpty) {
-      return Padding(padding: EdgeInsets.only(top: inset), child: const LoadingSkeleton(rows: 3));
-    }
-      return RefreshIndicator(
-        // 당기기 회전자는 머리 밑에서 나온다 — 0 이면 반투명 머리 뒤에 숨는다.
-        edgeOffset: inset,
-        onRefresh: app.loadAgents,
-        child: ListView(
-          key: const Key('agents-list'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: inset),
-          children: [
-            head(
-              [
-                t.agentsRunning,
-                if (app.workingAgentCount case final int n when n > 0) t.agentsRunningCount(n, app.agentActivity.length),
-              ].join(' · '),
-              'agents-running',
-            ),
-            if (app.agentActivity.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 6),
-                child: Text(
-                  app.workingAgentsUnknown ? t.agentsRunningUnknown : t.agentsNoneRunning,
-                  style: TextStyle(color: k.fgMuted),
-                ),
-              ),
-            for (final x in app.agentActivity)
-              ListTile(
-                key: Key('agent-run-${x.agentAccountId}-${x.channelId}-${x.threadRootId ?? ''}'),
-                dense: true,
-                leading: HarkroomAvatar(id: x.agentAccountId, name: app.displayNameOf(x.agentAccountId), size: 28),
-                title: Text(app.displayNameOf(x.agentAccountId)),
-                subtitle: Text(
-                  [
-                    channelName(x.channelId),
-                    if (x.startedAt != null) runningLabel(now.difference(x.startedAt!), t),
-                    if (x.owned) t.agentsMine,
-                    if (x.requested) t.requestedTag,
-                  ].where((e) => e.isNotEmpty).join(' · '),
-                  style: TextStyle(color: k.fgMuted),
-                ),
-                onTap: () => open(x.channelId, x.threadRootId),
-              ),
-            if (app.agentWakes.isNotEmpty) head(t.agentsWaiting, 'agents-waiting'),
-            for (final w in app.agentWakes)
-              ListTile(
-                key: Key('agent-wake-${w.agentAccountId}-${w.threadRootId}'),
-                dense: true,
-                leading: HarkroomAvatar(id: w.agentAccountId, name: app.displayNameOf(w.agentAccountId), size: 28),
-                title: Text(app.displayNameOf(w.agentAccountId)),
-                subtitle: Text(
-                  [
-                    if (w.wakeAt != null) inLabel(w.wakeAt!, now, t),
-                    channelName(w.channelId),
-                    if (w.reason != null) w.reason!,
-                  ].where((e) => e.isNotEmpty).join(' · '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: k.fgMuted),
-                ),
-                onTap: () => open(w.channelId, w.threadRootId),
-              ),
-            head(t.agentsAll, 'agents-all'),
-            for (final a in agents)
-              ListTile(
-                key: Key('agent-${a.id}'),
-                dense: true,
-                leading: HarkroomAvatar(id: a.id, name: a.handle, size: 28),
-                title: Text(a.displayName.isNotEmpty ? a.displayName : a.handle),
-                subtitle: a.displayName.isNotEmpty && a.displayName != a.handle ? Text('@${a.handle}') : null,
-                // 도는 중이면 작은 점 — 위 묶음과 같은 사실을 전체 목록에서도 한눈에.
-                trailing: running.contains(a.id)
-                    ? Icon(Icons.circle, size: 8, color: k.accent, semanticLabel: t.agentsRunning)
-                    : null,
-                // 누르면 그 에이전트와의 DM — 탭에서 바로 일을 시킨다(designer ①).
-                onTap: () => openDmScreen(context, a.id),
-              ),
-            // 떠 있는 막대에 마지막 줄이 가리지 않도록.
-            const SizedBox(height: 96),
-          ],
-        ),
-      );
-    }
-
-    return Scaffold(
-      // 반투명 머리(④) — 목록이 그 밑으로 흐르고, 끊김 띠만 머리 밑에 고정한다.
-      extendBodyBehindAppBar: true,
-      appBar: GlassAppBar(bar: AppBar(title: Text(t.tabAgents), actions: const [OpenMeButton(), SizedBox(width: 8)])),
-      body: SafeArea(top: false, child: GlassBody(header: const ConnectionBand(), builder: (context, inset) => body(inset))),
     );
   }
 }

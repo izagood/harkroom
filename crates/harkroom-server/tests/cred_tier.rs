@@ -95,9 +95,16 @@ async fn allow(
     .await;
     run(
         pool,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, $3::int = 0, $3::int, $4::smallint, $5::uuid, true)",
         &[agent, credential, position, tier, added_by],
+    )
+    .await;
+    // 전부터 있던 줄 — 335 뒤에 새로 준 줄과 달리 모델이 없어도 돈다.
+    run(
+        pool,
+        "update agent_exec_credential set needs_model = false where agent_id = $1::uuid",
+        &[agent],
     )
     .await;
 }
@@ -1092,7 +1099,7 @@ async fn harness_anywhere_is_judged_on_the_credentials_own_device() {
     assert_eq!(ct::pick(&rows, &b, Some(&fx.ch)), Tier::Wait { t_star: 1 });
 }
 
-/// X5b security 낮음 — 기기 안 적은 자격(키 — 기기 안 적은 부여 · 기기 없는 로컬도 같은 `h_agent`)의 「어디서든」(`h_agent`)은 잡기 `entitled!` 와 같은 기기 범위다.
+/// X5b security 낮음 — 기기 안 적은 자격(키 — 기기 안 적은 부여 · 기기 없는 로컬도 같은 `h_run`)의 「어디서든」(`h_run`)은 잡기 `entitled!` 와 같은 기기 범위다.
 /// codex 가 허용 표에만 있는 기기 B 에 깔렸고 배정은 A 다: 여러 기기 잡기가 꺼져 있으면 B 는 그 에이전트를 못 잡으니
 /// 1단계 (codex, 로컬)은 anywhere=거짓 → 2단계로 넘어간다. 여러 기기 잡기가 켜지면 B 도 잡을 수 있으니 1단계가 살아 있다.
 #[tokio::test]
@@ -1351,4 +1358,157 @@ async fn harness_preference_never_skips_first_tier() {
     assert_eq!(out, ct::PrefOut::Hit);
     assert!(matches!(&t, Tier::Use { t_star: 2, harness, .. } if harness == "codex"));
     assert_eq!(issue("p2h-2").await, format!("codex/{t2}"));
+}
+
+/// 임대 표의 부분 색인 둘(348)은 고르기의 **답을 바꾸지 않고** 읽는 양만 줄인다 — 색인이 있을 때와 없을 때 재료 줄이 같고, 일반 계획이
+/// 두 색인을 짚는다. 끝난 임대·만료된 임대·남의 기기·알린 지 오래된 표지·다른 에이전트가 알린 표지를 섞는다.
+#[tokio::test]
+async fn lease_indexes_change_the_plan_not_the_answer() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = account(&pool, "ctidx-owner", "human").await;
+    let agent = account(&pool, "ctidx-agent", "agent").await;
+    let other = account(&pool, "ctidx-other", "agent").await;
+    let op = operator(&pool, &owner, "ctidx-op").await;
+    let far = operator(&pool, &owner, "ctidx-far").await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('ctidx', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let root = one(
+        &pool,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'r', 'user') returning id::text",
+        &[&ch, &owner],
+    )
+    .await;
+    let mut lines = vec![];
+    for (i, name) in ["ctidx-1", "ctidx-2", "ctidx-3", "ctidx-4"]
+        .iter()
+        .enumerate()
+    {
+        let c = pool_line(&pool, &owner, &op, name).await;
+        presence(&pool, &c, &op, "3", "4").await;
+        presence(&pool, &c, &far, "3", "4").await;
+        allow(&pool, &agent, &c, &i.to_string(), "1", &owner).await;
+        run(
+            &pool,
+            "insert into exec_credential_limit(credential_id, operator_id, reason, until, noted_at) \
+             values ($1::uuid, $2::uuid, 'auth', now() + interval '10 minutes', now())",
+            &[&c, &op],
+        )
+        .await;
+        lines.push(c);
+    }
+    // 임대 — (에이전트, 자격 자리, 기기, 끝났나, 만료까지 분, 알린 지 분, 줄 수). 끝난 것이 거의 다다.
+    type Lease<'a> = (&'a str, usize, &'a str, bool, i32, Option<i32>, i32);
+    let leases: [Lease; 9] = [
+        (&agent, 0, &op, false, 30, None, 3),    // 도는 임대 셋
+        (&agent, 0, &op, false, -5, None, 2),    // 안 끝났지만 만료
+        (&agent, 0, &far, false, 30, None, 2),   // 남의 기기
+        (&other, 1, &op, false, 30, None, 1),    // 다른 에이전트의 임대도 센다
+        (&agent, 1, &op, true, 30, Some(5), 1),  // 이 에이전트가 방금 알림 → 2번 줄은 막힌다
+        (&agent, 2, &op, true, 30, Some(40), 1), // 알린 지 오래됨
+        (&other, 3, &op, true, 30, Some(5), 1),  // 다른 에이전트가 알림
+        (&agent, 0, &op, true, 30, None, 3000),
+        (&other, 1, &op, true, 30, None, 3000),
+    ];
+    for (who, c, dev, ended, left, noted, n) in leases {
+        sqlx::query(
+            "with m as (insert into message(channel_id, thread_root_id, author_id, body, kind) \
+                        select $1::uuid, $2::uuid, $3::uuid, 'x', 'user' from generate_series(1, $9::int) returning id) \
+             insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                                           credential_id, harness, expires_at, ended_at, limit_noted_at) \
+             select m.id::text, $3::uuid, $4::uuid, m.id, $1::uuid, $2::uuid, $5::uuid, 'claude-code', \
+                    now() + make_interval(mins => $6::int), case when $7::boolean then now() end, \
+                    now() - make_interval(mins => $8::int) from m",
+        )
+        .bind(&ch)
+        .bind(&root)
+        .bind(who)
+        .bind(dev)
+        .bind(&lines[c])
+        .bind(left)
+        .bind(ended)
+        .bind(noted)
+        .bind(n)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    run(&pool, "analyze secret_turn_lease", &[]).await;
+    let mut conn = pool.acquire().await.unwrap();
+    run(&pool, "select 1", &[]).await;
+    sqlx::raw_sql("set plan_cache_mode = force_generic_plan")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let args = format!("'{agent}', '{root}', '{op}', '{ch}', false");
+    let mut before = vec![];
+    for round in ["with", "without"] {
+        if round == "without" {
+            sqlx::raw_sql(
+                "drop index secret_turn_lease_limit_noted_idx; drop index secret_turn_lease_live_cred_idx",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        let mut answers = vec![];
+        for (i, base) in [ct::TIER_SQL, ct::TIER_SQL_KEY_RUN, ct::TIER_SQL_MULTI]
+            .into_iter()
+            .enumerate()
+        {
+            let sql = ct::with_login_missing(base);
+            let name = format!("ctidx_{round}_{i}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("prepare {name} as {sql}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "explain execute {name}({args})"
+            )))
+            .persistent(false)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+            let plan = plan.join("\n");
+            for idx in [
+                "secret_turn_lease_limit_noted_idx",
+                "secret_turn_lease_live_cred_idx",
+            ] {
+                assert_eq!(plan.contains(idx), round == "with", "{idx}: {plan}");
+            }
+            // 줄을 통째로 글자로 견준다(칸이 늘어도 빠뜨리지 않게).
+            let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "with t as materialized ({}) select t::text from t",
+                sql.replace("$1", &format!("'{agent}'"))
+                    .replace("$2", &format!("'{root}'"))
+                    .replace("$3", &format!("'{op}'"))
+                    .replace("$4", &format!("'{ch}'"))
+                    .replace("$5", "'false'")
+            )))
+            .persistent(false)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(rows.len(), 4);
+            answers.push(rows);
+        }
+        if round == "with" {
+            before = answers;
+        } else {
+            assert_eq!(before, answers);
+        }
+    }
+    // 답이 자료를 실제로 가른다 — 도는 임대 수는 이 기기의 살아 있는 것만.
+    drop(conn);
+    let rows = load(&pool, &agent, &root, &op, &ch).await;
+    assert_eq!(line(&rows, &lines[0]).leases, 3);
+    assert_eq!(line(&rows, &lines[1]).leases, 1);
+    assert_eq!(line(&rows, &lines[2]).leases, 0);
 }

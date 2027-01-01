@@ -7,6 +7,7 @@
 use std::fmt;
 use std::sync::LazyLock;
 
+use crate::turn_guard::{Checked, encode_names};
 use base64::Engine;
 use harkroom_proto::tool_rules::{ToolRuleVerdict, validate_tool_rule};
 use regex::Regex;
@@ -210,20 +211,86 @@ pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesErro
     Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
 }
 
-/// PreToolUse 에 되돌리기 어려운 명령의 기록 hook 을 더한다(셸 명령만). 적기만 하는 hook 이라 결정도 막기도 없고, 짧게 끊는다.
-/// 있던 hook 은 그대로 앞에 둔다.
+/// 앞부분만 승인한 셸 규칙(`Bash(…:*)`)이 있으면, 그것이 비밀 읽기까지 열지 않게 하는 PreToolUse hook. 하네스에서는 hook 의 거절이
+/// 허용 규칙보다 앞선다. `exact` 면 「정확한 명령」 승인도 이 hook 이 함께 묻는다 — 따로 걸면 거절이 그 승인을 이긴다.
+/// 그런 규칙이 없으면 `None`. hook 이 죽으면 차단 종료 2.
+pub fn secret_hook_settings<S: AsRef<str>>(
+    operator_bin: &str,
+    allow_rules: &[S],
+    exact: bool,
+) -> Result<Option<String>, TurnRulesError> {
+    let shell: Vec<&str> = allow_rules
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|r| r.starts_with("Bash("))
+        .collect();
+    if !shell.iter().any(|r| r.ends_with(":*)")) {
+        return Ok(None);
+    }
+    let command = format!(
+        "{} hook pretool --secrets {}{} || exit 2",
+        quoted_operator(operator_bin)?,
+        encode_lane_hook_rules(&shell),
+        if exact { " --exact" } else { "" }
+    );
+    Ok(Some(
+        json!({ "hooks": { "PreToolUse": [hook_entry(LOOK_MATCHER, command)] } }).to_string(),
+    ))
+}
+
+/// 되돌리기 어려운 명령의 hook 이 하는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookHook<'a> {
+    /// 적기만 한다 — 결정도 막기도 없고, 짧게 끊는다. 어디서 실패해도 명령은 실행된다.
+    Record,
+    /// 판정을 듣지 못하면 막는다. hook 이 뜨지 못하거나 죽어도 차단 종료 2 다. 아직 아무 턴도 쓰지 않는다.
+    /// 설정과 스킬도 이 턴이 시작할 때 본 것([`Checked`])만 쓰게 한다.
+    Guard(&'a Checked),
+}
+
+/// 셸 명령을 돌리는 도구 — 오퍼레이터의 `hook_cli::LOOK_TOOLS` 와 같은 목록이다.
+const LOOK_MATCHER: &str = "Bash|Monitor";
+/// 막는 hook 은 판정할 줄 모르는 셸 도구에도 걸어, 그 도구를 막는다.
+const GUARD_MATCHER: &str = "Bash|Monitor|PowerShell|Skill";
+/// 하위 에이전트까지 막는 턴의 것.
+const GUARD_MATCHER_NO_AGENTS: &str = "Bash|Monitor|PowerShell|Skill|Agent|Task";
+
+/// PreToolUse 에 되돌리기 어려운 명령의 hook 을 더한다(셸 명령만). 있던 hook 은 그대로 앞에 둔다.
 pub fn with_look_hook(
     pre_settings: Option<&str>,
     operator_bin: &str,
+    mode: LookHook<'_>,
 ) -> Result<String, TurnRulesError> {
-    let base = parse_object(pre_settings)?;
+    let mut base = parse_object(pre_settings)?;
     let mut pre = match base.get("hooks").and_then(|h| h.get("PreToolUse")) {
         Some(Value::Array(a)) => a.clone(),
         _ => Vec::new(),
     };
-    let command = format!("{} hook look", quoted_operator(operator_bin)?);
-    pre.push(json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": command, "timeout": LOOK_HOOK_TIMEOUT_SEC }] }));
-    merge_hooks(base, vec![("PreToolUse", Value::Array(pre))])
+    let bin = quoted_operator(operator_bin)?;
+    pre.push(match mode {
+        LookHook::Record => json!({ "matcher": LOOK_MATCHER, "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
+        // 하네스가 시한으로 끊으면 막지 않고 넘어간다 — hook 은 그보다 먼저(10초) 스스로 막고 끝난다.
+        LookHook::Guard(checked) => hook_entry(
+            if checked.agents {
+                GUARD_MATCHER
+            } else {
+                GUARD_MATCHER_NO_AGENTS
+            },
+            format!(
+                "{bin} hook look --guard --skills {} || exit 2",
+                encode_names(&checked.skills)
+            ),
+        ),
+    });
+    let mut hooks = vec![("PreToolUse", Value::Array(pre))];
+    if let LookHook::Guard(_) = mode {
+        // `--settings` 의 값은 작업 폴더·계정 설정의 같은 키를 이긴다.
+        base.insert("disableAllHooks".into(), Value::Bool(false));
+        base.insert("disableSkillShellExecution".into(), Value::Bool(true));
+        // 도는 동안 바뀐 설정·스킬은 다시 읽지 않는다.
+        hooks.push(("ConfigChange", json!([hook_entry("", "exit 2".into())])));
+    }
+    merge_hooks(base, hooks)
 }
 
 /// 오퍼레이터의 `hook_cli::LOOK_TIMEOUT_MS`(1.5초)보다 조금 길다.
@@ -344,6 +411,62 @@ pub fn settings_args(
     Ok(vec!["--settings".into(), out])
 }
 
+/// 러너가 띄우는 Claude Code 에서 끄는 내장 플러그인. 이 플러그인은 프롬프트에 낱말 `plan` 이 있으면 「계획은 로컬 파일에
+/// 쓰고 답은 한 문장으로」라는 지시를 끼워 넣는다 — 하크룸 프롬프트의 `<thread-plan>`·`thread.plan` 이 늘 걸려, 계획과
+/// 상관없는 턴의 답까지 스레드에 오르지 않을 수 있었다.
+pub const PLAN_PLUGIN_ID: &str = "cc-plugin-plan@builtin";
+
+/// `--settings` 값에 [`PLAN_PLUGIN_ID`] 끄기를 합친다. 다른 키와 다른 플러그인 칸은 그대로 둔다.
+fn with_plan_plugin_off(settings: Option<&str>) -> Result<String, TurnRulesError> {
+    let mut base = parse_object(settings)?;
+    let mut plugins = match base.get("enabledPlugins") {
+        Some(Value::Object(p)) => p.clone(),
+        _ => Map::new(),
+    };
+    plugins.insert(PLAN_PLUGIN_ID.into(), Value::Bool(false));
+    base.insert("enabledPlugins".into(), Value::Object(plugins));
+    Ok(Value::Object(base).to_string())
+}
+
+/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다.
+pub fn plan_plugin_off_args() -> Vec<String> {
+    let off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+    vec!["--settings".into(), off.to_string()]
+}
+
+/// claude argv 조각에 내장 계획 플러그인 끄기를 싣는다. `--settings` 는 되풀이하면 마지막 것만 살므로, 이미 있으면 그
+/// 값에 합치고 없을 때만 새로 붙인다.
+pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRulesError> {
+    match args.iter().rposition(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => {
+            args[i + 1] = with_plan_plugin_off(Some(&args[i + 1]))?;
+        }
+        _ => args.extend(plan_plugin_off_args()),
+    }
+    Ok(args)
+}
+
 #[cfg(test)]
 #[path = "turn_rules_tests.rs"]
 mod tests;
+
+/// `--settings` 값에 셸 env 파일을 읽히는 `SessionStart` hook 을 합친다([`crate::lane_shell_env`]). 파일이 없는 턴은 그대로다.
+/// [`turn_off_plan_plugin`] 뒤에 부른다 — 그때는 `--settings` 가 늘 하나 있다.
+pub fn with_lane_shell_env(
+    mut args: Vec<String>,
+    file: Option<&str>,
+) -> Result<Vec<String>, TurnRulesError> {
+    let at = args.iter().rposition(|a| a == "--settings");
+    if let (Some(file), Some(i)) = (file, at)
+        && i + 1 < args.len()
+    {
+        args[i + 1] = merge_hooks(
+            parse_object(Some(&args[i + 1]))?,
+            vec![(
+                "SessionStart",
+                crate::lane_shell_env::session_start_hook(file),
+            )],
+        )?;
+    }
+    Ok(args)
+}

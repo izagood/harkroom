@@ -66,7 +66,7 @@ fn hook_entry(argv: &[String]) -> ! {
             // codex 승인 요청은 사람의 카드 답을 기다린다 — codex hook timeout(1800초)보다 조금 짧은 시한.
             let limit = if args.codex && args.event == harkroom_operator::codex_permission::EVENT {
                 harkroom_operator::codex_permission::WAIT_MS
-            } else if args.event == harkroom_operator::hook_run::LOOK_EVENT {
+            } else if args.event == harkroom_operator::hook_run::LOOK_EVENT && !args.guard {
                 harkroom_operator::hook_cli::LOOK_TIMEOUT_MS
             } else {
                 HOOK_TIMEOUT_MS
@@ -125,6 +125,17 @@ fn main() {
             let (line, exit) = merge_main(&args[1..], link, REQUEST_TIMEOUT);
             println!("{line}");
             std::process::exit(exit);
+        }
+        // 셸 명령을 가두어 돌리는 상자(리눅스). 아직 이것을 띄우는 러너가 없다.
+        #[cfg(target_os = "linux")]
+        Some("box-helper") => {
+            std::process::exit(harkroom_operator::sandbox::helper::main());
+        }
+        #[cfg(target_os = "linux")]
+        Some("box-run") => {
+            use harkroom_operator::sandbox::client;
+            let socket = std::env::var(client::SOCKET_ENV).ok();
+            std::process::exit(client::main(&args[1..], socket.as_deref()));
         }
         Some("push") => {
             let cwd = std::env::current_dir()

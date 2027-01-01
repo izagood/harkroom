@@ -153,6 +153,7 @@ fn end_state_and_mcp_input_debug_hide_values() {
         mcp_config_path: std::path::Path::new("/s/mcp.json"),
         turn_id: "t1",
         runner_env: &runner_env,
+        server_mcp: None,
     };
     let d = format!("{input:?}");
     assert!(

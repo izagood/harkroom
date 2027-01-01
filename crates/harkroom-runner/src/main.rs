@@ -184,6 +184,9 @@ fn main() {
     }
     // 지난 러너가 남긴 lane 턴 파일을 기동 때 걷는다(정본 `main.ts` 655 `sweepLaneTurnDir`).
     harkroom_runner::provider_lane::sweep_lane_turn_dir(std::path::Path::new(&config.state_dir));
+    // 턴 도중 죽은 러너가 남긴 턴 MCP 설정(다리 열쇠·서버 MCP 토큰)을 지운다.
+    harkroom_runner::turn_server_mcp::sweep_on_start(std::path::Path::new(&config.state_dir));
+    harkroom_runner::lane_shell_env::sweep(std::path::Path::new(&config.state_dir));
     // 옛 lane 대체 길이 남긴 `lane-mcp.json`(그때의 러너 링크 secret)을 지운다(정본 `sweepLaneMcpConfig`, L3c-3c).
     harkroom_runner::provider_lane::sweep_lane_mcp_config(std::path::Path::new(&config.state_dir));
     // 중계 세션 장부(정본 `relay.ts` 세션 절반)를 링크 고리 셋에 꽂는다 — 빠지면 `interactive.open`·`replay.request`·
@@ -772,12 +775,13 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
         list_worktrees: Box::new(cr::git_worktree_paths),
         home: home_s.clone(),
         workspace_dir_of: Box::new(move |k| ws_store.get(k).map(|r| r.workspace_dir)),
-        delete_thread: Some(Box::new(move |k| {
+        delete_thread: Some(Box::new(move |k, busy| {
             cr::delete_thread(
                 &del_store,
                 &del_base,
                 &cr::claude_project_roots_under(&del_root),
                 k,
+                busy,
             )
         })),
         now_iso: Box::new(cr::now_iso),

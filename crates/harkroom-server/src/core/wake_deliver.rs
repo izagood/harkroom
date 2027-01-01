@@ -242,7 +242,10 @@ pub async fn deliver(
         return Ok(0);
     }
     // MO2b 켬: 배정 ∪ 허용 표에 유효한 기기 전부에 보낸다(깨움은 힌트라 여러 기기에 가도 턴은 하나다 — 스레드·턴 임대).
-    let sql = if super::gate_shadow::gate_on() {
+    // 도는 기기를 줄에서 정하면 그 기기들에만 보낸다(배정은 보지 않는다).
+    let sql = if super::run_device::on() {
+        super::run_device::PENDING_SQL
+    } else if super::gate_shadow::gate_on() {
         super::gate_shadow::PENDING_ON_SQL
     } else {
         PENDING_SQL
@@ -337,7 +340,9 @@ pub async fn ack(pool: &PgPool, operator_id: &str, wake_id: &str) -> Result<u64,
     if !is_uuid_shaped(wake_id) {
         return Ok(0);
     }
-    let sql = if super::gate_shadow::gate_on() {
+    let sql = if super::run_device::on() {
+        super::run_device::ACK_SQL
+    } else if super::gate_shadow::gate_on() {
         super::gate_shadow::ACK_ON_SQL
     } else {
         ACK_SQL

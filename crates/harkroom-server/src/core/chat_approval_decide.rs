@@ -102,6 +102,11 @@ fn tool_option(options: Option<&Value>, once_word: bool) -> Option<&'static str>
     }
 }
 
+/// 글이 카드가 청한 것의 일부만 허락하는가. 머지만이라는 말은 머지 카드에서 청한 그대로다.
+fn allows_part(parsed: &ChatApprovalParse, kind: &str) -> bool {
+    parsed.partial || parsed.merge_only && kind != "merge"
+}
+
 /// TS `decideOne`.
 pub async fn decide_one(
     st: &AskState,
@@ -168,6 +173,10 @@ pub async fn decide_one(
             Ok(DenyOutcome::Refused { code, .. }) => no(c, refusal_by_code(code)),
             Ok(DenyOutcome::HandToTs) | Err(_) => no(c, Refusal::Failed),
         });
+    }
+    // 어느 선택지도 일부만 열지 못한다 — 쓴 말보다 넓게 정하지 않고 카드를 기다리는 채로 둔다.
+    if allows_part(parsed, &c.kind) {
+        return Ok(no(c, Refusal::ReadOnly));
     }
     let (option, once) = if c.denial_id.is_some() {
         // 머지 거절 카드 — 이번 한 번. 맨 글(T3)은 카드에서.
@@ -260,6 +269,21 @@ mod tests {
         }
         assert_eq!(tool_option(None, false), Some("approve_new_mandate"));
         assert_eq!(tool_option(None, true), None);
+    }
+
+    #[test]
+    fn merge_only_fits_a_merge_card() {
+        let part = |word, kind| {
+            allows_part(
+                &super::super::chat_approval_parse::parse_chat_approval(word).unwrap(),
+                kind,
+            )
+        };
+        for kind in ["merge", "tool", "command"] {
+            assert!(!part("승인", kind), "{kind}");
+            assert!(part("커밋만 승인", kind), "{kind}");
+            assert_eq!(part("머지만 승인", kind), kind != "merge", "{kind}");
+        }
     }
 
     #[test]

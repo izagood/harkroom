@@ -605,6 +605,9 @@ async fn cut_after_the_wire_dies(
     assert!(!left.is_empty(), "중계만 남았는데 끊기지 않았다");
     eprintln!("cut after {took:?} {}", left[0].2);
     assert_eq!(left[0].2["reason"], why);
+    let left_to = (why == "left_direct_path").then_some("relay");
+    assert_eq!(left[0].2["leftTo"].as_str(), left_to);
+    assert_eq!(left[0].2["emptyPathRecovered"], 0);
     assert!(left[0].2["relayBytes"].as_u64().unwrap() > 0);
     if let Some(code) = code {
         match tokio::time::timeout(Duration::from_secs(5), c.closed()).await {

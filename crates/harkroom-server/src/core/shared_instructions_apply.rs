@@ -35,6 +35,13 @@ pub const APPLY_PRIVILEGES: &[(&str, &str)] = &[
     ("secret.owner_account_id", "SELECT"),
 ];
 
+/// [`deliver`] 가 읽는 표 — 러너의 설정 조회는 읽기 풀로 돈다(쓰기 풀이 차도 턴이 시작되게).
+pub const DELIVER_READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("account", "SELECT"),
+    ("agent_config", "SELECT"),
+    ("shared_instructions_revision", "SELECT"),
+];
+
 static DELIVER: AtomicBool = AtomicBool::new(false);
 
 /// 턴에 싣기를 켠다. 켜진 뒤 공통 지시문을 못 읽으면 `/agent/config` 가 500 이라 턴이 시작되지 않는다(규칙 없이 도는 것보다 낫다).
@@ -217,18 +224,44 @@ pub fn preview_json(revision: i64, new: &str, rows: &[Row], me: &Account) -> Val
     })
 }
 
-/// 받기 칸 쓰기 — 저장이면 받게 된 null 을 true 로 굳힌다.
+/// 이 변경이 받기 칸에 새로 쓸 값 — 저장이면 받게 된 null 을 true 로 굳힌다. 그대로 둘 줄이면 `None`.
+fn new_setting(r: &Row, change: &Change<'_>) -> Option<bool> {
+    match change {
+        Change::Save => (r.after && r.setting.is_none()).then_some(true),
+        Change::Receive(m) => m.get(&r.id).copied().filter(|on| r.setting != Some(*on)),
+    }
+}
+
+/// [`plan`] 과 같고, 이 변경이 닿는 에이전트를 id 순으로 잠근 뒤 **다시** 센 것을 돌려준다([`super::grant_keep::lock`]). 기다리는 사이
+/// 달라진 허락은 화면이 본 계획의 지문([`token`])과 어긋나 저장이 거절된다. 부르는 쪽이 [`super::shared_instructions::LOCK_SQL`] 을
+/// 쥐고, 표에 쓰기 앞에 부른다.
+pub async fn plan_locked(
+    conn: &mut PgConnection,
+    actor: &str,
+    author: Option<&str>,
+    old: &str,
+    new: &str,
+    change: &Change<'_>,
+) -> sqlx::Result<Vec<Row>> {
+    let rows = plan(conn, actor, author, old, new, change).await?;
+    for r in &rows {
+        if r.affected || new_setting(r, change).is_some() {
+            super::grant_keep::lock(conn, &r.id).await?;
+        }
+    }
+    plan(conn, actor, author, old, new, change).await
+}
+
+/// 받기 칸 쓰기([`new_setting`]).
 pub(crate) async fn write_settings(
     conn: &mut PgConnection,
     rows: &[Row],
     change: &Change<'_>,
 ) -> sqlx::Result<()> {
     for r in rows {
-        let to = match change {
-            Change::Save => (r.after && r.setting.is_none()).then_some(true),
-            Change::Receive(m) => m.get(&r.id).copied().filter(|on| r.setting != Some(*on)),
+        let Some(on) = new_setting(r, change) else {
+            continue;
         };
-        let Some(on) = to else { continue };
         sqlx::query(
             "insert into agent_config (account_id, shared_instructions) values ($1::uuid, $2) \
              on conflict (account_id) do update set shared_instructions = excluded.shared_instructions, updated_at = now()",
@@ -271,7 +304,7 @@ pub struct Actor<'a> {
     pub ip: Option<&'a str>,
 }
 
-/// 계획을 적용한다 — 받기 칸, 허락 정지, 에이전트마다 감사. 부르는 쪽이 커밋하고, 돌려받은 멈춘 허락을 알린다([`super::grant_pause`]).
+/// 계획을 적용한다 — 받기 칸, 허락 정지, 에이전트마다 감사. 부르는 쪽이 에이전트를 잠그고([`plan_locked`]) 커밋하고, 돌려받은 멈춘 허락을 알린다([`super::grant_pause`]).
 pub async fn apply(
     conn: &mut PgConnection,
     who: Actor<'_>,
@@ -283,6 +316,8 @@ pub async fn apply(
     let mut stopped = Vec::new();
     for r in rows.iter().filter(|r| r.affected) {
         let s = super::grant_keep::suspend_others(&mut *conn, &r.id, &who.me.id).await?;
+        // 이 길은 사람의 로그인 세션만 온다.
+        super::mcp_login_hand::halt(conn, &r.id, &who.me.id, true).await?;
         let fields = &["sharedInstructions"];
         suspended_audit(conn, who, &r.id, Some(revision), fields, s.n).await?;
         stopped.extend(s.ids);

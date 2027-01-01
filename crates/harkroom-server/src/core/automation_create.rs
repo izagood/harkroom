@@ -142,6 +142,9 @@ pub async fn create(
             );
         }
     }
+    if let Some(r) = super::automation_failure::refuse(&st.read, &me.id, &a.trigger).await {
+        return r;
+    }
     let by_session = me.kind == "human" && auth.via == Some(Via::Session);
     match sqlx::query_scalar::<_, String>(super::automations_read::CREATE_SQL)
         .bind(&me.id)

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -10,7 +10,7 @@ import { OPTION_WEEK, readApproval } from './CommandApproval';
 import { approvalsOf, cardContextText, MandateLineBody, monthDayTime, readCardSource, requestTargetOf, type CardSource } from './MandateLineBody';
 import { messageLinkFromMeta } from '../lib/link';
 import { CardMessageLink } from './CardMessageLink';
-import { LoopStallGoal, LoopStallWhy } from './LoopStallNote';
+import { LoopStallGoal, LoopStallWhy, StuckCardThread } from './LoopStallNote';
 import { stallChoiceText } from '../lib/stallChoice';
 import { useDecideCheck } from './useDecideCheck';
 import { readDecideCard } from '../lib/cardDecide';
@@ -22,6 +22,7 @@ import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
+import { SameRequestLine, sameRequestOf } from './SameRequest';
 
 /**
  * 선택 요청 카드 — 이 디자인 언어에서 **대화 안의 유일한 "상자"**다(상자 예산 1개).
@@ -43,6 +44,11 @@ import type { SectionId } from './settings/sections';
  * 평문으로 읽는다. **빈 상자는 "여기 뭔가 있다"는 거짓 신호다.**
  */
 export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
+  const same = sameRequestOf(message.meta);
+  return same ? <SameRequestLine message={message} mirror={same} /> : <ChoiceCard message={message} {...(onOpenSettings ? { onOpenSettings } : {})} />;
+}
+
+function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
   const t = useT();
   // 백스톱 카드(147)는 서버가 세운다 — 머리·선택지를 서버의 한국어 고정 문구 대신 앱 언어로 그린다. 모르는 선택지는 그대로.
   const backstop = message.meta?.chainBackstop !== undefined;
@@ -50,7 +56,9 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
     backstop && (o.id === 'continue' || o.id === 'stop') ? t(`ask.chainBackstop.${o.id}${part}` as const) : null;
   // 목적 확인 멈춤 카드(`meta.loopStall`) — 선택지 id 로 사전을 찾는다. 모르는 id 면 서버 글자 그대로다.
   const stall = readLoopStall(message.meta);
-  const loopStall = stall !== null;
+  // 막힘 카드(`meta.stuckCard`) — 물음은 멈춤 카드와 같고, 서버가 닫았으면 머리가 까닭(풀림·끝남)을 말한다.
+  const stuck = readStuckCard(message.meta);
+  const loopStall = stall !== null || stuck !== null;
   // 회차 상한 카드의 [계속]은 회차를 0 으로 돌린다 — 그 뜻을 이름에 적는다.
   const stallLabel = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.label ?? null;
   const stallHint = (o: { id: string }): string | null => stallChoiceText(message.meta, o.id, t)?.hint ?? null;
@@ -163,6 +171,8 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
    * 없다. 나에게 온 것이 아니면 읽히되 누를 수 없다(옵션에 `disabled` 가 붙는다).
    * 닫힌 물음도 같다 — 그만두기로 한 것을 되돌리는 것은 새 물음이다.
    */
+  /** 막힘 카드는 받는 사람만 답한다 — 다른 사람에게는 선택지를 그리지 않는다. */
+  const notMine = stuck !== null && !forMe && !answered;
   const canChoose = !answered && !closed && forMe && !holding;
   /** 사람이 「지금은 안 고름(보류)」으로 닫았다(s406). `replied` 처럼 늦게 골라도 서버가 받는다. */
   const held = !answered && closed && closedReason === 'held';
@@ -206,7 +216,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
   const permission = isPermissionCardMeta(message.meta ?? {});
   // 여기서 누를 것이 없는 권한 카드는 나를 부르는 테두리를 두르지 않는다.
   const idle = permission && !!lined?.line && (asking || range?.upTo === 'none');
-  const head = resultHead ?? (lineHead && !answered && !closed ? lineHead
+  const head = resultHead ?? (expired && stuck?.ended ? t(`ask.stuck.ended.${stuck.ended}` as const) : null) ?? (lineHead && !answered && !closed ? lineHead
     : permission && canChoose ? t('speech.ask.permission')
       : headline(ask.to, myId, accounts, answered, closed, t, closedReason));
 
@@ -250,7 +260,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
               : t('speech.ask.viaChat')}
           </span>
         )}
-        {expired && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
+        {expired && !stuck && <span className="text-meta text-fg-subtle">{t('speech.ask.expiredHint')}</span>}
         {held && closedByName && <span className="text-meta text-fg-subtle" data-testid="ask-held-by">{t('cardUi.status.heldBy', { name: closedByName })}</span>}
         {!answered && closed && !replied && !held && !superseded && !expired && closedByName && (
           <span className="text-meta text-fg-subtle">{t('speech.ask.declinedBy', { name: closedByName })}</span>
@@ -261,6 +271,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
       {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
       <LoopStallGoal message={message} className="px-3 pt-0.5" />
+      <StuckCardThread message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
         <p
           data-testid="ask-reply-quote"
@@ -289,7 +300,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           </button>
         </div>
       )}
-      {!lined && <div className={`flex flex-col gap-1 ${closed && !canPickLate ? 'px-2 pb-1' : 'p-2'}`}>
+      {!lined && <div className={`flex flex-col gap-1 ${(closed && !canPickLate) || notMine ? 'px-2 pb-1' : 'p-2'}`}>
         {writtenText != null && (
           <p data-testid="ask-written-answer" className="whitespace-pre-wrap break-words rounded-row border border-border-agent px-2.5 py-1.5 text-body text-fg-agent">
             {writtenText}
@@ -308,7 +319,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
           // 닫힌 물음은 **선택지를 접는다** — 고른 것이 없으므로 남길 것이 없고, 남겨 두면
           // 아직 고를 수 있는 것처럼 보인다(누를 수는 없으니 더 나쁘다: 눌러 보고 안다).
           // 글로 답한 카드는 「그래도 고르기」를 펼쳤을 때만 다시 보인다.
-          if (closed && !canPickLate) return null;
+          if ((closed && !canPickLate) || notMine) return null;
           return (
             <button
               key={o.id}
@@ -453,7 +464,7 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
   if (!src?.mirror?.neutral || !root) return src;
   const from = readCardSource(root.meta);
   if (!from?.line || !from.request) return src;
-  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[]; askerAccountId?: string | null; approval?: Record<string, unknown> };
+  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[]; askerAccountId?: string | null; approval?: Record<string, unknown>; place?: PermissionMirrorMeta['place']; noWeek?: string };
   return {
     line: from.line, mandate: from.mandate, request: null,
     mirror: {
@@ -465,6 +476,8 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
       ...(pr.warnings ? { warnings: pr.warnings } : {}),
       ...(pr.askerAccountId !== undefined ? { askerAccountId: pr.askerAccountId } : {}),
       ...(pr.approval ? { approval: pr.approval } : {}),
+      ...(pr.place ? { place: pr.place } : {}),
+      ...(pr.noWeek ? { noWeek: pr.noWeek } : {}),
     },
   };
 }

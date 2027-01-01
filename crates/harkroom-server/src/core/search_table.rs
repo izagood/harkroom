@@ -1,7 +1,8 @@
 //! 검색을 새 표(`message_search`, 298)로 읽게 하는 스위치와, 바꾸기 전·뒤에 쓰는 손 도구 둘(견주기·대조).
 //!
-//! - **기본은 옛 검색**이다. [`READ_ENV`]`=table` 이고 [`not_ready`] 가 비어 있을 때만 새 문장([`Source::Table`])으로 찾는다. 값을 빼고
-//!   다시 띄우면 옛 검색으로 돌아온다 — 두 길 모두 읽기만 하므로 DB 에 되돌릴 것이 없다.
+//! - [`READ_ENV`]`=table` 이고 [`not_ready`] 가 비어 있을 때만 새 문장([`Source::Table`])으로 찾는다. 값이 `message` 면 옛 검색이다.
+//!   값이 없으면 DB 가 정한다([`table_by_default`]): 글이 없을 때 312 가 돈 새 DB 는 새 표, 그 밖은 모두 옛 검색이다. 두 길 모두 읽기만
+//!   하므로 바꿔도 DB 에 되돌릴 것이 없다. 다만 `message` 의 옛 색인을 지운 DB 에서 옛 검색은 표를 통째로 훑는다 — `ALERT` 를 적는다.
 //! - 준비가 덜 됐으면(읽기 권한·색인·옛 글 복사·뒤쪽 작업) 기동을 막지 않고 옛 검색에 남아 `ALERT` 한 줄을 적는다. 글을 빠뜨리거나
 //!   느린 검색보다 낫다. 기동 때 한 번만 본다.
 //! - [`compare`] 는 실제 글에서 뽑은 낱말로 두 검색을 같은 스냅숏에서 돌려 결과를 줄째로 견준다. [`check`] 는 원본과 검색 표를 대조한다.
@@ -75,16 +76,64 @@ pub async fn not_ready(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     Ok(out)
 }
 
-/// 기동 때 한 번 — 스위치가 켜져 있고 준비가 됐으면 새 표로 찾는다. `pool` 은 검색이 쓰는 읽기 풀이다.
-pub async fn enable(pool: &PgPool, switch: Option<&str>, worker_on: bool) {
-    match switch.map(str::trim) {
-        None | Some("") => return,
-        Some("table") => {}
-        Some(_) => {
-            eprintln!("front: ALERT message search stays on message — {READ_ENV} must be table");
-            return;
+/// 스위치가 없을 때 이 DB 가 새 표로 찾는가(312 — 글이 한 줄도 없을 때 마이그레이션이 돈 DB). 읽을 수 없으면 거짓이다.
+pub async fn table_by_default(pool: &PgPool) -> bool {
+    let read = async {
+        let copy = &[("message_search_copy", "SELECT")];
+        if !crate::write::missing_in(pool, copy, &[]).await?.is_empty() {
+            return Ok(false);
         }
+        sqlx::query_scalar(
+            "select exists (select 1 from message_search_copy where read_by_default)",
+        )
+        .fetch_one(pool)
+        .await
+    };
+    read.await.unwrap_or_else(|e: sqlx::Error| {
+        eprintln!(
+            "front: message search default unknown ({})",
+            crate::db_trace::kind(&e)
+        );
+        false
+    })
+}
+
+/// 기동 때 한 번 — 스위치(없으면 `by_default`)가 새 표를 가리키고 준비가 됐으면 새 표로 찾는다. `pool` 은 검색이 쓰는 읽기 풀이다.
+pub async fn enable(pool: &PgPool, switch: Option<&str>, worker_on: bool, by_default: bool) {
+    let table = match switch.map(str::trim) {
+        None | Some("") => by_default,
+        Some("table") => true,
+        Some("message") => false,
+        Some(_) => {
+            eprintln!(
+                "front: ALERT message search stays on message — {READ_ENV} must be table or message"
+            );
+            false
+        }
+    };
+    if table {
+        turn_on(pool, worker_on).await;
     }
+    if source() == Source::Message && !old_index_ready(pool).await {
+        eprintln!(
+            "front: ALERT message search reads message without its search index — every search scans the table (docs/operations.md 14-6)"
+        );
+    }
+}
+
+/// `message` 의 옛 검색 색인이 쓸 수 있는가 — 카탈로그만 보므로 권한이 필요 없다. 부분 일치 색인(`message_body_trgm_idx`)은 pg_trgm 이
+/// 없는 DB 에 원래 없어서 보지 않는다. 확인하지 못하면 있다고 본다(알림만 정한다).
+async fn old_index_ready(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "select exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid \
+          where i.indrelid = 'message'::regclass and c.relname = 'message_search_idx' and i.indisvalid)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(true)
+}
+
+async fn turn_on(pool: &PgPool, worker_on: bool) {
     let mut why = match not_ready(pool).await {
         Ok(w) => w,
         Err(e) => vec![format!("check failed ({})", crate::db_trace::kind(&e))],

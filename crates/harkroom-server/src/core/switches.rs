@@ -163,7 +163,7 @@ pub const STALL_LADDER: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
+/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(풀리는 때를 실은 한도)이 위임 의무를
 /// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
 /// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
 /// 끄면 새 실패 글은 다시 의무를 닫는다(이미 걸린 예약은 한 번 깨우고 끝난다).
@@ -187,7 +187,7 @@ pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
 
 /// 한도 대기의 지난 시각 물러서기(`quota_wait::stale_wait_ms`). `on` 이면 풀리는 때가 **이미 지난** 한도 실패의 대기 줄을
 /// 늘 1분 뒤가 아니라, 그 스레드에서 같은 에이전트가 최근에 세운 그런 줄 수만큼 벌려(1분 → 2분 → 4분 … 최대 1시간) 세운다.
-/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패·키 하루 상한은 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
+/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패는 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
 /// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 실패부터 다시 1분 뒤다.
 pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
     key: "HARKROOM_QUOTA_WAIT_BACKOFF",
@@ -382,11 +382,101 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    KEY_DEVICES,
     COMMAND_LOOK,
     REPORT_LEDGER,
     PR_LINK,
     REPORT_FIELDS,
+    PR_USABLE,
+    DELEGATION_STUCK,
+    STALLED_WORK,
+    STUCK_CARD,
+    END_NOTE,
+    QUIET_LINE,
+    THREAD_PROGRESS,
+    FAILURE_REPEAT,
+    SETTING_CHANGE,
 ];
+
+/// `on` 이면 사람이 지정한 에이전트가 하크룸 설정을 바꾸는 판정이 열린다(`setting_judge`). 권한을 넓히는 스위치라 등급은 카드다.
+pub const SETTING_CHANGE: Switch = Switch {
+    key: "HARKROOM_SETTING_CHANGE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
+/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다([`super::failure_call`]). 에이전트를 저절로 부르게 되므로 등급은 카드다.
+pub const FAILURE_REPEAT: Switch = Switch {
+    key: "HARKROOM_FAILURE_REPEAT",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 처음 요청한 스레드에서 다른 스레드의 도는 턴과 기다리는 것을 읽는 길(`GET /threads/{rootId}/progress`·목록용 `GET /channels/{channelId}/progress`)이 답한다(`thread_progress`).
+/// 다른 채널의 일을 보이는 길이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const THREAD_PROGRESS: Switch = Switch {
+    key: "HARKROOM_THREAD_PROGRESS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 머지된 PR 이 도는 서버나 공개된 최신 릴리스에 들었는지 적는다(`pr_usable`). 적기만 하므로 깨움·글은 그대로다. 오퍼레이터가 GitHub 을
+/// 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const PR_USABLE: Switch = Switch {
+    key: "HARKROOM_PR_USABLE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 맡긴 일이 막혔나·오래 걸리나·기다리나와 막힌 자리마다의 시계를 적는다(`delegation_stuck`). 적기만 하므로 깨움·카드·글은 그대로다. 켠 뒤
+/// 카드가 몇 장 설지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const DELEGATION_STUCK: Switch = Switch {
+    key: "HARKROOM_DELEGATION_STUCK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 안 끝난 일(작업과 계획 단계) 가운데 다음에 움직일 것이 없는 것을 적는다(`stalled_work`). 적기만 하므로 깨움·카드·화면은 그대로다. 켠 뒤
+/// 하루 몇 건인지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const STALLED_WORK: Switch = Switch {
+    key: "HARKROOM_STALLED_WORK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 맡긴 일이 30분 막혔을 때 서버가 요청한 사람에게 카드를 세운다(`stuck_card`). 사람에게 알림이 가므로 등급은 카드다.
+pub const STUCK_CARD: Switch = Switch {
+    key: "HARKROOM_STUCK_CARD",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 그 에이전트를 한 번 깨우고, 그래도 알리지 않으면 처음 요청한
+/// 스레드에 쓴다(`report_post`). 깨우기는 [`REPORT_FIELDS`] 도 켜져야 한다. `shadow` 는 쓸 글을 세기만 하고 깨우지 않는다.
+/// 사람에게 알림이 가므로 등급은 카드다.
+pub const END_NOTE: Switch = Switch {
+    key: "HARKROOM_END_NOTE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 도는 일이 있는데 처음 요청한 스레드가 30분 넘게 조용할 때 지금 하는 일을 한 줄 쓴다(`report_post`). 알림은 없지만 사람이 읽는
+/// 스레드에 글이 늘므로 등급은 카드다.
+pub const QUIET_LINE: Switch = Switch {
+    key: "HARKROOM_QUIET_LINE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
 
 /// `on` 이면 push 를 받은 위임에 잇고, 그 PR 의 CI 실패·머지·닫힘을 위임이 닫힌 뒤에도 적는다(`pr_link`). 적기만 하므로 깨움·글·허락은 그대로다.
 /// 오퍼레이터가 GitHub 을 더 읽게 되므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
@@ -397,8 +487,8 @@ pub const PR_LINK: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적는다(`report_fields`). 읽는 곳이 없어 깨움·글은 그대로지만
-/// 모든 에이전트의 도구 목록이 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적고, 넘긴 에이전트에게 아직 안 알린 소식을 건넨다(`report_fields`·`untold_news`).
+/// 깨움·글은 그대로지만 모든 에이전트의 도구 목록과 프롬프트가 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const REPORT_FIELDS: Switch = Switch {
     key: "HARKROOM_REPORT_FIELDS",
     values: &["off", "on"],
@@ -451,6 +541,15 @@ pub const OWNER_MEMORY: Switch = Switch {
 pub const RELAY_OTHERS: Switch = Switch {
     key: "HARKROOM_RELAY_OTHERS",
     values: &["off", "refuse", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// API 키 줄을 사람이 고른 기기에서만 쓴다(`exec_line_device`). `shadow` 이면 막았을 것만 적고 그대로 두며, `on` 이면 고르기·꺼내기에서
+/// 막는다. 고르지 않은 기기의 턴이 멈출 수 있으므로 등급은 카드다. 서버 전체에 하나로 읽는다.
+pub const KEY_DEVICES: Switch = Switch {
+    key: "HARKROOM_KEY_DEVICES",
+    values: &["off", "shadow", "on"],
     default: "off",
     grade: Grade::Card,
 };
@@ -769,7 +868,34 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 41);
+        assert_eq!(REGISTRY.len(), 51);
+        assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
+        assert_eq!(SETTING_CHANGE.default, "off");
+        assert_eq!(SETTING_CHANGE.grade, Grade::Card);
+        assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
+        assert_eq!(FAILURE_REPEAT.default, "off");
+        assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
+        assert_eq!(THREAD_PROGRESS.key, "HARKROOM_THREAD_PROGRESS");
+        assert_eq!(THREAD_PROGRESS.default, "off");
+        assert_eq!(THREAD_PROGRESS.grade, Grade::Card);
+        assert_eq!(PR_USABLE.key, "HARKROOM_PR_USABLE");
+        assert_eq!(PR_USABLE.default, "off");
+        assert_eq!(PR_USABLE.grade, Grade::Card);
+        assert_eq!(DELEGATION_STUCK.key, "HARKROOM_DELEGATION_STUCK");
+        assert_eq!(DELEGATION_STUCK.default, "off");
+        assert_eq!(DELEGATION_STUCK.grade, Grade::Card);
+        assert_eq!(STALLED_WORK.key, "HARKROOM_STALLED_WORK");
+        assert_eq!(STALLED_WORK.default, "off");
+        assert_eq!(STALLED_WORK.grade, Grade::Card);
+        assert_eq!(STUCK_CARD.key, "HARKROOM_STUCK_CARD");
+        assert_eq!(STUCK_CARD.default, "off");
+        assert_eq!(STUCK_CARD.grade, Grade::Card);
+        assert_eq!(END_NOTE.key, "HARKROOM_END_NOTE");
+        assert_eq!(END_NOTE.default, "off");
+        assert_eq!(END_NOTE.grade, Grade::Card);
+        assert_eq!(QUIET_LINE.key, "HARKROOM_QUIET_LINE");
+        assert_eq!(QUIET_LINE.default, "off");
+        assert_eq!(QUIET_LINE.grade, Grade::Card);
         assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
         assert_eq!(PR_LINK.default, "off");
         assert_eq!(PR_LINK.grade, Grade::Card);
@@ -801,6 +927,10 @@ mod tests {
         assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
         assert_eq!(RELAY_OTHERS.default, "off");
         assert_eq!(RELAY_OTHERS.grade, Grade::Card);
+        assert_eq!(KEY_DEVICES.key, "HARKROOM_KEY_DEVICES");
+        assert_eq!(KEY_DEVICES.values, ["off", "shadow", "on"]);
+        assert_eq!(KEY_DEVICES.default, "off");
+        assert_eq!(KEY_DEVICES.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);

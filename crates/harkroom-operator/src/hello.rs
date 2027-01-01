@@ -154,6 +154,9 @@ pub fn build_hello_labeled(
         // I2b — 잡기 프레임을 보낼 줄 안다(실제로 보내는지는 서버 스위치와 그 에이전트의 `runnerPool` 이 정한다).
         work_claim: Some(true),
         work_nudge: Some(true),
+        // 사용량 폴러가 떠 있는지 아는 쪽(serve)이 채운다.
+        usage_report: None,
+        usage_refresh: None,
         // 풀 에이전트 목록은 배정을 아는 쪽(serve)이 채운다 — 여기서는 비운다.
         pool_agents: None,
         // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.

@@ -45,6 +45,29 @@ export interface AgentDefinition {
   linePools?: { harness: string; name: string }[];
 }
 
+export interface UsageReportWindow { usedPercent: number; resetsAtMs: number | null }
+/** 풀 안의 계정 하나. 토큰·원래 계정 id·경로는 싣지 않는다. */
+export interface UsageReportAccount {
+  account: string;
+  /** 팀 이름, 없으면 메일. */
+  label?: string;
+  /** 같은 구독인지 견줄 값 — 서버가 한 번 더 섞어 저장한다. */
+  sameAs?: string;
+  /** 읽은 때. 한 번도 못 읽었으면 null. */
+  readAtMs: number | null;
+  session?: UsageReportWindow;
+  weekly?: UsageReportWindow;
+  modelWeekly?: { label: string; window: UsageReportWindow }[];
+  error?: string;
+}
+export interface UsageReportPool {
+  harness: string;
+  pool: string;
+  /** 끝까지 읽었다 — 참일 때만 서버가 목록에 없는 계정을 지운다. */
+  complete: boolean;
+  accounts: UsageReportAccount[];
+}
+
 export type OperatorToServerFrame =
   | { type: 'hello'; protocol: 1; capabilities: OperatorCapabilities;
       runners: RunnerAnnounce[]; sessions: AgentSessionView[];
@@ -58,7 +81,7 @@ export type OperatorToServerFrame =
   /** `missingMcp` — 이 기기에 정의가 없어 빼고 띄운 MCP 서버 이름들. 없으면 싣지 않는다. */
   | { type: 'runner.started'; agentId: string; runnerId: string; missingMcp?: string[] }
   /**
-   * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator,
+   * `reason` 은 러너가 아니라 오퍼레이터의 판단이다(배정 거절: personal_on_foreign_operator, operator_owner_unknown,
    * mcp_config_write_failed. 옛 오퍼레이터는 mcp_server_missing:<이름> 도). 그때는 러너가 없었으므로 `agentId` 를 함께 준다 — 서버가 그 사유를
    * 에이전트에 붙여 화면에 보이게(`OperatorHub.refusalOf`).
    */
@@ -115,6 +138,11 @@ export type OperatorToServerFrame =
   | { type: 'work.pull'; requestId: string; slotGeneration: number; max: number; leaseSecs?: number; agents?: string[] }
   /** 붙어 있는 동안 계정 풀 **이름**이 바뀌면 다시 올린다(CR4) — 모양은 hello 의 `accountPools` 와 같다. 답은 없다. */
   | { type: 'account.pools'; accountPools: Record<string, string[]> }
+  /**
+   * 이 기기의 구독 사용량 — 언제나 그때의 **전체 모습**이다. `enabled: false` 면 서버가 이 기기의 값을 모두 지운다. 답은 없다.
+   * 상한: 프레임 64KB, 풀 16개, 풀마다 계정 32개, 계정마다 모델별 한도 8개.
+   */
+  | { type: 'usage.report'; enabled: boolean; pools: UsageReportPool[]; refreshed?: number }
   /**
    * 러너가 링크에 붙을 때마다(재접속 포함) 자기 세션·능력을 다시 선언한다 — 옛 릴레이의
    * `announce` 그대로다(`runnerLink.ts`). 서버는 이 목록으로 그 러너의 세션을 **교체**한다.
@@ -192,20 +220,27 @@ export type ServerToOperatorFrame =
    * 반납 알림(X4b) — 그 에이전트의 자격 줄 하나가 풀렸다. 에이전트 id 만 싣는다. 받은 쪽은 곧 `work.pull` 을 묻는다(잡을지는 서버가 다시 판정).
    * hello 에 `workNudge: true` 를 실은 오퍼레이터에게만 간다.
    */
-  | { type: 'work.nudge'; agentId: string };
+  | { type: 'work.nudge'; agentId: string }
+  /** 이 기기의 「사용량 올리기」가 켜져 있나 — hello 뒤와 바뀔 때. hello 에 `usageReport: true` 를 실은 오퍼레이터에게만 간다. */
+  | { type: 'usage.upload'; enabled: boolean }
+  /**
+   * 주인이 새로고침을 눌렀다 — 다시 재고 `refreshed: n` 을 실은 `usage.report` 로 답한다. 번호만 싣는다. hello 에 `usageRefresh: true` 를
+   * 실은 오퍼레이터에게만 간다.
+   */
+  | { type: 'usage.refresh'; n: number };
 
 const OPERATOR_TYPES = new Set<OperatorToServerFrame['type']>([
   'hello', 'capabilities', 'runner.started', 'runner.exited', 'runner.parked', 'runner.announce', 'session.started', 'session.updated', 'session.ended',
   'pty.output', 'pty.replay', 'interactive.opened', 'interactive.error', 'session.cancel.ack', 'attention.required', 'status', 'upgrade.progress',
-  'local.input', 'gh.report', 'gh.lines.result', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'account.pools',
+  'local.input', 'gh.report', 'gh.lines.result', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'account.pools', 'usage.report',
 ]);
 const SERVER_TYPES = new Set<ServerToOperatorFrame['type']>([
   'assign', 'unassign', 'assign.synced', 'agent.restart', 'runner.kill', 'pty.replay.request', 'pty.input', 'pty.resize', 'viewer.count', 'session.cancel', 'interactive.open',
-  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge',
+  'local.writer', 'local.view', 'gh.lines.set', 'wake', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge', 'usage.upload', 'usage.refresh',
 ]);
 
 /** `hello` 와 배정 넷(`assign`·`unassign`·`assign.synced`·`agent.restart`)만 러너 밖의 말이다 — 나머지는 전부 `runnerId` 가 있어야 한다. */
-const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge', 'account.pools', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
+const NO_RUNNER_ID = new Set<string>(['hello', 'runner.parked', 'capabilities', 'status', 'upgrade.progress', 'gh.report', 'gh.lines.result', 'gh.lines.set', 'wake', 'wake.ack', 'work.claim', 'work.renew', 'work.release', 'work.pull', 'work.claimed', 'work.renewed', 'work.pulled', 'work.nudge', 'account.pools', 'usage.report', 'usage.upload', 'usage.refresh', 'assign', 'unassign', 'assign.synced', 'agent.restart']);
 
 function parse(raw: string, known: Set<string>): Record<string, unknown> | null {
   let value: unknown;

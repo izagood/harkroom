@@ -184,9 +184,13 @@ fn leak_cached(tag: u8, base: &'static str, f: fn(&str) -> String) -> &'static s
         .or_insert_with(|| Box::leak(f(base).into_boxed_str()))
 }
 
-/// [`multi_text`] 판 문장(붙들어 둔 것).
+/// [`multi_text`] 판 문장(붙들어 둔 것). 도는 기기를 줄에서 정하면([`super::run_device`]) 허용 줄 대신 그 셈을 보는 판이다.
 pub fn multi_sql(base: &'static str) -> &'static str {
-    leak_cached(1, base, multi_text)
+    if super::run_device::on() {
+        leak_cached(2, base, super::run_device::lines_text)
+    } else {
+        leak_cached(1, base, multi_text)
+    }
 }
 
 /// 이 에이전트(`$1`)를 잡을 자격이 있는([`entitled!`]) 살아 있는 기기 가운데 `$2` 가 아닌 것. `$3` 은 살아 있음의 나이(초).
@@ -205,8 +209,11 @@ pub const OTHER_DEVICES_SQL: &str = concat!(
 /// 여러 기기 잡기(X4a-2) 켬 — 단계 고르기가 `on` 이고(`HARKROOM_CRED_TIER`) 문지기가 허용 표로 판정할 때(`HARKROOM_MULTI_DEVICE=on`,
 /// MO2b)만. 앞것만 켜지면 배정 아닌 기기가 잡아도 그 러너가 인증(`NotAssigned`)에서 막혀 잡기만 돌고, 뒤것만 켜지면 단계 문지기
 /// (`T_o = T*`)가 없어 아무 기기나 잡는다 — 그래서 둘 다일 때만 연다. 꺼짐이면 지금 그대로 배정 기기만 잡는다.
+/// 도는 기기를 줄에서 정하는 것은 그 둘이 켜진 뒤에만 켜진다([`super::run_device::refusal`]).
 pub fn multi_device_now() -> bool {
-    super::cred_tier::mode() == Some(super::cred_tier::Mode::On) && super::gate_shadow::gate_on()
+    super::run_device::on()
+        || (super::cred_tier::mode() == Some(super::cred_tier::Mode::On)
+            && super::gate_shadow::gate_on())
 }
 
 /// 문장 짝을 여러 기기 판으로(켜져 있을 때만).
@@ -306,6 +313,9 @@ pub const CANDIDATE_SQL: &str = concat!("select w.id::text, w.root_id::text ", c
 /// ① 담당의 인박스에 그 스레드의 안 읽힌 글이 있다(러너가 떠서 당길 것이 있다 — 없으면 러너가 빈손으로 반납하고 같은 줄을 또 잡는
 ///   고리가 생긴다) ② 최근에 잡혔던 줄은 잡힌 횟수에 비례해 쉰다([`PULL_BACKOFF_STEP_SECS`] × 횟수, 많아야 [`PULL_BACKOFF_MAX_STEPS`] 배) —
 ///   러너가 못 뜨는 작업을 임대가 풀릴 때마다 되잡지 않게.
+///
+/// ① 끝의 `offset 0` 은 뜻이 없고 **실행 계획을 묶는다**: 이것이 없으면 플래너가 이 조각을 조인으로 풀고, 그러면 담당 계정이 펼친 줄
+/// ([`super::wake_only::UNREAD_SHAPE`]) 안의 색인까지 내려가지 못해 후보마다 깨움 표를 통째로 읽는 계획을 고를 수 있다.
 macro_rules! pull_only {
     () => {
         pull_only!("")
@@ -316,7 +326,7 @@ macro_rules! pull_only {
                 select 1 from inbox ib join message im on im.id = ib.message_id \
                  where ib.account_id = w.assignee_account_id and ib.read_at is null",
             $open,
-            " and coalesce(im.thread_root_id, im.id) = w.thread_root_id) \
+            " and coalesce(im.thread_root_id, im.id) = w.thread_root_id offset 0) \
           and not exists ( \
                 select 1 from work_claim pb where pb.work_id = w.id \
                    and pb.claimed_at > now() - make_interval(secs => least(pb.attempts, 20) * 30)) "
@@ -357,9 +367,10 @@ pub fn pull_sqls_now() -> (&'static str, &'static str) {
     (c.as_str(), k.as_str())
 }
 
-/// [`pull_sqls_now`] 의 깨움 행 정본 판 — 깨움 조건 없는 문장의 `from inbox ib` 만 바꾼다.
+/// [`pull_sqls_now`] 의 깨움 행 정본 판 — 깨움 조건 없는 문장의 `from inbox ib` 만 바꾼다. 안 읽힌 줄만 펼친 것을 읽는다
+/// ([`super::wake_only::UNREAD_SHAPE`]) — 이 조각은 열린 작업마다 도므로, 닫힌 깨움까지 펼치면 작업 수 × 깨움 수만큼 읽는다.
 fn pull_sqls_alone() -> (String, String) {
-    let f = |s: &str| super::wake_only::alone(s, "from inbox ib ", " ib ", 1);
+    let f = |s: &str| super::wake_only::alone_unread(s, "from inbox ib ", " ib ", 1);
     (f(PULL_CANDIDATE_SQL), f(PULL_CLAIM_SQL))
 }
 
@@ -1126,12 +1137,25 @@ mod tests {
         for sql in [&c, &k] {
             assert!(sql.contains(&format!(
                 "from {} ib join message im",
-                crate::core::wake_only::INBOX_SHAPE
+                crate::core::wake_only::UNREAD_SHAPE
             )));
             assert!(!sql.contains("pw.inbox_id"));
         }
         // 늘 깨움 행 판이다(E3-5).
         assert_eq!(pull_sqls_now(), (c.as_str(), k.as_str()));
+    }
+
+    /// 안 읽힌 글 조각은 조인으로 풀리지 않는다 — 네 문장 모두 `offset 0` 이 한 번 있다.
+    #[test]
+    fn the_unread_piece_stays_a_per_work_lookup() {
+        let (c, k) = pull_sqls_now();
+        for sql in [PULL_CANDIDATE_SQL, PULL_CLAIM_SQL, c, k] {
+            assert_eq!(
+                sql.matches("= w.thread_root_id offset 0)").count(),
+                1,
+                "{sql}"
+            );
+        }
     }
 
     #[test]

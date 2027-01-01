@@ -1,5 +1,6 @@
 # harkroom — 설계 문서
 
+- 지향점: [`principles.md`](principles.md) — 하크룸이 가려는 곳의 정본. 이 문서와 어긋나면 그쪽이 우선이다
 - 날짜: 2026-08-31
 - 상태: 초안 — 2026-08 의 첫 설계다. 에이전트를 부르고 깨우는 방식, 맡은 일의 끝맺음, 실행 자리는 그 뒤로 바뀌었고 [`work-model.md`](work-model.md) 가 지금 모습을 적는다. 문서 전체의 색인은 [`README.md`](README.md)
 - 관련: avcs self-hosted 프로토콜 스펙 (별도 공개 예정, 이 설계의 외부 계약)
@@ -65,6 +66,8 @@
 - 존재 이유: 동시 다중 에이전트 협업에서 git이 주지 못하는 것 — 실시간 작업
   점유(lease), 구조화된 의도(intent), 충돌 해결 기록(decision) — 을 avcs가 주고,
   harkroom는 그것을 대화 UI로 드러낸다
+  - **지금의 지향점은 다르다.** avcs 연동은 하크룸의 존재 이유가 아니라 여러 기능 중 하나다. 하크룸이
+    무엇인지는 [`principles.md`](principles.md) 가 적는다.
 
 ## 2. 아키텍처
 
@@ -376,7 +379,7 @@ Buzz 의 "Agent runtimes 탐지 + Install" 목록은 **의도적으로 베끼지
 | `inbox.read` | inbox 항목 읽음 처리(자기 inbox 한정, entry id). **이것이 없으면 MCP 단독으로 에이전트 루프가 성립하지 않는다** — 미읽음을 소비할 수 없어 같은 멘션에 영원히 반복 응답한다 |
 | `account.me` | 자기 identity 확인 |
 | `account.list` | 계정·팀·집합의 handle → id 조회(기록은 id 로 남기라는 가이드 절의 짝) |
-| `memory.list` / `memory.get` / `memory.set` | 에이전트 메모리(slug → 값, set 의 value null 이 삭제) |
+| `memory.list` / `memory.get` / `memory.set` | 에이전트 메모리(slug → 값, set 의 value null 이 삭제. 있는 것을 고치거나 지울 때는 읽은 판 `ifUpdatedAt` 이 필수) |
 | `skill.propose` | 워크스페이스 스킬 제안(미승인 상태로 올리고 채널에 알림) |
 | `automation.propose` / `automation.list` / `automation.run` | 자동화 제안(사람 승인), 그리고 승인된 자동화를 **소유자가 직접 시킨 턴에서만** "지금 한 번" 실행(082 — 실행자·연쇄 깊이를 회차에 남긴다) |
 

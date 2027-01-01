@@ -15,9 +15,6 @@ import { Identity } from '../Identity';
 import { stateLabel, STATE_LOOK, useDisableStopsWork } from './AgentStateView';
 import { Button } from './primitives';
 
-/** 접어 둔 묶음이 처음에 보이는 줄 수. 고칠 것은 접지 않는다. */
-export const LIST_PREVIEW = 8;
-
 export const BUCKET_LABEL: Record<AgentBucket, MessageKey> = {
   fix: 'agents.fix.heading',
   working: 'agents.state.working',
@@ -74,7 +71,7 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
   checking?: boolean;
   /** 처음 읽는 중과 못 읽은 것을 「없다」로 그리지 않는다. */
   load: 'loading' | 'error' | 'ok';
-  /** 방금 만든 에이전트. 접힌 줄에 있어도 보이게 한다. */
+  /** 방금 만든 에이전트. 줄에 표시한다. */
   selectedId: string | null;
   canCreate: boolean;
   createBlocked?: { title: string; hint: string };
@@ -86,7 +83,6 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
   const now = Date.now();
   const [query, setQuery] = useState('');
   const [only, setOnly] = useState<AgentBucket | null>(null);
-  const [opened, setOpened] = useState<Group[]>([]);
 
   const groups = useMemo(() => {
     const by: Record<Group, AgentView[]> = { fix: [], working: [], unknown: [], ready: [], resting: [] };
@@ -164,45 +160,35 @@ export function AgentList({ agents, states, checking = false, load, selectedId, 
       {agents.length > 0 && shown.length === 0 && (
         <p role="status" className="text-body text-fg-muted">{q ? t('agents.list.noMatch', { query: query.trim() }) : t('agents.list.noneInFilter')}</p>
       )}
-      {shown.map(({ bucket, rows }) => {
-        const all = bucket === 'fix' || q !== '' || only === bucket || opened.includes(bucket)
-          || rows.findIndex((a) => a.id === selectedId) >= LIST_PREVIEW || rows.length <= LIST_PREVIEW + 1;
-        const visible = all ? rows : rows.slice(0, LIST_PREVIEW);
-        return (
-          <section key={bucket} data-testid={`agent-group-${bucket}`} aria-label={title(bucket)}>
-            <h3 className="mb-1.5 text-meta text-fg-muted">{title(bucket)} {rows.length}</h3>
-            <div className="divide-y divide-border overflow-hidden rounded-row border border-border">
-              {visible.map((a) => {
-                const state = states.get(a.id);
-                const plain = isPlain(state);
-                return (
-                  <button key={a.id} type="button" data-testid={`agent-card-${a.handle}`} data-state={state?.state}
-                    data-selected={a.id === selectedId || undefined}
-                    className={`grid w-full grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6.5rem] items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left hover:bg-surface-hover @max-[860px]:grid-cols-[2.25rem_minmax(0,1fr)_6.5rem] ${a.id === selectedId ? 'bg-state-active-surface' : ''}`}
-                    onClick={() => onPick(a)}>
-                    {/* 좁으면 상태를 이름 아래로 내린다(시안 8판). 적을 상태가 없는 줄은 한 줄로 가운데 선다. */}
-                    <span className={plain ? '' : '@max-[860px]:row-span-2'}><Identity account={a} className="h-8 w-8" variant="avatar" /></span>
-                    <span className={`truncate text-body font-semibold text-fg ${plain ? 'col-span-2 @max-[860px]:col-span-1' : ''}`}>{a.displayName || a.handle}</span>
-                    {state && !plain && (
-                      <span data-testid={`agent-row-state-${a.handle}`} className="min-w-0 @max-[860px]:col-start-2 @max-[860px]:row-start-2"><RowState value={state} disabled={a.disabled} /></span>
-                    )}
-                    <span className={`flex items-center justify-end gap-2 whitespace-nowrap text-meta text-fg-subtle ${plain ? '' : '@max-[860px]:col-start-3 @max-[860px]:row-span-2 @max-[860px]:row-start-1'}`} title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
-                      {lastTurnAgo(a.lastTurnAt, now, locale, t)}
-                      <span aria-hidden>›</span>
-                    </span>
-                  </button>
-                );
-              })}
-              {!all && (
-                <button type="button" className="block w-full px-3 py-2 text-center text-meta font-medium text-link hover:bg-surface-hover"
-                  onClick={() => setOpened((prev) => [...prev, bucket])}>
-                  {t('agents.list.more', { count: rows.length - LIST_PREVIEW })}
+      {/* 묶음을 접지 않는다 — 몇 줄이 들어가는지는 창마다 다르고, 넘치면 설정 화면이 스크롤된다. 묶음만 보려면 위의 칩으로 거른다. */}
+      {shown.map(({ bucket, rows }) => (
+        <section key={bucket} data-testid={`agent-group-${bucket}`} aria-label={title(bucket)}>
+          <h3 className="mb-1.5 text-meta text-fg-muted">{title(bucket)} {rows.length}</h3>
+          <div className="divide-y divide-border overflow-hidden rounded-row border border-border">
+            {rows.map((a) => {
+              const state = states.get(a.id);
+              const plain = isPlain(state);
+              return (
+                <button key={a.id} type="button" data-testid={`agent-card-${a.handle}`} data-state={state?.state}
+                  data-selected={a.id === selectedId || undefined}
+                  className={`grid w-full grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6.5rem] items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left hover:bg-surface-hover @max-[860px]:grid-cols-[2.25rem_minmax(0,1fr)_6.5rem] ${a.id === selectedId ? 'bg-state-active-surface' : ''}`}
+                  onClick={() => onPick(a)}>
+                  {/* 좁으면 상태를 이름 아래로 내린다(시안 8판). 적을 상태가 없는 줄은 한 줄로 가운데 선다. */}
+                  <span className={plain ? '' : '@max-[860px]:row-span-2'}><Identity account={a} className="h-8 w-8" variant="avatar" /></span>
+                  <span className={`truncate text-body font-semibold text-fg ${plain ? 'col-span-2 @max-[860px]:col-span-1' : ''}`}>{a.displayName || a.handle}</span>
+                  {state && !plain && (
+                    <span data-testid={`agent-row-state-${a.handle}`} className="min-w-0 @max-[860px]:col-start-2 @max-[860px]:row-start-2"><RowState value={state} disabled={a.disabled} /></span>
+                  )}
+                  <span className={`flex items-center justify-end gap-2 whitespace-nowrap text-meta text-fg-subtle ${plain ? '' : '@max-[860px]:col-start-3 @max-[860px]:row-span-2 @max-[860px]:row-start-1'}`} title={a.lastTurnAt ? dateTimeText(a.lastTurnAt, locale) : undefined}>
+                    {lastTurnAgo(a.lastTurnAt, now, locale, t)}
+                    <span aria-hidden>›</span>
+                  </span>
                 </button>
-              )}
-            </div>
-          </section>
-        );
-      })}
+              );
+            })}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

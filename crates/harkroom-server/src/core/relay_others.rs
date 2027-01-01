@@ -19,7 +19,7 @@ use super::agent_exec_credential::Chosen;
 use serde_json::Value;
 use sqlx::PgPool;
 
-/// 답의 칸 — `{"who": <시킨 사람 id> | null}`. 하루 상한이 걸린 키의 답이면 `left`(오늘 남은 가중 토큰)도 싣는다.
+/// 답의 칸 — `{"who": <시킨 사람 id> | null}`.
 pub const ASK_FIELD: &str = "relay";
 /// 물음의 칸 — 이 오퍼레이터는 [`ASK_FIELD`] 를 따른다.
 pub const READY_FIELD: &str = "relayReady";
@@ -137,14 +137,13 @@ pub async fn gate(
     }))
 }
 
-/// 자격 답(객체 글) 맨 앞에 [`ASK_FIELD`] 를 끼운다. 청하지 않으면 그대로다. `left` 는 그 키의 오늘 남은 양(상한이 없으면 `None`).
-pub fn mark(gate: &Gate, left: Option<i64>, body: String) -> String {
+/// 자격 답(객체 글) 맨 앞에 [`ASK_FIELD`] 를 끼운다. 청하지 않으면 그대로다.
+pub fn mark(gate: &Gate, body: String) -> String {
     let Gate::Ask(who) = gate else { return body };
     let who = who
         .as_ref()
         .map_or(Value::Null, |w| Value::String(w.clone()));
-    let left = left.map_or_else(String::new, |n| format!(",\"left\":{n}"));
-    format!("{{\"{ASK_FIELD}\":{{\"who\":{who}{left}}},{}", &body[1..])
+    format!("{{\"{ASK_FIELD}\":{{\"who\":{who}}},{}", &body[1..])
 }
 
 #[cfg(test)]
@@ -228,15 +227,15 @@ mod tests {
     fn the_mark_goes_on_every_kind_of_answer() {
         let body = r#"{"comboId":null,"kind":"none"}"#.to_string();
         for gate in [Gate::Plain, Gate::NoKey] {
-            assert_eq!(mark(&gate, Some(1), body.clone()), body);
+            assert_eq!(mark(&gate, body.clone()), body);
         }
         assert_eq!(
-            mark(&Gate::Ask(None), None, body.clone()),
+            mark(&Gate::Ask(None), body.clone()),
             r#"{"relay":{"who":null},"comboId":null,"kind":"none"}"#
         );
         assert_eq!(
-            mark(&Gate::Ask(Some("b".into())), Some(7), body),
-            r#"{"relay":{"who":"b","left":7},"comboId":null,"kind":"none"}"#
+            mark(&Gate::Ask(Some("b".into())), body),
+            r#"{"relay":{"who":"b"},"comboId":null,"kind":"none"}"#
         );
     }
 }

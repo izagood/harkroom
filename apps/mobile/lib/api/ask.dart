@@ -79,10 +79,10 @@ bool askTakesText(Map<String, Object?> meta) =>
     !meta.containsKey('chainBackstop');
 
 /// 이 카드를 **보류**(「지금은 안 고름」, `ask-close` `reason: held`)할 수 있는가 — 서버 `may_hold` 와 같은 판정이다.
-/// 사람 아무나에게 간 보통 선택 카드뿐이다: 권한·머지 거절·사슬 카드, 멈춤 카드(`loopStall`), 특정 계정에게 간 카드
+/// 사람 아무나에게 간 보통 선택 카드뿐이다: 권한·머지 거절·사슬 카드, 멈춤 카드(`loopStall`)·막힘 카드(`stuckCard`), 특정 계정에게 간 카드
 /// (에이전트끼리의 카드 포함)는 아니다. 열려 있는지·내가 답할 사람인지는 부르는 쪽이 따로 본다.
 bool askHoldable(Map<String, Object?> meta) {
-  if (!askTakesText(meta) || meta.containsKey('loopStall')) return false;
+  if (!askTakesText(meta) || meta.containsKey('loopStall') || meta.containsKey('stuckCard')) return false;
   final ask = meta['ask'];
   final to = ask is Map ? ask['to'] : null;
   return to is Map && to['kind'] == 'human';

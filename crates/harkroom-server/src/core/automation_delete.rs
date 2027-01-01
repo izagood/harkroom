@@ -28,7 +28,7 @@ pub const AUTOMATION_DELETE_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// TS `deleteAutomation` 그대로.
-const DELETE_SQL: &str = "update automation set deleted_at = now(), enabled = false, next_at = null \
+pub(crate) const DELETE_SQL: &str = "update automation set deleted_at = now(), enabled = false, next_at = null \
      where id = $1::uuid and owner_id = $2::uuid and deleted_at is null returning id::text";
 
 /// TS `endAutomationMandates` 의 잡기(풀 — `for update` 없음).

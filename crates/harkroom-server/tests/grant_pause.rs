@@ -312,6 +312,11 @@ impl World {
         .await;
     }
 
+    async fn device_of(&self, grant: &str) -> String {
+        let sql = "select operator_id::text from secret_grant where id = $1::uuid";
+        one(&self.pool, sql, &[grant]).await
+    }
+
     /// 확인 창이 읽는 줄.
     async fn row(&self, grant: &str) -> Value {
         let (s, v) = self
@@ -633,16 +638,50 @@ async fn every_assignment_change_is_recorded_while_paused() {
     // 카드는 처음 멈춘 것 하나 그대로다.
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(w.cards(&w.alice).await, card);
-    assert_eq!(w.reapprove(&g, &now["lastChangedAt"]).await.0, 200);
+    // 허락의 기기는 그대로다 — 그 기기에서 돌지 않는 동안은 다시 켜지 않고, 돌아오면 켠다.
     assert_eq!(
-        one(
-            &w.pool,
-            "select operator_id::text from secret_grant where id = $1::uuid",
-            &[&g.1]
-        )
-        .await,
-        b
+        w.reapprove(&g, &now["lastChangedAt"]).await,
+        (409, "operator_not_allowed".into())
     );
+    w.assign(&bot, &a).await;
+    let back = w.row(&g.1).await;
+    assert_eq!(w.reapprove(&g, &back["lastChangedAt"]).await.0, 200);
+    assert_eq!(w.device_of(&g.1).await, a);
+}
+
+/// 기본 기기가 아닌 기기를 고른 허락도 그 기기로 다시 켠다.
+#[tokio::test]
+async fn reapproving_keeps_the_chosen_device() {
+    use harkroom_server::core::{device_allow, gate_shadow, secret_device};
+    let Some(w) = World::new().await else { return };
+    device_allow::enable(w.pool.clone());
+    device_allow::enable_manage();
+    gate_shadow::enable(w.pool.clone(), true);
+    secret_device::enable(secret_device::Mode::On);
+    let bot = w.agent("gp-chosen").await;
+    let g = w.grant(&w.alice, &bot).await;
+    let (a, _wa) = w.device(&[&bot], None).await;
+    let (b, _wb) = w.device(&[&bot], None).await;
+    w.assign(&bot, &a).await;
+    let allow = "insert into agent_operator_allow (agent_id, operator_id, added_by) values ($1::uuid, $2::uuid, $3::uuid) on conflict do nothing returning 'ok'";
+    one(&w.pool, allow, &[&bot, &b, &w.alice]).await;
+    w.bind(&g.1, &b).await;
+    let pause = "update secret_grant set suspended_at = now(), suspend_reason = 'definition_changed' where id = $1::uuid returning 'ok'";
+    one(&w.pool, pause, &[&g.1]).await;
+    let seen = w.row(&g.1).await["lastChangedAt"].clone();
+    assert_eq!(w.reapprove(&g, &seen).await.0, 200);
+    assert_eq!(w.device_of(&g.1).await, b);
+
+    // 더한 기기에서 빠지면 다시 켜지지 않는다.
+    one(&w.pool, pause, &[&g.1]).await;
+    let drop = "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid returning 'ok'";
+    one(&w.pool, drop, &[&bot, &b]).await;
+    let seen = w.row(&g.1).await["lastChangedAt"].clone();
+    assert_eq!(
+        w.reapprove(&g, &seen).await,
+        (409, "operator_not_allowed".into())
+    );
+    assert_eq!(w.device_of(&g.1).await, b);
 }
 
 /// 기기 등록을 갈음해 배정이 옮겨질 때도 같다.
@@ -671,7 +710,11 @@ async fn every_registration_replacement_is_recorded_while_paused() {
     );
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(w.cards(&w.alice).await, card);
-    assert_eq!(w.reapprove(&g, &now["lastChangedAt"]).await.0, 200);
+    // 허락의 기기는 갈음돼 사라졌다 — 거두고 다시 준다.
+    assert_eq!(
+        w.reapprove(&g, &now["lastChangedAt"]).await,
+        (409, "operator_not_allowed".into())
+    );
 }
 
 /// 기록은 알림 스위치와 상관없다. 멈춘 허락이 없으면 남기지 않는다.

@@ -160,6 +160,8 @@ struct Stop {
     agent: String,
     channel: String,
     thread: String,
+    /// 그 턴을 띄운 글(세션의 `causeMessageId`). 옛 러너나 사람이 연 터미널이면 없다.
+    cause: Option<String>,
     /// 보낸 때(epoch ms).
     at: i64,
 }
@@ -1093,6 +1095,20 @@ impl RelayHub {
         }
     }
 
+    /// 이 기기의 러너들이 알린 세션. 이름표는 `기기 id/러너` 다([`super::relay_link`]).
+    pub fn sessions_on(&self, operator_id: &str) -> Vec<String> {
+        let s = self.lock();
+        s.runners
+            .values()
+            .filter(|r| {
+                r.origin
+                    .split_once('/')
+                    .is_some_and(|(op, _)| op == operator_id)
+            })
+            .flat_map(|r| r.sessions.keys().cloned())
+            .collect()
+    }
+
     /// TS `cancelSession`.
     pub fn cancel_session(&self, sid: &str, by_handle: &str) -> CancelOutcome {
         let mut s = self.lock();
@@ -1117,6 +1133,7 @@ impl RelayHub {
             agent: agent.clone(),
             channel: place("channelId"),
             thread: place("threadRootId"),
+            cause: Some(place("causeMessageId")).filter(|c| !c.is_empty()),
             at: super::msg_post::now_ms(),
         };
         s.remember_stop(stop);
@@ -1125,10 +1142,24 @@ impl RelayHub {
         CancelOutcome::Ok
     }
 
-    /// `since`(epoch ms) 뒤로 그 에이전트의 그 스레드 턴에 멈춤 신호를 보냈는가.
-    pub fn stopped_since(&self, agent: &str, channel: &str, thread: &str, since: i64) -> bool {
+    /// `cause` 로 뜬 그 에이전트의 그 스레드 턴에 멈춤 신호를 보냈는가. 양쪽 다 띄운 글을 알면 그 글로만 가른다 — 시각은 서버와 DB 의
+    /// 시계가 어긋나 잇따른 두 턴을 못 가른다. 한쪽이라도 모르면 `since`(epoch ms) 뒤의 것을 그 턴의 것으로 본다.
+    pub fn stopped_turn(
+        &self,
+        agent: &str,
+        channel: &str,
+        thread: &str,
+        cause: Option<&str>,
+        since: i64,
+    ) -> bool {
         self.lock().stops.iter().any(|s| {
-            s.agent == agent && s.channel == channel && s.thread == thread && s.at >= since
+            s.agent == agent
+                && s.channel == channel
+                && s.thread == thread
+                && match (s.cause.as_deref(), cause) {
+                    (Some(stopped), Some(cause)) => stopped == cause,
+                    _ => s.at >= since,
+                }
         })
     }
 
@@ -2001,16 +2032,33 @@ mod tests {
         let (r1, to1) = runner_as(&hub, "a1", "op1/r1");
         announce_of(&hub, &r1, &["cancel"], vec![sess("s1", "a1", "t1")]);
         assert_eq!(hub.cancel_session("nope", "h"), CancelOutcome::NotFound);
-        assert!(!hub.stopped_since("a1", "c1", "t1", 0));
+        assert!(!hub.stopped_turn("a1", "c1", "t1", None, 0));
         assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
         assert_eq!(got(&to1, "session.cancel"), 1);
         hub.forget_cancel_ack("s1");
         hub.detach_runner(&r1);
-        assert!(hub.stopped_since("a1", "c1", "t1", 0));
-        assert!(!hub.stopped_since("a2", "c1", "t1", 0));
-        assert!(!hub.stopped_since("a1", "c2", "t1", 0));
-        assert!(!hub.stopped_since("a1", "c1", "t2", 0));
-        assert!(!hub.stopped_since("a1", "c1", "t1", i64::MAX));
+        assert!(hub.stopped_turn("a1", "c1", "t1", None, 0));
+        assert!(!hub.stopped_turn("a2", "c1", "t1", None, 0));
+        assert!(!hub.stopped_turn("a1", "c2", "t1", None, 0));
+        assert!(!hub.stopped_turn("a1", "c1", "t2", None, 0));
+        assert!(!hub.stopped_turn("a1", "c1", "t1", None, i64::MAX));
+    }
+
+    /// 양쪽 다 띄운 글을 알면 시각과 상관없이 그 글로만 가른다. 부르는 쪽이 모르면 시각으로 본다.
+    #[tokio::test]
+    async fn a_stop_belongs_to_the_turn_its_message_started() {
+        let hub = RelayHub::new(None);
+        let (r1, _) = runner_as(&hub, "a1", "op1/r1");
+        let mut s = sess("s1", "a1", "t1");
+        s["causeMessageId"] = json!("m1");
+        announce_of(&hub, &r1, &["cancel"], vec![s]);
+        assert_eq!(hub.cancel_session("s1", "h"), CancelOutcome::Ok);
+        for since in [0, i64::MAX] {
+            assert!(hub.stopped_turn("a1", "c1", "t1", Some("m1"), since));
+            assert!(!hub.stopped_turn("a1", "c1", "t1", Some("m2"), since));
+        }
+        assert!(hub.stopped_turn("a1", "c1", "t1", None, 0));
+        assert!(!hub.stopped_turn("a1", "c1", "t1", None, i64::MAX));
     }
 
     /// 멈춤의 기억은 만료로 치워지고 상한을 넘지 않는다.
@@ -2022,6 +2070,7 @@ mod tests {
             agent: "a1".into(),
             channel: "c1".into(),
             thread: thread.into(),
+            cause: None,
             at,
         };
         s.remember_stop(stop("stale", 0));

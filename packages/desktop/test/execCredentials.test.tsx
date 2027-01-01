@@ -756,10 +756,19 @@ describe('AgentExecCredentials', () => {
       expect(isLegacyLocal(cred('l2', 'local', { harnesses: ['codex'] }))).toBe(false);
     });
 
-    it('rowState: 한도 > 로그인 끊김 > 부여 없음 > 쓸 수 없음 > 쓸 수 있음', () => {
+    it('rowState: 풀을 가진 기기가 없으면(모두 사라졌어도) 로그인 끊김이 아니라 가진 기기 없음', () => {
+      const at = (accounts: number | null, usable: number | null) => ({ operatorId: 'op-1', usable, accounts });
+      const pool = (presence: ExecCredentialRow['presence']) => cred('p', 'pool', { presenceDevices: presence!.length, presence });
+      expect(rowState(pool([]), undefined, false, true)).toBe('noDevice');
+      expect(rowState(pool([at(0, 0)]), undefined, false, true)).toBe('noDevice');
+      expect(rowState(pool([at(0, 0), at(2, 2)]), undefined, false, true)).toBe('ok');
+      expect(rowState(pool([at(null, null)]), undefined, false, true)).toBe('ok');
+    });
+
+    it('rowState: 한도 > 가진 기기 없음 > 부여 없음 > 쓸 수 없음 > 쓸 수 있음', () => {
       const pool = cred('p', 'pool');
       expect(rowState(pool, undefined, true, true)).toBe('limit');
-      expect(rowState({ ...pool, presenceDevices: 0 }, undefined, false, true)).toBe('loggedOut');
+      expect(rowState({ ...pool, presenceDevices: 0 }, undefined, false, true)).toBe('noDevice');
       expect(rowState({ ...pool, presenceDevices: 2 }, undefined, false, true)).toBe('ok');
       const key = cred('k', 'key');
       const st = (why: string[]) => ({ id: 'k', kind: 'key', position: 0, isDefault: true, humanPins: 0, devices: why.map((w, i) => ({ operatorId: `o${i}`, usable: false, why: w })) });

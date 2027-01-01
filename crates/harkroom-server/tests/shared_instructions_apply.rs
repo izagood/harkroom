@@ -205,6 +205,7 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
             agent_config_read::AgentConfigState {
                 read: pool.clone(),
                 write: pool.clone(),
+                shared: pool.clone(),
             },
             auth(),
             cors.clone(),
@@ -550,4 +551,114 @@ async fn shared_text_reaches_turns_and_only_the_savers_grants_survive() {
             .0,
         500
     );
+}
+
+/// 쓰기 풀이 다 차 있어도 러너는 설정(공통 지시문 포함)을 받는다 — 턴이 시작될 때 필요한 값이다.
+/// 설정을 바꾼 바로 뒤에는 바뀐 값을 받는다(읽기 풀도 같은 DB 를 본다).
+#[tokio::test]
+async fn config_is_served_while_the_write_pool_is_full() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let write = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_millis(300))
+        .connect(&url)
+        .await
+        .unwrap();
+    let shared = agent_config_read::shared_pool(&pool, &write).await;
+    let router = agent_config_read::routes(
+        agent_config_read::AgentConfigState {
+            read: pool.clone(),
+            write: write.clone(),
+            shared,
+        },
+        AuthPools {
+            read: pool.clone(),
+            write: Some(write.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    )
+    .router;
+    let base = format!("http://{}", common::serve(router).await);
+    let (owner, _) = human(&pool, "cw-owner", "owner").await;
+    let (_, bearer) = agent(&pool, "cw-agent", &owner, "Write docs.").await;
+    let save = async |rev: &str, body: &str| {
+        one(
+            &pool,
+            "insert into shared_instructions_revision(revision, body, author_id) values ($1::int, $2, $3::uuid) returning 'ok'",
+            &[rev, body, &owner],
+        )
+        .await
+    };
+    ap::enable_delivery();
+    save("1", "Be brief.").await;
+
+    let held = write.acquire().await.unwrap();
+    assert!(told(&base, &bearer).await.contains("Be brief."));
+    save("2", "Be kind.").await;
+    let now = told(&base, &bearer).await;
+    assert!(now.contains("Be kind.") && !now.contains("Be brief."));
+    drop(held);
+}
+
+/// 읽기 역할이 공통 지시문 표를 못 읽으면 전처럼 쓰기 풀에서 읽는다.
+#[tokio::test]
+async fn config_falls_back_to_the_write_role_without_the_grant() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let write = PgPool::connect(&url).await.unwrap();
+    let role = format!("cfg_ro_{}", std::process::id());
+    for sql in [
+        format!("create role {role} nologin"),
+        format!("grant select on account, agent_config to {role}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&write)
+            .await
+            .unwrap();
+    }
+    let read = |r: String| {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |c, _| {
+                let sql = format!("set role {r}");
+                Box::pin(async move {
+                    sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .execute(c)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .connect_lazy(&url)
+            .unwrap()
+    };
+    // 고른 풀은 연결 상한으로 알아본다(읽기 1 · 쓰기 기본값).
+    let max = async |r: String| {
+        agent_config_read::shared_pool(&read(r), &write)
+            .await
+            .options()
+            .get_max_connections()
+    };
+    let before = max(role.clone()).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "grant select on shared_instructions_revision to {role}"
+    )))
+    .execute(&write)
+    .await
+    .unwrap();
+    let after = max(role.clone()).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("drop owned by {role}")))
+        .execute(&write)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("drop role {role}")))
+        .execute(&write)
+        .await
+        .unwrap();
+    assert_eq!((before, after), (write.options().get_max_connections(), 1));
 }

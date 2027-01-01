@@ -158,6 +158,8 @@ async fn leak(seed: u8, watched: bool, busy: bool, secs: u64) -> (u64, u64) {
     while busy && r.served.lock().unwrap().len() < 2 {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
+    // 릴레이로만 돌던 연결이면 재는 뜻이 없다 — 끊기 바로 전에 직접 길로 나르고 있어야 한다.
+    assert!(is_direct(&r.conn), "끊기 전에 직접 길이 아니다");
     r.wire.abort();
     let at = r.relayed();
     tokio::time::sleep(Duration::from_secs(8)).await;
@@ -167,12 +169,17 @@ async fn leak(seed: u8, watched: bool, busy: bool, secs: u64) -> (u64, u64) {
     (quiet, r.relayed() - at - quiet)
 }
 
+/// 직접 길이 죽은 뒤 40초 동안 릴레이로 나가도 되는 바이트. 큰 요청과 큰 답이 오가는 중에 끊어 잰 값(2026-12-29, Linux 16코어, 디버그 빌드):
+/// 그냥 5번과 CPU 부하를 준 10번 모두 1KB 아래, 지켜보기를 빼면 약 87MB, 침묵 보기만 빼면 약 10KB. 1KB 아래는 길을 살피는 신호뿐이고,
+/// 4KB 는 거기에 여유를 두면서 작은 누출도 잡는 값이다.
+const SPILL_MAX: u64 = 4 * 1024;
+
 /// 지켜보면 직접 길이 버려지기 전에 닫혀 내용이 릴레이로 나가지 않는다.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_direct_path_does_not_spill_the_payload_to_the_relay() {
     let (before, after) = leak(85, true, true, 40).await;
     eprintln!("relay bytes with the watch: first 8s {before}, next 32s {after}");
-    assert!(before + after < 32 * 1024, "{before} {after}");
+    assert!(before + after < SPILL_MAX, "{before} {after}");
 }
 
 /// 비교용 — 지켜보지 않으면 얼마나 나가나(내용이 있을 때와 없을 때). `cargo test -- --ignored --nocapture` 로 잰다.

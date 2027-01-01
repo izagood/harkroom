@@ -14,9 +14,10 @@ export type HarnessErrorKind = 'subscription' | 'login' | 'limit' | 'busy' | 'ne
 /** 위에서부터 먼저 맞는 것. 구독 오류는 결제·요금제·로그인 가운데 무엇인지 원문이 말하지 않으므로 로그인으로 접지 않는다. */
 const KINDS: [HarnessErrorKind, RegExp][] = [
   ['subscription', /can['’]t use your .*subscription|payment is past due|credit balance/i],
-  ['limit', /usage limit|rate.?limit|hit your .*limit|quota|API Error:? ?429/i],
+  ['limit', /usage limit|hit your .*limit|quota|extra usage/i],
   ['login', /run \/login|not logged in|invalid (?:api key|bearer token)|oauth token (?:has expired|revoked)|authentication_error|API Error:? ?401/i],
-  ['busy', /overloaded|API Error:? ?5\d\d/i],
+  // 429 는 요청이 몰린 것이다 — 사용 한도 때문이면 위 `limit` 의 문구가 함께 온다.
+  ['busy', /overloaded|rate.?limit|\(429\)|API Error:? ?(?:429|5\d\d)/i],
   ['network', /ECONN(?:REFUSED|RESET)|ENOTFOUND|ETIMEDOUT|fetch failed|connection error|unable to connect/i],
 ];
 

@@ -68,7 +68,7 @@ fn settle(relay: &ModelRelay, input: u64) {
 }
 
 #[test]
-fn a_turn_stops_when_the_key_runs_out_and_goes_on_when_there_is_more() {
+fn a_turn_is_never_stopped_by_how_much_the_key_used() {
     let (up, hits) = upstream();
     let relay = ModelRelay::start().unwrap();
     let key = relay
@@ -76,22 +76,16 @@ fn a_turn_stops_when_the_key_runs_out_and_goes_on_when_there_is_more() {
         .unwrap()
         .key;
     let g = Grant::read(r#"{"relay":{"who":null,"left":30},"secret":{"id":"S"}}"#).unwrap();
-    assert_eq!(g.left, Some(30));
     relay.granted("L", &g, to());
     let p = relay.port();
-    for n in 1..=2 {
+    // 옛 서버가 남은 양 30 을 실어도, 그보다 많이 써도 요청은 계속 나간다.
+    for n in 1..=5 {
         assert!(call(p, &key, "/v1/messages").starts_with("HTTP/1.1 200"));
         settle(&relay, n * 10);
     }
-    // 40 을 썼다 — 다음 요청부터 막히고 위쪽으로 안 간다.
-    let out = call(p, &key, "/v1/messages");
-    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
-    assert!(out.contains("relay_key_cap"), "{out}");
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
-    // 토큰만 세는 길은 막지 않는다.
-    assert!(call(p, &key, "/v1/messages/count_tokens").starts_with("HTTP/1.1 200"));
+    assert_eq!(hits.load(Ordering::SeqCst), 5);
 
-    // 못 보냈으면 그대로 막힌 채 다시 보낸다.
+    // 못 보냈으면 다시 보낸다.
     assert!(!send(&relay, "h", true, &|_, _| Err("down".into())));
     assert!(!send(&relay, "h", true, &|_, _| Ok((500, String::new()))));
     let sent = RefCell::new(Vec::<Value>::new());
@@ -105,10 +99,11 @@ fn a_turn_stops_when_the_key_runs_out_and_goes_on_when_there_is_more() {
         }
     };
     assert!(send(&relay, "h", true, &answer("0")));
-    assert!(call(p, &key, "/v1/messages").starts_with("HTTP/1.1 403"));
+    assert!(call(p, &key, "/v1/messages").starts_with("HTTP/1.1 200"));
+    settle(&relay, 60);
     assert!(send(&relay, "h", true, &answer("100")));
     assert!(call(p, &key, "/v1/messages").starts_with("HTTP/1.1 200"));
-    settle(&relay, 30);
+    settle(&relay, 70);
 
     // 도는 임대의 줄은 차례가 와야, 끝난 임대의 줄은 바로 간다.
     assert!(send(&relay, "h", false, &answer("1")));
@@ -125,7 +120,7 @@ fn a_turn_stops_when_the_key_runs_out_and_goes_on_when_there_is_more() {
             &sent[2]["input"],
             &sent[2]["output"]
         ),
-        (&json!("L"), &json!("S"), &json!(30), &json!(6))
+        (&json!("L"), &json!("S"), &json!(70), &json!(14))
     );
     relay.shutdown();
 }
@@ -134,12 +129,9 @@ fn a_turn_stops_when_the_key_runs_out_and_goes_on_when_there_is_more() {
 fn an_answer_must_match_the_rows_sent() {
     assert_eq!(
         read(200, r#"{"received":[true,false],"left":[5,null]}"#, 2),
-        Some(vec![(true, Some(5)), (false, None)])
+        Some(vec![true, false])
     );
-    assert_eq!(
-        read(200, r#"{"received":[true]}"#, 1),
-        Some(vec![(true, None)])
-    );
+    assert_eq!(read(200, r#"{"received":[true]}"#, 1), Some(vec![true]));
     for (s, t) in [
         (200, r#"{"received":[]}"#),
         (200, "x"),

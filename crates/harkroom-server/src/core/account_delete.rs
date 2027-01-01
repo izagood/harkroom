@@ -227,6 +227,7 @@ pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sq
         tx.rollback().await?;
         return Ok(Outcome::OwnsAgents(owned));
     }
+    super::mcp_login_revoke::on_account_deleted(&mut tx, id).await?;
     let handle = super::agent_delete::free_deleted_handle(&mut tx, id).await?;
     sqlx::query(
         "update account \
