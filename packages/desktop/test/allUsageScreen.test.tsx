@@ -278,6 +278,8 @@ describe('이 기기의 연결 상자', () => {
     expect(within(box).getAllByText('Studio-A')).toHaveLength(2);
     expect(twin.closest('[data-testid^="usage-remote-"]')!.textContent).toContain('Studio-A');
     expect(screen.getAllByText(/같은 구독일 수 있다/)).toHaveLength(1);
+    // 이 기기에 없는 계정의 줄은 어느 기기의 것인지 말한다. 이 기기에 계정이 없는 상자(night)는 앞 그대로다.
+    expect(screen.getAllByText('d2에만').map((x) => x.closest('[data-testid^="usage-remote-"]')!.getAttribute('data-testid'))).toEqual(['usage-remote-c1/g2']);
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe('✓ 여유 2! 곧 참 1✕ 다 씀 1'));
   });
   it('이 기기의 값이 서버에 있으면 이름이 같아도 다른 구독이다 — 표시하지 않고 모두 센다', async () => {
@@ -329,13 +331,14 @@ describe('이 기기의 연결 상자', () => {
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe('✓ 여유 3'));
     expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(['여유 2/2', '여유 2/2']);
   });
+  const SAME = 'd2 · 이 기기의 계정과 같은 구독';
   it.each([
     // 서버 값은 work 에만 있다. night 의 같은 계정도 번호 1로 센다.
-    ['한 연결에만 서버 값이 있어도', [], '✓ 여유 1', ['여유 1/1', '여유 1/1'], []],
-    ['다른 기기의 night 에 같은 구독이 있어도', [acct('x', { label: 'Studio-A', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], ['c2/g1']],
-    ['이름만 같은 다른 구독은 따로 세면서', [acct('x', { label: 'Studio-A', group: 2 }), acct('y', { label: 'Studio-A', group: 1, session: 100 })], '✓ 여유 2', ['여유 1/1', '여유 2/2'], ['c2/g1']],
-    ['이름이 달라도 번호가 같으면', [acct('x', { label: 'Renamed', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], ['c2/g1']],
-  ] as const)('%s 이 기기의 두 연결에 있는 같은 계정은 맨 위에서 한 번만 센다. 줄과 연결 머리도 번호로 견준다', async (_n, far, counts, heads, marked) => {
+    ['한 연결에만 서버 값이 있어도', [], '✓ 여유 1', ['여유 1/1', '여유 1/1'], {}],
+    ['다른 기기의 night 에 같은 구독이 있어도', [acct('x', { label: 'Studio-A', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], { 'c2/g1': SAME }],
+    ['이름만 같은 다른 구독은 따로 세면서', [acct('x', { label: 'Studio-A', group: 2 }), acct('y', { label: 'Studio-A', group: 1, session: 100 })], '✓ 여유 2', ['여유 1/1', '여유 2/2'], { 'c2/g1': SAME, 'c2/g2': 'd2에만' }],
+    ['이름이 달라도 번호가 같으면', [acct('x', { label: 'Renamed', group: 1 })], '✓ 여유 1', ['여유 1/1', '여유 1/1'], { 'c2/g1': SAME }],
+  ] as const)('%s 이 기기의 두 연결에 있는 같은 계정은 맨 위에서 한 번만 센다. 줄과 연결 머리도 번호로 견준다', async (_n, far, counts, heads, sides) => {
     const same = signedIn('a', 'Studio-A');
     machine([], []);
     const tauri = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): Promise<unknown> } }).__TAURI_INTERNALS__;
@@ -349,7 +352,34 @@ describe('이 기기의 연결 상자', () => {
     render(<ProviderAccountsSettings />);
     await waitFor(() => expect(screen.getByTestId('usage-counts').textContent).toBe(counts));
     expect(screen.getAllByTestId('usage-available').map((x) => x.textContent)).toEqual(heads);
-    expect(screen.queryAllByText(/같은 구독일 수 있다/).map((x) => x.closest('[data-testid^="usage-remote-"]')!.getAttribute('data-testid'))).toEqual(marked.map((k) => `usage-remote-${k}`));
+    // 번호로 아는 줄에는 「일 수 있다」도 「work 연결과 같은 구독」도 붙지 않는다.
+    const rows = screen.queryAllByTestId(/^usage-remote-/);
+    expect(rows).toHaveLength(Object.keys(sides).length);
+    for (const [key, side] of Object.entries(sides)) expect(within(screen.getByTestId(`usage-remote-${key}`)).getByText(/^d2/).textContent).toBe(side);
+  });
+  it('이름으로만 견준 줄에는 다른 연결 이름이 남고, 번호가 없는 다른 계정은 「에만」이라고 하지 않는다', async () => {
+    machine([], []);
+    const tauri = (globalThis as unknown as { __TAURI_INTERNALS__: { invoke(cmd: string): Promise<unknown> } }).__TAURI_INTERNALS__;
+    const base = tauri.invoke;
+    tauri.invoke = async (cmd) => (cmd === 'claude_accounts_list' ? { root: '/x', mode: 'pools', defaultPool: null, agents: {}, strays: [], pools: [{ name: 'work', accounts: [signedIn('a', 'Studio-A')] }, { name: 'night', accounts: [signedIn('a', 'Studio-A')] }] } : base(cmd));
+    setup(() => payload([dev('d1', { upload: false, pools: [pool('c1', 'work', [], 1), pool('c2', 'night', [], 1)] }), dev('d2', { pools: [
+      pool('c1', 'work', [acct('x', { label: 'Studio-A', group: 1 })]),
+      pool('c2', 'night', [acct('x', { label: 'Studio-A', group: 1 }), acct('y', { label: 'Studio-C' })])] })]), {}, [cred('c1', 'work'), cred('c2', 'night')]);
+    render(<ProviderAccountsSettings />);
+    const row = await screen.findByTestId('usage-remote-c2/g1');
+    await waitFor(() => expect(within(row).getByText('d2 · 이 기기의 계정과 같은 구독일 수 있다 · work 연결과 같은 구독')).toBeTruthy());
+    expect(screen.getByTestId('usage-remote-c2/dd2/y').textContent).not.toContain('d2');
+    act(() => usePrefsStore.getState().setLocale('en'));
+    expect(within(row).getByText('d2 · May be the same subscription as on this device · Same subscription as work')).toBeTruthy();
+  });
+  it('이 기기에 없는 계정이 다른 기기 여럿에 있으면 모두 적는다', async () => {
+    machine([signedIn('a', 'Alpha')], [read('a', 34)]);
+    const beta = (id: string) => dev(id, { pools: [pool('c1', 'work', [acct('b', { label: 'Beta', group: 2 })])] });
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1 })])] }), beta('d2'), beta('d3')]));
+    render(<ProviderAccountsSettings />);
+    expect(await screen.findByText('d2, d3에만')).toBeTruthy();
+    act(() => usePrefsStore.getState().setLocale('en'));
+    expect(screen.getByText('Only on d2, d3')).toBeTruthy();
   });
   it('이 기기의 읽기 실패도 서버와 같은 낱말로 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [{ pool: 'work', account: 'a', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'http-429' }]);
@@ -387,6 +417,18 @@ describe('새로고침', () => {
     await waitFor(() => expect(api.providerUsage).toHaveBeenCalledTimes(2));
     await press();
     await waitFor(() => expect(api.refreshProviderUsage).toHaveBeenCalledWith(['d1']));
+  });
+  it('새로 읽지 못한 줄의 시각은 한 번만 적는다 — 「옛 값」이면 상태 아래에만, 아니면 이름 아래에만', async () => {
+    const at = (ago: number) => new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(-ago)));
+    setup(() => payload([dev('d1', { refresh: ref('done'), pools: [pool('c1', 'work', [acct('a', { group: 1, failure: 'timeout', ago: 50 }), acct('b', { group: 2, failure: 'timeout', ago: 10 })])] })]));
+    render(<ProviderAccountsSettings />);
+    const old = await screen.findByTestId('usage-remote-c1/g1');
+    expect(old.getAttribute('data-status')).toBe('stale');
+    expect(within(old).getByText('새로 읽지 못함')).toBeTruthy();
+    expect(old.textContent!.split(at(50))).toHaveLength(2);
+    expect(within(screen.getByTestId('usage-remote-c1/g2')).getByText(`새로 읽지 못함 · ${at(10)} 값`)).toBeTruthy();
+    act(() => usePrefsStore.getState().setLocale('en'));
+    expect(within(old).getByText('Not updated')).toBeTruthy();
   });
   it('모두 실패한 기기의 띠는 로그인 풀린 계정의 시각을 쓰지 않는다', async () => {
     const at = (ago: number) => new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(-ago)));
