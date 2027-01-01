@@ -305,17 +305,8 @@ pub async fn answer(
             };
             let fold = writes.inbox_poll_write.as_ref();
             return Some(
-                super::inbox_poll::answer_full(
-                    read,
-                    write,
-                    hub,
-                    lease,
-                    fold,
-                    me,
-                    args,
-                    operator_id,
-                )
-                .await,
+                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args, operator)
+                    .await,
             );
         }
     }

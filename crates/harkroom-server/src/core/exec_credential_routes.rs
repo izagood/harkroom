@@ -427,25 +427,22 @@ fn device_off() -> Response {
     )
 }
 
-/// `?threadRootId=` — 있으면 그 스레드의 기기.
-#[derive(serde::Deserialize)]
-pub struct DeviceQuery {
-    #[serde(rename = "threadRootId")]
-    thread_root_id: Option<String>,
-}
-
 /// 정해 둔 기기와 고를 수 있는 기기([`super::device_pick`]) — 그 에이전트의 주인만. 기기 이름이 실리므로 관리자도 못 본다.
 pub async fn get_device(
     State(st): St,
     RequireAccount(me, auth): RequireAccount,
     Path(agent_id): Path<String>,
-    axum::extract::Query(q): axum::extract::Query<DeviceQuery>,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> Response {
     use super::device_pick as dp;
     let read = async {
         let viewer = super::exec_combo::human(&me, &auth)?;
         super::exec_combo::uuid(&agent_id, "agentId")?;
-        if let Some(t) = &q.thread_root_id {
+        // `?threadRootId=` — 있으면 그 스레드의 기기도 싣는다.
+        let thread = q
+            .as_deref()
+            .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("threadRootId=")));
+        if let Some(t) = thread {
             super::exec_combo::uuid(t, "threadRootId")?;
         }
         if super::owner_memory::owner(&st.write, &agent_id)
@@ -459,7 +456,7 @@ pub async fn get_device(
             return Ok(None);
         }
         let mut c = st.write.acquire().await?;
-        let prefs = dp::prefs(&mut c, &agent_id, q.thread_root_id.as_deref()).await?;
+        let prefs = dp::prefs(&mut c, &agent_id, thread).await?;
         let pref = |p: &Option<dp::Pref>| {
             p.as_ref()
                 .map(|p| json!({ "deviceId": p.device, "only": p.only }))
@@ -562,7 +559,7 @@ async fn thread_seen(pool: &sqlx::PgPool, viewer: &str, root: &str) -> Result<bo
     .fetch_optional(pool)
     .await?;
     match channel {
-        Some(c) => super::channels::channel_visible(pool, viewer, &c).await,
+        Some(c) => super::msg_read::channel_visible(pool, viewer, &c).await,
         None => Ok(false),
     }
 }
