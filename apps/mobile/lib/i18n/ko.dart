@@ -2846,6 +2846,12 @@ class StringsKo implements Strings {
   String get credRoutePickUnnamed => '연결(지워짐)';
 
   @override
+  String get credRouteCrossedToApiKey => ' · 구독에서 API 키로 넘어감';
+
+  @override
+  String get credRouteCrossedToSubscription => ' · API 키에서 구독으로 넘어감';
+
+  @override
   String credRouteStop(String agent, String? name, String why) => name == null
       ? '$agent: 이번 턴을 시작하지 않음 — 꼭 정한 연결로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎'
       : '$agent: 이번 턴을 시작하지 않음 — 꼭 「$name」(으)로만 돌기로 했는데 쓸 수 없음. 까닭: $why. 다시 부르면 평소 순서대로 돎';

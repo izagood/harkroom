@@ -45,8 +45,8 @@ struct Fake {
     slot: Option<SlotOutcome>,
     /// 턴 자리를 물은 횟수.
     slot_asked: usize,
-    /// 실행 조합 거절 통지(앵커, 코드).
-    refusals: Vec<(String, String)>,
+    /// 실행 조합 거절 통지(앵커, 부름, 코드).
+    refusals: Vec<(String, String, String)>,
     refusal_fails: bool,
     slot_releases: Vec<String>,
     /// 자리를 물을 때 실은 `keepFree`(물은 순서대로).
@@ -113,8 +113,15 @@ impl AdmitDeps for Fake {
         self.fails.push(body.into());
         Err("down".into())
     }
-    fn fail_refused(&mut self, _: &str, anchor: &str, code: &str) -> Result<(), String> {
-        self.refusals.push((anchor.into(), code.into()));
+    fn fail_refused(
+        &mut self,
+        _: &str,
+        anchor: &str,
+        mention_id: &str,
+        code: &str,
+    ) -> Result<(), String> {
+        self.refusals
+            .push((anchor.into(), mention_id.into(), code.into()));
         if self.refusal_fails {
             return Err("down".into());
         }
@@ -674,8 +681,8 @@ fn refused_slot_closes_the_mention_with_one_notice_and_never_asks_again() {
     assert_eq!(
         f.refusals,
         vec![
-            ("r".to_string(), "combo_pool_unknown".to_string()),
-            ("r2".to_string(), "combo_pool_unknown".to_string())
+            ("r".into(), "m1".into(), "combo_pool_unknown".into()),
+            ("r2".into(), "m3".into(), "combo_pool_unknown".into())
         ]
     );
     assert_eq!(f.slot_asked, 2);

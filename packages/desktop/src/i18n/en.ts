@@ -6583,6 +6583,9 @@ export const en = {
   'system.credRoute.kindMiss': '{agentId}: runs on “{to}” instead of the preferred kind ({kind}) — because {why}',
   'credRoute.pickNamed': '“{name}”',
   'credRoute.pickUnnamed': 'the connection (deleted)',
+  // Goes after the reason, only when the turn moved between a subscription and an API key.
+  'credRoute.crossed.api_key': ' · moved from a subscription to an API key',
+  'credRoute.crossed.subscription': ' · moved from an API key to a subscription',
   // A turn that did not start because it had to use one connection — the ✕ sits in the gutter.
   'credRoute.stop': '{agent}: this turn didn\'t start — it had to run on “{name}” only, and that can\'t be used because {why}. Call again to run in the usual order',
   'credRoute.stopUnnamed': '{agent}: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because {why}. Call again to run in the usual order',

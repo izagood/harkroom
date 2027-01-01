@@ -372,9 +372,15 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    fn fail_refused(&mut self, channel_id: &str, anchor: &str, code: &str) -> Result<(), String> {
+    fn fail_refused(
+        &mut self,
+        channel_id: &str,
+        anchor: &str,
+        mention_id: &str,
+        code: &str,
+    ) -> Result<(), String> {
         let mcp = self.clients.mcp();
-        send_refused(code, &mut |opts, body| {
+        send_refused(code, mention_id, &mut |opts, body| {
             mcp.fail(channel_id, body, Some(anchor), opts)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -484,9 +490,10 @@ impl<L: RunnerLink + 'static, M: MentionLauncher> AdmitDeps for LinkAdmitDeps<'_
 
 /// 실행 조합 거절 통지를 올린다. 코드는 [`crate::rest::SLOT_REFUSAL_CODES`] 안일 때만 싣고 그 밖은 `unknown` 으로 접는다.
 /// 그 코드를 아직 모르는 서버가 입력 검증으로 거절하면 `unknown` 으로 한 번 다시 올린다 — 통지를 잃지 않는다
-/// (그 밖의 실패는 두 번 갈 수 있어 다시 올리지 않는다).
+/// (그 밖의 실패는 두 번 갈 수 있어 다시 올리지 않는다). `mention_id` 로 서버가 어느 부름의 실패인지 안다.
 pub(crate) fn send_refused(
     code: &str,
+    mention_id: &str,
     post: &mut dyn FnMut(&FailOpts, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let code = crate::rest::SLOT_REFUSAL_CODES
@@ -503,6 +510,7 @@ pub(crate) fn send_refused(
         ),
         code: Some("provider_lane".into()),
         lane_code: Some(lane.into()),
+        mention_id: Some(mention_id.into()),
         ..FailOpts::default()
     };
     let body = crate::fail_text::slot_refused_notice(code);

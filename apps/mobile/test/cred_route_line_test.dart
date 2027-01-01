@@ -133,6 +133,36 @@ void main() {
     }
   });
 
+  test('구독과 API 키 사이를 넘었으면 까닭 뒤에 적는다', () {
+    MessageRow turn(Map<String, Object?> d) => _line('turn_miss', {'miss': 'limited', 'from': {'name': 'team key'}, 'to': {'name': 'main', 'kind': 'pool'}, ...d});
+    MessageRow kind(String prefKind, Map<String, Object?> d) => _line('kind_miss', {'miss': 'limited', 'prefKind': prefKind, 'to': {'name': 'main', 'kind': 'pool'}, ...d});
+    const toKey = {'crossed': {'from': 'subscription', 'to': 'api_key'}};
+    const toSub = {'crossed': {'from': 'api_key', 'to': 'subscription'}};
+    const why = '까닭: 한도·로그인·모델 서버 연결 중 하나가 막힘';
+    final plain = [turn({}), kind('subscription', {}), kind('api_key', {})];
+    final crossed = [turn(toKey), kind('subscription', toKey), kind('api_key', toSub)];
+    for (final t in [ko, en]) {
+      final key = t == ko ? ' · 구독에서 API 키로 넘어감' : ' · moved from a subscription to an API key';
+      final sub = t == ko ? ' · API 키에서 구독으로 넘어감' : ' · moved from an API key to a subscription';
+      final tails = [key, key, sub];
+      for (var i = 0; i < plain.length; i++) {
+        final base = systemText(plain[i], accounts, t)!;
+        expect(base, isNot(anyOf(contains(key), contains(sub))));
+        expect(systemText(crossed[i], accounts, t), '$base${tails[i]}');
+      }
+      expect(systemText(turn(toSub), accounts, t), '${systemText(turn({}), accounts, t)}$sub');
+    }
+    // 칸이 없으면 까닭에서 끝난다.
+    for (final m in plain) {
+      expect(systemText(m, accounts, ko), endsWith(why));
+    }
+    // 재료가 틀리면 본문으로 물러난다(데스크톱과 같다).
+    for (final bad in [null, {'from': 'pool', 'to': 'key'}, {'from': 'api_key', 'to': 'api_key'}]) {
+      expect(systemText(turn({'crossed': bad}), accounts, ko), isNull);
+      expect(systemText(kind('api_key', {'crossed': bad}), accounts, ko), isNull);
+    }
+  });
+
   test('「꼭 이 연결로」 때문에 시작하지 않은 턴은 한 줄로, 재료가 틀리면 실패 카드로', () {
     MessageRow stop(Object? pick) => MessageRow.fromJson({
           'id': 'm2', 'seq': 2, 'channelId': 'c1', 'authorId': _id, 'body': 'server body', 'kind': 'user',

@@ -1988,6 +1988,10 @@ abstract class Strings {
   String credRoutePickNamed(String name);
   String get credRoutePickUnnamed;
 
+  /// 구독과 API 키 사이를 넘었을 때만 까닭 뒤에 붙는다. 데스크톱 `credRoute.crossed.*` 와 같다.
+  String get credRouteCrossedToApiKey;
+  String get credRouteCrossedToSubscription;
+
   /// 「꼭 이 연결로」 때문에 시작하지 않은 턴. [name] 이 없으면 지워진 연결이다. 데스크톱 `credRoute.stop` 과 같다.
   String credRouteStop(String agent, String? name, String why);
 
