@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     AgentHarness, MentionPermission, TurnKeyDelivery, readonly_tools_for, turn_key_delivery_of,
-    uses_omp_home, uses_pi_home, uses_xdg_home,
+    uses_grok_home, uses_omp_home, uses_pi_home, uses_xdg_home,
 };
 use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
@@ -24,7 +24,7 @@ use crate::turn_files::{
 };
 use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
-    claude, codex, omp, opencode, pi, preset_of,
+    claude, codex, grok, omp, opencode, pi, preset_of,
 };
 use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env};
 
@@ -61,6 +61,7 @@ pub struct TurnCommandOptions<'a> {
     pub codex_home: Option<&'a Path>,
     pub opencode_home: Option<&'a Path>,
     pub pi_home: Option<&'a Path>,
+    pub grok_home: Option<&'a Path>,
     pub readonly_tool_list: Option<&'a str>,
     pub omp_home: Option<&'a Path>,
     pub omp_thread: Option<OmpThread<'a>>,
@@ -123,6 +124,7 @@ impl<'a> TurnCommandOptions<'a> {
             codex_home: None,
             opencode_home: None,
             pi_home: None,
+            grok_home: None,
             readonly_tool_list: None,
             omp_home: None,
             omp_thread: None,
@@ -208,6 +210,8 @@ pub enum TurnCommandError {
     },
     /// omp 의 cwd 가 작업 폴더 안 — 저장소 설정이 실린다(security B4·C2).
     OmpCwdInsideWorkspace,
+    /// grok 에 xAI 것이 아닌 모델이 왔다.
+    GrokModelNotAllowed,
     /// 읽기 전용 턴에 허용 도구 목록이 없다 — 그대로 뜨면 쓰기·셸이 열린다.
     ReadonlyToolListMissing(AgentHarness),
     TurnKeysNoDelivery(AgentHarness),
@@ -232,6 +236,7 @@ impl fmt::Display for TurnCommandError {
                 "buildTurnCommand: {} 의 {field} 가 비어 있다 — 개인 설정을 격리할 수 없다",
                 harness.as_str()
             ),
+            Self::GrokModelNotAllowed => f.write_str("grok: grok- 로 시작하는 모델만 쓸 수 있다"),
             Self::OmpCwdInsideWorkspace => f.write_str(
                 "buildTurnCommand: omp 의 cwd 가 작업 폴더 안에 있다 — 저장소 설정이 실린다(security B4·C2)",
             ),
@@ -304,6 +309,15 @@ pub fn build_turn_command(
     }
     if uses_pi_home(h) && o.pi_home.is_none() {
         return Err(missing("piHome"));
+    }
+    if uses_grok_home(h) {
+        if o.grok_home.is_none() {
+            return Err(missing("grokHome"));
+        }
+        // 구독 연결로 다른 회사 모델을 돌리지 않는다 — 홈의 `allowed_models` 와 겹으로 막는다.
+        if o.model.is_some_and(|m| !crate::grok_home::grok_model_ok(m)) {
+            return Err(TurnCommandError::GrokModelNotAllowed);
+        }
     }
     let omp_on = uses_omp_home(h);
     let omp_parts = if omp_on {
@@ -396,6 +410,7 @@ pub fn build_turn_command(
         None
     };
     input.pi_home = if uses_pi_home(h) { o.pi_home } else { None };
+    input.grok_home = if uses_grok_home(h) { o.grok_home } else { None };
     input.omp_home = omp_parts.map(|(oh, _, _)| oh);
     input.omp_agent_dir = omp_parts.map(|(_, t, _)| t.agent_dir);
     input.claude_config_dir = if h == AgentHarness::ClaudeCode {
@@ -552,6 +567,23 @@ pub fn build_turn_command(
             model: omp::model(o.model),
             effort: omp::effort(o.effort),
             prompt: omp::prompt(o.system_prompt, o.system_prompt_file)?,
+        },
+        AgentHarness::Grok => Parts {
+            command: grok::COMMAND,
+            session: grok::session(sid, o.is_first_turn),
+            always: Vec::new(),
+            permission: if mention {
+                grok::permission(p)
+            } else {
+                Vec::new()
+            },
+            rules: Vec::new(),
+            chrome: Vec::new(),
+            mcp: Vec::new(),
+            lane: Vec::new(),
+            model: grok::model(o.model),
+            effort: grok::effort(o.effort),
+            prompt: Vec::new(),
         },
         AgentHarness::Gemini => return Err(PresetCheckError::Unsupported(h).into()),
     };

@@ -45,6 +45,12 @@ pub const PROVIDERS: &[Provider] = &[
         base_url: "https://api.openai.com",
         harnesses: &["codex", "pi", "omp"],
     },
+    Provider {
+        id: "xai",
+        label: "xAI",
+        base_url: "https://api.x.ai",
+        harnesses: &["grok"],
+    },
 ];
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
