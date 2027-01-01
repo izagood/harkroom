@@ -1182,6 +1182,14 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
             key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown || _noStanding), chosen: chosen);
       case 'AccountSelect':
         if (router.onceAgentId == null || !_mayGrant(router, 'approve_once')) return const SizedBox.shrink();
+        // 계정은 책임자만 고른다 — 서버가 목록을 책임자에게만 준다. 다른 사람에게는 줄 카드처럼 누가 고르는지만 적는다.
+        final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+        final ownerId = cardOwnerIdOf(widget.message.meta);
+        if (!(_decision.check?.asOwner ?? (app == null || (ownerId != null && ownerId == app.me?.id)))) {
+          return _closed
+              ? const SizedBox.shrink()
+              : Text(t.permOnceOperatorPicks, key: Key('card-account-operator-$id'), style: TextStyle(color: k.fgMuted));
+        }
         final accounts = _accounts;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
