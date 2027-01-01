@@ -2,6 +2,8 @@
 //!
 //! W1.5: 지금 있던 유닉스 코드를 **그대로** 옮긴다 — 동작 변화 없음. Windows 구현은 뒤 PR 몫이다(설계: internal#8 §1·§8).
 
+#[cfg(target_os = "linux")]
+pub mod boxes;
 pub mod clock;
 pub mod exe;
 pub mod home;

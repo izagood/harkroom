@@ -52,6 +52,7 @@ fn ports(home: &str, protected: Vec<String>, deny_inside: Vec<String>) -> GitPor
             gh_env: vec![],
             home: home.into(),
             protected,
+            boxed: || false,
         }),
         deny_inside,
     }
