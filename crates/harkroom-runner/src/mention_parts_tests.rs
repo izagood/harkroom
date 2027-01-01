@@ -1288,6 +1288,7 @@ fn attempt_command_carries_opencode_turn_config() {
             codex: None,
             opencode: None,
             pi: Some(Path::new("/state/pi-home")),
+            grok: None,
             omp: None,
             opencode_turn_config: Some(cfg),
         },
@@ -1670,4 +1671,76 @@ fn prepare_for_another_asker_uses_only_the_server_document() {
     t.context_asker = Some("owner".into());
     p.prepare(&t, None, true, "t-3").unwrap();
     assert!(p.prompt().unwrap().contains("NOTE_BODY_TEXT"));
+}
+
+/// 작업 폴더에 grok 프로젝트 폴더가 있으면 계정 연결 턴은 사람이 읽을 까닭을 남기고 준비에서 멈춘다. API 키 턴은 키를 받기 전 판정이 맡는다.
+#[test]
+fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
+    use crate::grok_home::{GrokPrep, PROJECT_CONFIG_NOTICE};
+    let w = world("grok-proj");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let ws = w.root.join("ws");
+    std::fs::create_dir_all(ws.join(".grok")).unwrap();
+    for (lane, config, stops) in [
+        (false, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        if config {
+            std::fs::write(ws.join(".grok/config.toml"), "").unwrap();
+        }
+        let mut p = parts(&w, &store, &stale, false);
+        p.harness = AgentHarness::Grok;
+        p.new_workspace_dir = ws.to_string_lossy().into_owned();
+        p.grok = Some(GrokPrep {
+            home: w.root.join("state/grok-home"),
+            lane,
+            mcp_config_path: w.root.join("mcp.json"),
+            login_dir: w.root.join("login"),
+            user_home: w.root.join("home"),
+        });
+        let got = p.prepare(&target(), None, true, "t-1");
+        match got {
+            Ok(_) => assert!(!stops),
+            Err(e) => {
+                assert!(stops, "{}", e.message);
+                assert_eq!(e.message, PROJECT_CONFIG_NOTICE);
+                assert!(!e.message.contains(ws.to_str().unwrap()));
+            }
+        }
+    }
+}
+
+/// grok 이어가기 — 준비 표시가 화면 맨 위에 그려지고 그 아래 지난 대화가 길어도 글을 넣는다. 다른 하네스는 마지막 2KB 만 본다.
+#[test]
+fn grok_ready_mark_above_a_long_history_still_injects() {
+    use crate::pty_turn::{Action, PromptInjector};
+    struct Quiet;
+    impl PromptHooks for Quiet {}
+    let ws = ws_dir("grok-ready");
+    let frame = format!("105 / 200k\r\n{}", "지난 대화 ".repeat(1_500));
+    for (scan_all, injects) in [(true, true), (false, false)] {
+        let mut i = attempt_pty_options(
+            PtyTurnOptions::at(PathBuf::new()),
+            AgentHarness::Grok,
+            ws.to_str().unwrap(),
+            "P".into(),
+            0,
+        )
+        .unwrap()
+        .inject
+        .unwrap();
+        if !scan_all {
+            i.ready_scan_bytes = InjectPrompt::default().ready_scan_bytes;
+        }
+        let mut m = PromptInjector::new(i);
+        m.on_data(1_100, frame.as_bytes(), &mut Quiet);
+        let out = m.on_tick(1_500, &mut Quiet);
+        assert_eq!(
+            out.iter().any(|a| matches!(a, Action::Injected)),
+            injects,
+            "scan_all={scan_all}"
+        );
+    }
 }

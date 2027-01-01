@@ -36,8 +36,15 @@ impl From<harkroom_accounts::ClaudeAccountUse> for AccountUse {
 }
 
 /// Rust 러너로 보내도 되는 하네스 — **허용 목록**(TS `RUST_RUNNER_HARNESSES`). 배선·시험을 마친 것만 둔다.
-pub const RUST_RUNNER_HARNESSES: [&str; 6] =
-    ["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
+pub const RUST_RUNNER_HARNESSES: [&str; 7] = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "kilo",
+    "pi",
+    "omp",
+    "grok",
+];
 
 /// rust 대상(청함·기본)인데 node 로 떨어뜨린 이유(TS `RunnerFallback`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

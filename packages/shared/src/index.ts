@@ -84,7 +84,7 @@ export interface AccountView {
 }
 
 /** harkroom 가 스키마·설정 차원에서 아는 harness 이름 전체. 실제 실행 가능 여부는 `RUNNABLE_HARNESSES` 를 본다. */
-export const AGENT_HARNESSES = ['claude-code', 'codex', 'gemini', 'opencode', 'kilo', 'pi', 'omp'] as const;
+export const AGENT_HARNESSES = ['claude-code', 'codex', 'gemini', 'opencode', 'kilo', 'pi', 'omp', 'grok'] as const;
 export type AgentHarness = (typeof AGENT_HARNESSES)[number];
 
 /**
@@ -109,15 +109,18 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
  * omp(oh-my-pi 18.12.6, pi 포크)는 2026-10-24 공식 바이너리로 첫 턴 → 헤더 파일 + `--resume` 재개 →
  * `--tools` 읽기 전용 → 저장소 밖 빈 cwd(`--add-dir`)의 심은 설정 차단까지 쟀다(`packages/agent/src/adapters/omp.ts`).
  *
+ * grok(xAI grok CLI 2.0.31)은 2027-01-01 공식 바이너리와 가짜 모델로 첫 턴 → `-r` 재개 → 읽기 전용까지 쟀다. 실제 로그인과
+ * 모델 응답은 재지 않았다 — 그래서 `EXTRA_HARNESSES` 에 두고 기본으로 숨긴다.
+ *
  * gemini 는 `PRESETS.gemini === 'unsupported'` 로 구현 자체가 없다.
  */
-export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp', 'grok'] as const satisfies readonly AgentHarness[];
 
 /**
  * 러너가 돌릴 줄은 알지만 **지금은 안 쓰는** 하네스. 서버·오퍼레이터의 `HARKROOM_EXTRA_HARNESSES=on` 이 없으면 고를 수 없고
  * 러너도 띄우지 않는다(`crates/harkroom-accounts/src/extra.rs` 와 같은 목록). 서버가 켰는지는 `ServerVersion.extraHarnesses` 다.
  */
-export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp', 'grok'] as const satisfies readonly AgentHarness[];
 
 /**
  * **이 하네스에 계정 풀 표면이 있는가.**
@@ -4556,6 +4559,8 @@ export function harnessBinaryName(harness: string | undefined | null): string | 
       return 'pi';
     case 'omp':
       return 'omp';
+    case 'grok':
+      return 'grok';
     // `gemini` 는 `RUNNABLE_HARNESSES` 에 없어 러너가 실행하지 않는다(`PRESETS.gemini
     // === 'unsupported'`). 실행하지 않는 것의 실행 파일 이름을 말할 이유가 없다.
     default:
@@ -4592,6 +4597,9 @@ export function harnessFallbackBinDirs(harness: string | undefined | null): stri
     // omp 설치 스크립트의 기본 자리는 `~/.local/bin` 이다(`PI_INSTALL_DIR` 로 바꿀 수 있다, 2026-10-25 확인).
     case 'omp':
       return ['.local/bin'];
+    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인).
+    case 'grok':
+      return ['.grok/bin'];
     // claude·codex 는 npm 전역이라 이미 PATH 에 있다 — 지어내지 않는다.
     default:
       return [];
@@ -4645,6 +4653,8 @@ export function installHint(binary: string | undefined | null): string | null {
       return 'pi 코딩 에이전트를 설치하면 함께 깔린다: https://github.com/earendil-works/pi';
     case 'omp':
       return 'oh-my-pi 18.12.6 을 설치하라(러너는 그 판만 받는다): https://github.com/can1357/oh-my-pi/releases/tag/v18.12.6';
+    case 'grok':
+      return 'xAI grok CLI 2.x 를 설치하라: https://x.ai/cli';
     case 'node':
       // 사이드카가 셔뱅(`#!/usr/bin/env node`)이라 **`node` 가 없으면 러너 자체가 안 뜬다.**
       // harkroom 가 동봉하지 않는 것 셋 중 하나다.
