@@ -108,7 +108,7 @@ const LISTED: &str = "select count(*) from agent_exec_credential where agent_id 
 #[tokio::test]
 async fn entered_keys_are_listed_only_by_their_owner() {
     let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
-        eprintln!("skip: HARKROOM_TEST_DATABASE_URL not set");
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();

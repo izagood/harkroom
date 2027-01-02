@@ -190,7 +190,8 @@ describe('on — device list', () => {
     fireEvent.click(screen.getByText('머지 줄 보기'));
     const box = await screen.findByTestId('agent-extra-device-merge');
     expect(getMergeAccounts).toHaveBeenCalledWith('ag', C);
-    expect(box.textContent).toContain('acme/*');
+    // 칸은 읽는 중(「…」)에도 서 있다 — 읽은 줄이 그려질 때까지 기다린다.
+    await waitFor(() => expect(box.textContent).toContain('acme/*'));
     expect(box.textContent).not.toContain('someone');
     expect(box.textContent).toContain('그 기기 주인만 바꿀 수 있다');
     expect(box.querySelector('select, input')).toBeNull();
