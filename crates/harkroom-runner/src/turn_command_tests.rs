@@ -657,6 +657,66 @@ fn an_edited_key_command_opens_in_auto_with_the_same_denials() {
     assert_eq!(ro.env[exec_key_command::ISOLATION_ENV], "1");
 }
 
+/// 읽기 전용 턴의 argv 는 키의 명령을 고쳐도 한 글자도 바뀌지 않는다 — `--tools` 는 고정 목록 하나뿐이다.
+#[test]
+fn a_readonly_turn_ignores_the_added_args() {
+    let plain = BTreeMap::new();
+    let edited = BTreeMap::from([(
+        LANE_COMMAND_ENV.to_string(),
+        r#"{"permissionMode":"auto","args":["--verbose","--tools=Agent,Skill"]}"#.to_string(),
+    )]);
+    let args = |lane: &BTreeMap<String, String>| {
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, Readonly, "/op");
+        o.session_id = Some("sid");
+        o.provider_env = Some(lane);
+        build(&o).unwrap().args
+    };
+    let ro = args(&edited);
+    assert_eq!(ro, args(&plain));
+    let tools: Vec<_> = ro.iter().filter(|a| a.starts_with("--tools")).collect();
+    assert_eq!(tools, ["--tools"]);
+    assert_eq!(
+        ro[pos(&ro, "--tools") + 1],
+        crate::turn_rules::READONLY_TOOLS.join(",")
+    );
+}
+
+/// 물음·멈춤 hook 과 그 신호 파일은 함께 붙는다 — 구독 턴과 auto 로 고친 키에만.
+#[test]
+fn an_auto_key_turn_gets_the_gate_hooks_and_their_signal() {
+    let lane = |c: &str| BTreeMap::from([(LANE_COMMAND_ENV.to_string(), c.to_string())]);
+    let plain = BTreeMap::from([("ANTHROPIC_MODEL".to_string(), "m".to_string())]);
+    let args_only = lane(r#"{"args":["--verbose"]}"#);
+    let auto = lane(r#"{"permissionMode":"auto"}"#);
+    for (env, p, hooked) in [
+        (None, Auto, true),
+        (Some(&auto), Auto, true),
+        (Some(&plain), Auto, false),
+        (Some(&args_only), Auto, false),
+        (Some(&auto), Readonly, false),
+    ] {
+        let empty = BTreeMap::new();
+        let listed = lane_listed_only(ClaudeCode, env.unwrap_or(&empty));
+        assert_eq!(
+            crate::turn_preset::attaches_gate_hook(ClaudeCode, p, listed),
+            hooked
+        );
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, p, "/op");
+        o.session_id = Some("sid");
+        o.provider_env = env;
+        o.gate_file = hooked.then_some(Path::new("/s/gate"));
+        let t = build(&o).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&t.args[pos(&t.args, "--settings") + 1]).unwrap();
+        for h in ["PermissionRequest", "Notification"] {
+            assert_eq!(v["hooks"][h].is_array(), hooked, "{h} {env:?} {p:?}");
+        }
+        assert_eq!(t.env.contains_key("HARKROOM_GATE_FILE"), hooked);
+    }
+    // 다른 하네스는 이 칸을 읽지 않는다.
+    assert!(lane_listed_only(Codex, &auto));
+}
+
 /// 규칙에 어긋난 명령이 여기까지 오면 기본 명령으로 대신 돌리지 않고 막는다. 다른 하네스는 이 칸을 읽지 않는다.
 #[test]
 fn a_key_command_that_breaks_the_rules_never_starts() {

@@ -1730,7 +1730,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             self.harness,
             tui,
             self.base.mention_permission,
-            !args.lane_env.is_empty(),
+            crate::turn_command::lane_listed_only(self.harness, &args.lane_env),
             &mut crate::link::random_uuid,
         );
         // 승인 명령 규칙·hook(c2, 정본 `mentionTurn.ts` 1690) — 턴 열쇠가 있는 auto codex 턴에만. 규칙은 **서버 승인 목록**

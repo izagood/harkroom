@@ -201,7 +201,7 @@ pub mod claude {
             pre.as_deref(),
             bin,
             a.post_tool_since_seq,
-            !a.provider_lane,
+            !listed_only,
         )?);
         Ok(out)
     }
@@ -861,7 +861,7 @@ pub fn attaches_post_tool_hook(harness: AgentHarness, p: MentionPermission) -> b
 }
 
 /// TS `attachesGateHook` — 이 턴에 물음 hook·Notification hook(「확인을 기다려 멈춤」 신호)이 실제로 붙는가.
-/// API 키 연결 턴(`provider_lane`)은 붙지 않는다.
+/// 승인한 도구만 여는 API 키 턴(`provider_lane`, [`crate::turn_command::lane_listed_only`])은 붙지 않는다.
 pub fn attaches_gate_hook(
     harness: AgentHarness,
     p: MentionPermission,
