@@ -2212,6 +2212,139 @@ class StringsKo implements Strings {
   String get loopStallWrapUp => '그만두기';
   @override
   String get loopStallWrapUpHint => '담당이 실패 보고로 이 일을 닫고 넘긴 쪽에 알립니다';
+
+  @override
+  String get deviceWaitHead => '정해 둔 기기가 꺼져 있어 기다린다';
+  @override
+  String get deviceWaitStarts => '켜지면 바로 시작한다 · {span}';
+  @override
+  String get deviceWaitAsked => '답할 때까지 시작하지 않는다 · {span}';
+  @override
+  String get deviceWaitMinutes => '{n}분째';
+  @override
+  String get deviceWaitHours => '{n}시간째';
+  @override
+  String get deviceWaitDays => '{n}일째';
+  @override
+  String get deviceWaitStarted => '기기가 켜져 시작했다';
+  @override
+  String get deviceWaitMoved => '다른 기기에서 시작했다';
+  @override
+  String get deviceWaitStopped => '그만뒀다';
+  @override
+  String get deviceWaitEnded => '시작하지 않고 닫혔다';
+  @override
+  String get deviceWaitOwnerMoves => '다른 기기로 옮기는 것은 책임자가 한다';
+  @override
+  String get deviceWaitFixed => '이 기기에서만 하는 일이다';
+  @override
+  String get deviceOnlyMe => '나에게만';
+  @override
+  String get deviceOn => '켜짐';
+  @override
+  String get deviceOff => '꺼짐';
+  @override
+  String get deviceMoveElse => '다른 기기에서 하기';
+  @override
+  String get deviceStop => '멈추기';
+  @override
+  String get deviceMoveTitle => '어느 기기에서 시작할까?';
+  @override
+  String get deviceMoveNote => '이번 일만 옮긴다. 설정은 그대로다';
+  @override
+  String get deviceMoveStart => '여기서 시작';
+  @override
+  String get deviceNoConnection => '이 기기에서 쓸 연결이 없다';
+  @override
+  String get deviceCannotUse => '이 기기에서는 돌 수 없다';
+  @override
+  String get deviceUnknown => '기기를 확인하지 못함';
+  @override
+  String get deviceRetry => '다시 확인';
+  @override
+  String get deviceErrStarted => '이미 시작했다';
+  @override
+  String get deviceErrOver => '이미 닫힌 일이다';
+  @override
+  String get deviceErrOff => '고른 기기가 그새 꺼졌다. 다른 기기를 고른다';
+  @override
+  String get deviceErrFixed => '이 기기에서만 하도록 정해져 있어 옮길 수 없다';
+  @override
+  String get deviceErrFailed => '보내지 못했다. 다시 시도한다';
+  @override
+  String get deviceMoveLine => '이 턴이 끝나면 {device}에서 잇는다';
+  @override
+  String get deviceMoveLineDone => '{device}에서 이어서 시작했다';
+  @override
+  String get deviceMoveLineCanceled => '다른 기기로 옮기지 않았다';
+  @override
+  String get deviceChosen => '정해 둔 기기';
+  @override
+  String get deviceNotLinked => '맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다';
+  @override
+  String get deviceEndedLine => '{name}이(가) 기다리던 일을 시작하지 않습니다 — {why}';
+  @override
+  String get deviceEndedOpen => '부른 글 보기';
+  @override
+  String get deviceWhyGone => '부른 글이 지워졌거나 채널이 보관됐습니다';
+  @override
+  String get deviceWhyAgentOff => '에이전트가 꺼져 있습니다';
+  @override
+  String get deviceWhyRequester => '시킨 사람이 지금은 이 에이전트를 부를 수 없습니다';
+  @override
+  String get deviceWhyClosed => '맡긴 일이 이미 닫혔습니다';
+  @override
+  String get deviceWhyCanceled => '시킨 일이 멈췄습니다';
+  @override
+  String get deviceWhyUnknown => '어느 일에서 온 부름인지 확인하지 못했습니다';
+  @override
+  String get deviceWhyDevices => '기기 설정이 서로 달라 시작할 기기가 없습니다';
+  @override
+  String get deviceWhyStopped => '그만두기를 골랐습니다';
+  @override
+  String get deviceWhyOther => '시작할 수 없게 됐습니다';
+  @override
+  String get deviceCardBody => '고른 기기를 {n}일 기다렸지만 아직 시작하지 못한 일이 있습니다. 답하기 전에는 기기가 켜져도 시작하지 않습니다.';
+  @override
+  String get deviceCardPrompt => '어떻게 할까요?';
+  @override
+  String get deviceCardKeep => '계속 기다리기';
+  @override
+  String get deviceCardKeepHint => '기기가 켜지면 시작합니다. 7일 뒤에도 꺼져 있으면 다시 묻습니다';
+  @override
+  String get deviceCardRelease => '다른 기기에서 시작';
+  @override
+  String get deviceCardReleaseHint => '이 일에 고른 기기를 풀고, 켜져 있는 기기에서 시작합니다. 켜진 기기가 없으면 먼저 켜지는 기기에서 시작합니다';
+  @override
+  String get deviceCardStop => '그만두기';
+  @override
+  String get deviceCardStopHint => '이 일을 시작하지 않고, 맡긴 일이면 맡긴 쪽에 알립니다';
+  @override
+  String get deviceWaitShort => '기기가 켜지면 시작';
+  @override
+  String get deviceThreadTitle => '기기';
+  @override
+  String get deviceThreadAgent => '에이전트 설정대로';
+  @override
+  String get deviceThreadNone => '정하지 않음 · 먼저 잡은 기기';
+  @override
+  String get deviceThreadOnly => '이 스레드는 여기서만';
+  @override
+  String get deviceThreadOnlyOn => '꺼져 있으면 기다린다';
+  @override
+  String get deviceThreadOnlyOff => '꺼져 있으면 켜진 다른 기기에서 돈다';
+  @override
+  String get deviceThreadWarn => '작업 폴더와 올리지 않은 커밋은 따라가지 않는다';
+  @override
+  String get deviceThreadSave => '기기 바꾸기';
+  @override
+  String get deviceThreadSaved => '다음 일부터 적용된다';
+  @override
+  String get deviceThreadLocked => '{device} · 여기서만';
+  @override
+  String get deviceThreadLockedHow => '에이전트가 이 기기에서만 돌아 스레드에서는 바꿀 수 없다. 데스크톱 앱의 에이전트 설정에서 바꾼다';
+  @override
+  String get deviceThreadUnset => '확인하지 못함';
   @override
   String get pastRunSummary => '지난 예약·확인 {n}줄 · {range}';
   @override

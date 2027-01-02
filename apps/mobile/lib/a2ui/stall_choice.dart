@@ -2,13 +2,21 @@ import '../api/agent_meta.dart';
 import '../i18n/i18n.dart';
 
 /// 멈춤 카드(`meta.loopStall`) 선택지의 앱 문구 — 서버 글자는 한국어 고정이라 선택지 id 로 사전을 찾는다
-/// (데스크톱 `stallChoiceText`). 막힘 카드(`meta.stuckCard`)도 여기서 찾는다. 둘 다 아니거나 모르는 id 면 `null` — 그때는 서버 글자 그대로 그린다.
+/// (데스크톱 `stallChoiceText`). 막힘 카드(`meta.stuckCard`)와 기기 기다림 물음(`meta.deviceWaitCard`)도 여기서 찾는다. 모두 아니거나 모르는 id 면 `null` — 그때는 서버 글자 그대로 그린다.
 ({String label, String? hint})? stallChoiceText(Strings t, Map<String, Object?> meta, String id) {
   if (StuckCard.read(meta) != null) {
     return switch (id) {
       'wait' => (label: t.stuckWait, hint: t.stuckWaitHint),
       'detour' => (label: t.stuckDetour, hint: t.stuckDetourHint),
       'stop' => (label: t.stuckStop, hint: t.stuckStopHint),
+      _ => null,
+    };
+  }
+  if (meta['deviceWaitCard'] is Map) {
+    return switch (id) {
+      'keep' => (label: t.deviceCardKeep, hint: t.deviceCardKeepHint),
+      'release' => (label: t.deviceCardRelease, hint: t.deviceCardReleaseHint),
+      'stop' => (label: t.deviceCardStop, hint: t.deviceCardStopHint),
       _ => null,
     };
   }

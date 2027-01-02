@@ -1019,6 +1019,74 @@ abstract class Strings {
   String get loopStallRedirectHint;
   String get loopStallWrapUp;
   String get loopStallWrapUpHint;
+
+  // 기기 고르기와 기다리기 — 꺼진 기기를 기다리는 줄, 옮기기, 스레드의 기기, 7일 뒤 물음.
+  String get deviceWaitHead;
+  String get deviceWaitStarts;
+  String get deviceWaitAsked;
+  String get deviceWaitMinutes;
+  String get deviceWaitHours;
+  String get deviceWaitDays;
+  String get deviceWaitStarted;
+  String get deviceWaitMoved;
+  String get deviceWaitStopped;
+  String get deviceWaitEnded;
+  String get deviceWaitOwnerMoves;
+  String get deviceWaitFixed;
+  String get deviceOnlyMe;
+  String get deviceOn;
+  String get deviceOff;
+  String get deviceMoveElse;
+  String get deviceStop;
+  String get deviceMoveTitle;
+  String get deviceMoveNote;
+  String get deviceMoveStart;
+  String get deviceNoConnection;
+  String get deviceCannotUse;
+  String get deviceUnknown;
+  String get deviceRetry;
+  String get deviceErrStarted;
+  String get deviceErrOver;
+  String get deviceErrOff;
+  String get deviceErrFixed;
+  String get deviceErrFailed;
+  String get deviceMoveLine;
+  String get deviceMoveLineDone;
+  String get deviceMoveLineCanceled;
+  String get deviceChosen;
+  String get deviceNotLinked;
+  String get deviceEndedLine;
+  String get deviceEndedOpen;
+  String get deviceWhyGone;
+  String get deviceWhyAgentOff;
+  String get deviceWhyRequester;
+  String get deviceWhyClosed;
+  String get deviceWhyCanceled;
+  String get deviceWhyUnknown;
+  String get deviceWhyDevices;
+  String get deviceWhyStopped;
+  String get deviceWhyOther;
+  String get deviceCardBody;
+  String get deviceCardPrompt;
+  String get deviceCardKeep;
+  String get deviceCardKeepHint;
+  String get deviceCardRelease;
+  String get deviceCardReleaseHint;
+  String get deviceCardStop;
+  String get deviceCardStopHint;
+  String get deviceWaitShort;
+  String get deviceThreadTitle;
+  String get deviceThreadAgent;
+  String get deviceThreadNone;
+  String get deviceThreadOnly;
+  String get deviceThreadOnlyOn;
+  String get deviceThreadOnlyOff;
+  String get deviceThreadWarn;
+  String get deviceThreadSave;
+  String get deviceThreadSaved;
+  String get deviceThreadLocked;
+  String get deviceThreadLockedHow;
+  String get deviceThreadUnset;
   /// 막힘 카드(`meta.stuckCard`) — 서버 본문은 에이전트에게 하는 말까지 든 한국어 고정 문장이라 앱 언어로 바꿔 적는다
   /// (데스크톱 `ask.stuck.*`).
   String stuckHead(String span);
@@ -2727,6 +2795,72 @@ Map<String, String> stringsToMap(Strings s) => {
       'loopStallRedirectHint': s.loopStallRedirectHint,
       'loopStallWrapUp': s.loopStallWrapUp,
       'loopStallWrapUpHint': s.loopStallWrapUpHint,
+      'deviceWaitHead': s.deviceWaitHead,
+      'deviceWaitStarts': s.deviceWaitStarts,
+      'deviceWaitAsked': s.deviceWaitAsked,
+      'deviceWaitMinutes': s.deviceWaitMinutes,
+      'deviceWaitHours': s.deviceWaitHours,
+      'deviceWaitDays': s.deviceWaitDays,
+      'deviceWaitStarted': s.deviceWaitStarted,
+      'deviceWaitMoved': s.deviceWaitMoved,
+      'deviceWaitStopped': s.deviceWaitStopped,
+      'deviceWaitEnded': s.deviceWaitEnded,
+      'deviceWaitOwnerMoves': s.deviceWaitOwnerMoves,
+      'deviceWaitFixed': s.deviceWaitFixed,
+      'deviceOnlyMe': s.deviceOnlyMe,
+      'deviceOn': s.deviceOn,
+      'deviceOff': s.deviceOff,
+      'deviceMoveElse': s.deviceMoveElse,
+      'deviceStop': s.deviceStop,
+      'deviceMoveTitle': s.deviceMoveTitle,
+      'deviceMoveNote': s.deviceMoveNote,
+      'deviceMoveStart': s.deviceMoveStart,
+      'deviceNoConnection': s.deviceNoConnection,
+      'deviceCannotUse': s.deviceCannotUse,
+      'deviceUnknown': s.deviceUnknown,
+      'deviceRetry': s.deviceRetry,
+      'deviceErrStarted': s.deviceErrStarted,
+      'deviceErrOver': s.deviceErrOver,
+      'deviceErrOff': s.deviceErrOff,
+      'deviceErrFixed': s.deviceErrFixed,
+      'deviceErrFailed': s.deviceErrFailed,
+      'deviceMoveLine': s.deviceMoveLine,
+      'deviceMoveLineDone': s.deviceMoveLineDone,
+      'deviceMoveLineCanceled': s.deviceMoveLineCanceled,
+      'deviceChosen': s.deviceChosen,
+      'deviceNotLinked': s.deviceNotLinked,
+      'deviceEndedLine': s.deviceEndedLine,
+      'deviceEndedOpen': s.deviceEndedOpen,
+      'deviceWhyGone': s.deviceWhyGone,
+      'deviceWhyAgentOff': s.deviceWhyAgentOff,
+      'deviceWhyRequester': s.deviceWhyRequester,
+      'deviceWhyClosed': s.deviceWhyClosed,
+      'deviceWhyCanceled': s.deviceWhyCanceled,
+      'deviceWhyUnknown': s.deviceWhyUnknown,
+      'deviceWhyDevices': s.deviceWhyDevices,
+      'deviceWhyStopped': s.deviceWhyStopped,
+      'deviceWhyOther': s.deviceWhyOther,
+      'deviceCardBody': s.deviceCardBody,
+      'deviceCardPrompt': s.deviceCardPrompt,
+      'deviceCardKeep': s.deviceCardKeep,
+      'deviceCardKeepHint': s.deviceCardKeepHint,
+      'deviceCardRelease': s.deviceCardRelease,
+      'deviceCardReleaseHint': s.deviceCardReleaseHint,
+      'deviceCardStop': s.deviceCardStop,
+      'deviceCardStopHint': s.deviceCardStopHint,
+      'deviceWaitShort': s.deviceWaitShort,
+      'deviceThreadTitle': s.deviceThreadTitle,
+      'deviceThreadAgent': s.deviceThreadAgent,
+      'deviceThreadNone': s.deviceThreadNone,
+      'deviceThreadOnly': s.deviceThreadOnly,
+      'deviceThreadOnlyOn': s.deviceThreadOnlyOn,
+      'deviceThreadOnlyOff': s.deviceThreadOnlyOff,
+      'deviceThreadWarn': s.deviceThreadWarn,
+      'deviceThreadSave': s.deviceThreadSave,
+      'deviceThreadSaved': s.deviceThreadSaved,
+      'deviceThreadLocked': s.deviceThreadLocked,
+      'deviceThreadLockedHow': s.deviceThreadLockedHow,
+      'deviceThreadUnset': s.deviceThreadUnset,
       'pastRunSummary': s.pastRunSummary,
       'pastRunExpand': s.pastRunExpand,
       'pastRunCollapse': s.pastRunCollapse,

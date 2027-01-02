@@ -2209,6 +2209,139 @@ class StringsEn implements Strings {
   String get loopStallWrapUp => 'Stop this work';
   @override
   String get loopStallWrapUpHint => 'The agent closes this work with a failure report and tells whoever handed it off';
+
+  @override
+  String get deviceWaitHead => 'Waiting because the chosen device is off';
+  @override
+  String get deviceWaitStarts => 'Starts as soon as it turns on · {span}';
+  @override
+  String get deviceWaitAsked => 'Won’t start until the question is answered · {span}';
+  @override
+  String get deviceWaitMinutes => '{n} min so far';
+  @override
+  String get deviceWaitHours => '{n} hr so far';
+  @override
+  String get deviceWaitDays => '{n} days so far';
+  @override
+  String get deviceWaitStarted => 'Started when the device turned on';
+  @override
+  String get deviceWaitMoved => 'Started on another device';
+  @override
+  String get deviceWaitStopped => 'Stopped';
+  @override
+  String get deviceWaitEnded => 'Closed without starting';
+  @override
+  String get deviceWaitOwnerMoves => 'Only the person responsible can move it to another device';
+  @override
+  String get deviceWaitFixed => 'This work runs only on this device';
+  @override
+  String get deviceOnlyMe => 'Only you';
+  @override
+  String get deviceOn => 'On';
+  @override
+  String get deviceOff => 'Off';
+  @override
+  String get deviceMoveElse => 'Use another device';
+  @override
+  String get deviceStop => 'Stop';
+  @override
+  String get deviceMoveTitle => 'Which device should start this?';
+  @override
+  String get deviceMoveNote => 'Moves only this work. Settings stay the same';
+  @override
+  String get deviceMoveStart => 'Start here';
+  @override
+  String get deviceNoConnection => 'No connection this device can use';
+  @override
+  String get deviceCannotUse => 'Can’t run on this device';
+  @override
+  String get deviceUnknown => 'Couldn’t check the devices';
+  @override
+  String get deviceRetry => 'Check again';
+  @override
+  String get deviceErrStarted => 'It already started';
+  @override
+  String get deviceErrOver => 'This work is already closed';
+  @override
+  String get deviceErrOff => 'That device just turned off. Pick another one';
+  @override
+  String get deviceErrFixed => 'It is set to run only on this device, so it can’t be moved';
+  @override
+  String get deviceErrFailed => 'Couldn’t send it. Try again';
+  @override
+  String get deviceMoveLine => 'Continues on {device} after this turn ends';
+  @override
+  String get deviceMoveLineDone => 'Continued on {device}';
+  @override
+  String get deviceMoveLineCanceled => 'Not moved to another device';
+  @override
+  String get deviceChosen => 'the chosen device';
+  @override
+  String get deviceNotLinked => 'Couldn’t carry this work into the next turn — it may ask for permission again';
+  @override
+  String get deviceEndedLine => '{name} won’t start the work it was waiting on — {why}';
+  @override
+  String get deviceEndedOpen => 'View the request';
+  @override
+  String get deviceWhyGone => 'the request was deleted or the channel was archived';
+  @override
+  String get deviceWhyAgentOff => 'the agent is turned off';
+  @override
+  String get deviceWhyRequester => 'the person who asked can’t call this agent now';
+  @override
+  String get deviceWhyClosed => 'the handed-off work is already closed';
+  @override
+  String get deviceWhyCanceled => 'the work was stopped';
+  @override
+  String get deviceWhyUnknown => 'it couldn’t tell which work the request came from';
+  @override
+  String get deviceWhyDevices => 'the device settings conflict, so no device can start it';
+  @override
+  String get deviceWhyStopped => 'Stop was chosen';
+  @override
+  String get deviceWhyOther => 'it can no longer start';
+  @override
+  String get deviceCardBody => 'Some work has waited {n} days for the chosen device and hasn’t started. It won’t start until you answer, even if the device turns on.';
+  @override
+  String get deviceCardPrompt => 'What should happen next?';
+  @override
+  String get deviceCardKeep => 'Keep waiting';
+  @override
+  String get deviceCardKeepHint => 'Starts when the device turns on. Asks again if it is still off in 7 days';
+  @override
+  String get deviceCardRelease => 'Start on another device';
+  @override
+  String get deviceCardReleaseHint => 'Drops the device chosen for this work and starts on one that is on. If none is on, it starts on the first one that turns on';
+  @override
+  String get deviceCardStop => 'Stop';
+  @override
+  String get deviceCardStopHint => 'Doesn’t start this work, and tells whoever handed it off';
+  @override
+  String get deviceWaitShort => 'Starts when the device turns on';
+  @override
+  String get deviceThreadTitle => 'Device';
+  @override
+  String get deviceThreadAgent => 'Same as the agent’s setting';
+  @override
+  String get deviceThreadNone => 'Not set · whichever device picks it up first';
+  @override
+  String get deviceThreadOnly => 'Only here for this thread';
+  @override
+  String get deviceThreadOnlyOn => 'Waits while it is off';
+  @override
+  String get deviceThreadOnlyOff => 'Uses another device that is on while it is off';
+  @override
+  String get deviceThreadWarn => 'The work folder and unpushed commits don’t come along';
+  @override
+  String get deviceThreadSave => 'Change device';
+  @override
+  String get deviceThreadSaved => 'Applies from the next work';
+  @override
+  String get deviceThreadLocked => '{device} · only here';
+  @override
+  String get deviceThreadLockedHow => 'The agent runs only on this device, so the thread can’t change it. Change it in the agent’s settings in the desktop app';
+  @override
+  String get deviceThreadUnset => 'Couldn’t check';
   @override
   String get pastRunSummary => 'Past checks {n} · {range}';
   @override

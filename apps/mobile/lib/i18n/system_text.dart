@@ -467,3 +467,14 @@ String? stuckCardText(MessageRow message, Strings t, {DateTime? now}) {
     if (s.quota && s.ended == null) until == null ? t.stuckQuota : t.stuckQuotaUntil(planStallClock(until, now ?? DateTime.now())),
   ].join('\n');
 }
+
+/// 7일 뒤 물음의 본문 — 서버 글은 한국어라 앱 언어로 적는다. 그런 카드가 아니면 `null`.
+String? deviceCardText(MessageRow m, Strings t) {
+  final c = m.meta['deviceWaitCard'];
+  if (c is! Map || c['days'] is! int) return null;
+  final call = c['callId'];
+  return [
+    t.deviceCardBody.replaceFirst('{n}', '${c['days']}'),
+    if (call is String && call.isNotEmpty) 'harkroom://message/$call',
+  ].join('\n');
+}

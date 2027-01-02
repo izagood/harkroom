@@ -7,6 +7,7 @@ import '../mention/mention_suggest.dart';
 import '../state/app_scope.dart';
 import '../ui/parts.dart' show GlassStrip, HarkroomAvatar;
 import '../ui/tokens.dart';
+import 'device_wait.dart';
 
 /// 스레드 × 에이전트 모델 지정(서버 079 · 소유자 승인 결정 1~13)의 모바일 화면.
 ///
@@ -840,6 +841,11 @@ class _ModelSheetState extends State<_ModelSheet> {
           Text(t.modelCostNote, style: Theme.of(context).textTheme.bodySmall),
           if (widget.forThread)
             Text(t.modelNextTurn, style: Theme.of(context).textTheme.bodySmall),
+          if (widget.thread case final at?)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: ThreadDeviceSection(agentId: widget.agentId, rootId: at.rootId),
+            ),
             ],
           ))),
           const SizedBox(height: 12),
