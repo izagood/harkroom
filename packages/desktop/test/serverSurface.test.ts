@@ -33,6 +33,7 @@
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
 // `/exec/keys…` 여섯(한곳에서 다루는 API 키)도 같다 — 읽기가 404 면 에이전트를 골라 넣는 옛 길로 물러나고, 나머지는 읽기가 답한 뒤에만 부른다(`execKeysSection.test.tsx`).
 // `…/agents/:p/devices`(그 키를 쓸 기기 고르기)도 같다 — 줄 상태가 `keyDevices` 를 실을 때만 버튼이 선다(`keyDevicesForm.test.tsx`).
+// `/external-agents…`(외부 봇 설정)도 같다 — 목록 읽기가 404 면 묶음을 그리지 않고, 나머지는 읽은 뒤에만 부른다(`externalAgentsSettings.test.tsx`).
 // `/exec/keys/:p/settings` 둘(넣은 키의 설정 고치기)도 같다 — 읽기가 404 면 폼은 키 값만 바꾸는 옛 길로 물러나고, 고치기는 읽기가 답한 뒤에만
 // 부른다(`connectionKeys.test.tsx`).
 // `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`).

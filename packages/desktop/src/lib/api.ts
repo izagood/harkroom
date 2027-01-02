@@ -1520,7 +1520,9 @@ export class ApiClient {
   testExternalAgent(id: string): Promise<{ eventId: string }> { return this.req('POST', `/external-agents/${id}/test`, {}); }
   allowExternalChannel(id: string, body: { channelId: string; confirmName: string }): Promise<ExternalAgentView> { return this.req('PUT', `/external-agents/${id}/channel`, body); }
   endExternalChannel(id: string): Promise<ExternalAgentView> { return this.req('DELETE', `/external-agents/${id}/channel`); }
-  switchExternalAgent(id: string, on: boolean): Promise<ExternalAgentView> { return this.req('POST', `/external-agents/${id}/${on ? 'on' : 'off'}`, {}); }
+  switchExternalAgent(id: string, on: boolean): Promise<ExternalAgentView> {
+    return on ? this.req('POST', `/external-agents/${id}/on`, {}) : this.req('POST', `/external-agents/${id}/off`, {});
+  }
   createSecret(body: { name: string; kind: 'text' | 'file'; filename?: string | null; description: string; expiresAt: string | null; value?: string; valueBase64?: string }): Promise<SecretView> {
     return this.req<{ secret: SecretView }>('POST', '/secrets', body).then((r) => r.secret);
   }
