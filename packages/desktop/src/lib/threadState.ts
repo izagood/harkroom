@@ -1,4 +1,4 @@
-import { isAskOpen, isServerLine, isStoppedStatus, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isAskOpen, isServerLine, isStoppedStatus, readAskBundleMeta, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
@@ -109,6 +109,8 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     }
   }
 
+  if (openBundleCard(messages)) myTurn = myTurn || myAccountId != null;
+
   // 「마지막 말」은 시스템 줄과 서버가 세운 알림 줄을 건너뛴다(서버 `thread_last` 와 같은 기준). 다 그런 줄이면 마지막 줄.
   const last = [...messages].reverse().find((m) => m.kind !== 'system' && !isServerLine(m)) ?? messages[messages.length - 1]!;
   return decide({
@@ -120,6 +122,26 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     lastAuthorId: last.authorId,
     live,
   });
+}
+
+/**
+ * 아직 고를 줄이 남은 묶음 카드. 없으면 `null`.
+ *
+ * 묶음 글에는 줄의 상태가 없다(정본은 다른 스레드의 원본이다). 그래서 서버가 머리 글에 실어 주는 상태를 읽는다 — 서버는 열린 줄이
+ * 남은 묶음을 「내 차례」로 세고, 그 상태의 주인은 물은 에이전트다. 그 에이전트의 열린 물음이나 관문이 이 스레드에 있으면 상태는 그것의
+ * 것일 수 있으니 묶음으로 세지 않는다(두 번 세지 않는다).
+ */
+export function openBundleCard(messages: readonly MessageRow[]): MessageRow | null {
+  const status = messages.find((m) => m.threadRootId === null)?.statusReaction;
+  if (status?.status !== 'my-turn' || !status.accountId) return null;
+  const byAsker = messages.filter((m) => m.authorId === status.accountId);
+  const explained = byAsker.some((m) => {
+    const ask = readAskMeta(m.meta);
+    if (ask) return isAskOpen(ask);
+    const code = readFailureMeta(m.meta)?.code;
+    return code === 'account_gate' || code === 'folder_trust';
+  });
+  return explained ? null : byAsker.findLast((m) => readAskBundleMeta(m.meta) !== null) ?? null;
 }
 
 /**
