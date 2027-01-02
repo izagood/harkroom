@@ -42,7 +42,13 @@ fn explain(why: &str) -> (String, i32) {
         "too_many" => {
             ". 한 턴에서 동시에 도는 명령이 너무 많습니다. 앞 명령이 끝난 뒤 다시 돌려 주세요"
         }
-        _ => "",
+        "bad_ticket" => {
+            ". 명령마다 번호를 한 번만 씁니다. 이 줄을 다시 돌리지 말고 원래 명령을 새로 부르세요"
+        }
+        "stopping" => ". 턴이 끝나는 중입니다",
+        _ => {
+            ". 샌드박스가 뜨지 않았고, 명령을 바꿔도 풀리지 않습니다. 되풀이하지 말고 이 글을 스레드에 적으세요"
+        }
     };
     (
         format!("harkroom: 명령을 돌리지 않았습니다{hint} ({why})"),
@@ -58,7 +64,7 @@ fn a_command_that_was_ended_is_told_apart_from_one_that_never_ran() {
         assert!(text.contains("끝냈습니다") && text.contains(why), "{text}");
         assert_eq!(code, ENDED);
     }
-    for why in ["low_memory", "too_many", "bad_ticket"] {
+    for why in ["low_memory", "too_many", "bad_ticket", "no_box"] {
         let (text, code) = explain(why);
         assert!(text.contains("돌리지 않았습니다") && text.contains(why));
         assert_eq!(code, FAILED);
