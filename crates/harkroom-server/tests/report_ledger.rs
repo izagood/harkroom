@@ -6,7 +6,7 @@ use harkroom_server::auth::Account;
 use harkroom_server::core::mcp::msg_post::{answer_call, answer_report};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::turn_settle::settle_canceled_turn;
-use harkroom_server::core::{report_ack, report_ledger};
+use harkroom_server::core::{report_ack, report_ledger, wake_origin};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -185,6 +185,26 @@ impl T {
         .unwrap();
     }
 
+    /// 사람 글 `source`(스레드 `root`)가 `who` 에게 시킨 일을, `who` 가 원인 글 `cause` 로 도는 턴의 임대에 적는다.
+    async fn on_work(&self, who: usize, cause: &str, source: &str, root: &str, assignee: usize) {
+        let done = sqlx::query(
+            "with k as (insert into auth_work(id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, assignee_account_id) \
+                        select g, g, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid from gen_random_uuid() g returning id) \
+             update secret_turn_lease l set auth_work_id = k.id from k where l.agent_id = $6::uuid and l.cause_message_id = $7::uuid",
+        )
+        .bind(&self.human.id)
+        .bind(source)
+        .bind(&self.channel)
+        .bind(root)
+        .bind(&self.agents[assignee].id)
+        .bind(&self.agents[who].id)
+        .bind(cause)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+
     async fn origin(&self, delegation: &str) -> Origin {
         sqlx::query_as(
             "select origin_channel_id::text, origin_root_id::text, origin_requester_id::text, origin_via, origin_miss \
@@ -349,6 +369,88 @@ async fn a_scheduled_turn_uses_its_lease_and_a_miss_keeps_the_reason() {
         .unwrap();
     let (d, _) = t.call(2, 3, &work, Some(&m)).await;
     assert_eq!(t.origin(&d).await, t.instead(&work, "parent_unrecorded"));
+}
+
+/// 임대에 위임이 없어도 그 턴의 일이 적혀 있으면 그 뿌리(사람이 처음 시킨 글)의 스레드다 — 예약 줄 · 카드 · 서버 줄 · 에이전트의 글.
+#[tokio::test]
+async fn the_work_of_the_turn_names_the_first_thread() {
+    let Some(t) = T::new("on", true).await else {
+        return;
+    };
+    wake_origin::enable();
+    let (task, work) = (t.thread().await, t.thread().await);
+    let a = &t.agents[1].id;
+    for (i, (author, kind, meta, miss)) in [
+        (a, "wake", json!({ "wake": {} }), "wake_line"),
+        (a, "user", json!({ "kind": "ask", "ask": {} }), "card"),
+        (a, "system", json!({ "prWatch": {} }), "other_post"),
+        (&t.agents[3].id, "user", json!({}), "other_post"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ask = t.post(Some(&task), &t.human.id, "user", json!({})).await;
+        let cause = t.post(Some(&work), author, kind, meta.clone()).await;
+        t.lease(1, &work, &cause, None).await;
+        t.on_work(1, &cause, &ask, &task, 1).await;
+        let (d, m) = t.call(1, 2, &work, Some(&cause)).await;
+        assert_eq!(t.origin(&d).await, t.found(&task, "work"), "{i} {kind}");
+        // 받은 쪽이 다시 넘겨도 물려받는다.
+        let (d, _) = t.call(2, 3, &work, Some(&m)).await;
+        assert_eq!(
+            t.origin(&d).await,
+            t.found(&task, "delegation"),
+            "{i} {kind}"
+        );
+
+        // 그 일의 담당이 내가 아니면(남의 일을 빌린 턴) 쓰지 않는다.
+        let cause = t.post(Some(&work), author, kind, meta).await;
+        t.lease(1, &work, &cause, None).await;
+        t.on_work(1, &cause, &ask, &task, 3).await;
+        let (d, _) = t.call(1, 2, &work, Some(&cause)).await;
+        assert_eq!(t.origin(&d).await, t.instead(&work, miss), "{i} {kind}");
+    }
+}
+
+/// 앞 위임이 처음 스레드를 몰라도 이 턴의 일이 알면 거기서 되찾는다. 앞 위임이 아는 값은 바꾸지 않는다.
+#[tokio::test]
+async fn a_known_work_ends_the_inherited_miss() {
+    let Some(t) = T::new("on", true).await else {
+        return;
+    };
+    wake_origin::enable();
+    let (task, other, work) = (t.thread().await, t.thread().await, t.thread().await);
+    // 원인 글이 앞 위임 글이다 — 그 위임은 까닭만 있거나, 적힌 값이 없다.
+    for blank in [false, true] {
+        let (lost, m) = t.call(0, 1, &work, None).await;
+        assert_eq!(t.origin(&lost).await, t.instead(&work, "no_cause"));
+        if blank {
+            sqlx::query("update team_delegation set origin_channel_id = null, origin_root_id = null where id = $1::uuid")
+                .bind(&lost)
+                .execute(&t.pool)
+                .await
+                .unwrap();
+        }
+        t.lease(1, &work, &m, Some(&lost)).await;
+        let ask = t.post(Some(&task), &t.human.id, "user", json!({})).await;
+        t.on_work(1, &m, &ask, &task, 1).await;
+        let (d, _) = t.call(1, 2, &work, Some(&m)).await;
+        assert_eq!(t.origin(&d).await, t.found(&task, "work"), "{blank}");
+        // 임대에 적힌 위임이 모를 때도 같다.
+        let line = t
+            .post(Some(&work), &t.agents[1].id, "wake", json!({ "wake": {} }))
+            .await;
+        t.lease(1, &work, &line, Some(&lost)).await;
+        let ask = t.post(Some(&task), &t.human.id, "user", json!({})).await;
+        t.on_work(1, &line, &ask, &task, 1).await;
+        let (d, _) = t.call(1, 2, &work, Some(&line)).await;
+        assert_eq!(t.origin(&d).await, t.found(&task, "work"), "{blank}");
+    }
+    let (_, m) = t.call(0, 1, &work, Some(&task)).await;
+    t.lease(1, &work, &m, None).await;
+    t.on_work(1, &m, &other, &other, 1).await;
+    let (d, _) = t.call(1, 2, &work, Some(&m)).await;
+    assert_eq!(t.origin(&d).await, t.found(&task, "delegation"));
 }
 
 #[tokio::test]

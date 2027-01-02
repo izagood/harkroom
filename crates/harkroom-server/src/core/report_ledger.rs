@@ -3,7 +3,10 @@
 //!
 //! - 처음 요청한 스레드([`opened`]): 위임 행을 만든 바로 뒤, 같은 트랜잭션의 저장점 안에서 정해 적는다. 순서는
 //!   ① 원인 글이 내가 넘기거나 받은 위임 글이면 그 위임에서 복사 → ② 원인 글이 사람이 쓴 글이면 그 스레드와 그 사람 →
-//!   ③ 이 턴의 임대에 적힌 위임([`super::delegation_thread`])에서 복사 → ④ 작업 스레드를 대신 적고 까닭([`Miss`])을 남긴다.
+//!   ③ 이 턴의 임대에 적힌 위임([`super::delegation_thread`])에서 복사 → ④ 이 턴의 권한용 일([`super::wake_origin`])의 뿌리, 곧 사람이 처음
+//!   시킨 글의 스레드와 그 사람(`origin_via` 는 `work`) → ⑤ 작업 스레드를 대신 적고 까닭([`Miss`])을 남긴다.
+//!   앞 위임이 처음 스레드를 모르면 그 값을 복사하기 전에 ④ 를 먼저 본다 — 한 번 끊긴 사슬이 거기서 다시 이어진다.
+//!   ④ 는 그 일의 담당이 나일 때만 쓴다. 일은 정확히 아는 때만 적히므로(예약·카드 답·PR 소식·위임의 결말) 짐작이 섞이지 않는다.
 //!   보고처([`super::call_report_to`])와 달리 앞 위임의 값을 그대로 복사하므로 몇 번을 넘겨도 처음 값이 남는다.
 //! - 대신 적은 값을 복사하면 까닭은 [`Miss::Inherited`] 다 — 까닭이 빈 줄만 「찾았다」로 센다.
 //! - 자동화 글은 승인한 사람의 글로 서므로 ② 로 잡힌다.
@@ -196,8 +199,36 @@ fn unlinked(wake_delegations: i64, kind: &str, card: bool) -> Miss {
     }
 }
 
-/// 처음 요청한 스레드를 찾는다. 못 찾으면 까닭.
+/// 처음 요청한 스레드를 찾는다. 원인 글과 앞 위임으로 못 찾으면 이 턴의 일 `work` 의 뿌리에서 찾는다. 그래도 못 찾으면 까닭.
 async fn find(
+    conn: &mut PgConnection,
+    me: &str,
+    cause: Option<&str>,
+    work: Option<&str>,
+) -> Result<Result<Origin, Miss>, sqlx::Error> {
+    let got = by_cause(&mut *conn, me, cause).await?;
+    if matches!(&got, Ok(o) if o.miss.is_none()) {
+        return Ok(got);
+    }
+    let Some(work) = work else {
+        return Ok(got);
+    };
+    Ok(
+        match super::wake_origin::first_thread(conn, me, work).await {
+            Some((channel, root, requester)) => Ok(Origin {
+                channel,
+                root,
+                requester: Some(requester),
+                via: "work",
+                miss: None,
+            }),
+            None => got,
+        },
+    )
+}
+
+/// 원인 글과 앞 위임으로만 찾는다.
+async fn by_cause(
     conn: &mut PgConnection,
     me: &str,
     cause: Option<&str>,
@@ -258,10 +289,11 @@ async fn opened_in(
     delegation: &str,
     me: &str,
     cause: Option<&str>,
+    work: Option<&str>,
     channel: &str,
     thread: &str,
 ) -> Result<(), sqlx::Error> {
-    let o = find(&mut *conn, me, cause)
+    let o = find(&mut *conn, me, cause, work)
         .await?
         .unwrap_or_else(|miss| Origin {
             channel: channel.to_owned(),
@@ -325,12 +357,13 @@ pub(crate) async fn finish(
 }
 
 /// 갓 만든 위임 `delegation`(넘긴 쪽 `me`, 작업 스레드 `channel`·`thread`)에 처음 요청한 스레드를 적고 보고 의무를 연다. `cause` 는
-/// 오퍼레이터가 확인한 이 턴의 원인 글이다. 꺼져 있으면 아무 문장도 돌지 않는다.
+/// 오퍼레이터가 확인한 이 턴의 원인 글이고 `work` 는 이 턴의 임대에 적힌 권한용 일이다. 꺼져 있으면 아무 문장도 돌지 않는다.
 pub(crate) async fn opened(
     conn: &mut PgConnection,
     delegation: &str,
     me: &str,
     cause: Option<&str>,
+    work: Option<&str>,
     channel: &str,
     thread: &str,
 ) {
@@ -341,7 +374,7 @@ pub(crate) async fn opened(
         eprintln!("report ledger: open skipped (savepoint)");
         return;
     };
-    let done = opened_in(&mut sp, delegation, me, cause, channel, thread).await;
+    let done = opened_in(&mut sp, delegation, me, cause, work, channel, thread).await;
     finish(sp, "open", done).await;
 }
 

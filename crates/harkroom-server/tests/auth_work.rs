@@ -387,6 +387,98 @@ async fn a_card_answered_by_someone_else_loses_the_work() {
     }
 }
 
+/// 카드 답 · 예약 · PR 소식으로 깬 턴이 다른 채널의 스레드에서 넘긴 일의 처음 요청한 스레드(307) — 저마다 제 일을 시킨 사람의 스레드다.
+/// 남이 답한 카드는 모른다고 적는다.
+#[tokio::test]
+async fn every_way_of_waking_records_the_requesters_thread() {
+    unsafe {
+        std::env::set_var("HARKROOM_REPORT_LEDGER", "on");
+    }
+    let Some(x) = world().await else { return };
+    harkroom_server::core::report_ledger::enable();
+    let far: String = sqlx::query_scalar(
+        "insert into channel(name, kind, visibility, created_by) values ('aw-far', 'standard', 'public', $1::uuid) returning id::text",
+    )
+    .bind(&x.b.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let desk: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, kind, body) values ($1::uuid, $2::uuid, 'user', 'work') returning id::text",
+    )
+    .bind(&far)
+    .bind(&x.b.0.id)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let mut wrong = Vec::new();
+    for (i, way) in ["card", "card of another", "reservation", "pull request"]
+        .into_iter()
+        .enumerate()
+    {
+        // 일마다 시킨 사람이 다르다 — 앞에서 돈 남의 일이 섞이면 드러난다.
+        let who = if i % 2 == 0 { &x.a } else { &x.b };
+        let head = x.say(who, None, "@aw-bot job").await;
+        let l = x.lease(&head).await;
+        let cause = match way {
+            "reservation" => {
+                let line = x.woken_later(&x.bot, &head, &head).await;
+                x.end(&l).await;
+                line
+            }
+            "pull request" => {
+                let w = x.watch(&x.bot, 7, &head, Some(&l)).await;
+                x.end(&l).await;
+                x.merged(&x.bot, &w).await;
+                sqlx::query_scalar("select message_id::text from wake where origin = 'pr_watch'")
+                    .fetch_one(&x.pool)
+                    .await
+                    .unwrap()
+            }
+            _ => {
+                let card = x.ask(&head, &head).await;
+                x.end(&l).await;
+                x.answer(&card, &x.a.0.id).await;
+                card
+            }
+        };
+        let l = x.lease(&cause).await;
+        let m = x
+            .call(&x.bot, Some(&cause), &far, &desk, "aw-second", "report")
+            .await;
+        x.end(&l).await;
+        let got: Vec<Option<String>> = sqlx::query_scalar(
+            "select array[origin_channel_id::text, origin_root_id::text, origin_requester_id::text, origin_via, origin_miss] \
+               from team_delegation where message_id = $1::uuid",
+        )
+        .bind(&m)
+        .fetch_one(&x.pool)
+        .await
+        .unwrap();
+        let want = if way == "card of another" {
+            [
+                Some(&*far),
+                Some(&*desk),
+                None,
+                Some("work_thread"),
+                Some("card"),
+            ]
+        } else {
+            [
+                Some(&*x.ch),
+                Some(&*head),
+                Some(&*who.0.id),
+                Some("work"),
+                None,
+            ]
+        };
+        if got.iter().map(Option::as_deref).ne(want) {
+            wrong.push(format!("{way}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// 위임 사슬(282) 도우미 — 어느 에이전트로든 턴을 돌린다.
 impl World {
     async fn agent_named(&self, handle: &str) -> Account {

@@ -349,6 +349,11 @@ pub const TURN_WORK_SQL: &str = "select case when count(*) = 1 then min(l.auth_w
 pub const OWN_WORK_SQL: &str = "select k.id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
 
+/// 일 `$1` 의 담당이 `$2` 일 때만 그 뿌리 — 사람이 처음 시킨 글의 채널·스레드 머리·그 사람(`:` 로 이음). 뿌리 행이 없으면 비운다.
+pub const FIRST_THREAD_SQL: &str = "select r.channel_id::text || ':' || r.thread_root_id::text || ':' || r.requester_account_id::text \
+       from auth_work k join auth_work r on r.id = k.root_id and r.parent_id is null \
+      where k.id = $1::uuid and k.assignee_account_id = $2::uuid";
+
 /// 일 `$1` 의 담당이 `$2` 이고 시킨 사람이 `$3` 일 때만 그 일.
 pub const ASKED_WORK_SQL: &str = "select k.id::text from auth_work k \
       where k.id = $1::uuid and k.assignee_account_id = $2::uuid and k.requester_account_id = $3::uuid";
@@ -1200,6 +1205,18 @@ pub async fn turn_work(
 /// `agent` 가 담당인 일만 남긴다([`OWN_WORK_SQL`]).
 async fn own(conn: &mut PgConnection, agent: &str, work: Option<String>) -> Option<String> {
     read(conn, "own", OWN_WORK_SQL, &[&work?, agent]).await
+}
+
+/// 일 `work` 를 사람이 처음 시킨 (채널, 스레드 머리, 시킨 사람) — `agent` 가 그 일의 담당일 때만([`FIRST_THREAD_SQL`]). 보고 장부가 어디에 알릴지
+/// 적는 데만 쓴다. 채널을 볼 수 있는지는 보지 않는다 — 그 스레드에 쓰는 쪽이 쓰기 직전에 본다.
+pub async fn first_thread(
+    conn: &mut PgConnection,
+    agent: &str,
+    work: &str,
+) -> Option<(String, String, String)> {
+    let v = read(conn, "first thread", FIRST_THREAD_SQL, &[work, agent]).await?;
+    let mut p = v.split(':').map(str::to_owned);
+    Some((p.next()?, p.next()?, p.next()?))
 }
 
 /// 지금 도는 턴이 다음 깨움·카드·예약에 넘길 수 있는 일 — 그 턴의 일이되 `agent` 가 그 일의 담당일 때만이다([`OWN_WORK_SQL`]).
