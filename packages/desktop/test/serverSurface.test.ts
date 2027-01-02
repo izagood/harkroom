@@ -39,6 +39,8 @@
 // `…/credential-preference` 둘(선호 연결)도 같다 — 읽기가 404·409·403 이면 칸을 그리지 않고, 쓰기는 읽은 뒤에만 부른다(`preferConnection.test.tsx`).
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
+// `GET /secret-grants/mine`·`…/paused-grants`(비밀 허락 정지 카드)도 같다 — 앞의 것은 새 서버가 세운 카드에서만 부르고(설정의 확인 창은 실패하면 칸 이름만 보인다),
+// 뒤의 것은 404 면 지금 실패 카드 그대로다(`grantPause.test.tsx`).
 // `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다.
 // `/agent-roles/:p` 셋(에이전트의 역할)도 같다 — 읽기가 404 면 절을 그리지 않고, 나머지는 읽은 뒤에만 부른다(`agentRole.test.tsx`).
 // `/mcp-logins…` 다섯(서버가 맡는 MCP 로그인)도 같다 — 읽기가 404 면 기기마다 로그인하는 지금 화면으로 서고, 나머지는 읽은 뒤에만 부른다

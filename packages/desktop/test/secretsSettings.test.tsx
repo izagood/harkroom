@@ -468,14 +468,96 @@ describe('정지된 부여 다시 허락', () => {
     expect(screen.queryByTestId('secret-grant-moved')).toBeNull();
   });
 
-  it('머신을 못 읽으면 「…」에 멈추지 않고 「처음에 준 기기」로 보인다(security n3)', async () => {
-    setup({ operators: vi.fn(async () => { throw new Error('offline'); }), listAgents: vi.fn(async () => []),
+  it('머신을 못 읽으면 「…」에 멈추지 않고 「처음에 준 기기」로 보이고, 못 읽었다고 말한 채 잠가 둔다', async () => {
+    const c = setup({ operators: vi.fn(async () => { throw new Error('offline'); }), listAgents: vi.fn(async () => []),
       listSecretGrants: vi.fn(async () => [paused()]) });
     render(<SecretsSettings />);
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
     await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 처음에 준 기기에서만'));
+    expect(within(dlg).getByText('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.')).toBeTruthy();
+    const ok = within(dlg).getByTestId('confirm-ok') as HTMLButtonElement;
+    expect(ok.disabled).toBe(true);
+    fireEvent.click(ok);
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('허락의 기기가 목록에 없으면 이름을 볼 수 없다고 말하고 잠근다', async () => {
+    const c = setup({ ...machines, listSecretGrants: vi.fn(async () => [paused({ operatorId: 'op-9' })]) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    const dlg = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dlg).getByTestId('secret-reapprove-scope').textContent).toBe('모든 채널 · 이름을 볼 수 없는 기기에서만'));
+    expect(within(dlg).getByText(/처음에 준 기기가 내 목록에 없어 다시 허락할 수 없다/)).toBeTruthy();
+    const ok = within(dlg).getByTestId('confirm-ok') as HTMLButtonElement;
+    expect(ok.disabled).toBe(true);
+    fireEvent.click(ok);
+    expect(c.reapproveSecretGrant).not.toHaveBeenCalled();
+  });
+
+  it('허락의 기기에서 돌지 않는다는 거절은 거두고 다시 주라고 말한다', async () => {
+    setup({ ...machines, listSecretGrants: vi.fn(async () => [paused()]),
+      reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'operator_not_allowed', 'x'); }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    expect(await screen.findByText(/이 비밀을 받은 기기에서 돌지 않는다/)).toBeTruthy();
+  });
+
+  /** 처음에는 old-mbp 가 보이고, 누르면 409 뒤 새 목록이 온다. 두 번째 머신 읽기는 시험이 끝낸다. */
+  async function changedWhileOpen() {
+    const LATER = '2026-10-23T12:30:00.000Z';
+    let give: (operatorId: string) => void = () => undefined;
+    let giveOps: () => void = () => undefined;
+    let fail: () => void = () => undefined;
+    const agentOn = (operatorId: string) => [{ id: 'agent-1', assignment: { agentId: 'agent-1', operatorId } }];
+    const listAgents = vi.fn().mockResolvedValueOnce(agentOn('op-1'))
+      .mockImplementationOnce(() => new Promise((res) => { give = (id) => res(agentOn(id)); }));
+    const ops = await machines.operators();
+    const operators = vi.fn().mockResolvedValueOnce(ops)
+      .mockImplementationOnce(() => new Promise((res, rej) => { giveOps = () => res(ops); fail = () => rej(new Error('offline')); }));
+    const c = setup({ ...machines, operators, listAgents,
+      listSecretGrants: vi.fn().mockResolvedValueOnce([paused()]).mockResolvedValue([paused({ lastChangedAt: LATER })]),
+      reapproveSecretGrant: vi.fn().mockRejectedValueOnce(new ApiError(409, 'changed_since', 'x')).mockResolvedValue({ grantId: 'g1', operatorId: 'op-2' }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    const ok = () => screen.getByTestId('confirm-ok') as HTMLButtonElement;
+    const scope = () => screen.getByTestId('secret-reapprove-scope').textContent;
+    await waitFor(() => expect(scope()).toBe('모든 채널 · old-mbp에서만'));
+    expect(ok().disabled).toBe(false);
+    fireEvent.click(ok());
+    await screen.findByTestId('secret-reapprove-again');
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: '취소' })).toHaveProperty('disabled', false));
+    return { c, ok, scope, LATER, give: (id: string) => { giveOps(); give(id); }, fail: () => { fail(); give('op-2'); } };
+  }
+
+  it('또 바뀐 뒤에는 머신을 다시 읽는다 — 읽는 동안 이름을 비우고 잠그며, 읽은 머신을 보인 뒤에 풀린다', async () => {
+    const { c, ok, scope, LATER, give } = await changedWhileOpen();
+    expect(scope()).toBe('모든 채널 · …에서만');
+    expect(ok().disabled).toBe(true);
+    fireEvent.click(ok());
+    expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);
+    give('op-2');
+    await waitFor(() => expect(ok().disabled).toBe(false));
+    expect(scope()).toBe('모든 채널 · old-mbp에서만');
+    fireEvent.click(ok());
+    await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenLastCalledWith('id-api-token', 'g1', LATER));
+  });
+
+  it('또 바뀐 뒤 머신을 못 읽으면 앞서 읽은 이름을 보이지 않고 잠근 채로 둔다', async () => {
+    const { c, ok, scope, fail } = await changedWhileOpen();
+    fail();
+    expect(await screen.findByText('지금 상태를 읽지 못했다. 이 창을 닫고 다시 연다.')).toBeTruthy();
+    expect(scope()).toBe('모든 채널 · 처음에 준 기기에서만');
+    expect(ok().disabled).toBe(true);
+    fireEvent.click(ok());
+    expect(c.reapproveSecretGrant).toHaveBeenCalledTimes(1);
   });
 
   it('바뀐 칸 기록이 없는 옛 줄은 「에이전트 설정이 바뀜」·「기록 없음」으로 보이고 null 을 보낸다(n3)', async () => {
@@ -510,11 +592,13 @@ describe('정지된 부여 다시 허락', () => {
     render(<SecretsSettings />);
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
-    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '다시 허락' }));
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('confirm-ok'));
     const again = await screen.findByTestId('secret-reapprove-again');
     expect(again.textContent).toMatch(/또 바뀌었다/);
     const dlg = screen.getByRole('dialog');
     expect(within(dlg).getByTestId('secret-reapprove-fields').textContent).toBe('AI 종류지시문작업 폴더');
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenLastCalledWith('id-api-token', 'g1', LATER));
   });
@@ -525,6 +609,7 @@ describe('정지된 부여 다시 허락', () => {
     await expand('api-token');
     fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
     const dlg = await screen.findByRole('dialog');
+    await waitFor(() => expect((within(dlg).getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
     expect(await within(dlg).findByText(/alpha 는 정해진 실행 기기가 없다/)).toBeTruthy();
   });

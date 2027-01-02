@@ -2,8 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type R
 import type { AccountView } from '@harkroom/shared';
 import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
-import { ApiError, type ExecKeyRow, type SecretAccessView, type SecretGrantView, type SecretView } from '../../lib/api';
-import type { OperatorView } from '@harkroom/shared';
+import { ApiError, type ExecKeyRow, type PausedChange, type SecretAccessView, type SecretGrantView, type SecretView } from '../../lib/api';
 import { useLocale, useT } from '../../i18n/useT';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu, type MenuItem } from '../Menu';
@@ -14,8 +13,11 @@ import { Chevron, ChoiceSeg, EmptyBox, LoadError, Mark, RowActions, RowNote, Set
 import { SecretAgentPicker } from './SecretAgentPicker';
 import { Identity } from '../Identity';
 import { useNames } from './accountNames';
+import { pausedReason, ReapproveDialog } from '../ReapproveDialog';
+import { useChannelLabel } from '../ReapproveFlow';
 import { downloadSecretFile, RevealPanel, RevealToast, UnlockBar, UnlockDialog, useRevealSupported, type Ticket, type UnlockState } from './SecretReveal';
 import { errorText } from '../../lib/errorText';
+import { movedDevice } from '../../lib/grantPause';
 import type { SectionId } from './sections';
 
 /**
@@ -788,40 +790,6 @@ export function AgentMadeBadge({ secret }: { secret: Pick<SecretView, 'createdBy
   return null;
 }
 
-/** 한국어 주격 조사 — 받침이 있으면 「이」, 없으면 「가」(「지시문이」·「작업 디렉터리가」). 한글이 아니면 「가」. */
-function josa(word: string): string {
-  const c = word.charCodeAt(word.length - 1);
-  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 !== 0 ? '이' : '가';
-}
-
-/** 바뀐 칸 이름을 사람 말로. 모르는 칸은 이름 그대로 둔다. */
-function fieldLabel(t: ReturnType<typeof useT>, f: string): string {
-  const key = `secrets.field.${f}`;
-  const v = t(key as Parameters<typeof t>[0]);
-  return v === key ? f : v;
-}
-
-/**
- * 정지 사유를 사람 말로(designer 시안 v1 ②). 바뀐 칸은 둘까지 잇고 셋부터는 「지시문 외 2개」. 바뀐 칸 기록이 없는 줄
- * (#1499 앞에 멈춘 줄)은 「에이전트 설정이 바뀜」. 모르는 사유는 원문 그대로.
- */
-export function pausedReason(t: ReturnType<typeof useT>, locale: string, g: Pick<SecretGrantView, 'suspendReason' | 'changedFields'>): string {
-  switch (g.suspendReason) {
-    case 'definition_changed': {
-      const fields = (g.changedFields ?? []).map((f) => fieldLabel(t, f));
-      if (fields.length === 0) return t('secrets.pausedDefinition');
-      // 둘은 한국어는 「·」, 그 밖은 「 and 」로 잇는다(designer n1).
-      const text = fields.length <= 2 ? fields.join(locale === 'ko' ? '·' : ' and ') : t('secrets.pausedFieldsMore', { first: fields[0]!, n: String(fields.length - 1) });
-      // 조사는 한국어만 붙인다 — 다른 사전도 같은 자리표시자를 써야 해서(i18n 시험) 빈 값으로 넘긴다.
-      return t('secrets.pausedFields', { fields: text, josa: locale === 'ko' ? josa(text) : '' });
-    }
-    case 'assignment_changed': return t('secrets.pausedAssignment');
-    case 'agent_disabled': return t('secrets.pausedDisabled');
-    case 'allow_removed': return t('secrets.pausedAllowRemoved');
-    default: return g.suspendReason ?? '';
-  }
-}
-
 function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: {
   secret: SecretView; canGrant: boolean; expiredMine: boolean; onChanged(): Promise<void>; onOpenAgent?: (agentId: string) => void;
 }) {
@@ -836,7 +804,21 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<SecretGrantView | null>(null);
   // [다시 허락] 확인창. `again` 은 창을 연 사이 또 바뀌어 서버가 409 changed_since·state_changed 를 준 뒤 새 목록으로 다시 연 것.
-  const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null } | null>(null);
+  const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null; newSince?: string | null } | null>(null);
+  // 고친 사람과 시각 — 창에 보인 줄과 같은 시각까지의 기록일 때만 보인다. 옛 서버는 이 길이 없어 칸 이름만 보인다.
+  const [changes, setChanges] = useState<{ id: string; at: string | null; list: PausedChange[] } | null>(null);
+  const channelLabel = useChannelLabel();
+  const openId = reapproving?.grant.id;
+  const openAt = reapproving?.grant.lastChangedAt;
+  useEffect(() => {
+    if (!openId) return;
+    let live = true;
+    void Promise.resolve().then(() => getController().mySecretGrants([openId])).then((rows) => {
+      const g = rows.find((r) => r.id === openId);
+      if (live && g) setChanges({ id: g.id, at: g.lastChangedAt, list: g.changes });
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [openId, openAt]);
   const [reapproved, setReapproved] = useState<string | null>(null);
   // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
   const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
@@ -868,7 +850,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       // 서버가 준 lastChangedAt 을 **가공 없이** 돌려보낸다 — 확인창에 보인 것까지만 승인된다(#1521 n1, security r2).
       const res = await getController().reapproveSecretGrant(secret.id, g.id, g.lastChangedAt ?? null);
       setReapproving(null);
-      const movedId = g.operatorId && res.operatorId && res.operatorId !== g.operatorId ? res.operatorId : null;
+      const movedId = movedDevice(g, res);
       if (movedId) {
         // 이름은 나중에 채운다 — 이름을 못 읽어도 「옮겨졌다」는 말은 남아야 한다.
         setMovedTo((m) => ({ ...m, [g.id]: { name: null } }));
@@ -888,7 +870,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
         let fresh: SecretGrantView[] | null = null;
         try { fresh = await getController().listSecretGrants(secret.id); setRows(fresh); } catch { setRows('error'); }
         const next = fresh?.find((x) => x.id === g.id && x.suspendedAt);
-        setReapproving(code !== 'not_suspended' && next ? { grant: next, again: true, error: null } : null);
+        setReapproving(code !== 'not_suspended' && next ? { grant: next, again: true, error: null, newSince: g.lastChangedAt ?? null } : null);
         void onChanged();
       } else {
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
@@ -995,13 +977,15 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       {error && <p role="alert" className="mt-1 text-meta text-danger" data-testid="secret-grants-error">{error}</p>}
       {reapproving && (
         <ReapproveDialog
-          secret={secret}
+          secretName={secret.name}
           grant={reapproving.grant}
+          changes={changes?.id === reapproving.grant.id && changes.at === reapproving.grant.lastChangedAt ? changes.list : undefined}
+          newSince={reapproving.newSince}
           again={reapproving.again}
           error={reapproving.error}
           busy={busy}
           nameOf={nameOf}
-          channelName={(id) => channels.find((c) => c.id === id)?.name ?? id.slice(0, 8)}
+          channelLabel={channelLabel}
           onOpenAgent={onOpenAgent}
           onCancel={() => setReapproving(null)}
           onConfirm={() => void reapprove(reapproving.grant)}
@@ -1021,103 +1005,6 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
         />
       )}
     </div>
-  );
-}
-
-/**
- * [다시 허락] 확인창(designer 시안 v1 ③). 「바뀐 에이전트를 다시 믿는다」는 판단이라 한 번 멈춰 보여 준다 — 위험 조작이
- * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
- * **어느 기기에 묶여 있는지 이름**. 다시 허락해도 기기는 바뀌지 않는다. 이름은 `GET /operators` 에서 찾고, 못 찾으면
- * 「처음에 준 기기」로 쓴다. 지금 기본 기기가 허락의 기기와 다르면 거기서는 못 받는다고 한 줄 더 말한다.
- */
-function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelName, onOpenAgent, onCancel, onConfirm }: {
-  secret: SecretView; grant: SecretGrantView; again: boolean; error: string | null; busy: boolean;
-  nameOf(id: string): string; channelName(id: string): string; onOpenAgent?: (agentId: string) => void;
-  onCancel(): void; onConfirm(): void;
-}) {
-  const t = useT();
-  const locale = useLocale();
-  const [machine, setMachine] = useState<{ op: OperatorView | null; ops: OperatorView[] } | null>(null);
-  useEffect(() => {
-    if (!grant.operatorId) return;
-    let live = true;
-    void getController().operators().then((ops) => {
-      if (live) setMachine({ op: ops.find((o) => o.id === grant.operatorId) ?? null, ops });
-    // 읽기가 실패하면 「…」에 멈추지 말고 「처음에 준 기기」로 떨어진다(security n3) — 이름을 모른다는 것을 숨기지 않는다.
-    }).catch(() => { if (live) setMachine({ op: null, ops: [] }); });
-    return () => { live = false; };
-  }, [grant.operatorId]);
-  // 기본 기기는 따로 읽는다 — 이것이 실패해도 허락의 기기 이름은 보여야 한다. 못 읽었거나 배정이 없으면 안내를 뺀다.
-  const [defaultId, setDefaultId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!grant.operatorId) return;
-    let live = true;
-    void getController().listAgents().then((agents) => {
-      if (live) setDefaultId(agents.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null);
-    }).catch(() => { if (live) setDefaultId(null); });
-    return () => { live = false; };
-  }, [grant.agentId, grant.operatorId]);
-  const fields = grant.changedFields ?? [];
-  const channels = grant.channelId ? `#${channelName(grant.channelId)}` : t('secrets.allChannels');
-  // 읽는 동안은 「…」 — 「처음에 준 기기」가 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
-  const machineName = machine === null ? '…' : machine.op?.name ?? t('secrets.reapproveMachineUnknown');
-  const otherDefault = machine && grant.operatorId && defaultId && defaultId !== grant.operatorId
-    ? machine.ops.find((o) => o.id === defaultId)?.name ?? t('secrets.machineOther') : null;
-  const [pre, post] = (grant.operatorId
-    ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
-    : t('secrets.reapproveAny', { channels })).split('\u0001');
-  const detail = (
-    <div className="flex flex-col gap-2.5 text-meta" data-testid="secret-reapprove-detail">
-      {again && <p role="alert" className="text-warning" data-testid="secret-reapprove-again">{t('secrets.reapproveChangedAgain')}</p>}
-      <div>
-        <div className="mb-1 text-fg-subtle">
-          {grant.lastChangedAt ? t('secrets.reapproveChangedAt', { when: new Date(grant.lastChangedAt).toLocaleString(locale) }) : t('secrets.reapproveChanged')}
-        </div>
-        {fields.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5" data-testid="secret-reapprove-fields">
-            {fields.map((f) => <span key={f} className="rounded-sm bg-surface-sunken px-1.5 font-semibold text-fg">{fieldLabel(t, f)}</span>)}
-          </div>
-        ) : (
-          <p className="text-fg-muted" data-testid="secret-reapprove-norecord">
-            {grant.suspendReason === 'definition_changed' ? t('secrets.reapproveNoRecord') : pausedReason(t, locale, grant)}
-          </p>
-        )}
-      </div>
-      <div>
-        <div className="mb-1 text-fg-subtle">{t('secrets.reapproveScope')}</div>
-        <p className="text-fg" data-testid="secret-reapprove-scope">
-          {pre}
-          {post !== undefined && (
-            <>
-              <span className="font-mono font-medium">{machineName}</span>
-              {post}
-            </>
-          )}
-        </p>
-        {otherDefault && (
-          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</p>
-        )}
-      </div>
-      <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>
-      {onOpenAgent && (
-        <button type="button" className="self-start text-link hover:underline" data-testid="secret-reapprove-open-agent"
-          onClick={() => { onCancel(); onOpenAgent(grant.agentId); }}>{t('secrets.openAgentSettings')} ↗</button>
-      )}
-    </div>
-  );
-  return (
-    <ConfirmDialog
-      title={t('secrets.reapproveTitle', { agent: nameOf(grant.agentId), name: secret.name })}
-      detail={detail}
-      detailKind="note"
-      confirmLabel={t('secrets.reapprove')}
-      cancelLabel={t('secrets.cancel')}
-      solid
-      busy={busy}
-      error={error}
-      onCancel={onCancel}
-      onConfirm={onConfirm}
-    />
   );
 }
 

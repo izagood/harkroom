@@ -39,6 +39,8 @@ pub const DEVICE_KEY_OWNER_ONLY_CODE: &str = "device_key_owner_only";
 pub const KEY_OWNER_ONLY_CODE: &str = "key_owner_only";
 /// 작업 폴더(또는 그 위)에 다음 턴의 지시를 바꾸는 이름이 있어 띄우지 않았다 — 키 설정이 아니라 폴더를 봐야 한다. 경로는 싣지 않는다.
 pub const WORKSPACE_PROTECTED_CODE: &str = "workspace_protected";
+/// 이 에이전트에게 준 키 허락이 멈춰 있어 서버가 키를 내주지 않았다 — 비밀 주인이 다시 허락해야 풀린다.
+pub const GRANT_SUSPENDED_CODE: &str = "grant_suspended";
 
 /// 이 기기에서 모델 서버까지 연결이 열리지 않아 오퍼레이터가 막았다 — 키 설정이 아니라 기기의 네트워크다.
 pub const MODEL_UNREACHABLE_CODE: &str = "model_unreachable";
@@ -104,6 +106,11 @@ pub fn provider_lane_notice(code: &str) -> String {
     if code == WORKSPACE_PROTECTED_CODE {
         return "(작업 폴더에 다음 턴의 지시를 바꿀 수 있는 이름(.claude·CLAUDE.md·.mcp.json 같은 것)이 있어 API 키 턴을 띄우지 않았습니다 — \
                 키 설정은 고칠 것이 없습니다. 이 에이전트의 작업 폴더에서 그 이름을 치운 뒤 다시 불러 주세요. 까닭: workspace_protected)"
+            .into();
+    }
+    if code == GRANT_SUSPENDED_CODE {
+        return "(키 허락이 멈춰 이 턴을 띄우지 않았습니다 — 다시 시도하지 않습니다. \
+                키 허락을 푼 뒤 새로 불러 주세요. 까닭: grant_suspended)"
             .into();
     }
     if provider_lane_recallable(code) {

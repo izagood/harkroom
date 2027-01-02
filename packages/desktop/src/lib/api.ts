@@ -78,6 +78,19 @@ export interface SecretGrantView {
    */
   changedFields?: string[] | null; lastChangedAt?: string | null;
 }
+/** 멈춘 뒤의 정지 기록 한 줄 — 고친 사람·시각·바뀐 칸 이름. */
+export interface PausedChange { actorId: string | null; actorHandle: string | null; at: string; fields: string[] }
+/** 비밀 주인 본인이 보는 허락 한 줄(`GET /secret-grants/mine`·`/accounts/agents/:id/paused-grants`). `changes` 는 새것이 앞이다. */
+export interface PausedGrantView {
+  id: string; secretId: string; secretName: string; agentId: string; channelId: string | null; operatorId: string | null;
+  grantedBy: string; grantedAt: string; suspendedAt: string | null; suspendReason: string | null; lastChangedAt: string | null;
+  changes: PausedChange[]; agentOwnerId: string | null; assignedOperatorId: string | null;
+  agentDisabled: boolean; agentDeleted: boolean; secretExpired: boolean;
+}
+/** 실패 카드가 읽는 것 — `grants`·`given` 은 비밀 주인에게만 찬다. 남에게는 `owners`(누가 풀 수 있나)뿐이다. */
+export interface AgentPausedGrants {
+  grants: PausedGrantView[]; owners: string[]; agentOwnerId: string | null; given: { by: string; at: string } | null;
+}
 /** 접근 기록 한 줄. 값·해시는 없다. */
 export interface SecretAccessView {
   id: string; version: number | null; agentId: string | null; operatorId: string | null; turnId: string | null;
@@ -1528,6 +1541,14 @@ export class ApiClient {
   /** 정지된 부여를 범위 그대로 다시 허락한다. `seenChangedAt` 은 확인창에 보인 줄의 `lastChangedAt` 그대로(#1521 n1). */
   reapproveSecretGrant(id: string, grantId: string, seenChangedAt: string | null): Promise<{ grantId: string; operatorId: string | null }> {
     return this.req('POST', `/secrets/${id}/grants/${grantId}/reapprove`, { seenChangedAt });
+  }
+  /** 내 비밀의 허락을 id 로 — 카드·확인 창이 열릴 때마다 최신 상태를 읽는다. */
+  mySecretGrants(ids: string[]): Promise<PausedGrantView[]> {
+    const list = ids.join(',');
+    return this.req<{ grants: PausedGrantView[] }>('GET', `/secret-grants/mine?ids=${list}`).then((r) => r.grants);
+  }
+  agentPausedGrants(agentId: string): Promise<AgentPausedGrants> {
+    return this.req('GET', `/accounts/agents/${agentId}/paused-grants`);
   }
   deleteSecretGrant(id: string, grantId: string): Promise<void> {
     return this.req('DELETE', `/secrets/${id}/grants/${grantId}`);

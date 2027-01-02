@@ -263,6 +263,16 @@ fn workspace_protected_notice_points_to_folder_not_settings() {
 }
 
 #[test]
+fn a_paused_grant_points_at_the_grant_not_the_settings() {
+    let n = provider_lane_notice("grant_suspended");
+    assert_eq!(
+        n,
+        "(키 허락이 멈춰 이 턴을 띄우지 않았습니다 — 다시 시도하지 않습니다. 키 허락을 푼 뒤 새로 불러 주세요. 까닭: grant_suspended)"
+    );
+    assert!(!provider_lane_recallable("grant_suspended"));
+}
+
+#[test]
 fn login_refused_says_it_stopped_and_names_each_account_by_order() {
     let trail: Vec<AccountFailure> = ["x", "y"]
         .iter()

@@ -28,7 +28,7 @@ import { Overlay } from './Overlay';
  * 확인창이 스스로 무너뜨리는 셈이다. Esc·바깥 클릭도 취소다(`Overlay` 가 맡는다).
  */
 export function ConfirmDialog({
-  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, solid = false, busy = false, error = null, onConfirm, onCancel,
+  title, detail, detailKind = 'preview', confirmLabel, cancelLabel = 'Cancel', danger = false, solid = false, busy = false, confirmDisabled = false, error = null, onConfirm, onCancel,
   extraLabel, onExtra,
 }: {
   /** 무엇을 묻는지. `role="dialog"` 의 접근성 이름으로도 쓰인다. */
@@ -38,9 +38,10 @@ export function ConfirmDialog({
   /**
    * `detail` 이 무엇인가. `preview`(기본)는 **대상 미리보기**라 상자 안에 담는다(지울 메시지 본문
    * 같은 것). `note` 는 **무엇을 잃는지 한 줄 설명**이라 상자 없이 글로 둔다 — 설명을 상자에
-   * 담으면 입력창처럼 보인다(designer ④c-a).
+   * 담으면 입력창처럼 보인다(designer ④c-a). `fit` 은 긴 목록이 든 설명이다 — 창이 넘치면 설명 안에서
+   * 줄어들 칸(목록)이 먼저 줄고, 제목과 버튼은 늘 보인다.
    */
-  detailKind?: 'preview' | 'note';
+  detailKind?: 'preview' | 'note' | 'fit';
   confirmLabel: string;
   cancelLabel?: string;
   /** 되돌릴 수 없는 조작인가. 확인 버튼의 색만 바꾼다 — 배치는 같다. */
@@ -52,6 +53,8 @@ export function ConfirmDialog({
    * 확인을 연타하면 같은 삭제가 두 번 가고, 도중에 창이 닫히면 실패를 말할 자리가 없다.
    */
   busy?: boolean;
+  /** 확인만 잠근다 — 보여 줄 것을 아직 다 읽지 못했을 때. 취소는 된다. */
+  confirmDisabled?: boolean;
   /**
    * 확인한 조작이 실패한 까닭. 있으면 **창 안에** 그린다. 창을 닫고 화면 다른 곳에 띄우면
    * 사람은 무엇이 실패했는지를 다시 찾아야 한다 — 그래서 실패하면 창을 닫지 않는 것이
@@ -74,7 +77,7 @@ export function ConfirmDialog({
     <Overlay label={title} onClose={busy ? noop : onCancel} align="center" className="w-[22rem]">
       {/* 한국어는 낱말 단위로만 접는다(`break-keep`) — 「삭 / 제할까?」처럼 낱말 가운데서 끊기지 않게.
           공백 없는 긴 글(호스트명·경로)은 그래도 상자 안에서 접힌다(`overflow-wrap:anywhere`). */}
-      <div className="flex flex-col gap-3 break-keep p-4 [overflow-wrap:anywhere]">
+      <div className="flex min-h-0 flex-col gap-3 break-keep p-4 [overflow-wrap:anywhere]">
         {/* 겹창 제목은 이름줄단 15px — 화면 제목단(17px)은 화면 하나를 여는 자리에만 준다
             (`Composer` 의 예약 겹창과 같은 규칙). */}
         <p className="text-balance text-name font-medium text-fg">{title}</p>
@@ -86,6 +89,8 @@ export function ConfirmDialog({
           </div>
         )}
         {detail !== undefined && detailKind === 'note' && <p className="text-fg-muted">{detail}</p>}
+        {/* 목록이 가장 작아지고도 넘칠 만큼 낮은 창에서만 설명 전체가 스크롤된다. */}
+        {detail !== undefined && detailKind === 'fit' && <div className="flex min-h-0 flex-col overflow-y-auto text-fg-muted">{detail}</div>}
         {error && <p role="alert" data-testid="confirm-error" className="text-danger">{error}</p>}
         <div className="flex justify-end gap-2">
           <button
@@ -115,7 +120,7 @@ export function ConfirmDialog({
           )}
           <button
             data-testid="confirm-ok"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             aria-busy={busy || undefined}
             className={`${danger
               ? 'rounded-row border border-danger-border bg-danger-surface px-3 py-1 font-medium text-danger hover:bg-danger-surface-strong'

@@ -25,6 +25,8 @@ export const CrossGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={si
 /** ☰ — 목차를 여는 단추. */
 export const MenuGlyph = ({ size = 16, width = 2 }: Props) => <Glyph size={size} width={width}><path d="M4 7h16M4 12h16M4 17h16" /></Glyph>;
 export const DashGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M6 12h12" /></Glyph>;
+/** 세로 막대 둘 — 멈춤(다시 이어질 수 있다). */
+export const PauseGlyph = ({ size = 12, width = 3 }: Props) => <Glyph size={size} width={width}><path d="M8.5 5.5v13M15.5 5.5v13" /></Glyph>;
 export const StopGlyph = ({ size = 12 }: Props) => <Glyph size={size}><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor" /></Glyph>;
 export const BangGlyph = ({ size = 12, width = 3 }: Props) => <Glyph size={size} width={width}><path d="M12 5v8.5M12 18.5h.01" /></Glyph>;
 export const QuestionGlyph = ({ size = 12, width = 2.5 }: Props) => <Glyph size={size} width={width}><path d="M8.5 9a3.5 3.5 0 1 1 5 3.2c-1 .5-1.5 1.2-1.5 2.3M12 18.5h.01" /></Glyph>;
