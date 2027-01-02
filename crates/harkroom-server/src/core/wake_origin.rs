@@ -436,19 +436,6 @@ pub const OPEN_CHILD_SQL: &str = "insert into auth_work (id, root_id, parent_id,
       where d.id = $1::uuid \
      returning id::text";
 
-/// 끝난 위임들 `$2`(쉼표로 이은 id — 모아 깨우는 자기 조각이면 여럿)의 위임자 `$1` 이 돌아갈 일. 담당마다 **자기 글로** 닫았고
-/// (`closed_by_message_id` 의 글쓴이 = 담당) 모든 줄의 부모가 같은 일일 때만.
-/// 보고한 뒤 위임자가 닫은 몫(`closed`)도 담당의 글이 남아 있어 센다 — 보고 없이 닫힌 몫·멈춤·기한은 그 글이 없거나 결말이 달라 비운다.
-pub const DONE_WORK_SQL: &str = "select case when count(*) > 0 and count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
-             and count(distinct d.id) = cardinality(string_to_array($2, ',')) \
-             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed', 'closed') and m.author_id = i.delegate_account_id, false)) \
-            then min(k.parent_id::text) end \
-       from team_delegation d \
-       join team_delegation_item i on i.delegation_id = d.id \
-       left join message m on m.id = i.closed_by_message_id \
-       left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
-      where d.lead_account_id = $1::uuid and d.id = any(string_to_array($2, ',')::uuid[])";
-
 /// 위임의 담당 항목 `i` 가 **담당 자신의 실패 글**로 닫혔나 — 멈춤을 알린 글(`failure.code` 가 `canceled`)과 지워진 글은 아니다.
 /// 러너는 턴이 실패하면 이 글로 의무를 닫고도 같은 일을 다시 돌린다.
 macro_rules! failed_by_delegate {
@@ -574,6 +561,30 @@ macro_rules! written_work {
         )
     };
 }
+
+/// 끝난 위임들 `$2`(쉼표로 이은 id — 모아 깨우는 자기 조각이면 여럿)의 위임자 `$1` 이 돌아갈 일. 담당마다 **자기 글로** 닫았고
+/// (`closed_by_message_id` 의 글쓴이 = 담당) 모든 줄의 부모가 같은 일일 때만.
+/// 보고한 뒤 위임자가 닫은 몫(`closed`)도 담당의 글이 남아 있어 센다 — 보고 없이 닫힌 몫·멈춤·기한은 그 글이 없거나 결말이 달라 비운다.
+/// 그 글을 다른 일로 돌던 턴이 썼으면([`written_work!`]) 시킨 사람과 소유자들이 담당의 일과 같을 때만이다. 쓴 턴의 일을 모르면 지금처럼 센다.
+pub const DONE_WORK_SQL: &str = concat!(
+    "select case when count(*) > 0 and count(*) = count(k.parent_id) and count(distinct k.parent_id) = 1 \
+             and count(distinct d.id) = cardinality(string_to_array($2, ',')) \
+             and bool_and(coalesce(i.outcome in ('reported', 'done', 'failed', 'closed') and m.author_id = i.delegate_account_id, false)) \
+             and bool_and(coalesce(t.id is null or t.id = k.id or (t.requester_account_id = k.requester_account_id and ",
+    owners!("t.id"),
+    " = ",
+    owners!("k.id"),
+    "), false)) \
+            then min(k.parent_id::text) end \
+       from team_delegation d \
+       join team_delegation_item i on i.delegation_id = d.id \
+       left join message m on m.id = i.closed_by_message_id \
+       left join auth_work k on k.delegation_id = d.id and k.assignee_account_id = i.delegate_account_id \
+       left join auth_work t on t.id = ",
+    written_work!("m"),
+    " \
+      where d.lead_account_id = $1::uuid and d.id = any(string_to_array($2, ',')::uuid[])"
+);
 
 /// 담당 `$3` 의 소식 글 `$4` 를 어느 위임으로 판정하나 — 소식이 실린 위임 `$2` 가 아니라 글을 쓴 턴의 일([`written_work!`])로 정한다.
 ///

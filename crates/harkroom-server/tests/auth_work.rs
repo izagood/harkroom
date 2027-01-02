@@ -6154,6 +6154,58 @@ async fn news_from_a_turn_outside_the_piece_needs_the_same_people() {
     }
 }
 
+/// 담당이 이 위임자가 맡긴 일이 아닌 턴에서 쓴 보고로 의무가 닫혔으면, 시킨 사람과 소유자들이 같을 때만 위임자의 일로 돌아간다.
+#[tokio::test]
+async fn a_report_from_a_turn_outside_the_piece_needs_the_same_people() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let third = agent(&x.pool, "aw-third", &x.a.0).await;
+    for (name, want) in [
+        ("own turn", true),
+        ("own turn without a work", true),
+        ("the same person's post", true),
+        ("another lead's piece", true),
+        ("another person's post", false),
+        ("another lead's piece of another person", false),
+    ] {
+        let (head, root, l, m, _) = x.handed().await;
+        x.end(&l).await;
+        let by = if name.contains("another person") {
+            &x.b
+        } else {
+            &x.a
+        };
+        let cause = if name.starts_with("own turn") {
+            m.clone()
+        } else if name.contains("post") {
+            x.say(by, Some(&head), "@aw-second go").await
+        } else {
+            let go = x.say(by, Some(&head), "@aw-third go").await;
+            let l = x.lease_of(&third, &go).await;
+            let c = x
+                .call(&third, Some(&go), &x.ch, &head, "aw-second", "none")
+                .await;
+            x.end(&l).await;
+            c
+        };
+        let l = x.lease_of(&second, &cause).await;
+        if name == "own turn without a work" {
+            x.run(
+                "update secret_turn_lease set auth_work_id = null where cause_message_id = $1::uuid",
+                &[&cause],
+            )
+            .await;
+        }
+        x.report(&second, &cause, &x.ch, &head).await;
+        x.end(&l).await;
+        assert_eq!(
+            x.stamped(&m, &x.bot, "delegation_done").await,
+            want.then_some(root),
+            "{name}"
+        );
+    }
+}
+
 /// 새 위임으로 대체된 턴의 소식은 끝까지 따라가 이어받은 위임의 일로 돌아간다 — 그 위임이 살아 있을 때만.
 #[tokio::test]
 async fn news_of_a_replaced_piece_follows_its_living_heir() {
