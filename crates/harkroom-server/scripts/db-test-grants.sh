@@ -410,6 +410,7 @@ TESTS=(
   bg_write
   bg_retry
   memory_daily
+  lossy
   outbox_prune
   memory_embed
   message_search

@@ -193,6 +193,15 @@ fn the_environment_and_other_processes_are_not_visible() {
 }
 
 #[test]
+fn a_command_uses_the_git_of_the_machine() {
+    let Some(r) = room() else { return };
+    // 하네스가 만나는 읽기용 `git` 이 아니다.
+    let (code, out) =
+        r.sh("command -v git; git init -q new && git -C new config a.b c && echo wrote");
+    assert_eq!((code, out.as_str()), (0, "/usr/bin/git\nwrote\n"));
+}
+
+#[test]
 fn the_network_is_closed() {
     let Some(r) = room() else { return };
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
