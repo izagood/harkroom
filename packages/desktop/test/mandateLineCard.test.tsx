@@ -98,6 +98,22 @@ describe('W4 mandate line card', () => {
       fireEvent.click(screen.getByTestId('ask-option-approve_new_mandate'));
       expect(answerAsk).toHaveBeenCalledWith('m1', 'approve_new_mandate', 'c1');
     });
+    it.each([['tool', 'approve_new_mandate'], ['command', 'approve_exact_7d']])('%s card allowed for 7 days: the warnings go once the 7 days are over, the place stays', (kind, answeredWith) => {
+      const show = (grantExpiresAt: string) => {
+        const pr = { status: 'granted', grantExpiresAt, place: PLACE };
+        const ask = { answeredWith, answeredBy: ME };
+        const m = kind === 'tool' ? tool(pr, undefined, ask) : command(pr);
+        return render(<AskCard message={kind === 'tool' ? m : { ...m, meta: { ...m.meta, ask: { ...(m.meta!.ask as object), ...ask } } } as typeof m} />);
+      };
+      const { unmount } = show(new Date(Date.now() + DAY7).toISOString());
+      expect(text('week-notes')).toContain('7일 허락하면');
+      expect(text('week-notes')).toContain('다른 브랜치에도 통한다');
+      unmount();
+      show('2020-11-09T12:00:00.000Z');
+      expect(text('week-notes')).not.toContain('7일 허락하면');
+      expect(text('week-notes')).not.toContain('다른 브랜치에도 통한다');
+      expect(text('grant-place')).toContain('packages/api');
+    });
     it('tool card with this-run too: each deadline is named', () => {
       render(<AskCard message={tool({ mandate: MANDATE }, ['approve_turn', 'approve_mandate', 'deny'])} />);
       expect(text('mandate-line-limits')).toContain('이 명령만 7일 허락: 허락한 때부터 7일');
@@ -236,6 +252,17 @@ describe('W4 mandate line card', () => {
       expect(screen.queryByTestId('ask-option-approve_once')).toBeNull();
       expect(screen.getByTestId('week-notes').textContent).toContain('7일 허락하면');
     });
+    it('the 7 days are over: no warning about what allowing would do, the scope stays', () => {
+      const over = { status: 'granted', grantExpiresAt: '2020-11-09T12:00:00.000Z' };
+      const ask = { answeredWith: 'approve_exact_7d', answeredBy: ME };
+      const { unmount } = render(<AskCard message={command(RUNS, ME, over, ask)} />);
+      expect(document.body.textContent).toContain('7일 허락 끝남');
+      expect(screen.queryByTestId('week-notes')).toBeNull();
+      unmount();
+      render(<AskCard message={command(RUNS, 'other', over, ask)} />);
+      expect(screen.getByTestId('week-notes').textContent).not.toContain('7일 허락하면');
+      expect(screen.getByTestId('week-notes').textContent).toContain('시킨 일에만 통한다');
+    });
     it.each([['approve_once', 'approved_once'], ['approve_turn', 'granted'], ['deny', 'denied']])('ended by %s: the 7-day lines go, the unread warning stays', (answeredWith, status) => {
       const ask = { answeredWith, answeredBy: ME };
       const { unmount } = render(<AskCard message={command(RUNS, ME, { status }, ask)} />);
@@ -262,6 +289,12 @@ describe('W4 mandate line card', () => {
         expect(screen.getByTestId('asker-row').textContent).toContain('다른 사람');
         expect(screen.getByTestId('week-notes').textContent).toContain('일부 파일은 내용을 확인하지 않았다');
         expect(document.body.textContent).not.toContain('파일이 바뀌면 다시 묻는다');
+      });
+      it.each([['2999-11-09T12:00:00.000Z', true], ['2020-11-09T12:00:00.000Z', false]])('a mirror reads the deadline from the original: %s', async (grantExpiresAt, warned) => {
+        rootRead.mockResolvedValue({ ...command(RUNS, 'other', { channelId: 'c-origin', status: 'granted', grantExpiresAt }), id: ROOT, channelId: 'c-origin' });
+        render(<AskCard message={card({ mirror, options, ask: { answeredWith: 'approve_exact_7d', answeredBy: ME } })} />);
+        await screen.findByText(warned ? /까지 허락함/ : /7일 허락 끝남/);
+        expect(screen.getByTestId('week-notes').textContent!.includes('7일 허락하면')).toBe(warned);
       });
       it('someone who cannot decide does not see who asked', () => {
         useActiveStore.getState().set({ me: acc('other', 'carol') });

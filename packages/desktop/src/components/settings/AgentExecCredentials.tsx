@@ -934,7 +934,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
             // 「허락이 다른 기기에 묶임」은 줄 아래 글이 푸는 방법까지 적는다.
             if (boundElsewhere(data.lines?.get(row.id)).includes(d.operatorId)) return { ...d, whyNoted: true };
             const state = d.runner?.state;
-            // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「도는 중」이라고 하지 않게 한다.
+            // 러너 상태는 끊기기 전에 받은 것일 수 있다 — 꺼진 기기의 칩이 「일하는 중」이라고 하지 않게 한다.
             if ((state === 'running' || state === 'ready') && live(d.operatorId) === false) return { ...d, runner: { ...d.runner, state: 'offline' as const } };
             // 방금 끊긴 기기는 맨 위 띠와 연결 줄이 아직 켜진 것으로 본다 — 칩도 「연결 끊김」이라고 앞서 말하지 않는다.
             if (state === 'offline' && live(d.operatorId) === true) return { ...d, runner: undefined };

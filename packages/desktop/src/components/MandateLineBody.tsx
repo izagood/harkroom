@@ -432,6 +432,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
   // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 한 번·이번 실행·거절로 끝났으면 일어나지 않은 허락의 설명이다.
   const tellWeek = canDecide && !noWeek && (pending || (canChoose && answeredWith == null) || answeredWith === OPTION_WEEK || (placedTool && !!answeredWith && STANDING.includes(answeredWith)))
     && !(placedTool && !standing);
+  // 거울에는 기한이 없어 원본의 것을 쓴다. 기한을 모르면 지났다고 보지 않는다.
+  const weekUntil = (src.request ?? (mirrorRoot?.meta.permissionRequest as Record<string, unknown> | undefined))?.grantExpiresAt;
+  const weekOver = ended && typeof weekUntil === 'string' && new Date(weekUntil).getTime() <= Date.now();
   // 미리 청한 카드에는 [이번 한 번]이 없다 — 더할 수 없으면 [거절]만 남으므로 까닭과 다음 길을 적는다.
   const denyOnly = pending && !!work && !work.canAdd && !onceAvailable && work.why !== 'not_pending' && work.why !== 'cannot_decide';
   // 끝난 카드는 고른 선택지의 한도만, 열린 카드는 서 있는 허락 버튼마다의 한도를 보인다.
@@ -575,7 +578,7 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
       {pending && !!(src.request?.work as { closed?: unknown } | undefined)?.closed && <p className="text-meta text-fg-muted" data-testid="card-work-none">{t('mandateCard.work.none')}</p>}
       {pending && oldMergeCard && <p className="text-meta text-fg-muted" data-testid="card-old-merge">{t(onceAvailable ? 'mandateCard.oldMerge' : 'mandateCard.oldMergeDenyOnly')}</p>}
       {line && <LineBox line={line} show={workRevoked ? [] : shownLimits} names={limitNames} omitPr={onceByPanel && !!once.d} elsewhere={elsewhere} {...(workHere ? { columns: WORK_COLUMNS } : {})} warnings={cardWarnings(src)} placed={placedTool} noUntil={placedTool && ended} notes={<>
-        <WeekNotes src={src} deciding={tellWeek} joined={cardWarnings(src).length > 0} />
+        <WeekNotes src={src} deciding={tellWeek} over={weekOver} joined={cardWarnings(src).length > 0} />
         {pending && noWeek && <NoWeekLine card={noWeek} owner={ownerHandle} left={canAllow} {...(cardWarnings(src).length > 0 || approval?.filesUnchecked ? {} : { className: 'mt-1.5 border-t border-dashed border-border pt-1.5' })} />}
       </>} />}
       {contextText && <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-meta text-fg-muted" data-testid="mandate-context">{contextText}</p>}

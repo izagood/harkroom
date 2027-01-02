@@ -750,6 +750,9 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
     final askerName = perm.askerId == null ? null : askedBy == null ? t.permAskerUnseen : (askedBy.displayName.isNotEmpty ? askedBy.displayName : askedBy.handle);
     // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만.
     final weekTalk = owner && !noWeek && (showOptions || choseWeek);
+    // 기한을 모르면(거울의 원본을 못 읽음) 지났다고 보지 않는다.
+    final weekUntil = DateTime.tryParse(perm.grantExpiresAt ?? mirrorRoot?.grantExpiresAt ?? '');
+    final weekOver = choseWeek && weekUntil != null && !weekUntil.isAfter(DateTime.now());
     final toolWeek = order.contains(permOptApproveMandate) || order.contains(permOptApproveNewMandate);
     final ownerAcc = perm.mandate?.ownerId == null ? null : app.accounts[perm.mandate!.ownerId!];
 
@@ -838,8 +841,8 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
                 once: shownOnce,
                 warnings: perm.shownWarnings,
                 // 7일 이야기는 아직 고를 수 있거나 7일을 고른 카드에만 — 데스크톱과 같다.
-                notes: [...weekNotes(t, perm.approval, place: place, deciding: weekTalk, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
-                  if (weekTalk && placedTool && (choseWeek || toolWeek)) ...[
+                notes: [...weekNotes(t, perm.approval, place: place, deciding: weekTalk, over: weekOver, askedByMe: perm.askerId != null && perm.askerId == app.me?.id, askerName: askerName),
+                  if (weekTalk && !weekOver && placedTool && (choseWeek || toolWeek)) ...[
                     (true, t.permWeekHead, t.permWeekRunsFileCode),
                     placeNote(t, place),
                   ],
