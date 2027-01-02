@@ -602,6 +602,141 @@ fn lane_shell_env_file_becomes_a_session_start_hook() {
     assert_eq!(p.env["MY_TOKEN"], "secret-v");
 }
 
+/// 명령을 auto 로 고친 키의 턴 — 모드·격리·hook 이 함께 바뀌고 거절 규칙은 그대로다. 이름표는 하네스 env 로 새지 않는다.
+#[test]
+fn an_edited_key_command_opens_in_auto_with_the_same_denials() {
+    let plain = BTreeMap::new();
+    let edited = BTreeMap::from([(
+        LANE_COMMAND_ENV.to_string(),
+        r#"{"permissionMode":"auto","args":["--verbose","--tools=Read,Bash"]}"#.to_string(),
+    )]);
+    let turn = |lane: Option<&BTreeMap<String, String>>, mode, p| {
+        let mut o = TurnCommandOptions::new(ClaudeCode, mode, p, "/op");
+        o.session_id = Some("sid");
+        o.command_hook = true;
+        o.provider_env = lane;
+        build(&o).unwrap()
+    };
+    let pre = |p: &TurnPlan| {
+        let v: serde_json::Value =
+            serde_json::from_str(&p.args[pos(&p.args, "--settings") + 1]).unwrap();
+        v["hooks"]["PreToolUse"].to_string()
+    };
+    let denied = |p: &TurnPlan| {
+        let from = pos(&p.args, "--disallowedTools") + 1;
+        let n = p.args[from..].iter().take_while(|a| !a.starts_with("--"));
+        n.cloned().collect::<Vec<_>>()
+    };
+    let (key, auto, login) = (
+        turn(Some(&plain), TurnMode::Mention, Auto),
+        turn(Some(&edited), TurnMode::Mention, Auto),
+        turn(None, TurnMode::Mention, Auto),
+    );
+    let mode = |p: &TurnPlan| p.args[pos(&p.args, "--permission-mode") + 1].clone();
+    assert_eq!((mode(&key), mode(&auto)), ("dontAsk".into(), "auto".into()));
+    assert_eq!(auto.env[exec_key_command::ISOLATION_ENV], "0");
+    assert_eq!(auto.env[exec_key_command::AUTO_SERVER_ENV], "0");
+    assert!(!auto.env.contains_key(LANE_COMMAND_ENV));
+    assert!(!denied(&key).is_empty());
+    assert_eq!(denied(&auto), denied(&key));
+    assert!(pre(&key).contains("--lane") && !pre(&auto).contains("--lane"));
+    // 더한 인자는 harkroom 이 정하는 인자보다 앞이다.
+    assert!(pos(&auto.args, "--tools=Read,Bash") < pos(&auto.args, "--permission-mode"));
+    assert!(auto.args.contains(&"--verbose".to_string()));
+
+    // 고치지 않은 키는 격리를 켠 채다. 구독 턴에는 격리·명령이 없다.
+    assert_eq!(key.env[exec_key_command::ISOLATION_ENV], "1");
+    assert!(!key.env.contains_key(exec_key_command::AUTO_SERVER_ENV));
+    assert_eq!(mode(&login), "auto");
+    assert!(!login.env.contains_key(exec_key_command::ISOLATION_ENV));
+    assert!(!login.env.contains_key(exec_key_command::AUTO_SERVER_ENV));
+
+    // 읽기 전용 턴은 명령을 고쳐도 auto 로 열리지 않고 격리도 켜 둔다.
+    let ro = turn(Some(&edited), TurnMode::Mention, Readonly);
+    assert_eq!(mode(&ro), "dontAsk");
+    assert_eq!(ro.env[exec_key_command::ISOLATION_ENV], "1");
+}
+
+/// 읽기 전용 턴의 argv 는 키의 명령을 고쳐도 한 글자도 바뀌지 않는다 — `--tools` 는 고정 목록 하나뿐이다.
+#[test]
+fn a_readonly_turn_ignores_the_added_args() {
+    let plain = BTreeMap::new();
+    let edited = BTreeMap::from([(
+        LANE_COMMAND_ENV.to_string(),
+        r#"{"permissionMode":"auto","args":["--verbose","--tools=Agent,Skill"]}"#.to_string(),
+    )]);
+    let args = |lane: &BTreeMap<String, String>| {
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, Readonly, "/op");
+        o.session_id = Some("sid");
+        o.provider_env = Some(lane);
+        build(&o).unwrap().args
+    };
+    let ro = args(&edited);
+    assert_eq!(ro, args(&plain));
+    let tools: Vec<_> = ro.iter().filter(|a| a.starts_with("--tools")).collect();
+    assert_eq!(tools, ["--tools"]);
+    assert_eq!(
+        ro[pos(&ro, "--tools") + 1],
+        crate::turn_rules::READONLY_TOOLS.join(",")
+    );
+}
+
+/// 물음·멈춤 hook 과 그 신호 파일은 함께 붙는다 — 구독 턴과 auto 로 고친 키에만.
+#[test]
+fn an_auto_key_turn_gets_the_gate_hooks_and_their_signal() {
+    let lane = |c: &str| BTreeMap::from([(LANE_COMMAND_ENV.to_string(), c.to_string())]);
+    let plain = BTreeMap::from([("ANTHROPIC_MODEL".to_string(), "m".to_string())]);
+    let args_only = lane(r#"{"args":["--verbose"]}"#);
+    let auto = lane(r#"{"permissionMode":"auto"}"#);
+    for (env, p, hooked) in [
+        (None, Auto, true),
+        (Some(&auto), Auto, true),
+        (Some(&plain), Auto, false),
+        (Some(&args_only), Auto, false),
+        (Some(&auto), Readonly, false),
+    ] {
+        let empty = BTreeMap::new();
+        let listed = lane_listed_only(ClaudeCode, env.unwrap_or(&empty));
+        assert_eq!(
+            crate::turn_preset::attaches_gate_hook(ClaudeCode, p, listed),
+            hooked
+        );
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, p, "/op");
+        o.session_id = Some("sid");
+        o.provider_env = env;
+        o.gate_file = hooked.then_some(Path::new("/s/gate"));
+        let t = build(&o).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&t.args[pos(&t.args, "--settings") + 1]).unwrap();
+        for h in ["PermissionRequest", "Notification"] {
+            assert_eq!(v["hooks"][h].is_array(), hooked, "{h} {env:?} {p:?}");
+        }
+        assert_eq!(t.env.contains_key("HARKROOM_GATE_FILE"), hooked);
+    }
+    // 다른 하네스는 이 칸을 읽지 않는다.
+    assert!(lane_listed_only(Codex, &auto));
+}
+
+/// 규칙에 어긋난 명령이 여기까지 오면 기본 명령으로 대신 돌리지 않고 막는다. 다른 하네스는 이 칸을 읽지 않는다.
+#[test]
+fn a_key_command_that_breaks_the_rules_never_starts() {
+    for bad in [
+        r#"{"permissionMode":"bypassPermissions"}"#,
+        r#"{"args":["--dangerously-skip-permissions"]}"#,
+        r#"{"args":["--disallowedTools=Read"]}"#,
+        "{",
+    ] {
+        let lane = BTreeMap::from([(LANE_COMMAND_ENV.to_string(), bad.to_string())]);
+        let mut o = TurnCommandOptions::new(ClaudeCode, TurnMode::Mention, Auto, "/op");
+        o.session_id = Some("sid");
+        o.provider_env = Some(&lane);
+        assert!(
+            matches!(build(&o), Err(TurnCommandError::LaneCommand)),
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn a_boxed_claude_turn_pins_its_path_and_cannot_enter_a_worktree() {
     let mut o = TurnCommandOptions::new(

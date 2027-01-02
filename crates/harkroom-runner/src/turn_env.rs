@@ -167,6 +167,9 @@ pub fn provider_lane_argv_only_keys(h: AgentHarness) -> &'static [&'static str] 
 /// 그 lane 턴의 모델 주소가 이 기기 안(`127.0.0.1`·`localhost`)이라는 표지. `provider_lane` 이 싣고 [`child_env`] 가 읽은 뒤
 /// 버린다 — 하네스 env 에는 넣지 않는다(주소가 턴 파일에만 있는 하네스도 같은 표지로 안다).
 pub const LANE_LOCAL_ENV: &str = "HARKROOM_LANE_LOCAL";
+/// 이 키에 사람이 고친 claude 명령(`harkroom_proto::exec_key_command` 의 JSON 글). `provider_lane` 이 싣고 `turn_command` 가 읽는다 —
+/// 하네스 env 에는 넣지 않는다.
+pub const LANE_COMMAND_ENV: &str = "HARKROOM_LANE_COMMAND";
 /// 이 기기 안 주소로 직접 붙게 하는 이름들.
 const LOCAL_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
 
@@ -482,10 +485,9 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane
-            .iter()
-            .filter(|(k, _)| *k != LANE_LOCAL_ENV && *k != LANE_SHELL_ENV_FILE)
-        {
+        for (k, v) in lane.iter().filter(|(k, _)| {
+            ![LANE_LOCAL_ENV, LANE_SHELL_ENV_FILE, LANE_COMMAND_ENV].contains(&k.as_str())
+        }) {
             // 커스텀 키 줄의 모델·추가 env 는 이름이 자유다(공용 규칙 `harkroom_proto::exec_key_env`) — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)

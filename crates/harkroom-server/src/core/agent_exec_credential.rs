@@ -112,7 +112,7 @@ pub const RESOLVE_SQL: &str = "with a as ( \
                           and t.credential_id = c.id and t.harness = a.harness), \
                        (select x.model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id)) as line_model, \
               coalesce((select x.needs_model from agent_exec_credential x where x.agent_id = $1::uuid and x.credential_id = c.id), false) as needs_model, \
-              l.env::text as key_env, \
+              l.env::text as key_env, l.command::text as key_command, \
               (c.kind is distinct from 'key' or coalesce($3::text = any (exec_key_devices($1::uuid, c.id)::text[]), true)) as key_device \
          from a \
          left join pick k on true \
@@ -160,6 +160,8 @@ pub struct Row {
     pub needs_model: bool,
     /// 키 연결의 추가 env — jsonb 글 그대로(판정 때 다시 본다).
     pub key_env: Option<String>,
+    /// 사람이 고친 claude 명령 — jsonb 글 그대로(판정 때 다시 본다). 고치지 않았으면 `None`.
+    pub key_command: Option<String>,
     /// 키 줄이면 이 물음을 보낸 기기가 그 키를 쓸 기기인가(`exec_key_devices`, migration 327). 그 밖의 줄은 참.
     pub key_device: bool,
     /// 그 스레드 뿌리 글의 채널.
@@ -189,6 +191,8 @@ pub enum Chosen {
         model: Option<String>,
         /// 커스텀 줄의 추가 env — 봉인된 채다. 값 사슬을 지난 턴 답에서만 연다.
         env: super::exec_key_enter::StoredEnv,
+        /// 사람이 고친 claude 명령.
+        command: harkroom_proto::exec_key_command::KeyCommand,
     },
 }
 
@@ -352,14 +356,18 @@ pub fn judge(row: &Row, operator_id: &str, lease_channel: Option<&str>) -> Resul
                 Some(_) => Err(()),
             };
             let env = super::exec_key_enter::StoredEnv::read(row.key_env.as_deref()).ok_or(());
-            match (url, row.secret_id.clone(), model, env) {
-                (Some(base_url), Some(secret_id), Ok(model), Ok(env)) => Ok(Chosen::Key {
-                    id,
-                    base_url,
-                    secret_id,
-                    model,
-                    env,
-                }),
+            let command = harkroom_proto::exec_key_command::read(row.key_command.as_deref());
+            match (url, row.secret_id.clone(), model, env, command) {
+                (Some(base_url), Some(secret_id), Ok(model), Ok(env), Ok(command)) => {
+                    Ok(Chosen::Key {
+                        id,
+                        base_url,
+                        secret_id,
+                        model,
+                        env,
+                        command,
+                    })
+                }
                 _ => Err(Denial::Unusable),
             }
         }
@@ -397,13 +405,14 @@ pub fn kind_body_with_harness(c: &Chosen, harness: Option<&str>) -> String {
     }
 }
 
-/// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl",["model",]["env",]"secret":{…},"valueBase64"}`.
+/// 키 줄의 턴 답 — `{"comboId":null,"credentialId","kind":"key","baseUrl",["model",]["env",]["command",]"secret":{…},"valueBase64"}`.
 /// 모델·추가 env 는 커스텀 줄에 있을 때만 싣는다(공급자 표 줄의 답 모양은 그대로).
 pub fn key_body(
     id: &str,
     base_url: &str,
     model: Option<&str>,
     env: &harkroom_proto::exec_key_env::ExtraEnv,
+    command: &harkroom_proto::exec_key_command::KeyCommand,
     reveal: &str,
 ) -> zeroize::Zeroizing<String> {
     let mut extra = String::new();
@@ -412,6 +421,10 @@ pub fn key_body(
     }
     if !env.is_empty() {
         extra.push_str(&format!("\"env\":{},", env.to_json()));
+    }
+    // 이 칸을 모르는 오퍼레이터는 읽지 않고 기본 명령으로 돈다 — 키 격리도 켜진 채다.
+    if !command.is_default() {
+        extra.push_str(&format!("\"command\":{},", command.to_json()));
     }
     // `reveal` 은 `{` 로 시작하는 객체다 — 앞 칸을 붙여 한 객체로 만든다.
     zeroize::Zeroizing::new(format!(
@@ -626,6 +639,7 @@ fn row_of(r: &sqlx::postgres::PgRow) -> sqlx::Result<Row> {
         line_model: r.try_get("line_model")?,
         needs_model: r.try_get("needs_model")?,
         key_env: r.try_get("key_env")?,
+        key_command: r.try_get("key_command")?,
         key_device: r.try_get("key_device")?,
         channel: r.try_get(13)?,
     })
@@ -706,6 +720,7 @@ mod tests {
             needs_model: false,
             key_device: true,
             key_env: None,
+            key_command: None,
             channel: Some("ch".into()),
         }
     }
@@ -723,6 +738,7 @@ mod tests {
             needs_model: false,
             key_device: true,
             key_env: None,
+            key_command: None,
             ..key()
         }
     }
@@ -741,6 +757,7 @@ mod tests {
             needs_model: false,
             key_device: true,
             key_env: None,
+            key_command: None,
             ..key()
         }
     }
@@ -767,6 +784,7 @@ mod tests {
             needs_model: false,
             key_device: true,
             key_env: None,
+            key_command: None,
             ..key()
         };
         assert_eq!(
@@ -911,6 +929,7 @@ mod tests {
             needs_model: false,
             key_device: true,
             key_env: None,
+            key_command: None,
             ..key()
         };
         assert_eq!(judge(&no_secret, OP, None), Err(Denial::Unusable));
@@ -1041,6 +1060,7 @@ mod tests {
             secret_id: "sid".into(),
             model: None,
             env: super::super::exec_key_enter::StoredEnv::Plain(Default::default()),
+            command: Default::default(),
         };
         let b = kind_body(&key);
         assert_eq!(
@@ -1072,6 +1092,7 @@ mod tests {
                 "https://llm.example.com",
                 None,
                 &Default::default(),
+                &Default::default(),
                 &reveal
             )
             .as_str(),
@@ -1086,10 +1107,14 @@ mod tests {
                     &serde_json::json!({"MAX_THINKING_TOKENS": "16000"})
                 )
                 .unwrap(),
+                &harkroom_proto::exec_key_command::KeyCommand {
+                    auto: true,
+                    args: vec!["--verbose".into()],
+                },
                 &reveal
             )
             .as_str(),
-            r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","model":"vendor/m","env":{"MAX_THINKING_TOKENS":"16000"},"secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
+            r#"{"comboId":null,"credentialId":"c","kind":"key","baseUrl":"https://llm.example.com","model":"vendor/m","env":{"MAX_THINKING_TOKENS":"16000"},"command":{"args":["--verbose"],"permissionMode":"auto"},"secret":{"id":"i","name":"k","kind":"text","filename":null,"version":3},"valueBase64":"aGk="}"#
         );
     }
 

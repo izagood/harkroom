@@ -41,8 +41,8 @@ use shared::{
 
 pub use crate::opencode_home::LANE_REPLY_INSTRUCTIONS as CODEX_LANE_DEVELOPER_INSTRUCTIONS;
 pub use crate::turn_env::{
-    LANE_LOCAL_ENV, lane_test_home_env, provider_lane_argv_only_keys, provider_lane_fixed_env,
-    provider_lane_keys,
+    LANE_COMMAND_ENV, LANE_LOCAL_ENV, lane_test_home_env, provider_lane_argv_only_keys,
+    provider_lane_fixed_env, provider_lane_keys,
 };
 pub use crate::turn_files::{
     CODEX_LANE_BASE_URL_ENV, CODEX_LANE_KEY_ENV, CODEX_LANE_PROVIDER, codex_lane_args,
@@ -772,6 +772,19 @@ impl ProviderLane {
                 None => return fail("bad_value"),
             },
         };
+        // 사람이 고친 claude 명령 — 서버·오퍼레이터가 본 규칙을 띄우기 직전에 한 번 더 본다. 어긋나면 기본 명령으로 대신 돌리지 않는다.
+        use harkroom_proto::exec_key_command as kc;
+        let command = match kc::parse(lane.get("command").unwrap_or(&Value::Null)) {
+            Ok(c) => c,
+            Err(_) => return fail("bad_value"),
+        };
+        if harness == AgentHarness::ClaudeCode {
+            match kc::check(&command, &extra_env, model.is_some()) {
+                Ok(()) => {}
+                Err(kc::CommandError::AutoModel) => return fail("bad_model"),
+                Err(_) => return fail("bad_value"),
+            }
+        }
         // 값 파일은 오퍼레이터의 턴 비밀 루트 아래에만 있어야 한다.
         let path = lane.get("path").and_then(Value::as_str).unwrap_or("");
         let real = if path.is_empty() {
@@ -876,7 +889,11 @@ impl ProviderLane {
             "ANTHROPIC_AUTH_TOKEN",
             value.to_owned(),
         );
-        Ok(with_custom(env, model.as_deref(), &extra_env))
+        let mut env = with_custom(env, model.as_deref(), &extra_env);
+        if !command.is_default() {
+            env.insert(LANE_COMMAND_ENV.to_owned(), command.to_json().to_string());
+        }
+        Ok(env)
     }
 }
 

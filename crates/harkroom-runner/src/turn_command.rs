@@ -17,7 +17,9 @@ use crate::adapter::{
 use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
 use crate::pi_home::pi_sessions_dir;
-use crate::turn_env::{ChildEnvError, ChildEnvInput, TurnKeys, child_env, lane_gh_config_dir};
+use crate::turn_env::{
+    ChildEnvError, ChildEnvInput, LANE_COMMAND_ENV, TurnKeys, child_env, lane_gh_config_dir,
+};
 use crate::turn_files::{
     CODEX_LANE_BASE_URL_ENV, McpServerEntry, codex_lane_args, codex_mcp_env, codex_mcp_flags,
     plan_codex_mcp_env,
@@ -27,6 +29,7 @@ use crate::turn_preset::{
     claude, codex, grok, omp, opencode, pi, preset_of,
 };
 use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
+use harkroom_proto::exec_key_command;
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +224,8 @@ pub enum TurnCommandError {
     TurnKeysNeedTurnConfig(AgentHarness),
     /// codex API 키 연결 턴에 주소(`HARKROOM_LANE_BASE_URL`)가 없다 — provider 덮어쓰기 없이 뜨면 홈의 기본 provider 로 돈다.
     CodexLaneNoBaseUrl,
+    /// 키에 고쳐 둔 명령이 규칙에 어긋난다.
+    LaneCommand,
     /// 계정 설정 폴더 경로가 UTF-8 이 아니다 — 그대로 두면 설정 자기 수정 금지 규칙이 계정 폴더가 아니라 `~/.claude` 를 가리킨다(security #1944 낮음).
     ClaudeConfigDirNotUtf8,
     /// 샌드박스 턴을 띄울 줄 모르는 하네스다.
@@ -263,6 +268,9 @@ impl fmt::Display for TurnCommandError {
             Self::ClaudeConfigDirNotUtf8 => f.write_str(
                 "buildTurnCommand: claude 계정 설정 폴더 경로가 UTF-8 이 아니다 — 설정 자기 수정 금지 규칙을 그 폴더에 걸 수 없다",
             ),
+            Self::LaneCommand => {
+                f.write_str("buildTurnCommand: 이 API 키에 고쳐 둔 명령을 쓸 수 없다")
+            }
             Self::CodexLaneNoBaseUrl => {
                 f.write_str("buildTurnCommand: codex API 키 연결 턴에 주소가 없다")
             }
@@ -297,6 +305,15 @@ impl From<ChildEnvError> for TurnCommandError {
 
 fn s(x: &Path) -> String {
     x.to_string_lossy().into_owned()
+}
+
+/// 이 연결의 값이 「승인한 도구만 여는」 API 키 턴을 뜻하는가 — 명령을 auto 로 고친 키는 아니다. 구독 턴(빈 값)도 아니다.
+pub fn lane_listed_only(h: AgentHarness, lane_env: &BTreeMap<String, String>) -> bool {
+    let auto = h == AgentHarness::ClaudeCode
+        && lane_env
+            .get(LANE_COMMAND_ENV)
+            .is_some_and(|t| exec_key_command::read(Some(t)).is_ok_and(|c| c.auto));
+    !lane_env.is_empty() && !auto
 }
 
 /// 정본 `buildTurnCommand`. `parent_env` 는 러너 env 전체, `home` 은 러너의 홈(`child_env`·gh 자리용).
@@ -369,10 +386,20 @@ pub fn build_turn_command(
             Some(_) => {}
         }
     }
+    // 사람이 고친 명령은 claude-code 만 읽는다. argv 를 짓는 이 자리에서 규칙을 다시 본다.
+    let lane_command = match o
+        .provider_env
+        .filter(|_| h == AgentHarness::ClaudeCode)
+        .and_then(|e| e.get(LANE_COMMAND_ENV))
+    {
+        Some(t) => exec_key_command::read(Some(t)).map_err(|_| TurnCommandError::LaneCommand)?,
+        None => Default::default(),
+    };
     let turn_keys = o.turn_keys.is_some();
     let mention = o.mode == TurnMode::Mention;
     let p = o.mention_permission;
     let is_auto = p == MentionPermission::Auto;
+    let lane_auto = lane_command.auto && mention && is_auto;
 
     // 하네스별 조각(정본 PRESETS 의 칸). 순서는 아래 `args` 가 정한다.
     struct Parts {
@@ -401,6 +428,7 @@ pub fn build_turn_command(
         claude_config_dir,
         command_hook: o.command_hook,
         provider_lane,
+        lane_auto,
         boxed: o.boxed_git.is_some(),
         post_tool_since_seq: o.post_tool_since_seq,
     };
@@ -453,6 +481,12 @@ pub fn build_turn_command(
     input.mcp_ready_file = o.mcp_ready_file;
     // 하네스 자식 env 의 바탕 — 추가 MCP env 를 옮길지 판정할 때도 본다(같은 이름·다른 값이면 argv, security #1952 낮음 1).
     let mut env = child_env(&input, parent_env, home)?;
+    if lane_auto {
+        // 격리를 켠 채로는 auto 로 열리지 않는다. 켜 두라는 값은 `provider_lane` 이 이미 거절했다.
+        for (k, v) in exec_key_command::AUTO_ENV {
+            env.insert((*k).to_owned(), (*v).to_owned());
+        }
+    }
     // 세션 id 없음은 위 `assert_valid_session` 이 「null 이 되는 하네스의 첫 턴」으로만 남겼다.
     let sid = o.session_id.unwrap_or_default();
     let parts = match h {
@@ -461,7 +495,7 @@ pub fn build_turn_command(
             session: claude::session(sid, o.is_first_turn),
             always: claude::always_args(),
             permission: if mention {
-                claude::permission(p, provider_lane)
+                claude::permission(p, provider_lane, lane_auto)
             } else {
                 Vec::new()
             },
@@ -607,6 +641,10 @@ pub fn build_turn_command(
     let mut args = Vec::new();
     args.extend(parts.session);
     args.extend(parts.always);
+    // 사람이 더한 인자는 harkroom 이 정하는 인자보다 앞에 둔다. 읽기 전용 턴에는 붙이지 않는다 — 그 턴의 인자는 harkroom 이 전부 정한다.
+    if p != MentionPermission::Readonly {
+        args.extend(lane_command.args);
+    }
     args.extend(parts.permission);
     args.extend(parts.rules);
     if readonly_by_list {

@@ -262,6 +262,7 @@ mod tests {
             line_model: None,
             needs_model: false,
             key_env: None,
+            key_command: None,
             key_device: true,
             channel: None,
         }

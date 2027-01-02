@@ -1102,9 +1102,13 @@ impl Turns {
         }
     }
 
-    /// `leased` 가 비면 턴 답이 줄을 고르고, 있으면 임대에 적힌 그 줄로 답한다. (주소, 모델, env, 꺼낸 키 값).
-    async fn run(&self, tok: &str, leased: &str) -> (String, Option<String>, Value, String) {
-        use harkroom_server::core::agent_combo_credential::{self as cc, Answer};
+    /// `leased` 가 비면 턴 답이 줄을 고르고, 있으면 임대에 적힌 그 줄로 답한다.
+    async fn answer(
+        &self,
+        tok: &str,
+        leased: &str,
+    ) -> harkroom_server::core::agent_combo_credential::Answer {
+        use harkroom_server::core::agent_combo_credential as cc;
         let root = one(
             &self.pool,
             "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text",
@@ -1119,10 +1123,26 @@ impl Turns {
             &[tok, &self.bot, &self.op, &root, &self.channel, leased],
         )
         .await;
-        match cc::turn_credential_as_owner(&self.st, &self.bot, &self.op, &lease, tok)
+        cc::turn_credential_as_owner(&self.st, &self.bot, &self.op, &lease, tok)
             .await
             .unwrap()
-        {
+    }
+
+    /// 그 턴이 받은 claude 명령. 고치지 않았으면 null.
+    async fn command(&self, tok: &str, leased: &str) -> Value {
+        use harkroom_server::core::agent_combo_credential::Answer;
+        match self.answer(tok, leased).await {
+            Answer::CredentialKey { command, .. } if command.is_default() => Value::Null,
+            Answer::CredentialKey { command, .. } => command.to_json(),
+            Answer::Refused(d) => panic!("refused: {}", d.code()),
+            _ => panic!("not a key answer"),
+        }
+    }
+
+    /// (주소, 모델, env, 꺼낸 키 값).
+    async fn run(&self, tok: &str, leased: &str) -> (String, Option<String>, Value, String) {
+        use harkroom_server::core::agent_combo_credential::Answer;
+        match self.answer(tok, leased).await {
             Answer::CredentialKey {
                 base_url,
                 model,
@@ -1194,11 +1214,14 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
             && !stored.contains("MY_SETTING"),
         "{stored}"
     );
+    let mut got = ed::read(&st, &me, &s, id).await.unwrap();
+    assert!(got["commandRules"].take().is_object());
     assert_eq!(
-        ed::read(&st, &me, &s, id).await.unwrap(),
+        got,
         json!({"provider": "custom", "custom": true, "baseUrl": "https://old.example.com",
                "model": "m-1", "envNames": ["MAX_THINKING_TOKENS", "MY_SETTING"],
-               "lineModels": true})
+               "lineModels": true, "command": null, "commandProblem": null, "keyIsolation": true,
+               "commandRules": null})
     );
 
     // 모델과 아는 이름만 — 키를 안 보내면 지금 키 그대로다. null 은 저장된 값을 지킨다. 다음 턴이 새 값을 받는다.
@@ -1343,6 +1366,117 @@ async fn settings_of_a_saved_key_can_be_edited_in_place() {
     // 연결·순서·부여는 처음 그대로다.
     assert_eq!(one(&pool, ORDER, &[&bot]).await, order);
     assert_eq!(count(&pool, GRANT_OF, &[&secret, &bot]).await, 1);
+}
+
+/// 키마다 claude 명령을 고치고 되돌린다 — auto 를 켤 때만 키를 다시 받고, 되돌려도 추가 env 는 남는다. 두 턴 길이 같은 명령을 받는다.
+#[tokio::test]
+async fn the_command_of_a_key_can_be_edited_and_reset() {
+    let Some(pool) = db().await else { return };
+    harness_on();
+    kc::enable();
+    let st = edit_state(&pool).await;
+    let owner = human(&pool, "ec-owner").await;
+    let other = human(&pool, "ec-other").await;
+    let bot = agent(&pool, "ec-bot", &owner, "claude-code").await;
+    let (me, them, s) = (person(&owner, "admin"), person(&other, "admin"), session());
+    let custom = json!({"baseUrl": "https://a.example.com", "value": "k", "model": "m-1", "agentIds": [bot.clone()]});
+    let (e, _) = enter(&pool, &me, custom).await.unwrap();
+    let id = e.credential_id.as_str();
+    // 넣을 때 쓴 키는 시험용 봉인이라 턴이 열지 못한다 — 진짜 봉인으로 바꾼다.
+    let b = ed::parse(&json!({"env": {"MAX_THINKING_TOKENS": "1000"}})).unwrap();
+    ed::edit(&st, &me, &s, id, &b, Some(b"k1")).await.unwrap();
+    let turns = Turns::new(&pool, &owner, &bot, "ec-turn").await;
+    const COMMAND: &str = "select coalesce(k.command::text, '-') from exec_credential c join exec_key_link k on k.id = c.key_link_id where c.id = $1::uuid";
+    let edit = |b: Value| ed::parse(&b).unwrap();
+    let code = |r: Result<ed::Edited, ed::EditError>| match r {
+        Ok(_) => "ok",
+        Err(ed::EditError::Command(e)) => e.code(),
+        Err(ed::EditError::ValueRequired) => "key_required",
+        Err(ed::EditError::Combo(ComboError::Forbidden)) => "forbidden",
+        Err(e) => panic!("{e:?}"),
+    };
+
+    // 고치지 않은 키의 턴에는 명령이 없다.
+    assert_eq!(turns.command("ec-t0", id).await, Value::Null);
+
+    // 추가 인자만이면 키 없이 된다. auto 는 키를 다시 받고, 거절되면 그대로다.
+    let args = json!({"command": {"args": ["--verbose"]}});
+    let done = ed::edit(&st, &me, &s, id, &edit(args), None).await.unwrap();
+    assert_eq!((done.fields, done.version), (vec!["command"], None));
+    let auto = json!({"command": {"permissionMode": "auto", "args": ["--tools", "Read,Bash"]}});
+    let before = one(&pool, COMMAND, &[id]).await;
+    let r = ed::edit(&st, &me, &s, id, &edit(auto.clone()), None).await;
+    assert_eq!(code(r), "key_required");
+    assert_eq!(one(&pool, COMMAND, &[id]).await, before);
+    let r = ed::edit(&st, &me, &s, id, &edit(auto.clone()), Some(b"k2")).await;
+    assert_eq!(r.unwrap().fields, ["command", "value"]);
+    let want = json!({"permissionMode": "auto", "args": ["--tools=Read,Bash"]});
+    for (tok, leased) in [("ec-t1", id), ("ec-t1b", "")] {
+        assert_eq!(turns.command(tok, leased).await, want, "{tok}");
+    }
+    let got = ed::read(&st, &me, &s, id).await.unwrap();
+    assert_eq!(
+        (&got["command"], &got["keyIsolation"]),
+        (&want, &json!(false))
+    );
+    // 이미 auto 인 키의 다른 칸은 키 없이 고친다. 모델을 비우면 명령이 막히므로 거절한다.
+    let b = json!({"env": {"MAX_THINKING_TOKENS": "2000"}});
+    assert_eq!(code(ed::edit(&st, &me, &s, id, &edit(b), None).await), "ok");
+    let b = json!({"model": null});
+    let r = ed::edit(&st, &me, &s, id, &edit(b), None).await;
+    assert_eq!(code(r), "command_auto_model");
+    let b = json!({"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}});
+    let r = ed::edit(&st, &me, &s, id, &edit(b), Some(b"k2")).await;
+    assert_eq!(code(r), "command_auto_isolation");
+    let b = json!({"env": {"CLAUDE_CODE_PERMISSION_MODE": "x"}});
+    let r = ed::edit(&st, &me, &s, id, &edit(b), Some(b"k2")).await;
+    assert_eq!(code(r), "command_bypass_refused");
+
+    // 남·관리자가 아닌 주인·PAT 는 못 고친다.
+    let pat = Auth {
+        via: Some(Via::Pat),
+        ..Auth::default()
+    };
+    let member = person(&owner, "member");
+    for (who, auth) in [(&them, &s), (&member, &s), (&me, &pat)] {
+        for b in [auto.clone(), json!({"command": null})] {
+            let r = ed::edit(&st, who, auth, id, &edit(b), Some(b"k")).await;
+            assert_eq!(code(r), "forbidden");
+        }
+    }
+    assert_eq!(turns.command("ec-t2", id).await, want);
+
+    // 되돌리면 명령만 지워지고 추가 env 는 남는다.
+    let r = ed::edit(&st, &me, &s, id, &edit(json!({"command": null})), None).await;
+    assert_eq!(r.unwrap().fields, ["command"]);
+    assert_eq!(one(&pool, COMMAND, &[id]).await, "-");
+    assert_eq!(turns.command("ec-t3", id).await, Value::Null);
+    let got = ed::read(&st, &me, &s, id).await.unwrap();
+    assert_eq!(got["envNames"], json!(["MAX_THINKING_TOKENS"]));
+    assert_eq!(got["keyIsolation"], true);
+
+    // 규칙에 어긋난 글이 저장돼 있으면 까닭이 보이고 되돌릴 수 있다.
+    run(
+        &pool,
+        "update exec_key_link k set command = '{\"permissionMode\":\"plan\"}'::jsonb from exec_credential c where c.key_link_id = k.id and c.id = $1::uuid",
+        &[id],
+    )
+    .await;
+    let got = ed::read(&st, &me, &s, id).await.unwrap();
+    assert_eq!(got["commandProblem"]["code"], "command_mode_unsupported");
+    let r = ed::edit(&st, &me, &s, id, &edit(json!({"command": null})), None).await;
+    assert_eq!(code(r), "ok");
+
+    // 공급자 표의 키에는 명령 칸이 없다.
+    let official = json!({"provider": "anthropic", "value": "k", "agentIds": [bot.clone()]});
+    let (e, _) = enter(&pool, &me, official).await.unwrap();
+    let id = e.credential_id.as_str();
+    assert!(matches!(
+        ed::edit(&st, &me, &s, id, &edit(auto), Some(b"k")).await,
+        Err(ed::EditError::Combo(ComboError::Invalid("provider")))
+    ));
+    let got = ed::read(&st, &me, &s, id).await.unwrap();
+    assert_eq!(got["commandRules"], Value::Null);
 }
 
 /// 턴이 주소를 읽은 뒤 키를 꺼내기 전에 둘이 함께 바뀌어도, 새 키가 옛 주소와 짝지어 나가지 않는다 — 두 턴 길 모두.
