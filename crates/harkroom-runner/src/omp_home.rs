@@ -400,8 +400,8 @@ impl From<PiHomeError> for OmpHomeError {
     }
 }
 
-/// 턴의 cwd 에 `.git` 을 둔다. 새 폴더에서 만들어 옮긴다 — 쓰던 폴더에서는 git 을 돌리지 않는다. 그 자리에 진짜 폴더가 이미
-/// 있으면 그대로 쓰고, 다른 것이 있으면 덮지 않고 실패한다.
+/// 턴의 cwd 에 `.git` 을 둔다. 새 폴더에서 만들어 옮긴다 — 쓰던 폴더에서는 git 을 돌리지 않는다. 그 자리에 든 것이 있는
+/// 진짜 폴더가 이미 있으면 그대로 쓴다. 빈 폴더면 지우고 새로 만든다. 폴더가 아닌 것이 있으면 덮지 않고 실패한다.
 fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result<(), OmpHomeError> {
     let fail = |detail: String| OmpHomeError::GitInit {
         cwd: cwd.to_path_buf(),
@@ -409,7 +409,11 @@ fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result
     };
     let to = cwd.join(".git");
     match fs::symlink_metadata(&to) {
-        Ok(m) if m.is_dir() => return Ok(()),
+        Ok(m) if m.is_dir() => {
+            if !remove_if_empty(&to).map_err(|e| fail(format!("빈 .git 치우기: {e}")))? {
+                return Ok(());
+            }
+        }
         Ok(_) => return Err(fail(".git 자리에 폴더가 아닌 것이 있다".into())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(fail(e.to_string())),
@@ -419,12 +423,27 @@ fn ensure_git_dir(omp_home: &Path, cwd: &Path, path_env: Option<&str>) -> Result
     sweep_stale_init(&root);
     let fresh = root.join(random_hex8().map_err(|e| fail(e.to_string()))?);
     harkroom_os::privfs::create_dir_private(&fresh).map_err(|e| fail(e.to_string()))?;
-    let done = git_init(&fresh, path_env).map_err(&fail).and_then(|()| {
+    let done = git_init(&fresh, path_env).map_err(fail).and_then(|()| {
         harkroom_os::privfs::rename_new(&fresh.join(".git"), &to)
             .map_err(|e| fail(format!(".git 옮기기: {e}")))
     });
     let _ = fs::remove_dir_all(&fresh);
     done
+}
+
+/// 빈 폴더면 지우고 `true`, 든 것이 있으면 그대로 두고 `false`. 비었는지 모르거나 못 지우면 오류다.
+fn remove_if_empty(dir: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    if fs::read_dir(dir)?.next().transpose()?.is_some() {
+        return Ok(false);
+    }
+    // 그 사이 든 것이 생겼으면 `remove_dir` 가 지우지 않는다.
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// 만들다 죽은 러너가 남긴 폴더를 치운다. 만드는 일은 `GIT_INIT_TIMEOUT` 안에 끝나므로 한 시간 지난 것은 주인이 없다.
