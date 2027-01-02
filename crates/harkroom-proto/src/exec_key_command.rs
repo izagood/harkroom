@@ -264,6 +264,7 @@ pub fn env_name_refused(name: &str) -> bool {
         "DANGEROUS",
         "MANAGED_SETTINGS",
         "SERVE_SETTINGS",
+        "REMOTE_SETTINGS",
         "SAFE_MODE",
         "MCP_CONFIG",
         "PLUGIN_DIR",
@@ -371,6 +372,7 @@ mod tests {
             "CLAUDE_CODE_PERMISSION_MODE",
             "claude_code_permission_mode",
             "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+            "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
             "CLAUDE_CODE_SIMPLE",
             "BUN_OPTIONS",
         ] {

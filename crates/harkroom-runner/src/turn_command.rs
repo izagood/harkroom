@@ -297,6 +297,15 @@ fn s(x: &Path) -> String {
     x.to_string_lossy().into_owned()
 }
 
+/// 이 연결의 값이 「승인한 도구만 여는」 API 키 턴을 뜻하는가 — 명령을 auto 로 고친 키는 아니다. 구독 턴(빈 값)도 아니다.
+pub fn lane_listed_only(h: AgentHarness, lane_env: &BTreeMap<String, String>) -> bool {
+    let auto = h == AgentHarness::ClaudeCode
+        && lane_env
+            .get(LANE_COMMAND_ENV)
+            .is_some_and(|t| exec_key_command::read(Some(t)).is_ok_and(|c| c.auto));
+    !lane_env.is_empty() && !auto
+}
+
 /// 정본 `buildTurnCommand`. `parent_env` 는 러너 env 전체, `home` 은 러너의 홈(`child_env`·gh 자리용).
 pub fn build_turn_command(
     o: &TurnCommandOptions<'_>,
@@ -616,8 +625,10 @@ pub fn build_turn_command(
     let mut args = Vec::new();
     args.extend(parts.session);
     args.extend(parts.always);
-    // 사람이 더한 인자는 harkroom 이 정하는 인자보다 앞에 둔다.
-    args.extend(lane_command.args);
+    // 사람이 더한 인자는 harkroom 이 정하는 인자보다 앞에 둔다. 읽기 전용 턴에는 붙이지 않는다 — 그 턴의 인자는 harkroom 이 전부 정한다.
+    if p != MentionPermission::Readonly {
+        args.extend(lane_command.args);
+    }
     args.extend(parts.permission);
     args.extend(parts.rules);
     if readonly_by_list {
