@@ -416,6 +416,7 @@ TESTS=(
   memory_daily
   lossy
   outbox_prune
+  external_flow
   memory_embed
   message_search
   message_search_alert
