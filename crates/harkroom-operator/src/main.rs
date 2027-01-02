@@ -137,6 +137,12 @@ fn main() {
             let rest = std::env::args_os().skip(2).collect();
             std::process::exit(harkroom_operator::sandbox::git::main(rest));
         }
+        // 샌드박스 턴의 하네스가 스스로 부르는 git.
+        #[cfg(target_os = "linux")]
+        Some("box-git-here") => {
+            let rest = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::sandbox::git::here_main(rest));
+        }
         #[cfg(target_os = "linux")]
         Some("box-git-build") => {
             let rest = std::env::args_os().skip(2).collect();

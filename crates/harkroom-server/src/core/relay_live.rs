@@ -501,7 +501,8 @@ impl Worker {
              returning (xmax = 0)",
         )
         .bind(&*self.epoch)
-        .fetch_one(&self.pool)
+        // 박동만 — 잃으면 다음 박동이 다시 쓴다. 세션 사본과 죽은 허브 쓸기는 쓰기 풀 그대로다.
+        .fetch_one(crate::lossy::pool_or(&self.pool))
         .await?;
         if revived {
             // 행도 cascade 로 사라졌다 — 이 허브가 든 세션을 다시 쓰되 빈 자리만 채운다(r1a).
@@ -800,7 +801,8 @@ impl PresenceMark {
         )
         .bind(agent)
         .bind(self.ttl.as_secs_f64())
-        .fetch_one(&self.pool)
+        // 잃으면 다음 프레임([`PRESENCE_PERSIST_EVERY`])이 다시 쓴다.
+        .fetch_one(crate::lossy::pool_or(&self.pool))
         .await
     }
 
