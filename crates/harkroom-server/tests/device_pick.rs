@@ -2027,3 +2027,195 @@ async fn a_waiting_thread_reads_as_waiting() {
     assert_ne!(status().await.1, Some("device_wait".into()));
     assert!(wakes(OWNER, "").await.is_empty());
 }
+
+// ── 되돌린 임대·기기 넘김과 함께 ──
+
+use harkroom_server::core::operator_hub::set_process_hub;
+use harkroom_server::core::turn_lease::{Issued, enable_handback, issue_with};
+
+impl X {
+    async fn leased(&self, op: &str, cause: &str) -> Issued {
+        match issue(&self.pool, &self.bot, op, cause, None).await.unwrap() {
+            Issue::Ok(l) => l,
+            other => panic!("no lease: {other:?}"),
+        }
+    }
+
+    /// 실제 길(`POST /agent/turn-leases/{id}/end`)로 `a` 의 오퍼레이터가 임대를 끝낸다.
+    async fn end_by_route(&self, lease: &Issued, handed_back: bool) -> u16 {
+        let r = harkroom_server::core::turn_lease_routes::routes(
+            harkroom_server::core::turn_lease_routes::LeaseState {
+                write: self.pool.clone(),
+                trust: std::sync::Arc::new(harkroom_server::trust_proxy::parse(None).unwrap()),
+            },
+            AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        let base = format!("http://{}", common::serve(r.router).await);
+        let mut body = json!({ "token": lease.token });
+        if handed_back {
+            body["handedBack"] = json!(true);
+        }
+        let (s, _, _) = common::send(
+            &base,
+            axum::http::Method::POST,
+            &format!("/agent/turn-leases/{}/end", lease.lease_id),
+            &[
+                ("authorization", "Bearer hkop_dp-a"),
+                ("x-harkroom-agent", self.bot.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &body.to_string(),
+        )
+        .await;
+        s.as_u16()
+    }
+
+    /// 도는 턴이 `b` 로 옮기는 예약을 걸었다 — 예약 줄의 글 id.
+    async fn moving(&self, root: &str, lease: &str) -> String {
+        let line = one(
+            &self.pool,
+            "insert into message(channel_id, author_id, body, kind, thread_root_id, meta) \
+             values ($1::uuid, $2::uuid, 'go', 'user', $3::uuid, '{\"kind\":\"wake\",\"wake\":{}}') returning id::text",
+            &[&self.ch, &self.bot, root],
+        )
+        .await;
+        run(&self.pool, "insert into agent_wake(account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now())", &[&self.bot, &self.ch, &line]).await;
+        self.pick(&line, &[&self.b], Some(lease)).await;
+        line
+    }
+
+    async fn moved(&self, line: &str) -> String {
+        wake_loop::sweep(&self.pool).await.unwrap();
+        one(&self.pool, "select case when fired_at is not null then 'fired' when canceled_at is not null then 'canceled' else 'waiting' end from agent_wake where message_id = $1::uuid", &[line]).await
+    }
+}
+
+/// 되돌린 부름은 끝난 것이 아니다 — 다음 러너가 이어 도는 사이 옮기는 예약이 울리면 같은 일이 두 기기에서 돈다.
+#[tokio::test]
+async fn a_handed_back_turn_does_not_fire_its_move() {
+    let Some(x) = setup().await else { return };
+    enable_handback();
+    run(
+        &x.pool,
+        "update operator set token_hash = $2 where id = $1::uuid",
+        &[&x.a, &hash_token("hkop_dp-a")],
+    )
+    .await;
+
+    // 보통 끝은 전처럼 울린다.
+    let m = x.call(None).await;
+    let lease = x.leased(&x.a, &m).await;
+    let line = x.moving(&m, &lease.lease_id).await;
+    assert_eq!(x.moved(&line).await, "waiting");
+    assert_eq!(x.end_by_route(&lease, false).await, 204);
+    assert_eq!(x.moved(&line).await, "fired");
+
+    let m = x.call(None).await;
+    let lease = x.leased(&x.a, &m).await;
+    let line = x.moving(&m, &lease.lease_id).await;
+    assert_eq!(x.end_by_route(&lease, true).await, 204);
+    assert_eq!(
+        x.moved(&line).await,
+        "waiting",
+        "되돌리기는 정상 끝이 아니다"
+    );
+    // 다음 러너가 그 부름을 이어받아 끝내도, 앞 임대에 걸린 예약은 울리지 않고 접힌다.
+    let next = x.leased(&x.a, &m).await;
+    assert_eq!(x.end_by_route(&next, false).await, 204);
+    assert_eq!(x.moved(&line).await, "waiting");
+    run(
+        &x.pool,
+        "update secret_turn_lease set ended_at = now() - interval '3 minutes' where id = $1::uuid",
+        &[&lease.lease_id],
+    )
+    .await;
+    assert_eq!(x.moved(&line).await, "canceled");
+}
+
+/// 앞 기기의 러너가 끝난 것을 확인해 넘길 수 있는 임대도, 그 부름이 갈 기기로만 넘어간다. 거절은 앞 임대를 건드리지 않는다.
+#[tokio::test]
+async fn a_lease_is_handed_over_only_to_the_picked_device() {
+    let Some(x) = setup().await else { return };
+    enable_handback();
+    let hub = OperatorHub::new();
+    set_process_hub(hub.clone());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let reg = hub.add_operator(&x.a, tx);
+    hub.on_operator_message(
+        &reg,
+        r#"{"type":"hello","protocol":1,"capabilities":{},"runners":[],"sessions":[]}"#,
+    );
+    let ask = |op: String, m: String| {
+        let x = &x;
+        async move {
+            issue_with(&x.pool, &x.bot, &op, &m, Some("h2"), true)
+                .await
+                .unwrap()
+        }
+    };
+    let turned_away =
+        |i: &Issue| matches!(i, Issue::NoClaim { refused, .. } if refused.reason == "device_pick");
+
+    for to_b in [false, true] {
+        // 임대가 나간 뒤에 기기가 정해졌다.
+        let m = x.call(None).await;
+        let lease = x.leased(&x.a, &m).await;
+        run(
+            &x.pool,
+            "update secret_turn_lease set last_renewed_at = now() - interval '7 minutes' where id = $1::uuid",
+            &[&lease.lease_id],
+        )
+        .await;
+        run(
+            &x.pool,
+            "insert into agent_thread_claim(agent_id, channel_id, thread_root_id, work_key, holder, expires_at, operator_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, '', 'h2', now() + interval '90 seconds', $4::uuid)",
+            &[&x.bot, &x.ch, &m, &x.b],
+        )
+        .await;
+        x.pick(&m, &[if to_b { &x.b } else { &x.a }], None).await;
+        let got = ask(x.b.clone(), m.clone()).await;
+        let prior = one(
+            &x.pool,
+            "select (ended_at is null)::text from secret_turn_lease where id = $1::uuid",
+            &[&lease.lease_id],
+        )
+        .await;
+        if to_b {
+            let Issue::Ok(i) = got else {
+                panic!("expected a lease, got {got:?}")
+            };
+            assert_eq!(i.reissue.unwrap().via, "device_handover");
+            assert_eq!(prior, "false");
+        } else {
+            assert!(turned_away(&got), "{got:?}");
+            assert_eq!(prior, "true", "거절하면 앞 임대가 그대로다");
+            // 정한 기기는 제 임대를 다시 받는다 — 어느 기기도 못 받는 부름이 되지 않는다.
+            let again = ask(x.a.clone(), m).await;
+            assert!(matches!(again, Issue::Ok(_)), "{again:?}");
+        }
+    }
+
+    // 되돌린 부름도 정한 기기만 이어받는다.
+    let m = x.call(None).await;
+    x.pick(&m, &[&x.a], None).await;
+    let lease = x.leased(&x.a, &m).await;
+    assert!(
+        harkroom_server::core::turn_lease::hand_back(
+            &x.pool,
+            &lease.lease_id,
+            &lease.token,
+            &x.bot
+        )
+        .await
+        .unwrap()
+    );
+    let b = ask(x.b.clone(), m.clone()).await;
+    assert!(turned_away(&b), "{b:?}");
+    let a = ask(x.a.clone(), m).await;
+    assert!(matches!(a, Issue::Ok(_)), "{a:?}");
+}

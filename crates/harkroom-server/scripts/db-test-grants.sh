@@ -623,6 +623,7 @@ TESTS=(
   threadless_pick
   thread_picks_retired
   turn_lease_quota
+  turn_lease_left
   cred_tier_groups
   chat_lane_stamp
   thread_feeds
