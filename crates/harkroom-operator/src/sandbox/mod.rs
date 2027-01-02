@@ -29,6 +29,9 @@
 
 pub mod tickets;
 
+#[cfg(target_os = "macos")]
+pub mod mac;
+
 #[cfg(target_os = "linux")]
 pub mod client;
 #[cfg(target_os = "linux")]
