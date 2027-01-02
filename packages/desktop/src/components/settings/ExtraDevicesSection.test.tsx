@@ -226,13 +226,15 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     // 줄을 고르기 전에는 더하기가 잠긴다.
     expect((screen.getByText('더하기') as HTMLButtonElement).disabled).toBe(true);
     // 잠긴 버튼에서 포커스가 본문으로 빠지지 않는다 — 첫 줄로 옮기고, 안내는 화면 읽기에 알린다.
-    expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬'));
+    // 포커스는 그린 뒤의 effect 가 옮긴다 — 칸이 보이는 순간에는 아직일 수 있다.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('기기 로그인 · 로컬')));
     expect(box.querySelector('[role="status"]')?.textContent).toContain('linux-b');
     fireEvent.click(screen.getByLabelText('기기 로그인 · 로컬'));
     fireEvent.click(screen.getByText('더하기'));
     await waitFor(() => expect(addAllowedOperator).toHaveBeenLastCalledWith('ag', B, CRED));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull();
+    // `onChanged` 는 칸이 닫힌 화면보다 먼저 불릴 수 있다.
+    await waitFor(() => expect(screen.queryByTestId('agent-extra-devices-need-line')).toBeNull());
   });
 
   it('cancel returns focus to the add button', async () => {
@@ -392,7 +394,8 @@ describe('RT6 — add a device together with a line (AG4)', () => {
     const ui = (base: string | null) => <ExtraDevicesSection agentId="ag" assignedOperatorId={base} operators={OPS} isAdmin myId={ME} onMakeBase={onMakeBase} onUnassign={onUnassign} onListed={onListed} />;
     const { rerender } = render(ui(A));
     await screen.findByTestId('agent-extra-devices');
-    expect(onListed).toHaveBeenLastCalledWith(true);
+    // 알림은 목록을 그린 뒤의 effect 가 보낸다.
+    await waitFor(() => expect(onListed).toHaveBeenLastCalledWith(true));
     const menus = screen.getAllByRole('button', { name: /메뉴$/ });
     fireEvent.click(menus[0]!);
     expect(screen.queryByText('기본 기기로 바꾸기')).toBeNull();
