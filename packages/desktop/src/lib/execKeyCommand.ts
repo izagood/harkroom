@@ -30,6 +30,9 @@ export interface CommandProblem {
   name: string;
 }
 
+/** 이름으로 보일 수 있는 꼴. `--이름:값` 처럼 붙여 적은 값이 이름으로 읽혀 화면에 나오지 않게 한다. */
+const ARG_NAME = /^--?[A-Za-z0-9][A-Za-z0-9-]*$/;
+
 const saysBypass = (s: string): boolean => /bypasspermission|skippermission|dangerously/.test(s.replace(/[-_]/g, '').toLowerCase());
 
 /**
@@ -46,7 +49,7 @@ export function parseArgLines(text: string, rules: ExecKeyCommandRules): { args:
     const cut = /^([^\s=]+)(?:=|\s+|$)([\s\S]*)$/.exec(line);
     const name = cut?.[1] ?? '';
     const value = (cut?.[2] ?? '').trim();
-    const bad = (kind: CommandProblem['kind']) => { problems.push({ kind, line: i + 1, name: name.startsWith('-') ? name.slice(0, 64) : '' }); };
+    const bad = (kind: CommandProblem['kind']) => { problems.push({ kind, line: i + 1, name: ARG_NAME.test(name) ? name.slice(0, 64) : '' }); };
     if (saysBypass(line)) { bad('bypass'); return; }
     if (rules.lockedArgs.includes(name) || LOCKED_ALIASES.includes(name)) { bad('locked'); return; }
     const rule = rules.args.find((a) => a.name === name);

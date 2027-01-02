@@ -77,13 +77,15 @@ export function commandCodeText(code: string | undefined, t: Translate): string 
   }
 }
 
-export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, agentCount, baseUrl, model, envNames, conflicts, isolated, auto, onAuto, argText, onArgText, args, problems, envCount, onReset }: {
+export function KeyCommandPart({ id, rules, saved, broken, stopped, editing, disabled, agentCount, baseUrl, model, envNames, conflicts, isolated, auto, onAuto, argText, onArgText, args, problems, envCount, onReset }: {
   id(part: string): string;
   rules: ExecKeyCommandRules;
   /** 저장된 명령. `null` = 기본값. */
   saved: ExecKeyCommand | null;
   /** 저장된 명령을 읽지 못한다 — 되돌릴 수 있어야 한다. */
   broken: boolean;
+  /** 저장된 설정 때문에 이 키의 턴이 뜨지 않는다. */
+  stopped: boolean;
   /** 저장하지 않은 내용이 있나. */
   editing: boolean;
   disabled: boolean;
@@ -111,6 +113,8 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
   const blocked = problems.length > 0 || conflicts.length > 0;
   const modelText = model ?? t('execKey.command.lineModel');
   const conflicted = new Set(conflicts.map((c) => c.name));
+  // 고치는 중에는 저장하면 실행될 명령을 말하므로, 지금 멈춰 있다는 말은 머리 글만 한다.
+  const halted = stopped && !editing;
   const confirming = asking && canReset;
 
   const reset = async () => {
@@ -132,7 +136,7 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
         </span>
         {editing ? <span className="text-meta font-medium text-fg-muted">{t('execKey.command.editing')}</span>
           : canReset ? <Button testId="key-command-reset" disabled={disabled || confirming} onClick={() => setAsking(true)}>{t('execKey.command.reset')}</Button>
-          : <span className="text-meta font-medium text-fg-muted"><span aria-hidden="true">✓ </span>{t('execKey.command.default')}</span>}
+          : !halted && <span className="text-meta font-medium text-fg-muted"><span aria-hidden="true">✓ </span>{t('execKey.command.default')}</span>}
       </div>
 
       {confirming ? (
@@ -158,8 +162,9 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
         <>
           <div data-testid="key-command-preview" className="rounded-row border border-border bg-surface-raised px-2.5 py-2">
             <div className="mb-1.5 flex flex-wrap justify-between gap-x-3 text-meta font-semibold">
-              <span className="text-fg">{t(editing ? 'execKey.command.next' : 'execKey.command.now')}</span>
-              {blocked ? <span className="text-accent-text"><BadMark />{t('execKey.command.cannotSave')}</span>
+              <span className="text-fg">{t(editing ? 'execKey.command.next' : halted ? 'execKey.command.stored' : 'execKey.command.now')}</span>
+              {halted ? <span className="text-accent-text"><BadMark />{t('execKey.command.noTurn')}</span>
+                : blocked ? <span className="text-accent-text"><BadMark />{t('execKey.command.cannotSave')}</span>
                 : auto ? <span className="text-state-active">{editing && !savedAuto && <span aria-hidden="true">+ </span>}{t(editing ? 'execKey.command.nextAuto' : 'execKey.command.nowAuto')}</span>
                 : <span className="text-fg-muted">{t(editing ? 'execKey.command.nextManual' : 'execKey.command.nowManual')}</span>}
             </div>
@@ -202,8 +207,7 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
             {auto ? (
               <div id={id('mode-note')} data-testid="key-command-auto-note" className="mt-1.5 break-keep rounded-row border-2 border-accent bg-accent-surface px-2.5 py-1.5 text-fg">
                 <b className="font-semibold"><span aria-hidden="true" className="text-accent">! </span>{t('execKey.command.autoRisk')}</b>
-                <p className="text-meta">{t('execKey.command.autoWho')}</p>
-                <p className="text-meta">{t('execKey.command.autoTools')}</p>
+                <p className="text-meta">{t('execKey.command.autoWho')} {t('execKey.command.autoTools')}</p>
                 <p className="text-meta">{t('execKey.command.autoLimits')}</p>
               </div>
             ) : <p id={id('mode-note')} className="mt-1 break-keep text-meta text-fg-muted">{t(isolated ? 'execKey.command.isolatedNote' : 'execKey.command.openNote')}</p>}

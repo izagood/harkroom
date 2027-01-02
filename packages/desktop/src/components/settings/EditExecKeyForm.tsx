@@ -98,10 +98,11 @@ export function EditExecKeyForm({ credentialId, title, marked = false, agentCoun
   const modelBad = keyModel && !modelOk(model);
   const free = (n: string) => !KEYLESS_ENV.includes(n);
   const stale = urlChanged ? Object.keys(env).find((n) => env[n] === null && free(n)) : undefined;
-  const envNeedsKey = Object.keys(env).find((n) => env[n] !== null && free(n));
   const rules = custom ? now.commandRules ?? null : null;
   const command = rules ? parseArgLines(argText, rules) : { args: [], problems: [] };
   const conflicts = rules ? envConflicts(env, auto, now?.keyIsolation !== false) : [];
+  // 지우라고 한 줄을 두고 키도 넣으라고 하지 않는다.
+  const envNeedsKey = Object.keys(env).find((n) => env[n] !== null && free(n) && !conflicts.some((c) => c.name === n));
   const nextCommand = commandOf(auto, command.args);
   const saved = now?.command ?? null;
   const problem = now?.commandProblem ?? null;
@@ -116,7 +117,7 @@ export function EditExecKeyForm({ credentialId, title, marked = false, agentCoun
   const keyNeeded = urlChanged || envNeedsKey !== undefined || autoNew;
   const keyMissing = ((urlChanged && !urlBad) || (envNeedsKey !== undefined && !envBad) || autoNew) && value.trim() === '';
   const keyMissingText = urlChanged ? t('execKey.edit.keyMissing')
-    : envNeedsKey !== undefined ? t('execKey.edit.keyForEnv', { name: envNeedsKey }) : t('execKey.command.keyForAuto');
+    : autoNew || envNeedsKey === undefined ? t('execKey.command.keyForAuto') : t('execKey.edit.keyForEnv', { name: envNeedsKey });
   const changed = urlChanged || modelChanged || (custom && envChanged) || commandChanged || value.trim() !== '';
   useEffect(() => { onDirty?.(changed); return () => onDirty?.(false); }, [changed, onDirty]);
   const ready = loaded.kind === 'ready' && !busy && changed && !urlBad && !modelBad && !envBad && command.problems.length === 0 && !keyBad && !keyMissing;
@@ -202,7 +203,7 @@ export function EditExecKeyForm({ credentialId, title, marked = false, agentCoun
           )}
           {problem && (
             <p role="alert" data-testid="key-command-problem" className="break-keep text-meta text-danger [overflow-wrap:anywhere]">
-              <BadMark />{t('execKey.command.stopped', { reason: problemInEnv ? envConflictText({ kind: 'refused', name: problem.name! }, t) : `${problem.name ? `${problem.name} — ` : ''}${commandCodeText(problem.code, t) ?? t('execKey.command.code.invalid')}` })}
+              <BadMark />{t(problemInEnv ? 'execKey.command.stopped' : 'execKey.command.stoppedReset', { reason: problemInEnv ? envConflictText({ kind: 'refused', name: problem.name! }, t) : `${problem.name ? `${problem.name} — ` : ''}${commandCodeText(problem.code, t) ?? t('execKey.command.code.invalid')}` })}
             </p>
           )}
           {!now && <p className="text-meta text-fg-muted">{t('execKey.edit.oldServer')}</p>}
@@ -222,7 +223,7 @@ export function EditExecKeyForm({ credentialId, title, marked = false, agentCoun
                 <p id={id('model-note')} className={note(modelBad)}>{modelBad && <BadMark />}{t(modelBad ? 'execKey.custom.modelBad' : 'execKey.edit.modelNote')}</p>
               </div>}
               {rules && (
-                <KeyCommandPart id={id} rules={rules} saved={saved} broken={broken} editing={changed} disabled={busy} agentCount={agentCount}
+                <KeyCommandPart id={id} rules={rules} saved={saved} broken={broken} stopped={problem !== null} editing={changed} disabled={busy} agentCount={agentCount}
                   baseUrl={baseUrl.trim()} model={keyModel ? model.trim() || null : null} envNames={Object.keys(env)} conflicts={conflicts}
                   isolated={isolationOn(env, auto, now.keyIsolation !== false)} auto={auto} onAuto={setAuto} argText={argText} onArgText={setArgText}
                   args={command.args} problems={command.problems} envCount={stored.length} onReset={reset} />

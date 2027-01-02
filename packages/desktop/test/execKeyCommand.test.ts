@@ -41,6 +41,7 @@ describe('parseArgLines', () => {
     ['-r', 'locked', '-r'],
     ['--add-dri /x', 'unknown', '--add-dri'],
     ['secret-looking-word', 'unknown', ''],
+    ['--api-key:sk-abc', 'unknown', ''],
     ['--fallback-model', 'value', '--fallback-model'],
     ['--fallback-model --verbose', 'value', '--fallback-model'],
     ['--verbose=1', 'value', '--verbose'],

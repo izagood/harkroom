@@ -410,7 +410,7 @@ describe('claude 명령 고치기', () => {
 
   it('고치지 않은 키는 기본값으로 서고, 쓰는 에이전트 수를 말한다', async () => {
     await open();
-    expect(form()).toContain('✓ 기본값');
+    expect(form()).toContain('claude 명령✓ 기본값');
     expect(preview()).toContain('지금 수동으로 열린다');
     expect(preview()).toContain('키 격리 켬');
     expect(form()).toContain('에이전트 1명이');
@@ -483,7 +483,7 @@ describe('claude 명령 고치기', () => {
     fireEvent.click(screen.getByTestId('key-command-reset-go'));
     expect((await screen.findByTestId('key-command-reset-done')).textContent).toContain('기본값으로 되돌렸다');
     expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: null });
-    expect(form()).toContain('✓ 기본값');
+    expect(form()).toContain('claude 명령✓ 기본값');
     expect(screen.getByRole('radio', { name: /기본값/ }).getAttribute('aria-checked')).toBe('true');
   });
 
@@ -517,6 +517,34 @@ describe('claude 명령 고치기', () => {
     await open({ ...NOW, envNames: ['BUN_OPTIONS'], commandProblem: { code: 'command_bypass_refused', name: 'BUN_OPTIONS' } });
     expect(screen.getByTestId('key-command-problem').textContent).toContain('BUN_OPTIONS');
     expect(screen.queryByTestId('key-command-reset')).toBeNull();
+  });
+
+  it.each([
+    ['쓸 수 없는 인자', { ...NOW, commandProblem: { code: 'command_arg_unknown', name: '--old' } }, true],
+    ['막힌 환경변수', { ...NOW, envNames: ['BUN_OPTIONS'], commandProblem: { code: 'command_bypass_refused', name: 'BUN_OPTIONS' } }, false],
+    ['auto와 맞지 않는 환경변수', { ...AUTO, envNames: ['CLAUDE_CODE_AUTO_MODE_SERVER'], commandProblem: { code: 'command_auto_server', name: 'CLAUDE_CODE_AUTO_MODE_SERVER' } }, true],
+  ] as [string, ExecKeySettings, boolean][])('턴이 뜨지 않는 키의 명령 줄은 열린다고 말하지 않는다: %s', async (_name, now, resets) => {
+    await open(now);
+    expect(preview()).toContain('저장된 명령');
+    expect(preview()).toContain('✗ 턴이 뜨지 않는다');
+    for (const wrong of ['지금 실행되는 명령', '로 열린다', '저장할 수 없음']) expect(preview()).not.toContain(wrong);
+    expect(form()).not.toContain('claude 명령✓ 기본값');
+    expect(screen.queryByTestId('key-command-reset') !== null).toBe(resets);
+    expect(screen.getByTestId('key-command-problem').textContent!.includes('기본값으로 되돌리면 풀린다')).toBe(resets);
+    type('추가 인자 (선택)', '--fallback-model m-2');
+    expect(preview()).toContain('저장하면 실행될 명령');
+    expect(preview()).not.toContain('턴이 뜨지 않는다');
+  });
+
+  it('지우라고 한 환경변수를 두고 키도 넣으라고 하지 않는다', async () => {
+    await open();
+    expect(form()).toContain('읽기 전용 턴에는 붙지 않는다. 값은 가려지지 않으니');
+    type('환경변수 (선택)', 'MAX_THINKING_TOKENS=••••••\nBUN_OPTIONS=x');
+    expect(form()).toContain('BUN_OPTIONS — 권한 검사나');
+    expect(screen.getByLabelText('새 키 (선택)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'auto' }));
+    type('환경변수 (선택)', 'MAX_THINKING_TOKENS=••••••\nMY_TOKEN=x');
+    expect(form()).toContain('auto로 바꾸려면 키를 다시 넣는다');
   });
 
   it('서버가 명령을 거절하면 까닭을 우리 말로 옮긴다', async () => {
