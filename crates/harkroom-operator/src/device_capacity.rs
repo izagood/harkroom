@@ -329,7 +329,7 @@ fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn memory() -> (Option<u64>, Option<u64>) {
+pub(crate) fn memory() -> (Option<u64>, Option<u64>) {
     let total = sysctl_u64(c"hw.memsize").filter(|t| *t > 0);
     let level = sysctl_u64(c"kern.memorystatus_level").filter(|l| *l <= 100);
     let available = total.zip(level).map(|(t, l)| t / 100 * l);

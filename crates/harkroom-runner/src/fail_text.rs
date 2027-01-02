@@ -122,6 +122,13 @@ pub fn provider_lane_notice(code: &str) -> String {
 /// 상자 도우미가 못 뜬 까닭([`crate::box_helper::BoxHelper::start`] 의 낱말) — 경로는 싣지 않는다. 아직 부르는 곳이 없다.
 pub fn box_helper_notice(code: &str) -> String {
     let why = match code {
+        "not_closed" | "not_ended" | "check_blind" => {
+            "이 기기에서 샌드박스가 막아야 할 것을 모두 막는지 확인하지 못했습니다. macOS를 올린 뒤라면 하크룸 앱도 새 판으로 올리고 다시 불러 주세요. \
+             그래도 같으면 다른 기기에서 불러 주세요"
+        }
+        "box_not_started" | "no_limits" if cfg!(target_os = "macos") => {
+            "이 기기에서 샌드박스가 시작되지 않거나 메모리 상한을 걸 수 없습니다. 다른 기기에서 불러 주세요"
+        }
         "workspace_overlaps" => {
             "이 작업 폴더의 안쪽이나 바깥쪽 폴더에서 다른 턴이 돌고 있습니다. 그 턴이 끝난 뒤 다시 불러 주세요. \
              자주 겹치면 에이전트마다 서로 겹치지 않는 작업 폴더를 지정해 주세요"
