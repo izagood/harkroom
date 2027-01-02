@@ -215,6 +215,12 @@ async fn only_a_signed_in_admin_manages_a_bot_and_secrets_stay_in() {
             StatusCode::FORBIDDEN,
         ),
         (
+            Method::POST,
+            at("/test"),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
             Method::PUT,
             at("/webhook"),
             json!({ "url": HOOK, "key": "k" }),

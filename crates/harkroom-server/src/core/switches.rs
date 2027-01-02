@@ -646,7 +646,7 @@ pub const DELEGATION_CLOSE_BY_ID: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// 외부 실행 에이전트([`super::external_agent`]) — `on` 이면 바깥 서비스가 돌리는 에이전트의 관리·입구·전달 가운데 들어온 부분이 열린다.
+/// 외부 실행 에이전트([`super::external_agent`]) — `on` 이면 바깥 서비스가 돌리는 에이전트의 관리·입구(`/bot/mcp`)·웹훅 전달이 열린다.
 /// 돌면서 읽는다. 켜면 글이 바깥으로 나가므로 등급은 카드다. 기본 막음은 이 스위치와 상관없이 선다.
 pub const EXTERNAL_AGENTS: Switch = Switch {
     key: "HARKROOM_EXTERNAL_AGENTS",
