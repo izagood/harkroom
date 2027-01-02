@@ -142,4 +142,13 @@ describe('threadWorkItems', () => {
     expect({ myTurn: n('myTurn'), blocked: n('blocked'), running: n('running'), waiting: n('waiting'), doneToday: n('doneToday') })
       .toEqual({ myTurn: p.myTurn, blocked: p.blocked, running: p.running, waiting: p.waiting, doneToday: p.doneToday });
   });
+
+  it('줄이 남은 묶음 카드는 내 차례 한 줄이고 띠의 수와 같다', () => {
+    const root = row({ id: 'root', threadRootId: null, authorId: 'me', statusReaction: { status: 'my-turn', emoji: '', accountId: 'agent', reason: null, updatedAt: TODAY } });
+    const bundle = row({ meta: { kind: 'askBundle', askBundle: { items: [{ rootId: 'r1', prompt: 'P', options: [] }] } } });
+    const messages = [root, bundle];
+    const mine = build({ messages }).filter((i) => i.group === 'myTurn');
+    expect(mine.map((i) => i.messageId)).toEqual([bundle.id]);
+    expect(threadProgress({ messages, myAccountId: 'me', turns: { kind: 'known', turns: [] }, wakes: 0, plan: null, legacyRunning: false, now: NOW }).myTurn).toBe(1);
+  });
 });

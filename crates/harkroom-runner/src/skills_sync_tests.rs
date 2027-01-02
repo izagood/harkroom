@@ -137,6 +137,52 @@ fn scrub_fails_when_a_folder_cannot_be_moved() {
 
 #[cfg(unix)]
 #[test]
+fn scrub_fails_when_a_settings_file_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["settings.json", "settings.local.json"] {
+        let ws = tmp();
+        let dot = ws.join(".claude");
+        fs::create_dir_all(&dot).unwrap();
+        fs::write(dot.join(name), "{}").unwrap();
+        let mode = |m| fs::set_permissions(&dot, fs::Permissions::from_mode(m)).unwrap();
+        // 0o555 는 지우지 못하고, 0o000 은 있는지도 살피지 못한다.
+        for m in [0o555, 0o000] {
+            mode(m);
+            // 뿌리 계정은 권한에 막히지 않는다.
+            let blocked = fs::write(dot.join("probe"), "").is_err();
+            let ran = blocked.then(|| scrub_workspace_settings(&ws));
+            mode(0o755);
+            if let Some(ran) = ran {
+                let e = ran.unwrap_err();
+                assert!(e.notice().contains("지우지 못해"), "{}", e.notice());
+                assert!(dot.join(name).is_file());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scrub_fails_when_the_dot_claude_link_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tmp();
+    let home = tmp();
+    fs::write(home.join("settings.json"), "{}").unwrap();
+    symlink(&home, ws.join(".claude")).unwrap();
+    let mode = |m| fs::set_permissions(&ws, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let blocked = fs::write(ws.join("probe"), "").is_err();
+    let ran = blocked.then(|| scrub_workspace_settings(&ws));
+    mode(0o755);
+    if let Some(ran) = ran {
+        assert!(ran.is_err());
+        assert!(fs::symlink_metadata(ws.join(".claude")).is_ok());
+    }
+    assert!(home.join("settings.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn scrub_dot_claude_link_removes_only_the_link() {
     let ws = tmp();
     let home = tmp();

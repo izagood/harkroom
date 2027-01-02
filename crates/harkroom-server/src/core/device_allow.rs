@@ -323,9 +323,14 @@ pub async fn list_route(
         );
     }
     match list(pool, &agent_id).await {
-        Ok(rows) => crate::directory::json_ok(
-            serde_json::json!({ "allowed": rows, "mode": mode() }).to_string(),
-        ),
+        Ok(rows) => {
+            let mut v = serde_json::json!({ "allowed": rows, "mode": mode() });
+            // 도는 기기를 연결에서 정하는 서버다 — 앱은 기기 더하기·빼기를 숨긴다.
+            if super::run_device::on() {
+                v["runDevice"] = true.into();
+            }
+            crate::directory::json_ok(v.to_string())
+        }
         Err(e) => crate::directory::internal(e),
     }
 }

@@ -1198,27 +1198,57 @@ mod tests {
         assert_eq!(keys, vec!["x", "r"]);
     }
 
+    /// 저장은 잠금을 쥔 채 디스크에 내려쓴다 — 디스크가 느리면 뒤에 선 저장은 잠금 시한을 넘겨 **거절될 수 있다**(`local_agents.rs` 의
+    /// `concurrent_sets_do_not_lose_updates` 와 같다). 됐다고 답한 저장은 모두 남고, 거절한 저장은 남지 않으며, 혼자 다시 하면 된다.
     #[test]
     fn remove_and_concurrent_writes() {
         let root = tmp_root();
         let mcp = LocalMcp::new(root.to_str().unwrap(), None);
         mcp.remove("none").unwrap();
         assert!(!mcp.registry_path().exists());
-        std::thread::scope(|s| {
-            for i in 0..16 {
-                let mcp = &mcp;
-                s.spawn(move || {
-                    let name = format!("n{i}");
-                    let def = read_set_payload(Some(
-                        &json!({"name": name, "definition": {"type": "http", "url": "https://x"}}),
-                    ))
-                    .unwrap()
-                    .1;
-                    mcp.set(&name, &def).unwrap();
-                });
-            }
+        let set = |name: &str| {
+            let def = read_set_payload(Some(
+                &json!({"name": name, "definition": {"type": "http", "url": "https://x"}}),
+            ))
+            .unwrap()
+            .1;
+            mcp.set(name, &def)
+        };
+        let (saved, refused): (Vec<_>, Vec<_>) = std::thread::scope(|s| {
+            let set = &set;
+            let hs: Vec<_> = (0..16)
+                .map(|i| {
+                    s.spawn(move || {
+                        let name = format!("n{i}");
+                        let saved = set(&name);
+                        (name, saved)
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap())
+                .partition(|(_, saved)| saved.is_ok())
         });
-        assert_eq!(read(mcp.registry_path()).as_object().unwrap().len(), 16);
+        let names = || {
+            let table = read(mcp.registry_path());
+            let mut names: Vec<String> = table.as_object().unwrap().keys().cloned().collect();
+            names.sort();
+            names
+        };
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(),
+            sorted(saved.into_iter().map(|(name, _)| name).collect())
+        );
+        for (name, e) in refused {
+            let e = e.unwrap_err();
+            assert!(e.message.contains("잠금을 못 잡았다"), "{}", e.message);
+            set(&name).unwrap();
+        }
+        assert_eq!(names(), sorted((0..16).map(|i| format!("n{i}")).collect()));
         mcp.remove("n3").unwrap();
         assert!(read(mcp.registry_path()).get("n3").is_none());
         assert_eq!(read(mcp.registry_path()).as_object().unwrap().len(), 15);

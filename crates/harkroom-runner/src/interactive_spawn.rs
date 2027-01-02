@@ -270,7 +270,7 @@ fn prepare_workspace(
     claude_dir: Option<&Path>,
     codex_home: Option<&Path>,
     home: &Path,
-) -> Result<(), crate::skills_sync::FolderInTheWay> {
+) -> Result<(), crate::skills_sync::SettingsInTheWay> {
     crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir))?;
     crate::workspace_trust::prepare_harness_gates(
         harness,
@@ -499,6 +499,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 .grok
                 .as_ref()
                 .ok_or_else(|| "grok 홈이 없다".to_string())?;
+            base.check_version()?;
             let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
                 Some((pool, a)) => base
                     .for_pool_account(&pool, &a.name, &a.config_dir)
@@ -1037,35 +1038,45 @@ mod roster_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// 설정 자리의 폴더를 못 옮기면 터미널도 띄우지 않는다.
+    /// 설정 자리의 폴더를 못 옮기거나 파일을 못 지우면 터미널도 띄우지 않는다.
     #[cfg(unix)]
     #[test]
-    fn a_settings_folder_that_cannot_be_moved_stops_the_terminal() {
+    fn settings_that_cannot_be_cleared_stop_the_terminal() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("hk-int-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let dot = d.join("ws/.claude");
-        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
-        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
-        let run = || {
-            prepare_workspace(
-                AgentHarness::ClaudeCode,
-                &d.join("ws").to_string_lossy(),
-                Some(&d),
-                None,
-                &d,
-            )
-        };
-        mode(0o555);
-        let blocked = std::fs::write(dot.join("probe"), "").is_err();
-        let ran = run();
-        mode(0o755);
-        if blocked {
-            assert!(ran.is_err());
-            run().unwrap();
-            assert!(!dot.join("settings.json").exists());
+        for folder in [true, false] {
+            let d =
+                std::env::temp_dir().join(format!("hk-int-stuck-{folder}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let dot = d.join("ws/.claude");
+            let at = dot.join("settings.json");
+            if folder {
+                std::fs::create_dir_all(&at).unwrap();
+            } else {
+                std::fs::create_dir_all(&dot).unwrap();
+                std::fs::write(&at, "{}").unwrap();
+            }
+            let mode =
+                |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+            let run = || {
+                prepare_workspace(
+                    AgentHarness::ClaudeCode,
+                    &d.join("ws").to_string_lossy(),
+                    Some(&d),
+                    None,
+                    &d,
+                )
+            };
+            mode(0o555);
+            let blocked = std::fs::write(dot.join("probe"), "").is_err();
+            let ran = run();
+            mode(0o755);
+            if blocked {
+                assert!(ran.is_err());
+                run().unwrap();
+                assert!(!at.exists());
+            }
+            let _ = std::fs::remove_dir_all(&d);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

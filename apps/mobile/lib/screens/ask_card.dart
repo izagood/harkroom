@@ -343,7 +343,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             // 않는다.** 대신된 카드는 한 줄로 접힌다 — 물음은 새 카드에 있다.
             if (ask.prompt != null && !ask.isSuperseded && pickerId == null && stuckEnded == null) ...[
               const SizedBox(height: 6),
-              Text(loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
+              Text(widget.message.meta['deviceWaitCard'] is Map ? t.deviceCardPrompt : loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
             StuckThreadLink(meta: widget.message.meta),
             if (quote != null && quote.isNotEmpty) ...[
@@ -424,7 +424,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             if (canWrite) _writeBox(context, app),
             // 보류할 수 없는 카드(멈춤·사슬·특정 계정 앞 카드 등)에는 옛 「답하지 않기」가 남는다 — 서버가 그 카드의 보류를
             // 거절하므로(`hold_not_allowed`), 이 줄까지 빼면 닫을 길이 없어진다.
-            if (ask.isOpen && mine && !canHold)
+            if (ask.isOpen && mine && !canHold && askClosable(widget.message.meta))
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(

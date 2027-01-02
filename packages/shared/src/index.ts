@@ -1648,7 +1648,14 @@ export const ASK_TEXT_MAX_CHARS = 2000;
 export function askTakesText(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return meta.permissionRequest === undefined && meta.permissionMirror === undefined
-    && meta.mergeDenial === undefined && meta.chainBackstop === undefined;
+    && meta.mergeDenial === undefined && meta.chainBackstop === undefined && meta.deviceWaitCard === undefined;
+}
+
+/**
+ * 고르지 않고 닫을 수 있는 카드인가 — 꺼진 기기를 기다리는 일의 물음(`deviceWaitCard`)은 서버가 닫기를 받지 않는다(「그만두기」가 선택지에 있다).
+ */
+export function askClosable(meta: Record<string, unknown> | null | undefined): boolean {
+  return meta?.deviceWaitCard === undefined;
 }
 
 /**
@@ -1680,8 +1687,40 @@ export interface WakeMeta {
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
+   *
+   * `deviceWait`·`deviceMove`·`notLinked`: 고른 기기를 기다리거나 옮겨 가는 줄의 표지(서버만 쓴다). 읽을 때는 `readDeviceWait`·
+   * `readNotLinked` 을 지난다. 기기 이름은 여기 없다 — 모두에게 가는 값이라 주인만 따로 읽는다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+  wake: { deviceWait?: DeviceWaitMark; deviceMove?: Record<string, unknown>; notLinked?: { reason?: string }; wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+}
+
+/** 고른 기기가 켜지기를 기다리는 줄의 표지(`meta.wake.deviceWait`). `moved` = 주인이 다른 기기에서 시작했다, `ended` = 시작하지 않은 까닭. */
+export interface DeviceWaitMark { callId?: string; rootWorkId?: string | null; moved?: boolean; ended?: string }
+
+/** 기다림의 지금 모습. `wakeAt` 은 다음에 묻는 날이라 여기서 읽지 않는다. */
+export type DeviceWaitPhase = 'waiting' | 'started' | 'moved' | 'stopped' | 'ended';
+
+export function readDeviceWait(wake: WakeMeta['wake'] | null | undefined): { phase: DeviceWaitPhase; mark: DeviceWaitMark } | null {
+  const mark = wake?.deviceWait;
+  if (!wake || !mark || typeof mark !== 'object') return null;
+  if (typeof wake.firedAt === 'string') return { phase: mark.moved === true ? 'moved' : 'started', mark };
+  if (mark.ended === 'stopped') return { phase: 'stopped', mark };
+  if (typeof mark.ended === 'string' || typeof wake.canceledAt === 'string') return { phase: 'ended', mark };
+  return { phase: 'waiting', mark };
+}
+
+/** 시작하지 않기로 한 줄의 표지(`meta.deviceWaitEnded`). 모양이 틀리면 `null` 이고 그때 화면은 서버 본문을 그린다. */
+export function readDeviceWaitEnded(m: Pick<MessageRow, 'kind' | 'meta'>): { callId: string; why: string } | null {
+  const e = (m.meta as Record<string, unknown> | undefined)?.deviceWaitEnded as { callId?: unknown; why?: unknown } | undefined;
+  if (m.kind !== 'system' || !e || typeof e !== 'object' || typeof e.callId !== 'string') return null;
+  return { callId: e.callId, why: typeof e.why === 'string' ? e.why : '' };
+}
+
+/** 오래 기다린 일을 주인에게 묻는 카드의 표지(`meta.deviceWaitCard`). */
+export function readDeviceWaitCard(meta: Record<string, unknown> | null | undefined): { lineId: string; callId: string; days: number } | null {
+  const c = meta?.deviceWaitCard as { lineId?: unknown; callId?: unknown; days?: unknown } | undefined;
+  if (!c || typeof c !== 'object' || typeof c.lineId !== 'string' || typeof c.callId !== 'string' || typeof c.days !== 'number') return null;
+  return { lineId: c.lineId, callId: c.callId, days: c.days };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -1934,10 +1973,11 @@ export interface FailureMeta {
      */
     modelMismatch?: { connection: string; model?: string; from: 'key' | 'thread' | 'agent' | 'missing'; holdsTier?: true };
     /**
-     * 「꼭 이 연결로」 지정한 연결을 못 써서 턴을 시작하지 않았다(서버가 적는다). 앱은 실패 카드 대신 한 줄로 그린다.
+     * 턴에 지정한 연결을 못 써서 턴을 시작하지 않았다(서버가 적는다). 앱은 실패 카드 대신 한 줄로 그린다.
      * `name` 은 연결 이름(지워졌으면 null), `miss` 는 못 쓴 까닭의 꼬리표(모르면 null).
+     * `required: false` 는 「꼭 이 연결로」 표시가 없던 지정이다(있었으면 칸이 없다).
      */
-    turnPick?: { name: string | null; miss: string | null };
+    turnPick?: { name: string | null; miss: string | null; required?: false };
     /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
@@ -3897,6 +3937,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 고른 기기가 켜지기를 기다리는 줄. 그때 `wakeAt` 은 시작하는 때가 아니라 주인에게 묻는 날이다. */
+  deviceWait?: boolean;
   /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
   threadTitle?: { agent: string | null; manual: string | null } | null;
 }
@@ -4596,7 +4638,8 @@ export function harnessFallbackBinDirs(harness: string | undefined | null): stri
     // omp 설치 스크립트의 기본 자리는 `~/.local/bin` 이다(`PI_INSTALL_DIR` 로 바꿀 수 있다, 2026-10-25 확인).
     case 'omp':
       return ['.local/bin'];
-    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인).
+    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인). 하크룸이 받은 것은 `~/.harkroom-agent/tools/grok/bin` 이고
+    // 그것만 PATH **앞에** 붙는다(옛 1.x 보다 먼저) — 뒤에 붙는 자리를 적는 이 표에는 넣지 않는다.
     case 'grok':
       return ['.grok/bin'];
     // claude·codex 는 npm 전역이라 이미 PATH 에 있다 — 지어내지 않는다.
@@ -4653,7 +4696,7 @@ export function installHint(binary: string | undefined | null): string | null {
     case 'omp':
       return 'oh-my-pi 18.12.6 을 설치하라(러너는 그 판만 받는다): https://github.com/can1357/oh-my-pi/releases/tag/v18.12.6';
     case 'grok':
-      return 'xAI grok CLI 2.x 를 설치하라: https://x.ai/cli';
+      return '설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다. 러너는 2.0.31 만 받는다';
     case 'node':
       // 사이드카가 셔뱅(`#!/usr/bin/env node`)이라 **`node` 가 없으면 러너 자체가 안 뜬다.**
       // harkroom 가 동봉하지 않는 것 셋 중 하나다.

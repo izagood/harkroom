@@ -309,6 +309,15 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             }
             // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
             let extra_on = state.extra_harnesses();
+            state.set_grok_install(crate::grok_install::GrokInstall::new(
+                std::path::PathBuf::from(&home),
+                Box::new(|| {
+                    crate::hello::read_login_path(
+                        std::env::var("SHELL").ok().as_deref(),
+                        std::time::Duration::from_secs(5),
+                    )
+                }),
+            ));
             state.set_harness_pools(
                 harkroom_accounts::AccountHarness::ALL
                     .into_iter()
@@ -692,6 +701,10 @@ pub fn spawn_server_link(
     );
     eprintln!("{}", switches.log_line());
     let extra_on = switches.extra_harnesses.on;
+    let pool_default = crate::switches::PoolDefault::new(
+        switches.pool_default,
+        crate::switches::POOL_DEFAULT_BUILT_IN,
+    );
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -947,7 +960,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
-            pool_default: switches.pool_default.on,
+            pool_default: pool_default.clone(),
             wake_turn: switches.wake_turn.on,
             extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
@@ -1043,11 +1056,11 @@ pub fn spawn_server_link(
     .start();
     let local_of = {
         let cfg = assign_cfg;
-        // 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 이 값은 그대로다.
-        let pool_default = switches.pool_default.on;
+        // 적은 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 그대로다. 안 적었으면 붙은 서버를 따른다.
+        let pool_default = pool_default.clone();
         std::sync::Arc::new(move |agent_id: &str| {
             cfg.agent_entry(agent_id)
-                .map(|e| crate::community::local_agent_of(&e, pool_default))
+                .map(|e| crate::community::local_agent_of(&e, pool_default.on()))
         })
     };
     {
@@ -1739,10 +1752,24 @@ pub fn spawn_server_link(
             close_emit(close_ls.failed(SystemClock.now_ms(), why, code));
         }
     }));
+    let dial_locals = std::sync::Arc::clone(&on_locals);
     let thread = std::thread::Builder::new()
         .name("server-link".into())
         .spawn(move || {
-            link.run(&opts, &mut WsDialer::default(), &SystemClock);
+            // hello 를 만들기 전에 불린다 — 바뀐 풀 기본값이 그 hello 의 풀 에이전트 목록부터 맞는다.
+            let mut dialer = WsDialer::new(Box::new(move |wakes| {
+                if pool_default.server_said(wakes) {
+                    eprintln!(
+                        "풀 기본값: 이 서버는 깨움으로 풀 러너를 띄울 줄 {} — 안 적은 에이전트는 {}",
+                        if wakes { "안다" } else { "모른다" },
+                        if wakes { "풀로 돈다" } else { "상주한다" }
+                    );
+                    if let Some(f) = dial_locals.get() {
+                        f();
+                    }
+                }
+            }));
+            link.run(&opts, &mut dialer, &SystemClock);
         })
         .ok()?;
     Some(LinkHandle {

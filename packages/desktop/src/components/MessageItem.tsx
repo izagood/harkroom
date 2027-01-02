@@ -6,7 +6,7 @@ import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
 import { SettingAskCard, readSettingAsk } from './SettingAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
+import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, readDeviceWaitCard, readDeviceWaitEnded, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { planTone } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
@@ -53,6 +53,9 @@ import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { credRouteBody, systemText, turnPickStopText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { deviceWaitCardText, deviceWaitEndedText } from '../lib/deviceWait';
+import { DevicesUnread, PickedDevices, useDeviceLine } from './DeviceWaitRow';
+import { CardMessageLink } from './CardMessageLink';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -235,7 +238,11 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
   const systemLine = pickStop ?? systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
-    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale);
+    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale) ?? deviceWaitEndedText(message, accounts, t) ?? deviceWaitCardText(message, t);
+  /** 기다리던 일의 줄과 카드가 가리키는 부른 글. */
+  const deviceCall = readDeviceWaitEnded(message)?.callId ?? readDeviceWaitCard(message.meta)?.callId ?? null;
+  const deviceAsk = readAskMeta(message.meta);
+  const deviceCard = deviceAsk && isAskOpen(deviceAsk) ? readDeviceWaitCard(message.meta)?.lineId ?? null : null;
   const planReady = planReadyTitles(message);
 
   /**
@@ -877,7 +884,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             </span>
           )}
         </div>)}
-        {systemShape === 'response' && <SystemTargetChip message={message} accounts={accounts} />}
+        {systemShape === 'response' && !readDeviceWaitEnded(message) && <SystemTargetChip message={message} accounts={accounts} />}
 
         {draft === null ? (
           <>
@@ -939,7 +946,12 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                   )}
                 </p>
               : systemLine !== null
-              ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
+              ? <>
+                  <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}
+                    {deviceCall && <>{' '}<CardMessageLink messageId={deviceCall} testId="device-wait-call" className="whitespace-nowrap text-link underline underline-offset-2">{t('deviceWait.openCall')}</CardMessageLink></>}
+                  </p>
+                  {deviceCard && <DeviceCardDevices lineId={deviceCard} agentId={message.authorId} />}
+                </>
               : automation && shownBody.trim()
               /* 자동화 글(시안 v2) — 본문을 「⚡ 이름 ›」 알약으로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
                  본문이 비면 알약을 그리지 않는다(펼쳐도 빈 상자뿐 — 모바일 body.isNotEmpty 와 같은 조건). */
@@ -1373,6 +1385,13 @@ const AuthorTerminal = memo(function AuthorTerminal({ id, message }: { id: strin
  * 응답 줄의 대상 칩(시스템 줄 C안) — 「↳ jaebin 의 글에 대해」. 이 줄을 일으킨 사람은 **말한 사람이 아니라 대상**이다.
  * 채팅 승인 결과는 그 글로 가는 링크다. 이름은 지금 handle 로, 모르면 「알 수 없음」.
  */
+/** 오래 기다린 일을 묻는 카드 — 주인에게만 기다리는 기기를 보인다. */
+function DeviceCardDevices({ lineId, agentId }: { lineId: string; agentId: string }) {
+  const { view, failed, reload } = useDeviceLine(lineId, agentId, '');
+  if (failed) return <div className="mt-1"><DevicesUnread onRetry={reload} /></div>;
+  return view && <div className="mt-1"><PickedDevices view={view} /></div>;
+}
+
 function SystemTargetChip({ message, accounts }: { message: MessageRow; accounts: Record<string, { handle: string }> }) {
   const t = useT();
   const target = systemLineTarget(message);

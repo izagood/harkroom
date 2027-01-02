@@ -82,8 +82,14 @@ pub trait AdmitDeps {
         what: &str,
         reason: &str,
     ) -> Result<(), String>;
-    /// 턴 자리에서 실행 조합이 거절됐다(`message.fail`, `provider_lane` + 고정 목록의 코드만).
-    fn fail_refused(&mut self, channel_id: &str, anchor: &str, code: &str) -> Result<(), String>;
+    /// 턴 자리에서 실행 조합이 거절됐다(`message.fail`, `provider_lane` + 고정 목록의 코드만). `mention_id` 는 거절된 부름의 글이다.
+    fn fail_refused(
+        &mut self,
+        channel_id: &str,
+        anchor: &str,
+        mention_id: &str,
+        code: &str,
+    ) -> Result<(), String>;
     /// 스레드 임대를 잡는다. `cause` 는 P2a C 스위치가 켜졌을 때만 오는 그 턴을 띄운 글 — 서버가 그것으로 작업을 정해
     /// 손잡이의 [`ThreadClaimHandle::work`] 로 돌려준다. `None` 이면 옛 본문이다.
     fn hold_claim(&mut self, channel_id: &str, anchor: &str, cause: Option<&str>) -> ClaimHold;
@@ -391,7 +397,7 @@ pub fn admit(
                     "  {} 실행 조합 거절 — 띄우지 않고 실패로 알린다: {code}",
                     str_of(entry, "messageId")
                 );
-                if let Err(e) = deps.fail_refused(channel, &anchor, code) {
+                if let Err(e) = deps.fail_refused(channel, &anchor, str_of(mention, "id"), code) {
                     eprintln!(
                         "  {} 실행 조합 거절 통지 발화 실패(멘션은 닫는다): {e}",
                         str_of(entry, "messageId")

@@ -50,9 +50,10 @@ class AlsoThreads extends StatelessWidget {
           final row = roots[id];
           final name = row == null
               ? ''
-              : plainText(effectiveThreadTitle(
-                  title: row.threadTitle,
-                  rootBody: plainText(displayBody(row, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t)),
+              // 보이는 글자가 없는 이름은 없는 이름이다 — 글자 없는 링크가 서지 않게 고르기 전에 뺀다.
+              : visibleLines(effectiveThreadTitle(
+                  title: ThreadTitle(manual: visibleLines(row.threadTitle?.manual ?? ''), agent: visibleLines(row.threadTitle?.agent ?? '')),
+                  rootBody: visibleLines(displayBody(row, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t)),
                 ).text ?? '').trim();
           name.isEmpty ? unnamed.add(id) : named.add((id, name));
         }

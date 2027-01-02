@@ -12,14 +12,17 @@
 //! - 소모는 오퍼레이터가 **지금** 잰 명령·파일(`command`·`files`)이 승인 줄과 같을 때만 한다. 다르거나 보내지 않았으면 쓰지 않고
 //!   `changed` 로 답한다(두 칸을 모르는 옛 오퍼레이터는 이 낱말을 `unknown` 으로 읽어 막는다).
 //! - 소모는 준 사람이 **지금도** 정할 수 있을 때만 한다(`match` 와 같은 판정). 아니면 쓰지 않고 `used` 로 답한다.
+//! - 명령 판정 스위치([`super::switches::JUDGE`])가 `on` 이면 찾기([`find_sql`]) → 판정([`super::command_match::verdict`]) → 쓰기
+//!   ([`consume_one_sql`])다. 판정이 닫으면 승인을 쓰지 않고 `unknown` 으로 답한다.
 //! - 답은 상태 낱말 하나(`pending`·`granted`·`used`·`changed`·`denied`·`expired`·`unknown`)뿐이다. 카드 본문·결정한 사람은 싣지 않는다.
 //! - 답할 시한(`expires_at`)이 지난 pending 은 `expired` 로 읽는다(쓸기가 아직 안 돈 줄).
 use super::command_match::{
-    FORBIDDEN, FileDigest, LeaseRow, canonical_digests, db_now, lease_sql, parse_files, sha256_hex,
-    str_len_ok,
+    FORBIDDEN, FOUND_COLUMNS, FileDigest, Found, LeaseRow, canonical_digests, db_now, lease_sql,
+    parse_files, sha256_hex, str_len_ok, verdict,
 };
 use super::decide_stage::{Use, pick};
 use super::grant_reads::{ok_no_store, through_operator};
+use super::judge::Lease;
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::directory::{internal, json_err};
@@ -94,6 +97,30 @@ pub fn consume_sql() -> &'static str {
                          order by created_at limit 1 for update skip locked) \
                and (not single_use or used_at is null) returning id::text",
             giver()
+        )
+    })
+}
+
+/// [`consume_sql`] 이 쓸 수 있는 승인들을 읽기만 한다 — 조건은 그 문장에서 그대로 가져온다.
+pub fn find_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let (_, s) = consume_sql()
+            .split_once("where id = (")
+            .expect("승인 문장의 앞머리");
+        let (s, _) = s.split_once("limit 1").expect("승인 문장의 끝");
+        super::approval_line::swap(s, "select id from command_grant", FOUND_COLUMNS)
+    })
+}
+
+/// [`consume_sql`] 을 그 줄(`$6`) 하나로 좁힌 것.
+pub fn consume_one_sql() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        super::approval_line::swap(
+            consume_sql(),
+            "where request_id = $1::uuid",
+            "where id = $6::uuid and request_id = $1::uuid",
         )
     })
 }
@@ -208,7 +235,46 @@ async fn run(st: &StateState, me: &Account, auth: &Auth, b: &StateBody) -> sqlx:
         None => "unknown",
     };
     let word = if word == "granted" {
+        // 쓸 수 있는 승인이 있는데 판정이 닫았다.
+        let mut closed = false;
         let used: Option<String> = match &b.measured {
+            Some((command, files)) if super::approval_line::on(&me.id) => {
+                let digests = canonical_digests(files).to_string();
+                let mut found: Vec<Found> =
+                    sqlx::query_as(pick(&me.id, find_sql(), Use::CommandHeld))
+                        .bind(&b.request_id)
+                        .bind(&b.lease_id)
+                        .bind(&now)
+                        .bind(command)
+                        .bind(&digests)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                let lease = Lease {
+                    agent: &me.id,
+                    channel: Some(channel),
+                    thread: Some(thread),
+                    live: true,
+                };
+                let mut used = None;
+                while let Some((id, _)) = verdict(&lease, command, !files.is_empty(), &found) {
+                    let id = id.to_owned();
+                    used = sqlx::query_scalar(pick(&me.id, consume_one_sql(), Use::CommandHeld))
+                        .bind(&b.request_id)
+                        .bind(&b.lease_id)
+                        .bind(&now)
+                        .bind(command)
+                        .bind(&digests)
+                        .bind(&id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    if used.is_some() {
+                        break;
+                    }
+                    found.retain(|f| f.0 != id);
+                }
+                closed = used.is_none() && !found.is_empty();
+                used
+            }
             Some((command, files)) => {
                 sqlx::query_scalar(pick(&me.id, consume_sql(), Use::CommandHeld))
                     .bind(&b.request_id)
@@ -223,6 +289,8 @@ async fn run(st: &StateState, me: &Account, auth: &Auth, b: &StateBody) -> sqlx:
         };
         if used.is_some() {
             "granted"
+        } else if closed {
+            "unknown"
         } else if sqlx::query_scalar(pick(&me.id, unused_sql(), Use::CommandHeld))
             .bind(&b.request_id)
             .bind(&b.lease_id)
@@ -364,5 +432,19 @@ mod tests {
         assert!(STATE_SQL.contains("origin_lease_id = $5"));
         assert!(consume_sql().contains("lease_id = $2"));
         assert!(consume_sql().contains("used_at is null"));
+        // 나눈 두 문장도 같은 조건이다.
+        assert!(!find_sql().contains("update"));
+        for kept in [
+            "lease_id = $2",
+            "used_at is null",
+            "command = $4",
+            "file_digests = $5",
+        ] {
+            assert!(find_sql().contains(kept), "{kept}");
+        }
+        assert_eq!(
+            consume_one_sql().replacen("id = $6::uuid and ", "", 1),
+            consume_sql()
+        );
     }
 }

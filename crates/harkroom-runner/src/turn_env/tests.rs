@@ -336,6 +336,13 @@ fn harness_path_appends_after() {
         format!("/a{PATH_LIST_SEP}{kilo}")
     );
     assert_eq!(harness_path(Kilo, None, h), kilo);
+    // 하크룸이 받은 grok 만 앞이다 — 사람 PATH 의 옛 1.x 가 이기지 않게.
+    let own = jp("/h", ".harkroom-agent/tools/grok/bin");
+    let official = jp("/h", ".grok/bin");
+    assert_eq!(
+        harness_path(Grok, Some("/a"), h),
+        format!("{own}{PATH_LIST_SEP}/a{PATH_LIST_SEP}{official}")
+    );
 }
 
 #[test]

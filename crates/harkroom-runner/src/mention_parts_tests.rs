@@ -1126,6 +1126,38 @@ fn prepare_moves_a_settings_folder_or_does_not_start() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_start_when_a_settings_file_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world("settings-stay");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    let person = w.root.join("person");
+    let dot = person.join(".claude");
+    std::fs::create_dir_all(dot.join("skills")).unwrap();
+    std::fs::write(dot.join("settings.json"), "{}").unwrap();
+    p.new_workspace_dir = person.to_string_lossy().into_owned();
+    p.list_skills = Some(Box::new(|| Ok(vec![])));
+    let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(dot.join("probe"), "").is_ok() {
+        return; // 뿌리 계정은 권한에 막히지 않는다.
+    }
+    let ran = p.prepare(&target(), None, true, "t-1");
+    mode(0o755);
+    let Err(e) = ran else {
+        panic!("띄우지 않는다");
+    };
+    assert!(
+        e.message.contains("지우지 못해") || e.message.contains("디스크가 가득 차"),
+        "{}",
+        e.message
+    );
+    assert!(dot.join("settings.json").is_file());
+}
+
 /// lane 판 경고는 그 멘션의 채널·스레드 앵커로 진행 줄 하나가 된다(정본 `harkroom.progress(channelId, notice.slice(0,
 /// BODY_LIMIT), anchor)`). 올리기가 실패해도 던지지 않는다 — 턴은 간다. 길이 없으면 아무것도 하지 않는다.
 #[test]
@@ -1674,6 +1706,7 @@ fn prepare_for_another_asker_uses_only_the_server_document() {
 }
 
 /// 작업 폴더에 grok 프로젝트 폴더가 있으면 계정 연결 턴은 사람이 읽을 까닭을 남기고 준비에서 멈춘다. API 키 턴은 키를 받기 전 판정이 맡는다.
+#[cfg(unix)]
 #[test]
 fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
     use crate::grok_home::{GrokPrep, PROJECT_CONFIG_NOTICE};
@@ -1682,6 +1715,19 @@ fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
     let stale = PathBuf::from("/x");
     let ws = w.root.join("ws");
     std::fs::create_dir_all(ws.join(".grok")).unwrap();
+    // 하크룸이 받은 자리의 가짜 grok — 판 검사를 지나야 폴더 검사에 닿는다.
+    let exe = w
+        .root
+        .join("home")
+        .join(harkroom_accounts::GROK_BIN_DIR)
+        .join("grok");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let says = format!(
+        "#!/bin/sh\necho 'grok {}'\n",
+        harkroom_accounts::GROK_VERSION
+    );
+    std::fs::write(&exe, says).unwrap();
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     for (lane, config, stops) in [
         (false, false, false),
         (false, true, true),
@@ -1694,6 +1740,7 @@ fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
         p.harness = AgentHarness::Grok;
         p.new_workspace_dir = ws.to_string_lossy().into_owned();
         p.grok = Some(GrokPrep {
+            base_path: None,
             home: w.root.join("state/grok-home"),
             lane,
             mcp_config_path: w.root.join("mcp.json"),

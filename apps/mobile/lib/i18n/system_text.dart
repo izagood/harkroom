@@ -333,7 +333,7 @@ String? _pickWhy(Object? tag, Object? rawModel, Strings t) {
   return model == null ? null : t.credRouteWhy['pick.model']?.replaceFirst('{model}', model);
 }
 
-/// 「꼭 이 연결로」 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. 그 실패가 아니거나 재료가 틀리면 `null` —
+/// 지정한 연결 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. `required: false` 면 「꼭」 이라고 적지 않는다. 그 실패가 아니거나 재료가 틀리면 `null` —
 /// 부르는 쪽이 실패 카드로 그린다. 데스크톱 `turnPickStopText` 와 같다. 글로만 그린다.
 String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, Strings t) {
   final failure = m.meta['failure'];
@@ -342,6 +342,8 @@ String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, String
   if (pick is! Map) return null;
   final name = _routeText(pick['name']);
   if (pick['name'] != null && name == null) return null;
+  final required = pick['required'];
+  if (pick.containsKey('required') && required is! bool) return null;
   final miss = pick['miss'];
   // 여기에는 모델 이름이 오지 않는다.
   final why = miss == null
@@ -351,7 +353,20 @@ String? turnPickStopText(MessageRow m, Map<String, AccountView> accounts, String
           : _pickWhy(miss, null, t);
   if (why == null) return null;
   final agent = (accounts[m.authorId]?.handle ?? t.systemAccountUnknown).replaceAll(_unsafe, ' ');
-  return t.credRouteStop(agent, name, why);
+  return required == false ? t.credRouteStopPicked(agent, name, why) : t.credRouteStop(agent, name, why);
+}
+
+/// 구독과 API 키 사이를 넘었으면 까닭 뒤에 붙일 말(데스크톱 `crossedText` 와 같다). 넘지 않았거나 모르면(칸 없음) 빈 글자,
+/// 재료가 틀리면 `null`.
+String? _crossedText(Map route, Strings t) {
+  if (!route.containsKey('crossed')) return '';
+  final c = route['crossed'];
+  if (c is! Map) return null;
+  return switch ((c['from'], c['to'])) {
+    ('subscription', 'api_key') => t.credRouteCrossedToApiKey,
+    ('api_key', 'subscription') => t.credRouteCrossedToSubscription,
+    _ => null,
+  };
 }
 
 /// 자격 길 줄의 문장 재료(데스크톱 `credRouteArgs` 와 같은 검사). 하나라도 틀리면 `null` — 본문으로 물러난다.
@@ -390,11 +405,12 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
     case 'turn_miss':
       final from = r['from'];
       final why = _pickWhy(r['miss'], r['model'], t);
-      if (from is! Map || why == null) return null;
+      final crossed = _crossedText(r, t);
+      if (from is! Map || why == null || crossed == null) return null;
       // 지정한 뒤 지워진 연결은 이름이 없다.
       final name = _routeText(from['name']);
       if (from['name'] != null && name == null) return null;
-      return {'from': name == null ? t.credRoutePickUnnamed : t.credRoutePickNamed(name), 'to': toName, 'why': why};
+      return {'from': name == null ? t.credRoutePickUnnamed : t.credRoutePickNamed(name), 'to': toName, 'why': why + crossed};
     case 'kind_miss':
       final kind = switch (r['prefKind']) {
         'api_key' => t.prefKindApiKey,
@@ -405,7 +421,8 @@ Map<String, String>? credRouteArgs(MessageRow m, Strings t) {
       final why = r['miss'] == 'not_listed'
           ? t.credRouteWhy['pick.kindNotListed']?.replaceFirst('{kind}', kind)
           : _pickWhy(r['miss'], r['model'], t);
-      return why == null ? null : {'kind': kind, 'to': toName, 'why': why};
+      final crossed = _crossedText(r, t);
+      return why == null || crossed == null ? null : {'kind': kind, 'to': toName, 'why': why + crossed};
   }
   return null;
 }
@@ -448,5 +465,16 @@ String? stuckCardText(MessageRow message, Strings t, {DateTime? now}) {
     if (s.hidden) t.stuckHidden,
     // 서버가 닫은 카드에는 고를 것이 없다.
     if (s.quota && s.ended == null) until == null ? t.stuckQuota : t.stuckQuotaUntil(planStallClock(until, now ?? DateTime.now())),
+  ].join('\n');
+}
+
+/// 7일 뒤 물음의 본문 — 서버 글은 한국어라 앱 언어로 적는다. 그런 카드가 아니면 `null`.
+String? deviceCardText(MessageRow m, Strings t) {
+  final c = m.meta['deviceWaitCard'];
+  if (c is! Map || c['days'] is! int) return null;
+  final call = c['callId'];
+  return [
+    t.deviceCardBody.replaceFirst('{n}', '${c['days']}'),
+    if (call is String && call.isNotEmpty) 'harkroom://message/$call',
   ].join('\n');
 }

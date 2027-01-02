@@ -184,7 +184,43 @@ fn read_in_box(dir: &str, a: &[&str]) -> ExecResult {
     }
 }
 
-/// 저장소의 설정 파일이 모두 보통 파일이거나 없는가. 모르면 false.
+/// 샌드박스에서 worktree 를 지우고, `branch` 가 있으면 그 브랜치가 `head` 일 때 함께 지운다.
+#[cfg(target_os = "linux")]
+pub(super) fn remove_in_box(
+    repo: &str,
+    path: &str,
+    branch: Option<&str>,
+    head: &str,
+) -> Result<(), String> {
+    use crate::sandbox::git::{self, GitError};
+    if let Err(e) = git::remove_worktree(Path::new(repo), Path::new(path)) {
+        if matches!(e, GitError::Partly) {
+            eprintln!("작업 폴더 청소: 일부만 지웠다 — {path}");
+        } else if e.cut_short() {
+            eprintln!(
+                "작업 폴더 청소: 지우다가 멈췄다({}). 일부는 지워졌을 수 있다 — {path}",
+                e.code()
+            );
+        }
+        return Err(format!("git worktree remove: {}", e.code()));
+    }
+    if let Some(b) = branch {
+        // 묶인(packed) 브랜치는 지우지 못하고 남는다.
+        match git::delete_branch(Path::new(repo), b, head) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("작업 폴더 청소: 브랜치 1개를 남긴다 — {repo}"),
+            Err(e) => eprintln!("작업 폴더 청소: 브랜치 1개를 남긴다({}) — {repo}", e.code()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn remove_in_box(_: &str, _: &str, _: Option<&str>, _: &str) -> Result<(), String> {
+    Err("no_box".into())
+}
+
+/// 저장소의 설정 파일이 모두 보통 파일이거나 링크이거나 없는가. 모르면 false.
 #[cfg(target_os = "linux")]
 fn config_is_plain(dir: &str) -> bool {
     crate::sandbox::git::find(Path::new(dir))
@@ -263,6 +299,13 @@ pub const SAFE_GIT_ARGS: [&str; 7] = [
     "log.showSignature=false",
 ];
 
+/// worktree 를 지우는 git 인자. 뒤에 경로를 붙인다. `--force` 없이: 변경이 있으면 git 이 거절한다.
+pub const REMOVE_WORKTREE: [&str; 4] =
+    ["-c", "status.showUntrackedFiles=all", "worktree", "remove"];
+
+/// ref 를 지우는 git 인자. 뒤에 ref 와 지금 값을 붙인다. 값이 다르면 git 이 거절한다.
+pub const DELETE_REF: [&str; 3] = ["update-ref", "--no-deref", "-d"];
+
 /// git 인자 — 앞에 `SAFE_GIT_ARGS` 를 붙인다. 청소기의 git 호출은 모두 이것을 쓴다.
 pub(super) fn git_args(a: &[&str]) -> Vec<String> {
     SAFE_GIT_ARGS
@@ -274,18 +317,13 @@ pub(super) fn git_args(a: &[&str]) -> Vec<String> {
 
 /// 저장소 설정에 `-c` 로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 worktree 는
 /// 「주인 확인 불가」로 보고 검사·지우기를 하지 않는다. 설정 읽기는 그 칸을 부르지 않는다.
-/// 샌드박스에서 읽을 때는 다른 파일을 부르는 칸(`include`·`includeIf`)도 세고, 설정 파일이 보통 파일이 아니어도 true 다.
+/// 샌드박스에서 읽을 때는 설정 파일이 보통 파일이나 링크가 아니어도 true 다. 안에 안 보이는 설정은 지우는 git 에도 안 보인다.
 pub fn has_runnable_git_config(deps: &ScanDeps, path: &str) -> bool {
     let boxed = (deps.boxed)();
     if boxed && !config_is_plain(path) {
         return true;
     }
-    let names = if boxed {
-        "^(filter|include|includeif)\\."
-    } else {
-        "^filter\\."
-    };
-    let r = deps.read_as(boxed, path, &["config", "--get-regexp", names]);
+    let r = deps.read_as(boxed, path, &["config", "--get-regexp", "^filter\\."]);
     r.code != 1
 }
 

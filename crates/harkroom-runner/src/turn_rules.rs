@@ -205,10 +205,23 @@ fn hook_entry(matcher: &str, command: String) -> Value {
     json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command, "timeout": 15 }] })
 }
 
-/// `commandHookSettings` — 「정확한 명령」 PreToolUse hook(Bash 에만).
+/// 막는 판정의 hook — 시한을 넘기거나 뜨지 못해도 그 도구를 막는다. `onFailure` 는 Claude Code 2.1.295 부터 읽는다.
+fn blocking_hook_entry(matcher: &str, command: String) -> Value {
+    let mut entry = hook_entry(matcher, command);
+    entry["hooks"][0]["onFailure"] = json!("block");
+    entry
+}
+
+/// 판정 hook 하나를 담은 `--settings`. 이 값은 작업 폴더·계정 설정의 같은 키를 이긴다.
+fn judge_settings(entry: Value) -> String {
+    json!({ "disableAllHooks": false, "hooks": { "PreToolUse": [entry] } }).to_string()
+}
+
+/// `commandHookSettings` — 「정확한 명령」 PreToolUse hook(Bash 에만). 허락만 더하는 hook 이라, 답하지 못하면 하네스의 평소
+/// 규칙으로 간다.
 pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesError> {
     let command = format!("{} hook pretool", quoted_operator(operator_bin)?);
-    Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
+    Ok(judge_settings(hook_entry("Bash", command)))
 }
 
 /// 앞부분만 승인한 셸 규칙(`Bash(…:*)`)이 있으면, 그것이 비밀 읽기까지 열지 않게 하는 PreToolUse hook. 하네스에서는 hook 의 거절이
@@ -233,9 +246,10 @@ pub fn secret_hook_settings<S: AsRef<str>>(
         encode_lane_hook_rules(&shell),
         if exact { " --exact" } else { "" }
     );
-    Ok(Some(
-        json!({ "hooks": { "PreToolUse": [hook_entry(LOOK_MATCHER, command)] } }).to_string(),
-    ))
+    Ok(Some(judge_settings(blocking_hook_entry(
+        LOOK_MATCHER,
+        command,
+    ))))
 }
 
 /// 되돌리기 어려운 명령의 hook 이 하는 일.
@@ -269,8 +283,8 @@ pub fn with_look_hook(
     let bin = quoted_operator(operator_bin)?;
     pre.push(match mode {
         LookHook::Record => json!({ "matcher": LOOK_MATCHER, "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
-        // 하네스가 시한으로 끊으면 막지 않고 넘어간다 — hook 은 그보다 먼저(10초) 스스로 막고 끝난다.
-        LookHook::Guard(checked) => hook_entry(
+        // hook 은 하네스의 시한보다 먼저(10초) 스스로 막고 끝난다.
+        LookHook::Guard(checked) => blocking_hook_entry(
             if checked.agents {
                 GUARD_MATCHER
             } else {
@@ -306,7 +320,7 @@ pub fn lane_hook_settings<S: AsRef<str>>(
         quoted_operator(operator_bin)?,
         encode_lane_hook_rules(allow_rules)
     );
-    Ok(json!({ "hooks": { "PreToolUse": [hook_entry("*", command)] } }).to_string())
+    Ok(judge_settings(blocking_hook_entry("*", command)))
 }
 
 /// `postToolHookEntry` — 턴 도중 새 글 hook. 음수는 0(TS: 안전 정수 아니면 0).

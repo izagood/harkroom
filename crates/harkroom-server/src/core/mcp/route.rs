@@ -421,10 +421,27 @@ pub async fn handle(
                 let guard = writes.leak.clone();
                 return super::settings::handle(st, guard, &me, tool, &args, op, c).await;
             }
+            if tool == super::switch_change::NAME {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::switch_change::handle(st, &me, &args, op, c).await;
+            }
+            if tool == super::harness_pass_ask::NAME {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::harness_pass_ask::handle(st, &me, &args, op, c).await;
+            }
             if tool == super::turn_credential::NAME {
                 let st = writes.post.as_ref()?;
                 let c = cause.as_deref().filter(|_| has_operator);
                 return super::turn_credential::answer(&pool, &st.write, &me, &args, c).await;
+            }
+            if tool == super::device_list::NAME {
+                let st = writes.post.as_ref()?;
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::device_list::answer(&st.write, &me, &args, c).await;
             }
             if tool == "news.told" {
                 let st = writes.post.as_ref()?;
@@ -622,7 +639,10 @@ fn lifecycle_reply(
     let tools_list =
         crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
     let tools_list = super::settings::tools_list(tools_list);
+    let tools_list = super::switch_change::tools_list(tools_list);
+    let tools_list = super::harness_pass_ask::tools_list(tools_list);
     let tools_list = super::turn_credential::tools_list(tools_list, pre.agent_id);
+    let tools_list = super::device_list::tools_list(tools_list, pre.agent_id);
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {

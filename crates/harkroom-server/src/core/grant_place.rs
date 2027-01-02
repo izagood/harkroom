@@ -1,6 +1,6 @@
 //! 파일의 코드를 실행하는 명령(`make`·`npm run` 등)의 7일 허가를 저장소와 그 안의 위치에 묶는다. 스위치를 따로 두지 않는다 — 명령 판정
 //! (`HARKROOM_JUDGE`)이 `on` 이면 함께 켜진다([`on`]). 칸 권한과 기본 키는 따로 확인한다([`prepare`]) — 켜졌는데 확인이 끝나지 않았으면
-//! ([`ready`]) 위치에 묶는 7일은 새로 주지도 않고 이미 준 것도 통하지 않는다. 1회와 이번 실행은 그대로다. 확인은 될 때까지 되풀이한다([`watch`]).
+//! ([`ready`]) 위치에 묶는 7일은 새로 주지도 않고 이미 준 것도 통하지 않는다. 명령 승인도 쓰지 않고, 위치를 적어야 하는 카드도 세우지 않는다. 확인은 될 때까지 되풀이한다([`watch`]).
 //!
 //! 켜면:
 //! - 위치는 오퍼레이터가 [`PLACE_HEADER`] 로 보낸 것만 쓴다([`from_headers`]). 도구 인자는 보지 않는다.
@@ -8,12 +8,16 @@
 //!   적힌 위치로 같은 판정을 다시 한다([`for_grant`]) — 재지 못한 것을 빈 값으로 저장하지 않는다.
 //! - 위치가 적힌 허가는 `account_grant` 한 곳에만 적는다. 위임장의 줄에는 위치 칸이 없다.
 //! - 위치가 적힌 줄은 턴에 싣는 규칙([`super::grant_key`] 의 읽기)에 들지 않는다. 명령을 실행하기 직전에 그 위치로 [`find`] 가 찾는다.
-//! - 위치 없이 이미 준 것은 [`leftover`] 가 정한다: 앞부분 꼴은 싣지 않고, 정확 꼴은 원래 기한과 켠 날부터 7일 가운데 빠른 쪽까지다.
+//! - 명령 카드에는 7일을 둘 수 없는 줄이어도 잰 위치를 적는다. 위치에 묶지 못한 도구 카드도 같다. 그 카드로 준 1회·이번 실행은 같은 위치에서만 통한다([`asked`]).
+//!   위치가 적히지 않은 카드의 것은 지금 위치도 모를 때만 통한다.
+//! - 위치 없이 이미 준 것은 [`leftover`] 가 정한다: 파일의 코드를 실행하는 명령의 앞부분 꼴은 싣지 않고, 정확 꼴은 원래 기한과 켠 날부터 7일
+//!   가운데 빠른 쪽까지다. 위치를 따지지 않는 명령도 지금 카드가 7일로 받지 않는 규칙이면 싣지 않는다.
 use super::approval_line::{self, NoWeek};
 use super::readiness::Gate;
 use harkroom_proto::command_line::Longest;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,6 +44,11 @@ pub fn ready() -> bool {
 
 /// 읽기 풀이 드는 칸.
 const READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("command_grant.id", "SELECT"),
+    ("command_grant.request_id", "SELECT"),
+    ("mandate_line.id", "SELECT"),
+    ("mandate_line.request_id", "SELECT"),
+    ("permission_request.id", "SELECT"),
     ("permission_request.repo", "SELECT"),
     ("permission_request.repo_path", "SELECT"),
     ("account_grant.id", "SELECT"),
@@ -542,6 +551,55 @@ pub async fn find(pool: &PgPool, a: Ask<'_>) -> sqlx::Result<Option<Found>> {
     Ok(row.map(|(id, expires_ms)| Found { id, expires_ms }))
 }
 
+/// 명령 승인과 위임장 줄 `$1` 마다 청한 요청에 적힌 위치. 요청 줄이 없으면 그 id 는 나오지 않는다.
+const ASKED_PLACE_SQL: &str = "select g.id::text, r.repo, r.repo_path from ( \
+       select id, request_id from command_grant where id = any($1::uuid[]) \
+       union all select id, request_id from mandate_line where id = any($1::uuid[])) g join permission_request r on r.id = g.request_id";
+
+/// 청한 위치와 지금 위치를 견준 것.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// 같은 위치다. 둘 다 위치를 모르는 것도 같다.
+    Here,
+    /// 청한 위치가 적혀 있고, 지금 위치가 다르거나 지금 위치를 모른다.
+    Elsewhere,
+    /// 지금 위치는 아는데 청한 위치가 적혀 있지 않다.
+    Unmarked,
+}
+
+fn asked_as(asked: (Option<&str>, Option<&str>), now: Option<&Place>) -> Asked {
+    if asked == (now.map(Place::repo), now.map(Place::path)) {
+        Asked::Here
+    } else if asked == (None, None) {
+        Asked::Unmarked
+    } else {
+        Asked::Elsewhere
+    }
+}
+
+/// 명령 승인과 위임장 줄들을 청한 위치로 가른다. 청한 요청이 없는 것과 그 밖의 id(7일 허가)는 답에 없다 — 부르는 쪽은 여기 있는 것 가운데
+/// 써도 되는 것을 고른다. 요청의 위치는 카드를 세울 때 한 번만 적히므로 승인을 쓰기 전에 한 번 보면 된다. [`ready`] 일 때만 부른다.
+pub async fn asked(
+    read: &PgPool,
+    ids: &[&str],
+    place: Option<&Place>,
+) -> sqlx::Result<HashMap<String, Asked>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(ASKED_PLACE_SQL)
+        .bind(ids)
+        .fetch_all(read)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, repo, path)| {
+            let asked = asked_as((repo.as_deref(), path.as_deref()), place);
+            (id, asked)
+        })
+        .collect())
+}
+
 // ───────────────────────── 위치 없이 이미 준 것 ─────────────────────────
 
 /// 위치 없이 준 허가를 켠 뒤에 어떻게 하는가.
@@ -555,14 +613,24 @@ pub enum Leftover {
     Close,
 }
 
+/// 어느 폴더에서나 같은 일을 하는 명령인가. `body` 는 규칙의 괄호 안이다.
+fn placeless(body: &str) -> bool {
+    approval_line::longest(body.strip_suffix(":*").unwrap_or(body)) == Longest::SevenDays
+}
+
 /// `rule` 은 정규 도구 규칙.
 pub fn leftover(rule: &str) -> Leftover {
     let Some(body) = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) else {
         return Leftover::Keep;
     };
     let prefix = body.strip_suffix(":*");
-    if approval_line::longest(prefix.unwrap_or(body)) == Longest::SevenDays {
-        Leftover::Keep
+    if placeless(body) {
+        // 켜기 전에는 더 넓은 규칙도 받았다 — 지금 카드와 같은 기준으로 다시 본다.
+        if approval_line::tool_rule_ok(rule) {
+            Leftover::Keep
+        } else {
+            Leftover::Close
+        }
     } else if prefix.is_some() {
         Leftover::Close
     } else {
@@ -633,10 +701,16 @@ fn row_state(on: bool, ready: bool, rule: &str, repo: &str, path: &str) -> Place
             PlaceState::Closed
         };
     }
-    match leftover(rule) {
-        Leftover::Keep => PlaceState::None,
-        left if stands_as(on, ready, left) => PlaceState::Anywhere,
-        _ => PlaceState::Closed,
+    let left = leftover(rule);
+    let free = left == Leftover::Keep
+        || rule
+            .strip_prefix("Bash(")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(placeless);
+    match stands_as(on, ready, left) {
+        false => PlaceState::Closed,
+        true if free => PlaceState::None,
+        true => PlaceState::Anywhere,
     }
 }
 
@@ -821,6 +895,9 @@ mod tests {
             ("Bash(npm run:*)", no, Anywhere, Closed, Closed),
             ("Bash(git status:*)", no, None, None, None),
             ("mcp__a__b", no, None, None, None),
+            // 위치를 따지지 않지만 지금 카드가 받지 않는 규칙 — 꺼져 있으면 전과 같다.
+            ("Bash(kubectl get pods:*)", no, None, Closed, Closed),
+            ("Bash(kubectl get pods)", no, None, None, None),
             // 위치가 적혔어도 찾지 않는 줄.
             ("Bash(make -C x a)", at, Closed, Closed, Closed),
             ("Bash(git status)", at, Closed, Closed, Closed),
@@ -961,8 +1038,24 @@ mod tests {
     fn what_happens_to_rules_given_without_a_place() {
         for (r, want) in [
             ("Bash(git status:*)", Leftover::Keep),
-            ("Bash(kubectl get:*)", Leftover::Keep),
+            ("Bash(git log --oneline)", Leftover::Keep),
+            ("Bash(kubectl get pods)", Leftover::Keep),
+            ("Bash(kubectl --context c get pods)", Leftover::Keep),
+            ("Bash(kubectl -n web exec p --:*)", Leftover::Keep),
+            ("Bash(helm list)", Leftover::Keep),
+            ("Bash(docker exec web:*)", Leftover::Keep),
             ("mcp__a__b", Leftover::Keep),
+            ("Bash(kubectl get:*)", Leftover::Close),
+            ("Bash(kubectl get pods:*)", Leftover::Close),
+            ("Bash(kubectl apply:*)", Leftover::Close),
+            ("Bash(kubectl apply -f /w/x.yaml)", Leftover::Close),
+            (
+                "Bash(kubectl --kubeconfig /k --context c get pods)",
+                Leftover::Close,
+            ),
+            ("Bash(helm list:*)", Leftover::Close),
+            ("Bash(helm upgrade x /w/chart)", Leftover::Close),
+            ("Bash(docker exec:*)", Leftover::Close),
             ("Bash(make test)", Leftover::Cap),
             ("Bash(make -C x test)", Leftover::Cap),
             ("Bash(./x.sh a)", Leftover::Cap),
@@ -982,6 +1075,26 @@ mod tests {
             let s = swap(find_sql(by), how);
             assert!(s.contains("repo = $3 and repo_path = $4"));
             assert_eq!(s.contains("principal_id = $6::uuid"), by);
+        }
+    }
+
+    #[test]
+    fn asked_places_are_compared() {
+        let web = Place::new("acme/app", "web");
+        let asked = |r, p, now: &Option<Place>| asked_as((r, p), now.as_ref());
+        let app = Some("acme/app");
+        assert_eq!(asked(app, Some("web"), &web), Asked::Here);
+        assert_eq!(asked(None, None, &None), Asked::Here);
+        assert_eq!(asked(None, None, &web), Asked::Unmarked);
+        for (r, p) in [
+            (app, Some("api")),
+            (app, Some(".")),
+            (Some("acme/other"), Some("web")),
+            (None, Some("web")),
+            (app, None),
+        ] {
+            assert_eq!(asked(r, p, &web), Asked::Elsewhere, "{r:?} {p:?}");
+            assert_eq!(asked(r, p, &None), Asked::Elsewhere, "{r:?} {p:?}");
         }
     }
 

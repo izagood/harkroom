@@ -105,6 +105,8 @@ origins! {
     PrWatch = "pr_watch",
     /// 머지 큐 감시가 끝나 같이 깨운 위임자(감시를 건 쪽이 아니다).
     PrWatchLead = "pr_watch_lead",
+    /// 꺼져 있던 기기가 켜져 시작하는 부름([`super::device_wait`]). 일은 처음 부름의 것이다.
+    DeviceWait = "device_wait",
 }
 
 /// 깨움 사유(`inbox.reason`·`wake.reason`) 전부와, 그 사유로 올 수 있는 출처. `inbox_reason_check` 와 같은 목록이어야 한다.
@@ -172,6 +174,7 @@ pub const REASONS: &[(&str, &[WakeOrigin])] = {
                 SwitchTrial,
                 PrWatch,
                 PrWatchLead,
+                DeviceWait,
             ],
         ),
         ("ask_answered", &[AskAnswered, AskStep]),
@@ -900,7 +903,7 @@ pub const BUNDLE_SQL: &str = concat!(
 );
 
 /// 스레드 `$2` 에서 에이전트 `$1` 을 깨운 글이나 카드 답에 사람 `$who` 가 아닌 사람의 것이 있거나, 다른 사람이 시킨 일로 깬 적이 있나. 일을
-/// 남기지 않는 글(고친 글·예약 글 등)도 세도록 취소된 깨움까지 본다.
+/// 남기지 않는 글(고친 글·예약 글 등)도 세도록 취소된 깨움까지 본다. 에이전트 이름으로 나간 자동화 글은 그 자동화의 주인이 쓴 것으로 센다.
 macro_rules! others_woke {
     ($who:literal) => {
         concat!(
@@ -913,6 +916,9 @@ macro_rules! others_woke {
                and ((a.kind is distinct from 'agent' and t.author_id <> ",
             $who,
             ") \
+                 or (a.kind = 'agent' and t.meta ? 'automation' and t.meta->'automation'->>'ownerId' is distinct from (",
+            $who,
+            ")::text) \
                  or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> (",
             $who,
             ")::text) \
@@ -983,7 +989,7 @@ macro_rules! taken_back {
                         where c.thread_root_id = $1::uuid and c.author_id = p.assignee_account_id and c.deleted_at is null \
                           and c.meta->>'kind' = 'ask' and c.meta->'ask'->>'answeredBy' = p.requester_account_id::text \
                           and c.meta->'ask'->>'answeredVia' is null and c.meta->'ask'->>'mirrorOf' is null \
-                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard']) \
+                          and not (c.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard', 'deviceWaitCard']) \
                           and not exists (select 1 from permission_request q where q.card_message_id = c.id) \
                           and (c.meta->'ask'->>'answeredAt')::timestamptz \
                               > greatest(b.canceled_at, coalesce(bi.closed_at, b.canceled_at)))))"
@@ -1096,6 +1102,19 @@ pub const CANCEL_WORK_SQL: &str = "update auth_work k \
 ///
 /// 「이 일이 살아 있나」를 묻는 다른 문장([`ABOVE_WORK_SQL`]·[`ABOVE_CALL_SQL`])도 이것을 그대로 쓴다.
 pub const CANCELED_SQL: &str = state!();
+
+/// 일이 멈췄나([`CANCELED_SQL`]) — `true`·`false`, 모르면 `None`.
+pub(super) async fn stopped(conn: &mut PgConnection, work: &str) -> Option<String> {
+    read(conn, "stopped", CANCELED_SQL, &[work]).await
+}
+
+/// 기다리던 부름의 깨움 — 기다림에 적어 둔 일을 잇는다.
+pub(super) fn waited(work: &str) -> Stamp {
+    Stamp {
+        origin: WakeOrigin::DeviceWait,
+        work: Some(work.to_owned()),
+    }
+}
 
 /// 저장점 안에서 일 하나를 읽는다. 꺼져 있거나 실패하면 `None`(실패는 로그 한 줄).
 pub(super) async fn read(

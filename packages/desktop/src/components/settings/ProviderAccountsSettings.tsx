@@ -16,7 +16,7 @@ import type { ExecCredentialRow } from '../../lib/api';
 import { hasClaudeAccountsSurface, newClaudeAccountId } from '../../lib/claudeAccounts';
 import { errorText } from '../../lib/errorText';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
-import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, type HarnessSpec } from '../../lib/harnessAccounts';
+import { FALLBACK_HARNESSES, hasHarnessAccountsSurface, listHarnesses, oneAccountHarness, type HarnessSpec } from '../../lib/harnessAccounts';
 import { shellQuote } from '../../lib/operatorRegisterCommand';
 import { useActiveStore } from '../../state/communities';
 import { getController } from '../../state/controller';
@@ -24,8 +24,9 @@ import { Menu } from '../Menu';
 import { HarnessAccountsSection, type AccountsPage, type AccountsSummary } from './ClaudeAccountsSettings';
 import { useNames } from './accountNames';
 import { DeviceLogins, SideBand, SidePanel, SideTag, sideLines } from './AccountSide';
-import { AddKeyPanel, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded } from './ConnectionKeys';
+import { AddKeyPanel, KeyLines, keyTitles, NoDeviceNote, useExecKeys, type KeyAdded, type Service } from './ConnectionKeys';
 import { CopyButton } from './DevicesSettings';
+import { GrokCliRow, GrokNoLoginNote, grokBlocked, grokLoginNote, useGrokCli } from './GrokCli';
 import { OpenCodeAccountsCard } from './ProviderInfoCards';
 import { Button, SettingsPage } from './primitives';
 import { ConfirmBand, EmptyBox, LoadError, Mark, RowActions, RowNote, SettingRow, Skeleton, Tag } from './rows';
@@ -45,7 +46,7 @@ const REMOTE_LOGIN_HARNESS = 'claude-code';
 const KEYS = 'key';
 const LOCAL = 'local';
 
-type Panel = { kind: 'login' } | { kind: 'key'; central: boolean } | { kind: 'device'; pool?: string } | { kind: 'sides' } | null;
+type Panel = { kind: 'login' } | { kind: 'key'; central: boolean; service?: Service } | { kind: 'device'; pool?: string } | { kind: 'sides' } | null;
 
 export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpenAgent?: (agentId: string) => void; /** 설정 › 실행 기기를 연다. */ onOpenDevices?: () => void } = {}) {
   const t = useT();
@@ -190,7 +191,7 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
 
   const canKeys = keys.kind === 'ready' || keys.kind === 'old';
   const items = [
-    ...(local ? [{ label: t('aiConn.add.login'), detail: t('aiConn.add.loginNote'), onSelect: () => open({ kind: 'login' }) }] : []),
+    ...(local ? [{ label: t('aiConn.add.login'), detail: t(harnesses.some((h) => h.harness === 'grok') ? 'aiConn.add.loginNoteGrok' : 'aiConn.add.loginNote'), onSelect: () => open({ kind: 'login' }) }] : []),
     ...(canKeys ? [{ label: t('aiConn.add.key'), detail: t('aiConn.add.keyNote'), onSelect: () => open({ kind: 'key', central: keys.kind === 'ready' }) }] : []),
     { label: t('aiConn.add.device'), detail: t('aiConn.add.deviceNote'), onSelect: () => open({ kind: 'device' }) },
   ];
@@ -217,11 +218,12 @@ export function ProviderAccountsSettings({ onOpenAgent, onOpenDevices }: { onOpe
     )}>
       {panel?.kind === 'login' && (
         <LoginChooser harnesses={harnesses} sums={sums} onClose={() => setPanel(null)}
+          onKey={canKeys ? () => open({ kind: 'key', central: keys.kind === 'ready', service: 'xai' }) : undefined}
           onStart={(harness, pool, create) => { setRequest((cur) => ({ harness, pool, create, n: (cur?.n ?? 0) + 1 })); setFilter(null); setPanel(null); }} />
       )}
       {/* 넣던 중 목록 읽기가 실패해도 칸은 남긴다 — 저장됐는지 모른다는 말이 여기 서 있다. */}
       {panel?.kind === 'key' && (canKeys || keys.kind === 'error') && (
-        <AddKeyPanel central={panel.central} onClose={() => setPanel(null)} onUnsure={() => void reloadKeys()}
+        <AddKeyPanel central={panel.central} initial={panel.service} onClose={() => setPanel(null)} onUnsure={() => void reloadKeys()}
           // 거르던 중이면 풀어 새 키가 보이게 한다.
           onAdded={(done) => { setPanel(null); setAdded(done); setFilter(null); void reloadKeys(); }} />
       )}
@@ -338,9 +340,17 @@ function Line({ label, htmlFor, note, children }: { label: string; htmlFor: stri
   );
 }
 
+/** `grok`, 있으면 `grok-2`… — 아직 안 쓰는 첫 이름. */
+function freeName(base: string, taken: readonly string[]): string {
+  for (let n = 1; ; n += 1) {
+    const name = n === 1 ? base : `${base}-${n}`;
+    if (!taken.includes(name)) return name;
+  }
+}
+
 /** 어느 서비스의 어느 연결에 넣을지. 고른 뒤의 로그인은 그 묶음이 한다. */
-function LoginChooser({ harnesses, sums, onStart, onClose }: {
-  harnesses: readonly HarnessSpec[]; sums: Record<string, AccountsSummary>; onStart(harness: string, pool: string, create: boolean): void; onClose(): void;
+function LoginChooser({ harnesses, sums, onKey, onStart, onClose }: {
+  harnesses: readonly HarnessSpec[]; sums: Record<string, AccountsSummary>; /** 구독 대신 키를 넣으러 간다. 키를 다룰 수 없으면 없다. */ onKey?(): void; onStart(harness: string, pool: string, create: boolean): void; onClose(): void;
 }) {
   const t = useT();
   const id = useId();
@@ -348,11 +358,15 @@ function LoginChooser({ harnesses, sums, onStart, onClose }: {
   const pools = sums[harness]?.pools ?? null;
   const named = (pools ?? []).filter((p) => p !== '');
   const [picked, setPicked] = useState<string | null>(null);
-  const [name, setName] = useState('');
+  const [typed, setName] = useState<string | null>(null);
+  // 연결 하나에 계정 하나인 서비스는 늘 새 연결이다 — 넣을 연결을 고르지 않고 이름을 지어 준다.
+  const one = oneAccountHarness(harnesses.find((h) => h.harness === harness)!);
+  const grok = useGrokCli(harness === 'grok');
   const pool = picked !== null && named.includes(picked) ? picked : named[0] ?? '';
-  const isNew = picked === '' || named.length === 0;
+  const isNew = one || picked === '' || named.length === 0;
+  const name = typed ?? (one ? freeName(harness, named) : '');
   const taken = named.includes(name);
-  const ok = pools !== null && (isNew ? CLAUDE_POOL_NAME_PATTERN.test(name) && !taken : pool !== '');
+  const ok = pools !== null && (isNew ? CLAUDE_POOL_NAME_PATTERN.test(name) && !taken : pool !== '') && !(harness === 'grok' && grokBlocked(grok));
   return (
     <PanelBox title={t('aiConn.add.login')} testId="ai-login-chooser" onClose={onClose}
       onSubmit={() => { if (ok) onStart(harness, isNew ? name : pool, isNew); }}
@@ -360,20 +374,22 @@ function LoginChooser({ harnesses, sums, onStart, onClose }: {
         <Button onClick={onClose}>{t('claudeAccounts.cancel')}</Button>
         <Button type="submit" variant="solid" disabled={!ok}>{t('aiConn.startLogin')}</Button>
       </>}>
-      <Line label={t('aiKeys.service')} htmlFor={`${id}-s`}>
-        <select id={`${id}-s`} className={field} value={harness} onChange={(e) => { setHarness(e.target.value); setPicked(null); }}>
+      <Line label={t('aiKeys.service')} htmlFor={`${id}-s`}
+        note={harness === 'grok' && onKey && <>{t('grok.orKey')} <button type="button" data-testid="grok-use-key" className="rounded-row text-link hover:underline" onClick={onKey}>{t('aiConn.add.key')}</button></>}>
+        <select id={`${id}-s`} className={field} value={harness} onChange={(e) => { setHarness(e.target.value); setPicked(null); setName(null); }}>
           {harnesses.map((h) => <option key={h.harness} value={h.harness}>{serviceName(h.runnerHarness)}</option>)}
         </select>
       </Line>
-      <Line label={t('aiConn.intoPool')} htmlFor={`${id}-p`} note={t('aiConn.intoPoolNote')}>
+      {harness === 'grok' && (grokLoginNote(grok) ? <GrokNoLoginNote /> : <GrokCliRow cli={grok} />)}
+      {!one && <Line label={t('aiConn.intoPool')} htmlFor={`${id}-p`} note={t('aiConn.intoPoolNote')}>
         <select id={`${id}-p`} className={field} value={isNew ? '' : pool} disabled={pools === null} onChange={(e) => setPicked(e.target.value)}>
           {named.map((p) => <option key={p} value={p}>{p}</option>)}
           <option value="">{t(pools === null ? 'aiConn.loadingPools' : 'aiConn.newPool')}</option>
         </select>
-      </Line>
+      </Line>}
       {isNew && pools !== null && (
-        <Line label={t('aiConn.newPoolName')} htmlFor={`${id}-n`}
-          note={taken ? <span className="text-danger">{t('aiConn.poolTaken')}</span> : t('claudeAccounts.nameHint')}>
+        <Line label={t(one ? 'aiConn.device.pool' : 'aiConn.newPoolName')} htmlFor={`${id}-n`}
+          note={taken ? <span className="text-danger">{t('aiConn.poolTaken')}</span> : one && CLAUDE_POOL_NAME_PATTERN.test(name) ? t('grok.oneAccount') : t('claudeAccounts.nameHint')}>
           <input id={`${id}-n`} className={field} value={name} placeholder="work" autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)} />
         </Line>
       )}

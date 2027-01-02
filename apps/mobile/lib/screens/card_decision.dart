@@ -100,6 +100,8 @@ mixin CardDecisionState<T extends StatefulWidget> on State<T> {
       return const CardDecisionView();
     }
     final check = app.decideCheckFor(agentId, channelId, requestId: requestId);
+    // 다시 읽지 못했다고 적은 뒤 새 답이 왔다(앱으로 돌아옴·카드 바뀜) — 단추가 돌아왔으니 그 줄도 지운다.
+    if ((refused?.unread ?? false) && app.decideFresh(agentId, channelId, requestId: requestId)) refused = null;
     final card = isOwner ? null : check?.card;
     final load = check != null || isOwner || requestId == null ? null : app.decideLoadFor(agentId, channelId, requestId: requestId);
     _asked = requestId == null || isOwner

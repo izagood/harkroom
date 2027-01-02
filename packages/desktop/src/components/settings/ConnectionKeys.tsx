@@ -20,7 +20,9 @@ import { getController } from '../../state/controller';
 import { useNames } from './accountNames';
 import { effortOk, FetchModels, LineModelFields, useKeyModels } from './LineModel';
 import { EditExecKeyForm } from './EditExecKeyForm';
-import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, EXEC_KEY_PROVIDERS, KeyInput, keyAddFailed, keyFailReason, providerLabel, providersFor } from './ExecKeyForms';
+import { useExtraHarnesses } from '../../lib/extraHarnesses';
+import { GrokCliRow, useGrokCli } from './GrokCli';
+import { BadMark, CUSTOM_KEY_HARNESSES, customUrlOk, EnvNote, KeyInput, keyAddFailed, keyFailReason, openProviders, providerLabel, providersFor } from './ExecKeyForms';
 import { DeletedKeys, KeyUsageCard, KeyUsageFoot, KeyUsageHead } from './KeyUsage';
 import { Menu } from '../Menu';
 import { Button } from './primitives';
@@ -57,7 +59,7 @@ export function useExecKeys(): { state: KeysState; reload(): Promise<void>; /** 
 
 /** 줄 이름 — 회사 키는 회사 이름, 직접 정한 주소는 그 호스트. */
 export function keyTitle(k: Pick<ExecKeyRow, 'provider' | 'baseUrl' | 'name'>, t: Translate): string {
-  if (k.provider === 'anthropic' || k.provider === 'openai') return t('aiKeys.titleProvider', { provider: providerLabel(k.provider, t) });
+  if (k.provider === 'anthropic' || k.provider === 'openai' || k.provider === 'xai') return t('aiKeys.titleProvider', { provider: providerLabel(k.provider, t) });
   try { return t('aiKeys.titleHost', { host: new URL(k.baseUrl).host }); } catch { return k.name; }
 }
 
@@ -203,19 +205,21 @@ function FormRow({ label, htmlFor, children }: { label: string; htmlFor?: string
   );
 }
 
-type Service = 'anthropic' | 'openai' | 'custom';
+export type Service = 'anthropic' | 'openai' | 'xai' | 'custom';
 
 /** 넣은 결과 — 부모가 목록 위에 한 줄로 세운다. */
 export interface KeyAdded { title: string; agents: number; suspended: number; agentId?: string; /** 줬지만 쓸 기기가 안 적힌 에이전트 */ noDevice?: string[]; /** 모델을 적지 못한 에이전트 이름. */ modelMissed?: string }
 
-export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: boolean; onClose(): void; /** 저장됐는지 모른다 — 목록을 다시 읽어 보게 한다. */ onUnsure(): void; onAdded(done: KeyAdded): void }) {
+export function AddKeyPanel({ central, initial = 'anthropic', onClose, onUnsure, onAdded }: { central: boolean; /** 열 때 골라 둘 서비스. */ initial?: Service; onClose(): void; /** 저장됐는지 모른다 — 목록을 다시 읽어 보게 한다. */ onUnsure(): void; onAdded(done: KeyAdded): void }) {
   const t = useT();
   const nameOf = useNames();
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const meId = useActiveStore((s) => s.me?.id);
   const device = useKeyDevice();
   const canChoose = useKeyDeviceChoice();
-  const [service, setService] = useState<Service>('anthropic');
+  const [service, setService] = useState<Service>(initial);
+  const extraOn = useExtraHarnesses();
+  const grok = useGrokCli(service === 'xai');
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
   const [envText, setEnvText] = useState('');
@@ -311,12 +315,14 @@ export function AddKeyPanel({ central, onClose, onUnsure, onAdded }: { central: 
           // 가려진 칸이라 앞 서비스의 키가 남은 줄 모른다 — 다른 회사로 보내지 않게 비운다.
           setValue(''); }}
           options={[
-            ...EXEC_KEY_PROVIDERS.map((p) => ({ value: p.id as Service, label: providerLabel(p.id, t) })),
+            ...openProviders(extraOn).map((p) => ({ value: p.id as Service, label: providerLabel(p.id, t) })),
             // 직접 정한 주소는 관리자만 — 서버도 거절한다. 못 고르는 단추를 두지 않고 아래에 말로 적는다.
             ...(isAdmin ? [{ value: 'custom' as Service, label: t('aiKeys.custom') }] : []),
           ]} />
         <p className="mt-1.5 text-meta text-fg-muted">{t(custom ? 'aiKeys.customNote' : isAdmin ? 'aiKeys.serviceNote' : 'aiKeys.serviceNoteMember')}</p>
+        {service === 'xai' && <p className="mt-1 text-meta text-fg-muted">{t('grok.keyNote')}</p>}
       </FormRow>
+      {service === 'xai' && <GrokCliRow cli={grok} quiet />}
       {custom && (
         <>
           <FormRow label={t('execKey.custom.baseUrl')} htmlFor="ai-key-url">
