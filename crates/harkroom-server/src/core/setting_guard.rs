@@ -52,7 +52,7 @@ fn is_setting(method: &Method, path: &str, me: &str) -> bool {
         ["skills", "usage"] => false,
         [
             "automations" | "skills" | "exec" | "teams" | "settings" | "mcp-servers"
-            | "handle-groups" | "device-lines",
+            | "handle-groups" | "device-lines" | "external-agents",
             ..,
         ] => true,
         _ => false,
@@ -107,6 +107,14 @@ mod tests {
         "POST /channels/{id}/teams/{teamId}/add",
         "POST /device-lines/{messageId}/start",
         "POST /device-lines/{messageId}/stop",
+        "POST /external-agents",
+        "DELETE /external-agents/{id}/channel",
+        "PUT /external-agents/{id}/channel",
+        "POST /external-agents/{id}/off",
+        "POST /external-agents/{id}/on",
+        "POST /external-agents/{id}/tokens",
+        "DELETE /external-agents/{id}/tokens/{tokenId}",
+        "PUT /external-agents/{id}/webhook",
         "PUT /exec/agents/{agentId}/credential-preference",
         "PUT /exec/agents/{agentId}/credential-tiers",
         "PUT /exec/agents/{agentId}/device",

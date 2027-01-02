@@ -185,6 +185,8 @@ pub(super) async fn delete_in(
     let Some(handle) = handle else {
         return Ok(None);
     };
+    // 외부 실행 에이전트면 봇·허용 줄을 계정 줄보다 먼저 잠그고 토큰·웹훅 값·허용을 거둔다 — 답 쓰기가 봇 → 계정 순서로 잠근다.
+    super::external_admin::close_on_delete(&mut *tx, id).await?;
     let pics: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "select avatar_attachment_id::text, avatar_source_attachment_id::text from account \
           where id = $1::uuid for update",

@@ -404,6 +404,7 @@ TESTS=(
   wake
   outbox_listener
   retention
+  external_admin
   mandate_idle
   permission_expire
   bg
