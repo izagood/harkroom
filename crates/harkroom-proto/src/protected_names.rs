@@ -50,6 +50,15 @@ pub fn is_protected(name: &str) -> bool {
     PROTECTED_NAMES.contains(&name.to_lowercase().as_str())
 }
 
+/// 저장소의 git 폴더(워크트리에서는 파일). 작업 폴더는 저장소일 수 있어 [`PROTECTED_NAMES`] 에는 넣지 않는다.
+const GIT_DIR: &str = ".git";
+
+/// 파일 도구로 쓰지 않는 경로인가. 작업 폴더 기준 경로를 받고, 어느 깊이에 있는 이름이든 본다.
+pub fn is_protected_path(path: &str) -> bool {
+    path.split('/')
+        .any(|name| is_protected(name) || name.eq_ignore_ascii_case(GIT_DIR))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,5 +71,21 @@ mod tests {
             .collect();
         assert_eq!(lower, PROTECTED_NAMES);
         assert!(is_protected("Agents.MD") && !is_protected("README.md"));
+    }
+
+    #[test]
+    fn a_path_is_protected_by_any_of_its_names() {
+        for (name, _) in PROTECTED_LITERALS {
+            for path in [name.to_string(), format!("a/{name}"), format!("{name}/b/c")] {
+                assert!(is_protected_path(&path), "{path}");
+                assert!(is_protected_path(&path.to_uppercase()), "{path}");
+            }
+        }
+        for path in [".git", "a/.git/config", ".GIT/x"] {
+            assert!(is_protected_path(path), "{path}");
+        }
+        for path in ["", "a/b", ".gitignore", ".github/x", "git/x", "claude/x"] {
+            assert!(!is_protected_path(path), "{path}");
+        }
     }
 }

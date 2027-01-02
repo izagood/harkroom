@@ -1127,6 +1127,38 @@ fn prepare_moves_a_settings_folder_or_does_not_start() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_start_when_a_settings_file_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world("settings-stay");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    let person = w.root.join("person");
+    let dot = person.join(".claude");
+    std::fs::create_dir_all(dot.join("skills")).unwrap();
+    std::fs::write(dot.join("settings.json"), "{}").unwrap();
+    p.new_workspace_dir = person.to_string_lossy().into_owned();
+    p.list_skills = Some(Box::new(|| Ok(vec![])));
+    let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(dot.join("probe"), "").is_ok() {
+        return; // 뿌리 계정은 권한에 막히지 않는다.
+    }
+    let ran = p.prepare(&target(), None, true, "t-1");
+    mode(0o755);
+    let Err(e) = ran else {
+        panic!("띄우지 않는다");
+    };
+    assert!(
+        e.message.contains("지우지 못해") || e.message.contains("디스크가 가득 차"),
+        "{}",
+        e.message
+    );
+    assert!(dot.join("settings.json").is_file());
+}
+
 /// lane 판 경고는 그 멘션의 채널·스레드 앵커로 진행 줄 하나가 된다(정본 `harkroom.progress(channelId, notice.slice(0,
 /// BODY_LIMIT), anchor)`). 올리기가 실패해도 던지지 않는다 — 턴은 간다. 길이 없으면 아무것도 하지 않는다.
 #[test]

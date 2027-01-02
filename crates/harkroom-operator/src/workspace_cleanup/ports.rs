@@ -9,8 +9,8 @@
 //! - 스레드 폴더·세션 기록은 오퍼레이터가 지우지 않는다(TS 는 `rm -rf`). 러너에게 맡기는 것은 서비스(`service.rs`)다.
 //! - 브랜치 지우기·`merge-base` 에 넘기는 sha 는 40자 16진수만, 브랜치 이름은 `-` 로 시작하지 않는 것만 받는다.
 use super::scan::{
-    BOX_FAILED, ScanDeps, candidate_path_ok, git_env, has_runnable_git_config, is_within,
-    repo_of_worktree,
+    BOX_FAILED, DELETE_REF, REMOVE_WORKTREE, ScanDeps, candidate_path_ok, git_env,
+    has_runnable_git_config, is_within, repo_of_worktree,
 };
 use super::{
     BlockReason, CleanupItem, CleanupKind, CleanupPorts, normalize_cleanup_path,
@@ -46,7 +46,7 @@ pub struct GitPorts {
 }
 
 impl GitPorts {
-    /// 지우는 호출. 읽기는 [`ScanDeps::read`] 다.
+    /// 샌드박스를 쓰지 않는 기기에서 지우는 호출. 읽기는 [`ScanDeps::read`] 다.
     fn git(&self, a: &[&str]) -> crate::local_merge::ExecResult {
         (self.deps.exec)(
             &self.deps.git_path,
@@ -191,8 +191,15 @@ impl CleanupPorts for GitPorts {
             eprintln!("작업 폴더 청소: 지우지 않는다({why}) — {}", item.path);
             return Err(why);
         }
-        // --force 없이: 변경이 있으면 git 이 거절한다.
-        let r = self.git(&["-C", repo, "worktree", "remove", &item.path]);
+        // 브랜치는 끝이 검사한 커밋 그대로일 때만 지운다(`update-ref -d <ref> <old>` 는 값이 다르면 거절한다).
+        let branch = item
+            .branch
+            .as_deref()
+            .filter(|b| branch_ok(b) && sha_ok(head));
+        if (self.deps.boxed)() {
+            return super::scan::remove_in_box(repo, &item.path, branch, head);
+        }
+        let r = self.git(&[&["-C", repo], &REMOVE_WORKTREE[..], &[&item.path]].concat());
         if r.code != 0 {
             let e = r.stderr.trim();
             return Err(if e.is_empty() {
@@ -201,12 +208,9 @@ impl CleanupPorts for GitPorts {
                 e.to_string()
             });
         }
-        // 브랜치는 끝이 검사한 커밋 그대로일 때만 지운다(`update-ref -d <ref> <old>` 는 값이 다르면 거절한다).
-        if let Some(b) = item.branch.as_deref().filter(|b| branch_ok(b))
-            && sha_ok(head)
-        {
+        if let Some(b) = branch {
             let r = format!("refs/heads/{b}");
-            let _ = self.git(&["-C", repo, "update-ref", "-d", &r, head]);
+            let _ = self.git(&[&["-C", repo], &DELETE_REF[..], &[&r, head]].concat());
         }
         Ok(())
     }

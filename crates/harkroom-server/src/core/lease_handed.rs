@@ -86,7 +86,7 @@ pub async fn of_turn(read: &PgPool, agent: &str, cause: &str, operator: &str) ->
 }
 
 /// 넘겨받은 턴이 이 명령에 쓸 수 있는 1회 승인의 기한(epoch ms). 쓰는 것은 `match` 가 한다. `at` 이
-/// 있으면 다른 위치에서 청한 승인은 뺀다(안쪽이 `None` 이면 지금 위치를 모른다).
+/// 있으면 그 위치에서 청한 승인만 본다(안쪽이 `None` 이면 지금 위치를 모른다).
 #[allow(clippy::too_many_arguments)]
 pub async fn live_once(
     read: &PgPool,
@@ -114,14 +114,14 @@ pub async fn live_once(
     .fetch_all(read)
     .await
     .ok()?;
-    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    let away = match at {
-        Some(p) => super::grant_place::asked_elsewhere(read, &ids, p)
-            .await
-            .ok()?,
-        None => Vec::new(),
+    let Some(place) = at else {
+        return rows.first().map(|r| r.1);
     };
-    rows.iter().find(|r| !away.contains(&r.0)).map(|r| r.1)
+    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let asked = super::grant_place::asked(read, &ids, place).await.ok()?;
+    rows.iter()
+        .find(|r| asked.get(&r.0) == Some(&super::grant_place::Asked::Here))
+        .map(|r| r.1)
 }
 
 /// 앞 기기가 세운 기다리는 카드를 이 턴으로 옮겨 묶는다. 옮겼으면 참.

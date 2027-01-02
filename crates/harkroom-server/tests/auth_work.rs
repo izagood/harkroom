@@ -8597,27 +8597,24 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     harkroom_server::core::switches::reload(&x.pool)
         .await
         .unwrap();
-    // 켰는데 아직 확인하지 못했다 — 위치에 묶는 명령만 7일이 없다.
+    // 켰는데 아직 확인하지 못했다 — 위치를 적어야 하는 카드는 세우지 않는다.
     assert!(!grant_place::ready());
-    for (what, place, week) in [
-        ("make a", None, false),
-        ("make b", root.as_ref(), false),
-        ("make -C x c", None, false),
-        ("git log", root.as_ref(), true),
+    let n = x.count(requests).await;
+    for (kind, what, place) in [
+        ("command", "make a", None),
+        ("command", "make b", root.as_ref()),
+        ("command", "make -C x c", None),
+        ("command", "git log", root.as_ref()),
+        ("tool", "Bash(make k)", root.as_ref()),
     ] {
-        ask(&head, "command", what, place).await;
-        let (card, repo, path) = last().await;
-        let m = x.meta(&card).await;
-        assert_eq!(has_week(&m), week, "{what}: {m}");
-        assert!(options(&m).starts_with(&["approve_once", "approve_turn"]));
-        assert_eq!(m["permissionRequest"].get("place"), None, "{what}");
-        assert_eq!((repo, path), (None, None), "{what}");
+        let out = ask(&head, kind, what, place).await;
+        assert!(out.contains("not_ready"), "{what}: {out}");
     }
-    ask(&head, "tool", "Bash(make k)", root.as_ref()).await;
+    assert_eq!(x.count(requests).await, n);
+    // 어디서나 같은 도구 규칙은 그대로다.
+    ask(&head, "tool", "Bash(git diff)", root.as_ref()).await;
     let (card, _, _) = last().await;
-    let m = x.meta(&card).await;
-    assert_eq!(options(&m), ["approve_turn", "deny"]);
-    assert_eq!(m["permissionRequest"]["noWeek"], "place_unknown");
+    assert_eq!(options(&x.meta(&card).await), plain);
 
     assert!(
         grant_place::prepare(&x.pool, &x.pool)
@@ -8740,8 +8737,8 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     assert_eq!(x.count(requests).await, n);
 }
 
-/// 위치 칸의 권한이 없는 역할로 도는 서버: 켜면 위치에 묶는 명령에도 1회 카드가 서고 승인되며 7일만 빠진다. 권한이 생기면 다시 띄우지 않아도
-/// 7일이 위치와 함께 선다.
+/// 위치 칸의 권한이 없는 역할로 도는 서버: 켜면 명령 카드를 세우지 않고 나중에 다시 부르라고 답한다. 권한이 생기면 다시 띄우지 않아도 카드가
+/// 서고 7일이 위치와 함께 선다.
 #[tokio::test]
 async fn place_checks_go_on_until_they_pass() {
     use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
@@ -8800,9 +8797,9 @@ async fn place_checks_go_on_until_they_pass() {
 
     let root = Place::new("acme/app", ".");
     let (head, _, _) = x.started(&x.a, None).await;
-    let ask = async |command: &str| -> (Value, String) {
+    let call = async |command: &str| -> String {
         let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "command", "reason": "r", "command": command });
-        let out = accept(
+        accept(
             &narrow,
             Some(&st),
             &x.bot,
@@ -8812,7 +8809,10 @@ async fn place_checks_go_on_until_they_pass() {
             root.as_ref(),
         )
         .await
-        .expect("no answer");
+        .expect("no answer")
+    };
+    let ask = async |command: &str| -> (Value, String) {
+        let out = call(command).await;
         let (card, req): (String, String) = sqlx::query_as(
             "select card_message_id::text, id::text from permission_request order by created_at desc limit 1",
         )
@@ -8836,23 +8836,12 @@ async fn place_checks_go_on_until_they_pass() {
         };
         decide_approve(&narrow, args).await.unwrap()
     };
-    let short = ["approve_once", "approve_turn", "deny"];
     let week = "approve_exact_7d";
-    let (m, req) = ask("make a").await;
-    assert_eq!(options(&m), short);
-    assert_eq!(m["permissionRequest"].get("place"), None);
-    // 다시 청하면 그 카드를 가리킨다.
-    assert_eq!(ask("make a").await.1, req);
-    let out = press(&req, week).await;
-    assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
-    assert_eq!(x.count("select count(*) from account_grant").await, 0);
-    let out = press(&req, "approve_once").await;
-    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
-    // 어디서나 같은 명령의 7일은 그대로다.
-    let (m, req) = ask("git status").await;
-    assert!(options(&m).contains(&week), "{m}");
-    let out = press(&req, week).await;
-    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    for command in ["make a", "git status"] {
+        let out = call(command).await;
+        assert!(out.contains("not_ready"), "{command}: {out}");
+    }
+    assert_eq!(x.count("select count(*) from permission_request").await, 0);
 
     run(format!(
         "grant select (repo, repo_path), update (repo, repo_path) on permission_request to {role}"
@@ -9689,6 +9678,26 @@ async fn a_card_without_a_reachable_mandate_offers_no_line() {
             "{what} {o:?}"
         );
     };
+    // 아직 7일이 안 됐으면 그 일의 위임장에 그대로 적는다.
+    let (head, _, side, news) = x.news_from_elsewhere(&second, &x.a, &x.a).await;
+    let l = x.lease(&news).await;
+    x.run(
+        "update mandate set last_activity_at = now() - interval '6 days', created_at = now() - interval '9 days' where root_message_id = $1::uuid",
+        &[&head],
+    )
+    .await;
+    for kind in ["tool", "command"] {
+        let (card, req) = x.card_in(&x.bot, &x.ch, &news, &side, kind).await;
+        assert_eq!(x.asked_on(&req).await, x.mandate_of(&head).await, "{kind}");
+        let has = options(&x.meta(&card).await).contains(&"approve_turn");
+        assert_eq!(has, kind == "tool", "{kind}");
+    }
+    x.end(&l).await;
+    x.run(
+        "update permission_request set status = 'denied' where status = 'pending'",
+        &[],
+    )
+    .await;
     for (what, sql) in [
         (
             "ended",
@@ -9697,6 +9706,11 @@ async fn a_card_without_a_reachable_mandate_offers_no_line() {
         (
             "stopped",
             "update auth_work set canceled_at = now(), canceled_by_account_id = requester_account_id, canceled_via = 'turn_stop' where id = $1::uuid",
+        ),
+        (
+            "idle",
+            "update mandate set last_activity_at = now() - interval '8 days', created_at = now() - interval '9 days' \
+              where root_message_id = (select source_message_id from auth_work where id = $1::uuid)",
         ),
     ] {
         let (_, root, side, news) = x.news_from_elsewhere(&second, &x.a, &x.a).await;
@@ -10198,6 +10212,74 @@ async fn a_week_of_merges_works_for_the_asker_it_names() {
     assert_eq!(x.opens(&la).await, (false, false));
 }
 
+/// 단계로 정하는 에이전트에서 머지의 1회 승인과 위임장 줄은 준 사람이 시킨 **일**에 통한다 — 임대의 칸에 누가 적혀 있든 같다. 소유자가 준
+/// 것은 어느 일에서나 통한다.
+#[tokio::test]
+async fn merge_approvals_and_lines_follow_the_work() {
+    let Some(x) = world().await else { return };
+    harkroom_server::core::merge_work_judge::enable(x.pool.clone());
+    x.staged("on").await;
+    let (head, _, la) = x.started(&x.a, None).await;
+    let (mb, lb) = x.started_by_b().await;
+    let side = cause_root(&x, &mb).await;
+    let (a, b) = (x.a.0.id.as_str(), x.b.0.id.as_str());
+    x.run(
+        "insert into agent_use_grant(agent_id, subject_kind, subject_id, stage) values ($1::uuid, 'person', $2::uuid, 3)",
+        &[&x.bot.id, b],
+    )
+    .await;
+    // 1회 승인을 쓰는 길은 이 시험의 판정에 없어, 답이 비는 것으로 승인을 찾았음을 안다.
+    let answer = async |lease: &str| -> Option<u16> {
+        x.run(
+            "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+            &[lease, &harkroom_server::auth::hash_token("aw-lease-token")],
+        )
+        .await;
+        let o = json!({ "leaseId": lease, "token": "aw-lease-token", "repo": "o/r", "number": 7, "headSha": HEAD });
+        harkroom_server::core::merge_checks::decide_with_all_pools(
+            &x.pool,
+            &x.bot.id,
+            &x.operator,
+            &o,
+        )
+        .await
+        .unwrap()
+        .map(|r| r.status().as_u16())
+    };
+    for (lease, root, asker) in [(&la, &head, a), (&lb, &side, b)] {
+        for leased in [a, b, ""] {
+            x.run(
+                "update secret_turn_lease set principal_account_id = nullif($2, '')::uuid where id = $1::uuid",
+                &[lease, leased],
+            )
+            .await;
+            for by in [a, b] {
+                let at = format!(
+                    "work of {} · lease of {} · by {}",
+                    asker == a,
+                    leased == a,
+                    by == a
+                );
+                let opens = by == a || by == asker;
+                assert_eq!(answer(lease).await, Some(403), "{at}");
+                x.approve_once(root, lease).await;
+                x.run("update merge_approval set approved_by = $1::uuid", &[by])
+                    .await;
+                let want = if opens { None } else { Some(403) };
+                assert_eq!(answer(lease).await, want, "approval: {at}");
+                x.run("delete from merge_approval", &[]).await;
+
+                x.open_line(root, "{}", "button").await;
+                x.run("update mandate_line set granted_by = $1::uuid", &[by])
+                    .await;
+                let want = Some(if opens { 200 } else { 403 });
+                assert_eq!(answer(lease).await, want, "line: {at}");
+                x.run("delete from mandate_line", &[]).await;
+            }
+        }
+    }
+}
+
 /// 꺼져 있으면 소유자가 준 7일 머지 허가는 누구에게 묶여 있든 지금처럼 소유자의 일에 통한다.
 #[tokio::test]
 async fn a_week_of_merges_is_unchanged_while_off() {
@@ -10417,6 +10499,12 @@ async fn approvals_wait_for_the_principal_and_stage_checks() {
     assert!(y.granted(&x.bot, &head).await && y.granted(&x.bot, &cause).await);
     assert!(watches(&head, &head, 1).await);
 
+    assert!(
+        harkroom_server::core::grant_place::prepare(&x.pool, &x.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     x.set("HARKROOM_JUDGE", "on").await;
     x.set("HARKROOM_GRANT_PRINCIPAL", "on").await;
     x.set("HARKROOM_DECIDE_STAGE", "on").await;
@@ -13771,15 +13859,19 @@ async fn watches_and_ended_pieces_are_followed_only_when_known() {
         let why = if beside { "watch_unknown" } else { "" };
         assert_eq!(x.left_empty(&card).await, why);
     }
-    let note = x.notice(&second, &piece, &head).await;
-    let card = x.stuck_merge(&head, &note).await;
-    x.run(
-        "update message set meta = coalesce(meta, '{}') || '{\"automation\": {}}' where id = $1::uuid",
-        &[&note],
-    )
-    .await;
-    assert_eq!(x.allow_once(&card, &x.a, None).await, None);
-    assert_eq!(x.left_empty(&card).await, "automation");
+    // 에이전트의 이름으로 나간 자동화 글에는 주인이 적혀 있다.
+    for (owner, why) in [(&x.a.0, "automation"), (&x.b.0, "others")] {
+        let note = x.notice(&second, &piece, &head).await;
+        let card = x.stuck_merge(&head, &note).await;
+        x.run(
+            "update message set meta = coalesce(meta, '{}') \
+                    || jsonb_build_object('automation', jsonb_build_object('ownerId', $2::text)) where id = $1::uuid",
+            &[&note, &owner.id],
+        )
+        .await;
+        assert_eq!(x.allow_once(&card, &x.a, None).await, None);
+        assert_eq!(x.left_empty(&card).await, why);
+    }
 }
 
 /// 넘긴 쪽이 결과 글 없이 닫은 위임의 소식으로 깬 빈 턴은 더 올라가지 않는다. 담당 자신의 보고로 끝난 것이면 그 위임을 건 턴으로 올라간다.

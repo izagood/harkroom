@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useHostDocument } from '../lib/hostDocument';
 
 /** 화살표 한 번에 구분선이 움직이는 거리. 사이드바 손잡이와 같은 보폭이다. */
@@ -43,6 +43,9 @@ export function PaneResizer({ label, width, min, max, minRoomLeft, onWidth, onRe
   const ref = useRef<HTMLDivElement | null>(null);
   /** 드래그 원점. `null` 이면 끌고 있지 않다. */
   const origin = useRef<{ x: number; width: number; max: number } | null>(null);
+  // 끄는 도중 `onWidth` 가 새 함수로 바뀌어도 끌기는 이어진다 — 채널 창은 폭이 바뀔 때마다 새로 만든다.
+  const onWidthRef = useRef(onWidth);
+  useLayoutEffect(() => { onWidthRef.current = onWidth; }, [onWidth]);
 
   /**
    * 이 패널이 커질 수 있는 진짜 상한. 상수(`max`)와 **왼쪽에 남은 자리** 중 작은 쪽이다
@@ -77,7 +80,7 @@ export function PaneResizer({ label, width, min, max, minRoomLeft, onWidth, onRe
       if (!o) return;
       // 왼쪽으로 끌면(clientX 감소) 넓어진다 — 패널이 구분선의 오른쪽에 있으므로.
       const next = o.width - (e.clientX - o.x);
-      onWidth(Math.max(min, Math.min(o.max, next)));
+      onWidthRef.current(Math.max(min, Math.min(o.max, next)));
     };
     const onUp = (): void => {
       origin.current = null;
@@ -94,7 +97,7 @@ export function PaneResizer({ label, width, min, max, minRoomLeft, onWidth, onRe
       // userSelect 가 영구히 남는다(#372 에서 사이드바가 같은 값을 치렀다).
       if (origin.current) onUp();
     };
-  }, [min, onWidth]);
+  }, [min, hostDoc]);
 
   const onMouseDown = (e: React.MouseEvent): void => {
     // preventDefault 와 userSelect 는 서로 다른 것을 막는다(#372): 전자는 mousedown 의

@@ -21,7 +21,7 @@ use super::command_match::{
     Ask, FORBIDDEN, Found, MATCH_AUDIT, MatchBody, asked_here, bound_cwd, canonical_digests,
     db_now, files_match, parse_body, sha256_hex, term_of,
 };
-use super::grant_place::{self, Place};
+use super::grant_place::{self, Asked, Need, Place};
 use super::grant_reads::{Line, TurnTools, ok_no_store, through_operator, turn_tools};
 use super::judge::{Act, Approval, Card, Covers, Facts, Files, Lease, Term, Verdict, judge};
 use crate::auth::{Auth, RequireAccount};
@@ -152,6 +152,18 @@ struct Hit {
     covers: Covers,
     /// 명령 승인이다 — 열 때 쓴다.
     command: bool,
+    /// 어느 폴더에서나 같은 일을 하는 규칙이다 — 카드에 위치를 적지 않는다.
+    placeless: bool,
+}
+
+/// 7일 허가나 위임장 줄을 이 위치에서 써도 되는가. `asked` 가 없으면 청한 요청이 없는 것이다.
+fn usable_here(h: &Hit, asked: Option<Asked>) -> bool {
+    match asked {
+        Some(Asked::Here) => true,
+        Some(Asked::Elsewhere) => false,
+        // 7일과 상시 줄은 줄을 읽는 쪽이 위치를 이미 봤다([`grant_place::stands`]).
+        Some(Asked::Unmarked) | None => h.term != Term::Turn || h.placeless,
+    }
 }
 
 /// 7일 허가와 위임장 줄 가운데 이 줄에 맞는 것.
@@ -163,6 +175,7 @@ fn rule_hits(t: &TurnTools, p: &Parts<'_>) -> Vec<Hit> {
             exact,
             covers,
             command: false,
+            placeless: grant_place::need(rule) == Need::No,
         })
     };
     let weeks = t
@@ -185,6 +198,7 @@ fn command_hit(f: &Found) -> Hit {
         exact: true,
         covers: Covers::Line,
         command: true,
+        placeless: false,
     }
 }
 
@@ -286,10 +300,10 @@ async fn run(
     let p = parts(&line, x.os);
     let tools = turn_tools(&st.read, me, operator, &channel, cause.as_deref(), true).await?;
     let mut hits = rule_hits(&tools, &p);
-    // 위임장 줄도 청한 위치가 적혀 있으면 그 위치에서만 쓴다.
+    // 위임장의 이번 턴 줄도 청한 위치에서만 쓴다.
     let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
-    let away = grant_place::asked_elsewhere(&st.read, &ids, place).await?;
-    hits.retain(|h| !away.contains(&h.id));
+    let asked = grant_place::asked(&st.read, &ids, place).await?;
+    hits.retain(|h| usable_here(h, asked.get(&h.id).copied()));
     if tools.person == Some(true) {
         let spots = [
             Some((line.as_str(), Covers::Line)),
@@ -310,6 +324,7 @@ async fn run(
                     exact: true,
                     covers,
                     command: false,
+                    placeless: false,
                 });
             }
         }

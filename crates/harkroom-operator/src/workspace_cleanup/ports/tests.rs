@@ -193,6 +193,40 @@ fn remove_refuses_dirty_worktree_without_force() {
     assert!(Path::new(&wt).join("a").exists());
 }
 
+#[test]
+fn a_new_file_keeps_the_worktree() {
+    let t = tmpdir();
+    let p = ports(t.0.to_str().unwrap(), vec![], vec![]);
+    let (repo, wt, head) = setup(&p, &t.0);
+    git(
+        &p,
+        &["-C", &repo, "config", "status.showUntrackedFiles", "no"],
+    );
+    std::fs::write(Path::new(&wt).join("new"), "x").unwrap();
+    assert!(p.remove(&item(&wt, &repo, &head)).is_err());
+    assert!(Path::new(&wt).join("new").exists());
+}
+
+#[test]
+fn only_the_named_ref_goes() {
+    let t = tmpdir();
+    let p = ports(t.0.to_str().unwrap(), vec![], vec![]);
+    let (repo, wt, head) = setup(&p, &t.0);
+    git(&p, &["-C", &repo, "branch", "c"]);
+    git(
+        &p,
+        &["-C", &wt, "symbolic-ref", "refs/heads/l", "refs/heads/c"],
+    );
+    git(&p, &["-C", &wt, "symbolic-ref", "HEAD", "refs/heads/l"]);
+    let it = CleanupItem {
+        branch: Some("l".into()),
+        ..item(&wt, &repo, &head)
+    };
+    p.remove(&it).unwrap();
+    assert_eq!(git(&p, &["-C", &repo, "rev-parse", "refs/heads/c"]), head);
+    assert!(!Path::new(&repo).join(".git/refs/heads/l").exists());
+}
+
 #[cfg(unix)]
 /// 부르면 `marker` 를 만드는 실행 파일 — 저장소 설정에 넣어 그것이 도는지 본다.
 fn trap(root: &Path, name: &str) -> (String, PathBuf) {
