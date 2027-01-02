@@ -958,6 +958,7 @@ impl RunnerLinkHandler for LinkHandler {
                     path,
                     model,
                     env,
+                    command,
                 } => {
                     let path = reach_or_unmount(lane, &base_url, &env, path)?;
                     Ok(ComboMount::Key {
@@ -965,6 +966,7 @@ impl RunnerLinkHandler for LinkHandler {
                         path,
                         model,
                         env,
+                        command,
                     })
                 }
                 none => Ok(none),
