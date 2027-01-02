@@ -52,7 +52,7 @@ pub struct HookArgs {
     pub event: String,
     pub lane: Option<(String, LaneMode)>,
     pub codex: bool,
-    /// grok API 키 턴의 판정(`pretool --grok`). 규칙은 턴 env 로만 온다.
+    /// grok 턴의 판정(`pretool --grok`). 규칙은 턴 env 로만 온다.
     pub grok: bool,
     /// 앞부분 규칙이 비밀 읽기를 열지 않게 막을 규칙들(`pretool --secrets <값>`, 구독형 턴).
     pub secrets: Option<String>,

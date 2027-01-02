@@ -601,3 +601,43 @@ fn lane_shell_env_file_becomes_a_session_start_hook() {
     assert!(!p.env.contains_key(LANE_SHELL_ENV_FILE));
     assert_eq!(p.env["MY_TOKEN"], "secret-v");
 }
+
+/// 자격이 달라도 판정은 하나다 — 구독과 API 키 턴이 같은 재료·같은 샌드박스로 뜬다.
+#[test]
+fn grok_judges_subscription_and_key_turns_the_same() {
+    use base64::Engine;
+    let key = BTreeMap::from([(
+        crate::grok_home::GROK_LANE_KEY_ENV.to_string(),
+        "k".to_string(),
+    )]);
+    let tool = vec!["Bash(gh pr list:*)".to_string()];
+    for p in [Auto, Readonly] {
+        let of = |lane: bool| {
+            let mut o = TurnCommandOptions::new(Grok, TurnMode::Mention, p, "/op");
+            o.session_id = Some("sid");
+            o.model = Some("grok-4.6");
+            o.grok_home = Some(Path::new("/g"));
+            o.workspace_dir = Some(Path::new("/ws"));
+            o.tool_allows = &tool;
+            o.provider_env = lane.then_some(&key);
+            let t = build(&o).unwrap();
+            let spec = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(&t.env[crate::grok_home::GROK_HOOK_SPEC_ENV])
+                .unwrap();
+            (
+                t.args,
+                serde_json::from_slice::<serde_json::Value>(&spec).unwrap(),
+            )
+        };
+        let (account, api) = (of(false), of(true));
+        assert_eq!(account, api);
+        let at = pos(&account.0, "--sandbox");
+        assert_eq!(account.0[at + 1], "workspace");
+        let rules = account.1["rules"].to_string();
+        assert_eq!(rules.contains("gh pr list"), p == Auto, "{rules}");
+    }
+    let mut o = TurnCommandOptions::new(Grok, TurnMode::Mention, Auto, "/op");
+    o.session_id = Some("sid");
+    o.grok_home = Some(Path::new("/g"));
+    assert!(build(&o).is_err(), "작업 폴더를 모르면 판정할 수 없다");
+}

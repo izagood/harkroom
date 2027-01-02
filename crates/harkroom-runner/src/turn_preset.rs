@@ -206,8 +206,8 @@ fn operator_allows(a: &RuleArgs<'_>) -> Vec<String> {
     allow
 }
 
-/// API 키 턴의 셸 승인 규칙 전부 — 판정을 오퍼레이터에 맡기는 하네스(grok)가 쓴다.
-pub fn lane_shell_allows(a: &RuleArgs<'_>) -> Vec<String> {
+/// 턴의 셸 승인 규칙 전부 — 판정을 오퍼레이터에 맡기는 하네스(grok)가 쓴다.
+pub fn shell_allows(a: &RuleArgs<'_>) -> Vec<String> {
     let mut allow = operator_allows(a);
     allow.extend(
         turn_rules::safe_tool_allows(a.tool_allows)
@@ -725,8 +725,8 @@ pub mod grok {
     }
 
     /// 설정 파일에도 적지만, 이어 여는 세션은 저장된 프로필을 따를 수 있어 인자로 못박는다.
-    pub fn lane_args() -> Vec<String> {
-        v(&["--sandbox", crate::grok_home::GROK_LANE_SANDBOX])
+    pub fn sandbox_args() -> Vec<String> {
+        v(&["--sandbox", crate::grok_home::GROK_SANDBOX])
     }
 
     /// 읽기 전용은 셸·쓰기 도구를 모델에 주지 않고, harkroom 밖 MCP 는 묻지 않고 거절한다.
