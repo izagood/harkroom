@@ -433,6 +433,7 @@ fn reopened_link_re_registers_open_turn_keys() {
             cause: Some("m1".into()),
             keys: k2,
             workspace: None,
+            boxed: false,
         })
     });
     let (first, sent) = serve_one(&listener);

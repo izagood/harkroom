@@ -410,6 +410,7 @@ TESTS=(
   bg_write
   bg_retry
   memory_daily
+  lossy
   outbox_prune
   memory_embed
   message_search
@@ -644,6 +645,7 @@ TESTS=(
   use_grant_revoke
   use_grant_write
   use_relation
+  may_ask
   skill_approve_db
   tx_begin_cancel
   read_gate

@@ -166,6 +166,7 @@ fn build_plan<L: AgentLink + Send + Sync + 'static>(
         cause: Some(format!("bg:{}", job.id)),
         keys,
         workspace: None,
+        boxed: false,
     };
     let built = clients
         .rest()
