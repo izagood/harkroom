@@ -694,6 +694,7 @@ fn no_mention_calls(body: &str) -> mention_calls::Resolved {
         account_handles: HashSet::new(),
         called_ids: Vec::new(),
         called_agents: Vec::new(),
+        external: vec![],
         denied_ids: HashSet::new(),
         team_plans: Vec::new(),
         target_call: Vec::new(),
@@ -954,6 +955,14 @@ pub(crate) async fn post_tx(
         ts_reason("implicit_privileges_missing", author, root);
         return Ok(Outcome::ToTs);
     }
+    // 외부 실행 에이전트 직접 멘션 — 사람이 지금 쓴 글만 본다. 봇·허용 줄 잠금은 채널 잠금보다 앞이다.
+    let external = if origin.human_session && !author_is_agent && !calls.external.is_empty() {
+        let bots = std::mem::take(&mut calls.external);
+        super::external_live::open(&mut tx, author, channel, root, &bots, &mut calls.call_meta)
+            .await?
+    } else {
+        vec![]
+    };
     let mut channel_lock = LockSpan::ask(db_trace::LOCK_CHANNEL);
     sqlx::query(s.lock.as_str())
         .bind(s.lock_class)
@@ -1241,6 +1250,15 @@ pub(crate) async fn post_tx(
             .execute(&mut *tx)
             .await?;
     }
+    super::external_live::record(
+        &mut tx,
+        &external,
+        &id,
+        root.unwrap_or(&id),
+        channel,
+        author,
+    )
+    .await?;
     let mut notified_set: HashSet<String> = HashSet::new();
     // 이 글로 깨우는 에이전트의 깨움 행에 적을 출처와 일(280, 적기만). 에이전트 글이면 그 턴의 일을 잇고, 정확히 모르면 비운다.
     let wake_origin = wake_origin_of(author_is_agent, root, origin);
@@ -1871,6 +1889,9 @@ pub(crate) async fn post_tx(
         ask_reply_close::close_by_reply(&mut tx, r, channel, seq, author, &id, body).await?;
     }
     tx.commit().await?;
+    if !external.is_empty() {
+        super::external_live::QUEUED.notify_one();
+    }
     for t in told
         .iter()
         .filter(|t| notified_set.iter().any(|n| n == t.agent()))

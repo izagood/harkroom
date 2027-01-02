@@ -112,6 +112,9 @@ pub struct Resolved {
     /// C1 — `missed` 가운데 에이전트 계정만 handle 로(팀·집합 토큰은 뺀다). principal 이 열어 준 부름은 깨웠으므로 뺀다.
     /// 도구 결과의 경고(`mention_not_called`)에만 쓴다 — 판정·기록에는 쓰지 않는다.
     pub missed_handles: Vec<(String, &'static str)>,
+    /// 본문이 직접 멘션한 외부 실행 에이전트 `(id, handle)`. 호출 게이트가 언제나 거절하므로 `denied_ids` 에도 들어 있다 —
+    /// 글쓰기([`super::msg_post::post_tx`])만 읽어 전달로 적을지 따로 본다([`super::external_live`]).
+    pub external: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -545,7 +548,18 @@ pub async fn resolve(conn: &mut PgConnection, input: &Input<'_>) -> Result<Resol
                 .map(|a| (a.id.clone(), a.handle.clone()))
         })
         .collect();
+    let external: Vec<(String, String)> = gate_facts
+        .iter()
+        .filter(|f| f.external)
+        .filter_map(|f| {
+            called_accounts
+                .iter()
+                .find(|a| a.id == f.agent_id)
+                .map(|a| (a.id.clone(), a.handle.clone()))
+        })
+        .collect();
     Ok(Resolved {
+        external,
         normalized_body: normalized,
         called_agents,
         account_handles,
