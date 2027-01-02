@@ -36,7 +36,9 @@ import 'stall_choice.dart';
 const _serverOrigins = ['server_choice', 'server_grant'];
 
 /// 서버 그림에는 저장소·위치와 도구 카드에 7일이 없는 까닭을 적을 칸이 없다 — 그 값이 실린 카드는 앱의 카드가 그린다.
+/// 허락 줄([AskBundleItem.link])이 든 묶음도 그렇다: 묶음 그림은 줄의 물음만 실어 무엇을 허락하는지·단추·까닭이 없다.
 bool _needsAppCard(Map<String, Object?> meta) {
+  if (AskBundleMeta.read(meta)?.items.any((i) => i.link) ?? false) return true;
   final perm = PermissionCardInfo.read(meta);
   return perm != null && (perm.place != null || perm.toolNoWeek != null);
 }

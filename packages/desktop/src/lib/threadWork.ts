@@ -1,6 +1,6 @@
 import { loopOf } from './loopWake';
 import { isAskOpen, isServerLine, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
-import { resolvesFailure } from './threadState';
+import { openBundleCard, resolvesFailure } from './threadState';
 import type { ThreadRead } from './threadTurns';
 import type { ThreadTurn } from './threadProgress';
 
@@ -128,6 +128,11 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
       at: m.createdAt,
       messageId: m.id,
     });
+  }
+
+  const bundle = myAccountId != null ? openBundleCard(messages) : null;
+  if (bundle) {
+    items.push({ key: `ask:${bundle.id}`, group: 'myTurn', actorId: bundle.authorId, title: titleOf(bundle), detail: { kind: 'ask', awaitingId: null }, at: bundle.createdAt, messageId: bundle.id });
   }
 
   if (failure) {

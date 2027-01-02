@@ -1,4 +1,4 @@
-import { orderToolRuleWarnings, type MessageRow, type PermissionCardLine, type PermissionCardLineLimits, type PermissionCardMandate, type PermissionMirrorMeta, type ToolRuleWarning } from '@harkroom/shared';
+import { orderToolRuleWarnings, readAskBundleMeta, type MessageRow, type PermissionCardLine, type PermissionCardLineLimits, type PermissionCardMandate, type PermissionMirrorMeta, type ToolRuleWarning } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -54,8 +54,12 @@ export function readCardSource(meta: Record<string, unknown> | undefined): CardS
   return { line, mandate: validMandate(pr.mandate), mirror: null, request: pr };
 }
 
-/** 위치나 도구 카드에 7일이 없는 까닭이 실린 카드 — 서버 그림(`cardUi`)에는 그 칸이 없어 앱 카드로 그린다. */
+/**
+ * 서버 그림(`cardUi`)으로는 다 말할 수 없어 앱 카드로 그리는 카드 — 위치나 7일이 없는 까닭이 실린 도구 카드, 그리고 허락 줄이 든 묶음.
+ * 묶음 그림은 줄의 물음만 실어 무엇을 허락하는지·단추·까닭이 없다(허락 줄의 `link` 표지는 서버가 원본을 보고 붙인다).
+ */
 export function needsAppCard(meta: Record<string, unknown> | undefined): boolean {
+  if (readAskBundleMeta(meta)?.items.some((i) => i.link === true)) return true;
   const src = readCardSource(meta);
   return !!src && (!!readPlace(src) || !!readToolNoWeek(src));
 }

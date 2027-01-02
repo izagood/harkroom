@@ -461,10 +461,10 @@ pub async fn get_device(
             p.as_ref()
                 .map(|p| json!({ "deviceId": p.device, "only": p.only }))
         };
-        let devices: Vec<serde_json::Value> = dp::devices(&mut c, &agent_id)
+        let devices: Vec<serde_json::Value> = dp::mine(&mut c, &agent_id)
             .await?
             .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "live": d.live }))
+            .map(dp::Mine::view)
             .collect();
         Ok(Some(json!({
             "agentDevice": pref(&prefs.agent),
@@ -547,6 +547,125 @@ pub async fn set_device(
     })
     .await
     .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
+}
+
+fn line_answer(r: sqlx::Result<super::device_line::Did>) -> Response {
+    use super::device_line::Did;
+    let no = |code, msg| crate::directory::json_err(StatusCode::CONFLICT, code, msg);
+    match r {
+        Ok(Did::Done) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Did::NoLine) => fail(ComboError::NotFound),
+        Ok(Did::Forbidden) => fail(ComboError::Forbidden),
+        Ok(Did::PickOff) => device_off(),
+        Ok(Did::Unavailable) => fail(ComboError::Invalid("deviceId")),
+        Ok(Did::Started) => no("already_started", "this work has already started"),
+        Ok(Did::Over) => no("wait_over", "this wait is already over"),
+        Ok(Did::DeviceOff) => no("device_off", "this device is off"),
+        Ok(Did::Fixed) => no(
+            "device_fixed",
+            "this agent or thread is fixed to one device",
+        ),
+        Err(e) => fail(ComboError::Db(e)),
+    }
+}
+
+/// 대기 줄 하나가 기다리는 기기 — 그 줄을 세운 에이전트의 주인만. 기기 이름이 실린다.
+pub async fn get_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+) -> Response {
+    if let Err(e) = super::exec_combo::uuid(&line, "messageId") {
+        return fail(e);
+    }
+    if !super::decide_routes::human_session(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    match super::device_line::read(&st.write, &me.id, &line).await {
+        Ok(Ok(v)) => json_ok(StatusCode::OK, v),
+        Ok(Err(no)) => line_answer(Ok(no)),
+        Err(e) => fail(ComboError::Db(e)),
+    }
+}
+
+/// 기다리는 일 하나를 고른 기기에서 지금 시작한다 `{ "deviceId": uuid }` — 그 에이전트의 주인만. 설정은 그대로다.
+pub async fn start_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    let device = body_json(&raw).and_then(|b| parse_start(&b));
+    on_line(st, me, auth, line, parts, Some(device)).await
+}
+
+/// 기다리는 일 하나를 그만둔다 — 그 에이전트의 주인만.
+pub async fn stop_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+    parts: Parts,
+) -> Response {
+    on_line(st, me, auth, line, parts, None).await
+}
+
+async fn on_line(
+    st: Arc<ExecComboState>,
+    me: crate::auth::Account,
+    auth: crate::auth::Auth,
+    line: String,
+    parts: Parts,
+    device: Option<Result<String, ComboError>>,
+) -> Response {
+    if let Err(e) = super::exec_combo::uuid(&line, "messageId") {
+        return fail(e);
+    }
+    if !super::decide_routes::human_session(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    let device = match device.transpose() {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    // 시작부터 감사까지 한 일이다 — 요청이 끊겨도 끝까지 간다.
+    super::agent_disable::detached(async move {
+        let did = match &device {
+            Some(d) => super::device_line::start(&st.write, &me.id, &line, d).await,
+            None => super::device_line::stop(&st.write, &me.id, &line).await,
+        };
+        if matches!(did, Ok(super::device_line::Did::Done)) {
+            let action = if device.is_some() {
+                "device.wait_start"
+            } else {
+                "device.wait_stop"
+            };
+            audit(
+                &st,
+                &parts,
+                &me,
+                action,
+                &line,
+                json!({ "deviceId": device }),
+            )
+            .await;
+        }
+        line_answer(did)
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
+}
+
+fn parse_start(v: &serde_json::Value) -> Result<String, ComboError> {
+    let o = v
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .ok_or(ComboError::Invalid("body"))?;
+    o.get("deviceId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| crate::lists::is_zod_uuid(s))
+        .map(str::to_lowercase)
+        .ok_or(ComboError::Invalid("deviceId"))
 }
 
 /// 이 사람이 볼 수 있는 채널의 스레드 뿌리인가.
@@ -833,6 +952,9 @@ pub fn routes(
         )
         .get("/exec/agents/{agentId}/device", get_device)
         .put("/exec/agents/{agentId}/device", set_device)
+        .get("/device-lines/{messageId}", get_device_line)
+        .post("/device-lines/{messageId}/start", start_device_line)
+        .post("/device-lines/{messageId}/stop", stop_device_line)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,
