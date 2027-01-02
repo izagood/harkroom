@@ -6,6 +6,7 @@
 //! - 인증은 토큰 폐기·만료, 계정 꺼짐·삭제, 외부 실행, 전체 스위치만 본다. 봇의 켬·끔은 이벤트마다 본다.
 //! - 원인·턴·오퍼레이터 머리는 읽지 않는다. 토큰은 로그에 남기지 않는다.
 use super::external_agent::{BOT_PATH, can, on};
+use super::external_tools;
 use crate::auth::{EXTERNAL_BOT_TOKEN_PREFIX, hash_token};
 use crate::directory::{internal, json_err};
 use crate::rate_limit::{RateLimiter, Rule};
@@ -67,6 +68,7 @@ pub struct BotState {
     pub trust: Arc<TrustProxy>,
     pub https: HttpsCheck,
     pub limiter: RateLimiter,
+    pub reads: external_tools::ReadGate,
 }
 
 /// 봇 토큰으로 선 계정. 이 입구 밖에서는 만들지 않는다.
@@ -228,9 +230,28 @@ pub async fn post(State(st): State<Arc<BotState>>, req: Request) -> Response {
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": [] }),
-        // 도구는 아직 없다.
-        "tools/call" => return rpc_error(StatusCode::OK, id, -32602, "unknown tool"),
+        "tools/list" => json!({ "tools": external_tools::list() }),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            match external_tools::call(&st.pool, &st.reads, &who, name, &params["arguments"]).await
+            {
+                Ok(external_tools::Answer::Done(v)) => tool_result(&v, false),
+                Ok(external_tools::Answer::Refused(code)) => {
+                    tool_result(&json!({ "error": { "code": code } }), true)
+                }
+                Ok(external_tools::Answer::NoTool) => {
+                    return rpc_error(StatusCode::OK, id, -32602, "unknown tool");
+                }
+                Ok(external_tools::Answer::Busy) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "busy",
+                        "another read is in progress",
+                    );
+                }
+                Err(e) => return internal(e),
+            }
+        }
         _ => return rpc_error(StatusCode::OK, id, -32601, "method not found"),
     };
     rpc(
@@ -249,6 +270,10 @@ pub async fn get() -> Response {
     r.headers_mut()
         .insert(header::ALLOW, header::HeaderValue::from_static("POST"));
     r
+}
+
+fn tool_result(v: &Value, error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": error })
 }
 
 fn rpc(status: StatusCode, v: Value) -> Response {
@@ -280,7 +305,17 @@ pub async fn load(write: Option<&PgPool>, trust: &Arc<TrustProxy>) -> Option<Arc
             return None;
         }
     };
-    if !can(pool, "entry", &[AUTH_PRIVILEGES]).await {
+    if !can(
+        pool,
+        "entry",
+        &[
+            AUTH_PRIVILEGES,
+            external_tools::TOOL_PRIVILEGES,
+            super::external_write::WRITE_PRIVILEGES,
+        ],
+    )
+    .await
+    {
         return None;
     }
     if https == HttpsCheck::Off {
@@ -291,6 +326,7 @@ pub async fn load(write: Option<&PgPool>, trust: &Arc<TrustProxy>) -> Option<Arc
         trust: trust.clone(),
         https,
         limiter: Default::default(),
+        reads: Default::default(),
     }))
 }
 
