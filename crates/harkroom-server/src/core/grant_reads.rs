@@ -500,7 +500,8 @@ async fn tool_lines_of(
         if !limits_allow(&limits, cause, n.ms) {
             continue;
         }
-        // 이미 준 상시 줄 — 더는 통하지 않는 규칙은 채널 허가와 함께 닫는다. 한 턴에 묶인 줄은 그대로다.
+        // 이미 준 상시 줄 — 더는 통하지 않는 규칙은 채널 허가와 함께 닫는다. 한 턴에 묶인 줄은 그대로다 — 켜기 전에 선
+        // 카드를 켠 뒤에 [이번 턴만]으로 눌러도 생기며, 사람이 그 규칙을 보고 눌렀고 그 턴에서만 통한다.
         if limits.get("turnCause").is_none() && !super::grant_place::stands(agent, &scope) {
             continue;
         }
