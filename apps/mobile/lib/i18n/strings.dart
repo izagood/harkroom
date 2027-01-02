@@ -30,6 +30,28 @@ abstract class Strings {
   String get usageSubtitleLoading;
   String get usageSubtitleNotice;
   String usageReadAt(String time);
+  String get usageRefresh;
+  String get usageRefreshing;
+  String usageProgress(int done, int total);
+  String usageDeviceReading(String device);
+  String usageSomeUpdated(int done, int total);
+  String get usageNoneUpdated;
+  String usageBandAccounts(int n);
+  String usageBandAll(String device);
+  String usageBandFailed(String device);
+  String usageBandNoResponse(String device);
+  String usageBandFrom(String device, String time);
+  String get usageReread;
+
+  /// [time] 은 보이는 값을 읽은 때. 줄이 이미 그 시각을 적었으면 비운다.
+  String usageNotUpdated(String? time);
+  String usageOutdated(String device);
+  String usageFileOff(String device);
+  String get usagePressNoneOnline;
+  String get usagePressNoneReadable;
+  String get usagePressJustRead;
+  String get usagePressSoon;
+  String get usagePressFailed;
   String get usageStatusAvailable;
   String get usageStatusNear;
   String get usageStatusFull;
@@ -93,6 +115,47 @@ abstract class Strings {
   String get usageNoticeFailNetwork;
   String get usageNoticeFailServer;
   String get usageNoticeDone;
+
+  // ── API 키 사용량 ──
+  String get keyUsageTitle;
+  String get keyUsageSeparate;
+  String get keyUsageScope;
+  String get keyUsageRetention;
+  String get keyUsagePeriod;
+  String get keyUsageDaysToday;
+  String get keyUsageDaysWeek;
+  String get keyUsageDaysMonth;
+  String keyUsageSinceToday(String date);
+  String keyUsageRange(String date);
+  String keyUsageFirstRecord(String date);
+  String get keyUsageInput;
+  String get keyUsageOutput;
+  String get keyUsageCacheRead;
+  String get keyUsageCacheWrite;
+  String get keyUsageInputHint;
+  String keyUsageTokens(String n);
+  String keyUsageTurns(int count);
+  String get keyUsageLastUsed;
+  String keyUsageToday(String time);
+  String keyUsageMoreModels(int n);
+  String get keyUsageNone;
+  String keyUsageMissed(int count);
+  String get keyUsageMissedNote;
+  String keyUsageOnlyMissed(int count);
+  String get keyUsageOnlyMissedNote;
+  String get keyUsageUnknownModel;
+  String get keyUsageDeleted;
+  String keyUsageDeletedTitle(String date);
+  String keyUsageDeletedTitleTime(String date, String time);
+  String keyUsageTopModel(String model, int n);
+  String get keyUsageDeletedNote;
+  String keyUsageMoreDeleted(int count);
+  String get keyUsageLoading;
+  String get keyUsageLoadFailed;
+  String get keyUsageTag;
+  String keyUsageTitleProvider(String provider);
+  String keyUsageTitleHost(String host);
+  String keyUsageUsedBy(String names);
 
   // ── 연결 화면 ────────────────────────────────────────────────────────
   /// 서버 주소를 받는 화면의 제목.
@@ -618,6 +681,13 @@ abstract class Strings {
   /// 권한 카드(W4 위임장).
   String get permDeny;
 
+  /// 같은 요청이 여러 스레드에서 기다릴 때 — 버튼마다 어디까지 적용되나(데스크톱 `sameRequest.*`). [button] 은 그 카드의 버튼 이름.
+  String permReachAll(String button, int count);
+  String permReachHere(String button, int others);
+  String get permAlsoWaiting;
+  String permAlsoUnnamed(int count);
+  String permAlsoPlaces(int count);
+
   /// 권한 카드(W4 위임장).
   String get permOnceOperatorPicks;
 
@@ -949,6 +1019,72 @@ abstract class Strings {
   String get loopStallRedirectHint;
   String get loopStallWrapUp;
   String get loopStallWrapUpHint;
+
+  // 기기 고르기와 기다리기 — 꺼진 기기를 기다리는 줄, 옮기기, 스레드의 기기, 7일 뒤 물음.
+  String get deviceWaitHead;
+  String get deviceWaitStarts;
+  String get deviceWaitAsked;
+  String get deviceWaitMinutes;
+  String get deviceWaitHours;
+  String get deviceWaitDays;
+  String get deviceWaitStarted;
+  String get deviceWaitMoved;
+  String get deviceWaitStopped;
+  String get deviceWaitEnded;
+  String get deviceWaitOwnerMoves;
+  String get deviceWaitFixed;
+  String get deviceOnlyMe;
+  String get deviceOn;
+  String get deviceOff;
+  String get deviceMoveElse;
+  String get deviceStop;
+  String get deviceMoveTitle;
+  String get deviceMoveNote;
+  String get deviceMoveStart;
+  String get deviceNoConnection;
+  String get deviceCannotUse;
+  String get deviceUnknown;
+  String get deviceRetry;
+  String get deviceErrStarted;
+  String get deviceErrOver;
+  String get deviceErrOff;
+  String get deviceErrFixed;
+  String get deviceErrFailed;
+  String get deviceMoveLine;
+  String get deviceMoveLineDone;
+  String get deviceMoveLineCanceled;
+  String get deviceChosen;
+  String get deviceNotLinked;
+  String get deviceEndedLine;
+  String get deviceEndedOpen;
+  String get deviceWhyGone;
+  String get deviceWhyAgentOff;
+  String get deviceWhyRequester;
+  String get deviceWhyClosed;
+  String get deviceWhyCanceled;
+  String get deviceWhyUnknown;
+  String get deviceWhyDevices;
+  String get deviceWhyStopped;
+  String get deviceWhyOther;
+  String get deviceCardBody;
+  String get deviceCardPrompt;
+  String get deviceCardKeep;
+  String get deviceCardKeepHint;
+  String get deviceCardRelease;
+  String get deviceCardReleaseHint;
+  String get deviceCardStop;
+  String get deviceCardStopHint;
+  String get deviceWaitShort;
+  String get deviceThreadTitle;
+  String get deviceThreadAgent;
+  String get deviceThreadNone;
+  String get deviceThreadOnly;
+  String get deviceThreadOnlyOn;
+  String get deviceThreadOnlyOff;
+  String get deviceThreadWarn;
+  String get deviceThreadLocked;
+  String get deviceThreadLockedHow;
+  String get deviceThreadUnset;
   /// 막힘 카드(`meta.stuckCard`) — 서버 본문은 에이전트에게 하는 말까지 든 한국어 고정 문장이라 앱 언어로 바꿔 적는다
   /// (데스크톱 `ask.stuck.*`).
   String stuckHead(String span);
@@ -1914,6 +2050,24 @@ abstract class Strings {
   /// 연결 이름으로 부를 수 없는 선호(모델만 골랐거나 같은 연결에서 AI 도구만 바뀜)를 부르는 말. 데스크톱 `credRoute.prefUnnamed` 와 같다.
   String get credRoutePrefUnnamed;
 
+  /// 턴에 지정한 연결의 이름(따옴표째) · 지정한 뒤 지워진 연결. 데스크톱 `credRoute.pickNamed`·`credRoute.pickUnnamed` 와 같다.
+  String credRoutePickNamed(String name);
+  String get credRoutePickUnnamed;
+
+  /// 구독과 API 키 사이를 넘었을 때만 까닭 뒤에 붙는다. 데스크톱 `credRoute.crossed.*` 와 같다.
+  String get credRouteCrossedToApiKey;
+  String get credRouteCrossedToSubscription;
+
+  /// 「꼭 이 연결로」 때문에 시작하지 않은 턴. [name] 이 없으면 지워진 연결이다. 데스크톱 `credRoute.stop` 과 같다.
+  String credRouteStop(String agent, String? name, String why);
+
+  /// 「꼭 이 연결로」 표시가 없던 지정 때문에 시작하지 않은 턴. 데스크톱 `credRoute.stopPicked` 와 같다.
+  String credRouteStopPicked(String agent, String? name, String why);
+
+  /// 선호 연결의 종류. 데스크톱 `prefKind.*` 와 같다.
+  String get prefKindSubscription;
+  String get prefKindApiKey;
+
   /// 스레드 모델 줄에서 모델을 비웠을 때의 값. 데스크톱 `threadModel.harnessDefault`·`threadModel.settingsModel` 과 같다.
   String get threadModelHarnessDefault;
   String get threadModelSettingsModel;
@@ -2455,6 +2609,11 @@ Map<String, String> stringsToMap(Strings s) => {
       'permDecideByListUnnamed': s.permDecideByListUnnamed,
       'permDecideByChannelUnnamed': s.permDecideByChannelUnnamed,
       'permDecideByCommunityUnnamed': s.permDecideByCommunityUnnamed,
+      'permReachAll': s.permReachAll('x', 2),
+      'permReachHere': s.permReachHere('x', 2),
+      'permAlsoWaiting': s.permAlsoWaiting,
+      'permAlsoUnnamed': s.permAlsoUnnamed(2),
+      'permAlsoPlaces': s.permAlsoPlaces(2),
       'permWorkRow': s.permWorkRow,
       'permWorkApplies': s.permWorkApplies,
       'permWorkUntilRow': s.permWorkUntilRow,
@@ -2634,6 +2793,70 @@ Map<String, String> stringsToMap(Strings s) => {
       'loopStallRedirectHint': s.loopStallRedirectHint,
       'loopStallWrapUp': s.loopStallWrapUp,
       'loopStallWrapUpHint': s.loopStallWrapUpHint,
+      'deviceWaitHead': s.deviceWaitHead,
+      'deviceWaitStarts': s.deviceWaitStarts,
+      'deviceWaitAsked': s.deviceWaitAsked,
+      'deviceWaitMinutes': s.deviceWaitMinutes,
+      'deviceWaitHours': s.deviceWaitHours,
+      'deviceWaitDays': s.deviceWaitDays,
+      'deviceWaitStarted': s.deviceWaitStarted,
+      'deviceWaitMoved': s.deviceWaitMoved,
+      'deviceWaitStopped': s.deviceWaitStopped,
+      'deviceWaitEnded': s.deviceWaitEnded,
+      'deviceWaitOwnerMoves': s.deviceWaitOwnerMoves,
+      'deviceWaitFixed': s.deviceWaitFixed,
+      'deviceOnlyMe': s.deviceOnlyMe,
+      'deviceOn': s.deviceOn,
+      'deviceOff': s.deviceOff,
+      'deviceMoveElse': s.deviceMoveElse,
+      'deviceStop': s.deviceStop,
+      'deviceMoveTitle': s.deviceMoveTitle,
+      'deviceMoveNote': s.deviceMoveNote,
+      'deviceMoveStart': s.deviceMoveStart,
+      'deviceNoConnection': s.deviceNoConnection,
+      'deviceCannotUse': s.deviceCannotUse,
+      'deviceUnknown': s.deviceUnknown,
+      'deviceRetry': s.deviceRetry,
+      'deviceErrStarted': s.deviceErrStarted,
+      'deviceErrOver': s.deviceErrOver,
+      'deviceErrOff': s.deviceErrOff,
+      'deviceErrFixed': s.deviceErrFixed,
+      'deviceErrFailed': s.deviceErrFailed,
+      'deviceMoveLine': s.deviceMoveLine,
+      'deviceMoveLineDone': s.deviceMoveLineDone,
+      'deviceMoveLineCanceled': s.deviceMoveLineCanceled,
+      'deviceChosen': s.deviceChosen,
+      'deviceNotLinked': s.deviceNotLinked,
+      'deviceEndedLine': s.deviceEndedLine,
+      'deviceEndedOpen': s.deviceEndedOpen,
+      'deviceWhyGone': s.deviceWhyGone,
+      'deviceWhyAgentOff': s.deviceWhyAgentOff,
+      'deviceWhyRequester': s.deviceWhyRequester,
+      'deviceWhyClosed': s.deviceWhyClosed,
+      'deviceWhyCanceled': s.deviceWhyCanceled,
+      'deviceWhyUnknown': s.deviceWhyUnknown,
+      'deviceWhyDevices': s.deviceWhyDevices,
+      'deviceWhyStopped': s.deviceWhyStopped,
+      'deviceWhyOther': s.deviceWhyOther,
+      'deviceCardBody': s.deviceCardBody,
+      'deviceCardPrompt': s.deviceCardPrompt,
+      'deviceCardKeep': s.deviceCardKeep,
+      'deviceCardKeepHint': s.deviceCardKeepHint,
+      'deviceCardRelease': s.deviceCardRelease,
+      'deviceCardReleaseHint': s.deviceCardReleaseHint,
+      'deviceCardStop': s.deviceCardStop,
+      'deviceCardStopHint': s.deviceCardStopHint,
+      'deviceWaitShort': s.deviceWaitShort,
+      'deviceThreadTitle': s.deviceThreadTitle,
+      'deviceThreadAgent': s.deviceThreadAgent,
+      'deviceThreadNone': s.deviceThreadNone,
+      'deviceThreadOnly': s.deviceThreadOnly,
+      'deviceThreadOnlyOn': s.deviceThreadOnlyOn,
+      'deviceThreadOnlyOff': s.deviceThreadOnlyOff,
+      'deviceThreadWarn': s.deviceThreadWarn,
+      'deviceThreadLocked': s.deviceThreadLocked,
+      'deviceThreadLockedHow': s.deviceThreadLockedHow,
+      'deviceThreadUnset': s.deviceThreadUnset,
       'pastRunSummary': s.pastRunSummary,
       'pastRunExpand': s.pastRunExpand,
       'pastRunCollapse': s.pastRunCollapse,
@@ -2748,6 +2971,26 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageSubtitleLoading': s.usageSubtitleLoading,
       'usageSubtitleNotice': s.usageSubtitleNotice,
       'usageReadAt': s.usageReadAt('x'),
+      'usageRefresh': s.usageRefresh,
+      'usageRefreshing': s.usageRefreshing,
+      'usageProgress': s.usageProgress(2, 2),
+      'usageDeviceReading': s.usageDeviceReading('x'),
+      'usageSomeUpdated': s.usageSomeUpdated(2, 2),
+      'usageNoneUpdated': s.usageNoneUpdated,
+      'usageBandAccounts': s.usageBandAccounts(2),
+      'usageBandAll': s.usageBandAll('x'),
+      'usageBandFailed': s.usageBandFailed('x'),
+      'usageBandNoResponse': s.usageBandNoResponse('x'),
+      'usageBandFrom': s.usageBandFrom('x', 'x'),
+      'usageReread': s.usageReread,
+      'usageNotUpdated': s.usageNotUpdated('x'),
+      'usageOutdated': s.usageOutdated('x'),
+      'usageFileOff': s.usageFileOff('x'),
+      'usagePressNoneOnline': s.usagePressNoneOnline,
+      'usagePressNoneReadable': s.usagePressNoneReadable,
+      'usagePressJustRead': s.usagePressJustRead,
+      'usagePressSoon': s.usagePressSoon,
+      'usagePressFailed': s.usagePressFailed,
       'usageStatusAvailable': s.usageStatusAvailable,
       'usageStatusNear': s.usageStatusNear,
       'usageStatusFull': s.usageStatusFull,
@@ -2811,6 +3054,45 @@ Map<String, String> stringsToMap(Strings s) => {
       'usageNoticeFailNetwork': s.usageNoticeFailNetwork,
       'usageNoticeFailServer': s.usageNoticeFailServer,
       'usageNoticeDone': s.usageNoticeDone,
+      'keyUsageTitle': s.keyUsageTitle,
+      'keyUsageSeparate': s.keyUsageSeparate,
+      'keyUsageScope': s.keyUsageScope,
+      'keyUsageRetention': s.keyUsageRetention,
+      'keyUsagePeriod': s.keyUsagePeriod,
+      'keyUsageDaysToday': s.keyUsageDaysToday,
+      'keyUsageDaysWeek': s.keyUsageDaysWeek,
+      'keyUsageDaysMonth': s.keyUsageDaysMonth,
+      'keyUsageSinceToday': s.keyUsageSinceToday('x'),
+      'keyUsageRange': s.keyUsageRange('x'),
+      'keyUsageFirstRecord': s.keyUsageFirstRecord('x'),
+      'keyUsageInput': s.keyUsageInput,
+      'keyUsageOutput': s.keyUsageOutput,
+      'keyUsageCacheRead': s.keyUsageCacheRead,
+      'keyUsageCacheWrite': s.keyUsageCacheWrite,
+      'keyUsageInputHint': s.keyUsageInputHint,
+      'keyUsageTokens': s.keyUsageTokens('x'),
+      'keyUsageTurns': s.keyUsageTurns(2),
+      'keyUsageLastUsed': s.keyUsageLastUsed,
+      'keyUsageToday': s.keyUsageToday('x'),
+      'keyUsageMoreModels': s.keyUsageMoreModels(2),
+      'keyUsageNone': s.keyUsageNone,
+      'keyUsageMissed': s.keyUsageMissed(2),
+      'keyUsageMissedNote': s.keyUsageMissedNote,
+      'keyUsageOnlyMissed': s.keyUsageOnlyMissed(2),
+      'keyUsageOnlyMissedNote': s.keyUsageOnlyMissedNote,
+      'keyUsageUnknownModel': s.keyUsageUnknownModel,
+      'keyUsageDeleted': s.keyUsageDeleted,
+      'keyUsageDeletedTitle': s.keyUsageDeletedTitle('x'),
+      'keyUsageDeletedTitleTime': s.keyUsageDeletedTitleTime('x', 'x'),
+      'keyUsageTopModel': s.keyUsageTopModel('x', 2),
+      'keyUsageDeletedNote': s.keyUsageDeletedNote,
+      'keyUsageMoreDeleted': s.keyUsageMoreDeleted(2),
+      'keyUsageLoading': s.keyUsageLoading,
+      'keyUsageLoadFailed': s.keyUsageLoadFailed,
+      'keyUsageTag': s.keyUsageTag,
+      'keyUsageTitleProvider': s.keyUsageTitleProvider('x'),
+      'keyUsageTitleHost': s.keyUsageTitleHost('x'),
+      'keyUsageUsedBy': s.keyUsageUsedBy('x'),
       'savedTitle': s.savedTitle,
       'savedTabOpen': s.savedTabOpen,
       'savedTabDone': s.savedTabDone,

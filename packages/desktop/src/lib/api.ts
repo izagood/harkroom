@@ -594,7 +594,7 @@ export class ApiClient {
     return (await this.req<{ dms: DmView[] }>('GET', '/dms')).dms;
   }
   /**
-   * 협업 탭이 읽는 것(`docs/hub-seat.md` 0단계). **봉투를 벗기지 않는다** — `baseUrl` 이
+   * 협업 탭이 읽는 것. **봉투를 벗기지 않는다** — `baseUrl` 이
    * `null` 인 것("보고 있는 avcs 서버가 없다")과 저장소 목록이 빈 것("제안이 없다")은
    * 화면에서 다른 말이라, `repos` 만 꺼내면 그 구분이 사라진다.
    */
@@ -696,7 +696,7 @@ export class ApiClient {
    * 그리고 그 사실은 `MessageRow` 에 **없다** — 헤더로 오기 때문이고, 그것이 헤더인 이유는
    * `NOTIFIED_HEADER` 주석에 있다(본문에 형제 키를 얹으면 WebSocket 으로 오는 같은 메시지와
    * 모양이 갈린다). 여기서 헤더를 버리면 화면은 "셋을 불러 둘만 깼다"를 말할 재료가 없고,
-   * 그것이 정본 문서가 **조용한 실패**로 부르는 것이다.
+   * 그것이 화면 시안이 **조용한 실패**로 부르는 것이다.
    *
    * 호출부가 둘뿐이라(`controller.send`·`controller.reply`) 별도 메서드를 만들지 않고 이
    * 메서드의 반환형을 넓혔다 — 두 메서드로 두면 한쪽만 고쳐지는 자리가 생기고, 그때 어느
@@ -823,7 +823,7 @@ export class ApiClient {
     return this.req('DELETE', `/accounts/${accountId}/pats/${encodeURIComponent(label)}`);
   }
 
-  /** `mcpServers` 는 정의(AgentConfig)가 아니라 레지스트리 이름의 부분집합이라 따로 받는다(스펙 §6). */
+  /** `mcpServers` 는 정의(AgentConfig)가 아니라 레지스트리 이름의 부분집합이라 따로 받는다. */
   updateAgent(
     id: string, patch: Partial<AgentConfig> & { handle?: string; displayName?: string; mcpServers?: string[]; trustSiblings?: boolean; sharedInstructions?: boolean; sharedInstructionsRevision?: number },
   ): Promise<AgentView> {
@@ -1002,7 +1002,7 @@ export class ApiClient {
    * 쓸 수 있는 1회용이고, WS 핸드셰이크는 그 티켓만 소모한다.
    *
    * 쓰기 차례는 이 응답에 없다 — attach 뒤 서버가 소켓으로 `writer` 프레임을 보내 알린다
-   * (스펙 §5-2 결정 2, `agentTerminal.ts::AttachCallbacks.onWriter`). 응답에 실으면 attach
+   * (`agentTerminal.ts::AttachCallbacks.onWriter`). 응답에 실으면 attach
    * 시점의 판정이 얼어붙어, 다른 창이 붙고 떠나며 차례가 오가는 사실을 담지 못한다.
    */
   attachAgentSession(sessionId: string): Promise<{ ticket: string; session: AgentSessionView }> {
@@ -1029,7 +1029,7 @@ export class ApiClient {
   }
 
   /**
-   * 진행 중인 턴이 없어도 스스로 인터랙티브 터미널을 연다(#337, 스펙 §5-2 결정 4).
+   * 진행 중인 턴이 없어도 스스로 인터랙티브 터미널을 연다(#337).
    * 세션이 아니라 **스레드**를 가리킨다 — 러너가 세션을 확보(없으면 생성)해 인터랙티브
    * PTY 를 띄우고, 응답의 티켓은 attach 와 같은 1회용이라 기존 attach 흐름에 그대로
    * 합류한다. 실패(러너 오프라인 404 / 구버전 409 / codex 거절 409 / 응답 없음 504)는
@@ -1292,7 +1292,7 @@ export class ApiClient {
     return health.mail === 'on' ? 'on' : 'off';
   }
 
-  // --- 오퍼레이터·배정(스펙 2026-09-20 §3) ---------------------------------------------
+  // --- 오퍼레이터·배정 ---------------------------------------------
 
   /** 내가 볼 수 있는 오퍼레이터. `operator.manage` 가 있으면 전부, 아니면 내 것만(서버가 가른다). */
   async operators(): Promise<OperatorView[]> {
@@ -1362,7 +1362,7 @@ export class ApiClient {
     return this.req('DELETE', `/accounts/agents/${agentId}/assignment`);
   }
 
-  // --- 호출 범위(스펙 2026-09-20 §6) ---------------------------------------------------
+  // --- 호출 범위 ---------------------------------------------------
 
   /**
    * capability grant(055). 에이전트 머지 권한(`repo.merge`, 스레드 3deac356)이 첫 화면 사용자다 — scope 는
@@ -2117,6 +2117,55 @@ export class ApiClient {
   async setAgentExecCredentialTierGroups(agentId: string, groups: string[][]): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credential-tiers`, { groups });
   }
+  /**
+   * 에이전트의 선호 연결 종류. 이 기능이 꺼진 서버(409)·옛 서버(404)·읽을 수 없는 사람(403)이면 null 이고 화면은 그 칸을 그리지 않는다.
+   */
+  async agentCredentialPreference(agentId: string): Promise<CredentialPreference | null> {
+    try {
+      const r = await this.req<{ kind: CredentialPreferenceKind | null }>('GET', `/exec/agents/${agentId}/credential-preference`);
+      return { kind: r.kind === 'subscription' || r.kind === 'api_key' ? r.kind : null };
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
+  /** 선호 연결 종류를 정하거나(null 이면) 비운다. 그 에이전트의 소유자만. 읽기가 답한 뒤에만 부른다. */
+  async setAgentCredentialPreference(agentId: string, kind: CredentialPreferenceKind | null): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/credential-preference`, { kind });
+  }
+  /**
+   * 에이전트가 도는 기기와 고를 수 있는 기기 — 그 에이전트의 주인만 읽는다. 기능이 꺼진 서버(409)·옛 서버(404)·주인이 아닌
+   * 사람(403)이면 null 이고 화면은 지금 그대로다. 그 밖의 실패는 던진다 — 「정하지 않음」과 헷갈리지 않게.
+   */
+  async agentDevice(agentId: string, threadRootId?: string): Promise<AgentDeviceView | null> {
+    const q = threadRootId ? `?threadRootId=${encodeURIComponent(threadRootId)}` : '';
+    return this.orNull(() => this.req<AgentDeviceView>('GET', `/exec/agents/${agentId}/device${q}`));
+  }
+  /** 도는 기기를 정하거나(null 이면) 푼다. `threadRootId` 가 있으면 그 스레드에서만. */
+  async setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/device`, {
+      deviceId: pick?.deviceId ?? null, ...(pick ? { only: pick.only } : {}), ...(threadRootId ? { threadRootId } : {}),
+    });
+  }
+  /** 대기 줄이 기다리는(옮겨 갈) 기기 — 그 줄을 세운 에이전트의 주인만. 나머지는 null. */
+  async deviceLine(messageId: string): Promise<DeviceLineView | null> {
+    return this.orNull(() => this.req<DeviceLineView>('GET', `/device-lines/${messageId}`));
+  }
+  /** 기다리는 일 하나를 이 기기에서 지금 시작한다. 설정은 그대로다. */
+  async startDeviceLine(messageId: string, deviceId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/start`, { deviceId });
+  }
+  async stopDeviceLine(messageId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/stop`);
+  }
+  private async orNull<T>(read: () => Promise<T>): Promise<T | null> {
+    try {
+      return await read();
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -2453,6 +2502,11 @@ export class ApiClient {
   }
 }
 
+/** 선호 연결의 종류 — 구독(풀·기기 로그인) 또는 API 키. */
+export type CredentialPreferenceKind = 'subscription' | 'api_key';
+/** 에이전트의 선호 연결. `kind` 가 null 이면 정하지 않은 것이다. */
+export interface CredentialPreference { kind: CredentialPreferenceKind | null }
+
 export type AccountSide = 'company' | 'personal';
 /** 실행 자격 줄(CR1). `operatorId`·`poolName` 은 그 오퍼레이터의 주인·관리자에게만 온다. `isDefault` 는 허용 목록에서만. */
 export interface ExecCredentialRow {
@@ -2466,9 +2520,9 @@ export interface ExecCredentialRow {
   mine?: boolean;
   /** X6a — 풀 줄이 「있다」고 보고한 살아 있는 기기 수(`on` 서버만, 풀 아니면 null). 있으면 풀 줄의 기기는 `operatorId` 하나가 아니다. */
   presenceDevices?: number | null;
-  /** 실행 자격 화면 개선 P1 — 그 풀이 있는 살아 있는 기기마다 `{operatorId, usable}`(usable = 쓸 수 있는 계정 수, 보고 전 null ·
-   *  0 = 로그아웃). `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
-  presence?: { operatorId: string; usable: number | null }[] | null;
+  /** 실행 자격 화면 개선 P1 — 그 풀을 보고한 적 있는 살아 있는 기기마다 `{operatorId, usable, accounts}`(usable = 쓸 수 있는 계정 수 ·
+   *  accounts = 전체 계정 수, 둘 다 보고 전 null). 「그 기기에 지금 있나」는 `poolHolders` 로 본다. `presenceDevices` 와 같은 가림 — 주인·관리자가 아니면 null, 옛 서버는 없다. */
+  presence?: { operatorId: string; usable: number | null; accounts?: number | null }[] | null;
   /** H7 — 그 줄로 돌 하네스(`agent_exec_credential.harness`). 줄 하네스 판(하네스 고르기 켜짐) 서버가 허용 목록에만 싣는다. */
   harness?: string;
   /** 이 에이전트가 이 연결로 일할 때 쓸 모델·effort — 허용 목록에만. null 이면 에이전트 기본, 칸이 없으면 옛 서버다. */
@@ -2476,6 +2530,17 @@ export interface ExecCredentialRow {
   effort?: string | null;
   /** 직접 정한 주소의 키인데 모델을 아직 고르지 않았다 — 고르기 전에는 건너뛴다. */
   needsModel?: boolean;
+}
+
+/** 풀이 **지금 있는** 기기들. 기기는 계정이 0개인 풀을 보고하지 않으므로 `accounts` 0 은 「보고했다가 사라짐」이다 — 로그아웃
+ *  (`usable` 만 0)과 다르다. `presence` 가 없으면(옛 서버·주인 아님) 모름 = null. */
+export function poolHolders(row: Pick<ExecCredentialRow, 'presence'>): NonNullable<ExecCredentialRow['presence']> | null {
+  return row.presence?.filter((p) => p.accounts !== 0) ?? null;
+}
+
+/** 풀이 지금 있는 기기 수. 모르면 null. */
+export function poolHolderCount(row: Pick<ExecCredentialRow, 'presence' | 'presenceDevices'>): number | null {
+  return poolHolders(row)?.length ?? row.presenceDevices ?? null;
 }
 
 /** 풀 줄 이름을 바꿀 수 있나 — 서버가 `mine` 을 실으면(X6a, 단계 고르기 on) 그것, 아니면 옛 판정(그 줄 첫 기기의 주인). */
@@ -2560,6 +2625,18 @@ export interface AllowedOperatorsView {
   allowed: AllowedOperatorRow[];
   /** 서버 0.5.234~ (D1). 없으면 옛 서버 — `off` 로 읽는다. */
   mode?: 'off' | 'shadow' | 'on';
+  /** 도는 기기를 「쓰는 차례」의 연결이 정하는 서버 — 기기를 더하거나 빼는 길을 두지 않는다. 없으면 꺼짐. */
+  runDevice?: boolean;
+}
+
+/** 정해 둔 기기. `only` = 「여기서만」. */
+export interface DevicePref { deviceId: string; only: boolean }
+/** 내 기기 하나. `operatorId` 는 지금 등록(`GET /operators`)의 id 다. `usable` 이 false 면 고를 수 없다(칸이 없으면 고를 수 있다). */
+export interface PickDevice { id: string; operatorId?: string; name: string; live: boolean; usable?: boolean; why?: string }
+export interface AgentDeviceView { agentDevice: DevicePref | null; threadDevice: DevicePref | null; devices: PickDevice[] }
+export interface DeviceLineView {
+  agentId: string; kind: 'wait' | 'move'; state: 'waiting' | 'started' | 'ended';
+  devices: (PickDevice & { picked?: boolean; order?: number })[]; canMove: boolean;
 }
 
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */

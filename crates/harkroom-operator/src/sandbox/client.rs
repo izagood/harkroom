@@ -14,10 +14,54 @@ use serde_json::{Value, json};
 pub const SOCKET_ENV: &str = "HARKROOM_BOX_SOCKET";
 /// 상자가 명령을 돌리지 못했을 때의 종료 코드.
 pub const FAILED: i32 = 126;
+/// 상한을 넘어 명령을 끝냈을 때의 종료 코드.
+pub const ENDED: i32 = 137;
 
 fn fail(why: &str) -> i32 {
-    eprintln!("harkroom: 명령을 돌리지 않았습니다 ({why})");
-    FAILED
+    let (text, code) = explain(why);
+    eprintln!("{text}");
+    code
+}
+
+/// 명령이 돌다가 끝났는지, 아예 돌지 않았는지를 가려 적는다.
+fn explain(why: &str) -> (String, i32) {
+    let ended = match why {
+        "over_memory" => {
+            "샌드박스의 메모리 상한을 넘어 명령을 끝냈습니다. 임시 폴더에 쓴 것도 셉니다"
+        }
+        "over_tasks" => "샌드박스의 프로세스 수 상한(스레드 포함)을 넘어 명령을 끝냈습니다",
+        "machine_memory" => "이 기기의 메모리가 모자라 명령을 끝냈습니다. 잠시 뒤 다시 돌려 주세요",
+        _ => "",
+    };
+    if !ended.is_empty() {
+        return (format!("harkroom: {ended} ({why})"), ENDED);
+    }
+    let hint = match why {
+        "low_memory" => ". 이 기기에 남은 메모리가 적습니다. 잠시 뒤 다시 돌려 주세요",
+        "too_many" => {
+            ". 한 턴에서 동시에 도는 명령이 너무 많습니다. 앞 명령이 끝난 뒤 다시 돌려 주세요"
+        }
+        _ => "",
+    };
+    (
+        format!("harkroom: 명령을 돌리지 않았습니다{hint} ({why})"),
+        FAILED,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_command_that_was_ended_is_told_apart_from_one_that_never_ran() {
+    for why in ["over_memory", "over_tasks", "machine_memory"] {
+        let (text, code) = explain(why);
+        assert!(text.contains("끝냈습니다") && text.contains(why), "{text}");
+        assert_eq!(code, ENDED);
+    }
+    for why in ["low_memory", "too_many", "bad_ticket"] {
+        let (text, code) = explain(why);
+        assert!(text.contains("돌리지 않았습니다") && text.contains(why));
+        assert_eq!(code, FAILED);
+    }
 }
 
 pub fn main(args: &[String], socket: Option<&str>) -> i32 {

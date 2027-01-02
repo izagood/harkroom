@@ -5,11 +5,11 @@
 //! | 방향 | 줄 |
 //! |---|---|
 //! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` |
-//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소가 많아 다 못 묶음, 턴에 한 번) |
+//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
 //! | → 셸 | `{"out"}`·`{"err"}`(base64), 끝에 `{"exit"}` 또는 `{"refused"}` |
 //!
-//! 러너의 입력이 닫히면 끝낸다. 도는 상자도 함께 죽는다.
+//! 러너의 입력이 닫히면 도는 상자를 죽이고, 그 상자들이 남긴 것을 치운 뒤 끝낸다([`STOP_WAIT`] 까지 기다린다).
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,27 +27,31 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::limits::wait_for_memory;
+use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
-use super::run::{self, BoxError, What};
+use super::run::{self, BoxError, Running, What};
 use super::tickets::is_ticket_no;
 
 /// 표를 물은 답을 기다리는 시간.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// 한꺼번에 도는 상자.
-const BOXES_MAX: usize = 32;
+/// 한 턴에서 한꺼번에 도는 상자.
+const BOXES_MAX: usize = 8;
 const REQUEST_MAX: u64 = 256;
 /// 상자 하나가 도는 시간의 상한.
 const RUN_MAX: Duration = Duration::from_secs(2 * 3600);
+/// 끝낼 때 상자들의 정리를 기다리는 시간. 러너는 이보다 오래 기다린다(`box_helper.rs` 의 `STOP_WAIT`).
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// 러너가 정한다. 셸은 못 바꾼다.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Setup {
     pub workspace: PathBuf,
+    /// 이 OS 사용자의 이름. 계정을 찾을 때의 귀띔일 뿐이다([`books_dir`]).
+    pub user: String,
     pub home: PathBuf,
-    /// 도우미만 쓰는 폴더. 소켓과 장부를 둔다.
-    pub state: PathBuf,
-    /// 이 턴의 소켓. 아직 없는 경로여야 한다.
+    /// 이 턴의 소켓. 이 사용자만 여는 폴더 안의, 아직 없는 경로여야 한다.
     pub socket: PathBuf,
     pub read_only: bool,
     pub tools: Vec<PathBuf>,
@@ -78,7 +82,7 @@ type Out = Box<dyn Write + Send>;
 
 struct Helper {
     plan: Plan,
-    state: PathBuf,
+    place: Arc<Place>,
     /// 턴이 시작할 때 이미 있던, 대소문자만 다른 보호 이름.
     known: BTreeSet<String>,
     runner: Mutex<Out>,
@@ -86,6 +90,8 @@ struct Helper {
     next: AtomicU64,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
+    /// 끝내는 중이다. 새 상자를 띄우지 않고, 도는 상자는 죽인다.
+    stopping: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -115,7 +121,13 @@ fn same_user(s: &UnixStream) -> bool {
 }
 
 /// 돌아오면 도우미를 끝낸다. 준비에 실패하면 까닭의 낱말을 돌려준다.
-pub fn serve(input: impl Read, output: Out) -> Result<(), &'static str> {
+///
+/// `books` 는 장부 폴더를 찾는다. 실제로는 늘 [`books_dir`] 이다.
+pub fn serve(
+    input: impl Read,
+    output: Out,
+    books: impl Fn(&str) -> Result<PathBuf, PlaceError>,
+) -> Result<(), &'static str> {
     let mut input = BufReader::new(input);
     let mut line = String::new();
     input.read_line(&mut line).map_err(|_| "bad_setup")?;
@@ -128,15 +140,16 @@ pub fn serve(input: impl Read, output: Out) -> Result<(), &'static str> {
         &setup.env,
     )
     .map_err(|_| "bad_plan")?;
-    // 작업 폴더 안에 두면 상자가 장부와 소켓을 만진다.
-    if [&setup.state, &setup.socket]
-        .iter()
-        .any(|p| !p.is_absolute() || p.starts_with(&setup.workspace))
-    {
+    // 작업 폴더 안에 두면 상자가 소켓을 만진다.
+    if !setup.socket.is_absolute() || setup.socket.starts_with(&setup.workspace) {
         return Err("bad_setup");
     }
-    super::guard::clean_leftovers(&setup.workspace, &setup.state).map_err(|_| "bad_state")?;
-    run::probe(&setup.state).map_err(|e| e.code())?;
+    let place = books(&setup.user)
+        .and_then(|dir| Place::open(&setup.workspace, &dir))
+        .map_err(|e| e.code())?;
+    let place = Arc::new(place);
+    super::guard::clean_leftovers(&place).map_err(|_| "bad_state")?;
+    run::probe().map_err(|e| e.code())?;
     let listener = UnixListener::bind(&setup.socket).map_err(|_| "bad_socket")?;
     let _unlink = Unlink(setup.socket.clone());
     std::fs::set_permissions(&setup.socket, std::fs::Permissions::from_mode(0o600))
@@ -144,14 +157,17 @@ pub fn serve(input: impl Read, output: Out) -> Result<(), &'static str> {
     let known = super::guard::case_variants(&setup.workspace).map_err(|_| "bad_plan")?;
     let h = Arc::new(Helper {
         plan,
-        state: setup.state,
+        place,
         known,
         runner: Mutex::new(output),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
+        stopping: AtomicBool::new(false),
     });
+    // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
+    let _ = h.place.mark_boxed();
     say(&mut *lock(&h.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
     {
         let h = h.clone();
@@ -170,6 +186,7 @@ pub fn serve(input: impl Read, output: Out) -> Result<(), &'static str> {
             let _ = tx.send(a.job);
         }
     }
+    h.stop();
     Ok(())
 }
 
@@ -188,6 +205,26 @@ impl Drop for Slot<'_> {
 }
 
 impl Helper {
+    /// 도는 상자를 죽이고 정리가 끝나기를 기다린다. 못 끝낸 것은 장부에 남아 다음 도우미가 치운다.
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // 답을 기다리는 쪽을 깨운다.
+        lock(&self.waiting).clear();
+        let end = Instant::now() + STOP_WAIT;
+        while self.boxes.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = super::guard::clean_leftovers(&self.place);
+        // 소켓을 받는 스레드가 이 값을 끝까지 들고 있어, 떨어지기를 기다리지 않고 놓는다. 아직 도는 상자가 있으면 프로세스가 끝날 때 풀린다.
+        if self.boxes.load(Ordering::SeqCst) == 0 {
+            self.place.leave();
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
     fn connection(&self, mut s: UnixStream) {
         if !same_user(&s) {
             return;
@@ -214,7 +251,14 @@ impl Helper {
         if self.boxes.fetch_add(1, Ordering::SeqCst) >= BOXES_MAX {
             return Err("too_many");
         }
+        // 자리를 잡은 뒤에 본다 — 끝내는 쪽은 표시를 먼저 하고 자리를 센다.
+        if self.stopping() {
+            return Err("stopping");
+        }
         let job = self.redeem(&ask.ticket).ok_or("bad_ticket")?;
+        if !wait_for_memory(|| self.stopping() || gone(s, 0)) {
+            return Err("low_memory");
+        }
         let code = self.run(&job, s).map_err(|e| e.code())?;
         drop(slot);
         Ok(code)
@@ -225,8 +269,11 @@ impl Helper {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = channel();
         lock(&self.waiting).insert(id, tx);
-        let asked = say(&mut *lock(&self.runner), &json!({ "id": id, "ticket": no }));
-        let job = asked.ok().and_then(|()| rx.recv_timeout(ANSWER_WAIT).ok());
+        let asked = !self.stopping()
+            && say(&mut *lock(&self.runner), &json!({ "id": id, "ticket": no })).is_ok();
+        let job = asked
+            .then_some(())
+            .and_then(|()| rx.recv_timeout(ANSWER_WAIT).ok());
         lock(&self.waiting).remove(&id);
         job.flatten()
     }
@@ -234,7 +281,7 @@ impl Helper {
     fn run(&self, job: &Job, s: &UnixStream) -> Result<i32, BoxError> {
         let mut r = run::start(
             &self.plan,
-            &self.state,
+            &self.place,
             &job.cwd,
             What::Shell(&job.command),
             &[],
@@ -243,11 +290,10 @@ impl Helper {
             let _ = say(&mut *lock(&self.runner), &json!({ "partial": true }));
         }
         let (out, err) = (r.child.stdout.take(), r.child.stderr.take());
-        let pid = r.child.id() as libc::pid_t;
         let to = Mutex::new(s);
         let over = AtomicBool::new(false);
         std::thread::scope(|t| {
-            let watcher = t.spawn(|| watch(s, pid, &over));
+            let watcher = t.spawn(|| watch(s, &mut r, &over, &self.stopping));
             // 관은 상자가 통째로 끝나야 닫힌다(`bwrap` 도 함께 쥐고 있다).
             let pumps = [
                 t.spawn(|| pump(out, "out", &to)),
@@ -262,7 +308,8 @@ impl Helper {
         });
         let code = r.wait()?;
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
-        if let Ok(moved) = run::move_case_variants(&self.plan, &self.state, &self.known)
+        if let Ok(moved) =
+            run::move_case_variants(&self.plan, &self.place, &self.known, &self.stopping)
             && !moved.is_empty()
         {
             let _ = say(&mut *lock(&self.runner), &json!({ "moved": moved }));
@@ -271,20 +318,29 @@ impl Helper {
     }
 }
 
-/// 셸 쪽이 떠나거나 시한이 지나면 상자를 죽인다.
-fn watch(peer: &UnixStream, pid: libc::pid_t, over: &AtomicBool) {
+/// 셸 쪽이 떠났는가. `ms` 만큼 기다려 본다.
+fn gone(peer: &UnixStream, ms: i32) -> bool {
+    let mut p = libc::pollfd {
+        fd: peer.as_raw_fd(),
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+}
+
+/// 셸 쪽이 떠나거나, 상한을 넘거나, 시한이 지나거나, 도우미가 끝내는 중이면 상자를 죽인다.
+fn watch(peer: &UnixStream, running: &mut Running, over: &AtomicBool, stopping: &AtomicBool) {
     let end = Instant::now() + RUN_MAX;
     while !over.load(Ordering::SeqCst) {
-        let mut p = libc::pollfd {
-            fd: peer.as_raw_fd(),
-            events: libc::POLLRDHUP,
-            revents: 0,
-        };
-        // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
-        let n = unsafe { libc::poll(&mut p, 1, 20) };
-        if n > 0 || Instant::now() > end {
-            // SAFETY: 아직 거두지 않은 우리 자식이라 번호가 다시 쓰이지 않는다.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        let left = gone(peer, 20);
+        let cut = Instant::now() > end || stopping.load(Ordering::SeqCst);
+        if left || cut || running.over().is_some() {
+            running.kill();
+            if cut {
+                // 받지 않는 셸에 쓰느라 멈춰 있으면 정리로 넘어가지 못한다.
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+            }
             return;
         }
     }
@@ -304,7 +360,7 @@ fn pump(from: Option<impl Read>, key: &str, to: &Mutex<&UnixStream>) {
 
 /// `box-helper` 의 본체.
 pub fn main() -> i32 {
-    match serve(std::io::stdin(), Box::new(std::io::stdout())) {
+    match serve(std::io::stdin(), Box::new(std::io::stdout()), books_dir) {
         Ok(()) => 0,
         Err(why) => {
             println!("{}", json!({ "failed": why }));

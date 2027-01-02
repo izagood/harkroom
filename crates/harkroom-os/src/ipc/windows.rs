@@ -1,4 +1,4 @@
-//! Windows 로컬 IPC = named pipe. 설계: internal#8 §2.
+//! Windows 로컬 IPC = named pipe.
 //!
 //! - 서버·클라이언트 모두 `FILE_FLAG_OVERLAPPED` — 한 연결을 `try_clone` 해 읽기·쓰기 스레드를 나눠도 서로 막지 않게.
 //! - 시간 제한 = overlapped + `WaitForSingleObject`, 넘으면 `CancelIoEx`(유닉스 `set_read_timeout` 대응, 오류 꼴 `WouldBlock`).

@@ -1,5 +1,5 @@
 /**
- * 설정 › 연동 › MCP 서버(스펙 2026-09-20 §6 + MCP 설정 시안 v2, 2026-10-21).
+ * 설정 › 연동 › MCP 서버(MCP 설정 시안 v2, 2026-10-21).
  *
  * 한 줄 = 머리(커뮤니티: 이름·종류) + operator 칸(지금은 이 맥 하나 → 두 줄로 접힘). 재는 것:
  * - 커뮤니티 이름 등록·삭제는 `agent.privileged` 뿐이다 — 서버가 403 으로 지키지만 화면도 그리지 않는다.
@@ -22,6 +22,8 @@ import { requestMcpFocus, takeMcpFocus } from '../src/lib/mcpFocus';
 
 function fake(rows: { name: string; credentialKind: 'community' | 'personal' }[] = []) {
   const c = {
+    // 로그인을 맡지 않는 서버다 — 없으면 「읽지 못했다」가 된다.
+    api: { mcpLogins: async () => null },
     mcpServers: vi.fn(async () => rows.map((r) => ({ ...r, createdBy: null, createdAt: '' }))),
     putMcpServer: vi.fn(async (name: string, credentialKind: string) => ({ name, credentialKind, createdBy: null, createdAt: '' })),
     deleteMcpServer: vi.fn(async () => undefined),
@@ -688,7 +690,7 @@ describe('McpServersSettings — 이 맥에 배정된 에이전트', () => {
       },
     };
     const c = {
-      api: { baseUrl: BASE },
+      api: { baseUrl: BASE, mcpLogins: async () => null },
       mcpServers: vi.fn(async () => rows.map((r) => ({ ...r, createdBy: null, createdAt: '' }))),
       putMcpServer: vi.fn(async () => undefined),
       deleteMcpServer: vi.fn(async () => undefined),

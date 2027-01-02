@@ -86,6 +86,7 @@ pub fn maker_config(cfg: &RunnerConfig, env: &Env, f: BootFacts<'_>) -> MakerCon
         codex: None,
         opencode: None,
         pi: None,
+        grok: None,
         omp: None,
         writable_guard: writable_guard(cfg, env),
     }

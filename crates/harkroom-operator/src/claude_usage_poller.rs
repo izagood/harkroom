@@ -44,6 +44,9 @@ pub const REFRESH_SKIP_MS: f64 = 60.0 * 1000.0;
 /// 새로고침으로 재기를 시작하는 간격. 이 기기의 **모든 커뮤니티**를 합쳐 센다(계정 뿌리의 파일로 — 커뮤니티마다 프로세스가 다르다).
 pub const REFRESH_GAP_MS: f64 = 30.0 * 1000.0;
 const REFRESH_STAMP_FILE: &str = "usage-refresh.stamp";
+/// 이 기기의 커뮤니티들이 나누는 「방금 쟀다」 — 어느 계정을 어느 로그인으로 언제 재기 시작했나. 잰 값과 로그인 이름·메일은
+/// 적지 않는다(`account` 는 계정 폴더의 이름이다).
+const TRIED_FILE: &str = "usage-tried.json";
 
 type SignInFn = Box<dyn Fn(&Path) -> SignIn + Send + Sync>;
 type NowFn = Box<dyn Fn() -> f64 + Send + Sync>;
@@ -151,6 +154,9 @@ impl std::fmt::Debug for AccountUsage {
     }
 }
 
+/// 잴 계정 — 풀, 이름, 폴더.
+type Target = (String, String, PathBuf);
+
 struct AccountState {
     entry: UsageEntry,
     label: Option<String>,
@@ -174,8 +180,60 @@ fn due(s: Option<&AccountState>, at: f64) -> bool {
 }
 
 /// 새로고침이 다시 잴 계정인가 — 부른 때에서 [`REFRESH_SKIP_MS`] 안에(또는 그 뒤에) 재 보았으면 아니다. 실패한 시도도 친다.
-fn refresh_due(s: Option<&AccountState>, asked: f64) -> bool {
-    s.is_none_or(|s| asked - s.tried_at_ms >= REFRESH_SKIP_MS)
+/// 다른 커뮤니티가 재 본 것(`tried`)도 같은 로그인이면 친다. 이 커뮤니티에 아직 아무 값도 없으면 잰다.
+fn refresh_due(s: Option<&AccountState>, tried: &[Tried], asked: f64) -> bool {
+    s.is_none_or(|s| {
+        let recent = |t: f64| asked - t < REFRESH_SKIP_MS;
+        !recent(s.tried_at_ms)
+            && !tried.iter().any(|t| {
+                t.pool == s.entry.pool
+                    && t.account == s.entry.account
+                    && t.sign_in == s.entry.sign_in
+                    && recent(t.at_ms)
+            })
+    })
+}
+
+/// [`TRIED_FILE`] 의 한 줄.
+struct Tried {
+    pool: String,
+    account: String,
+    /// `usage.json` 의 `signIn` 과 같은 비교용 값.
+    sign_in: Option<String>,
+    at_ms: f64,
+}
+
+/// 아직 [`REFRESH_SKIP_MS`] 안인 줄만 읽는다. 앞날의 때는 시계가 되돌아간 것이라 버린다. 파일이 없거나 깨졌으면 빈 목록.
+fn read_tried(root: &Path, now: f64) -> Vec<Tried> {
+    let list = fs::read(root.join(TRIED_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Vec<Value>>(&raw).ok())
+        .unwrap_or_default();
+    list.iter()
+        .filter_map(|v| {
+            let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+            Some(Tried {
+                pool: text("pool")?,
+                account: text("account")?,
+                sign_in: text("signIn"),
+                at_ms: v.get("triedAtMs").and_then(Value::as_f64)?,
+            })
+        })
+        .filter(|t| t.at_ms <= now && now - t.at_ms < REFRESH_SKIP_MS)
+        .collect()
+}
+
+fn write_tried(root: &Path, list: &[Tried]) -> std::io::Result<()> {
+    let rows: Vec<Value> = list
+        .iter()
+        .map(|t| {
+            json!({ "pool": t.pool, "account": t.account, "signIn": t.sign_in, "triedAtMs": js_num(t.at_ms) })
+        })
+        .collect();
+    let tmp = root.join(format!(".{TRIED_FILE}.{}.tmp", std::process::id()));
+    harkroom_os::privfs::open_truncate_private(&tmp)?
+        .write_all(Value::Array(rows).to_string().as_bytes())?;
+    fs::rename(&tmp, root.join(TRIED_FILE))
 }
 
 /// 초기화 시각은 분 단위로 비교한다 — 재는 방식(CLI 글자·API)에 따라 초 단위가 흔들릴 수 있다.
@@ -384,23 +442,80 @@ impl ClaudeUsagePoller {
     }
 
     /// 사람이 누른 새로고침 — 기한을 기다리지 않고 잰다. 돌던 회차가 있으면 그것이 끝나기를 기다려 그 값을 쓰고, 부른 때에서
-    /// [`REFRESH_SKIP_MS`] 안에 잰 계정은 건너뛴다. [`REFRESH_GAP_MS`] 안에 다른 새로고침이 재기 시작했으면 재지 않고
-    /// 기다릴 시간을 돌려준다.
+    /// [`REFRESH_SKIP_MS`] 안에 잰 계정은 건너뛴다(다른 커뮤니티가 쟀어도 — 그때 이 커뮤니티는 앞서 스스로 잰 값을 그대로 둔다).
+    /// [`REFRESH_GAP_MS`] 안에 다른 새로고침이 재기 시작했으면 재지 않고 기다릴 시간을 돌려준다.
     pub fn refresh(&self) -> Result<(), Duration> {
         let o = &self.0.opts;
         let asked = (o.now)();
         let mut st = self.0.run.lock().unwrap_or_else(|e| e.into_inner());
         let layout = read_layout(&o.root, &o.pools_path);
+        let tried = self.tried((o.now)());
         let stale = layout
             .pools
             .iter()
             .flat_map(|(_, accts)| accts)
-            .any(|a| refresh_due(st.get(&a.dir), asked));
+            .any(|a| refresh_due(st.get(&a.dir), &tried, asked));
         if stale {
             self.claim_refresh(&mut st)?;
         }
         self.run_logged(&mut st, Some(asked));
         Ok(())
+    }
+
+    /// 다른 커뮤니티가 방금 재 본 계정. 혼자 쓰는 뿌리면 볼 것이 없다.
+    fn tried(&self, now: f64) -> Vec<Tried> {
+        let o = &self.0.opts;
+        if o.shared_file {
+            read_tried(&o.root, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 이번 회차에 잴 계정을 고르고, 재기 **전에** 「방금 쟀다」를 적는다 — 재는 데 오래 걸려도 다른 커뮤니티가 겹쳐 재지 않는다.
+    /// 고르기와 적기는 한 잠금 안에서 한다. 잠그거나 적지 못하면 이 커뮤니티가 아는 것으로만 고른다.
+    fn pick<'a>(
+        &self,
+        st: &PollState,
+        targets: &'a [Target],
+        at: f64,
+        asked: Option<f64>,
+    ) -> Vec<&'a Target> {
+        let o = &self.0.opts;
+        let choose = |tried: &[Tried]| -> Vec<&'a Target> {
+            targets
+                .iter()
+                .filter(|t| match asked {
+                    None => due(st.get(&t.2), at),
+                    Some(r) => refresh_due(st.get(&t.2), tried, r),
+                })
+                .collect()
+        };
+        if !o.shared_file || choose(&[]).is_empty() {
+            return choose(&[]);
+        }
+        let lock = o.root.join(format!("{TRIED_FILE}.lock"));
+        with_file_lock(&lock, &FileLockOptions::default(), || {
+            let mut tried = read_tried(&o.root, at);
+            let picked = choose(&tried);
+            if picked.is_empty() {
+                return picked;
+            }
+            tried.retain(|x| {
+                !picked
+                    .iter()
+                    .any(|(pool, account, _)| *pool == x.pool && *account == x.account)
+            });
+            tried.extend(picked.iter().map(|(pool, account, dir)| Tried {
+                pool: pool.clone(),
+                account: account.clone(),
+                sign_in: (o.read_sign_in)(dir).key,
+                at_ms: at,
+            }));
+            let _ = write_tried(&o.root, &tried);
+            picked
+        })
+        .unwrap_or_else(|_| choose(&[]))
     }
 
     /// 새로고침 차례를 잡는다. 파일을 못 쓰면 이 프로세스가 기억하는 때로만 막는다.
@@ -572,12 +687,12 @@ impl ClaudeUsagePoller {
         }
     }
 
-    /// `asked` 는 새로고침을 부른 때 — 기한이 안 된 계정도 [`refresh_due`] 면 잰다.
+    /// `asked` 는 새로고침을 부른 때 — 기한 대신 [`refresh_due`] 로 고른다.
     fn tick_once(&self, st: &mut PollState, asked: Option<f64>) -> std::io::Result<()> {
         let o = &self.0.opts;
         let at = (o.now)();
         let layout = read_layout(&o.root, &o.pools_path);
-        let targets: Vec<(String, String, PathBuf)> = layout
+        let targets: Vec<Target> = layout
             .pools
             .iter()
             .flat_map(|(pool, accts)| {
@@ -602,13 +717,7 @@ impl ClaudeUsagePoller {
             }
             changed = true;
         }
-        let due_now: Vec<&(String, String, PathBuf)> = targets
-            .iter()
-            .filter(|t| {
-                let s = st.get(&t.2);
-                due(s, at) || asked.is_some_and(|r| refresh_due(s, r))
-            })
-            .collect();
+        let due_now = self.pick(st, &targets, at, asked);
         if !due_now.is_empty() {
             // 동시에 재는 계정은 `MAX_PARALLEL`(4) 개까지 — 계정이 많아도 CLI 를 한꺼번에 띄우지 않는다(security c3d-4 메모).
             let mut measured: Vec<(PathBuf, AccountState)> = Vec::with_capacity(due_now.len());

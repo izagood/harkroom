@@ -146,6 +146,13 @@ fn write_script(script: &Path, body: &str) -> Result<(), String> {
     f.write_all(body.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// 이 기기에서 로그인 창을 열 수 있나. 여는 길([`os_open_in_terminal`])이 macOS 의 `open` 하나뿐이다.
+pub const CAN_OPEN_TERMINAL: bool = cfg!(target_os = "macos");
+
+/// 로그인 창을 열지 못했다는 표지 — 거절 글의 맨 앞에 붙고, 화면이 이것을 보고 제 말로 바꿔 적는다. 창을 여는 데까지 가지 못한
+/// 실패(폴더·스크립트를 못 만듦)에는 붙이지 않는다.
+pub const LOGIN_TERMINAL_FAILED: &str = "login-terminal-failed";
+
 /// 운영 배선: `open -a Terminal <스크립트>`(TS `nodeOpenInTerminal`).
 pub fn os_open_in_terminal(script: &Path) -> Result<(), String> {
     let status = std::process::Command::new("open")
@@ -175,6 +182,7 @@ pub fn open_login_terminal(
     pool: &str,
     account: &str,
     harness: harkroom_accounts::AccountHarness,
+    tool_dir: Option<&Path>,
     open: &OpenInTerminal<'_>,
 ) -> Result<(), String> {
     let spec = harness.spec();
@@ -183,21 +191,48 @@ pub fn open_login_terminal(
     };
     let harkroom_accounts::HomeKind::Env(home_env) = spec.home;
     let dir = under(root, &[pool, account])?;
+    let is_new = !dir.exists();
     harkroom_os::privfs::create_dir_all_private(&dir).map_err(|e| e.to_string())?;
+    let opened = write_and_open_login(root, pool, account, &dir, home_env, tool_dir, command, open);
+    if opened.is_err() && is_new {
+        // 창이 안 열렸는데 폴더가 남으면 로그인한 적 없는 계정이 목록에 선다. 빈 폴더만 지운다.
+        let _ = fs::remove_dir(&dir);
+    }
+    opened
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_and_open_login(
+    root: &Path,
+    pool: &str,
+    account: &str,
+    dir: &Path,
+    home_env: &str,
+    tool_dir: Option<&Path>,
+    command: &str,
+    open: &OpenInTerminal<'_>,
+) -> Result<(), String> {
     let base = root.join(".terminal");
     harkroom_os::privfs::create_dir_all_private(&base).map_err(|e| e.to_string())?;
     let work_dir = make_session_dir(&base)?;
     let script = base.join(format!("{pool}-{account}.command"));
     let body = login_script(
-        &dir,
+        dir,
         &work_dir,
         home_env,
+        tool_dir,
         command,
         &format!("{pool}/{account}"),
     );
     // 계정 터미널과 같은 작성기 — 유닉스 0700 다시 못박기 · Windows 비공개 DACL.
-    write_script(&script, &body)?;
-    open(&script)
+    let opened = write_script(&script, &body)
+        .and_then(|()| open(&script).map_err(|e| format!("{LOGIN_TERMINAL_FAILED}: {e}")));
+    if opened.is_err() {
+        // 스크립트가 돌지 않았으니 스스로 치우지 못한다. 작업 폴더는 비어 있을 때만 지운다.
+        let _ = fs::remove_file(&script);
+        let _ = fs::remove_dir(&work_dir);
+    }
+    opened
 }
 
 /// [`open_login_terminal`] 의 스크립트 — 하네스 홈 env 만 계정 폴더로 주고 등록부의 로그인 명령을 돌린다.
@@ -205,14 +240,27 @@ pub fn login_script(
     account_dir: &Path,
     work_dir: &Path,
     home_env: &str,
+    tool_dir: Option<&Path>,
     command: &str,
     label: &str,
 ) -> String {
     let work = work_dir.to_string_lossy();
-    [
+    let path =
+        tool_dir.map(|d| format!("export PATH={}:\"$PATH\"", sh_quote(&d.to_string_lossy())));
+    let mut lines = vec![
         "#!/bin/zsh -l".to_string(),
         format!("cd {} || exit 1", sh_quote(&work)),
-        format!("export {home_env}={}", sh_quote(&account_dir.to_string_lossy())),
+        format!(
+            "export {home_env}={}",
+            sh_quote(&account_dir.to_string_lossy())
+        ),
+    ];
+    lines.extend(path);
+    if home_env == "GROK_HOME" {
+        // 로그인하는 사이 판이 바뀌면 다음 턴이 막힌다. 러너 홈의 `auto_update = false` 는 계정 폴더에 없다.
+        lines.push("export GROK_DISABLE_AUTOUPDATER=1".to_string());
+    }
+    lines.extend([
         format!(
             "echo {}",
             sh_quote(&format!(
@@ -226,8 +274,8 @@ pub fn login_script(
             sh_quote("harkroom: 끝났다. 이 창은 닫아도 된다 — 계정 목록을 새로 고치면 로그인 상태가 보인다.")
         ),
         String::new(),
-    ]
-    .join("\n")
+    ]);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -240,6 +288,7 @@ mod h11c_login_tests {
             Path::new("/r/team/a'1"),
             Path::new("/r/.terminal/s"),
             "XDG_DATA_HOME",
+            None,
             "opencode auth login",
             "team/a1",
         );
@@ -247,6 +296,26 @@ mod h11c_login_tests {
         assert!(s.contains("export XDG_DATA_HOME='/r/team/a'\\''1'\n"));
         assert!(s.contains("\nopencode auth login\n"));
         assert!(!s.contains("export HOME"), "HOME 은 바꾸지 않는다");
+        assert!(!s.contains("export PATH"));
+        assert!(
+            !s.contains("AUTOUPDATER"),
+            "다른 하네스의 로그인은 그대로다"
+        );
+        // 하크룸이 받은 도구가 있으면 사람 PATH 의 옛 판보다 먼저 찾는다.
+        let s = login_script(
+            Path::new("/r/team/a1"),
+            Path::new("/r/.terminal/s"),
+            "GROK_HOME",
+            Some(Path::new("/h/t o/bin")),
+            "grok login",
+            "team/a1",
+        );
+        assert!(s.contains("export PATH='/h/t o/bin':\"$PATH\"\n"), "{s}");
+        assert!(s.find("export PATH").unwrap() < s.find("\ngrok login\n").unwrap());
+        assert!(
+            s.find("\nexport GROK_DISABLE_AUTOUPDATER=1\n").unwrap()
+                < s.find("\ngrok login\n").unwrap()
+        );
     }
 
     #[test]
@@ -260,12 +329,40 @@ mod h11c_login_tests {
             Ok(())
         };
         use harkroom_accounts::AccountHarness as H;
-        open_login_terminal(&root, "team", "a1", H::Pi, &open).unwrap();
+        open_login_terminal(&root, "team", "a1", H::Pi, None, &open).unwrap();
         assert!(root.join("team/a1").is_dir(), "계정 폴더를 만든다");
         let body = fs::read_to_string(&opened.borrow()[0]).unwrap();
         assert!(body.contains("export PI_CODING_AGENT_DIR=") && body.contains("\npi\n"));
-        assert!(open_login_terminal(&root, "team", "a1", H::Codex, &open).is_err());
-        assert!(open_login_terminal(&root, "..", "a1", H::Kilo, &open).is_err());
+        assert!(open_login_terminal(&root, "team", "a1", H::Codex, None, &open).is_err());
+        assert!(open_login_terminal(&root, "..", "a1", H::Kilo, None, &open).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_open_leaves_no_new_account_but_keeps_an_existing_one() {
+        let root = std::env::temp_dir().join(format!("hk-login-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("grok")).unwrap();
+        use harkroom_accounts::AccountHarness as H;
+        let fail = |_: &Path| Err("open failed".to_string());
+        let run = |account: &str, open: &OpenInTerminal<'_>| {
+            open_login_terminal(&root, "grok", account, H::Grok, None, open)
+        };
+        assert_eq!(
+            run("a1", &fail).unwrap_err(),
+            "login-terminal-failed: open failed"
+        );
+        assert!(!root.join("grok/a1").exists(), "새로 만든 폴더는 지운다");
+        assert!(root.join("grok").is_dir(), "연결은 남는다");
+        let left = || fs::read_dir(root.join(".terminal")).unwrap().count();
+        assert_eq!(left(), 0, "스크립트와 작업 폴더를 남기지 않는다");
+        run("b2", &|_: &Path| Ok(())).unwrap();
+        let accounts = fs::read_dir(root.join("grok")).unwrap().count();
+        assert_eq!(accounts, 1, "다시 누르면 계정은 하나다");
+        assert_eq!(left(), 2, "열렸으면 스크립트와 작업 폴더가 있다");
+        // 있던 계정은 비어 있어도 지우지 않는다.
+        assert!(run("b2", &fail).is_err());
+        assert!(root.join("grok/b2").is_dir());
         let _ = fs::remove_dir_all(&root);
     }
 }

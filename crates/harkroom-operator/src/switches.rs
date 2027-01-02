@@ -10,10 +10,15 @@
 //! - 풀 기본값(`HARKROOM_POOL_DEFAULT`·`poolDefault`)도 같은 규칙으로 읽는다. 켜면 로컬 설정에 `runnerPool` 을 **안 적은** 에이전트도
 //!   풀로 돈다(러너를 상주시키지 않고 일이 올 때만 띄운다). `runnerPool: false` 를 적은 에이전트는 예외로 상주한다
 //!   (`local_agents.rs` `runner_pool_choice`). 러너에는 따로 넘기지 않는다 — 에이전트마다 정해진 풀 여부가 이미 넘어간다.
+//! - 풀 기본값을 env 에도 설정에도 안 적었으면 이 판의 기본([`POOL_DEFAULT_BUILT_IN`])인데, **깨움으로 풀 러너를 띄울 줄 안다고 밝힌
+//!   서버에 붙었을 때만** 켠다([`PoolDefault`]). 깨움이 없는 옛 서버에서는 내려간 러너가 훑기 때만 일을 집는다. 밝히지 않으면
+//!   모르는 것으로 보고 상주한다. 적은 값과 에이전트의 `runnerPool` 은 서버와 상관없이 그대로 이긴다.
 //! - 오퍼레이터가 **뜰 때 한 번** 읽는다. 러너에는 띄울 때마다 그 값을 명시해 넘긴다(`assignments.rs` `runner_env`) —
 //!   오퍼레이터와 그 러너들이 늘 같은 값으로 돈다. 파일을 고친 뒤에는 오퍼레이터를 다시 띄워야 한다(판올림 때는 저절로 다시 뜬다).
 
 use serde_json::{Map, Value};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `operator.json` 의 깨움 넘기기 칸.
 pub const WAKE_TURN_KEY: &str = "wakeTurn";
@@ -23,6 +28,41 @@ pub const WORK_PULL_KEY: &str = "workPull";
 pub const POOL_DEFAULT_KEY: &str = "poolDefault";
 /// 풀 기본값 env — `on` 일 때만 켠다.
 pub const POOL_DEFAULT_ENV: &str = "HARKROOM_POOL_DEFAULT";
+
+/// env 에도 `operator.json` 에도 안 적었을 때의 풀 기본값 — 서버가 깨움을 밝혔을 때만 쓰인다([`PoolDefault`]).
+pub const POOL_DEFAULT_BUILT_IN: bool = false;
+
+/// 지금 붙은 서버까지 본 풀 기본값. 복사본은 같은 값을 본다.
+#[derive(Clone, Debug)]
+pub struct PoolDefault {
+    /// 사람이 적은 값(env·설정). 있으면 서버를 보지 않는다.
+    written: Option<bool>,
+    built_in: bool,
+    /// 마지막으로 붙은 서버가 깨움으로 풀 러너를 띄울 줄 안다고 밝혔는가. 붙기 전에는 아니다.
+    server_wakes: Arc<AtomicBool>,
+}
+
+impl PoolDefault {
+    pub fn new(switch: Switch, built_in: bool) -> Self {
+        Self {
+            written: (switch.source != Source::Default).then_some(switch.on),
+            built_in,
+            server_wakes: Arc::default(),
+        }
+    }
+
+    pub fn on(&self) -> bool {
+        self.written
+            .unwrap_or_else(|| self.built_in && self.server_wakes.load(Ordering::SeqCst))
+    }
+
+    /// 서버에 붙을 때마다 그 서버가 밝힌 것을 적는다. 풀 기본값이 바뀌었으면 `true` — 부른 쪽이 로컬 칸을 다시 읽는다.
+    pub fn server_said(&self, wakes: bool) -> bool {
+        let was = self.on();
+        self.server_wakes.store(wakes, Ordering::SeqCst);
+        was != self.on()
+    }
+}
 
 /// env 값의 뜻 — `on` 만 켜짐이다(깨움 넘기기와 같다). 그 밖의 값·없음은 꺼짐.
 pub fn pool_default_enabled(raw: Option<&str>) -> bool {
@@ -283,6 +323,43 @@ mod tests {
                 "{v}"
             );
         }
+    }
+
+    #[test]
+    fn built_in_pool_default_needs_a_server_that_wakes() {
+        let of = |env: &[(&str, &str)], c: Value| {
+            PoolDefault::new(read(env, Some(&cfg(c))).pool_default, true)
+        };
+        // 안 적었으면: 붙기 전·밝히지 않은 서버는 상주, 밝힌 서버만 풀.
+        let p = of(&[], json!({}));
+        assert!(!p.on());
+        assert!(!p.server_said(false) && !p.on());
+        let seen_elsewhere = p.clone();
+        assert!(p.server_said(true) && p.on() && seen_elsewhere.on());
+        assert!(!p.server_said(true), "같은 말이면 바뀐 것이 없다");
+        // 옛 서버로 되돌아가면 다시 상주다.
+        assert!(p.server_said(false) && !p.on());
+        // 적은 값은 어느 서버에서든 그대로다.
+        for (env, c, want) in [
+            (vec![], json!({"poolDefault": true}), true),
+            (vec![], json!({"poolDefault": false}), false),
+            (vec![("HARKROOM_POOL_DEFAULT", "on")], json!({}), true),
+            (vec![("HARKROOM_POOL_DEFAULT", "off")], json!({}), false),
+            (
+                vec![("HARKROOM_POOL_DEFAULT", "1")],
+                json!({"poolDefault": true}),
+                false,
+            ),
+        ] {
+            let p = of(&env, c);
+            for server in [false, true] {
+                assert!(!p.server_said(server));
+                assert_eq!(p.on(), want);
+            }
+        }
+        // 이 판의 기본이 꺼짐이면 서버가 밝혀도 꺼짐이다.
+        let p = PoolDefault::new(read(&[], None).pool_default, false);
+        assert!(!p.server_said(true) && !p.on());
     }
 
     #[test]

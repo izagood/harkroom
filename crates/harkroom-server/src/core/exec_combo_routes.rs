@@ -132,21 +132,26 @@ pub async fn create_key_link(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match ec::create_key_link(&st.write, &me, &auth, &input).await {
-        Ok(id) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.key_link.created",
-                &id,
-                json!({ "name": input.name, "secretId": input.secret_id }),
-            )
-            .await;
-            json_ok(StatusCode::CREATED, json!({ "id": id }))
+    // 만들기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match ec::create_key_link(&st.write, &me, &auth, &input).await {
+            Ok(id) => {
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.key_link.created",
+                    &id,
+                    json!({ "name": input.name, "secretId": input.secret_id }),
+                )
+                .await;
+                json_ok(StatusCode::CREATED, json!({ "id": id }))
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn update_key_link(
@@ -163,21 +168,26 @@ pub async fn update_key_link(
         Ok(v) => v,
         Err(e) => return fail(e),
     };
-    match ec::update_key_link(&st.write, &me, &auth, &id, &input).await {
-        Ok(()) => {
-            audit(
-                &st,
-                &parts,
-                &me,
-                "exec.key_link.updated",
-                &id,
-                json!({ "name": input.name, "secretId": input.secret_id }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
+    // 고치기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match ec::update_key_link(&st.write, &me, &auth, &id, &input).await {
+            Ok(()) => {
+                audit(
+                    &st,
+                    &parts,
+                    &me,
+                    "exec.key_link.updated",
+                    &id,
+                    json!({ "name": input.name, "secretId": input.secret_id }),
+                )
+                .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub async fn delete_key_link(
@@ -186,13 +196,18 @@ pub async fn delete_key_link(
     Path(id): Path<String>,
     parts: Parts,
 ) -> Response {
-    match ec::delete_key_link(&st.write, &me, &auth, &id).await {
-        Ok(()) => {
-            audit(&st, &parts, &me, "exec.key_link.deleted", &id, json!({})).await;
-            StatusCode::NO_CONTENT.into_response()
+    // 지우기부터 답까지 한 일이다 — 요청이 끊겨도, 지워졌으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        match ec::delete_key_link(&st.write, &me, &auth, &id).await {
+            Ok(()) => {
+                audit(&st, &parts, &me, "exec.key_link.deleted", &id, json!({})).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub fn routes(

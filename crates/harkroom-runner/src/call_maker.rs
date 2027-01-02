@@ -76,6 +76,8 @@ pub struct MakerConfig {
     pub opencode: Option<crate::opencode_prep::OpencodePrep>,
     /// pi 격리 홈(p2, 정본 `piHome`) — main.rs 가 기동 때 정한다. 없으면 pi 턴은 조립에서 안 뜬다(`MissingHome`).
     pub pi: Option<crate::pi_prep::PiPrep>,
+    /// grok 러너 홈 자리.
+    pub grok: Option<crate::grok_home::GrokPrep>,
     /// omp 러너 전용 홈(o2, 정본 `ompHome`) — main.rs 가 기동 때 정한다. 없으면 omp 턴은 준비에서 안 뜬다.
     pub omp: Option<crate::omp_prep::OmpPrep>,
     /// 에이전트별 codex 쓰기 폴더를 실제 경로로 확인하는 관문(홈·에이전트 데이터 폴더) — 기본값이면 홈을 몰라 모든 쓰기 폴더를 버린다.
@@ -275,6 +277,10 @@ impl<L: AgentLink> RunnerMaker<L> {
     }
 
     /// pi 격리 홈을 정한다(p2, main.rs 가 기동 때 한 번).
+    pub fn set_grok(&mut self, grok: crate::grok_home::GrokPrep) {
+        self.cfg.grok = Some(grok);
+    }
+
     pub fn set_pi(&mut self, pi: crate::pi_prep::PiPrep) {
         self.cfg.pi = Some(pi);
     }
@@ -454,12 +460,14 @@ where
         .to_string_lossy()
         .into_owned();
         // N2 — 턴이 실제로 돌 폴더를 적어 둔다. 세션 기록이 있으면 준비(`prepare_turn`)가 그 기록의 폴더를 쓴다 — 같은 차례로 고른다.
-        self.folders.note(
-            &key,
-            self.store
-                .get(&key)
-                .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into()),
-        );
+        let runs_in: PathBuf = self
+            .store
+            .get(&key)
+            .map_or_else(|| PathBuf::from(&workspace), |r| r.workspace_dir.into());
+        // 세션 기록의 폴더는 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
+        crate::clone_cleanup::note_use(&c.workspace_base_dir, &runs_in)
+            .unwrap_or_else(|e| panic!("작업 폴더를 준비하지 못했다: {e}"));
+        self.folders.note(&key, runs_in);
         // opencode·kilo 차례 끝 조회(정본 `probeOpencodeTurnState`) — 그 스레드 작업 폴더에서, 허용 목록 env 로 묻는다(#2147).
         watch.opencode = crate::turn_probe_make::opencode_query(
             harness,
@@ -555,6 +563,7 @@ where
             p.handles = handles;
             p.state_dir = c.state_dir.clone();
             p.new_workspace_dir = workspace;
+            p.workspace_base_dir = c.workspace_base_dir.clone();
             p.home = c.home.clone();
             p.parent_env = c.parent_env.clone();
             if let Some(oc) = c.opencode.clone() {
@@ -565,6 +574,7 @@ where
                 p.pi_home = Some(pi.home.clone());
                 p.pi = Some(pi);
             }
+            p.grok = c.grok.clone();
             if let Some(omp) = c.omp.clone() {
                 p.omp_home = Some(omp.home.clone());
                 p.omp = Some(omp);

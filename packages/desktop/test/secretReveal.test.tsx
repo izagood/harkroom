@@ -225,12 +225,12 @@ describe('비밀 소유자 보기', () => {
       id, version: null, agentId: 'agent-x', operatorId: null, turnId: null, channelId: null, threadRootId: null,
       result: 'denied', reason, at: '2026-10-09T05:05:00Z', actorAccountId: null, action: null, client: null, ip: null,
     });
-    setup({ listSecretAccess: vi.fn(async () => [row('1', 'operator_not_allowed'), row('2', 'device_check_failed'), row('3', 'key_device')]) });
+    setup({ listSecretAccess: vi.fn(async () => [row('1', 'operator_not_allowed'), row('2', 'device_check_failed'), row('3', 'key_device'), row('4', 'exec_entered')]) });
     render(<SecretsSettings />);
     fireEvent.click(await screen.findByTestId('secret-more-api-token'));
     fireEvent.click(await screen.findByRole('menuitem', { name: '접근 기록' }));
     const said = (await screen.findAllByTestId('secret-access-denied')).map((d) => d.textContent);
-    expect(said.map((s) => s!.slice(s!.indexOf('막힘')))).toEqual(['막힘 · 에이전트가 돌 수 없는 기기', '막힘 · 기기를 확인하지 못함', '막힘 · 이 키를 쓸 기기로 고르지 않음']);
+    expect(said.map((s) => s!.slice(s!.indexOf('막힘')))).toEqual(['막힘 · 에이전트가 돌 수 없는 기기', '막힘 · 기기를 확인하지 못함', '막힘 · 이 키를 쓸 기기로 고르지 않음', '막힘 · AI 연결에만 쓰는 키']);
   });
 
   it('접근 기록: 연달아 막힌 줄은 한 줄로 접고, IP 는 있을 때만 title 로', async () => {

@@ -13,6 +13,7 @@ import { errorText } from '../../lib/errorText';
 import { harnessOpen, useExtraHarnesses } from '../../lib/extraHarnesses';
 import { operatorDisk } from '../../lib/operatorDisk';
 import { DEVICES_POLL_MS, operatorWait } from '../../lib/operatorWait';
+import { sandboxMix } from '../../lib/sandboxMix';
 import { formatBytes } from '../../lib/workspaceCleanupView';
 import type { ExecCredentialRow } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -23,9 +24,11 @@ import { Button, SettingsPage } from './primitives';
 import { ChevronGlyph, ChoiceSeg, Mark, SettingBox, SettingRow, Tag } from './rows';
 import { navKey, type DevicesTab, type SectionId } from './sections';
 import { useMcpLogins } from './McpServerLogin';
+import { RemovedDevices } from './RemovedDevices';
 import { UploadSwitch } from './UploadSwitch';
 import { expandUsageNotice, useAllUsage } from './useAllUsage';
 import { DeviceWaitNote } from './DeviceWaitNote';
+import { SandboxMixDetail, SandboxMixNote } from './SandboxMixNote';
 import { ThisDeviceRows } from './ThisDeviceRows';
 import { WorkspaceCleanupPanel, useCleanupWarnCount } from './WorkspaceCleanupSettings';
 
@@ -89,6 +92,19 @@ type LocalStatus =
   | { kind: 'none' }
   | { kind: 'registered'; operatorId: string | null };
 
+/** 다시 등록했는데 서버가 앞 등록을 바꾸지 않았다 — 앞 등록이 지금 어떤가. 확인하지 못하면 남아 있다고도 지워졌다고도 하지 않는다. */
+async function earlierRegistration(id: string | null): Promise<'gone' | 'kept' | 'unsure'> {
+  if (!id) return 'unsure';
+  try {
+    const state = await getController().api.operatorState(id);
+    if (state === 'revoked') return 'gone';
+    if (state === 'active') return 'kept';
+    // `null` 은 상태를 말하지 않는 옛 서버다 — 목록에는 살아 있는 등록만 있다.
+    if (state === null && (await getController().operators()).some((o) => o.id === id)) return 'kept';
+  } catch { /* 등록은 이미 됐다 — 확인만 못 했다 */ }
+  return 'unsure';
+}
+
 function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister }: {
   onOpenSection?: (id: SectionId) => void;
   onCount(n: number | null): void;
@@ -105,10 +121,10 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const localAvailable = hasOperatorLocalSurface();
   const all = useAllUsage();
   /**
-   * 등록 전의 두 줄. 안내를 아직 확인하지 않은 사람에게만 낸다 — 서버는 「기능이 꺼짐」과 「이미 확인함」을 같은 값(거짓)으로 답해
-   * 등록 전에는 둘을 가를 수 없고, 꺼진 서버에서 올린다고 말하면 거짓말이 된다.
+   * 등록 전의 두 줄. 기능이 켜진 서버에서만 낸다 — 꺼진 서버에서 올린다고 말하면 거짓말이 된다. 켜졌는지 알려 주지 않는 옛 서버에서는
+   * 안내를 확인하지 않은 사람에게만 낸다(안내가 필요하다는 답은 켜진 서버만 한다).
    */
-  const uploadsAfterRegister = all.usage?.needsNotice === true;
+  const uploadsAfterRegister = all.usage?.enabled === true || all.usage?.needsNotice === true;
   /** 모든 기기를 보는 사람인가 — 목록은 서버가 이미 걸렀고, 여기서는 제목과 안내만 가른다. */
   const seesAll = hasCapability(me, 'operator.manage');
 
@@ -195,24 +211,25 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   const [busy, setBusy] = useState(false);
   const [registerError, setRegisterError] = useState<string | null>(null);
   /**
-   * 등록의 결과. `replaced` 면 서버가 앞 등록을 없애고 배정을 옮겼다. `kept` 면 없애지 않았다(`replaces` 를
-   * 모르는 옛 서버) — 앞 등록이 접속 권한째 남으므로 직접 지우라고 말한다.
+   * 등록의 결과. `replaced` 면 서버가 앞 등록을 없애고 배정을 옮겼다. 아니면 앞 등록이 어떻게 됐는지 서버에 물어 가른다:
+   * `gone` 이미 지워져 있었다(배정은 옮겨지지 않는다) · `kept` 접속 권한째 남아 있어 직접 지우라고 말한다 · `unsure` 모른다.
    */
-  const [done, setDone] = useState<{ kind: 'new' | 'kept'; name: string } | { kind: 'replaced'; moved: number } | null>(null);
+  const [done, setDone] = useState<{ kind: 'new' | 'gone' | 'kept' | 'unsure'; name: string } | { kind: 'replaced'; moved: number } | null>(null);
   const [confirmingAgain, setConfirmingAgain] = useState(false);
   const isRegistered = local.kind === 'registered';
   // 오퍼레이터가 **아예 안 떴다** — 등록은 그 뒤의 일이다. 등록 대신 다시 시작을 권한다.
   const startFailed = startupIssue?.kind === 'start' && !isRegistered;
 
   const registerHere = async () => {
-    const wasRegistered = isRegistered;
+    const before = local;
     setRegisterError(null); setDone(null); setBusy(true);
     try {
       const minted = await getController().operatorRegisterCode();
       const baseUrl = getController().api?.baseUrl;
       if (!baseUrl) throw new Error(t('devices.noServer'));
       const out = await registerLocalOperator(baseUrl, minted.code);
-      setDone(out.replaced ? { kind: 'replaced', moved: out.replaced.movedAssignments } : { kind: wasRegistered ? 'kept' : 'new', name: out.name });
+      setDone(out.replaced ? { kind: 'replaced', moved: out.replaced.movedAssignments }
+        : { kind: before.kind === 'registered' ? await earlierRegistration(before.operatorId) : 'new', name: out.name });
       void loadLocal(); reload(); reloadAgents();
     } catch (e) {
       setRegisterError(errorText(e, t));
@@ -232,6 +249,9 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
 
   // ── 지우기 — 기기와 그 기기의 연결 줄. 둘 다 먼저 묻는다. ──────────────────
   const [removing, setRemoving] = useState<{ op: OperatorView } | { line: ExecCredentialRow } | null>(null);
+  /** 방금 지운 내 기기 — 「지운 기기」에 서면 그리로 내린다. */
+  const [justRemoved, setJustRemoved] = useState<string | null>(null);
+  const clearJustRemoved = useCallback(() => setJustRemoved(null), []);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const askRemove = (next: { op: OperatorView } | { line: ExecCredentialRow }) => { setRemoveError(null); setRemoving(next); };
@@ -239,7 +259,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     if (!removing) return;
     setRemoveError(null); setRemoveBusy(true);
     try {
-      if ('op' in removing) { await getController().revokeOperator(removing.op.id); reload(); reloadAgents(); }
+      if ('op' in removing) { await getController().revokeOperator(removing.op.id); setJustRemoved(removing.op.id); reload(); reloadAgents(); logins.reload(); }
       else { await getController().api.deleteExecCredential(removing.line.id); reloadLines(); }
       setRemoving(null);
     } catch (e) {
@@ -271,6 +291,8 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
   // 남의 것으로 알고 지울 수 있다.
   const hereChecking = localAvailable && local.kind === 'checking';
   const hereUnknown = localAvailable && (local.kind === 'unknown' || (local.kind === 'registered' && local.operatorId === null));
+  /** 목록 상자의 제목. 안내가 앞의 등록을 찾을 곳을 말할 때도 이 이름을 쓴다. */
+  const listName = t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers');
   /** 등록된 적 없는 것이 확실할 때만 묻지 않고 등록한다. 아니면 앞 등록이 바뀔 수 있어 먼저 묻는다. */
   const askOrRegister = () => { if (local.kind === 'none') void registerHere(); else setConfirmingAgain(true); };
   const registerFailed = !startFailed && (registerError !== null || (startupIssue?.kind === 'register' && !isRegistered));
@@ -284,7 +306,8 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
     upload: (() => {
       // 관리자가 보는 남의 기기에는 스위치가 없다.
       const device = op.ownerAccountId === me?.id ? all.usage?.devices.find((d) => d.id === op.id) : undefined;
-      return device && all.usage ? (
+      // 꺼진 서버의 기기는 스위치가 켜져 있어도 올리지 않는다 — 「켜짐」이라고 하지 않게 스위치를 세우지 않는다.
+      return device && all.usage && all.usage.enabled !== false ? (
         <UploadSwitch device={device} needsNotice={all.usage.needsNotice} onChange={(on) => all.setUpload(op.id, on)}
           onShowNotice={onOpenSection && (() => { expandUsageNotice(me?.id); onOpenSection('claude-accounts'); })} />
       ) : null;
@@ -304,12 +327,20 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
           {canRegister && <Button testId="device-register-retry" disabled={busy || hereChecking} onClick={askOrRegister}>{t(busy ? 'devices.registering' : 'devices.retry')}</Button>}
         </ErrorBand>
       )}
-      {done && done.kind !== 'kept' && (
+      {(done?.kind === 'replaced' || done?.kind === 'new') && (
         <p role="status" data-testid="device-registered" className="mb-3.5 text-fg">
           <Mark kind="ok">{done.kind === 'replaced' ? t('devices.replaced', { count: done.moved }) : t('devices.registered', { name: done.name })}</Mark>
         </p>
       )}
-      {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote')} />}
+      {done?.kind === 'kept' && <ErrorBand testId="device-kept" title={t('devices.kept')} note={t('devices.keptNote', { list: listName })} />}
+      {(done?.kind === 'gone' || done?.kind === 'unsure') && (
+        <div role="status" data-testid={`device-${done.kind}`} className="mb-3.5 break-keep text-fg">
+          <Mark kind="ok">{t('devices.registered', { name: done.name })}</Mark>
+          <p className="text-meta text-fg-muted">{done.kind === 'gone' ? t('devices.goneNote')
+            // 모든 기기를 보는 사람의 목록에 없으면 물어볼 곳이 없다.
+            : [t('devices.unsureNote', { list: listName }), seesAll ? null : t('devices.unsureAsk')].filter(Boolean).join(' ')}</p>
+        </div>
+      )}
 
       {adding && <AddDevicePanel onClose={onCloseAdd} uploads={uploadsAfterRegister} />}
 
@@ -356,7 +387,7 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
       )}
       {list && !hereChecking && (
         <SettingBox
-          title={others.length > 0 ? `${t(hereUnknown ? 'devices.registeredList' : seesAll ? 'devices.others' : 'devices.myOthers')} ${others.length}` : undefined}
+          title={others.length > 0 ? `${listName} ${others.length}` : undefined}
           hint={`${t('devices.hint')} ${t(seesAll ? 'devices.hintAll' : 'devices.hintMine')}`}
         >
           {hereUnknown && others.length > 0 && <p data-testid="devices-maybe-here" className="px-3.5 py-3 text-fg">{t('devices.maybeHere')}</p>}
@@ -366,12 +397,16 @@ function DevicesPanel({ onOpenSection, onCount, adding, onCloseAdd, canRegister 
         </SettingBox>
       )}
 
+      <RemovedDevices view={logins.view} justRemoved={justRemoved} onShown={clearJustRemoved} onChanged={logins.reload} />
+
       {confirmingAgain && (
         <ConfirmDialog
           title={t(isRegistered ? 'devices.again.title' : 'devices.register.title')}
           detail={(() => {
             if (!isRegistered) return t('devices.register.body');
-            const n = here ? assigned(here.id)?.length : undefined;
+            // 앞의 등록이 살아 있는 것을 볼 때만 옮겨진다고 말한다 — 이미 지워졌으면 서버가 옮기지 않는다.
+            if (!here) return t('devices.again.bodyUnseen');
+            const n = assigned(here.id)?.length;
             return n === undefined ? t('devices.again.body') : t('devices.again.bodyCount', { count: n });
           })()}
           detailKind="note"
@@ -512,6 +547,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
   const serverVersion = useActiveStore((s) => s.serverVersion?.version ?? null);
   const disk = op.online ? operatorDisk(op.status) : null;
   const wait = operatorWait(op, serverVersion);
+  const mix = sandboxMix(op);
   // 디스크 때문에 기다린다고 아래에 적으면 여기서는 숫자만 둔다 — 같은 할 일을 두 번 적지 않는다.
   const diskPlain = disk?.level === 'ok' || (wait?.kind === 'waiting' && wait.reasons.includes('disk'));
   const diskText = disk && t('devices.disk', { free: formatBytes(disk.freeBytes), total: formatBytes(disk.totalBytes) });
@@ -548,6 +584,7 @@ function DeviceRow({ op, caps, agents, seesAll, siblings, isHere = false, lines,
             ))}
           </div>
           {wait && <DeviceWaitNote testId={`device-wait-${op.id}`} wait={wait} isHere={isHere} />}
+          {mix && <SandboxMixNote testId={`device-sandbox-${op.id}`} mix={mix} />}
           {!op.online && (
             <div className="text-meta text-fg-muted" data-testid={`device-offline-${op.id}`}>
               {op.lastSeenAt && <span title={dateTimeText(op.lastSeenAt, locale)}>{t('devices.lastSeen', { at: ago(new Date(op.lastSeenAt).getTime()) })} · </span>}
@@ -661,9 +698,11 @@ function DeviceDetail({ op, caps, agents, seesAll, isHere, lines, upload, onRemo
   const head = 'mb-1 mt-3 text-meta font-semibold text-fg-muted first:mt-0';
   const link = 'rounded-row px-1 text-link hover:bg-surface-hover';
   const agentName = (a: AgentView) => a.displayName || a.handle;
+  const mix = sandboxMix(op);
   return (
     <div className="min-w-0 basis-full break-keep border-t border-border pt-3 [overflow-wrap:anywhere]" data-testid={`device-detail-${op.id}`}>
       {upload}
+      {mix && <SandboxMixDetail mix={mix} head={head} testId={`device-sandbox-detail-${op.id}`} />}
       <h4 className={head}>{t('devices.services')}</h4>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid={`operator-caps-${op.id}`}>
         {services === null ? <span className="text-meta text-fg-muted">{t(op.online ? 'devices.servicesUnknown' : 'devices.servicesOffline')}</span>

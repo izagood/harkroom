@@ -1,7 +1,7 @@
 import type { AccountView, Capability, MeView } from '@harkroom/shared';
 
 /**
- * **내가 이 능력을 갖는가** — 화면이 문을 그릴지 정하는 술어(스펙 2026-09-20 §5).
+ * **내가 이 능력을 갖는가** — 화면이 문을 그릴지 정하는 술어.
  *
  * `/auth/me` 는 `capabilities` 를 싣지만(`MeView`), 스토어의 `me` 는 아직 `AccountView` 로
  * 타입이 잡혀 있고 옛 서버는 그 필드를 안 보낸다. 그래서 필드가 있으면 그것을 믿고, 없으면

@@ -5,13 +5,14 @@ import type { SendOutcome } from '../lib/myTurnSend';
 import { stampLabel } from '../lib/day';
 import { plainText } from '../lib/plainText';
 import { ApiError } from '../lib/api';
-import { getCommunityController, useCommunityRegistry } from '../state/communities';
+import { getCommunityController, useActiveStore, useCommunityRegistry } from '../state/communities';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey, Translate } from '../i18n';
 import { ActionButton } from './ui/ActionButton';
 import { WeekNotes } from './CommandApproval';
 import { AlsoThreads } from './SameRequest';
 import { cardWarnings, LineBox, readCardSource } from './MandateLineBody';
+import { DecideWaiting, NoWeekLine, useCardDecision } from './useCardDecision';
 import { OnceCardRows, onceErrorKey, readPermissionOnce, useOnceApproval } from './PermissionOncePanel';
 
 const metaOf = (item: InboxTodayOpenItem) => ({ permissionRequest: item.permissionRequest });
@@ -37,7 +38,8 @@ const onceWhy = (reason: 'not_granted' | 'cause_not_human' | 'ci_not_green'): Me
 
 /**
  * 펼친 허락 카드. 줄 상자·경고·머지 칸은 스레드의 카드와 **같은 부품**이다 — 여기서 새로 그리면 경고나 기한이 빠진다.
- * 고를 수 있는 것은 한 번짜리 허락과 거절뿐이고, 나머지는 스레드로 보낸다.
+ * 고를 수 있는 것은 한 번짜리 허락과 거절뿐이고, 나머지는 스레드로 보낸다. 그중 이 사람이 누를 수 있는 것은 스레드 카드처럼
+ * 서버 값(`useCardDecision`)으로 고른다.
  */
 export function MyTurnPermit({ item, who, place, thread, choose }: {
   item: InboxTodayOpenItem; who: string; place: string | null; thread: string | null;
@@ -56,22 +58,42 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
   const permit = permitOf(item);
   const once = useOnceApproval(readPermissionOnce(meta.meta) ? meta : null, true);
   const options = item.permissionOptions ?? [];
-  const canPermit = !!permit && (!permit.merge || once.isOwner);
-  // 여기서 고를 수 없는 것이 카드에 있나 — 있으면 어디서 고르는지 말한다.
-  const wider = !canPermit || options.some((o) => o.id !== permit.optionId && o.id !== 'deny');
+  const pr = item.permissionRequest;
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const ownerId = str(pr?.ownerAccountId);
+  const meId = useActiveStore((s) => s.me?.id ?? null);
+  const owner = useActiveStore((s) => (ownerId ? s.accounts[ownerId]?.handle ?? null : null));
+  const approvals = [...options.map((o) => o.id).filter((id) => id !== 'deny'), ...(once.d ? ['approve_once'] : [])];
+  // 목록은 30초마다 새로 온다 — 값이 바뀌었거나 카드를 새로 펼쳤을 때만 다시 묻는다.
+  const prText = JSON.stringify(pr ?? null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rev = useMemo(() => ({}), [prText]);
+  const d = useCardDecision({
+    agentId: choose ? str(pr?.agentId) : null, channelId: str(pr?.channelId) ?? item.channelId, requestId: choose ? str(pr?.requestId) : null,
+    rev, isOwner: !!ownerId && ownerId === meId, owner, approvals,
+  });
+  // 서버 값이 없으면(옛 서버) 머지는 전처럼 책임자만 고른다.
+  const canPermit = !!permit && d.may(permit.optionId) && (!permit.merge || once.isOwner || !!d.card);
+  const canDeny = options.some((o) => o.id === 'deny') && d.may('deny');
+  const canAllow = approvals.some(d.may);
+  const ranged = !!d.card || d.hold !== null;
+  // 여기서 고를 수 없지만 스레드에서는 고를 수 있는 것이 카드에 있나 — 있으면 어디서 고르는지 말한다.
+  const wider = canPermit ? options.some((o) => o.id !== permit.optionId && o.id !== 'deny' && d.may(o.id)) : canAllow || !ranged;
   const files = Array.isArray(item.permissionRequest?.files) && item.permissionRequest.files.length > 0;
   const reason = item.reason ? plainText(item.reason) : null;
 
+  const allowName = permit && t(permit.merge ? 'myTurn.permit.mergeOnce' : permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once');
+
   const allow = () => {
     if (!permit || !choose) return;
-    if (!permit.merge) { choose.answer('permit', permit.optionId, t(permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once')); return; }
-    const d = once.d;
-    if (!d) return;
+    if (!permit.merge) { choose.answer('permit', permit.optionId, allowName ?? ''); return; }
+    const shown = once.d;
+    if (!shown) return;
     // 화면에 보인 PR·커밋을 누를 때 붙잡아 보낸다 — 그 사이 카드가 바뀌면 서버가 거절한다.
-    const body = { ...(once.ghUser ? { ghUser: once.ghUser } : {}), relaxChecks: false, number: d.number, headSha: d.headSha };
+    const body = { ...(once.ghUser ? { ghUser: once.ghUser } : {}), relaxChecks: false, number: shown.number, headSha: shown.headSha };
     choose.permit([t('myTurn.permit.mergeOnce'), once.ghUser].filter(Boolean).join(' · '), async () => {
       try {
-        await getCommunityController(community).approvePermissionOnce(d.agentId, d.requestId, body);
+        await getCommunityController(community).approvePermissionOnce(shown.agentId, shown.requestId, body);
         return { ok: true };
       } catch (e) {
         if (!(e instanceof ApiError) || e.status >= 500) return { ok: false, why: 'unknown' };
@@ -91,7 +113,8 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
       {src?.line
         ? <LineBox line={src.line} show={permit ? [permit.optionId] : []} omitPr={!!once.d} warnings={cardWarnings(src)} notes={<WeekNotes src={src} deciding={false} joined={cardWarnings(src).length > 0} />} />
         : <p className="whitespace-pre-wrap rounded-row bg-surface-sunken px-2.5 py-1.5 font-mono">{plainText(item.question)}</p>}
-      {once.d && <OnceCardRows s={once} canAct={canPermit && !!choose} noRelax />}
+      {once.d && <OnceCardRows s={once} canAct={canPermit && once.isOwner && !!choose} noRelax />}
+      {once.d && canPermit && !once.isOwner && !!choose && <p className="mt-1 text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>}
       {reason && (
         <>
           <p className="mt-2 flex flex-wrap items-center gap-1.5 text-fg-muted">
@@ -100,15 +123,15 @@ export function MyTurnPermit({ item, who, place, thread, choose }: {
           <p className="whitespace-pre-wrap">{reason}</p>
         </>
       )}
-      {choose && canPermit && !permit.merge && <AlsoThreads threads={item.alsoThreads ?? []} narrow />}
+      {choose && canPermit && !permit.merge && <AlsoThreads threads={item.alsoThreads ?? []} narrow={allowName} />}
       {choose && <>
-      <div className="mt-2.5 flex flex-wrap gap-2">
+      {ranged && !canAllow && !canDeny && <DecideWaiting d={d} owner={owner} />}
+      {d.card && !canAllow && canDeny && <NoWeekLine card={d.card} owner={owner} left={false} />}
+      <div className="mt-2.5 flex flex-wrap gap-2 empty:hidden">
         {canPermit && (
-          <ActionButton data-testid="my-turn-allow" onClick={allow}>
-            {t(permit.merge ? 'myTurn.permit.mergeOnce' : permit.optionId === 'approve_turn' ? 'myTurn.permit.turn' : 'myTurn.permit.once')}
-          </ActionButton>
+          <ActionButton data-testid="my-turn-allow" onClick={allow}>{allowName}</ActionButton>
         )}
-        {options.some((o) => o.id === 'deny') && (
+        {canDeny && (
           <ActionButton data-testid="my-turn-deny" onClick={() => choose.answer('deny', 'deny', t('mandateCard.deny'))}>{t('mandateCard.deny')}</ActionButton>
         )}
       </div>

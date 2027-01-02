@@ -414,7 +414,7 @@ pub async fn issue(
             // X5b — 하네스 집합 고르기가 고른 하네스(`on` ∧ 권한일 때만). 러너(X5c)가 이 하네스로 명령을 짓는다.
             let harness = super::lease_pick::lease_harness(i.pick.as_deref()).map(str::to_owned);
             match i.pick.clone() {
-                Some(p) => super::lease_pick::after_commit(&turn, *p),
+                Some(p) => super::lease_pick::after_commit(&turn, *p).await,
                 None => super::lease_pick::lease_pick_off(&agent_id, &i.lease_id),
             }
             let mut lease = json!({
@@ -537,6 +537,8 @@ pub async fn end(
             if let Some(changed) = workdir {
                 super::workdir_note::put(&id, changed);
             }
+            // 다른 기기로 옮기는 예약은 이 턴이 정상으로 끝나야 울린다.
+            super::device_pick::lease_ended(&st.write, &id, &agent_id).await;
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
             // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).

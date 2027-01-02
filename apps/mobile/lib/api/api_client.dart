@@ -7,9 +7,11 @@ import 'package:http_parser/http_parser.dart' show MediaType;
 
 import 'api_error.dart';
 import 'content_type.dart';
+import 'device_line.dart';
 import 'ask.dart';
 import 'models.dart';
 import 'owner_ask.dart';
+import 'key_usage.dart';
 import 'provider_usage.dart';
 import 'setting_ask.dart';
 import 'thread_plan.dart';
@@ -309,6 +311,33 @@ class ApiClient {
       _list(_obj(await _send('GET', '/agent-wakes?scope=visible'))['wakes'])
           .map(AgentWake.fromJson)
           .toList(growable: false);
+
+  /// 이 스레드에서 에이전트가 도는 기기 — 그 에이전트의 주인만(403). 꺼진 서버는 409, 옛 서버는 404.
+  Future<DeviceChoice> threadDevice(String agentId, String rootId) async => DeviceChoice.fromJson(_obj(await _send(
+      'GET', '/exec/agents/${Uri.encodeComponent(agentId)}/device?threadRootId=${Uri.encodeQueryComponent(rootId)}')));
+
+  /// 스레드의 기기를 정한다. [pick] 이 없으면 에이전트 설정대로 되돌린다.
+  Future<void> setThreadDevice(String agentId, String rootId, DevicePref? pick) async {
+    await _send('PUT', '/exec/agents/${Uri.encodeComponent(agentId)}/device', body: {
+      'deviceId': pick?.deviceId,
+      if (pick != null) 'only': pick.only,
+      'threadRootId': rootId,
+    });
+  }
+
+  /// 대기 줄이 기다리는 기기 — 그 에이전트의 주인만.
+  Future<DeviceLine> deviceLine(String messageId) async =>
+      DeviceLine.fromJson(_obj(await _send('GET', '/device-lines/${Uri.encodeComponent(messageId)}')));
+
+  /// 기다리는 일 하나를 고른 기기에서 지금 시작한다.
+  Future<void> startDeviceLine(String messageId, String deviceId) async {
+    await _send('POST', '/device-lines/${Uri.encodeComponent(messageId)}/start', body: {'deviceId': deviceId});
+  }
+
+  /// 기다리는 일 하나를 그만둔다.
+  Future<void> stopDeviceLine(String messageId) async {
+    await _send('POST', '/device-lines/${Uri.encodeComponent(messageId)}/stop');
+  }
 
   /// 내 채널 선호(즐겨찾기·섹션·순서·치움). 데스크탑 사이드바와 같은 값이다.
   Future<List<ChannelPref>> channelPrefs() async => (await channelPrefsAndSections()).prefs;
@@ -894,9 +923,19 @@ class ApiClient {
   Future<ProviderUsage> providerUsage() async =>
       ProviderUsage.fromJson(_obj(await _send('GET', '/accounts/me/provider-usage')));
 
+  /// 붙어 있는 내 기기들을 다시 재게 한다. [ids] 를 주면 그 기기만. 진행은 [providerUsage] 의 기기마다의 `refresh` 로 본다.
+  Future<UsageRefreshStart> refreshProviderUsage([List<String>? ids]) async => UsageRefreshStart.fromJson(_obj(
+      await _send('POST', '/accounts/me/provider-usage/refresh', body: ids == null ? null : {'operatorIds': ids})));
+
   /// 올리기 전 안내를 확인했다고 적는다 — 이 커뮤니티의 켜 둔 내 기기가 모두 올리기 시작한다.
   Future<void> confirmUsageNotice() =>
       _send('PUT', '/accounts/me/provider-usage/notice', body: {'confirmed': true});
+
+  /// 내 API 키별·모델별 토큰 사용량. 기능이 꺼진 서버는 null, 이 기능이 없는 옛 서버는 404 다.
+  Future<KeyUsage?> keyUsage(int days) async => KeyUsage.fromJson(await _send('GET', '/accounts/me/key-usage?days=$days'));
+
+  /// 내가 넣은 API 키. 값은 오지 않는다.
+  Future<List<ExecKey>> execKeys() async => ExecKey.listFrom(await _send('GET', '/exec/keys'));
 
   // ── 소켓 ──────────────────────────────────────────────────────────────
 

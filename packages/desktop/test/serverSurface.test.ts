@@ -32,36 +32,42 @@
 // `/shared-instructions…`(공통 지시문)도 같다 — 읽기가 404 면 「서버 업데이트가 필요하다」 한 줄로 물러나고, 나머지는 읽은 뒤에만 부른다(`sharedInstructions.test.tsx`).
 // `…/permission-requests/:p/work`(어느 일에 더하는 카드인지)도 같다 — 새 서버가 표지를 단 카드에서만 묻고, 실패하면 이름과 더하기 버튼을 그리지 않는다(`mandateLineCard.test.tsx`).
 // `/exec/keys…` 여섯(한곳에서 다루는 API 키)도 같다 — 읽기가 404 면 에이전트를 골라 넣는 옛 길로 물러나고, 나머지는 읽기가 답한 뒤에만 부른다(`execKeysSection.test.tsx`).
-// `…/agents/:p/devices`(그 키를 쓸 기기 고르기)도 같다 — 줄 상태가 `keyDevices` 를 실을 때만 버튼이 선다(`keyDevicesForm.test.tsx`). `0.5.999` 의 뜻은 아래와 같다.
+// `…/agents/:p/devices`(그 키를 쓸 기기 고르기)도 같다 — 줄 상태가 `keyDevices` 를 실을 때만 버튼이 선다(`keyDevicesForm.test.tsx`).
 // `/exec/keys/:p/settings` 둘(넣은 키의 설정 고치기)도 같다 — 읽기가 404 면 폼은 키 값만 바꾸는 옛 길로 물러나고, 고치기는 읽기가 답한 뒤에만
-// 부른다(`connectionKeys.test.tsx`). `0.5.999` 는 아직 서버에 없다는 뜻이다 — 서버 판이 나가면 그 번호로 고친다.
-// `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`). `0.5.999` 의 뜻도 아래와 같다.
+// 부른다(`connectionKeys.test.tsx`).
+// `PUT /exec/keys/:p/models`(등록하며 받은 모델 목록 적기)도 같다 — 404 면 `false` 로 물러나고 목록은 다음 턴에 온다(`keyModelsFetch.test.ts`).
+// `…/credential-preference` 둘(선호 연결)도 같다 — 읽기가 404·409·403 이면 칸을 그리지 않고, 쓰기는 읽은 뒤에만 부른다(`preferConnection.test.tsx`).
 // `PUT /inbox/today/seen`(「내 차례」 카드별 봤음)도 같다 — 새로 온 카드가 화면에 머물 때만 부르고, 옛 서버의 400·404 면 그 세션은 다시 보내지 않는다(`myTurn.test.tsx`).
 // `…/use-grants` 다섯(사용 허용)도 같다 — 읽기가 404 면 옛 「누가 부를 수 있나」로 서고, 나머지는 읽은 뒤에만 부른다(`useGrants.test.tsx`).
 // `GET /secret-grants/mine`·`…/paused-grants`(비밀 허락 정지 카드)도 같다 — 앞의 것은 새 서버가 세운 카드에서만 부르고(설정의 확인 창은 실패하면 칸 이름만 보인다),
 // 뒤의 것은 404 면 지금 실패 카드 그대로다(`grantPause.test.tsx`).
-// `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다. 여섯의 `0.5.999` 는 아직 서버에 없다는 뜻이다 —
-// 서버 판이 나가면 그 번호로 고친다.
-// `/agent-roles/:p` 셋(에이전트의 역할)도 같다 — 읽기가 404 면 절을 그리지 않고, 나머지는 읽은 뒤에만 부른다(`agentRole.test.tsx`). `0.5.999` 의 뜻도 같다.
+// `DELETE …/grants/by-id/:p` 는 새 서버만 싣는 칸(`principal`·`hidden`)이 있는 줄에서만 부른다.
+// `/agent-roles/:p` 셋(에이전트의 역할)도 같다 — 읽기가 404 면 절을 그리지 않고, 나머지는 읽은 뒤에만 부른다(`agentRole.test.tsx`).
 // `/mcp-logins…` 다섯(서버가 맡는 MCP 로그인)도 같다 — 읽기가 404 면 기기마다 로그인하는 지금 화면으로 서고, 나머지는 읽은 뒤에만 부른다
-// (`mcpServerLogin.test.tsx`). `0.5.999` 의 뜻도 같다.
+// (`mcpServerLogin.test.tsx`).
 // `/automations/:p/edits/:p…` 둘(수정 제안 승인·거절)도 같다 — 새 서버만 싣는 `edits` 의 줄에서만 부른다(`automation.test.tsx`).
 // `/setting-approvals/:p` 둘(설정 변경의 승인 카드)은 새 서버만 세우는 카드(`permissionRequest.kind: 'setting'`)에서만 부른다.
 // `/setting-delegates`·`/setting-changes…` 여섯(설정 변경 화면)도 같다 — 읽기가 404 면 목차에 줄을 세우지 않고, 나머지는 그 화면에서만 부른다
-// (`settingChanges.test.tsx`). `0.5.999` 의 뜻도 같다.
+// (`settingChanges.test.tsx`).
 // `/exec/credentials/:p/account-side`(회사·개인 표시)도 같다 — `/setting-delegates` 가 켜졌다고 답한 서버에서만 표시를 그리고 부른다(`accountSide.test.tsx`).
 // `/accounts/me/provider-usage…` 셋과 `/operators/:p/usage-upload`(내 모든 기기의 AI 사용량)도 같다 — 읽기가 404 이거나 답에 `needsNotice` 가 없으면 앞 화면
-// 그대로 서고, 나머지는 읽기가 답한 뒤에만 부른다(`allUsageScreen.test.tsx`). `0.5.999` 의 뜻도 같다.
+// 그대로 서고, 나머지는 읽기가 답한 뒤에만 부른다(`allUsageScreen.test.tsx`).
 // `/accounts/me/key-usage`(API 키 사용량)도 같다 — 읽기가 404 면 키 줄이 앞 모습 그대로 선다(`keyUsageScreen.test.tsx`).
+// `/exec/agents/:p/device` 둘과 `/device-lines…` 셋(도는 기기 고르기)도 같다 — 읽기가 403·404·409 면 지금 화면 그대로 서고, 나머지는 읽은 뒤에만
+// 부른다(`devicePick.test.tsx`).
 // `/skills/:p/confirm`·`/restore`(에이전트가 바로 쓴 스킬의 확인)도 같다 — 새 서버만 싣는 `unconfirmedAt` 이 있는 줄에서만 부른다(`skillConfirm.test.tsx`).
+//
+// **아직 서버에 없는 표면**은 `serverSurfaceGated.json` 에 가짜 번호 대신 `"unreleased"` 로 적는다. 서버 소스에 그 라우트가 들어오는 순간
+// 빨개진다 — 그 PR 에서 실제 번호로 바꾼다. 릴리스가 나온 뒤가 아니라 들어올 때 잡는 까닭: 릴리스 뒤에 잡으면 그 PR 과 상관없는 main 과
+// 모든 PR 이 함께 빨개진다. `serverSurface.json` 에는 못 쓴다(하한을 정할 수 없다).
 //
 // **못 잡는 것:** 있던 라우트에 필드를 더하는 것(#797 `PATCH /channels/:id` 의 `name` —
 // 낡은 서버는 zod strip 으로 조용한 200 을 준다). 그건 여전히 PR 작성자 몫이다.
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { MIN_SERVER_VERSION, compareRelease } from '@harkroom/shared';
-import { extractServerSurface } from './serverSurface';
+import { extractServerRoutes, extractServerSurface } from './serverSurface';
 
 const API_TS = path.resolve(__dirname, '../src/lib/api.ts');
 const surface = JSON.parse(
@@ -72,6 +78,19 @@ const gated = JSON.parse(
 ) as Record<string, string>;
 const listed: Record<string, string> = { ...surface, ...gated };
 const called = extractServerSurface(readFileSync(API_TS, 'utf8'));
+
+const UNRELEASED = 'unreleased';
+const SERVER_SRC = path.resolve(__dirname, '../../../crates/harkroom-server/src');
+const served = new Set(
+  readdirSync(SERVER_SRC, { recursive: true, encoding: 'utf8' })
+    .filter((f) => f.endsWith('.rs'))
+    .flatMap((f) => extractServerRoutes(readFileSync(path.join(SERVER_SRC, f), 'utf8'))),
+);
+/** 릴리스가 올리는 판(`sync-version.mjs`) — 지금 나와 있는 마지막 번호이거나, 이 커밋으로 나갈 번호다. */
+const treeVersion = (JSON.parse(
+  readFileSync(path.resolve(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'),
+) as { version: string }).version;
+const nextVersion = treeVersion.replace(/\d+$/, (n) => String(Number(n) + 1));
 
 describe('서버 표면 ↔ 호환 하한', () => {
   it('뽑기가 실제로 무언가를 뽑는다 (정규식이 조용히 0 개가 되지 않게)', () => {
@@ -94,9 +113,33 @@ describe('서버 표면 ↔ 호환 하한', () => {
     expect(stale, '더는 부르지 않는 표면이다 — serverSurface.json 에서 지워라').toEqual([]);
   });
 
-  it('since 는 전부 X.Y.Z 다', () => {
-    const bad = Object.entries(listed).filter(([, v]) => compareRelease(v, v) === null);
+  it('since 는 전부 X.Y.Z 다(아직 서버에 없는 gated 표면만 "unreleased")', () => {
+    const bad = Object.entries(listed)
+      .filter(([e, v]) => compareRelease(v, v) === null && !(gated[e] === UNRELEASED && v === UNRELEASED));
     expect(bad).toEqual([]);
+    expect(Object.entries(surface).filter(([, v]) => v === UNRELEASED)).toEqual([]);
+  });
+
+  it('since 는 다음 릴리스보다 높지 않다 (0.5.999 같은 가짜 번호를 막는다)', () => {
+    const fake = Object.entries(listed).filter(([, v]) => (compareRelease(v, nextVersion) ?? 0) > 0);
+    expect(fake, `아직 나오지 않은 번호다(다음은 ${nextVersion}) — 서버에 없는 표면이면 "unreleased" 로 적어라`).toEqual([]);
+  });
+
+  it('이미 나온 gated 표면은 서버 소스에 있다 (라우트 뽑기가 조용히 비지 않게)', () => {
+    const released = Object.entries(gated).filter(([, v]) => v !== UNRELEASED).map(([e]) => e);
+    expect(released.length).toBeGreaterThan(50);
+    expect(
+      released.filter((e) => !served.has(e)),
+      '서버 소스에서 이 라우트를 못 찾았다 — 선언 모양이 바뀌었으면 extractServerRoutes 를, 서버에서 빠졌으면 앱의 호출을 고쳐라',
+    ).toEqual([]);
+  });
+
+  it('서버에 들어온 표면은 "unreleased" 로 남지 않는다', () => {
+    const landed = Object.entries(gated).filter(([e, v]) => v === UNRELEASED && served.has(e)).map(([e]) => e);
+    expect(
+      landed,
+      `서버에 이 라우트가 있다 — serverSurfaceGated.json 의 "unreleased" 를 처음 들어간 릴리스로 바꿔라(이 PR 이 더했으면 다음 번호 ${nextVersion})`,
+    ).toEqual([]);
   });
 
   it('서버 데이터로만 드러나는 표면은 일반 표에 겹치지 않는다', () => {

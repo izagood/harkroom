@@ -434,6 +434,22 @@ fn main() {
             std::process::exit(1);
         }
         maker.set_pi(pi);
+        // grok 홈은 턴 직전에 짓는다(작업 폴더 신뢰를 함께 적는다). lane 러너는 사람 로그인을 물려받지 않는 자리를 쓴다.
+        maker.set_grok(harkroom_runner::grok_home::GrokPrep {
+            home: state_dir.join(if provider_lane {
+                "grok-provider-lane"
+            } else {
+                "grok-home"
+            }),
+            lane: provider_lane,
+            mcp_config_path: maker.config().mcp_config_path.clone(),
+            login_dir: harkroom_runner::grok_home::source_grok_dir(
+                env.get("GROK_HOME").map(String::as_str),
+                &maker.config().home,
+            ),
+            base_path: env.get("PATH").cloned(),
+            user_home: maker.config().home.clone(),
+        });
         // omp 러너 전용 홈(o2, 정본 `main.ts` 388) — HOME·agentdir·오버레이·빈 cwd 를 한 루트에 둔다(저장소 설정을 신뢰를 묻지
         // 않고 읽기 때문이다). 루트는 lane 폴더와 같은 검사를 지나야 쓴다. 실패하면 뜨지 않는다 — 사람 `~/.omp` 로 돌지 않게.
         let omp_home = match harkroom_runner::omp_prep::omp_home_root(&state_dir) {
@@ -767,20 +783,25 @@ fn install_cleanup_report(maker: &RunnerMaker<Link>, clients: &Arc<AgentClients<
     let store = maker.store();
     let (send_c, ws_store, del_store) =
         (Arc::clone(clients), Arc::clone(&store), Arc::clone(&store));
+    harkroom_runner::box_git::install(cfg.operator_bin.clone().into());
     // N2 — 작업 폴더 지문의 범위: 그 턴이 실제로 쓰는 작업 폴더 + 그 스레드의 턴이 만든 worktree(상태 폴더의 목록 파일).
     harkroom_runner::workdir_mark::install(maker.mark_resolver());
     let (del_root, del_base) = (accounts_root.clone(), base.clone());
+    // 앞 러너가 만들거나 지우다 만 복제 폴더 — 크면 오래 걸려 따로 돈다.
+    let sweep_base = base.clone();
+    std::thread::spawn(move || harkroom_runner::clone_cleanup::sweep(&sweep_base));
     let reporter = cr::CleanupReporter::new(cr::CleanupDeps {
         send: Box::new(move |r| send_c.rest().report_cleanup(r)),
         list_worktrees: Box::new(cr::git_worktree_paths),
         home: home_s.clone(),
         workspace_dir_of: Box::new(move |k| ws_store.get(k).map(|r| r.workspace_dir)),
-        delete_thread: Some(Box::new(move |k| {
+        delete_thread: Some(Box::new(move |k, busy| {
             cr::delete_thread(
                 &del_store,
                 &del_base,
                 &cr::claude_project_roots_under(&del_root),
                 k,
+                busy,
             )
         })),
         now_iso: Box::new(cr::now_iso),

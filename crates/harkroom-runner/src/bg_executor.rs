@@ -25,7 +25,7 @@ use crate::prompt::escape_for_prompt;
 use crate::turn_files::write_private;
 use crate::turn_rules::{READONLY_RULES, plan_plugin_off_args};
 
-/// 하드 시한(설계 3절). 넘으면 죽이고 failed(timeout).
+/// 하드 시한. 넘으면 죽이고 failed(timeout).
 /// 턴 수 상한(`--max-turns`)은 두지 않는다 — 이 시한만이 일을 끊는다.
 pub const BG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// 일감을 물어보는 간격. 줄 때인지는 서버가 정한다(`bg.claim`).
@@ -45,7 +45,7 @@ pub const BG_ALLOWED_TOOLS: &[&str] = &[
     "mcp__harkroom__memory_lease",
     "mcp__harkroom__thread_note",
     "mcp__harkroom__message_read",
-    // 계획판은 읽기만(설계 3-6) — 쓰기는 서버가 `bg_plan_read_only` 로 막고, 하나짜리 쓰기 도구는 아래 금지 목록에 둔다.
+    // 계획판은 읽기만 — 쓰기는 서버가 `bg_plan_read_only` 로 막고, 하나짜리 쓰기 도구는 아래 금지 목록에 둔다.
     "mcp__harkroom__thread_plan",
     // MCP 도구가 지연 로드되는 판에서는 이것으로 스키마를 받아야 부를 수 있다.
     "ToolSearch",
