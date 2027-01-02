@@ -41,6 +41,7 @@ pub const DECIDE_STAGE_PRIVILEGES: &[(&str, &str)] = &[
     ("permission_request.card_message_id", "SELECT"),
     ("account_grant.principal_id", "SELECT"),
     ("secret_turn_lease.principal_account_id", "SELECT"),
+    ("secret_turn_lease.auth_work_id", "SELECT"),
 ];
 
 /// 카드마다의 범위([`super::decide_check`])가 읽기 역할로 더 읽는 칸 — 승인의 쓰기 전 판정이 읽는 것과 같다.
@@ -363,34 +364,35 @@ fn cached(base: &'static str, how: Option<Use>) -> &'static str {
 }
 
 /// 머지 1회 승인을 찾는 문장(`merge_approval`, `$8` 까지 쓴다)에 준 사람의 조건을 더한다. [`Gate::Open`] 일 때만 `$9`(지금 임대)를 묶는다.
+/// 시킨 사람은 머지 허가([`super::grant_key::merge_asker`])와 같은 값이다.
 pub fn approval_sql(gate: Gate, base: &'static str) -> &'static str {
     if gate == Gate::Off {
         return base;
     }
-    let owner_only = gate == Gate::Waiting;
-    type Key = (usize, usize, bool);
+    // `None` 은 소유자만 보는 판, 그 밖은 시킨 사람을 일에서 읽나.
+    let by_work = (gate == Gate::Open).then(super::merge_work_judge::on);
+    type Key = (usize, usize, Option<bool>);
     static S: OnceLock<Mutex<HashMap<Key, &'static str>>> = OnceLock::new();
     let mut m = S
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    m.entry((base.as_ptr() as usize, base.len(), owner_only))
-        .or_insert_with(|| Box::leak(with_approver(base, owner_only).into_boxed_str()))
+    m.entry((base.as_ptr() as usize, base.len(), by_work))
+        .or_insert_with(|| Box::leak(with_approver(base, by_work).into_boxed_str()))
 }
 
-fn with_approver(base: &str, owner_only: bool) -> String {
+fn with_approver(base: &str, by_work: Option<bool>) -> String {
     let tail = "and (not ci_override or $8::boolean)";
     let (agent, by) = ("merge_approval.agent_id", "merge_approval.approved_by");
-    let may = if owner_only {
-        owner_sql(agent, by)
-    } else {
-        stage_sql(
+    let may = match by_work {
+        None => owner_sql(agent, by),
+        Some(by_work) => stage_sql(
             agent,
             by,
             "merge_approval.channel_id",
             "2",
-            "merge_approval.approved_by = (select sl.principal_account_id from secret_turn_lease sl where sl.id = $9::uuid)",
-        )
+            super::grant_key::merge_approved_by_asker(by_work),
+        ),
     };
     let out = base.replacen(tail, &format!("{tail} and {may}"), 1);
     assert_ne!(out, base, "머지 승인 문장의 꼴이 바뀌었다");
