@@ -13864,15 +13864,19 @@ async fn watches_and_ended_pieces_are_followed_only_when_known() {
         let why = if beside { "watch_unknown" } else { "" };
         assert_eq!(x.left_empty(&card).await, why);
     }
-    let note = x.notice(&second, &piece, &head).await;
-    let card = x.stuck_merge(&head, &note).await;
-    x.run(
-        "update message set meta = coalesce(meta, '{}') || '{\"automation\": {}}' where id = $1::uuid",
-        &[&note],
-    )
-    .await;
-    assert_eq!(x.allow_once(&card, &x.a, None).await, None);
-    assert_eq!(x.left_empty(&card).await, "automation");
+    // 에이전트의 이름으로 나간 자동화 글에는 주인이 적혀 있다.
+    for (owner, why) in [(&x.a.0, "automation"), (&x.b.0, "others")] {
+        let note = x.notice(&second, &piece, &head).await;
+        let card = x.stuck_merge(&head, &note).await;
+        x.run(
+            "update message set meta = coalesce(meta, '{}') \
+                    || jsonb_build_object('automation', jsonb_build_object('ownerId', $2::text)) where id = $1::uuid",
+            &[&note, &owner.id],
+        )
+        .await;
+        assert_eq!(x.allow_once(&card, &x.a, None).await, None);
+        assert_eq!(x.left_empty(&card).await, why);
+    }
 }
 
 /// 넘긴 쪽이 결과 글 없이 닫은 위임의 소식으로 깬 빈 턴은 더 올라가지 않는다. 담당 자신의 보고로 끝난 것이면 그 위임을 건 턴으로 올라간다.
