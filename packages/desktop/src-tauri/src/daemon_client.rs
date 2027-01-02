@@ -4069,6 +4069,7 @@ const HARNESS_ACCOUNT_VERBS: &[(&str, &str)] = &[
     ("Move", "accountsMove"),
     ("Remove", "accountsRemove"),
     ("PoolRemove", "accountsPoolRemove"),
+    ("Usage", "accountsUsage"),
     ("Install", "accountsInstall"),
     ("InstallStatus", "accountsInstallStatus"),
 ];
@@ -4121,6 +4122,10 @@ mod harness_account_request_tests {
         assert_eq!(body["harness"], "codex", "harness 는 인자 값으로 덮는다");
         assert_eq!(harness_account_request("Install", "grok", None).unwrap(), ("accountsInstall", json!({ "harness": "grok" })));
         assert_eq!(harness_account_request("InstallStatus", "grok", None).unwrap().0, "accountsInstallStatus");
+        assert_eq!(
+            harness_account_request("Usage", "grok", Some(json!({ "force": true }))).unwrap(),
+            ("accountsUsage", json!({ "force": true, "harness": "grok" }))
+        );
         assert!(harness_account_request("Activate", "codex", None).is_err());
         assert!(harness_account_request("List", "../x", None).is_err());
         assert!(harness_account_request("List", "Codex", None).is_err());

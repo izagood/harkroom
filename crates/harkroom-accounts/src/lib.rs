@@ -810,7 +810,7 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         home: HomeKind::Env("GROK_HOME"),
         login: LoginKind::Terminal("grok login"),
         logged_in: LoggedInMarker::File("auth.json"),
-        usage: UsageKind::Unknown,
+        usage: UsageKind::GrokPlan,
         legacy: LegacyLayout::None,
         pool_turns: true,
     },
@@ -882,6 +882,8 @@ pub enum LoggedInMarker {
 pub enum UsageKind {
     ClaudeOauth,
     CodexRateLimit,
+    /// `grok usage --json` — 구독 전체의 한도 하나(주 단위).
+    GrokPlan,
     /// 계측 없음 — 화면은 「모름」.
     Unknown,
 }
@@ -909,6 +911,7 @@ impl UsageKind {
         match self {
             Self::ClaudeOauth => "claudeOauth",
             Self::CodexRateLimit => "codexRateLimit",
+            Self::GrokPlan => "grokPlan",
             Self::Unknown => "unknown",
         }
     }

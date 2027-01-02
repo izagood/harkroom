@@ -762,6 +762,11 @@ async fn boot_runner(
         }
     }
     // 기다리는 사이 소유자가 바뀌었을 수 있다 — 여는 때의 권한으로 다시 본다.
+    not_allowed_now(core, me, agent).await
+}
+
+/// 지금도 이 에이전트의 터미널을 열 수 있는 사람인가. 아니면 그 답.
+async fn not_allowed_now(core: &RelayCore, me: &Account, agent: &str) -> Option<Response> {
     match check_owner_or_admin(&core.pool, me, agent).await {
         Ok(v) => admit(INTERACTIVE_DOOR, v)
             .err()
@@ -805,21 +810,33 @@ pub async fn interactive(State(core): State<Arc<RelayCore>>, req: Request) -> Re
         Err(_) => return internal(),
     }
     core.link.settled(&agent).await;
-    if let Some(r) = boot_runner(&core, &me, &agent, &channel, &thread).await {
-        return r;
-    }
-    let out = core
-        .link
-        .relay()
-        .open_interactive(
-            &agent,
-            &channel,
-            &thread,
-            &me.handle,
-            None,
-            core.interactive_timeout,
-        )
-        .await;
+    let mut again = false;
+    let out = loop {
+        if let Some(r) = boot_runner(&core, &me, &agent, &channel, &thread).await {
+            return r;
+        }
+        let out = core
+            .link
+            .relay()
+            .open_interactive(
+                &agent,
+                &channel,
+                &thread,
+                &me.handle,
+                None,
+                core.interactive_timeout,
+            )
+            .await;
+        // 러너가 막 물러났으면 서버는 아직 붙어 있는 줄 알고 그 러너에 열기를 보낸다. 그 러너가 답 없이 떨어졌을 때만 한 번 더
+        // 연다(없으면 띄운다). 러너의 거절·시한 초과는 되풀이하지 않는다.
+        if again || !matches!(out, InteractiveOutcome::NoRunner) {
+            break out;
+        }
+        again = true;
+        if let Some(r) = not_allowed_now(&core, &me, &agent).await {
+            return r;
+        }
+    };
     let (sid, created) = match out {
         InteractiveOutcome::Opened {
             session_id,

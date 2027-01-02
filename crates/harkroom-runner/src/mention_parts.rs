@@ -2361,6 +2361,10 @@ fn attempt_cmd<'s>(
     cmd.opencode_home = homes.opencode;
     cmd.pi_home = homes.pi;
     cmd.grok_home = homes.grok;
+    if homes.grok.is_some() {
+        // 오퍼레이터의 판정이 파일 도구를 이 폴더 안으로 묶는다.
+        cmd.workspace_dir = Some(Path::new(&c.prepared.session.rec.workspace_dir));
+    }
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;

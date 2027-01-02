@@ -607,6 +607,7 @@ export const en = {
   'providerUsage.error.other': 'Could not read usage ({reason}).',
   'providerUsage.error.cliUnavailable': 'Could not run the CLI to read usage. Check that it is installed.',
   'providerUsage.error.cliUnparsed': 'The CLI did not report usage — sign in again, or update the CLI.',
+  'providerUsage.error.grokUnreported': 'The Grok CLI did not report usage.',
   // 사용량 새로고침(2026-10-09) — 설정 › Provider accounts 칸 머리의 [Refresh usage] 와 계정 ⋯ 메뉴.
   'providerUsage.refresh': 'Refresh usage',
   'providerUsage.refreshing': 'Refreshing…',

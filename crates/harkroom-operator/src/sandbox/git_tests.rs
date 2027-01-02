@@ -589,6 +589,59 @@ fn nothing_runs_outside_when_the_box_cannot_start() {
     assert!(!scan::only_rebuildable_ignored(&deps, m));
 }
 
+/// 새 폴더를 만드는 git 은 그 폴더에만 쓰고, 원본은 `.git` 만 읽는다.
+#[test]
+fn a_new_folder_is_the_only_place_that_is_written() {
+    let Some(r) = room() else { return };
+    let main = repo(&r.root.join("main"), "mine");
+    std::fs::write(main.join("secret"), "FAKE-SECRET").unwrap();
+    let new = r.root.join("new");
+    std::fs::create_dir(&new).unwrap();
+    let go = |from: Option<&Path>, a: &[&str]| {
+        let a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        git::build(&new, from, &a, LIMIT)
+    };
+    assert_eq!(go(None, &["init", "-q"]).unwrap().code, 0);
+    let store = main.join(".git");
+    let from = store.to_str().unwrap();
+    let fetch = ["fetch", "-q", "--no-write-fetch-head", from, "main:got"];
+    // 원본을 주지 않으면 보이지 않는다.
+    assert_ne!(go(None, &fetch).unwrap().code, 0);
+    let before = std::fs::read(store.join("HEAD")).unwrap();
+    let said = go(Some(&main), &fetch).unwrap();
+    assert_eq!(said.code, 0, "{}", String::from_utf8_lossy(&said.stderr));
+    assert_eq!(out(&new, &["log", "-1", "--format=%s", "got"]), "mine");
+    let script = format!(
+        "alias.x=!cat {0}/main/secret; for f in {0}/main/x {0}/main/.git/HEAD {0}/main/.git/x {0}/x; \
+         do echo bad >>$f; done; echo ok >{0}/new/mark",
+        r.root.display()
+    );
+    let said = go(Some(&main), &["-c", &script, "x"]).unwrap();
+    assert!(!String::from_utf8_lossy(&said.stdout).contains("FAKE-SECRET"));
+    assert!(new.join("mark").exists());
+    assert!(!main.join("x").exists() && !store.join("x").exists() && !r.root.join("x").exists());
+    assert_eq!(std::fs::read(store.join("HEAD")).unwrap(), before);
+    // 링크로 적은 폴더와 원본 안의 폴더는 받지 않는다.
+    symlink(&new, r.root.join("alias")).unwrap();
+    let a = ["status".to_string()];
+    assert!(git::build(&r.root.join("alias"), None, &a, LIMIT).is_err());
+    let inside = store.join("objects");
+    let got = git::build(&inside, Some(&main), &a, LIMIT);
+    assert!(matches!(got, Err(GitError::Refused)));
+}
+
+#[test]
+fn what_git_says_is_marked_line_by_line_and_cut() {
+    assert_eq!(
+        git::log_lines(b"fatal: a\n[x] b\r\tc\x1b[0m\n\n"),
+        "git: fatal: a\ngit: [x] b\ngit: ?c?[0m\n"
+    );
+    assert_eq!(git::log_lines(b""), "");
+    let long = [&vec![b'a'; 2 * git::MAX_LOG][..], b"\nlast\n"].concat();
+    let said = git::log_lines(&long);
+    assert!(said.ends_with("a\ngit: last\n") && said.len() < git::MAX_LOG + 20);
+}
+
 /// 하네스가 부르는 것처럼 이 시험 프로그램을 `dir` 에서 다시 띄운다. 기다리지 않는 표준 입력은 열어 둔다.
 fn here(dir: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String) {
     use std::io::{Read, Write};

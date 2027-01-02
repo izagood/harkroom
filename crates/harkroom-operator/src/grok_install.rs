@@ -243,9 +243,14 @@ impl GrokInstall {
 
     /// 쓸 수 있는 판인가 — 로그인 창을 열기 전에 본다.
     pub fn ready(&self) -> bool {
-        self.found()
-            .and_then(|p| (self.version)(&p))
-            .is_some_and(|v| harkroom_accounts::grok_version_supported(&v))
+        self.ready_exe().is_some()
+    }
+
+    /// 쓸 수 있는 판이면 그 실행 파일. 먼저 찾은 것이 다른 판이면 뒤의 것을 찾지 않는다 — 러너가 띄울 것과 같아야 한다.
+    pub fn ready_exe(&self) -> Option<PathBuf> {
+        let exe = self.found()?;
+        let version = (self.version)(&exe)?;
+        harkroom_accounts::grok_version_supported(&version).then_some(exe)
     }
 
     /// 화면에 주는 상태. `state`: missing·old·ready·installing·failed. `present` = 어느 판이든 `grok` 이 있다(실패 뒤에도 남는다).

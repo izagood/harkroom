@@ -7782,6 +7782,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_lease_work_gap(&pool).await;
             enable_merge_work(&pool).await;
             enable_merge_asked_shadow(&pool).await;
+            enable_merge_asked(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -8718,6 +8719,31 @@ async fn enable_merge_asked_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: merge asked shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: merge asked shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 시킨 일의 머지를 줄 없이도 본다(`core/merge_asked_judge.rs`) — 적힌 소유자에게만. 권한이 모자라면 켜지 않는다(지금처럼 카드).
+async fn enable_merge_asked(pool: &sqlx::PgPool) {
+    use harkroom_server::core::{merge_asked_judge, merge_work_judge};
+    use harkroom_server::env_once;
+    let Some(raw) = env_once::get(&env_once::MERGE_ASKED_OWNERS) else {
+        return;
+    };
+    let owners = merge_asked_judge::parse_owners(Some(raw));
+    if owners.is_empty() || !merge_work_judge::on() {
+        eprintln!("front: merge by asked work off — no valid owner list");
+        return;
+    }
+    match write::missing_in(pool, merge_asked_judge::ASKED_JUDGE_PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: merge by asked work on ({} owners)", owners.len());
+            merge_asked_judge::enable(owners);
+        }
+        Ok(m) => eprintln!("front: merge by asked work off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: merge by asked work off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }

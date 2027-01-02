@@ -319,6 +319,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
+        // 시킨 일의 머지 — 임대의 일이 카드 답에서 이어졌는지 읽기만 한다.
+        ("src/core/merge_asked_judge.rs", 1, 0, 0),
         // 명령 판정 기록 — 임대의 일이 비었는지와 그 뿌리가 글에서 섰는지 카드의 답에서 섰는지 읽기만 한다.
         ("src/core/command_look.rs", 2, 0, 0),
         // 읽기만 한다 — 턴에 지정한 연결을 이어 갈 한도 대기 줄을 고를 때 같은 일의 것을 먼저 본다.

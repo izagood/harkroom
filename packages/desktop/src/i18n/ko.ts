@@ -462,6 +462,7 @@ export const ko = {
   'providerUsage.error.other': '사용량을 읽지 못했습니다 ({reason}).',
   'providerUsage.error.cliUnavailable': '사용량을 읽을 CLI를 실행하지 못했습니다. 설치돼 있는지 확인하세요.',
   'providerUsage.error.cliUnparsed': 'CLI가 사용량을 알려 주지 않았습니다 — 다시 로그인하거나 CLI를 업데이트하세요.',
+  'providerUsage.error.grokUnreported': 'Grok CLI가 사용량을 알려 주지 않았습니다.',
   // 사용량 새로고침(2026-10-09) — 설정 › Provider accounts 칸 머리의 [Refresh usage] 와 계정 ⋯ 메뉴.
   'providerUsage.refresh': '사용량 새로고침',
   'providerUsage.refreshing': '새로고침 중…',
