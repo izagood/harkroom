@@ -2112,6 +2112,38 @@ export class ApiClient {
   async setAgentCredentialPreference(agentId: string, kind: CredentialPreferenceKind | null): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credential-preference`, { kind });
   }
+  /**
+   * 에이전트가 도는 기기와 고를 수 있는 기기 — 그 에이전트의 주인만 읽는다. 기능이 꺼진 서버(409)·옛 서버(404)·주인이 아닌
+   * 사람(403)이면 null 이고 화면은 지금 그대로다. 그 밖의 실패는 던진다 — 「정하지 않음」과 헷갈리지 않게.
+   */
+  async agentDevice(agentId: string, threadRootId?: string): Promise<AgentDeviceView | null> {
+    return this.orNull(() => this.req<AgentDeviceView>('GET', `/exec/agents/${agentId}/device${threadRootId ? `?threadRootId=${threadRootId}` : ''}`));
+  }
+  /** 도는 기기를 정하거나(null 이면) 푼다. `threadRootId` 가 있으면 그 스레드에서만. */
+  async setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/device`, {
+      deviceId: pick?.deviceId ?? null, ...(pick ? { only: pick.only } : {}), ...(threadRootId ? { threadRootId } : {}),
+    });
+  }
+  /** 대기 줄이 기다리는(옮겨 갈) 기기 — 그 줄을 세운 에이전트의 주인만. 나머지는 null. */
+  async deviceLine(messageId: string): Promise<DeviceLineView | null> {
+    return this.orNull(() => this.req<DeviceLineView>('GET', `/device-lines/${messageId}`));
+  }
+  /** 기다리는 일 하나를 이 기기에서 지금 시작한다. 설정은 그대로다. */
+  async startDeviceLine(messageId: string, deviceId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/start`, { deviceId });
+  }
+  async stopDeviceLine(messageId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/stop`);
+  }
+  private async orNull<T>(read: () => Promise<T>): Promise<T | null> {
+    try {
+      return await read();
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -2571,6 +2603,18 @@ export interface AllowedOperatorsView {
   allowed: AllowedOperatorRow[];
   /** 서버 0.5.234~ (D1). 없으면 옛 서버 — `off` 로 읽는다. */
   mode?: 'off' | 'shadow' | 'on';
+  /** 도는 기기를 「쓰는 차례」의 연결이 정하는 서버 — 기기를 더하거나 빼는 길을 두지 않는다. 없으면 꺼짐. */
+  runDevice?: boolean;
+}
+
+/** 정해 둔 기기. `only` = 「여기서만」. */
+export interface DevicePref { deviceId: string; only: boolean }
+/** 내 기기 하나. `operatorId` 는 지금 등록(`GET /operators`)의 id 다. `usable` 이 false 면 고를 수 없다(칸이 없으면 고를 수 있다). */
+export interface PickDevice { id: string; operatorId?: string; name: string; live: boolean; usable?: boolean; why?: string }
+export interface AgentDeviceView { agentDevice: DevicePref | null; threadDevice: DevicePref | null; devices: PickDevice[] }
+export interface DeviceLineView {
+  agentId: string; kind: 'wait' | 'move'; state: 'waiting' | 'started' | 'ended';
+  devices: (PickDevice & { picked?: boolean; order?: number })[]; canMove: boolean;
 }
 
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
