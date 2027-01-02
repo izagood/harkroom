@@ -8135,6 +8135,7 @@ export const en = {
   'threadDevice.openSettings': 'Open agent settings',
   'deviceWait.waiting': '{name} is waiting: the chosen device is off',
   'deviceWait.starts': 'Starts as soon as it’s on',
+  'deviceWait.waited': 'waiting {duration}',
   'deviceWait.onlyMe': 'Only you see this',
   'deviceWait.move': 'Use another device',
   'deviceWait.stop': 'Stop',

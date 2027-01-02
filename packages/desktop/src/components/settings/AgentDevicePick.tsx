@@ -101,6 +101,14 @@ export function AgentDevicePick({ agentId, agentName, disabled, runnerOf, onRead
     try { setMerge({ id: d.id, data: await getController().getMergeAccounts(agentId, d.operatorId) }); }
     catch { setMerge({ id: d.id, data: 'failed' }); }
   };
+  const menuOf = (d: PickDevice) => menu === d.id && (
+          <div role="menu" className="absolute right-0 top-full z-10 mt-1 w-max min-w-[180px] rounded-row border border-border bg-surface text-meta shadow-md">
+            <button type="button" role="menuitem" disabled={off || !d.live || !d.operatorId} onClick={() => void restart(d)}
+              className="block w-full px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50">{t('agents.devices.restartOne')}</button>
+            <button type="button" role="menuitem" disabled={!d.operatorId} onClick={() => void showMerge(d)}
+              className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50">{t('agents.devices.mergeLine')}</button>
+          </div>
+        );
   const below = (d: PickDevice) => {
     const runner = d.operatorId ? runnerOf?.(d.operatorId) : undefined;
     const scopes = merge?.id === d.id && typeof merge.data === 'object' ? Object.entries(merge.data.report?.byScope ?? {}) : [];
@@ -108,14 +116,6 @@ export function AgentDevicePick({ agentId, agentName, disabled, runnerOf, onRead
       <>
         {runner?.state === 'refused' && <p data-testid="agent-device-refused-why" className="mt-1 pl-6 text-meta text-fg-muted [overflow-wrap:anywhere]">{refusalNote(runner.reason ?? '', t)}</p>}
         {(runner?.missingMcp?.length ?? 0) > 0 && <p className="mt-1 pl-6 text-meta text-warning [overflow-wrap:anywhere]">{t('agents.devices.missingMcp', { names: runner!.missingMcp!.join(', ') })}</p>}
-        {menu === d.id && (
-          <div role="menu" className="mt-1.5 ml-auto w-fit min-w-[180px] rounded-row border border-border bg-surface text-meta shadow-md">
-            <button type="button" role="menuitem" disabled={off || !d.live || !d.operatorId} onClick={() => void restart(d)}
-              className="block w-full px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50">{t('agents.devices.restartOne')}</button>
-            <button type="button" role="menuitem" disabled={!d.operatorId} onClick={() => void showMerge(d)}
-              className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken disabled:opacity-50">{t('agents.devices.mergeLine')}</button>
-          </div>
-        )}
         {merge?.id === d.id && (
           <div data-testid="agent-device-merge" className="mt-1.5 rounded-row bg-surface-sunken px-2 py-1.5 text-meta text-fg">
             {merge.data === 'loading' ? '…' : merge.data === 'failed' ? t('agents.devices.failed', { reason: t('operators.listFailed') })
@@ -147,8 +147,8 @@ export function AgentDevicePick({ agentId, agentName, disabled, runnerOf, onRead
                 onPick={() => setDraft({ deviceId: d.id, only: draft?.only ?? false })}
                 chip={d.operatorId && runnerOf?.(d.operatorId)?.state === 'refused'
                   ? <span data-testid="agent-device-refused" className="shrink-0 rounded-full border border-warning-border bg-warning-surface px-1.5 text-meta text-warning"><span aria-hidden="true">✕ </span>{t('deviceChip.run.refused')}</span> : undefined}
-                aside={<button type="button" aria-haspopup="menu" aria-expanded={menu === d.id} aria-label={t('agents.devices.menu', { name: d.name })}
-                  className="shrink-0 rounded-row px-1.5 text-body text-fg-muted hover:bg-surface-sunken" onClick={() => setMenu(menu === d.id ? null : d.id)}>⋯</button>}
+                aside={<span className="relative shrink-0"><button type="button" aria-haspopup="menu" aria-expanded={menu === d.id} aria-label={t('agents.devices.menu', { name: d.name })}
+                  className="shrink-0 rounded-row px-1.5 text-body text-fg-muted hover:bg-surface-sunken" onClick={() => setMenu(menu === d.id ? null : d.id)}>⋯</button>{menuOf(d)}</span>}
                 below={below(d)} />
             ))}
           </ul>

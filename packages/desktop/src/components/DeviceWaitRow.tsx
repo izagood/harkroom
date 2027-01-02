@@ -6,7 +6,7 @@ import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import type { DeviceLineView } from '../lib/api';
 import { endedWhy, lineRefusal, usable } from '../lib/deviceWait';
 import { stampLabel } from '../lib/day';
-import { runningLabel } from '../lib/time';
+import { durationLabel } from '../lib/time';
 import { displayBody } from '../lib/mention';
 import { useLocale, useT } from '../i18n/useT';
 import { DeviceChoice, DeviceState } from './DeviceOptions';
@@ -103,7 +103,7 @@ export function DeviceWaitRow({ message, wake }: { message: MessageRow; wake: Wa
     <div data-testid="device-wait-row" data-phase="waiting" className="px-4 py-1">
       <div className="max-w-[560px] rounded-row border border-warning-border bg-warning-surface px-3 py-2">
         <p className="text-body font-semibold text-fg"><span aria-hidden="true">⏳ </span>{t('deviceWait.waiting', { name: shownHandle(author, t) })}</p>
-        <p className="text-meta text-fg">{t('deviceWait.starts')} · {runningLabel(Math.max(0, Date.now() - Date.parse(message.createdAt)), locale, t)}</p>
+        <p className="text-meta text-fg">{t('deviceWait.starts')} · {t('deviceWait.waited', { duration: durationLabel(Math.max(0, Date.now() - Date.parse(message.createdAt)), locale, 'coarse') })}</p>
         {mine ? view && (
           <div className="mt-2 flex flex-col gap-2 border-t border-warning-border pt-2">
             <PickedDevices view={view} />
