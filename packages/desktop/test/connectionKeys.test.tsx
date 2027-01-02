@@ -442,6 +442,15 @@ describe('claude 명령 고치기', () => {
     await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: { permissionMode: 'auto', args: [] }, value: VALUE }));
   });
 
+  it('위험과 추가 인자 안내는 영어로도 같은 것을 말한다', async () => {
+    await open();
+    fireEvent.click(screen.getByRole('radio', { name: 'auto' }));
+    act(() => usePrefsStore.getState().setLocale('en'));
+    const note = screen.getByTestId('key-command-auto-note').textContent;
+    for (const line of ['will be able to read this key', 'Anyone who can call this agent can have it reveal the key', 'Tools outside the approved list open too']) expect(note).toContain(line);
+    expect(form()).toContain("Not added to read-only turns. Values aren't hidden, so don't put secrets here");
+  });
+
   it('추가 인자만 고치면 키 없이 저장된다', async () => {
     const api = await open();
     type('추가 인자 (선택)', '--fallback-model m-2');
