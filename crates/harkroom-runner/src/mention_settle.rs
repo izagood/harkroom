@@ -142,6 +142,8 @@ pub enum FailBody {
     /// 이 기기에서 쓸 자격 단계를 긴 상한까지 받지 못했다.
     TierWaitCap,
     Quota {
+        /// 한도에 걸린 구독의 이름([`SettleDeps::subscription`]). 모르면 없다.
+        subscription: Option<&'static str>,
         resets_at: Option<String>,
         /// 풀리는 때를 시각으로 읽은 값(RFC 3339) — `message.fail` 의 `waitUntil`. 글자를 못 읽으면 없다.
         wait_until: Option<String>,
@@ -212,6 +214,10 @@ pub trait SettleDeps {
     /// 이 기기에서 모델 서버에 닿지 못했다고 서버에 알린다. 서버가 그 키 줄을 이 기기에서 잠시 비켜 두었으면 참이다.
     fn report_unreachable(&mut self) -> bool {
         false
+    }
+    /// 이 턴이 도는 구독의 이름. API 키 연결이거나 모르면 `None` — 한도 실패 글은 이름 없이 쓴다.
+    fn subscription(&self) -> Option<&'static str> {
+        None
     }
     /// 이 부름에 임대가 없는 까닭.
     fn no_lease_why(&self) -> NoLeaseWhy;
@@ -478,20 +484,20 @@ pub fn settle(
                 "사용량 한도 — 재시도하지 않는다 (풀림: {}){api}",
                 resets_at.as_deref().unwrap_or("알 수 없음")
             ));
-            let reason = match &resets_at {
-                None => "한도가 풀리는 시각을 읽지 못했다".to_string(),
-                Some(at) => format!("{at} 에 풀린다"),
-            };
+            let subscription = deps.subscription();
+            let reason = crate::fail_text::quota_reason(subscription, resets_at.as_deref());
             // 하네스가 적은 글자(`7pm (Asia/Seoul)`)를 시각으로 — 못 읽으면 지금처럼 기다림 없는 실패다.
             let wait_until = resets_at.as_deref().and_then(|t| {
                 harkroom_accounts::reset_time::reset_wait_until(t, deps.now() as f64)
             });
             let notice = FailNotice {
                 body: FailBody::Quota {
+                    subscription,
                     resets_at,
                     wait_until,
                 },
                 retryable: true,
+                // 서버가 이 글자 그대로 원인을 센다(`failure_cause.rs` 의 `BY_WHAT`) — 구독 이름은 본문과 까닭에만 싣는다.
                 what: "사용량 한도로 답하지 못했다".into(),
                 reason: Some(reason),
                 code: None,

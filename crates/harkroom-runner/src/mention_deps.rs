@@ -247,6 +247,7 @@ pub struct MentionDeps<'a, I: MentionIo, H: MentionHooks> {
     pub mention_id: String,
     /// 이 스레드의 계정 축(정본 `laneFor`).
     pub lane: LaneFn<'a>,
+    subscription: Option<&'static str>,
     trail: Vec<AccountFailure>,
 }
 
@@ -266,8 +267,20 @@ impl<'a, I: MentionIo, H: MentionHooks> MentionDeps<'a, I, H> {
             anchor,
             mention_id,
             lane,
+            subscription: None,
             trail: Vec::new(),
         }
+    }
+    /// 이 턴이 도는 구독을 안다. `api_key` 는 API 키 연결로 도는 러너인가 — 그 한도는 구독의 것이 아니라 이름을 싣지 않는다.
+    pub fn with_subscription(
+        mut self,
+        harness: crate::adapter::AgentHarness,
+        api_key: bool,
+    ) -> Self {
+        self.subscription = (!api_key)
+            .then(|| crate::adapter::subscription_name(harness))
+            .flatten();
+        self
     }
 }
 
@@ -320,6 +333,9 @@ impl<I: MentionIo, H: MentionHooks> SettleDeps for MentionDeps<'_, I, H> {
     }
     fn report_unreachable(&mut self) -> bool {
         self.io.report_unreachable(&self.mention_id)
+    }
+    fn subscription(&self) -> Option<&'static str> {
+        self.subscription
     }
     fn no_lease_why(&self) -> NoLeaseWhy {
         self.hooks.no_lease_why(&self.mention_id)

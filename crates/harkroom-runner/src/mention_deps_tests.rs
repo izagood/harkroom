@@ -162,6 +162,7 @@ fn quota_fail_carries_wait_until() {
         let mut d = deps(&mut io, &mut h);
         d.fail(&FailNotice {
             body: FailBody::Quota {
+                subscription: None,
                 resets_at: Some("7pm (UTC)".into()),
                 wait_until: Some("2026-09-28T19:00:00Z".into()),
             },
@@ -179,12 +180,63 @@ fn quota_fail_carries_wait_until() {
     assert!(opts.wait_only, "이유가 한도뿐이면 그렇다고 싣는다");
 }
 
+/// 한도로 끝난 턴의 글이 어느 구독의 한도인지 말한다 — 하네스에서 결말까지. API 키 연결과 여러 회사의 모델을 쓰는 하네스는
+/// 구독을 모르므로 전 문구 그대로다. 서버가 원인을 세는 `what` 과 계정 이름을 감추는 규칙은 어느 쪽도 바뀌지 않는다.
+#[test]
+fn quota_fail_names_the_subscription_only_when_known() {
+    use crate::adapter::AgentHarness::{ClaudeCode, Codex, Opencode};
+    for (harness, api_key, whose) in [
+        (Codex, false, "ChatGPT 구독의 "),
+        (ClaudeCode, false, "Claude 구독의 "),
+        (Codex, true, ""),
+        (ClaudeCode, true, ""),
+        (Opencode, false, ""),
+    ] {
+        let (mut io, mut h) = (Io::default(), Hooks::default());
+        {
+            let mut d = deps(&mut io, &mut h).with_subscription(harness, api_key);
+            d.account_trail(&[AccountFailure {
+                account: Some("alice-personal".into()),
+                kind: AccountFailureKind::Quota,
+                resets_at: None,
+            }]);
+            let mut ledger = crate::mention_ledger::Ledger::default();
+            let tried = ledger.start(&[1], "c1:root");
+            crate::mention_settle::settle(
+                &mut ledger,
+                &mut d,
+                1,
+                tried,
+                crate::mention_settle::TurnEnd::Quota {
+                    resets_at: None,
+                    api_line: None,
+                    marked: false,
+                },
+                false,
+                false,
+            );
+        }
+        let (_, body, _, opts) = &io.fails[0];
+        assert_eq!(
+            body.lines().next().unwrap(),
+            format!("({whose}사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)")
+        );
+        assert_eq!(
+            opts.reason.as_deref(),
+            Some(format!("{whose}한도가 풀리는 시각을 읽지 못했다").as_str())
+        );
+        assert_eq!(opts.what.as_deref(), Some("사용량 한도로 답하지 못했다"));
+        assert!(!body.contains("alice"), "계정 이름은 싣지 않는다: {body}");
+    }
+}
+
 /// 계정별 이유에 한도가 아닌 것이 섞였으면 「이유는 전부 한도」를 싣지 않는다 — 그 본문은 사람이 봐야 한다.
 /// 풀리는 때를 못 읽은 한도도 싣지 않는다.
 #[test]
 fn quota_fail_is_wait_only_just_when_every_reason_is_quota() {
     let quota = |wait_until: Option<&str>| FailNotice {
         body: FailBody::Quota {
+            subscription: None,
             resets_at: Some("7pm (UTC)".into()),
             wait_until: wait_until.map(str::to_string),
         },

@@ -699,6 +699,16 @@ pub fn rotates_accounts(h: AgentHarness) -> bool {
     axis_of(h) != AxisOf::None
 }
 
+/// 이 하네스의 사용 한도가 **어느 구독의 것인가** — 실패 글에 적는 이름. 여러 회사의 모델을 쓰는 하네스는 하네스만 보고 알 수 없어
+/// `None` 이다. API 키 연결로 도는 턴인지는 부르는 쪽이 먼저 가린다([`crate::mention_deps::MentionDeps::with_subscription`]).
+pub fn subscription_name(h: AgentHarness) -> Option<&'static str> {
+    match h {
+        AgentHarness::ClaudeCode => Some("Claude"),
+        AgentHarness::Codex => Some("ChatGPT"),
+        _ => None,
+    }
+}
+
 pub fn has_account_pool(h: AgentHarness) -> Result<bool, Unsupported> {
     Ok(adapter_for(h)?.account.is_some_and(|a| a.pooled))
 }

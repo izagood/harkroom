@@ -1162,6 +1162,7 @@ fn a_quota_before_the_refused_account_ends_as_quota_with_the_earliest_reset() {
         assert_eq!(
             d.fails[0].body,
             FailBody::Quota {
+                subscription: None,
                 resets_at: at.map(str::to_string),
                 wait_until: wait.map(str::to_string),
             }

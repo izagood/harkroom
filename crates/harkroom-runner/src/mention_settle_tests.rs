@@ -416,6 +416,7 @@ fn quota_logs_api_line_only_when_reset_unknown() {
     assert_eq!(
         d.fails[0].body,
         FailBody::Quota {
+            subscription: None,
             resets_at: Some("15:00".into()),
             wait_until: None,
         }
@@ -446,6 +447,7 @@ fn quota_reset_text_becomes_wait_until() {
     assert_eq!(
         d.fails[0].body,
         FailBody::Quota {
+            subscription: None,
             resets_at: Some("7pm (UTC)".into()),
             wait_until: Some("2026-09-28T19:00:00Z".into()),
         }
