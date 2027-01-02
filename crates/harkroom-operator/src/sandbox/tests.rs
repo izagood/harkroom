@@ -952,6 +952,16 @@ fn help(r: &Room, command: &str) -> Helped {
 
 /// `open` 이 있으면 네트워크를 켜고, 그 이름에만 이어도 된다고 답한다.
 pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> Helped {
+    help_all(r, command, open, None)
+}
+
+/// `repos` 는 받아 둔 저장소들의 폴더와 그 명령에 보일 이름이다.
+pub(super) fn help_all(
+    r: &Room,
+    command: &str,
+    open: Option<&'static str>,
+    repos: Option<(&Path, &[&str])>,
+) -> Helped {
     let socket = r.root.join("s");
     let (mine, theirs) = UnixStream::pair().unwrap();
     let (out_r, out_w) = UnixStream::pair().unwrap();
@@ -961,12 +971,16 @@ pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> 
     if open.is_some() {
         setup["net"] = true.into();
     }
+    let mut job = json!({"command": command, "cwd": r.ws});
+    if let Some((dir, names)) = repos {
+        setup["repos"] = json!(dir);
+        job["repos"] = json!(names);
+    }
     writeln!(input, "{setup}").unwrap();
     let books = r.state.clone();
     let done =
         std::thread::spawn(move || helper::serve(theirs, Box::new(out_w), |_| Ok(books.clone())));
     let (ready_tx, ready) = std::sync::mpsc::channel();
-    let job = json!({"command": command, "cwd": r.ws});
     std::thread::spawn(move || {
         use std::io::BufRead;
         for line in std::io::BufReader::new(out_r).lines().map_while(Result::ok) {

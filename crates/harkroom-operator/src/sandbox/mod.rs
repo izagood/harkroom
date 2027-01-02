@@ -18,6 +18,7 @@
 //! | `place.rs` | 그 장부를 두는 곳. OS 사용자마다 하나 |
 //! | `git.rs` | 에이전트가 쓰는 저장소를 읽는 git. 네트워크 없이, 읽기로만 |
 //! | `git_remove.rs` | 그 저장소의 worktree 와 브랜치를 지우는 git. 지울 것에만 쓴다 |
+//! | `repos.rs` | 오퍼레이터가 받아 둔 저장소를 상자에 읽기로 연다 |
 //! | `limits.rs` | 상자 하나와 상자 전체가 쓰는 메모리·작업 수의 상한(systemd scope) |
 //! | `gate.rs` | 문지기. 목적지마다 판정을 물어 네트워크를 열고, 보낸 양을 센다 |
 //! | `inlet.rs` | 문지기가 듣는 소켓을 상자의 네트워크 안에 연다 |
@@ -53,6 +54,8 @@ mod place;
 #[cfg(target_os = "linux")]
 pub mod plan;
 #[cfg(target_os = "linux")]
+mod repos;
+#[cfg(target_os = "linux")]
 mod routes;
 #[cfg(target_os = "linux")]
 pub mod run;
@@ -72,5 +75,7 @@ mod gate_tests;
 mod git_remove_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod git_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod repos_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

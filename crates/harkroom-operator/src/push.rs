@@ -23,8 +23,8 @@ use std::time::Duration;
 
 pub const USAGE: &str = "사용법: harkroom-operator push <owner/name> <branch>";
 /// 자식 git 에 자격을 넘기는 env 이름(값은 env 로만 간다).
-const USER_ENV: &str = "HARKROOM_PUSH_USER";
-const TOKEN_ENV: &str = "HARKROOM_PUSH_TOKEN";
+pub(crate) const USER_ENV: &str = "HARKROOM_PUSH_USER";
+pub(crate) const TOKEN_ENV: &str = "HARKROOM_PUSH_TOKEN";
 /// 지금 저장소의 기본 브랜치가 아니어도 막는 이름.
 const ALWAYS_PROTECTED: &[&str] = &["main", "master"];
 
@@ -224,12 +224,12 @@ fn lacks_objects(text: &str) -> bool {
     .any(|m| text.contains(m))
 }
 
-/// 자격 도우미 본문 — git 이 넘긴 `host`·`protocol` 이 github.com·https 일 때만 env 의 값을 낸다.
-fn helper_script() -> String {
+/// 자격 도우미 본문 — git 이 넘긴 `host`·`protocol` 이 주어진 것과 같을 때만 env 의 값을 낸다.
+fn helper_script(protocol: &str, host: &str) -> String {
     format!(
         "!f() {{ test \"$1\" = get || exit 0; h=; p=; \
          while IFS= read -r l && test -n \"$l\"; do case \"$l\" in host=*) h=\"${{l#host=}}\";; protocol=*) p=\"${{l#protocol=}}\";; esac; done; \
-         test \"$h\" = {GIT_CREDENTIAL_HOST} && test \"$p\" = https || exit 0; \
+         test \"$h\" = {host} && test \"$p\" = {protocol} || exit 0; \
          echo \"username=$HARKROOM_PUSH_USER\"; echo \"password=$HARKROOM_PUSH_TOKEN\"; }}; f"
     )
 }
@@ -237,16 +237,19 @@ fn helper_script() -> String {
 /// 자격 도우미 설정 — 쌓인 도우미를 비우고, `https://github.com` 에만 묶인 도우미 하나를 둔다.
 /// 값은 `$HARKROOM_PUSH_*` 이름으로만 적혀 인자에 토큰이 없다.
 fn cred_args() -> Vec<String> {
+    cred_args_for("https", GIT_CREDENTIAL_HOST)
+}
+
+/// [`cred_args`] 를 다른 호스트로. `protocol`·`host` 는 하크룸이 정한 값만 준다 — 셸 글에 그대로 들어간다.
+pub(crate) fn cred_args_for(protocol: &str, host: &str) -> Vec<String> {
+    let key = format!("credential.{protocol}://{host}.helper");
     vec![
         "-c".into(),
         "credential.helper=".into(),
         "-c".into(),
-        format!("credential.https://{GIT_CREDENTIAL_HOST}.helper="),
+        format!("{key}="),
         "-c".into(),
-        format!(
-            "credential.https://{GIT_CREDENTIAL_HOST}.helper={}",
-            helper_script()
-        ),
+        format!("{key}={}", helper_script(protocol, host)),
         "-c".into(),
         "credential.useHttpPath=false".into(),
     ]
@@ -1331,7 +1334,10 @@ mod tests {
         // URL 묶음이 없어도(일반 도우미 자리) 도우미 안의 확인이 막는다.
         let generic = vec![
             "-c".to_string(),
-            format!("credential.helper={}", helper_script()),
+            format!(
+                "credential.helper={}",
+                helper_script("https", GIT_CREDENTIAL_HOST)
+            ),
         ];
         let (_, text) = fill(&generic, "protocol=https\nhost=evil.example\n\n");
         assert!(!text.contains(TOKEN), "{text}");

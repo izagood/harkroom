@@ -69,7 +69,7 @@ pub struct Done {
 pub type RunGh = Arc<dyn Fn(&Call<'_>) -> Done + Send + Sync>;
 
 /// 상한까지만 쥐고 끝까지 읽는다 — 관이 막히면 `gh` 가 끝나지 않는다.
-fn drain(mut from: impl std::io::Read, max: usize, keep_end: bool) -> (Vec<u8>, bool) {
+pub(crate) fn drain(mut from: impl std::io::Read, max: usize, keep_end: bool) -> (Vec<u8>, bool) {
     let (mut kept, mut cut) = (Vec::new(), false);
     let mut buf = vec![0u8; 64 * 1024];
     while let Ok(n) = from.read(&mut buf) {
@@ -144,10 +144,10 @@ pub fn real_gh(gh_path: String) -> RunGh {
 }
 
 /// 한 번 쓰고 지우는 빈 폴더. 이 사용자만 연다.
-struct EmptyDir(PathBuf);
+pub(crate) struct EmptyDir(pub(crate) PathBuf);
 
 impl EmptyDir {
-    fn new() -> std::io::Result<Self> {
+    pub(crate) fn new() -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = crate::runners::new_incarnation_id().map_err(|_| std::io::ErrorKind::Other)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -175,7 +175,7 @@ fn env_in(dir: &Path, token: &str) -> Vec<(String, String)> {
     env
 }
 
-struct Slot<'a>(&'a AtomicUsize);
+pub(crate) struct Slot<'a>(pub(crate) &'a AtomicUsize);
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
@@ -468,44 +468,62 @@ impl TurnGhRead {
         token: &str,
         seen: &mut BTreeSet<&'static str>,
     ) -> Result<(), &'static str> {
-        let path = match read.number {
-            Some(n) => format!("repos/{}/issues/{n}", read.repo),
-            None => format!("repos/{}", read.repo),
+        let Some(n) = read.number else {
+            return repo_is_here(&self.run, &read.repo, token);
         };
-        let args = ["api", "--method=GET", &path].map(str::to_string);
-        let done = self.gh(&args, token, false)?;
-        match done.code {
-            None => return Err("timed_out"),
-            Some(0) => {}
-            Some(_) => return Err(code_of(&done.err)),
-        }
-        let v: Value = serde_json::from_slice(&done.out).map_err(|_| "gh_failed")?;
-        let here = match read.number {
-            Some(n) => {
-                let home = text(&v, "/repository_url")
-                    .strip_prefix("https://api.github.com/repos/")
-                    .is_some_and(|r| r.eq_ignore_ascii_case(&read.repo));
-                home && v["number"].as_u64() == Some(n)
-            }
-            None => text(&v, "/full_name").eq_ignore_ascii_case(&read.repo),
-        };
-        if !here {
+        let v = api_once(&self.run, &format!("repos/{}/issues/{n}", read.repo), token)?;
+        let here = text(&v, "/repository_url")
+            .strip_prefix("https://api.github.com/repos/")
+            .is_some_and(|r| r.eq_ignore_ascii_case(&read.repo));
+        if !here || v["number"].as_u64() != Some(n) {
             return Err("moved");
         }
-        if read.number.is_some() {
-            seen.insert(association(v["author_association"].as_str()));
-        }
+        seen.insert(association(v["author_association"].as_str()));
         Ok(())
     }
 
     fn gh(&self, args: &[String], token: &str, keep_end: bool) -> Result<Done, &'static str> {
-        let dir = EmptyDir::new().map_err(|_| "gh_failed")?;
-        Ok((self.run)(&Call {
-            args,
-            env: &env_in(&dir.0, token),
-            dir: &dir.0,
-            keep_end,
-        }))
+        gh_once(&self.run, args, token, keep_end)
+    }
+}
+
+/// 새 빈 폴더에서 `gh` 를 한 번 부른다.
+fn gh_once(
+    run: &RunGh,
+    args: &[String],
+    token: &str,
+    keep_end: bool,
+) -> Result<Done, &'static str> {
+    let dir = EmptyDir::new().map_err(|_| "gh_failed")?;
+    Ok((run)(&Call {
+        args,
+        env: &env_in(&dir.0, token),
+        dir: &dir.0,
+        keep_end,
+    }))
+}
+
+/// 이 이름의 저장소가 지금도 그 이름인가. 이름이 바뀌었거나 옮겨 갔으면 `moved` 다.
+pub(crate) fn repo_is_here(run: &RunGh, repo: &str, token: &str) -> Result<(), &'static str> {
+    let v = api_once(run, &format!("repos/{repo}"), token)?;
+    if text(&v, "/full_name").eq_ignore_ascii_case(repo) {
+        Ok(())
+    } else {
+        Err("moved")
+    }
+}
+
+fn api_once(run: &RunGh, path: &str, token: &str) -> Result<Value, &'static str> {
+    let done = gh_once(
+        run,
+        &["api", "--method=GET", path].map(str::to_string),
+        token,
+        false,
+    )?;
+    match done.code {
+        None => Err("timed_out"),
+        Some(0) => serde_json::from_slice(&done.out).map_err(|_| "gh_failed"),
+        Some(_) => Err(code_of(&done.err)),
     }
 }
 

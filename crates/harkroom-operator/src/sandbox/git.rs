@@ -173,7 +173,7 @@ fn open_at(at: Option<&OwnedFd>, name: &OsStr, flags: libc::c_int) -> io::Result
 const DIR: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 
 /// 절대 경로를 `/` 부터 한 칸씩 연다. 링크가 끼면 오류다.
-fn open_dir(p: &Path) -> io::Result<OwnedFd> {
+pub(super) fn open_dir(p: &Path) -> io::Result<OwnedFd> {
     let mut at = open_at(None, OsStr::new("/"), DIR)?;
     for c in p.components() {
         match c {

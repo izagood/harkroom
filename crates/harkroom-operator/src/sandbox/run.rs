@@ -175,10 +175,22 @@ pub fn start(
     what: What<'_>,
     release: &[String],
 ) -> Result<Running, BoxError> {
-    if place.workspace() != plan.workspace {
+    start_with(plan, place, cwd, what, release, Vec::new())
+}
+
+/// [`start`] 에 읽기로만 보일 것을 더한다.
+pub(super) fn start_with(
+    plan: &Plan,
+    place: &Arc<Place>,
+    cwd: &Path,
+    what: What<'_>,
+    release: &[String],
+    more: Vec<Pin>,
+) -> Result<Running, BoxError> {
+    if more.iter().any(|p| !p.read_only) || place.workspace() != plan.workspace {
         return Err(PlanError::Workspace.into());
     }
-    begin(plan, cwd, what, Some((place, release)), Vec::new(), None)
+    begin(plan, cwd, what, Some((place, release)), more, None)
 }
 
 /// 읽기 전용 상자를 띄운다. `binds` 는 미리 연 폴더들이고 `stdin` 은 명령이 읽을 것이다.
@@ -225,7 +237,8 @@ fn begin(
         (None, binds, Vec::new())
     } else {
         let (place, release) = keep.ok_or(PlanError::Workspace)?;
-        let (g, p, h) = guard::prepare(place, release)?;
+        let (g, mut p, h) = guard::prepare(place, release)?;
+        p.extend(binds);
         (Some(g), p, h)
     };
     // 하크룸이 스스로 띄우는 명령에는 네트워크를 열지 않는다.

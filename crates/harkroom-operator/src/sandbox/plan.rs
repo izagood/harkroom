@@ -5,6 +5,7 @@
 //! | `/usr`, `/etc` 의 정한 것, 도구 폴더 | 읽기 |
 //! | 작업 폴더 | 읽기·쓰기(보호 이름과 git 설정은 읽기) |
 //! | 홈, `/tmp` | 상자만의 빈 폴더. 명령이 끝나면 사라진다 |
+//! | 받아 둔 저장소 | 읽기. 그 명령에 허락된 것만 `/repos` 아래에 |
 //! | 그 밖 | 없음 |
 
 use std::ffi::OsString;
@@ -16,6 +17,9 @@ use super::limits::Limits;
 
 /// 상자 안의 홈.
 pub const HOME: &str = "/home/box";
+
+/// 오퍼레이터가 받아 둔 저장소가 읽기로 보이는 자리. `<여기>/<owner>/<name>.git`.
+pub const REPOS: &str = "/repos";
 
 /// 홈의 숨김 폴더 가운데 도구로 열 수 있는 것. 로그인 파일은 이 폴더들의 위에 있다(`~/.cargo/credentials.toml`).
 const HOME_TOOLS: &[&str] = &[
@@ -63,6 +67,8 @@ pub enum PlanError {
     Cwd,
     Tool(PathBuf),
     Env(String),
+    /// 받아 둔 저장소를 열 수 없다.
+    Repo,
     /// 기기의 메모리 크기를 읽지 못했다.
     Memory,
 }
@@ -109,7 +115,7 @@ impl Plan {
             || !workspace.is_dir()
             || home.starts_with(workspace)
             // 상자가 제 것으로 쓰는 자리를 작업 폴더가 덮지 않게.
-            || ["/usr", "/etc", "/proc", "/dev", HOME]
+            || ["/usr", "/etc", "/proc", "/dev", HOME, REPOS]
                 .iter()
                 .any(|d| workspace.starts_with(d) || Path::new(d).starts_with(workspace))
         {

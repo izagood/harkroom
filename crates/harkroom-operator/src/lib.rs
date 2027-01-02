@@ -120,6 +120,7 @@ pub mod turn_merge;
 pub mod turn_mix;
 pub mod turn_peek;
 pub mod turn_pr_status;
+pub mod turn_repo_fetch;
 pub mod turn_review_record;
 pub mod turn_secrets;
 pub mod turn_slot_ledger;

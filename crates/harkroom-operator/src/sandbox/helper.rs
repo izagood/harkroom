@@ -4,7 +4,7 @@
 //!
 //! | 방향 | 줄 |
 //! |---|---|
-//! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` 또는 `{"id", "open": true \| false}` |
+//! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd", "repos"?} \| null}` 또는 `{"id", "open": true \| false}` |
 //! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
 //! | → 셸 | `{"out"}`·`{"err"}`(base64), 끝에 `{"exit"}` 또는 `{"refused"}` |
@@ -60,6 +60,9 @@ pub struct Setup {
     /// 문지기로 네트워크를 여는가. 적지 않으면 네트워크가 없다.
     #[serde(default)]
     pub net: bool,
+    /// 이 에이전트의 받아 둔 저장소들이 있는 폴더([`crate::turn_repo_fetch`]). 적지 않으면 어느 것도 보이지 않는다.
+    #[serde(default)]
+    pub repos: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +76,9 @@ struct Ask {
 struct Job {
     command: String,
     cwd: PathBuf,
+    /// 이 명령에 보일 저장소(`owner/name`). 오퍼레이터가 명령마다 허락을 다시 보고 적는다.
+    #[serde(default)]
+    repos: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +125,7 @@ struct Helper {
     /// 턴이 시작할 때 이미 있던, 대소문자만 다른 보호 이름.
     known: BTreeSet<String>,
     talk: Arc<Talk>,
+    repos: Option<PathBuf>,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
 }
@@ -204,6 +211,7 @@ pub fn serve(
         place,
         known,
         talk,
+        repos: setup.repos,
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
     });
@@ -311,12 +319,14 @@ impl Helper {
     }
 
     fn run(&self, job: &Job, s: &UnixStream) -> Result<i32, BoxError> {
-        let mut r = run::start(
+        let repos = super::repos::pins(self.repos.as_deref(), &job.repos)?;
+        let mut r = run::start_with(
             &self.plan,
             &self.place,
             &job.cwd,
             What::Shell(&job.command),
             &[],
+            repos,
         )?;
         if r.partial() && !self.told_partial.swap(true, Ordering::SeqCst) {
             let _ = say(&mut *lock(&self.talk.runner), &json!({ "partial": true }));
