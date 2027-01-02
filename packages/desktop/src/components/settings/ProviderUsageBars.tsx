@@ -8,7 +8,7 @@
  * 색을 못 가려도 보이게 「!」와 빗금이 함께 선다.
  */
 import { useLocale, useT } from '../../i18n/useT';
-import type { ProviderAccountUsage, ProviderUsageWindow } from '../../lib/providerUsage';
+import type { ProviderAccountUsage, ProviderKind, ProviderUsageWindow } from '../../lib/providerUsage';
 import type { MessageKey } from '../../i18n/en';
 import type { Translate } from '../../i18n';
 
@@ -19,6 +19,11 @@ const ERROR_KEY: Record<string, MessageKey> = {
   'no-credentials': 'providerUsage.error.noCredentials',
   'token-expired': 'providerUsage.error.tokenExpired',
   unauthorized: 'providerUsage.error.unauthorized',
+};
+/** grok 은 정해 둔 판만 쓰고 월 단위 요금제는 다시 로그인해도 값이 없다 — 업데이트·재로그인을 시키지 않는다. */
+const GROK_ERROR_KEY: typeof ERROR_KEY = {
+  'cli-unparsed': 'providerUsage.error.grokUnreported',
+  'cli-error': 'providerUsage.error.grokUnreported',
 };
 
 const NEAR_LIMIT = 90;
@@ -60,11 +65,11 @@ function Bar({ label, w, nowMs }: { label: string; w: ProviderUsageWindow; nowMs
   );
 }
 
-export function ProviderUsageBars({ usage, nowMs }: { usage: ProviderAccountUsage | null; nowMs: number }) {
+export function ProviderUsageBars({ usage, nowMs, kind }: { usage: ProviderAccountUsage | null; nowMs: number; kind?: ProviderKind | null }) {
   const t = useT();
   if (!usage) return null;
   if (usage.error) {
-    const key = ERROR_KEY[usage.error];
+    const key = (kind === 'grok' ? GROK_ERROR_KEY[usage.error] : undefined) ?? ERROR_KEY[usage.error];
     return (
       <div className="text-meta text-fg-subtle" data-testid="provider-usage-error">
         {key ? t(key) : t('providerUsage.error.other', { reason: usage.error })}

@@ -118,6 +118,7 @@ export const REQUEST_TYPES = [
   'harnessPoolMove',
   'harnessPoolAccountRemove',
   'harnessPoolRemove',
+  'harnessPoolsProviderUsage',
   // 하네스 실행 파일 받기(grok 만). 주소·판·자리는 오퍼레이터가 정한다 — payload 는 하네스 이름뿐이다.
   'harnessInstall',
   'harnessInstallStatus',

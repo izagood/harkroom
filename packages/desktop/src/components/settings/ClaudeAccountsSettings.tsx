@@ -68,7 +68,7 @@ import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
 import { localFailure, localLimits, type ShownStatus, type UsageRow } from '../../lib/allUsage';
 import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type RowMark, type UsageBoard } from './usageBoard';
 import { DeviceChips, PoolAvailable, UsageLine } from './UsageRows';
-import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
+import { refreshKey, usageFor, usageKindOf, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
 import { errorText } from '../../lib/errorText';
@@ -226,7 +226,7 @@ export function HarnessAccountsSection({ spec, page }: {
   /** 시험 id 머리 — claude 칸은 옛 id 그대로(`claude-…`). */
   const tid = spec.harness;
   // 한도 사용률: 등록부의 사용량 꽂음이 정한다. `unknown` 이면 막대가 없다(K4 — 한도는 한도 표지로 안다).
-  const usageKind = spec.usage === 'claudeOauth' ? 'claude' : spec.usage === 'codexRateLimit' ? 'codex' : null;
+  const usageKind = usageKindOf(spec.usage);
   const available = hasClaudeAccountsSurface();
   const {
     snap: providerSnap, loading: usageLoading, refreshing: usageRefreshing, refreshError: usageRefreshError,
@@ -799,7 +799,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
                   failure={localFailure(pu?.error)}
                   why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : status === 'needsLogin' ? null : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
-                    : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
+                    : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} kind={usageKind} /> : t('allUsage.noReading')}
                   menu={menu}
                   extra={(
                     <>
@@ -842,7 +842,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   aria-busy={usageRefreshing.has('*') || usageRefreshing.has(refreshKey({ pool: pool.name, account: a.name }))}
                   data-testid={`${tid}-provider-usage-${pool.name}-${a.name}`}
                 >
-                  <ProviderUsageBars usage={pu} nowMs={providerSnap!.measuredAtMs} />
+                  <ProviderUsageBars usage={pu} nowMs={providerSnap!.measuredAtMs} kind={usageKind} />
                 </div>
               ) : usageLoading ? (
                 <div className="px-3.5 pb-3"><ProviderUsageSkeleton /></div>
