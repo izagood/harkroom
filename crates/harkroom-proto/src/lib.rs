@@ -22,6 +22,7 @@ pub use serde_json::Value;
 
 pub mod command_line;
 pub mod direct_net;
+pub mod exec_key_command;
 pub mod exec_key_env;
 pub mod exec_key_env_secret;
 pub mod exec_key_models;

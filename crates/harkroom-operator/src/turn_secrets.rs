@@ -348,6 +348,8 @@ pub enum ComboMount {
         path: PathBuf,
         model: Option<String>,
         env: harkroom_proto::exec_key_env::ExtraEnv,
+        /// 사람이 고친 claude 명령(규칙 `harkroom_proto::exec_key_command`).
+        command: harkroom_proto::exec_key_command::KeyCommand,
     },
 }
 
@@ -412,6 +414,10 @@ pub fn mount_combo(
                 Some(v) => harkroom_proto::exec_key_env::parse_env(v)
                     .ok_or_else(|| "combo_bad_answer".to_string())?,
             };
+            let command = harkroom_proto::exec_key_command::parse(
+                parsed.get("command").unwrap_or(&Value::Null),
+            )
+            .map_err(|_| "combo_bad_answer".to_string())?;
             let secret = parsed.get("secret").filter(|s| s.is_object());
             let value_b64 = parsed.get("valueBase64").and_then(Value::as_str);
             let (Some(secret), Some(value_b64)) = (secret, value_b64) else {
@@ -429,6 +435,7 @@ pub fn mount_combo(
                         path,
                         model,
                         env,
+                        command,
                     })
                 }
                 Ok(_) => Err("mount_failed".into()),
@@ -1257,6 +1264,8 @@ mod tests {
             json!({"env": {"HARKROOM_TURN_ID": "x"}}),
             json!({"env": {"A=B": "x"}}),
             json!({"model": "a b"}),
+            json!({"command": {"permissionMode": "bypassPermissions"}}),
+            json!({"command": {"args": ["--settings={}"]}}),
         ] {
             let post = |_: &str, _: String| Ok((200, combo_answer(bad.clone())));
             assert_eq!(
@@ -1288,6 +1297,7 @@ mod tests {
                 path: path.clone(),
                 model: None,
                 env: Default::default(),
+                command: Default::default(),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fake_value());

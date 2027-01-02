@@ -2637,8 +2637,22 @@ export interface ExecKeyGiven {
 /** `GET /exec/keys/{id}/settings`. `custom` 이 거짓이면(회사 키) 고칠 것은 키 값뿐이다. */
 export interface ExecKeySettings { provider: string; custom: boolean; baseUrl: string; model: string | null; envNames: string[];
   /** 연결마다 모델을 고르는 서버인가 — 그러면 키에는 모델 칸이 없다. */
-  lineModels?: boolean }
+  lineModels?: boolean;
+  /** 사람이 고친 claude 명령. `null` = 기본값. 아래 넷은 명령을 고치는 서버에만 있다. */
+  command?: ExecKeyCommand | null;
+  /** 저장된 명령·추가 설정이 규칙에 어긋나 이 키의 턴이 뜨지 않는다. */
+  commandProblem?: { code: string; name: string | null } | null;
+  /** 이 키의 턴에서 키 격리가 켜지나. */
+  keyIsolation?: boolean;
+  /** 고칠 수 없는 키는 `null`. */
+  commandRules?: ExecKeyCommandRules | null }
+/** `args` 는 `--이름` 또는 `--이름=값`. */
+export interface ExecKeyCommand { permissionMode: 'auto' | null; args: string[] }
+/** 고를 수 있는 것 — `args[].value` 는 값이 있어야 하나. */
+export interface ExecKeyCommandRules { permissionModes: string[]; args: { name: string; value: boolean }[]; lockedArgs: string[] }
 /** 빠진 칸은 그대로 둔다. `model: null` = 비운다 · `env` 는 통째로 바꾸되 값이 null 인 이름은 저장된 값 그대로 · 주소를 바꾸면 `value` 가 있어야 한다. */
-export interface ExecKeyEdit { baseUrl?: string; model?: string | null; env?: Record<string, string | null>; value?: string }
+export interface ExecKeyEdit { baseUrl?: string; model?: string | null; env?: Record<string, string | null>; value?: string;
+  /** `null` = 기본값으로 되돌린다. auto 를 새로 켤 때는 `value` 가 있어야 한다. */
+  command?: ExecKeyCommand | null }
 export interface ExecKeyCustom { baseUrl: string; model?: string; env?: Record<string, string> }
 

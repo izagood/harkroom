@@ -246,6 +246,7 @@ pub enum Answer {
         base_url: String,
         model: Option<String>,
         env: harkroom_proto::exec_key_env::ExtraEnv,
+        command: harkroom_proto::exec_key_command::KeyCommand,
         /// 내준 키의 판.
         version: i32,
         reveal: zeroize::Zeroizing<String>,
@@ -400,17 +401,19 @@ async fn turn_leased(
             let mut c = st.write.acquire().await?;
             xc::resolve_id_on(&mut c, agent_id, &root, operator_id, &credential_id).await?
         };
-        let (base_url, secret_id, model, env) = match xc::judge(&row, operator_id, Some(&channel)) {
-            Err(d) => return Ok(Answer::Refused(d)),
-            Ok(xc::Chosen::Key {
-                base_url,
-                secret_id,
-                model,
-                env,
-                ..
-            }) => (base_url, secret_id, model, env),
-            Ok(c) => return Ok(Answer::Chosen(c)),
-        };
+        let (base_url, secret_id, model, env, command) =
+            match xc::judge(&row, operator_id, Some(&channel)) {
+                Err(d) => return Ok(Answer::Refused(d)),
+                Ok(xc::Chosen::Key {
+                    base_url,
+                    secret_id,
+                    model,
+                    env,
+                    command,
+                    ..
+                }) => (base_url, secret_id, model, env, command),
+                Ok(c) => return Ok(Answer::Chosen(c)),
+            };
         if asker == Asker::OthersNoKey {
             return Ok(Answer::KeyOwnerOnly);
         }
@@ -447,6 +450,9 @@ async fn turn_leased(
                 let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
                     return Ok(Answer::Refused(xc::Denial::Unusable));
                 };
+                if harkroom_proto::exec_key_command::check_env(&env).is_err() {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                }
                 if others {
                     super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
                         .await?;
@@ -457,6 +463,7 @@ async fn turn_leased(
                     base_url,
                     model,
                     env,
+                    command,
                     version,
                     reveal: zeroize::Zeroizing::new(reveal_body(
                         &secret.id,
@@ -534,7 +541,7 @@ async fn turn_chosen(
             false,
         )
         .await?;
-        let (credential_id, base_url, secret_id, model, env) = match verdict {
+        let (credential_id, base_url, secret_id, model, env, command) = match verdict {
             Err(d) => return Ok(Answer::Refused(d)),
             Ok(xc::Chosen::Key {
                 id,
@@ -542,7 +549,8 @@ async fn turn_chosen(
                 secret_id,
                 model,
                 env,
-            }) => (id, base_url, secret_id, model, env),
+                command,
+            }) => (id, base_url, secret_id, model, env, command),
             Ok(c) => {
                 if let Some(id) = c.id() {
                     record_lease_credential(&st.write, agent_id, &lease_id, id).await;
@@ -586,6 +594,9 @@ async fn turn_chosen(
                 let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
                     return Ok(Answer::Refused(xc::Denial::Unusable));
                 };
+                if harkroom_proto::exec_key_command::check_env(&env).is_err() {
+                    return Ok(Answer::Refused(xc::Denial::Unusable));
+                }
                 if others {
                     super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
                         .await?;
@@ -597,6 +608,7 @@ async fn turn_chosen(
                     base_url,
                     model,
                     env,
+                    command,
                     version,
                     reveal: zeroize::Zeroizing::new(reveal_body(
                         &secret.id,
@@ -798,6 +810,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             base_url,
             model,
             env,
+            command,
             version,
             reveal,
         }) => {
@@ -813,9 +826,16 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
             } else {
                 None
             };
-            let body = xc::key_body(&credential_id, &base_url, model.as_deref(), &env, &reveal)
-                .as_str()
-                .to_owned();
+            let body = xc::key_body(
+                &credential_id,
+                &base_url,
+                model.as_deref(),
+                &env,
+                &command,
+                &reveal,
+            )
+            .as_str()
+            .to_owned();
             no_store(json_ok(ro::mark(&gate, km::mark(ask.as_deref(), body))))
         }
     }

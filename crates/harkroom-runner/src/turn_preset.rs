@@ -59,6 +59,8 @@ pub struct RuleArgs<'a> {
     pub claude_config_dir: Option<&'a str>,
     pub command_hook: bool,
     pub provider_lane: bool,
+    /// 사람이 명령을 auto 로 고친 API 키 연결인가.
+    pub lane_auto: bool,
     pub post_tool_since_seq: Option<i64>,
 }
 
@@ -82,10 +84,13 @@ pub mod claude {
         }
     }
 
-    /// 멘션 턴 권한 플래그. API 키 연결(lane) auto 는 `dontAsk`(classifier 안내 화면·gateway 거절 회피).
-    pub fn permission(p: MentionPermission, provider_lane: bool) -> Vec<String> {
+    /// 멘션 턴 권한 플래그. API 키 연결(lane) auto 는 `dontAsk`(classifier 안내 화면·gateway 거절 회피) — 사람이 그 키의 명령을
+    /// auto 로 고쳤을 때(`lane_auto`)만 `auto` 다. 읽기 전용 턴은 명령을 고쳐도 그대로다.
+    pub fn permission(p: MentionPermission, provider_lane: bool, lane_auto: bool) -> Vec<String> {
         match p {
-            MentionPermission::Auto if provider_lane => v(&["--permission-mode", "dontAsk"]),
+            MentionPermission::Auto if provider_lane && !lane_auto => {
+                v(&["--permission-mode", "dontAsk"])
+            }
             MentionPermission::Auto => v(&["--permission-mode", "auto"]),
             MentionPermission::Readonly => v(&["--permission-mode", "dontAsk"]),
         }
@@ -170,7 +175,10 @@ pub mod claude {
         out.push("--allowedTools".into());
         out.extend(allow.iter().cloned());
 
-        let pre = if a.provider_lane {
+        // 승인한 도구만 여는 hook 은 `dontAsk` 로 뜨는 API 키 턴의 것이다. auto 로 고친 키는 구독 턴과 같은 hook 을 쓴다 —
+        // 거절 규칙(`--disallowedTools`)은 두 경우가 같다.
+        let listed_only = a.provider_lane && !a.lane_auto;
+        let pre = if listed_only {
             Some(turn_rules::lane_hook_settings(bin, &allow)?)
         } else {
             let approved = turn_rules::safe_tool_allows(a.tool_allows);
@@ -179,8 +187,8 @@ pub mod claude {
                 hook => hook,
             }
         };
-        // API 키 턴은 승인된 도구만 쓰므로 살피지 않는다.
-        let pre = if a.provider_lane {
+        // 승인된 도구만 쓰는 턴은 살피지 않는다.
+        let pre = if listed_only {
             pre
         } else {
             Some(turn_rules::with_look_hook(
@@ -193,7 +201,7 @@ pub mod claude {
             pre.as_deref(),
             bin,
             a.post_tool_since_seq,
-            !a.provider_lane,
+            !listed_only,
         )?);
         Ok(out)
     }
@@ -853,7 +861,7 @@ pub fn attaches_post_tool_hook(harness: AgentHarness, p: MentionPermission) -> b
 }
 
 /// TS `attachesGateHook` — 이 턴에 물음 hook·Notification hook(「확인을 기다려 멈춤」 신호)이 실제로 붙는가.
-/// API 키 연결 턴(`provider_lane`)은 붙지 않는다.
+/// 승인한 도구만 여는 API 키 턴(`provider_lane`, [`crate::turn_command::lane_listed_only`])은 붙지 않는다.
 pub fn attaches_gate_hook(
     harness: AgentHarness,
     p: MentionPermission,
@@ -1017,15 +1025,15 @@ mod tests {
     #[test]
     fn claude_permission_lane_auto_is_dont_ask() {
         assert_eq!(
-            claude::permission(MentionPermission::Auto, false),
+            claude::permission(MentionPermission::Auto, false, false),
             ["--permission-mode", "auto"]
         );
         assert_eq!(
-            claude::permission(MentionPermission::Auto, true),
+            claude::permission(MentionPermission::Auto, true, false),
             ["--permission-mode", "dontAsk"]
         );
         assert_eq!(
-            claude::permission(MentionPermission::Readonly, false),
+            claude::permission(MentionPermission::Readonly, false, false),
             ["--permission-mode", "dontAsk"]
         );
     }
