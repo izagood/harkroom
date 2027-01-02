@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { act, render, renderHook, screen, cleanup } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { ThreadParticipants, useThreadTerminals } from '../src/components/ThreadParticipants';
+import type { ThreadTurn } from '../src/lib/threadProgress';
 import { acc, msg } from './helpers/fakeApi';
 
 const ME = 'u-me';
@@ -63,7 +64,10 @@ describe('ThreadParticipants — 참여자 줄', () => {
 });
 
 describe('useThreadTerminals — ⋯ 메뉴의 「터미널 보기」', () => {
-  const handles = (messages = thread) => renderHook(() => useThreadTerminals(messages)).result.current;
+  const handles = (messages = thread, running: string[] = []) => {
+    const turns: ThreadTurn[] = running.map((agentAccountId) => ({ agentAccountId, startedAt: null }));
+    return renderHook(() => useThreadTerminals(messages, 'm1', turns)).result.current;
+  };
 
   it('내가 소유자인 에이전트만 든다 — 남의 것은 부재다', () => {
     // 남의 러너 셸이 여기 있다는 사실 자체가 새면 안 된다.
@@ -86,5 +90,22 @@ describe('useThreadTerminals — ⋯ 메뉴의 「터미널 보기」', () => {
     expect(useAppStore.getState().terminalTarget).toEqual({
       agentAccountId: MINE, channelId: 'c1', threadRootId: 'm4',
     });
+  });
+
+  it('아직 말하지 않았어도 지금 도는 내 에이전트는 들고, 이 스레드 자리로 연다', () => {
+    const [mine, ...rest] = handles([msg('m1', 'c1', 1, '부탁', ME)], [MINE]);
+    expect(rest).toEqual([]);
+    act(() => mine!.open());
+    expect(useAppStore.getState().terminalTarget).toEqual({
+      agentAccountId: MINE, channelId: 'c1', threadRootId: 'm1',
+    });
+  });
+
+  it('도는 남의 에이전트와 모르는 계정은 들지 않는다', () => {
+    expect(handles([msg('m1', 'c1', 1, '부탁', ME)], [THEIRS, 'a-unknown'])).toEqual([]);
+  });
+
+  it('말도 했고 돌기도 하는 에이전트는 한 번만 든다', () => {
+    expect(handles(thread, [MINE, MINE]).map((x) => x.handle)).toEqual(['mine']);
   });
 });
