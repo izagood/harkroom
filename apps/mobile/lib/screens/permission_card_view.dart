@@ -377,7 +377,8 @@ class GrantPlaceBox extends StatelessWidget {
     p.inRepo ? (true, t.permPlaceBranchHead, t.permPlaceBranchWhy) : (true, t.permPlaceCodeHead, t.permPlaceCodeWhy);
 
 /// 명령 카드의 7일 이야기(designer 시안 v2) — 경고 · 통하는 범위 · 단추가 없는 까닭. 정할 수 없는 사람에게는 못 읽은 명령의 경고만.
-List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required bool deciding, required bool askedByMe, String? askerName, GrantPlace? place}) {
+/// [over] 는 준 7일의 기한이 지났다는 뜻 — 「7일 허락하면」 일어날 일의 경고는 뺀다.
+List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required bool deciding, bool over = false, required bool askedByMe, String? askerName, GrantPlace? place}) {
   if (a == null) return const [];
   return [
     if (a.noWeek == 'unread') (true, t.permUnreadHead, t.permUnreadWhy),
@@ -385,8 +386,8 @@ List<(bool, String?, String)> weekNotes(Strings t, CommandApproval? a, {required
     else if (a.chartUnchecked) (true, t.permChartUncheckedHead, t.permChartUncheckedWhy)
     else if (a.someFilesUnchecked) (true, t.permSomeFilesUncheckedHead, t.permSomeFilesUncheckedWhy)
     else if (a.filesUnchecked) (true, t.permFilesUncheckedHead, t.permFilesUncheckedWhy),
-    if (deciding && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
-    if (deciding && a.week && place != null) placeNote(t, place),
+    if (deciding && !over && a.week && a.runsFileCode) (true, t.permWeekHead, t.permWeekRunsFileCode),
+    if (deciding && !over && a.week && place != null) placeNote(t, place),
     if (deciding && a.week && a.byPrincipal && !askedByMe && askerName != null) (false, null, t.permWeekScopeAsker(askerName)),
     if (deciding && a.week && !a.byPrincipal) (false, null, t.permWeekScopeAnyone),
     if (deciding && !a.week && a.noWeek != null) (false, t.permNoWeekHead, t.permNoWeekWhy(a.noWeek == 'reads_files' && a.filesUnchecked ? 'reads_files_unchecked' : a.noWeek!)),

@@ -450,6 +450,20 @@ void main() {
     expect(find.textContaining('머지·push·배포도 포함돼.', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('7일 기한이 지난 카드에는 「7일 허락하면」 경고가 없고, 남은 카드에는 있다', (tester) async {
+    Map<String, Object?> command(String until) => commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': until, 'place': placed}, ask: {'answeredWith': 'approve_exact_7d', 'answeredBy': 'me-1'});
+    Map<String, Object?> tool(String until) => toolMeta(pr: {'status': 'granted', 'grantExpiresAt': until, 'place': placed}, ask: {'answeredWith': 'approve_mandate', 'answeredBy': 'me-1'});
+    for (final meta in [command, tool]) {
+      for (final (until, warned) in const [('2999-11-09T12:00:00.000Z', findsOneWidget), ('2020-11-09T12:00:00.000Z', findsNothing)]) {
+        await tester.pumpWidget(wrap(app, card(meta(until))));
+        expect(find.textContaining('7일 허락하면', findRichText: true), warned, reason: until);
+        expect(find.textContaining('다른 브랜치에도 통한다', findRichText: true), warned, reason: until);
+        // 어디에서 통했는지는 기록이라 남는다.
+        expect(find.byKey(const Key('perm-place')), findsOneWidget);
+      }
+    }
+  });
+
   testWidgets('명령 카드: 7일이 아닌 답으로 끝나면 7일 줄이 없고, 못 읽은 명령의 경고는 남는다', (tester) async {
     for (final (chose, status) in const [('approve_once', 'approved_once'), ('approve_turn', 'granted'), ('deny', 'denied')]) {
       final ask = {'answeredWith': chose, 'answeredBy': 'me-1'};
@@ -533,12 +547,14 @@ void main() {
     rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2999-11-09T12:00:00.000Z'}, ask: week);
     await tester.pumpWidget(const SizedBox());
     expect(await head(mirror(false), 'x2'), '11/09까지 허락함 · alice');
+    expect(find.textContaining('7일 허락하면', findRichText: true), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(await head(mirror(true), 'x3'), '11/09까지 허락함 · alice');
     // 기한이 정말 지났을 때만 「끝남」.
     rootMeta = commandMeta(asker: 'owner-9', pr: {'status': 'granted', 'grantExpiresAt': '2020-11-09T12:00:00.000Z'}, ask: week);
     await tester.pumpWidget(const SizedBox());
     expect(await head(mirror(false), 'x4'), '7일 허락 끝남 · alice');
+    expect(find.textContaining('7일 허락하면', findRichText: true), findsNothing);
   });
 
   testWidgets('명령 카드: [이번 실행만 허락]의 결과는 단추와 같은 말', (tester) async {
