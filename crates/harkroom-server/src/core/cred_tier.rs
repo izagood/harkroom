@@ -665,7 +665,7 @@ macro_rules! tier_body {
               (select m.channel_id::text from message m where m.id = $2::uuid) as channel, \
               coalesce((select t.model from thread_agent_model t where t.agent_id = $1::uuid and t.thread_root_id = $2::uuid \
                           and t.credential_id = c.id and t.harness = a.harness), x.model) as line_model, x.needs_model, \
-              l.env::text as key_env, \
+              l.env::text as key_env, l.command::text as key_command, \
               x.tier, \
               case when c.kind = 'key' then exists (select 1 from secret_grant sg \
                      where sg.secret_id = l.secret_id and sg.agent_id = $1::uuid and sg.suspended_at is null \
@@ -1051,6 +1051,7 @@ async fn load_rows(
                 line_model: r.try_get("line_model")?,
                 needs_model: r.try_get("needs_model")?,
                 key_env: r.try_get("key_env")?,
+                key_command: r.try_get("key_command")?,
                 // 이 기기에서 쓰나는 `here` 가, 고른 기기가 살아 있나는 `anywhere` 가 본다.
                 key_device: true,
                 channel: r.try_get(10)?,
@@ -2291,6 +2292,7 @@ mod tests {
                 needs_model: false,
                 key_device: true,
                 key_env: None,
+                key_command: None,
                 channel: None,
             },
             tier,

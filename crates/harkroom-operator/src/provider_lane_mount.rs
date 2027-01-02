@@ -421,6 +421,7 @@ pub fn mount_rebased(
             path,
             model,
             env,
+            command,
         }) => {
             // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다. 추가 env 에는 비밀이 들 수 있다 — 로그에 찍지 않는다.
             let to = rebase(&base_url);
@@ -434,6 +435,9 @@ pub fn mount_rebased(
             }
             if !env.is_empty() {
                 lane["env"] = env.to_json();
+            }
+            if !command.is_default() {
+                lane["command"] = command.to_json();
             }
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
