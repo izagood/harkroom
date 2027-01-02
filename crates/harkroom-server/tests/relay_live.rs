@@ -78,6 +78,7 @@ fn opts(epoch: Option<String>, errors: Arc<Mutex<Vec<String>>>) -> LiveOpts {
             errors.lock().unwrap().push(what.to_owned())
         }),
         signal: false,
+        upper: None,
     }
 }
 

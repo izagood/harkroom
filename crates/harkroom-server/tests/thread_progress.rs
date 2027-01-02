@@ -5,13 +5,18 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use harkroom_server::auth::{AuthPools, hash_token};
+use harkroom_server::core::relay_live::{LiveOpts, SessionLive};
 use harkroom_server::core::thread_progress;
+use harkroom_server::core::thread_progress_signal::{Signal, Turn};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgPoolOptions};
 use std::sync::Arc;
+use std::time::Duration;
 
 struct T {
     pool: PgPool,
+    /// 모듈이 적은 권한만 가진 읽기 풀.
+    read: PgPool,
     base: String,
     role: String,
     human: String,
@@ -67,10 +72,11 @@ impl T {
             write: Some(pool.clone()),
         };
         let cors = Arc::new(harkroom_server::cors::Cors::from_env_value(None));
-        let app = thread_progress::routes(read, auth, cors).router;
+        let app = thread_progress::routes(read.clone(), auth, cors).router;
         let base = format!("http://{}", common::serve(app).await);
         let mut t = T {
             pool,
+            read,
             base,
             role,
             human: String::new(),
@@ -1001,5 +1007,184 @@ async fn broken_and_looped_parents_end() {
             (json!("working"), json!("working"))
         );
     }
+    t.over().await;
+}
+
+/// 진행 신호를 보는 시험의 간격.
+const TICK: Duration = Duration::from_millis(300);
+
+impl T {
+    fn signal(&self) -> Signal {
+        let fail = Arc::new(|what: &str, e: &sqlx::Error| panic!("{what}: {e}"));
+        Signal::start(self.read.clone(), self.pool.clone(), TICK, fail)
+    }
+
+    /// 지금까지 나간 진행 신호를 꺼낸다 — 스레드 머리와 받는 사람(전원이면 `None`).
+    async fn sent(&self) -> Vec<(String, Option<Vec<String>>)> {
+        tokio::time::sleep(TICK * 3).await;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "with gone as (delete from event_outbox where event->>'type' = 'thread.progress.changed' returning id, event) \
+             select event::text from gone order by id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        let mut out: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let e: Value = serde_json::from_str(r).unwrap();
+                let keys: Vec<&String> = e.as_object().unwrap().keys().collect();
+                assert_eq!(keys, ["audience", "channelId", "rootId", "type"]);
+                assert!(harkroom_server::core::events::to_workspace_event(&e));
+                let to = (e["audience"] != "all")
+                    .then(|| serde_json::from_value(e["audience"].clone()).unwrap());
+                (e["rootId"].as_str().unwrap().to_owned(), to)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    async fn join(&self, channel: &str, who: &[&str]) {
+        for w in who {
+            self.run(
+                "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid)",
+                &[channel, w],
+            )
+            .await;
+        }
+    }
+
+    fn spot(&self, j: &Job) -> Turn {
+        (self.bot.clone(), j.channel.clone(), j.thread.clone())
+    }
+}
+
+fn sorted<X: Ord>(mut v: Vec<X>) -> Vec<X> {
+    v.sort();
+    v
+}
+
+/// 릴레이가 턴의 시작과 끝을 적으면 처음 스레드와 중간 스레드에 한 번씩 나간다. 끝날 때 임대가 먼저 끝나 있어도 같다.
+#[tokio::test]
+async fn a_turn_tells_every_thread_above_it() {
+    let Some(t) = T::new("on").await else { return };
+    let mid = t.channel("tp-mid", "public").await;
+    let low = t.channel("tp-low", "public").await;
+    let top = t.work(&t.lead, &t.home, &t.root, None).await;
+    let a = t.job(&mid).await;
+    let middle = t.work(&t.bot, &mid, &a.thread, Some((&top, &a))).await;
+    let b = t.job(&low).await;
+    t.lose_origin(&b).await;
+    let bottom = t.work(&t.bot, &low, &b.thread, Some((&middle, &b))).await;
+    t.working(&t.bot, &low, &b.thread, &bottom).await;
+    t.run("delete from agent_session_live", &[]).await;
+    let live = SessionLive::start(
+        t.pool.clone(),
+        LiveOpts {
+            signal: true,
+            upper: Some((t.read.clone(), TICK)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let operator = t.one("select id::text from operator limit 1", &[]).await;
+    let both = sorted(vec![(t.root.clone(), None), (a.thread.clone(), None)]);
+    let session = json!({ "sessionId": "s1", "channelId": low, "threadRootId": b.thread, "harness": "claude", "mode": "mention" });
+    live.started(&operator, "r1", &t.bot, &session);
+    live.flush().await;
+    assert_eq!(t.sent().await, both, "시작");
+    // 이미 있는 세션을 다시 알리면 바뀐 것이 없다.
+    live.replaced(&operator, "r1", &t.bot, std::slice::from_ref(&session));
+    live.flush().await;
+    assert_eq!(t.sent().await, []);
+    t.run("update secret_turn_lease set ended_at = now()", &[])
+        .await;
+    live.ended(&t.bot, "s1");
+    live.flush().await;
+    assert_eq!(t.sent().await, both, "끝");
+    live.stop().await;
+    t.over().await;
+}
+
+/// 위쪽 채널과 도는 채널을 둘 다 보는 사람만 받는다. 채널이 다르면 받는 사람 목록을 섞지 않는다.
+#[tokio::test]
+async fn a_signal_goes_only_to_those_who_see_both_ends() {
+    let Some(t) = T::new("on").await else { return };
+    let (one, two) = (t.person("tp-one").await, t.person("tp-two").await);
+    let signal = t.signal();
+    let (x, y) = (
+        t.channel("tp-x", "private").await,
+        t.channel("tp-y", "private").await,
+    );
+    let (a, b) = (t.job(&x).await, t.job(&y).await);
+    // 아무도 못 보는 채널의 일은 신호가 없다.
+    signal.changed([t.spot(&a), t.spot(&b)]);
+    assert_eq!(t.sent().await, []);
+    t.join(&x, &[&one, &t.bot]).await;
+    t.join(&y, &[&two]).await;
+    signal.changed([t.spot(&a), t.spot(&b)]);
+    let apart = sorted(vec![
+        (
+            t.root.clone(),
+            Some(sorted(vec![one.clone(), t.bot.clone()])),
+        ),
+        (t.root.clone(), Some(vec![two.clone()])),
+    ]);
+    assert_eq!(t.sent().await, apart);
+    // 처음 스레드의 채널도 비공개면 두 채널에 다 든 사람만이다.
+    t.run(
+        "update channel set visibility = 'private' where id = $1::uuid",
+        &[&t.home],
+    )
+    .await;
+    t.join(&t.home, &[&one, &t.human]).await;
+    signal.changed([t.spot(&a), t.spot(&b)]);
+    assert_eq!(t.sent().await, [(t.root.clone(), Some(vec![one.clone()]))]);
+    // 공개 채널의 일은 처음 스레드를 보는 사람 모두가 받는다.
+    let c = t.job(&t.channel("tp-open", "public").await).await;
+    signal.changed([t.spot(&c)]);
+    assert_eq!(
+        t.sent().await,
+        [(t.root.clone(), Some(sorted(vec![one, t.human.clone()])))]
+    );
+    // 지워진 스레드에는 보내지 않는다.
+    t.run(
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&t.root],
+    )
+    .await;
+    signal.changed([t.spot(&c)]);
+    assert_eq!(t.sent().await, []);
+    t.over().await;
+}
+
+/// 한꺼번에 바뀐 여러 턴은 스레드마다 신호 하나다. 위임과 무관한 에이전트의 턴과, 꺼진 동안의 턴은 나가지 않는다.
+#[tokio::test]
+async fn many_turns_at_once_are_one_signal() {
+    let Some(t) = T::new("on").await else { return };
+    let signal = t.signal();
+    let low = t.channel("tp-low", "public").await;
+    let mut turns = vec![];
+    for _ in 0..20 {
+        turns.push(t.spot(&t.job(&low).await));
+    }
+    t.sent().await;
+    signal.changed(turns.clone());
+    assert_eq!(t.sent().await, [(t.root.clone(), None)]);
+    let stranger = t.person("tp-stranger").await;
+    signal.changed([(stranger, turns[0].1.clone(), turns[0].2.clone())]);
+    assert_eq!(t.sent().await, []);
+    t.over().await;
+}
+
+#[tokio::test]
+async fn off_sends_nothing() {
+    let Some(t) = T::new("off").await else { return };
+    let signal = t.signal();
+    let j = t.job(&t.channel("tp-low", "public").await).await;
+    signal.changed([t.spot(&j)]);
+    assert_eq!(t.sent().await, []);
     t.over().await;
 }

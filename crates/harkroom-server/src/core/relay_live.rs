@@ -207,6 +207,8 @@ struct Worker {
     on_error: ErrorHook,
     /// R1 — 세션 행이 생기거나 사라지면 그 스레드에 신호를 낸다([`super::thread_turns::signal`]).
     signal: bool,
+    /// 그 턴의 일을 맡긴 위쪽 스레드에도 알린다. 신호가 꺼져 있으면 없다.
+    upper: Option<super::thread_progress_signal::Signal>,
 }
 
 /// 쓰기 한 번의 결과.
@@ -287,9 +289,16 @@ impl Worker {
     }
 
     /// R1 — 행이 생기거나 사라진 자리에 신호를 낸다. 뿌리가 없는 세션은 건너뛴다. 실패는 기록만 한다(사본 쓰기는 이미 끝났다).
-    async fn tell(&self, spots: Vec<(String, Option<String>)>) {
+    async fn tell(&self, agent: &str, spots: Vec<(String, Option<String>)>) {
         if !self.signal {
             return;
+        }
+        if let Some(upper) = &self.upper {
+            upper.changed(
+                spots
+                    .iter()
+                    .filter_map(|(c, r)| Some((agent.to_owned(), c.clone(), r.clone()?))),
+            );
         }
         let spots = super::thread_turns::distinct(
             spots
@@ -307,10 +316,10 @@ impl Worker {
         match self.write(&m, how).await {
             Ok(Wrote::New) => {
                 self.retry.remove(&sid);
-                self.tell(vec![(
-                    m.row.channel_id.clone(),
-                    m.row.thread_root_id.clone(),
-                )])
+                self.tell(
+                    &m.agent,
+                    vec![(m.row.channel_id.clone(), m.row.thread_root_id.clone())],
+                )
                 .await;
             }
             Ok(Wrote::Had) => {
@@ -368,7 +377,7 @@ impl Worker {
         .fetch_all(&self.pool)
         .await
         {
-            Ok(gone) => self.tell(gone).await,
+            Ok(gone) => self.tell(&agent, gone).await,
             Err(e) => (self.on_error)("session_end", &e),
         }
     }
@@ -427,7 +436,7 @@ impl Worker {
         .fetch_all(&self.pool)
         .await
         {
-            Ok(gone) => self.tell(gone).await,
+            Ok(gone) => self.tell(&agent, gone).await,
             Err(e) => (self.on_error)("session_replace", &e),
         }
         for r in rows {
@@ -459,16 +468,16 @@ impl Worker {
         .fetch_all(&self.pool)
         .await
         {
-            Ok(gone) => self.tell(gone).await,
+            Ok(gone) => self.tell(&agent, gone).await,
             Err(e) => (self.on_error)("session_gone", &e),
         }
     }
 
     async fn sweep_dead(&self) -> Result<u64, sqlx::Error> {
         // R1 — 죽은 허브의 행은 cascade 로 사라져 돌려받지 못한다. 지우기 전에 그 자리를 읽어 둔다(신호를 켰을 때만).
-        let gone: Vec<(String, Option<String>)> = if self.signal {
+        let gone: Vec<(String, String, Option<String>)> = if self.signal {
             sqlx::query_as(
-                "select distinct l.channel_id::text, l.thread_root_id::text from agent_session_live l
+                "select distinct l.agent_account_id::text, l.channel_id::text, l.thread_root_id::text from agent_session_live l
                    join relay_hub h on h.hub_epoch = l.hub_epoch
                   where h.hub_epoch <> $1::uuid and h.seen_at < now() - make_interval(secs => $2)",
             )
@@ -488,7 +497,13 @@ impl Worker {
         .await?
         .rows_affected();
         if n > 0 {
-            self.tell(gone).await;
+            let mut by: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+            for (agent, channel, root) in gone {
+                by.entry(agent).or_default().push((channel, root));
+            }
+            for (agent, spots) in by {
+                self.tell(&agent, spots).await;
+            }
         }
         Ok(n)
     }
@@ -537,6 +552,8 @@ pub struct LiveOpts {
     pub on_error: ErrorHook,
     /// R1 — 세션 행이 생기거나 사라질 때 `thread.turns.changed` 신호를 낸다. 기본은 끔(쓰는 풀에 권한이 있을 때만 `main.rs` 가 켠다).
     pub signal: bool,
+    /// 위쪽 스레드의 진행 신호([`super::thread_progress_signal`])가 쓸 읽기 풀과 보내는 간격. `signal` 이 꺼져 있으면 쓰지 않는다.
+    pub upper: Option<(PgPool, Duration)>,
 }
 
 impl Default for LiveOpts {
@@ -547,6 +564,7 @@ impl Default for LiveOpts {
             epoch: None,
             on_error: Arc::new(|what, e| eprintln!("relay live: {what} failed: {e}")),
             signal: false,
+            upper: None,
         }
     }
 }
@@ -571,6 +589,14 @@ impl SessionLive {
             }
         };
         let epoch: Arc<str> = epoch.into();
+        let upper = opts.upper.filter(|_| opts.signal).map(|(read, every)| {
+            super::thread_progress_signal::Signal::start(
+                read,
+                pool.clone(),
+                every,
+                opts.on_error.clone(),
+            )
+        });
         let mut w = Worker {
             pool,
             epoch: epoch.clone(),
@@ -579,6 +605,7 @@ impl SessionLive {
             retry: HashMap::new(),
             on_error: opts.on_error.clone(),
             signal: opts.signal,
+            upper,
         };
         if let Err(e) = w.sweep_dead().await {
             (w.on_error)("hub_sweep", &e);
