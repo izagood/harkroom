@@ -411,7 +411,7 @@ fn asks(x: &World, approve: &sqlx::PgPool) -> harkroom_server::core::ask::AskSta
     harkroom_server::core::ask::AskState {
         read: x.pool.clone(),
         write: x.pool.clone(),
-        deny: None,
+        deny: Some(approve.clone()),
         approve: Some(approve.clone()),
         owner_notice: None,
     }
@@ -697,11 +697,35 @@ async fn the_sql_list_matches_is_kind() {
     }
 }
 
+/// 사람 A 가 스레드 `root` 에 글을 쓰고, 그 글로 카드를 정하는 데까지 간다. 글은 카드보다 뒤에 선다.
+async fn said(x: &World, root: &str, body: &str) {
+    use harkroom_server::core::chat_approval_apply::apply;
+    use harkroom_server::core::chat_approval_pick::PostedMsg;
+    let (id, seq, created_ms): (String, i64, i64) = sqlx::query_as(
+        "insert into message(channel_id, author_id, kind, body, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'user', $3, $4::uuid) \
+         returning id::text, seq, floor(extract(epoch from created_at) * 1000)::bigint",
+    )
+    .bind(&x.ch)
+    .bind(&x.a.0.id)
+    .bind(body)
+    .bind(root)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let msg = PostedMsg {
+        id,
+        channel_id: x.ch.clone(),
+        thread_root_id: Some(root.to_owned()),
+        seq,
+        created_ms,
+    };
+    apply(&asks(x, &x.pool), &x.st, &msg, body, &x.a.0.id).await;
+}
+
 /// 다른 권한 카드와 함께 열려 있으면 「승인」 글은 그 다른 카드만 정한다.
 #[tokio::test]
 async fn a_written_approval_picks_the_other_card() {
-    use harkroom_server::core::chat_approval_apply::apply;
-    use harkroom_server::core::chat_approval_pick::PostedMsg;
     let Some((x, m)) = world().await else { return };
     let ours = raise(&x, &m, on(OWNER_ASK.key)).await;
     let other: String = sqlx::query_scalar(
@@ -726,34 +750,11 @@ async fn a_written_approval_picks_the_other_card() {
         &[&x.bot.id, &x.ch, &m, &other],
     )
     .await;
-    // 글은 카드보다 뒤에 선다.
-    let said = async |body: &str| {
-        let (id, seq, created_ms): (String, i64, i64) = sqlx::query_as(
-            "insert into message(channel_id, author_id, kind, body, thread_root_id) \
-             values ($1::uuid, $2::uuid, 'user', $3, $4::uuid) \
-             returning id::text, seq, floor(extract(epoch from created_at) * 1000)::bigint",
-        )
-        .bind(&x.ch)
-        .bind(&x.a.0.id)
-        .bind(body)
-        .bind(&m)
-        .fetch_one(&x.pool)
-        .await
-        .unwrap();
-        let msg = PostedMsg {
-            id,
-            channel_id: x.ch.clone(),
-            thread_root_id: Some(m.clone()),
-            seq,
-            created_ms,
-        };
-        apply(&asks(&x, &x.pool), &x.st, &msg, body, &x.a.0.id).await;
-    };
-    said("승인").await;
+    said(&x, &m, "승인").await;
     assert_eq!(status(&x, &other).await, "granted");
     assert_eq!(status(&x, &ours).await, "pending");
     // 스위치 카드만 남았으면 글로는 아무것도 정해지지 않는다.
-    said("승인").await;
+    said(&x, &m, "승인").await;
     assert_eq!(status(&x, &ours).await, "pending");
     untouched(&x).await;
 }
@@ -784,6 +785,105 @@ async fn a_deleted_or_closed_card_no_longer_waits() {
         );
         assert_eq!(press(&x, &x.a.1, &card, "approve_once").await.0, 200);
         x.run("delete from switch_value where key = $1", &[OWNER_ASK.key])
+            .await;
+    }
+}
+
+/// 스레드 `root` 에 선 권한 카드 하나 — 머지가 거절된 카드이거나 도구 카드다.
+async fn permission(x: &World, root: &str, kind: &str) -> String {
+    let head = "a".repeat(40);
+    let merge = kind == "merge";
+    let (target, options, once) = if merge {
+        (
+            "repo:o/r",
+            json!([{ "id": "deny", "label": "d" }]),
+            json!({ "number": 7, "headSha": head, "reason": "not_granted" }),
+        )
+    } else {
+        (
+            "Bash(git log:*)",
+            json!([{ "id": "approve_new_mandate", "label": "w" }, { "id": "deny", "label": "d" }]),
+            Value::Null,
+        )
+    };
+    let meta = json!({ "kind": "ask", "permissionRequest": { "kind": kind, "once": once },
+        "ask": { "prompt": "p", "to": { "kind": "account", "accountId": x.a.0.id }, "options": options } });
+    let card: String = sqlx::query_scalar(
+        "insert into message(channel_id, author_id, kind, body, meta, thread_root_id) \
+         values ($1::uuid, $2::uuid, 'user', 'p', $3::jsonb, $4::uuid) returning id::text",
+    )
+    .bind(&x.ch)
+    .bind(&x.bot.id)
+    .bind(meta.to_string())
+    .bind(root)
+    .fetch_one(&x.pool)
+    .await
+    .unwrap();
+    let denial: Option<String> = if merge {
+        sqlx::query_scalar(
+            "insert into merge_denial(agent_id, scope, pr_number, head_sha, channel_id, thread_root_id, lease_id, expires_at, reason) \
+             values ($1::uuid, $2, 7, $3, $4::uuid, $5::uuid, gen_random_uuid(), now() + interval '1 hour', 'not_granted') returning id::text",
+        )
+        .bind(&x.bot.id)
+        .bind(target)
+        .bind(&head)
+        .bind(&x.ch)
+        .bind(root)
+        .fetch_optional(&x.pool)
+        .await
+        .unwrap()
+    } else {
+        None
+    };
+    assert_eq!(denial.is_some(), merge);
+    x.run(
+        "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, card_message_id, denial_id, expires_at) \
+         values ($1::uuid, $2, $3, 'r', $4::uuid, $5::uuid, $6::uuid, nullif($7, '')::uuid, now() + interval '1 hour')",
+        &[&x.bot.id, kind, target, &x.ch, root, &card, &denial.unwrap_or_default()],
+    )
+    .await;
+    card
+}
+
+/// 머지 카드와 도구 카드를 함께 링크한 글은 쓴 말이 닿는 카드만 정하고, 나머지는 기다리게 둔다.
+#[tokio::test]
+async fn a_written_answer_to_mixed_cards_decides_what_it_names() {
+    let Some((x, m)) = world().await else { return };
+    assert!(harkroom_server::core::decide_merge_once::check_merge_once_core(&x.pool).await);
+    const WAITS: &str = "pending";
+    for (body, merge_want, tool_want) in [
+        ("{m} {t} 둘 다 승인", "approved_once", "granted"),
+        ("{t} {m} 이번만 승인", "approved_once", WAITS),
+        ("{m} {t} 머지해", "approved_once", WAITS),
+        ("{t} {m} 머지만 승인", "approved_once", WAITS),
+        ("{m} {t} 이 PR 승인", WAITS, WAITS),
+        ("{m} {t} 커밋만 승인", WAITS, WAITS),
+        ("{m} {t} 커밋만 배포하고 승인", WAITS, WAITS),
+        ("{m} {t} 카드는 건너뛰고 첫 거 승인", WAITS, WAITS),
+        ("{m} {t} 하나만 승인", WAITS, WAITS),
+        ("{m}는 됐고 {t} 승인", WAITS, WAITS),
+        ("{m} {t} 둘 다 거절", "denied", "denied"),
+    ] {
+        let merge = permission(&x, &m, "merge").await;
+        let tool = permission(&x, &m, "tool").await;
+        let link = |id: &str| format!("harkroom://message/{id}");
+        let text = body
+            .replace("{m}", &link(&merge))
+            .replace("{t}", &link(&tool));
+        said(&x, &m, &text).await;
+        let got = (status(&x, &merge).await, status(&x, &tool).await);
+        assert_eq!(
+            (got.0.as_str(), got.1.as_str()),
+            (merge_want, tool_want),
+            "{body}"
+        );
+        // 같은 규칙의 카드가 다음 글에 섞이지 않게 닫는다.
+        x.run(
+            "update permission_request set status = 'denied' where status = 'pending' and agent_id = $1::uuid",
+            &[&x.bot.id],
+        )
+        .await;
+        x.run("update merge_denial set obsoleted_at = now() where used_at is null and agent_id = $1::uuid", &[&x.bot.id])
             .await;
     }
 }
