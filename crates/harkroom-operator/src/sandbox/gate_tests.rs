@@ -62,7 +62,7 @@ fn run(r: &Room, turn: &Arc<Turn>, c: &str) -> Result<(i32, String), BoxError> {
 }
 
 #[test]
-fn a_place_is_asked_about_every_time_before_its_name_is_looked_up() {
+fn a_place_is_asked_about_before_its_name_is_looked_up() {
     let Some(r) = room() else { return };
     let (at, conns, _) = server();
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -102,8 +102,8 @@ fn a_place_is_asked_about_every_time_before_its_name_is_looked_up() {
     let no = "no.example.com:80";
     assert_eq!(
         *asked.lock().unwrap(),
-        [yes, yes, "yes.example.com:81", no, no],
-        "내부 이름과 주소는 묻지도 않는다"
+        [yes, yes, "yes.example.com:81", no],
+        "내부 이름과 주소, 방금 거절된 곳은 묻지 않는다"
     );
     assert_eq!(*looked.lock().unwrap(), ["yes.example.com"; 3]);
     assert_eq!(conns.load(Ordering::SeqCst), 3);
