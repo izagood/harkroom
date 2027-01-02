@@ -27,7 +27,7 @@ import { ElsewhereLines } from './ElsewhereLines';
 import { runningLineItems, ThreadRunningLines } from './ThreadRunningLines';
 import { ChatGlyph } from './ui/glyphs';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
-import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
+import { ThreadSide, useThreadSide } from './ThreadSide';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
 import { planTone, planUndisposedCount } from '../lib/threadPlan';
@@ -358,7 +358,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   }, [thread]);
   const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
   const covered = side.active !== null && !side.docked;
-  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
+  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? side.width : 0);
   const narrowHead = headWidth !== null && headWidth <= NARROW_HEAD_MAX;
   const bareChip = headWidth !== null && headWidth <= CHIP_NAME_HIDDEN_MAX;
   const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;

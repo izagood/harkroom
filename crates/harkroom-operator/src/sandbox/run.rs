@@ -184,10 +184,24 @@ pub(super) fn start_reading(
     if !plan.read_only || binds.iter().any(|b| !b.read_only) {
         return Err(PlanError::Workspace.into());
     }
+    start_fixed(plan, cwd, what, binds, stdin)
+}
+
+/// 하크룸이 스스로 띄우는 상자. 쓸 수 있는 곳은 `binds` 가 정한다.
+pub(super) fn start_fixed(
+    plan: &Plan,
+    cwd: &Path,
+    what: What<'_>,
+    binds: Vec<Pin>,
+    stdin: &[u8],
+) -> Result<Running, BoxError> {
+    if !plan.read_only {
+        return Err(PlanError::Workspace.into());
+    }
     begin(plan, cwd, what, None, binds, Some(sealed(stdin)?))
 }
 
-/// `keep` 이 없으면 읽기 전용 상자만 띄운다.
+/// `keep` 이 없으면 하크룸이 스스로 띄우는 상자만 띄운다.
 fn begin(
     plan: &Plan,
     cwd: &Path,

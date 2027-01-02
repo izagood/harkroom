@@ -35,7 +35,7 @@ fn write(path: &str) -> Act {
 }
 
 fn mcp(server: &str) -> Act {
-    act(json!({ "kind": "mcp", "server": server, "tool": "t" }))
+    act(json!({ "kind": "mcp", "server": server, "tool": "message_post" }))
 }
 
 fn send(host: &str) -> Act {
@@ -58,8 +58,8 @@ fn wrappers() -> Vec<Act> {
     [
         json!({ "kind": "merge", "repo": "o/r", "pr": 1, "head": "a" }),
         json!({ "kind": "push", "repo": "o/r", "branch": "b" }),
-        json!({ "kind": "api", "connector": "c", "method": "GET", "path": "/" }),
-        json!({ "kind": "secret", "name": "n" }),
+        json!({ "kind": "api", "connection": ID, "version": 1, "method": "GET", "path": "/" }),
+        json!({ "kind": "secret", "id": ID, "version": 1 }),
     ]
     .into_iter()
     .map(|w| act(json!({ "kind": "wrapper", "act": w })))
@@ -139,9 +139,103 @@ fn wrappers_need_a_basis_that_names_them() {
                 assert_eq!(go(&ask, allow.clone()), "refuse", "{allow:?}");
             }
             assert_eq!(go(&ask, with_doors(&ask)), "refuse");
-            assert_eq!(go(&ask, asked(&ask)), "proceed");
+            let named = matches!(
+                w,
+                Act::Wrapper {
+                    act: WrapperAct::Merge { .. } | WrapperAct::Push { .. }
+                }
+            );
+            let want = if named { "proceed" } else { "refuse" };
+            assert_eq!(go(&ask, asked(&ask)), want, "{w:?}");
         }
     }
+}
+
+const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+fn connection(id: &str, version: u32) -> Value {
+    json!({
+        "kind": "connection", "id": id, "version": version,
+        "view": "requests", "access": "read_only", "risk": "not_chosen",
+    })
+}
+
+fn by_card(ask: &Ask, doors: Value) -> Allow {
+    Allow::approved(card(json!({ "kind": "doors", "doors": doors })), ask)
+}
+
+#[test]
+fn an_api_call_needs_the_door_of_its_own_connection() {
+    let api =
+        json!({ "kind": "api", "connection": ID, "version": 1, "method": "GET", "path": "/" });
+    let ask = ask(act(json!({ "kind": "wrapper", "act": api })));
+    let secret = json!({ "kind": "secret", "id": ID, "version": 1 });
+    for (doors, want) in [
+        (json!([]), "refuse"),
+        (json!([connection(OTHER, 1)]), "refuse"),
+        (json!([connection(ID, 2)]), "refuse"),
+        (json!([connection(ID, 1)]), "proceed"),
+    ] {
+        let open = Doors::check(serde_json::from_value(doors.clone()).unwrap(), &closed()).unwrap();
+        let by_asker = Allow::asked(by_person(), open, &ask).unwrap();
+        assert_eq!(go(&ask, by_asker), want, "{doors}");
+        assert_eq!(go(&ask, by_card(&ask, doors.clone())), want, "{doors}");
+    }
+    assert_eq!(go(&ask, by_card(&ask, json!([secret]))), "refuse");
+}
+
+#[test]
+fn a_secret_needs_the_card_that_names_it() {
+    let secret = |id: &str, version: u32| json!({ "kind": "secret", "id": id, "version": version });
+    let ask = ask(act(json!({ "kind": "wrapper", "act": secret(ID, 1) })));
+    for (doors, want) in [
+        (json!([]), "refuse"),
+        (json!([secret(OTHER, 1)]), "refuse"),
+        (json!([secret(ID, 2)]), "refuse"),
+        (json!([connection(ID, 1)]), "refuse"),
+        (json!([secret(ID, 1)]), "proceed"),
+    ] {
+        assert_eq!(go(&ask, by_card(&ask, doors.clone())), want, "{doors}");
+    }
+    assert_eq!(go(&ask, asked(&ask)), "refuse");
+}
+
+/* ───────────── 도구 ───────────── */
+
+#[test]
+fn only_tools_in_the_table_are_known() {
+    let tool =
+        |server: &str, tool: &str| act(json!({ "kind": "mcp", "server": server, "tool": tool }));
+    for name in HARKROOM_TOOLS {
+        for name in [name.to_string(), name.replace('.', "_")] {
+            assert!(asked_covers(tool("harkroom", &name)), "{name}");
+            assert!(!asked_covers(tool("other", &name)), "{name}");
+        }
+    }
+    for name in ASKED_AS_WRAPPERS {
+        assert!(!HARKROOM_TOOLS.contains(name), "{name}");
+        for name in [name.to_string(), name.replace('.', "_")] {
+            assert!(!asked_covers(tool("harkroom", &name)), "{name}");
+        }
+    }
+    for act in [
+        tool("harkroom", "no_such_tool"),
+        tool("harkroom", ""),
+        unknown(),
+    ] {
+        let mut ask = ask(act);
+        for (backstop, want) in [(Backstop::Box, "refuse"), (Backstop::Classifier, "harness")] {
+            ask.can.backstop = backstop;
+            assert_eq!(go(&ask, asked(&ask)), want, "{ask:?}");
+            let policy = Allow::policy(PolicyLine::HarkroomMcp, &ask);
+            assert_eq!(go(&ask, policy), want, "{ask:?}");
+        }
+    }
+}
+
+fn asked_covers(act: Act) -> bool {
+    let ask = ask(act);
+    asked(&ask).covers(&ask)
 }
 
 /* ───────────── 허락과 일 ───────────── */
@@ -171,8 +265,9 @@ fn an_allow_answers_only_the_question_it_was_made_for() {
         assert_eq!(go(&other, asked(&here)), "refuse");
         for backup in wrappers() {
             let made_for = ask(backup);
-            let same = made_for == other;
-            assert_eq!(asked(&made_for).covers(&other), same);
+            if made_for != other {
+                assert!(!asked(&made_for).covers(&other));
+            }
         }
     }
 }
@@ -266,6 +361,37 @@ fn files_stay_in_the_turn_folder_or_an_open_door() {
         ask.turn_dir = dir.into();
         assert!(!asked(&ask).covers(&ask), "{dir}");
     }
+}
+
+#[test]
+fn protected_names_in_the_turn_folder_are_read_but_not_written() {
+    let policy = |line| move |ask: &Ask| Allow::policy(line, ask);
+    for path in [
+        "/w/.git/config",
+        "/w/app/.GIT/x",
+        "/w/.claude/settings.json",
+        "/w/app/Claude.md",
+        "/w/.mcp.json",
+    ] {
+        let ask_write = ask(write(path));
+        let line = serde_json::from_value(json!({ "id": ID })).unwrap();
+        for allow in [
+            asked(&ask_write),
+            with_doors(&ask_write),
+            Allow::mandated(line, &ask_write),
+            policy(PolicyLine::TurnDirWrite)(&ask_write),
+        ] {
+            assert_eq!(go(&ask_write, allow), "refuse", "{path}");
+        }
+        let ask_read = ask(read(path));
+        assert_eq!(go(&ask_read, asked(&ask_read)), "proceed", "{path}");
+    }
+    let both = ask(act_two("/w/a", "/w/.git/config"));
+    assert!(!asked(&both).covers(&both));
+    // 작업 폴더의 위쪽 이름은 보지 않는다.
+    let mut deep = ask(write("/r/.claude/worktrees/one/a"));
+    deep.turn_dir = "/r/.claude/worktrees/one".into();
+    assert!(asked(&deep).covers(&deep));
 }
 
 fn act_two(a: &str, b: &str) -> Act {

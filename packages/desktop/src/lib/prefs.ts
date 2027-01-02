@@ -56,6 +56,7 @@ const UNDO_SEND_KEY = 'harkroom.undoSendMs';
 const THREAD_WIDTH_KEY = 'harkroom.threadWidth';
 const TERMINAL_WIDTH_KEY = 'harkroom.terminalWidth';
 const PREVIEW_WIDTH_KEY = 'harkroom.previewWidth';
+const SIDE_WIDTH_KEY = 'harkroom.threadSideWidth';
 const LAST_WORKSPACE_URL_KEY = 'harkroom.lastWorkspaceUrl';
 const LAST_CHANNEL_KEY = 'harkroom.lastChannel';
 const RECENT_PLACES_KEY = 'harkroom.recentPlaces';
@@ -99,6 +100,13 @@ export const MAX_TERMINAL_WIDTH = 1000;
 export const PREVIEW_DEFAULT_CSS = 'min(48rem, 50vw)';
 export const MIN_PREVIEW_WIDTH = 360;
 export const MAX_PREVIEW_WIDTH = 2000;
+/**
+ * 스레드의 옆 칸(계획·터미널·미리보기 탭). 탭이 바뀌어도 칸은 하나라 폭도 하나다. 실질 상한은 왼쪽 대화에
+ * 남길 폭(`MIN_THREAD_WIDTH`)이고, 이 상한은 스레드처럼 마지막 난간이다.
+ */
+export const DEFAULT_SIDE_WIDTH = 380;
+export const MIN_SIDE_WIDTH = 320;
+export const MAX_SIDE_WIDTH = 2000;
 
 /**
  * 대화에 반드시 남겨 두는 폭. 상한이 상수뿐이면 스레드·터미널이 대화를 폭 0 으로 밀어낼
@@ -288,6 +296,12 @@ export const paneStorage = {
   },
   saveTerminalWidth(width: number): void {
     saveWidth(TERMINAL_WIDTH_KEY, width, MIN_TERMINAL_WIDTH, MAX_TERMINAL_WIDTH);
+  },
+  loadSideWidth(): number {
+    return loadWidth(SIDE_WIDTH_KEY, DEFAULT_SIDE_WIDTH, MIN_SIDE_WIDTH, MAX_SIDE_WIDTH);
+  },
+  saveSideWidth(width: number): void {
+    saveWidth(SIDE_WIDTH_KEY, width, MIN_SIDE_WIDTH, MAX_SIDE_WIDTH);
   },
   /** `null` 은 "끈 적 없음" — 기본 폭(`PREVIEW_DEFAULT_CSS`)으로 선다. */
   loadPreviewWidth(): number | null {
