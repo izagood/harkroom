@@ -19,10 +19,8 @@ use harkroom_os::proctree::leftover::ProcTable;
 
 /// `SANDBOX_FILTER_PATH`.
 const BY_PATH: c_int = 1;
-/// 없는 것으로 보려면 잇달아 이만큼, 안 보이고 이 사용자의 프로세스 번호도 그대로여야 한다.
+/// 없는 것으로 보려면 잇달아 이만큼 깨끗해야 한다.
 const STILL: usize = 3;
-/// 기기가 바빠 번호가 늘 바뀌면, 잇달아 이만큼 안 보인 것으로 대신한다.
-const NONE: usize = 50;
 
 /// `proc_listpids` 가 실제 사용자 번호로 고르는 종류(`PROC_RUID_ONLY`). 커널의 프로세스 수 상한도 실제 사용자로 센다.
 const BY_RUID: u32 = 5;
@@ -30,9 +28,10 @@ const BY_RUID: u32 = 5;
 #[derive(PartialEq, Eq)]
 enum Is {
     In,
-    Out,
-    /// 끝났거나 끝나는 중이라 답이 없다.
-    Gone,
+    /// 상자에 들지 않았다.
+    Free,
+    /// 다른 상자의 것이거나 끝나는 중이다. 끝나는 중인 것은 제 상자의 파일도 읽지 못한다고 답하므로 둘을 가를 수 없다.
+    Unknown,
 }
 
 unsafe extern "C" {
@@ -111,8 +110,8 @@ impl Mark {
         };
         match (may_read(&self.mine), may_read(&self.nobody)) {
             (0, 1) => Is::In,
-            (0 | 1, 0 | 1) => Is::Out,
-            _ => Is::Gone,
+            (0, 0) => Is::Free,
+            _ => Is::Unknown,
         }
     }
 
@@ -128,49 +127,53 @@ impl Mark {
         Ok(found)
     }
 
-    /// 이 상자의 프로세스를 모두 끝낸다. `wait` 안에 못 끝냈으면 `false`.
+    /// 이 상자의 프로세스를 모두 끝낸다. `wait` 안에 없다고 확인하지 못했으면 `false`.
     ///
-    /// 자식을 낳고 바로 끝나기를 되풀이하는 것도 따라잡아야 한다. 그래서 한 바퀴를 짧게 돈다 — 번호만 읽고, 남의 것으로 확인된 번호는
-    /// 다시 묻지 않고, 찾으면 그 자리에서 끝낸다.
+    /// 자식을 낳고 바로 끝나기를 되풀이하는 것도 따라잡아야 한다. 커널이 주는 번호 목록은 한 순간의 것이라 그 가운데 하나는 늘 들어 있지만,
+    /// 묻는 사이 끝나면 이 상자의 것이었는지 알 수 없다([`Is::Unknown`]). 그래서 그런 번호가 새로 보인 바퀴는 깨끗한 것으로 치지 않고,
+    /// 쉬지 않고 다시 돈다. 상자에 들지 않은 것으로 확인된 번호는 건너뛰어 새 번호에 바로 닿는다.
     pub fn end(&self, wait: Duration) -> bool {
         let until = Instant::now() + wait;
-        let mut others = HashSet::new();
+        let mut free = HashSet::new();
+        // 앞 바퀴에서 이미 알 수 없던 번호. 다른 상자의 것이거나, 끝나는 중이라 더 낳지 못한다. 앞서 낳은 것은 이번 목록에 따로 있다.
         let mut before = HashSet::new();
-        let (mut still, mut none) = (0, 0);
-        while still < STILL && none < NONE {
+        let mut still = 0;
+        while still < STILL {
             if self.check().is_err() || Instant::now() > until {
                 return false;
             }
             let Some(pids) = my_pids() else {
                 return false;
             };
-            let now: HashSet<i32> = pids.into_iter().collect();
-            let mut found = false;
-            for &pid in &now {
-                if others.contains(&pid) {
+            let mut clean = true;
+            let mut unknown = HashSet::new();
+            for pid in pids {
+                if free.contains(&pid) {
                     continue;
                 }
                 match self.ask(pid) {
                     Is::In => {
-                        found = true;
+                        clean = false;
                         // SAFETY: 숫자 인자뿐이다. 방금 확인한 번호라 그사이 다시 쓰이지 않는다.
                         unsafe { libc::kill(pid, libc::SIGKILL) };
                     }
-                    Is::Out => {
-                        others.insert(pid);
+                    Is::Free => {
+                        free.insert(pid);
                     }
-                    Is::Gone => {}
+                    Is::Unknown => {
+                        clean &= before.contains(&pid);
+                        unknown.insert(pid);
+                    }
                 }
             }
-            // 끝나는 중인 것은 제 상자를 답하지 않는다. 번호가 바뀌는 동안에는 그것이 낳은 것이 있을 수 있다.
-            let moved = now != before;
-            before = now;
-            none = if found { 0 } else { none + 1 };
-            still = if found || moved { 0 } else { still + 1 };
-            if !found {
+            before = unknown;
+            if clean {
+                still += 1;
                 // 번호는 다시 쓰이므로, 없다고 하기 전에는 모두 새로 묻는다.
-                others.clear();
+                free.clear();
                 std::thread::sleep(Duration::from_millis(1));
+            } else {
+                still = 0;
             }
         }
         true
