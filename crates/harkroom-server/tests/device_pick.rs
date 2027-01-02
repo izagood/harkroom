@@ -833,3 +833,290 @@ async fn only_the_owner_sets_the_device() {
     x.switch("off").await;
     assert_eq!(put("dp-owner", json!({ "deviceId": x.a })).await, 409);
 }
+
+// ── 이어지는 턴과 회차 ──
+
+use harkroom_server::core::quota_wait::{Scheduled, Wait, schedule_line};
+
+impl X {
+    /// 사용 한도에 닿은 부름 `cause` 를 대기 줄로 잇는다.
+    async fn limited(&self, root: &str, cause: Option<&str>) -> sqlx::Result<Scheduled> {
+        schedule_line(&self.st(), &self.ch, root, &self.bot, Wait::Until(0), cause).await
+    }
+
+    /// 선 대기 줄의 글 id.
+    async fn limited_line(&self, root: &str, cause: &str) -> String {
+        match self.limited(root, Some(cause)).await.unwrap() {
+            Scheduled::Posted(row) => serde_json::from_str::<Value>(&row).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_limited_turn_goes_on_only_on_its_devices() {
+    let Some(x) = setup().await else { return };
+    let root = x.call(None).await;
+    x.pick(&root, &[&x.b], None).await;
+    let line = x.limited_line(&root, &root).await;
+    assert_eq!(
+        x.gate(&root, Call::Message(&line), &x.a).await,
+        Gate::NotHere
+    );
+    assert_eq!(x.gate(&root, Call::Message(&line), &x.b).await, HERE);
+    // 같은 부름이 또 닿으면 그 줄에 기댄다.
+    let lean = |cause: String| {
+        let (x, root) = (&x, &root);
+        async move { x.limited(root, Some(&cause)).await.unwrap() }
+    };
+    assert_eq!(lean(root.clone()).await, Scheduled::AlreadyWaiting);
+    // 목록이 없는 부름과 목록이 다른 부름은 그 줄을 나눠 쓰지 않는다.
+    let free = x.call(Some(&root)).await;
+    let free_line = x.limited_line(&root, &free).await;
+    assert_eq!(x.gate(&root, Call::Message(&free_line), &x.a).await, FREE);
+    let other = x.call(Some(&root)).await;
+    x.pick(&other, &[&x.a], None).await;
+    let other_line = x.limited_line(&root, &other).await;
+    assert_eq!(x.gate(&root, Call::Message(&other_line), &x.a).await, HERE);
+    assert_eq!(
+        x.gate(&root, Call::Message(&other_line), &x.b).await,
+        Gate::NotHere
+    );
+    // 줄이 여럿이어도 저마다 제 줄에 기댄다.
+    for cause in [&root, &free, &other] {
+        assert_eq!(lean(cause.clone()).await, Scheduled::AlreadyWaiting);
+    }
+    // 대기 줄로 이어진 턴이 또 닿아도 목록이 따라간다.
+    run(
+        &x.pool,
+        "update agent_wake set fired_at = now() where message_id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    let again = x.limited_line(&root, &line).await;
+    assert_eq!(
+        x.gate(&root, Call::Message(&again), &x.a).await,
+        Gate::NotHere
+    );
+}
+
+#[tokio::test]
+async fn no_wait_line_when_its_devices_cannot_be_carried() {
+    let Some(x) = setup().await else { return };
+    let root = x.call(None).await;
+    x.pick(&root, &[&x.b], None).await;
+    let lines = || {
+        x.count("select (select count(*) from agent_wake) || '/' || (select count(*) from message where meta ? 'wake')")
+    };
+    // 어느 부름인지 모르면 목록을 가릴 수 없다.
+    assert!(x.limited(&root, None).await.is_err());
+    run(&x.pool, "create function no_pick() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$", &[]).await;
+    run(&x.pool, "create trigger no_pick before insert on turn_device_pick for each row execute function no_pick()", &[]).await;
+    assert!(x.limited(&root, Some(&root)).await.is_err());
+    assert_eq!(lines().await, "0/0");
+}
+
+#[tokio::test]
+async fn a_background_round_is_claimed_only_where_the_agent_runs() {
+    use harkroom_server::core::mcp::bg_claim::claim;
+    let Some(x) = setup().await else { return };
+    run(&x.pool, "insert into bg_job (account_id, kind, day, input, not_before) values ($1::uuid, 'cleanup', current_date, '{}', now() - interval '1 minute')", &[&x.bot]).await;
+    let take = |op: Option<String>| {
+        let x = &x;
+        async move {
+            let out = claim(&x.pool, &x.pool, &x.bot, 0, true, op.as_deref())
+                .await
+                .unwrap();
+            !said(&out)["job"].is_null()
+        }
+    };
+    x.prefer(None, Some((&x.a, true))).await;
+    // 정한 기기가 꺼져 있어도 다른 기기가 대신 집지 않는다.
+    for live in [true, false] {
+        x.live(&x.a, live).await;
+        assert!(!take(Some(x.b.clone())).await);
+        assert!(!take(None).await);
+    }
+    x.live(&x.a, true).await;
+    assert!(take(Some(x.a.clone())).await);
+    // 「여기서만」 이 아니면 꺼진 기기 대신 다른 기기가 집는다.
+    run(
+        &x.pool,
+        "update bg_job set status = 'queued', claimed_at = null",
+        &[],
+    )
+    .await;
+    x.prefer(None, Some((&x.a, false))).await;
+    assert!(!take(Some(x.b.clone())).await);
+    x.live(&x.a, false).await;
+    assert!(take(Some(x.b.clone())).await);
+}
+
+#[tokio::test]
+async fn moves_stop_at_the_limit_until_the_owner_writes() {
+    let Some(x) = setup().await else { return };
+    people(&x).await;
+    let me = x.me(&x.bot).await;
+    let st = x.st();
+    let root = x.post("dp-owner-token", None).await;
+    x.lease(&x.a, &root).await;
+    let go = || {
+        let args = json!({ "channelId": x.ch, "threadRootId": root, "notBeforeSec": 60, "reason": "move", "devices": [x.b] });
+        let (st, me, root) = (&st, &me, &root);
+        async move {
+            code(
+                &turn_wake::answer(st, me, &args, Some(root), None, true)
+                    .await
+                    .expect("answered"),
+            )
+        }
+    };
+    // 나란히 걸어도 상한을 넘지 않는다.
+    let (a, b, c, d, e, f, g) = tokio::join!(go(), go(), go(), go(), go(), go(), go());
+    let all = [a, b, c, d, e, f, g];
+    let ok = all.iter().filter(|c| c.is_empty()).count() as i64;
+    assert_eq!(ok, dp::MOVES_PER_THREAD, "{all:?}");
+    assert!(
+        all.iter().all(|c| c.is_empty() || c == dp::MOVE_LIMIT_CODE),
+        "{all:?}"
+    );
+    let lines = "select count(*)::text from message where meta ? 'wake'";
+    assert_eq!(
+        x.count(lines).await,
+        ok.to_string(),
+        "거절은 줄을 남기지 않는다"
+    );
+    assert_eq!(x.count(AUDITS).await, ok.to_string());
+    // 다른 사람의 글로는 풀리지 않고, 주인이 쓰면 다시 옮길 수 있다.
+    x.post("dp-other-token", Some(&root)).await;
+    assert_eq!(go().await, dp::MOVE_LIMIT_CODE);
+    x.post("dp-owner-token", Some(&root)).await;
+    assert_eq!(go().await, "");
+    // 에이전트의 시간당 상한은 스레드를 가리지 않는다.
+    run(
+        &x.pool,
+        "with m as (insert into message(channel_id, author_id, body, kind, meta) \
+           select $1::uuid, $2::uuid, 'm', 'user', '{\"kind\":\"wake\",\"wake\":{}}' from generate_series(1, 20) returning id) \
+         insert into turn_device_pick (agent_id, message_id, devices, owner_id, picked_by) \
+           select $2::uuid, m.id, array[$3]::uuid[], $4::uuid, $2::uuid from m",
+        &[&x.ch, &x.bot, &x.b, &x.owner],
+    )
+    .await;
+    assert_eq!(go().await, dp::MOVE_LIMIT_CODE);
+}
+
+// ── 깨움 보내기 ──
+
+use harkroom_server::core::operator_hub::{OpOut, OperatorHub};
+use harkroom_server::core::wake_deliver::{self, Sent, Sweep, deliver};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+impl X {
+    fn attach(&self, hub: &OperatorHub, op: &str) -> UnboundedReceiver<OpOut> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let reg = hub.add_operator(op, tx);
+        hub.on_operator_message(
+            &reg,
+            &json!({ "type": "hello", "protocol": 1, "capabilities": {}, "runners": [], "sessions": [],
+                "wakeFrames": true, "poolAgents": [self.bot] })
+            .to_string(),
+        );
+        rx
+    }
+
+    /// 기기 목록을 적은 부름과 그 깨움 — 제품처럼 `inbox.updated` 까지 한 tx 다.
+    async fn called(&self, devices: &[&str]) -> String {
+        let list: Vec<String> = devices.iter().map(|s| s.to_string()).collect();
+        let mut tx = self.pool.begin().await.unwrap();
+        let m: String = sqlx::query_scalar("insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'hi', 'user') returning id::text")
+            .bind(&self.ch).bind(&self.owner).fetch_one(&mut *tx).await.unwrap();
+        sqlx::query("insert into wake(origin, account_id, message_id, channel_id, thread_root_id, reason) values ('human_post', $1::uuid, $2::uuid, $3::uuid, $2::uuid, 'mention')")
+            .bind(&self.bot).bind(&m).bind(&self.ch).execute(&mut *tx).await.unwrap();
+        if !list.is_empty() {
+            dp::write(&mut tx, &self.bot, &m, &list, &self.owner, &self.bot, None)
+                .await
+                .unwrap();
+        }
+        let e = json!({ "type": "inbox.updated", "accountId": self.bot });
+        harkroom_server::write::emit_event(&mut tx, &e)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        m
+    }
+}
+
+/// `within` 안에 온 `wake` 프레임들의 글 id.
+async fn woken(rx: &mut UnboundedReceiver<OpOut>, want: usize, within: Duration) -> Vec<String> {
+    let mut got = vec![];
+    let _ = tokio::time::timeout(within, async {
+        while got.len() < want {
+            let Some(OpOut::Text(t)) = rx.recv().await else {
+                continue;
+            };
+            let f: Value = serde_json::from_str(&t).unwrap();
+            if f["type"] == "wake" {
+                got.push(f["messageId"].as_str().unwrap().to_owned());
+            }
+        }
+    })
+    .await;
+    got
+}
+
+#[tokio::test]
+async fn hinted_sweeps_reuse_the_answer_for_unsent_wakes() {
+    let Some(x) = setup().await else { return };
+    let hub = OperatorHub::new();
+    let (_a, _b) = (x.attach(&hub, &x.a), x.attach(&hub, &x.b));
+    let mut sent = Sent::default();
+    let mut sweep = async |how| {
+        deliver(&x.pool, &hub, &mut sent, Instant::now(), how)
+            .await
+            .unwrap()
+    };
+    x.prefer(None, Some((&x.a, true))).await;
+    x.called(&[]).await;
+    assert_eq!(sweep(Sweep::Hinted).await, 1);
+    // 정한 기기를 거둬도 이벤트 훑기는 다시 읽지 않는다 — 새 깨움만 읽어 두 기기에 보낸다.
+    x.prefer(None, None).await;
+    assert_eq!(sweep(Sweep::Hinted).await, 0);
+    x.called(&[]).await;
+    assert_eq!(sweep(Sweep::Hinted).await, 2);
+    // 주기 훑기가 새로 읽어 남은 쌍을 보낸다.
+    assert_eq!(sweep(Sweep::Full).await, 1);
+    assert_eq!(sweep(Sweep::Full).await, 0);
+}
+
+/// 바로 보내기와 기기 고르기를 함께 켠다 — 주기를 기다리지 않고, 고른 기기에만 간다.
+#[tokio::test]
+async fn a_picked_call_goes_out_at_once_and_only_to_its_device() {
+    use harkroom_server::core::events::{Hub, spawn_outbox_listener};
+    let Some(x) = setup().await else { return };
+    let (events, hub) = (Hub::new(), OperatorHub::new());
+    let (mut a, mut b) = (x.attach(&hub, &x.a), x.attach(&hub, &x.b));
+    let url = std::env::var("HARKROOM_TEST_DATABASE_URL").unwrap();
+    spawn_outbox_listener(x.pool.clone(), url, events.clone());
+    // 첫 훑기 뒤로는 이벤트만 보낸다.
+    wake_deliver::spawn(
+        x.pool.clone(),
+        hub.clone(),
+        events,
+        Duration::from_secs(3_600),
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let soon = Duration::from_secs(3);
+    let listed = x.called(&[&x.b, &x.a]).await;
+    assert_eq!(woken(&mut b, 1, soon).await, [listed]);
+    x.prefer(None, Some((&x.a, true))).await;
+    let only = x.called(&[]).await;
+    assert_eq!(woken(&mut a, 1, soon).await, std::slice::from_ref(&only));
+    // 다른 기기에는 아무것도 가지 않았다.
+    let quiet = Duration::from_millis(1_500);
+    let (to_a, to_b) = tokio::join!(woken(&mut a, 1, quiet), woken(&mut b, 1, quiet));
+    assert!(to_a.is_empty() && to_b.is_empty(), "{to_a:?} {to_b:?}");
+}

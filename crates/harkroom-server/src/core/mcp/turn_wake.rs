@@ -12,6 +12,7 @@ use super::tools::err;
 use crate::auth::Account;
 use crate::core::audience::audience_for;
 use crate::core::cause_link;
+use crate::core::device_pick::Move;
 use crate::core::msg_post::{self, Origin, Outcome, PostBody, PostState, iso_ms, now_ms};
 use crate::core::msg_read::{channel_visible, is_uuid};
 use crate::core::{turn_settle, wake_preempt};
@@ -166,14 +167,6 @@ fn uuid_of(o: &Map<String, Value>, key: &str) -> Option<String> {
 /// 대기 줄은 한 줄로 잘려 보이므로 앞에 둔다.
 const NOT_LINKED: &str = "맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다";
 
-/// 옮길 기기 — 예약 줄에 이어 적는다.
-struct Move {
-    devices: Vec<String>,
-    owner: String,
-    /// 지금 도는 턴의 임대. 이것이 정상으로 끝나야 예약이 울린다.
-    lease: String,
-}
-
 /// `devices` 가 온 예약의 판정. `Ok(None)` 은 `devices` 가 없거나 꺼져 있는 것(지금 동작).
 async fn moving(
     st: &PostState,
@@ -194,8 +187,11 @@ async fn moving(
     let Some(owner) = dp::owner_asked(&st.write, &me.id, cause, &me.id).await? else {
         return no(Refusal::NotOwner);
     };
-    let thread = args.get("threadRootId").and_then(Value::as_str);
-    let devices = match dp::check(&st.write, &me.id, thread, &list).await? {
+    // 꼴이 틀린 인자는 아래 `parse_from` 과 같은 답(`None`)이 되게 여기서는 판정하지 않는다.
+    let Some(thread) = args.as_object().and_then(|o| uuid_of(o, "threadRootId")) else {
+        return Ok(Ok(None));
+    };
+    let devices = match dp::check(&st.write, &me.id, Some(&thread), &list).await? {
         Ok(d) => d,
         Err(r) => return no(r),
     };
@@ -206,6 +202,8 @@ async fn moving(
     };
     Ok(match lease {
         Some(lease) => Ok(Some(Move {
+            agent: me.id.clone(),
+            thread,
             devices,
             owner,
             lease,
@@ -415,7 +413,7 @@ async fn schedule_tx(
     message_id: &str,
     wake_at: &str,
     cause: Option<&str>,
-    moving: Option<&Move>,
+    moving: bool,
 ) -> Result<(String, Vec<String>), sqlx::Error> {
     let mut tx = st.write.begin().await?;
     let target = report
@@ -448,17 +446,7 @@ async fn schedule_tx(
         q = q.bind(w);
     }
     let id: String = q.fetch_one(&mut *tx).await?;
-    if let Some(m) = moving {
-        crate::core::device_pick::write(
-            &mut tx,
-            me,
-            message_id,
-            &m.devices,
-            &m.owner,
-            me,
-            Some(&m.lease),
-        )
-        .await?;
+    if moving {
         // 다음 턴도 이 턴을 시킨 사람의 턴이다 — 대기 줄에 옮겨 적는다.
         crate::core::principal_shadow::stamp_wait_line(&mut tx, message_id, me, cause).await;
     }
@@ -609,7 +597,8 @@ pub async fn answer(
         progress: false,
         wake: true,
         no_mentions: false,
-        before_commit: None,
+        // 상한을 보고 기기를 적는 것은 대기 줄과 같은 tx 다.
+        before_commit: moving.as_ref().map(|m| m as &dyn msg_post::BeforeCommit),
         service_call: false,
     };
     let post = PostBody {
@@ -632,6 +621,9 @@ pub async fn answer(
     .await
     .ok()?;
     let row = match out {
+        Outcome::Rejected(r) if r.code == crate::core::device_pick::MOVE_LIMIT_CODE => {
+            return Some(err(&r.code, &r.message));
+        }
         Outcome::ToTs | Outcome::Replayed(_) | Outcome::Rejected(_) => {
             return None;
         }
@@ -654,7 +646,7 @@ pub async fn answer(
         &message_id,
         &wake_at,
         chain_cause,
-        moving.as_ref(),
+        moving.is_some(),
     )
     .await
     else {

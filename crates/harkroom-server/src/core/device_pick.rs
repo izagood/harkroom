@@ -9,7 +9,12 @@
 //!   서로 다른 기기면 갈 곳이 없다 — 어느 쪽도 고르지 않는다.
 //! - 기기가 「켜져 있다」 = 오퍼레이터가 살아 있고([`super::cred_tier::LIVE_SECS`]) 그 에이전트가 돌 수 있다([`super::run_device`]).
 //! - 설정을 못 읽으면 제한이 없는 것으로 보지 않는다 — 그 물음에는 내주지 않는다.
-//! - 스위치 `HARKROOM_DEVICE_PICK`(기본 꺼짐)과 [`super::run_device`] 가 켜져야 돈다. 꺼져 있으면 표를 읽지 않는다.
+//! - 스위치 `HARKROOM_DEVICE_PICK`(기본 꺼짐)과 [`super::run_device`] 가 켜져야 돈다. 꺼져 있으면 정해 둔 기기(`agent_device_pref`)는
+//!   읽지 않는다. 부름에 적은 기기(`turn_device_pick`)는 스위치를 내려도 권한과 `run_device` 가 있으면([`holds_ready`]) 예약 훑기와
+//!   한도 대기가 계속 읽는다 — 앞서 적은 약속을 지킨다.
+//! - 한도에 닿은 턴의 목록은 그 턴을 이을 대기 줄로 옮겨 적는다([`super::quota_wait`]).
+//! - 백그라운드 회차도 정해 둔 기기에서만 집는다([`Call::Round`]).
+//! - 기기를 옮기는 예약에는 상한이 있다([`Move`]).
 //!   `shadow` 는 판정만 하고 측정 줄(`device.pick`)을 남긴다 — 막지 않는다.
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -233,6 +238,8 @@ pub enum Call<'a> {
     Message(&'a str),
     /// 모른다 — 이 스레드에서 기다리는 부름 가운데 하나라도 이 기기로 가면 된다.
     Waiting,
+    /// 백그라운드 회차 — 아직 글도 스레드도 없다. 에이전트의 기본 기기만 본다.
+    Round,
 }
 
 /// 재료를 읽는다 — 부름마다 한 벌. 정한 것이 하나도 없으면 기기 셈은 하지 않는다.
@@ -257,11 +264,12 @@ async fn facts(
                 .fetch_all(&mut *c)
                 .await?
         }
+        Call::Round => vec![],
     };
     if calls.is_empty() {
         calls.push(None);
     }
-    let base = prefs(c, agent, Some(thread)).await?;
+    let base = prefs(c, agent, (call != Call::Round).then_some(thread)).await?;
     let asked = base.thread.is_some() || base.agent.is_some() || calls.iter().any(Option::is_some);
     let ready = if asked {
         ready(c, agent).await?
@@ -314,6 +322,7 @@ pub enum Place {
     ThreadClaim,
     InboxPoll,
     Lease,
+    Round,
 }
 
 impl Place {
@@ -324,6 +333,7 @@ impl Place {
             Place::ThreadClaim => "thread_claim",
             Place::InboxPoll => "inbox_poll",
             Place::Lease => "lease",
+            Place::Round => "round",
         }
     }
 }
@@ -417,7 +427,7 @@ fn note(mode: Mode, place: Place, agent: &str, thread: &str, operator: &str, g: 
         kind: KIND,
         account_id: Some(agent.to_owned()),
         channel_id: None,
-        thread_root_id: Some(thread.to_owned()),
+        thread_root_id: (!thread.is_empty()).then(|| thread.to_owned()),
         ref_id: Some(operator.to_owned()),
         value: None,
         detail: Some(serde_json::json!({
@@ -540,6 +550,31 @@ pub async fn claim_gate(
     })
 }
 
+/// 오퍼레이터를 모르는 물음의 기기 — 어느 기기와도 같지 않다.
+const NO_DEVICE: &str = "00000000-0000-0000-0000-000000000000";
+
+/// 백그라운드 회차를 이 기기가 집어도 되나 — 그 회차의 임대가 볼 답과 같다. 못 읽으면 집지 않는다.
+pub async fn round_here(pool: &PgPool, agent: &str, operator: Option<&str>) -> bool {
+    if mode(agent).is_none() {
+        return true;
+    }
+    let read = async {
+        let mut c = pool.acquire().await?;
+        let op = operator.unwrap_or(NO_DEVICE);
+        gate(&mut c, Place::Round, agent, "", Call::Round, op).await
+    };
+    match read.await {
+        Ok(g) => g.go(),
+        Err(e) => {
+            eprintln!(
+                "device pick round gate failed ({})",
+                crate::db_trace::kind(&e)
+            );
+            false
+        }
+    }
+}
+
 /// 폴이 이 기기에 보일 글인가 — 글 id 마다. 못 읽은 글은 보이지 않는다. 오퍼레이터를 모르면 정한 기기가 있는 부름은 보이지 않는다.
 pub async fn poll_hidden(
     pool: &PgPool,
@@ -551,7 +586,6 @@ pub async fn poll_hidden(
     if mode(agent).is_none() || messages.is_empty() {
         return Ok(hidden);
     }
-    const NO_DEVICE: &str = "00000000-0000-0000-0000-000000000000";
     let mut c = pool.acquire().await?;
     let roots: Vec<(String, String)> = sqlx::query_as(
         "select id::text, coalesce(thread_root_id, id)::text from message where id = any($1::text[]::uuid[])",
@@ -764,6 +798,192 @@ impl super::msg_post::BeforeCommit for OnPost<'_> {
             )
             .await?;
             let _ = self.posted.set(message_id.to_owned());
+            Ok(None)
+        })
+    }
+}
+
+/// 부름 하나에 적힌 기기 목록 — 그 부름을 이을 글로 옮겨 적는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    devices: Vec<String>,
+    owner: String,
+    by: String,
+}
+
+/// 이 부름에 적힌 목록. 부름을 모르는데 이 스레드에서 기다리는 부름에 목록이 있으면 어느 것인지 가릴 수 없어 `Err` 다.
+pub async fn written(
+    c: &mut sqlx::PgConnection,
+    agent: &str,
+    thread: &str,
+    call: Option<&str>,
+) -> Result<Option<Written>, sqlx::Error> {
+    if !holds_ready() {
+        return Ok(None);
+    }
+    let Some(call) = call else {
+        let waiting: Vec<Option<Vec<String>>> = sqlx::query_scalar(WAITING_SQL)
+            .bind(agent)
+            .bind(thread)
+            .fetch_all(c)
+            .await?;
+        return if waiting.iter().any(Option::is_some) {
+            Err(sqlx::Error::Protocol(
+                "the call whose devices to carry is not known".into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    let row: Option<(Vec<String>, String, String)> = sqlx::query_as(
+        "select devices::text[], owner_id::text, picked_by::text from turn_device_pick \
+          where agent_id = $1::uuid and message_id = $2::uuid",
+    )
+    .bind(agent)
+    .bind(call)
+    .fetch_optional(c)
+    .await?;
+    Ok(row.map(|(devices, owner, by)| Written { devices, owner, by }))
+}
+
+impl Written {
+    /// 이 목록을 글 `message` 의 부름에 적는다 — 그 글과 같은 tx 에서 부른다. 못 적으면 글도 서지 않는다.
+    pub async fn carry_to(
+        &self,
+        c: &mut sqlx::PgConnection,
+        agent: &str,
+        message: &str,
+    ) -> Result<(), sqlx::Error> {
+        write(
+            c,
+            agent,
+            message,
+            &self.devices,
+            &self.owner,
+            &self.by,
+            None,
+        )
+        .await
+    }
+}
+
+/// 걸려 있는 한도 대기 줄에 기댈 수 있나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lean {
+    /// 걸린 줄이 모두 같은 목록이다(없음 포함) — 기기는 가리지 않는다.
+    Any,
+    /// 이 줄에만 — 목록도 일도 같다.
+    Line(String),
+    /// 기댈 줄이 없다 — 따로 세운다.
+    Own,
+}
+
+/// 줄마다 (글, 목록이 같나, 일이 같나) → 어디에 기대나(순수).
+pub fn lean_of(lines: Vec<(String, bool, bool)>) -> Lean {
+    if lines.iter().all(|l| l.1) {
+        return Lean::Any;
+    }
+    lines
+        .into_iter()
+        .find(|l| l.1 && l.2)
+        .map_or(Lean::Own, |l| Lean::Line(l.0))
+}
+
+/// 목록이 다른 부름은 대기 줄을 나눠 쓰지 않는다 — 한 줄이 깨우는 턴은 기기 하나에서 돈다.
+pub async fn lean(
+    c: &mut sqlx::PgConnection,
+    agent: &str,
+    thread: &str,
+    mine: Option<&Written>,
+    work: Option<&str>,
+) -> Result<Lean, sqlx::Error> {
+    if !holds_ready() {
+        return Ok(Lean::Any);
+    }
+    let lines = sqlx::query_as(
+        "select m.id::text, p.devices is not distinct from $3::text[]::uuid[] \
+                and p.owner_id is not distinct from $4::uuid, \
+                k.auth_work_id is not distinct from $5::uuid \
+           from agent_wake k join message m on m.id = k.message_id \
+           left join turn_device_pick p on p.agent_id = k.account_id and p.message_id = m.id \
+          where k.account_id = $1::uuid and k.fired_at is null and k.canceled_at is null \
+            and coalesce(m.thread_root_id, m.id) = $2::uuid and m.meta->'wake' ? 'quotaWait' \
+          order by k.wake_at",
+    )
+    .bind(agent)
+    .bind(thread)
+    .bind(mine.map(|w| w.devices.as_slice()))
+    .bind(mine.map(|w| w.owner.as_str()))
+    .bind(work)
+    .fetch_all(c)
+    .await?;
+    Ok(lean_of(lines))
+}
+
+/// 주인의 마지막 글 뒤로 한 스레드에서 이어 옮길 수 있는 수.
+pub const MOVES_PER_THREAD: i64 = 5;
+/// 에이전트 하나가 한 시간에 옮길 수 있는 수 — 스레드를 가리지 않는다.
+pub const MOVES_PER_HOUR: i64 = 20;
+pub const MOVE_LIMIT_CODE: &str = "device_move_limit";
+
+/// (스레드에서 주인의 마지막 글 뒤로 옮긴 수, 한 시간 안에 옮긴 수). `$1` 에이전트, `$2` 스레드, `$3` 주인.
+const MOVES_SQL: &str = "select count(*) filter (where coalesce(m.thread_root_id, m.id) = $2::uuid and p.created_at > coalesce( \
+              (select max(h.created_at) from message h where (h.id = $2::uuid or h.thread_root_id = $2::uuid) \
+                  and h.author_id = $3::uuid and h.kind = 'user'), '-infinity')), \
+            count(*) filter (where p.created_at > now() - interval '1 hour') \
+       from turn_device_pick p join message m on m.id = p.message_id \
+      where p.agent_id = $1::uuid and p.picked_by = $1::uuid and m.author_id = $1::uuid \
+        and jsonb_typeof(m.meta->'wake') = 'object' and not (m.meta->'wake' ? 'quotaWait')";
+
+/// 기기를 옮기는 예약 — 대기 줄과 같은 tx 에서 상한을 보고 기기를 적는다. 상한에 닿았으면 줄도 서지 않는다.
+#[derive(Debug)]
+pub struct Move {
+    pub agent: String,
+    pub thread: String,
+    pub devices: Vec<String>,
+    pub owner: String,
+    /// 지금 도는 턴의 임대. 이것이 정상으로 끝나야 예약이 울린다.
+    pub lease: String,
+}
+
+impl super::msg_post::BeforeCommit for Move {
+    fn run<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'static, sqlx::Postgres>,
+        message_id: &'a str,
+        _notified: &'a HashSet<String>,
+    ) -> super::msg_post::BeforeCommitFuture<'a> {
+        Box::pin(async move {
+            // 나란히 건 예약도 하나씩 센다.
+            sqlx::query("select pg_advisory_xact_lock(hashtextextended('device_move:' || $1, 0))")
+                .bind(&self.agent)
+                .execute(&mut **tx)
+                .await?;
+            let (here, hour): (i64, i64) = sqlx::query_as(MOVES_SQL)
+                .bind(&self.agent)
+                .bind(&self.thread)
+                .bind(&self.owner)
+                .fetch_one(&mut **tx)
+                .await?;
+            if here >= MOVES_PER_THREAD || hour >= MOVES_PER_HOUR {
+                return Ok(Some(super::msg_post::Rejection {
+                    status: 409,
+                    code: MOVE_LIMIT_CODE.into(),
+                    message: format!(
+                        "too many device moves: at most {MOVES_PER_THREAD} in a thread after the owner's last message and {MOVES_PER_HOUR} an hour; go on here, or wait for the owner to write in this thread"
+                    ),
+                }));
+            }
+            write(
+                tx,
+                &self.agent,
+                message_id,
+                &self.devices,
+                &self.owner,
+                &self.agent,
+                Some(&self.lease),
+            )
+            .await?;
             Ok(None)
         })
     }
@@ -997,6 +1217,24 @@ mod tests {
             assert_eq!(p.replacen(" and o.id = $3::uuid", "", 1), sql);
             assert!(p.find("and o.id = $3::uuid") < p.find("), "), "live 안이다");
         }
+    }
+
+    #[test]
+    fn waits_are_shared_only_by_calls_with_the_same_list() {
+        let l = |id: &str, pick, work| (id.to_owned(), pick, work);
+        assert_eq!(lean_of(vec![]), Lean::Any);
+        assert_eq!(
+            lean_of(vec![l("a", true, false), l("b", true, true)]),
+            Lean::Any
+        );
+        assert_eq!(
+            lean_of(vec![l("a", false, true), l("b", true, true)]),
+            Lean::Line("b".into())
+        );
+        assert_eq!(
+            lean_of(vec![l("a", false, true), l("b", true, false)]),
+            Lean::Own
+        );
     }
 
     #[test]

@@ -97,16 +97,20 @@ struct SentAt {
 #[derive(Debug, Default)]
 pub struct Sent {
     pairs: HashMap<(String, String), SentAt>,
+    /// 아직 보내지 않은 쌍의 기기 판정([`pick_go`]) — 주기 훑기가 새로 읽고, 이벤트로 당긴 훑기는 이것을 다시 쓴다.
+    picks: HashMap<(String, String), Option<bool>>,
 }
 
 impl Sent {
     pub fn clear(&mut self) {
         self.pairs.clear();
+        self.picks.clear();
     }
 
     /// 후보(`current`)에서 빠진 쌍을 버린다.
     pub fn retain(&mut self, current: &HashSet<(String, String)>) {
         self.pairs.retain(|k, _| current.contains(k));
+        self.picks.retain(|k, _| current.contains(k));
     }
 
     pub fn contains(&self, key: &(String, String)) -> bool {
@@ -114,6 +118,7 @@ impl Sent {
     }
 
     pub fn insert(&mut self, key: (String, String), at: Instant) {
+        self.picks.remove(&key);
         self.pairs.insert(
             key,
             SentAt {
@@ -127,6 +132,7 @@ impl Sent {
     /// 그 깨움의 쌍을 모두 버린다 — `pending` 으로 되돌린 깨움을 다시 보내게 한다([`super::wake_redeliver`]).
     pub fn forget_wake(&mut self, wake_id: &str) {
         self.pairs.retain(|(w, _), _| w != wake_id);
+        self.picks.retain(|(w, _), _| w != wake_id);
     }
 
     pub fn len(&self) -> usize {
@@ -236,6 +242,15 @@ pub fn is_uuid_shaped(s: &str) -> bool {
         })
 }
 
+/// 무엇이 당긴 훑기인가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// 주기([`WAKE_DELIVER_INTERVAL`]) — 기기 판정을 새로 읽는다.
+    Full,
+    /// 이벤트([`Hint`]) — 처음 보는 쌍만 기기 판정을 읽는다. 보내지 않은 쌍이 쌓여도 읽기가 이벤트만큼 늘지 않는다.
+    Hinted,
+}
+
 /// 한 번 훑는다 — 보낸 수. `sent` 는 이미 보낸 (깨움, 오퍼레이터) 쌍이다(후보에서 빠진 쌍은 여기서 버린다).
 /// 보낸 것과, 보낸 지 [`UNACKED_AFTER_SECS`] 초가 넘도록 후보에 남은 쌍을 측정에 적는다(`now` 기준).
 pub async fn deliver(
@@ -243,6 +258,7 @@ pub async fn deliver(
     hub: &OperatorHub,
     sent: &mut Sent,
     now: Instant,
+    sweep: Sweep,
 ) -> Result<usize, sqlx::Error> {
     let operators = hub.wake_capable_ids();
     if operators.is_empty() {
@@ -279,8 +295,21 @@ pub async fn deliver(
             }
             continue;
         }
-        // 이 부름이 갈 기기가 아니면 보내지 않는다 — 부름마다 다를 수 있어 글로 본다. `sent` 에 넣지 않으므로 다음 훑기에서 다시 본다.
-        let Some(pinned) = pick_go(pool, &agent, &root, &message, &key.1).await else {
+        // 이 부름이 갈 기기가 아니면 보내지 않는다 — 부름마다 다를 수 있어 글로 본다. 다음 주기 훑기에서 다시 읽는다.
+        // 판정이 조금 낡아도 된다 — 깨움은 알림이고 임대를 낼 때 기기를 다시 본다.
+        let pick = if super::device_pick::mode(&agent).is_none() {
+            Some(false)
+        } else {
+            match sent.picks.get(&key) {
+                Some(p) if sweep == Sweep::Hinted => *p,
+                _ => {
+                    let p = pick_go(pool, &agent, &root, &message, &key.1).await;
+                    sent.picks.insert(key.clone(), p);
+                    p
+                }
+            }
+        };
+        let Some(pinned) = pick else {
             continue;
         };
         if tier_on {
@@ -317,7 +346,7 @@ pub async fn deliver(
     Ok(n)
 }
 
-/// 이 부름을 이 기기에 보내도 되나([`super::device_pick`]) — 되면 이 기기로 정해졌는지, 아니면 `None`. 꺼져 있으면 연결도 빌리지 않는다.
+/// 이 부름을 이 기기에 보내도 되나([`super::device_pick`]) — 되면 이 기기로 정해졌는지, 아니면 `None`. 켜져 있을 때만 부른다.
 async fn pick_go(
     pool: &PgPool,
     agent: &str,
@@ -326,9 +355,6 @@ async fn pick_go(
     operator: &str,
 ) -> Option<bool> {
     use super::device_pick::{self as dp, Call, Place};
-    if dp::mode(agent).is_none() {
-        return Some(false);
-    }
     let res = async {
         let mut c = pool.acquire().await?;
         dp::gate(
@@ -527,12 +553,12 @@ pub fn spawn(write: PgPool, hub: OperatorHub, events: super::events::Hub, every:
                     Err(broadcast::error::RecvError::Closed) => inbox_open = false,
                 },
                 _ = tokio::time::sleep_until(hint.due().unwrap_or_else(Instant::now).into()), if hint.due().is_some() => {
-                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now())).await.is_err() {
+                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now(), Sweep::Hinted)).await.is_err() {
                         eprintln!("core: wake delivery (hinted) failed");
                     }
                 }
                 _ = tick.tick() => {
-                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now())).await.is_err() {
+                    if hint.sweep(deliver(&write, &hub, &mut sent, Instant::now(), Sweep::Full)).await.is_err() {
                         eprintln!("core: wake delivery sweep failed");
                     }
                     // MO2a 그림자: 허용 표로 골랐다면 어느 기기에 더·덜 보냈을지 잰다(보낸 것은 그대로).
