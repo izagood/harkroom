@@ -163,7 +163,7 @@ void main() {
       await pumpDevice(tester, wakeOf(m), (_, _) => errRes(403, 'forbidden'), locale: 'en');
       final text = shown(tester);
       expect(text, contains('Continues on the chosen device after this turn ends'));
-      expect(text, contains('Couldn’t carry this work into the next turn — it may ask for permission again · check it'));
+      expect(text, contains('The link to the original task doesn’t carry over — you may be asked for permission again · check it'));
       expect(text, isNot(contains('맡은 일')));
     });
 
@@ -229,7 +229,6 @@ void main() {
     testWidgets('고르면 경고가 서고, 기기와 「여기서만」을 함께 보낸다', (tester) async {
       final calls = await open(tester, (m, _) => m == 'GET' ? jsonRes(choice()) : http204());
       expect(shown(tester), contains('정하지 않음 · 먼저 잡은 기기'));
-      expect(find.byKey(const Key('thread-device-save')), findsNothing);
       await tester.ensureVisible(find.byKey(const Key('thread-device-d2')));
       await tester.tap(find.byKey(const Key('thread-device-d2')));
       await settle(tester);
@@ -239,11 +238,39 @@ void main() {
       await settle(tester);
       expect(shown(tester), contains('꺼져 있으면 기다린다'));
       expect(find.byKey(const Key('thread-device-warn')), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('thread-device-save')));
-      await tester.tap(find.byKey(const Key('thread-device-save')));
+      await tester.tap(find.byKey(const Key('model-apply')));
       await settle(tester);
       expect(calls.last, 'PUT /exec/agents/a1/device {"deviceId":"d2","only":true,"threadRootId":"r"}');
-      expect(shown(tester), contains('✓ 다음 일부터 적용된다'));
+      // 기기만 바꿨으면 모델 지정은 보내지 않고 시트를 닫는다.
+      expect(calls.where((c) => c.startsWith('MODEL')), isEmpty);
+      expect(find.byKey(const Key('model-sheet')), findsNothing);
+    });
+
+    testWidgets('기기와 모델을 함께 고치고 [적용]하면 둘 다 보낸다', (tester) async {
+      final calls = await open(tester, (m, _) => m == 'GET' ? jsonRes(choice()) : http204());
+      await tester.enterText(find.byKey(const Key('model-custom')), 'm-x');
+      await tester.ensureVisible(find.byKey(const Key('thread-device-d2')));
+      await tester.tap(find.byKey(const Key('thread-device-d2')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('model-apply')));
+      await settle(tester);
+      final writes = calls.where((c) => !c.startsWith('GET')).toList();
+      expect(writes.first, contains('/exec/agents/a1/device'));
+      expect(writes.last, contains('m-x'));
+      expect(writes, hasLength(2));
+    });
+
+    testWidgets('기기를 저장하지 못하면 시트를 닫지 않고 까닭을 적는다', (tester) async {
+      final calls = await open(tester, (m, _) => m == 'GET' ? jsonRes(choice()) : errRes(500, 'internal'));
+      await tester.ensureVisible(find.byKey(const Key('thread-device-d2')));
+      await tester.tap(find.byKey(const Key('thread-device-d2')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('model-apply')));
+      await settle(tester);
+      expect(find.byKey(const Key('model-sheet')), findsOneWidget);
+      expect(shown(tester), contains('⚠ 보내지 못했다. 다시 시도한다'));
+      expect(shown(tester), contains('모델만 되돌리기'));
+      expect(calls.where((c) => !c.startsWith('GET')), hasLength(1));
     });
 
     testWidgets('되돌리면 deviceId 를 비우고 only 는 싣지 않는다', (tester) async {
@@ -251,8 +278,7 @@ void main() {
       await tester.ensureVisible(find.byKey(const Key('thread-device-agent')));
       await tester.tap(find.byKey(const Key('thread-device-agent')));
       await settle(tester);
-      await tester.ensureVisible(find.byKey(const Key('thread-device-save')));
-      await tester.tap(find.byKey(const Key('thread-device-save')));
+      await tester.tap(find.byKey(const Key('model-apply')));
       await settle(tester);
       expect(calls.last, 'PUT /exec/agents/a1/device {"deviceId":null,"threadRootId":"r"}');
     });

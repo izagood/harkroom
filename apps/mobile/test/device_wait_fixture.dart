@@ -105,6 +105,12 @@ class DeviceApp extends AppState {
 
   @override
   Future<AgentModelOptions> agentModelOptions(String agentId) async => const AgentModelOptions();
+
+  @override
+  Future<void> setThreadAgentModel(String channelId, String rootId, String agentId, String? model, String? effort,
+      {String? credentialId}) async {
+    calls.add('MODEL $agentId ${model ?? '-'}');
+  }
 }
 
 /// [child] 를 세우고 그 사이 부른 요청을 돌려준다.

@@ -1082,8 +1082,6 @@ abstract class Strings {
   String get deviceThreadOnlyOn;
   String get deviceThreadOnlyOff;
   String get deviceThreadWarn;
-  String get deviceThreadSave;
-  String get deviceThreadSaved;
   String get deviceThreadLocked;
   String get deviceThreadLockedHow;
   String get deviceThreadUnset;
@@ -2856,8 +2854,6 @@ Map<String, String> stringsToMap(Strings s) => {
       'deviceThreadOnlyOn': s.deviceThreadOnlyOn,
       'deviceThreadOnlyOff': s.deviceThreadOnlyOff,
       'deviceThreadWarn': s.deviceThreadWarn,
-      'deviceThreadSave': s.deviceThreadSave,
-      'deviceThreadSaved': s.deviceThreadSaved,
       'deviceThreadLocked': s.deviceThreadLocked,
       'deviceThreadLockedHow': s.deviceThreadLockedHow,
       'deviceThreadUnset': s.deviceThreadUnset,

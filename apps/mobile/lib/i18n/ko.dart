@@ -2280,7 +2280,7 @@ class StringsKo implements Strings {
   @override
   String get deviceChosen => '정해 둔 기기';
   @override
-  String get deviceNotLinked => '맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다';
+  String get deviceNotLinked => '맡은 일의 연결은 넘어가지 않는다 — 권한을 다시 물을 수 있다';
   @override
   String get deviceEndedLine => '{name}이(가) 기다리던 일을 시작하지 않습니다 — {why}';
   @override
@@ -2335,10 +2335,6 @@ class StringsKo implements Strings {
   String get deviceThreadOnlyOff => '꺼져 있으면 켜진 다른 기기에서 돈다';
   @override
   String get deviceThreadWarn => '작업 폴더와 올리지 않은 커밋은 따라가지 않는다';
-  @override
-  String get deviceThreadSave => '기기 바꾸기';
-  @override
-  String get deviceThreadSaved => '다음 일부터 적용된다';
   @override
   String get deviceThreadLocked => '{device} · 여기서만';
   @override

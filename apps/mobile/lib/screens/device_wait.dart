@@ -496,23 +496,39 @@ class DeviceCardOwner extends StatelessWidget {
 
 /// 스레드 설정 시트의 기기 칸 — 에이전트의 주인에게만 선다. 꺼진 서버·옛 서버·남에게는 아무것도 그리지 않는다.
 class ThreadDeviceSection extends StatefulWidget {
-  const ThreadDeviceSection({super.key, required this.agentId, required this.rootId});
+  const ThreadDeviceSection({super.key, required this.agentId, required this.rootId, this.onChanged});
 
   final String agentId;
   final String rootId;
 
+  /// 기기를 읽었거나 고른 것이 바뀌었다 — 저장은 시트의 [적용]이 [ThreadDeviceSectionState.save] 로 한다.
+  final VoidCallback? onChanged;
+
   @override
-  State<ThreadDeviceSection> createState() => _ThreadDeviceSectionState();
+  State<ThreadDeviceSection> createState() => ThreadDeviceSectionState();
 }
 
-class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
+class ThreadDeviceSectionState extends State<ThreadDeviceSection> {
   DeviceChoice? _choice;
   bool _asked = false;
   bool _failed = false;
   bool _busy = false;
   String? _pick;
   bool _only = false;
-  ({bool ok, String text})? _note;
+
+  /// 기기 칸이 그려졌나(주인이고 켜진 서버다).
+  bool get shown => _choice != null;
+
+  /// 저장하지 않은 고름이 있나.
+  bool get changed {
+    final own = _choice?.thread;
+    return _choice != null && (_pick != own?.deviceId || (_pick != null && _only != (own?.only ?? false)));
+  }
+
+  void _edit(VoidCallback change) {
+    setState(change);
+    widget.onChanged?.call();
+  }
 
   @override
   void didChangeDependencies() {
@@ -528,7 +544,7 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
     try {
       final c = await api.threadDevice(widget.agentId, widget.rootId);
       if (!mounted) return;
-      setState(() {
+      _edit(() {
         _choice = c;
         _failed = false;
         _pick = c.thread?.deviceId;
@@ -541,28 +557,23 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
     }
   }
 
-  Future<void> _save() async {
+  /// 고른 기기를 저장한다. 못 했으면 까닭을 돌려주고 고른 것은 그대로 둔다.
+  Future<String?> save() async {
+    if (!changed) return null;
     final t = context.t;
     final api = AppScope.read(context).api;
-    setState(() {
-      _busy = true;
-      _note = null;
-    });
-    ({bool ok, String text}) note;
     final next = _pick == null ? null : DevicePref(deviceId: _pick!, only: _only);
+    setState(() => _busy = true);
+    String? failed;
     try {
       await api!.setThreadDevice(widget.agentId, widget.rootId, next);
-      note = (ok: true, text: t.deviceThreadSaved);
       final c = _choice!;
       _choice = DeviceChoice(devices: c.devices, agent: c.agent, thread: next);
     } on Object catch (e) {
-      note = (ok: false, text: deviceErrorText(e, t));
+      failed = deviceErrorText(e, t);
     }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _note = note;
-    });
+    if (mounted) setState(() => _busy = false);
+    return failed;
   }
 
   @override
@@ -590,7 +601,6 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
         const SizedBox(height: 12),
       ]);
     }
-    final changed = _pick != c.thread?.deviceId || (_pick != null && _only != (c.thread?.only ?? false));
     return Column(key: const Key('thread-device'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       head,
       const SizedBox(height: 6),
@@ -599,7 +609,7 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
         title: t.deviceThreadAgent,
         sub: c.agent == null ? t.deviceThreadNone : nameOf(c.agent!.deviceId),
         selected: _pick == null,
-        onTap: _busy ? null : () => setState(() => _pick = null),
+        onTap: _busy ? null : () => _edit(() => _pick = null),
       ),
       for (final d in c.devices)
         DeviceOptionTile(
@@ -608,7 +618,7 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
           live: d,
           sub: deviceBlockedText(d, t),
           selected: _pick == d.id,
-          onTap: d.usable && !_busy ? () => setState(() => _pick = d.id) : null,
+          onTap: d.usable && !_busy ? () => _edit(() => _pick = d.id) : null,
         ),
       if (_pick != null)
         SwitchListTile(
@@ -618,7 +628,7 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
           subtitle: Text(_only ? t.deviceThreadOnlyOn : t.deviceThreadOnlyOff, style: TextStyle(fontSize: 12, color: k.fgMuted)),
           activeTrackColor: k.stateActive,
           value: _only,
-          onChanged: _busy ? null : (v) => setState(() => _only = v),
+          onChanged: _busy ? null : (v) => _edit(() => _only = v),
         ),
       if (changed)
         Container(
@@ -626,13 +636,6 @@ class _ThreadDeviceSectionState extends State<ThreadDeviceSection> {
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(color: k.warningSurface, border: Border.all(color: k.warningBorder), borderRadius: BorderRadius.circular(HarkroomRadius.row)),
           child: Text('⚠ ${t.deviceThreadWarn}', key: const Key('thread-device-warn'), style: TextStyle(fontSize: 13, color: k.fg)),
-        ),
-      if (changed) FilledButton(key: const Key('thread-device-save'), onPressed: _busy ? null : _save, child: Text(t.deviceThreadSave)),
-      if (_note case final n?)
-        Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Text('${n.ok ? '✓' : '⚠'} ${n.text}', key: const Key('thread-device-note'),
-              style: TextStyle(fontSize: 13, color: n.ok ? k.stateActive : k.warning)),
         ),
       const SizedBox(height: 12),
     ]);

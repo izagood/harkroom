@@ -2227,11 +2227,11 @@ class StringsEn implements Strings {
   @override
   String get deviceWaitMoved => 'Started on another device';
   @override
-  String get deviceWaitStopped => 'Stopped';
+  String get deviceWaitStopped => 'Called off';
   @override
   String get deviceWaitEnded => 'Closed without starting';
   @override
-  String get deviceWaitOwnerMoves => 'Only the person responsible can move it to another device';
+  String get deviceWaitOwnerMoves => 'Only the agent’s owner can move it to another device';
   @override
   String get deviceWaitFixed => 'This work runs only on this device';
   @override
@@ -2277,7 +2277,7 @@ class StringsEn implements Strings {
   @override
   String get deviceChosen => 'the chosen device';
   @override
-  String get deviceNotLinked => 'Couldn’t carry this work into the next turn — it may ask for permission again';
+  String get deviceNotLinked => 'The link to the original task doesn’t carry over — you may be asked for permission again';
   @override
   String get deviceEndedLine => '{name} won’t start the work it was waiting on — {why}';
   @override
@@ -2297,7 +2297,7 @@ class StringsEn implements Strings {
   @override
   String get deviceWhyDevices => 'the device settings conflict, so no device can start it';
   @override
-  String get deviceWhyStopped => 'Stop was chosen';
+  String get deviceWhyStopped => 'the owner called it off';
   @override
   String get deviceWhyOther => 'it can no longer start';
   @override
@@ -2313,7 +2313,7 @@ class StringsEn implements Strings {
   @override
   String get deviceCardReleaseHint => 'Drops the device chosen for this work and starts on one that is on. If none is on, it starts on the first one that turns on';
   @override
-  String get deviceCardStop => 'Stop';
+  String get deviceCardStop => 'Call it off';
   @override
   String get deviceCardStopHint => 'Doesn’t start this work, and tells whoever handed it off';
   @override
@@ -2332,10 +2332,6 @@ class StringsEn implements Strings {
   String get deviceThreadOnlyOff => 'Uses another device that is on while it is off';
   @override
   String get deviceThreadWarn => 'The work folder and unpushed commits don’t come along';
-  @override
-  String get deviceThreadSave => 'Change device';
-  @override
-  String get deviceThreadSaved => 'Applies from the next work';
   @override
   String get deviceThreadLocked => '{device} · only here';
   @override
