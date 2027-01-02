@@ -368,6 +368,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 eprintln!("[interactive] {e}");
                 "작업 폴더를 준비하지 못했다".to_string()
             })?;
+        crate::mcp_away::note_folder(Path::new(&rec.workspace_dir));
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
@@ -523,10 +524,16 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
+        let mcp_config = crate::mcp_away::config_file(&c.state_dir, Path::new(&self.mcp_config))
+            .map_err(|e| {
+                eprintln!("[interactive] MCP 설정을 쓰지 못했다: {}", e.local_detail());
+                "MCP 설정을 준비하지 못했다".to_string()
+            })?;
+        let mcp_config = mcp_config.to_string_lossy();
         let plan = {
             let mut o =
                 TurnCommandOptions::new(harness, TurnMode::Interactive, perm, &c.operator_bin);
-            o.mcp_config_path = &self.mcp_config;
+            o.mcp_config_path = &mcp_config;
             o.session_id = rec.session_id.as_deref();
             o.is_first_turn = is_first_turn;
             o.model = turn_model.model.as_deref();

@@ -92,6 +92,7 @@ fn parts<'a>(
             api: None,
             secret_create: false,
             lane_model: None,
+            mcp_left_out: Vec::new(),
         },
         Box::new(|| PtyTurnOptions::at(std::env::temp_dir())),
         Sink,

@@ -68,6 +68,8 @@ pub mod local_mcp;
 pub mod local_merge;
 pub mod local_register;
 pub mod local_terminal;
+#[cfg(unix)]
+pub mod mcp_away;
 pub mod mcp_bridge;
 pub mod mcp_config;
 pub mod mcp_login_move;

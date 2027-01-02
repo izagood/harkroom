@@ -208,7 +208,7 @@ pub fn turn_mcp_plan(i: &TurnMcpInput<'_>) -> Result<TurnMcpPlan, LaneFileError>
         None if lane && lane_scrubs_subprocess_env(i.harness) => {
             return Err(ProviderLaneError::new("turn_key_missing").into());
         }
-        None => i.mcp_config_path.to_path_buf(),
+        None => crate::mcp_away::config_file(i.state_dir, i.mcp_config_path)?,
     };
 
     let lane_shell_env = match i.provider_env {

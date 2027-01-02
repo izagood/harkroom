@@ -367,7 +367,7 @@ where
         book: &'a LeaseBook,
         target: &MentionTarget,
         reads: MentionReads,
-        system: SystemInputs,
+        mut system: SystemInputs,
     ) -> CallInputs<'a, L, S> {
         let c = &self.cfg;
         let harness = harness_of(&reads.def);
@@ -467,6 +467,8 @@ where
         // 세션 기록의 폴더는 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
         crate::clone_cleanup::note_use(&c.workspace_base_dir, &runs_in)
             .unwrap_or_else(|e| panic!("작업 폴더를 준비하지 못했다: {e}"));
+        crate::mcp_away::note_folder(&runs_in);
+        system.mcp_left_out = crate::mcp_away::left_out(&c.mcp_config_path);
         self.folders.note(&key, runs_in);
         // opencode·kilo 차례 끝 조회(정본 `probeOpencodeTurnState`) — 그 스레드 작업 폴더에서, 허용 목록 env 로 묻는다(#2147).
         watch.opencode = crate::turn_probe_make::opencode_query(

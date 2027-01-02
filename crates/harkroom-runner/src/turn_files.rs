@@ -99,7 +99,11 @@ fn read_table(path: &Path) -> Result<Map<String, Value>, TurnFileError> {
     // 정본: `parsed.mcpServers ?? {}`. 최상위가 객체가 아니면 TS 는 undefined → {} 로 간다.
     match parsed.get("mcpServers") {
         None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(m)) => Ok(m.clone()),
+        Some(Value::Object(m)) => {
+            let mut m = m.clone();
+            crate::mcp_away::apply(&mut m);
+            Ok(m)
+        }
         Some(_) => Err(unreadable("mcpServers 가 객체가 아니다".into())),
     }
 }
@@ -164,12 +168,15 @@ pub fn is_valid_mcp_name(name: &str) -> bool {
 }
 
 /// 정본 `readExtraMcpServers` — harkroom·avcs(프리셋이 굽는다)를 뺀 추가 항목. 파일 순서를 지킨다.
+/// 작업 폴더 밖에서 띄우는 기기([`crate::mcp_away`])에서는 avcs 도 여기서 싣는다 — 프리셋의 것은 작업 폴더에서 뜬다.
 /// 정본과 달리 이름 문법(`is_valid_mcp_name`)에 어긋나는 항목은 그 이름으로 거절한다.
 pub fn read_extra_mcp_servers(path: &Path) -> Result<Vec<(String, McpServerEntry)>, TurnFileError> {
     let table = read_table(path)?;
     table
         .iter()
-        .filter(|(name, _)| name.as_str() != "harkroom" && name.as_str() != "avcs")
+        .filter(|(name, _)| {
+            name.as_str() != "harkroom" && (name.as_str() != "avcs" || crate::mcp_away::needed())
+        })
         .map(|(name, v)| {
             if !is_valid_mcp_name(name) {
                 return Err(TurnFileError::McpEntryInvalid { name: name.clone() });
@@ -184,7 +191,7 @@ pub fn read_extra_mcp_servers(path: &Path) -> Result<Vec<(String, McpServerEntry
 /// 굽는데, 파일을 안 보고 늘 실으면 avcs 없는 기기에서 턴마다 없는 명령을 띄운다.
 /// 파일을 못 읽으면 `true`(전과 같이 싣는다) — 읽지 못한 까닭은 추가 MCP 읽기가 따로 로그에 남긴다.
 pub fn codex_preset_avcs(path: &Path) -> bool {
-    read_table(path).map_or(true, |t| t.contains_key("avcs"))
+    !crate::mcp_away::needed() && read_table(path).map_or(true, |t| t.contains_key("avcs"))
 }
 
 fn json_str(s: &str) -> String {

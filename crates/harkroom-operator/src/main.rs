@@ -175,6 +175,12 @@ fn main() {
                 &args[1..],
             ));
         }
+        // MCP 서버를 작업 폴더 밖에서 띄운다. 러너가 MCP 설정에 적는다.
+        #[cfg(unix)]
+        Some("mcp-away") => {
+            let rest: Vec<_> = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::mcp_away::main(&rest));
+        }
         Some("mcp-bridge") => {
             std::process::exit(harkroom_operator::mcp_bridge::mcp_bridge_main());
         }

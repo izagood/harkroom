@@ -74,6 +74,7 @@ pub mod link;
 pub mod link_secrets;
 pub mod local_clock;
 pub mod mcp;
+pub mod mcp_away;
 pub mod memory_cache;
 pub mod memory_pin;
 pub mod mention_admit;
