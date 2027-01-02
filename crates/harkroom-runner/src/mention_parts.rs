@@ -67,6 +67,8 @@ pub struct SystemInputs {
     pub secret_create: bool,
     /// API 키 레인의 모델 ID.
     pub lane_model: Option<String>,
+    /// 이 턴에 싣지 못한 MCP 서버([`crate::mcp_away::left_out`]).
+    pub mcp_left_out: Vec<String>,
 }
 
 /// 머지 절 재료(정본 `merge`).
@@ -124,6 +126,7 @@ impl SystemInputs {
             }),
             secret_create: self.secret_create,
             lane_model: self.lane_model.as_deref(),
+            mcp_left_out: &self.mcp_left_out,
             read_only: self.read_only,
         }
     }
