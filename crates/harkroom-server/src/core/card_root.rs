@@ -338,6 +338,7 @@ mod tests {
                 let n = flat.matches(r#""kind":"ask""#).count()
                     + flat.matches(r#""kind".into(),Value::from("ask")"#).count()
                     + flat.matches(r#""kind".into(),Value::String("ask""#).count()
+                    + flat.matches(r#""kind".into(),json!("ask")"#).count()
                     + flat.matches(r#"["kind"]=json!("ask")"#).count();
                 if n > 0 {
                     out.push(format!("{name} {n}"));
@@ -356,6 +357,7 @@ mod tests {
                 "device_wait.rs 1",
                 "harness_pass.rs 1",
                 "message_ask.rs 2",
+                "objective_stall.rs 1",
                 "owner_ask.rs 1",
                 "setting_card.rs 1",
                 "switch_card.rs 1",

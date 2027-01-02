@@ -15694,18 +15694,31 @@ async fn deleting_the_card_wakes_the_threads_that_wait_on_it() {
 impl World {
     /// A 가 부른 bot 이 일이 빈 턴에서 세운 카드 — (스레드, 카드). 턴은 끝났다.
     async fn bare_card(&self) -> (String, String) {
+        let head = self.bare_head().await;
+        let card = self.blank_card(&head, &head).await;
+        (head, card)
+    }
+
+    /// A 가 부른 bot 의 일이 빈 스레드 — 카드는 아직 없다.
+    async fn bare_head(&self) -> String {
         harkroom_server::core::card_root::enable();
         harkroom_server::core::measure::enable(self.pool.clone());
         let head = self.say(&self.a, None, "@aw-bot go").await;
         self.cut(&head, &self.bot).await;
-        let card = self.blank_card(&head, &head).await;
-        (head, card)
+        head
     }
 
     async fn blank_card(&self, head: &str, cause: &str) -> String {
         let l = self.lease(cause).await;
         let card = self.ask(head, cause).await;
         self.end(&l).await;
+        let from = "select cause_message_id::text from message where id = $1::uuid";
+        let from: Option<String> = sqlx::query_scalar(from)
+            .bind(&card)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(from.as_deref(), Some(cause), "a new card");
         card
     }
 
@@ -15750,7 +15763,7 @@ impl World {
 
     /// second 가 쓴 글로 bot 이 깨어 일이 빈 턴에서 세운 카드 — (스레드, 부른 글, 카드).
     async fn called_card(&self, second: &Account) -> (String, String, String) {
-        let (head, _) = self.bare_card().await;
+        let head = self.bare_head().await;
         let call = self
             .call(second, None, &self.ch, &head, "aw-bot", "none")
             .await;
@@ -15817,7 +15830,7 @@ async fn a_written_answer_and_a_broken_record_open_a_root_too() {
     assert!(x.stamped(&card, &x.bot, "ask_answered").await.is_some());
 
     let second = x.agent_named("aw-second").await;
-    let (head, _) = x.bare_card().await;
+    let head = x.bare_head().await;
     let other = x.say(&x.a, Some(&head), "@aw-second go").await;
     let theirs = x.work(&other, &second.id).await.unwrap().0;
     let m = x.say(&x.a, Some(&head), "@aw-bot go").await;
@@ -15867,8 +15880,8 @@ async fn an_answer_from_elsewhere_opens_nothing() {
             "mirror" => {
                 let other = x.say(&x.a, None, "elsewhere").await;
                 let mirror: String = sqlx::query_scalar(
-                    "insert into message(channel_id, author_id, thread_root_id, body, meta) \
-                     select channel_id, author_id, $2::uuid, 'copy', jsonb_set(meta, '{ask,mirrorOf}', to_jsonb($1::text)) \
+                    "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) \
+                     select channel_id, author_id, $2::uuid, 'copy', 'user', jsonb_set(meta, '{ask,mirrorOf}', to_jsonb($1::text)) \
                        from message where id = $1::uuid returning id::text",
                 )
                 .bind(&card)
@@ -15885,7 +15898,7 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                 )
                 .await;
                 let bundle: String = sqlx::query_scalar(
-                    "insert into message(channel_id, author_id, thread_root_id, body, meta) values ($1::uuid, $2::uuid, $3::uuid, 'b', \
+                    "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) values ($1::uuid, $2::uuid, $3::uuid, 'b', 'user', \
                        jsonb_build_object('kind', 'askBundle', 'askBundle', jsonb_build_object('items', \
                          jsonb_build_array(jsonb_build_object('rootId', $4::text))))) returning id::text",
                 )
@@ -15989,7 +16002,13 @@ async fn a_stop_or_someone_else_opens_nothing() {
         ("cycle", "cycle"),
         ("too_far", "too_far"),
     ] {
-        let (head, mut card) = x.bare_card().await;
+        let head = x.bare_head().await;
+        // 위의 턴이 부르는 꼴은 카드를 그 부름으로 돈 턴이 세운다.
+        let above = case.ends_with("above") || ["cycle", "too_far"].contains(&case);
+        let mut card = String::new();
+        if !above {
+            card = x.blank_card(&head, &head).await;
+        }
         let at = json!({ "channelId": x.ch, "threadRootId": head });
         match case {
             "stopped_by_person" => x.person_stop_line(&x.bot, at, "0 seconds").await,
@@ -16055,8 +16074,8 @@ async fn a_stop_or_someone_else_opens_nothing() {
                 if case == "too_far" {
                     for _ in 0..70 {
                         x.run(
-                            "with n as (insert into message(channel_id, author_id, body, cause_message_id) \
-                                 select channel_id, author_id, 'step', cause_message_id from message where id = $1::uuid returning id) \
+                            "with n as (insert into message(channel_id, author_id, body, kind, cause_message_id) \
+                                 select channel_id, author_id, 'step', 'user', cause_message_id from message where id = $1::uuid returning id) \
                              update message m set cause_message_id = n.id from n where m.id = $1::uuid",
                             &[&call],
                         )
@@ -16109,8 +16128,7 @@ async fn a_permission_card_names_work_from_a_card_by_the_answer() {
         assert_eq!(v["messageId"], card);
     }
     let (head, _, l) = x.started(&x.a, None).await;
-    x.end(&l).await;
-    let (_, request) = x.stuck_merge(&head, &head).await;
+    let (_, request) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
     let v = x.seen_by(&x.bot, &request, &x.a.0.id).await;
     assert_eq!((&v["answer"], &v["name"]), (&Value::Null, &json!("go")));
 }
