@@ -13,6 +13,7 @@
 use super::ask::{AskState, ok_json};
 use super::ask_sync::announce_updated;
 use super::audience::audience_for;
+use super::device_line::Did;
 use super::device_pick::{self as dp, Mode, Nowhere, Target};
 use super::msg_post::{
     BeforeCommit, BeforeCommitFuture, Origin, Outcome, PostBody, PostState, Rejection,
@@ -142,6 +143,10 @@ const PRINCIPAL_SQL: &str = "update message l set shadow_principal_branch = 'wak
               when c.shadow_principal_branch is not null then c.shadow_principal_id \
               else coalesce(c.shadow_principal_id, c.principal_account_id) end)) \
       where l.id = $1::uuid";
+
+/// 대기 줄의 `deviceWait` 칸에 더한다 — 줄에 그 칸이 있을 때만.
+const WAIT_MARK_SQL: &str = "update message set meta = jsonb_set(meta, '{wake,deviceWait}', (meta->'wake'->'deviceWait') || $2::jsonb) \
+      where id = $1::uuid and jsonb_typeof(meta->'wake'->'deviceWait') = 'object'";
 
 const LINE_MARK_SQL: &str = "update message set meta = jsonb_set(meta, '{wake}', (meta->'wake') || $2::jsonb) where id = $1::uuid";
 
@@ -543,6 +548,11 @@ async fn fire(tx: &mut PgConnection, r: &Row, work: &str) -> sqlx::Result<()> {
 
 /// 대기 줄에 닫힌 시각을 적고, 맡긴 일이면 돌려주고, 화면에 알린다. 사람이 멈춘 일이면 맡긴 쪽을 깨우지 않는다.
 async fn close_line(tx: &mut PgConnection, r: &Row, why: Why) -> sqlx::Result<()> {
+    sqlx::query(WAIT_MARK_SQL)
+        .bind(&r.line)
+        .bind(json!({ "ended": why.code() }))
+        .execute(&mut *tx)
+        .await?;
     let mut out = wake_preempt::Preempted::default();
     turn_settle::closed_wakes(tx, vec![(None, r.line.clone())], &mut out).await?;
     if let (Some(d), false) = (&r.delegation, why == Why::Canceled) {
@@ -677,7 +687,7 @@ async fn take_back(pool: &PgPool) -> sqlx::Result<()> {
                 .bind(&r.id)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("update message set meta = meta #- '{wake,firedAt}' where id = $1::uuid")
+            sqlx::query("update message set meta = (meta #- '{wake,firedAt}') #- '{wake,deviceWait,moved}' where id = $1::uuid")
                 .bind(&r.line)
                 .execute(&mut *tx)
                 .await?;
@@ -712,7 +722,7 @@ async fn ask_later(tx: &mut PgConnection, id: &str, line: &str, days: i32) -> sq
 }
 
 /// 지금 답할 사람 — 그 에이전트의 살아 있는 주인.
-async fn owner_of(c: &mut PgConnection, agent: &str) -> sqlx::Result<Option<String>> {
+pub(super) async fn owner_of(c: &mut PgConnection, agent: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "select o.id::text from agent_config g join account o on o.id = g.owner_account_id \
           where g.account_id = $1::uuid and o.kind = 'human' and o.deleted_at is null and o.disabled_at is null",
@@ -722,7 +732,7 @@ async fn owner_of(c: &mut PgConnection, agent: &str) -> sqlx::Result<Option<Stri
     .await
 }
 
-async fn sees(c: &mut PgConnection, who: &str, channel: &str) -> sqlx::Result<bool> {
+pub(super) async fn sees(c: &mut PgConnection, who: &str, channel: &str) -> sqlx::Result<bool> {
     let v: Option<bool> = sqlx::query_scalar(super::msg_read::visible_sql())
         .bind(who)
         .bind(channel)
@@ -963,6 +973,154 @@ pub async fn decide(
         end(pool, &row, Why::Stopped).await?;
     }
     Ok(Answered::Done)
+}
+
+/// 기다리는 줄 `line` 의 일을 기기 `device` 에서 지금 시작한다. 이 일에 고른 기기만 바꾸고 설정은 그대로다.
+/// 시작해도 되는지는 기기가 켜져 시작할 때와 똑같이 다시 본다. 이어지는 근거도 처음 시킨 일이다.
+pub(super) async fn start_on(
+    pool: &PgPool,
+    who: &str,
+    line: &str,
+    device: &str,
+) -> sqlx::Result<Did> {
+    let mut tx = pool.begin().await?;
+    let row = match open_line(&mut tx, who, line).await? {
+        Ok(r) => r,
+        Err(no) => return Ok(no),
+    };
+    if dp::mode(&row.agent) != Some(Mode::On) {
+        return Ok(Did::PickOff);
+    }
+    if !can_release(&mut tx, &row).await? {
+        return Ok(Did::Fixed);
+    }
+    match dp::devices(&mut tx, &row.agent)
+        .await?
+        .iter()
+        .find(|d| d.id == device)
+    {
+        None => return Ok(Did::Unavailable),
+        Some(d) if !d.live => return Ok(Did::DeviceOff),
+        Some(_) => {}
+    }
+    sqlx::query("delete from turn_device_pick where agent_id = $1::uuid and message_id = $2::uuid")
+        .bind(&row.agent)
+        .bind(&row.line)
+        .execute(&mut *tx)
+        .await?;
+    dp::write(
+        &mut tx,
+        &row.agent,
+        &row.line,
+        &[device.to_owned()],
+        who,
+        who,
+        None,
+    )
+    .await?;
+    settle_by(&mut tx, &row, who, OPTION_RELEASE, false).await?;
+    let now = Row {
+        asked: false,
+        card: None,
+        ..row.clone()
+    };
+    match (judge(&mut tx, &now).await?, &row.work) {
+        (Verdict::Start, Some(work)) => {
+            sqlx::query(WAIT_MARK_SQL)
+                .bind(&row.line)
+                .bind(json!({ "moved": true }))
+                .execute(&mut *tx)
+                .await?;
+            fire(&mut tx, &now, work).await?;
+            tx.commit().await?;
+            Ok(Did::Done)
+        }
+        (Verdict::End(why), _) => {
+            tx.rollback().await?;
+            end(pool, &row, why).await?;
+            Ok(Did::Over)
+        }
+        _ => Ok(Did::DeviceOff),
+    }
+}
+
+/// 기다리는 줄 `line` 의 일을 그만둔다.
+pub(super) async fn stop(pool: &PgPool, who: &str, line: &str) -> sqlx::Result<Did> {
+    let mut tx = pool.begin().await?;
+    let row = match open_line(&mut tx, who, line).await? {
+        Ok(r) => r,
+        Err(no) => return Ok(no),
+    };
+    // 끝이 적히기 전에 기기가 켜져도 시작하지 않게 먼저 묶어 둔다.
+    settle_by(&mut tx, &row, who, OPTION_STOP, true).await?;
+    tx.commit().await?;
+    end(pool, &row, Why::Stopped).await?;
+    Ok(Did::Done)
+}
+
+/// 그 줄을 잠그고 주인의 것이며 아직 기다리는지 본다.
+async fn open_line(tx: &mut PgConnection, who: &str, line: &str) -> sqlx::Result<Result<Row, Did>> {
+    let row: Option<Row> = sqlx::query_as(row!("d.line_id = $1::uuid for update"))
+        .bind(line)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Err(Did::NoLine));
+    };
+    if owner_of(tx, &row.agent).await?.as_deref() != Some(who)
+        || !sees(tx, who, &row.channel).await?
+    {
+        return Ok(Err(Did::Forbidden));
+    }
+    let (fired, ended): (bool, bool) = sqlx::query_as(
+        "select fired_at is not null, ended_at is not null from device_wait where id = $1::uuid",
+    )
+    .bind(&row.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(if ended {
+        Err(Did::Over)
+    } else if fired {
+        Err(Did::Started)
+    } else {
+        Ok(row)
+    })
+}
+
+/// 열린 물음이 있으면 누른 것과 같은 답으로 닫는다 — 같은 일을 두 번 묻지 않는다.
+async fn settle_by(
+    tx: &mut PgConnection,
+    row: &Row,
+    who: &str,
+    option: &str,
+    asked: bool,
+) -> sqlx::Result<()> {
+    if let Some(card) = &row.card {
+        sqlx::query(ANSWER_SQL)
+            .bind(card)
+            .bind(option)
+            .bind(who)
+            .execute(&mut *tx)
+            .await?;
+        announce_updated(tx, card).await?;
+    }
+    sqlx::query("update device_wait set asked = $2, card_id = null where id = $1::uuid")
+        .bind(&row.id)
+        .bind(asked)
+        .execute(&mut *tx)
+        .await
+        .map(|_| ())
+}
+
+/// 이 스레드에서 시작을 기다리는 에이전트 — 가장 먼저 기다린 것.
+pub async fn waiting_in(c: &mut PgConnection, thread: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "select agent_id::text from device_wait \
+          where thread_root_id = $1::uuid and fired_at is null and ended_at is null order by created_at, id limit 1",
+    )
+    .bind(thread)
+    .fetch_optional(c)
+    .await
 }
 
 /// 카드에 온 답이 이 물음의 것이면 여기서 끝낸다. 아니면 `None`.

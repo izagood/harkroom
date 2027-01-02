@@ -213,8 +213,50 @@ pub struct Device {
     pub live: bool,
 }
 
+/// 주인의 기기 하나 — 이 에이전트가 돌 수 없는 것도 든다. 주인의 화면만 읽는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mine {
+    /// 지금 등록의 id.
+    pub operator: String,
+    pub device: Device,
+    /// 쓸 연결이 있어 이 에이전트가 돌 수 있나.
+    pub usable: bool,
+}
+
+impl Mine {
+    /// 지금 이 기기에서 시작할 수 있나.
+    pub fn open(&self) -> bool {
+        self.usable && self.device.live
+    }
+
+    /// 화면에 보낼 칸. 돌 수 없으면 까닭을 싣는다.
+    pub fn view(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "id": self.device.id,
+            "operatorId": self.operator,
+            "name": self.device.name,
+            "live": self.device.live,
+            "usable": self.usable,
+        });
+        if !self.usable {
+            v["why"] = "no_connection".into();
+        }
+        v
+    }
+}
+
 /// 이 에이전트가 돌 수 있는 기기([`super::run_device`]). 꺼져 있는 기기도 든다.
 pub async fn devices(c: &mut sqlx::PgConnection, agent: &str) -> Result<Vec<Device>, sqlx::Error> {
+    Ok(mine(c, agent)
+        .await?
+        .into_iter()
+        .filter(|m| m.usable)
+        .map(|m| m.device)
+        .collect())
+}
+
+/// 주인의 기기 모두.
+pub async fn mine(c: &mut sqlx::PgConnection, agent: &str) -> Result<Vec<Mine>, sqlx::Error> {
     let mine: Vec<(String, String, String, bool)> = sqlx::query_as(MINE_SQL)
         .bind(agent)
         .bind(super::cred_tier::LIVE_SECS as f64)
@@ -227,8 +269,11 @@ pub async fn devices(c: &mut sqlx::PgConnection, agent: &str) -> Result<Vec<Devi
     let runs: HashSet<String> = runs.into_iter().map(|r| r.1).collect();
     Ok(mine
         .into_iter()
-        .filter(|(op, ..)| runs.contains(op))
-        .map(|(_, id, name, live)| Device { id, name, live })
+        .map(|(operator, id, name, live)| Mine {
+            usable: runs.contains(&operator),
+            operator,
+            device: Device { id, name, live },
+        })
         .collect())
 }
 
