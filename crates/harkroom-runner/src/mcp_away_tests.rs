@@ -25,6 +25,8 @@ fn untouched_when_not_needed() {
     assert_eq!(config_file(Path::new("/none"), p).unwrap(), p);
 }
 
+// 경로가 유닉스 꼴이다(이 기능은 리눅스에서만 켜진다).
+#[cfg(unix)]
 #[test]
 fn local_servers_are_wrapped_or_left_out() {
     crate::box_git::install("/op".into());
