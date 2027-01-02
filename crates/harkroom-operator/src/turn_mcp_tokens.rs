@@ -51,33 +51,48 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+type Pairs = BTreeSet<(String, String)>;
+
+/// 목록 파일. 보통은 맡은 것의 배열이다. 못 읽은 적이 있으면 아는 것만 담긴 목록이라는 표지와 함께 객체로 쓴다 —
+/// 이 꼴을 모르는 옛 판은 못 읽은 것으로 보아 모두 맡은 것으로 둔다.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    All(Pairs),
+    Partial { managed: Pairs, released: Pairs },
+}
+
 /// 서버가 맡은 (에이전트, 도구). 서버에 못 닿은 턴과 다시 띄운 오퍼레이터가 기기 로그인으로 넘어가지 않게 파일에 남긴다. 값은 없다.
 pub struct ServerManaged {
     path: PathBuf,
-    set: Mutex<BTreeSet<(String, String)>>,
-    /// 파일을 못 읽었다 — 서버가 맡지 않는다고 답한 것(`released`)만 빼고 모두 맡은 것으로 본다.
+    set: Mutex<Pairs>,
+    /// 파일을 못 읽었거나, 못 읽은 뒤에 아는 것만 적은 파일이다 — 서버가 맡지 않는다고 답한 것(`released`)만 빼고 모두 맡은 것으로 본다.
     unread: bool,
-    released: Mutex<BTreeSet<(String, String)>>,
+    released: Mutex<Pairs>,
 }
 
 impl ServerManaged {
     pub fn load(path: PathBuf) -> Self {
         let read = match std::fs::read_to_string(&path) {
             Ok(t) => serde_json::from_str(&t).map_err(|_| "깨졌다".to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::All(Pairs::new())),
             Err(e) => Err(e.to_string()),
         };
-        let unread = read.is_err();
         if let Err(e) = &read {
             eprintln!(
                 "turn-mcp: 서버가 맡은 도구 목록을 읽지 못했다 — {e}. 서버가 답할 때까지 맡은 것으로 본다"
             );
         }
+        let (set, unread, released) = match read {
+            Ok(Saved::All(set)) => (set, false, Pairs::new()),
+            Ok(Saved::Partial { managed, released }) => (managed, true, released),
+            Err(_) => (Pairs::new(), true, Pairs::new()),
+        };
         Self {
             path,
-            set: Mutex::new(read.unwrap_or_default()),
+            set: Mutex::new(set),
             unread,
-            released: Mutex::default(),
+            released: Mutex::new(released),
         }
     }
 
@@ -90,20 +105,27 @@ impl ServerManaged {
     }
 
     /// 바뀌었으면 참. 파일에 못 써도 이 프로세스에서는 지킨다.
-    fn put(&self, agent_id: &str, name: &str, on: bool) -> bool {
+    pub(crate) fn put(&self, agent_id: &str, name: &str, on: bool) -> bool {
         let mut set = lock(&self.set);
         let k = (agent_id.to_string(), name.to_string());
-        if self.unread {
-            let mut r = lock(&self.released);
-            if on {
-                r.remove(&k)
+        let mut released = lock(&self.released);
+        let freed = self.unread
+            && if on {
+                released.remove(&k)
             } else {
-                r.insert(k.clone())
+                released.insert(k.clone())
             };
-        }
-        let changed = if on { set.insert(k) } else { set.remove(&k) };
+        let changed = if on { set.insert(k) } else { set.remove(&k) } || freed;
         if changed {
-            let text = serde_json::to_string(&*set).unwrap_or_default();
+            let saved = if self.unread {
+                Saved::Partial {
+                    managed: set.clone(),
+                    released: released.clone(),
+                }
+            } else {
+                Saved::All(set.clone())
+            };
+            let text = serde_json::to_string(&saved).unwrap_or_default();
             let tmp = self
                 .path
                 .with_extension(format!("tmp-{}", std::process::id()));

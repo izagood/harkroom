@@ -1,6 +1,7 @@
 //! 작업 폴더의 보호 이름과 git 설정을 상자에서 쓰기 금지로 묶는다.
 //!
 //! - 있는 것은 그대로 읽기 전용으로 덮는다. 없는 보호 이름은 **빈 자리를 만들어** 덮는다 — 안 그러면 상자가 새로 만들 수 있다.
+//! - 장부는 [`Place`] 가 정한 한 곳에 있다.
 //! - 만든 빈 자리는 만들기 **전에** 장부에 적고, 그 작업 폴더의 **마지막** 상자가 끝난 뒤에 치운다. 도우미가 강제로 죽으면 장부가
 //!   남고, 다음 도우미가 뜨면서 치운다([`clean_leftovers`]).
 //! - 빈 자리로 막을 수 없는 git 설정 파일은 「없던 파일」로 장부에 적는다. 장부는 상자가 아니라 작업 폴더의 것이라, 겹쳐 도는
@@ -16,9 +17,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harkroom_proto::protected_names::{PROTECTED_LITERALS, is_protected};
+
+use super::place::{Place, lock_file, replace};
 
 /// 하위 저장소를 찾는 상한. 얕은 곳부터 본다.
 const WALK_MAX: usize = 20_000;
@@ -51,7 +55,8 @@ pub struct Pin {
 
 /// 도는 상자 하나가 쥔 묶음. [`Guard::finish`] 로 놓는다.
 pub struct Guard {
-    ws: PathBuf,
+    /// 상자가 정리를 마칠 때까지 작업 폴더를 쥔다.
+    place: Arc<Place>,
     root: OwnedFd,
     books: Books,
     /// 이 상자가 도는 동안 쥐는 잠금(여럿이 함께 쥔다).
@@ -68,7 +73,7 @@ struct Found {
     partial: bool,
 }
 
-/// 작업 폴더 하나의 장부와 잠금. 작업 폴더 밖, 도우미의 폴더에 둔다.
+/// 작업 폴더 하나의 장부와 잠금.
 struct Books {
     journal: PathBuf,
     absent: PathBuf,
@@ -77,22 +82,13 @@ struct Books {
 }
 
 impl Books {
-    fn of(state: &Path, ws: &Path) -> io::Result<Self> {
-        let hash = ring::digest::digest(&ring::digest::SHA256, ws.as_os_str().as_bytes());
-        let key: String = hash.as_ref()[..12]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode_0700()
-            .create(state)?;
-        Ok(Self {
-            journal: state.join(format!("{key}.made")),
-            absent: state.join(format!("{key}.absent")),
-            running: state.join(format!("{key}.running")),
-            turnstile: state.join(format!("{key}.lock")),
-        })
+    fn of(place: &Place) -> Self {
+        Self {
+            journal: place.file("made"),
+            absent: place.file("absent"),
+            running: place.file("running"),
+            turnstile: place.file("lock"),
+        }
     }
 
     /// 장부를 고치는 동안 쥐는 잠금.
@@ -151,32 +147,6 @@ impl Books {
         }
         replace(&self.absent, &bytes)
     }
-}
-
-fn replace(p: &Path, content: &[u8]) -> io::Result<()> {
-    let tmp = p.with_extension("tmp");
-    let mut f = File::create(&tmp)?;
-    f.write_all(content)?;
-    f.sync_all()?;
-    fs::rename(&tmp, p)
-}
-
-trait Mode0700 {
-    fn mode_0700(&mut self) -> &mut Self;
-}
-impl Mode0700 for fs::DirBuilder {
-    fn mode_0700(&mut self) -> &mut Self {
-        std::os::unix::fs::DirBuilderExt::mode(self, 0o700)
-    }
-}
-
-fn lock_file(p: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(p)
 }
 
 /// 우리가 만든 빈 자리. `ino` 0 은 만들기 직전에 적은 것이다.
@@ -382,10 +352,10 @@ fn remove_made(root: &OwnedFd, made: &[Made]) {
 }
 
 /// 앞 도우미가 강제로 죽어 남긴 것을 치운다. 아직 도는 상자가 있으면 그대로 둔다.
-pub fn clean_leftovers(ws: &Path, state: &Path) -> io::Result<()> {
-    let books = Books::of(state, ws)?;
+pub fn clean_leftovers(place: &Place) -> io::Result<()> {
+    let books = Books::of(place);
     let _turn = books.enter()?;
-    settle(&books, &open_dir(ws)?)
+    settle(&books, &open_dir(place.workspace())?)
 }
 
 /// 도는 상자가 없으면 장부를 비운다. [`Books::enter`] 를 쥔 채 부른다.
@@ -422,12 +392,11 @@ pub fn case_variants(ws: &Path) -> io::Result<BTreeSet<String>> {
 
 /// 상자 하나를 띄우기 전에 묶을 것을 모은다. `release` 의 이름은 묶지 않는다(대소문자만 다른 이름을 옮기는 상자).
 pub fn prepare(
-    ws: &Path,
-    state: &Path,
+    place: &Arc<Place>,
     release: &[String],
 ) -> Result<(Guard, Vec<Pin>, Vec<String>), GuardError> {
-    let books = Books::of(state, ws)?;
-    let root = open_dir(ws)?;
+    let books = Books::of(place);
+    let root = open_dir(place.workspace())?;
     let _turn = books.enter()?;
     settle(&books, &root)?;
     let running = lock_file(&books.running)?;
@@ -441,7 +410,7 @@ pub fn prepare(
         .filter(|(n, _)| !there.contains(*n))
         .collect();
     let guard = Guard {
-        ws: ws.to_path_buf(),
+        place: place.clone(),
         root,
         books,
         running,
@@ -548,7 +517,7 @@ impl Guard {
         }
         Ok(Pin {
             source,
-            dest: self.ws.join(rel),
+            dest: self.place.workspace().join(rel),
             read_only,
         })
     }
@@ -592,7 +561,7 @@ impl Guard {
                 } else if ty.is_dir()
                     && !WALK_SKIP.iter().any(|s| name == *s)
                     // 이미 통째로 묶은 폴더 안에는 따로 묶을 것이 없다.
-                    && !(top && found.pins.iter().any(|p| p.dest == self.ws.join(&rel)))
+                    && !(top && found.pins.iter().any(|p| p.dest == self.place.workspace().join(&rel)))
                 {
                     queue.push_back(rel);
                 }

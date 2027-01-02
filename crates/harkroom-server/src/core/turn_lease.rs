@@ -774,6 +774,23 @@ pub async fn issue_gated(
             });
         }
     }
+    // 이 기기로 갈 부름이 아니면 임대를 적지 않는다([`super::device_pick`], 꺼져 있으면 읽지 않는다). 못 읽어도 내주지 않는다.
+    if !super::device_pick::lease_here(
+        &mut tx,
+        agent_id,
+        &thread_root_id,
+        cause_message_id,
+        operator_id,
+    )
+    .await
+    {
+        tx.rollback().await?;
+        return Ok(Issue::NoClaim {
+            channel_id,
+            thread_root_id,
+            refused: super::device_pick::refused(),
+        });
+    }
     // C3 — 부름·다시 주기 판정을 다 지난 물음만 여기 닿는다. 거절이면 임대를 적지 않고 tx 를 되돌린다(앞 임대를 끝낸 것도 되돌아간다).
     // 못 읽으면 거절하지 않는다 — 읽기는 저장점 안이라 아래 문장은 그대로 돈다.
     if let Some(g) = claim_gate.as_ref() {

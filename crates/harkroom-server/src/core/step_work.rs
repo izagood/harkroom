@@ -11,12 +11,13 @@
 //! - 보통 카드를 그 원본에서 직접 골라 답했고(권한·머지·멈춤·막힘 카드와 거울, 일괄·글로 한 답은 아니다), 답한 사람이 카드의 일을 시킨 사람이다.
 //! - 후보 위임의 일과 카드의 일이 모두 같은 묶음([`super::wake_origin::BUNDLE_SQL`])이고 살아 있다.
 //! - 그 위임보다 나중에 둘 사이에 맡긴 것 가운데 멈춘 것이 없다([`super::wake_origin::STOPPED_LATER_SQL`]).
+//! - 그 위임을 건 뒤 그 스레드에서 둘의 턴을 멈춘 기록이 없다([`super::wake_origin::PAIR_STOPPED_SQL`]).
 //! - 카드가 선 뒤 카드의 스레드와 처음 시킨 스레드에서 멈춘 기록이 없고, 두 스레드에 자동화의 글이 없다([`CLEAR_SQL`]).
 //!
 //! 이었든 비웠든 측정([`KIND_STEP_WORK`])에 남긴다.
 use super::wake_origin::{
-    BUNDLE_SQL, CARD_ANSWER_SQL, STOPPED_LATER_SQL, canceled, person_stop, read, read_all,
-    read_unjitted, work_and_call,
+    BUNDLE_SQL, CARD_ANSWER_SQL, STOPPED_LATER_SQL, canceled, pair_stopped, person_stop, read,
+    read_all, read_unjitted, work_and_call,
 };
 use sqlx::{PgConnection, PgPool};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +86,7 @@ pub const CARD_SQL: &str = "select m.author_id::text || ':' || coalesce(m.thread
       where m.id = $1::uuid and m.deleted_at is null and m.author_id <> $2::uuid \
         and m.meta->>'kind' = 'ask' and m.meta->'ask'->>'answeredBy' = $3 and m.meta->'ask'->>'answeredWith' is not null \
         and m.meta->'ask'->>'answeredVia' is null and m.meta->'ask'->>'mirrorOf' is null \
-        and not (m.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard']) \
+        and not (m.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard', 'deviceWaitCard']) \
         and not exists (select 1 from permission_request q where q.card_message_id = m.id)";
 
 /// 카드 `$1` 을 세운 에이전트가 그 카드의 단계로 담당 `$2` 에게 `report` 로 맡긴 위임마다 한 줄, 새것부터 — `<담당의 일>:<위임>`, 일이 적혀 있지
@@ -216,6 +217,9 @@ async fn own_piece(
             Some(_) => return Err("person_stopped"),
             None => return Err("unread"),
         }
+    }
+    if pair_stopped(conn, &call, agent).await {
+        return Err("piece_stopped");
     }
     Ok((work, call))
 }

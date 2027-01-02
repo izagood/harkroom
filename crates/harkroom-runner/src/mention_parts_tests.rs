@@ -92,6 +92,7 @@ fn parts<'a>(
             api: None,
             secret_create: false,
             lane_model: None,
+            mcp_left_out: Vec::new(),
         },
         Box::new(|| PtyTurnOptions::at(std::env::temp_dir())),
         Sink,
@@ -107,6 +108,7 @@ fn parts<'a>(
     p.state_dir = w.root.join("state");
     std::fs::create_dir_all(&p.state_dir).unwrap();
     p.new_workspace_dir = "/ws/new".into();
+    p.workspace_base_dir = p.state_dir.join("workspaces");
     p.home = w.root.join("home");
     p
 }
@@ -1038,6 +1040,125 @@ fn prepare_syncs_skills_and_drops_tool_grants_on_lane() {
     }
 }
 
+/// 사람이 지정한 폴더에서 도는 멘션 턴은 설정을 걷기 전에 사본을 남기고, 못 남기면 띄우지 않고 설정도 그대로 둔다.
+#[test]
+fn prepare_keeps_outside_settings_before_clearing_them() {
+    for can_keep in [true, false] {
+        let w = world(if can_keep { "keep-ok" } else { "keep-fail" });
+        let store = SessionStore::new(w.root.join("sessions.json"));
+        let stale = PathBuf::from("/x");
+        let mut p = parts(&w, &store, &stale, false);
+        let person = w.root.join("person");
+        let settings = person.join(".claude/settings.json");
+        std::fs::create_dir_all(person.join(".claude")).unwrap();
+        std::fs::write(&settings, "mine").unwrap();
+        p.new_workspace_dir = person.to_string_lossy().into_owned();
+        p.list_skills = Some(Box::new(|| Ok(vec![])));
+        let kept = w.root.join("state/kept-claude-settings");
+        if !can_keep {
+            // 사본 폴더 자리에 파일이 있어 만들 수 없다.
+            std::fs::create_dir_all(w.root.join("state")).unwrap();
+            std::fs::write(&kept, "x").unwrap();
+        }
+
+        let ran = p.prepare(&target(), None, true, "t-1");
+
+        assert_eq!(ran.is_ok(), can_keep);
+        if let Err(e) = &ran {
+            // 스레드의 실패 글에 이 문장이 실린다. 이 기기의 디스크가 거의 찼으면 디스크 문장이 먼저다.
+            assert!(
+                e.message.contains("설정의 사본을") || e.message.contains("디스크가 가득 차"),
+                "{}",
+                e.message
+            );
+            assert_ne!(e.message, PREPARE_FAILED);
+        }
+        assert_eq!(settings.exists(), !can_keep);
+        if can_keep {
+            let dir = std::fs::read_dir(&kept).unwrap().next().unwrap().unwrap();
+            let copy = std::fs::read_to_string(dir.path().join("settings.json.0")).unwrap();
+            assert_eq!(copy, "mine");
+        }
+    }
+}
+
+/// 설정 자리의 폴더는 옮기고 띄운다. 못 옮기면 띄우지 않고 까닭을 말한다.
+#[cfg(unix)]
+#[test]
+fn prepare_moves_a_settings_folder_or_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+    for can_move in [true, false] {
+        let w = world(if can_move { "folder-ok" } else { "folder-fail" });
+        let store = SessionStore::new(w.root.join("sessions.json"));
+        let stale = PathBuf::from("/x");
+        let mut p = parts(&w, &store, &stale, false);
+        let person = w.root.join("person");
+        let dot = person.join(".claude");
+        // 스킬 자리는 미리 둔다 — 아래에서 `.claude` 를 쓰지 못하게 해도 스킬 준비와 섞이지 않는다.
+        std::fs::create_dir_all(dot.join("skills")).unwrap();
+        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
+        std::fs::write(dot.join("settings.json/x"), "mine").unwrap();
+        p.new_workspace_dir = person.to_string_lossy().into_owned();
+        p.list_skills = Some(Box::new(|| Ok(vec![])));
+        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+        if !can_move {
+            mode(0o555);
+            if std::fs::write(dot.join("probe"), "").is_ok() {
+                continue; // 뿌리 계정은 권한에 막히지 않는다.
+            }
+        }
+
+        let ran = p.prepare(&target(), None, true, "t-1");
+        mode(0o755);
+
+        assert_eq!(ran.is_ok(), can_move);
+        assert_eq!(dot.join("settings.json").exists(), !can_move);
+        if let Err(e) = &ran {
+            assert!(
+                e.message.contains("다른 이름으로 옮기지 못해")
+                    || e.message.contains("디스크가 가득 차"),
+                "{}",
+                e.message
+            );
+        } else {
+            let moved = std::fs::read_to_string(dot.join("settings.json.folder/x")).unwrap();
+            assert_eq!(moved, "mine");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_does_not_start_when_a_settings_file_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world("settings-stay");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let mut p = parts(&w, &store, &stale, false);
+    let person = w.root.join("person");
+    let dot = person.join(".claude");
+    std::fs::create_dir_all(dot.join("skills")).unwrap();
+    std::fs::write(dot.join("settings.json"), "{}").unwrap();
+    p.new_workspace_dir = person.to_string_lossy().into_owned();
+    p.list_skills = Some(Box::new(|| Ok(vec![])));
+    let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(dot.join("probe"), "").is_ok() {
+        return; // 뿌리 계정은 권한에 막히지 않는다.
+    }
+    let ran = p.prepare(&target(), None, true, "t-1");
+    mode(0o755);
+    let Err(e) = ran else {
+        panic!("띄우지 않는다");
+    };
+    assert!(
+        e.message.contains("지우지 못해") || e.message.contains("디스크가 가득 차"),
+        "{}",
+        e.message
+    );
+    assert!(dot.join("settings.json").is_file());
+}
+
 /// lane 판 경고는 그 멘션의 채널·스레드 앵커로 진행 줄 하나가 된다(정본 `harkroom.progress(channelId, notice.slice(0,
 /// BODY_LIMIT), anchor)`). 올리기가 실패해도 던지지 않는다 — 턴은 간다. 길이 없으면 아무것도 하지 않는다.
 #[test]
@@ -1200,6 +1321,7 @@ fn attempt_command_carries_opencode_turn_config() {
             codex: None,
             opencode: None,
             pi: Some(Path::new("/state/pi-home")),
+            grok: None,
             omp: None,
             opencode_turn_config: Some(cfg),
         },
@@ -1582,4 +1704,92 @@ fn prepare_for_another_asker_uses_only_the_server_document() {
     t.context_asker = Some("owner".into());
     p.prepare(&t, None, true, "t-3").unwrap();
     assert!(p.prompt().unwrap().contains("NOTE_BODY_TEXT"));
+}
+
+/// 작업 폴더에 grok 프로젝트 폴더가 있으면 계정 연결 턴은 사람이 읽을 까닭을 남기고 준비에서 멈춘다. API 키 턴은 키를 받기 전 판정이 맡는다.
+#[cfg(unix)]
+#[test]
+fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
+    use crate::grok_home::{GrokPrep, PROJECT_CONFIG_NOTICE};
+    let w = world("grok-proj");
+    let store = SessionStore::new(w.root.join("sessions.json"));
+    let stale = PathBuf::from("/x");
+    let ws = w.root.join("ws");
+    std::fs::create_dir_all(ws.join(".grok")).unwrap();
+    // 하크룸이 받은 자리의 가짜 grok — 판 검사를 지나야 폴더 검사에 닿는다.
+    let exe = w
+        .root
+        .join("home")
+        .join(harkroom_accounts::GROK_BIN_DIR)
+        .join("grok");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let says = format!(
+        "#!/bin/sh\necho 'grok {}'\n",
+        harkroom_accounts::GROK_VERSION
+    );
+    std::fs::write(&exe, says).unwrap();
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (lane, config, stops) in [
+        (false, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        if config {
+            std::fs::write(ws.join(".grok/config.toml"), "").unwrap();
+        }
+        let mut p = parts(&w, &store, &stale, false);
+        p.harness = AgentHarness::Grok;
+        p.new_workspace_dir = ws.to_string_lossy().into_owned();
+        p.grok = Some(GrokPrep {
+            base_path: None,
+            home: w.root.join("state/grok-home"),
+            lane,
+            mcp_config_path: w.root.join("mcp.json"),
+            login_dir: w.root.join("login"),
+            user_home: w.root.join("home"),
+            operator_bin: "/op".into(),
+        });
+        let got = p.prepare(&target(), None, true, "t-1");
+        match got {
+            Ok(_) => assert!(!stops),
+            Err(e) => {
+                assert!(stops, "{}", e.message);
+                assert_eq!(e.message, PROJECT_CONFIG_NOTICE);
+                assert!(!e.message.contains(ws.to_str().unwrap()));
+            }
+        }
+    }
+}
+
+/// grok 이어가기 — 준비 표시가 화면 맨 위에 그려지고 그 아래 지난 대화가 길어도 글을 넣는다. 다른 하네스는 마지막 2KB 만 본다.
+#[test]
+fn grok_ready_mark_above_a_long_history_still_injects() {
+    use crate::pty_turn::{Action, PromptInjector};
+    struct Quiet;
+    impl PromptHooks for Quiet {}
+    let ws = ws_dir("grok-ready");
+    let frame = format!("105 / 200k\r\n{}", "지난 대화 ".repeat(1_500));
+    for (scan_all, injects) in [(true, true), (false, false)] {
+        let mut i = attempt_pty_options(
+            PtyTurnOptions::at(PathBuf::new()),
+            AgentHarness::Grok,
+            ws.to_str().unwrap(),
+            "P".into(),
+            0,
+        )
+        .unwrap()
+        .inject
+        .unwrap();
+        if !scan_all {
+            i.ready_scan_bytes = InjectPrompt::default().ready_scan_bytes;
+        }
+        let mut m = PromptInjector::new(i);
+        m.on_data(1_100, frame.as_bytes(), &mut Quiet);
+        let out = m.on_tick(1_500, &mut Quiet);
+        assert_eq!(
+            out.iter().any(|a| matches!(a, Action::Injected)),
+            injects,
+            "scan_all={scan_all}"
+        );
+    }
 }

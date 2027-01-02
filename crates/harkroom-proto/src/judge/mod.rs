@@ -10,7 +10,7 @@
 //! | 상자에서 여는 문 [`Door`] | `door.rs` | 판정기 |
 //! | 답 [`Verdict`] | `verdict.rs` | 판정기 |
 //! | 할 일 [`Do`] | `settle.rs` | [`settle`] |
-//! | 명령에 필요한 것 [`Needs`] | `needs.rs` | [`needs`]. **세는 데만** 쓴다 |
+//! | 명령에 필요한 것 [`Needs`] | `needs.rs`(자원의 종류는 `cluster.rs`, 다른 명령을 돌리는 옵션은 `runs.rs`) | [`needs`]. **세는 데만** 쓴다 |
 //!
 //! 「상자」는 하크룸이 만드는 샌드박스, 「문」은 그 상자에서 하나씩 여는 것(목적지·연결·파일·비밀)이다.
 //!
@@ -23,13 +23,18 @@
 //! - **「누가 시켰나」는 물음에 없다.** [`Ask`] 에는 그 칸이 없고, 서버의 답인 [`RootFacts`] 에만 있다.
 //!
 //! 타입은 값이 어디서 왔는지까지 증명하지 못한다. [`RootFacts`]·[`ApprovalFacts`] 를 서버의 답에서만 채우는 것,
-//! 경로를 링크를 푼 뒤에 넘기는 것은 부르는 쪽의 몫이다.
+//! 경로를 링크를 푼 뒤에 넘기는 것([`Ask::on_disk`])은 부르는 쪽의 몫이다.
 
 mod ask;
 mod basis;
+mod cluster;
 mod door;
+mod harkroom_tools;
 mod id;
 mod needs;
+mod on_disk;
+mod options;
+mod runs;
 mod settle;
 mod verdict;
 
@@ -42,12 +47,14 @@ pub use door::{
     Access, Closed, Connection, Door, DoorRefused, DoorSpec, Doors, Host, ReadPath, RiskChoice,
     SecretDoor, Seen, SendCap, View, closed_address,
 };
+pub use harkroom_tools::{ASKED_AS_WRAPPERS, HARKROOM_TOOLS};
 pub use id::{
     AccountId, ApprovalId, BadId, ConnectionId, MandateLineId, RoleId, RootId, SecretId, WorkId,
 };
 pub use needs::{
     Footing, Hosts, Link, Needs, Reads, Reconciler, SentFile, Sketch, card_why, needs, sketch,
 };
+pub use on_disk::NotResolved;
 pub use settle::{Do, NoAnswer, settle};
 pub use verdict::{
     Allow, CardDraft, CardWhy, Digest, FileKind, LoginFile, LoginSpec, NeedsCard, Pin, PinRefused,
@@ -80,7 +87,11 @@ macro_rules! state {
 }
 use state;
 
+#[cfg(all(test, unix))]
+mod on_disk_tests;
 #[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod tests;

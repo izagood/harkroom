@@ -27,7 +27,7 @@ import { ElsewhereLines } from './ElsewhereLines';
 import { runningLineItems, ThreadRunningLines } from './ThreadRunningLines';
 import { ChatGlyph } from './ui/glyphs';
 import { EmptyState, ErrorState, LoadingState } from './ui/PaneState';
-import { SIDE_WIDTH, ThreadSide, useThreadSide } from './ThreadSide';
+import { ThreadSide, useThreadSide } from './ThreadSide';
 import { PlanAskBar } from './PlanRefChip';
 import { withAskLink } from '../lib/planRef';
 import { planTone, planUndisposedCount } from '../lib/threadPlan';
@@ -195,7 +195,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 스레드의 상태(Task 6). **스레드 패널에만 둔다** — 여기가 답글이 전부 로드된 유일한
    * 자리이기 때문이다(`controller.openThread` 가 열 때 받아 온다). 채널 요약 줄에도 같은
    * 줄을 달려면 서버가 스레드별 상태를 함께 실어 주어야 하고, 그것 없이 지금 데이터로
-   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다** — 계획서가 경계한 그 거짓말이다.
+   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다.**
    */
   /**
    * 생존 신호를 **한 번만 계산해** 상태 배지 · 사슬 · 참여자 줄이 같은 값을 쓰게 한다.
@@ -347,7 +347,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     else openThreadFromWindow(view, rootId, channelId);
   }, [view]);
   const exceptions = headExceptions(progress, workItems, (id) => isPermissionCardMeta(thread.find((m) => m.id === id)?.meta ?? {}));
-  const terminals = useThreadTerminals(thread);
+  const terminals = useThreadTerminals(thread, threadRootId ?? null, turns.kind === 'known' ? turns.turns : NO_TURNS);
   // 이 스레드에 올라온 가장 최근 미리보기 — 옆 칸의 「미리보기」 탭과 ⋯ 메뉴가 연다.
   const latestPreview = useMemo(() => {
     for (let i = thread.length - 1; i >= 0; i -= 1) {
@@ -358,7 +358,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
   }, [thread]);
   const side = useThreadSide({ rootId: threadRootId ?? '', progress: planProgress, paneWidth: measured, terminals, latestPreview });
   const covered = side.active !== null && !side.docked;
-  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? SIDE_WIDTH : 0);
+  const headWidth = measured === null ? null : measured - (side.active !== null && side.docked ? side.width : 0);
   const narrowHead = headWidth !== null && headWidth <= NARROW_HEAD_MAX;
   const bareChip = headWidth !== null && headWidth <= CHIP_NAME_HIDDEN_MAX;
   const staleModels = useActiveStore((s) => (threadRootId ? s.threadAgentModels[threadRootId] : undefined))?.filter((m) => m.stale).length ?? 0;
@@ -796,7 +796,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {detailOpen && (
         <section data-testid="thread-detail" aria-label={t('thread.detail.title')} className="border-b border-border bg-surface-sunken py-1 text-sub">
           {activeChannelId && (
-            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded
+            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded onOpenSettings={onOpenSettings}
               credentials={credentials.rows} onCredentialChanged={credentials.reload}
               panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
           )}

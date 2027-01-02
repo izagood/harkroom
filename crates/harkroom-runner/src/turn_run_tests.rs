@@ -183,6 +183,7 @@ fn input<'a>(
             cause: Some("m1".into()),
             keys: issue_turn_keys(),
             workspace: None,
+            boxed: false,
         },
         mount_secrets: Some(Box::new(move || {
             ops.push("mount");
@@ -831,4 +832,184 @@ fn omp_side_records_are_masked_before_the_report() {
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["tokens"]["messages"], 3);
     assert_eq!(body["tokens"]["input"], 15);
+}
+
+/// 기록 정리가 모두 끝난 턴만 토큰을 싣는다 — 아니면 보고는 본문 없이 한 번 나가고 턴은 성공으로 끝난다(세션 기록 파일).
+#[cfg(unix)]
+#[test]
+#[allow(clippy::result_large_err)]
+fn tokens_need_a_complete_record_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    // root 는 권한 검사를 건너뛰어 실패를 만들 수 없다.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    for complete in [true, false] {
+        let w = world(&format!("cleanup-{complete}"));
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let side = w.record.with_extension("").join("subagents");
+        let mode = |m| std::fs::set_permissions(&side, std::fs::Permissions::from_mode(m)).unwrap();
+        let mut i = input(&client, &w, &ops, 0);
+        i.spawn = Box::new(|_| {
+            // 리눅스는 파일 시각을 몇 ms 이르게 찍기도 한다 — 턴 시작보다 앞서면 하위 기록을 세지 않으니 띄워 둔다.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let reply = |id: &str| {
+                serde_json::json!({"type": "assistant", "timestamp": "2999-01-01T00:00:00.000Z", "message": {
+                    "id": id, "model": "model-a", "content": w.key,
+                    "usage": {"input_tokens": 3, "output_tokens": 4}}})
+            };
+            std::fs::create_dir_all(&side).unwrap();
+            std::fs::write(&w.record, format!("{}\n", reply("m1"))).unwrap();
+            std::fs::write(side.join("agent-1.jsonl"), format!("{}\n", reply("m2"))).unwrap();
+            if !complete {
+                mode(0o555);
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let r = run_attempt(
+            setup(&w),
+            i,
+            &ops,
+            &live,
+            |_, _| Ok(TurnOk::default()),
+            |_| Ok(()),
+        );
+        mode(0o755);
+        assert!(r.is_ok());
+        let bodies = link.activity_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 1, "보고는 한 번 나간다");
+        if complete {
+            let body: serde_json::Value =
+                serde_json::from_str(bodies[0].as_deref().unwrap()).unwrap();
+            assert_eq!(body["tokens"]["messages"], 2);
+        } else {
+            assert_eq!(bodies[0], None);
+        }
+    }
+}
+
+/// 같은 규칙 — 세션 id 를 턴 뒤에 아는 하네스(파일과 DB 를 함께 본다).
+#[test]
+#[allow(clippy::result_large_err)]
+fn tokens_need_a_complete_record_cleanup_for_late_records() {
+    for complete in [true, false] {
+        let w = world(&format!("cleanup-late-{complete}"));
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let work = w.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let home = w.root.join("home");
+        let rollout = crate::codex_home::codex_sessions_dir(&home)
+            .join(format!("rollout-2026-01-02T00-00-00-{SID}.jsonl"));
+        let mut s = setup(&w);
+        s.scrub.session_id = None;
+        s.scrub.cwd = Some(&work);
+        s.scrub.homes = TranscriptHomes {
+            codex_home: Some(&home),
+            ..TranscriptHomes::default()
+        };
+        let mut i = input(&client, &w, &ops, 0);
+        i.harness = AgentHarness::Codex;
+        i.spawn = Box::new(|_| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let at = crate::pty_record::iso_utc(now.as_millis() + 1);
+            let meta = serde_json::json!({"type": "session_meta", "payload": {"id": SID, "timestamp": at, "cwd": work}});
+            let usage = serde_json::json!({"type": "token_usage_record", "timestamp": at, "payload": {
+                "thread_id": SID, "usage": {"input_tokens": 9, "cached_input_tokens": 4, "output_tokens": 2}}});
+            std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+            std::fs::write(&rollout, format!("{meta}\n{usage}\n")).unwrap();
+            if !complete {
+                std::fs::write(home.join("thread_history_1.sqlite"), "not a database").unwrap();
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let r = run_attempt(s, i, &ops, &live, |_, _| Ok(TurnOk::default()), |_| Ok(()));
+        assert!(r.is_ok());
+        let bodies = link.activity_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 1, "보고는 한 번 나간다");
+        if complete {
+            let body: serde_json::Value =
+                serde_json::from_str(bodies[0].as_deref().unwrap()).unwrap();
+            assert_eq!(body["tokens"]["input"], 5);
+        } else {
+            assert_eq!(bodies[0], None);
+        }
+    }
+}
+
+/// 같은 규칙 — 임대 폴더를 다 읽은 턴만 토큰을 싣는다. 보고는 한 번 나가고 턴은 성공으로 끝난다.
+#[test]
+#[allow(clippy::result_large_err)]
+fn tokens_need_a_readable_lease() {
+    for readable in [true, false] {
+        let w = world(&format!("cleanup-lease-{readable}"));
+        let link = link();
+        let client = HarkroomRestClient::new(&link);
+        let ops = Ops {
+            log: RefCell::default(),
+            lease: w.lease.clone(),
+        };
+        let mut i = input(&client, &w, &ops, 0);
+        i.spawn = Box::new(|_| {
+            let reply = serde_json::json!({"type": "assistant", "timestamp": "2999-01-01T00:00:00.000Z", "message": {
+                "id": "m1", "model": "model-a", "usage": {"input_tokens": 3, "output_tokens": 4}}});
+            std::fs::write(&w.record, format!("{reply}\n")).unwrap();
+            if !readable {
+                std::fs::create_dir_all(w.lease.join("sub")).unwrap();
+            }
+            Ok(TurnResult {
+                exit_code: 0,
+                timed_out: false,
+                tail: String::new(),
+                injected: true,
+            })
+        });
+        let live = LiveTurn::default();
+        let unreadable = Cell::new(false);
+        let r = run_attempt(
+            setup(&w),
+            i,
+            &ops,
+            &live,
+            |_, s| {
+                unreadable.set(s.lease_unreadable());
+                Ok(TurnOk::default())
+            },
+            |_| Ok(()),
+        );
+        assert!(r.is_ok());
+        assert_eq!(unreadable.get(), !readable);
+        let bodies = link.activity_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 1, "보고는 한 번 나간다");
+        if readable {
+            let body: serde_json::Value =
+                serde_json::from_str(bodies[0].as_deref().unwrap()).unwrap();
+            assert_eq!(body["tokens"]["messages"], 1);
+        } else {
+            assert_eq!(bodies[0], None);
+        }
+    }
 }

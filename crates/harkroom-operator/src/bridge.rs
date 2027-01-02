@@ -752,6 +752,11 @@ impl RunnerLinkHandler for LinkHandler {
         if let Some(r) = crate::turn_bg_round::maybe_refuse(&req, bg_round, &|l| eprintln!("{l}")) {
             return Some(r);
         }
+        let boxed = matches!(&req, RunnerLinkRequest::McpRequest { turn_id: Some(t), .. }
+            if lock(&self.turn_keys).boxed(runner_id, t));
+        if let Some(r) = crate::turn_git_credential::refuse_boxed(&req, boxed) {
+            return Some(r);
+        }
         // R3 — 턴 브릿지(하네스의 MCP)에서는 `inbox.poll` 을 감춘다: 불러도 여기서 거절하고, 도구 목록 답에서도 뺀다.
         // 러너 코어의 폴은 relay 링크라 걸리지 않는다. 거절은 relay 밖의 모든 링크(bridge·hook·wrapper)에 건다.
         if let Some(r) = crate::turn_tool_hide::maybe_refuse(&req, kind, &|l| eprintln!("{l}")) {
@@ -844,11 +849,13 @@ impl RunnerLinkHandler for LinkHandler {
             key_combo,
             pick_harness.as_deref(),
         ) {
+            crate::turn_mix::note(&req, &r);
             return Some(r);
         }
         // 칸 잠금은 이 문장에서 놓는다 — 장부는 그 뒤에 잠근다(두 잠금을 겹쳐 쥐지 않는다).
         let slot_answer = lock(&self.slots).maybe_handle(runner_id, &req, kind);
         if let Some(r) = slot_answer {
+            crate::turn_mix::note(&req, &r);
             // 풀 조합으로 지나온 턴이면 그 풀 이름을 칸 답(200)에 싣는다(CR5) — 러너는 이 턴에 그 풀을 쓴다.
             let r = crate::provider_lane_mount::with_turn_pick(
                 r,
@@ -1143,8 +1150,11 @@ impl RunnerLinkHandler for LinkHandler {
                 return Some(r);
             }
         }
-        // 머지 손잡이가 없는 오퍼레이터에서도 `git.credential` 은 서버로 넘기지 않는다(위 블록이 받지 못한 경우).
+        // 머지 손잡이가 없는 오퍼레이터에서도 `git.credential`·`git.pushed` 는 서버로 넘기지 않는다(위 블록이 받지 못한 경우).
         if let Some(r) = crate::turn_git_credential::refuse_unavailable(&req) {
+            return Some(r);
+        }
+        if let Some(r) = crate::turn_git_pushed::refuse_unavailable(&req) {
             return Some(r);
         }
         // 작업 폴더 정리 보고(TS run.ts: turnApi 다음, turnUploads 앞). relay 에서만 받는다 — 판정은 owners 가 한다.
@@ -2226,6 +2236,31 @@ mod tests {
             code_of(h.on_request("r1", "a1", tool("plain", "git.credential"), wrapper)),
             "unavailable"
         );
+        // 샌드박스 턴 — 장부에 적힌 턴이면 거절하고, 같은 부름의 다른 턴은 그대로다.
+        for (turn, n, boxed) in [("in", 1u8, true), ("out", 3, false)] {
+            let body = json!({"turnId": turn, "boxed": boxed,
+                "keys": {"bridge": format!("{n:064x}"), "shell": format!("{:064x}", n + 1)}});
+            let req = RunnerLinkRequest::HttpForward {
+                id: "k".into(),
+                method: "POST".into(),
+                path: crate::turn_keys::TURN_KEYS_PATH.into(),
+                body: Some(body.to_string()),
+                body_base64: None,
+                content_type: None,
+            };
+            h.on_request("r1", "a1", req, RunnerLinkKind::Relay);
+        }
+        for (turn, want) in [
+            ("in", crate::turn_git_credential::BOXED_CODE),
+            ("out", "unavailable"),
+            ("gone", crate::turn_git_credential::BOXED_CODE),
+        ] {
+            let mut req = tool("plain", "git.credential");
+            if let RunnerLinkRequest::McpRequest { turn_id, .. } = &mut req {
+                *turn_id = Some(turn.into());
+            }
+            assert_eq!(code_of(h.on_request("r1", "a1", req, wrapper)), want);
+        }
         // 회차 거절은 서버로 나가지 않는다.
         assert!(tr.0.lock().unwrap().is_empty());
     }

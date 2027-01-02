@@ -18,9 +18,11 @@ pub mod bg_complete;
 pub mod bg_write;
 pub mod db_retry;
 pub mod delegate_gate;
+pub mod device_list;
 pub mod disposal;
 pub mod grant_delegate;
 pub mod grant_writes;
+pub mod harness_pass_ask;
 pub mod image_downscale;
 pub mod inbox_poll;
 pub mod lifecycle;
@@ -52,6 +54,7 @@ pub mod route;
 pub mod search;
 pub mod settings;
 pub mod skill_propose;
+pub mod switch_change;
 pub mod switch_trial;
 pub mod thread_chain;
 pub mod thread_decision;
@@ -61,6 +64,7 @@ pub mod tools;
 pub mod ts_down;
 pub mod turn_cancel;
 pub mod turn_context;
+pub mod turn_credential;
 pub mod turn_wake;
 pub mod workitem;
 pub mod writes;
@@ -183,6 +187,14 @@ pub const TOOLS: &[ToolSpec] = &[
     // 지정된 에이전트의 설정 읽기·바꾸기. 스위치 `HARKROOM_SETTING_CHANGE` 가 켜졌을 때만 목록에 실린다([`settings`]).
     t("settings.get", R, false),
     t("settings.change", W, false),
+    // 자기 다음 턴의 연결 지정. 스위치 `HARKROOM_RUN_PICK` 이 켜졌을 때만 목록에 실린다([`turn_credential`]).
+    t(turn_credential::NAME, W, false),
+    // 돌 수 있는 기기 읽기. 스위치 `HARKROOM_DEVICE_PICK` 이 `on` 일 때만 목록에 실린다([`device_list`]).
+    t(device_list::NAME, R, false),
+    // 스위치를 바꾸는 사람 카드 청하기. 장치 `HARKROOM_SWITCH_CARD` 가 켜졌을 때만 목록에 실린다([`switch_change`]).
+    t(switch_change::NAME, W, false),
+    // 하네스 통과 기록을 적는 사람 카드 청하기. 장치 `HARKROOM_HARNESS_PASS` 가 켜졌을 때만 목록에 실린다([`harness_pass_ask`]).
+    t(harness_pass_ask::NAME, W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -278,6 +290,17 @@ mod tests {
             }
         }
         assert!(checked > 0);
+    }
+
+    /// 공통 판정기의 도구 표와 여기 [`TOOLS`] 가 같다. 도구를 더하거나 빼면 판정기 쪽 표도 고친다.
+    #[test]
+    fn the_judge_knows_every_tool() {
+        use harkroom_proto::judge::{ASKED_AS_WRAPPERS, HARKROOM_TOOLS};
+        let mut here: Vec<_> = TOOLS.iter().map(|t| t.name).collect();
+        let mut judge = [HARKROOM_TOOLS, ASKED_AS_WRAPPERS].concat();
+        here.sort_unstable();
+        judge.sort_unstable();
+        assert_eq!(here, judge);
     }
 
     #[test]

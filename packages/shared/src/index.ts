@@ -27,7 +27,7 @@ export interface AccountView {
   kind: 'human' | 'agent';
   isAdmin: boolean;
   /**
-   * 역할 — 누가 권한을 줄 수 있나만 정한다(스펙 2026-09-20 §6 (1)). `isAdmin` 은
+   * 역할 — 누가 권한을 줄 수 있나만 정한다. `isAdmin` 은
    * `role in owner|admin` 과 항상 같다(마이그레이션 055 의 check). 행위 자체는 역할이 아니라
    * grant·소유가 정한다.
    */
@@ -84,7 +84,7 @@ export interface AccountView {
 }
 
 /** harkroom 가 스키마·설정 차원에서 아는 harness 이름 전체. 실제 실행 가능 여부는 `RUNNABLE_HARNESSES` 를 본다. */
-export const AGENT_HARNESSES = ['claude-code', 'codex', 'gemini', 'opencode', 'kilo', 'pi', 'omp'] as const;
+export const AGENT_HARNESSES = ['claude-code', 'codex', 'gemini', 'opencode', 'kilo', 'pi', 'omp', 'grok'] as const;
 export type AgentHarness = (typeof AGENT_HARNESSES)[number];
 
 /**
@@ -94,7 +94,7 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
  * (design.md §4).
  *
  * **이 목록에 들어가는 기준은 하나다: 실물 CLI 로 첫 턴 + resume 왕복이 도는 것을 봤는가**
- * (`packages/agent/README.md` harness 절, spec §10 "수용" 층).
+ * (`packages/agent/README.md` harness 절).
  *
  * codex 는 2026-09-04 codex-cli 0.153.2 실물 검증에서 첫 exec → 같은 세션 id 의 resume 두 번,
  * 그리고 격리 CODEX_HOME 을 쓴 대화형 resume 까지 완주했다. 대화형 CLI 가
@@ -109,15 +109,18 @@ export type AgentHarness = (typeof AGENT_HARNESSES)[number];
  * omp(oh-my-pi 18.12.6, pi 포크)는 2026-10-24 공식 바이너리로 첫 턴 → 헤더 파일 + `--resume` 재개 →
  * `--tools` 읽기 전용 → 저장소 밖 빈 cwd(`--add-dir`)의 심은 설정 차단까지 쟀다(`packages/agent/src/adapters/omp.ts`).
  *
+ * grok(xAI grok CLI 2.0.31)은 2027-01-01 공식 바이너리와 가짜 모델로 첫 턴 → `-r` 재개 → 읽기 전용까지 쟀다. 실제 로그인과
+ * 모델 응답은 재지 않았다 — 그래서 `EXTRA_HARNESSES` 에 두고 기본으로 숨긴다.
+ *
  * gemini 는 `PRESETS.gemini === 'unsupported'` 로 구현 자체가 없다.
  */
-export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+export const RUNNABLE_HARNESSES = ['claude-code', 'codex', 'opencode', 'kilo', 'pi', 'omp', 'grok'] as const satisfies readonly AgentHarness[];
 
 /**
  * 러너가 돌릴 줄은 알지만 **지금은 안 쓰는** 하네스. 서버·오퍼레이터의 `HARKROOM_EXTRA_HARNESSES=on` 이 없으면 고를 수 없고
  * 러너도 띄우지 않는다(`crates/harkroom-accounts/src/extra.rs` 와 같은 목록). 서버가 켰는지는 `ServerVersion.extraHarnesses` 다.
  */
-export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp'] as const satisfies readonly AgentHarness[];
+export const EXTRA_HARNESSES = ['opencode', 'kilo', 'pi', 'omp', 'grok'] as const satisfies readonly AgentHarness[];
 
 /**
  * **이 하네스에 계정 풀 표면이 있는가.**
@@ -151,7 +154,7 @@ export const MENTION_PERMISSIONS = ['auto', 'readonly'] as const;
 export type MentionPermission = (typeof MENTION_PERMISSIONS)[number];
 
 /** UI 에서 등록·수정하는 에이전트의 정의. null 은 'harness 기본값 사용'이다. */
-/** 누가 이 에이전트를 깨울 수 있나(스펙 2026-09-20 §6). 좁히기는 자유, 넓히기는 일방통행으로 막힌다. */
+/** 누가 이 에이전트를 깨울 수 있나. 좁히기는 자유, 넓히기는 일방통행으로 막힌다. */
 export const INVOKE_SCOPES = ['owner', 'list', 'channel', 'community'] as const;
 export type InvokeScope = typeof INVOKE_SCOPES[number];
 /** 무슨 자격증명을 쥐나. `personal` ⟺ `invokeScope === 'owner'` (양방향 불변식). */
@@ -162,14 +165,14 @@ export interface AgentConfig {
   instructions: string;
   harness: AgentHarness;
   /**
-   * 누가 깨울 수 있나(스펙 2026-09-20 §6). `owner_account_id` 는 설정·터미널·배정의 소유이고,
+   * 누가 깨울 수 있나. `owner_account_id` 는 설정·터미널·배정의 소유이고,
    * 이것은 **호출**의 범위다 — 둘을 한 컬럼이 겸하던 것이 요구 4(내 에이전트는 실행 쪽에선
    * 사실이고 호출 쪽에선 아직 아니다)의 뿌리였다. 기본 `community` 가 현행 동작이다.
    */
   invokeScope: InvokeScope;
   /**
    * 무슨 자격증명을 쥐나. `personal` 이면 소유자만 부를 수 있어야 하고(불변식), 소유자 자신의
-   * 오퍼레이터에만 배정된다(§7 교차 불변식). 기본 `none`.
+   * 오퍼레이터에만 배정된다 — 남의 기기에 개인 자격증명이 가지 않게 서버와 오퍼레이터가 따로 확인한다. 기본 `none`.
    */
   credentialScope: CredentialScope;
   model: string | null;
@@ -222,10 +225,10 @@ export interface AgentConfig {
 }
 
 export interface AgentView extends AccountView, AgentConfig {
-  /** 어느 오퍼레이터가 이 에이전트를 돌리는가(스펙 2026-09-20 §3). null 은 미배정 — 첫 판의 기본값이다. */
+  /** 어느 오퍼레이터가 이 에이전트를 돌리는가. null 은 미배정 — 첫 판의 기본값이다. */
   assignment: AgentAssignmentView | null;
   /**
-   * 오퍼레이터가 마지막으로 배정을 **거절한** 사유(스펙 §7 재검사·§6 MCP 정의 부재). 러너가 뜨면
+   * 오퍼레이터가 마지막으로 배정을 **거절한** 사유(자격증명 범위 재검사·MCP 정의 부재). 러너가 뜨면
    * 지워진다. 서버 메모리의 사실이라 재시작하면 없다 — 없음과 null 을 가르지 않는다.
    */
   runnerRefusal?: { reason: string; at: string } | null;
@@ -272,7 +275,7 @@ export interface AgentView extends AccountView, AgentConfig {
    * 주의: `networkAccess` 를 켜면 그 턴의 명령이 같은 OS 계정이 읽을 수 있는 파일(토큰 포함)을 밖으로 보낼 수 있다.
    */
   codexSandbox?: { networkAccess: boolean; writableRoots: string[] } | null;
-  /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합(스펙 §6). 정의는 오퍼레이터 머신에 있다. */
+  /** 이 에이전트에 붙는 MCP 서버 **이름**들 — `mcp_server` 레지스트리의 부분집합. 정의는 오퍼레이터 머신에 있다. */
   mcpServers: string[];
   /**
    * 하네스 집합(migration 244 `agent_harness`) — 첫 칸이 기본 하네스(`harness`), 뒤가 더 돌릴 수 있는 하네스. 목록
@@ -287,7 +290,7 @@ export interface AgentView extends AccountView, AgentConfig {
   runnerDevices?: { operatorId: string; version: string }[];
 }
 
-/** MCP 레지스트리 한 줄(스펙 2026-09-20 §6). 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */
+/** MCP 레지스트리 한 줄. 이름과 자격증명 종류뿐이다 — 정의·토큰은 여기 없다. */
 export interface McpServerRow {
   name: string;
   credentialKind: 'community' | 'personal';
@@ -1645,7 +1648,14 @@ export const ASK_TEXT_MAX_CHARS = 2000;
 export function askTakesText(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return meta.permissionRequest === undefined && meta.permissionMirror === undefined
-    && meta.mergeDenial === undefined && meta.chainBackstop === undefined;
+    && meta.mergeDenial === undefined && meta.chainBackstop === undefined && meta.deviceWaitCard === undefined;
+}
+
+/**
+ * 고르지 않고 닫을 수 있는 카드인가 — 꺼진 기기를 기다리는 일의 물음(`deviceWaitCard`)은 서버가 닫기를 받지 않는다(「그만두기」가 선택지에 있다).
+ */
+export function askClosable(meta: Record<string, unknown> | null | undefined): boolean {
+  return meta?.deviceWaitCard === undefined;
 }
 
 /**
@@ -1677,8 +1687,40 @@ export interface WakeMeta {
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
+   *
+   * `deviceWait`·`deviceMove`·`notLinked`: 고른 기기를 기다리거나 옮겨 가는 줄의 표지(서버만 쓴다). 읽을 때는 `readDeviceWait`·
+   * `readNotLinked` 을 지난다. 기기 이름은 여기 없다 — 모두에게 가는 값이라 주인만 따로 읽는다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+  wake: { deviceWait?: DeviceWaitMark; deviceMove?: Record<string, unknown>; notLinked?: { reason?: string }; wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+}
+
+/** 고른 기기가 켜지기를 기다리는 줄의 표지(`meta.wake.deviceWait`). `moved` = 주인이 다른 기기에서 시작했다, `ended` = 시작하지 않은 까닭. */
+export interface DeviceWaitMark { callId?: string; rootWorkId?: string | null; moved?: boolean; ended?: string }
+
+/** 기다림의 지금 모습. `wakeAt` 은 다음에 묻는 날이라 여기서 읽지 않는다. */
+export type DeviceWaitPhase = 'waiting' | 'started' | 'moved' | 'stopped' | 'ended';
+
+export function readDeviceWait(wake: WakeMeta['wake'] | null | undefined): { phase: DeviceWaitPhase; mark: DeviceWaitMark } | null {
+  const mark = wake?.deviceWait;
+  if (!wake || !mark || typeof mark !== 'object') return null;
+  if (typeof wake.firedAt === 'string') return { phase: mark.moved === true ? 'moved' : 'started', mark };
+  if (mark.ended === 'stopped') return { phase: 'stopped', mark };
+  if (typeof mark.ended === 'string' || typeof wake.canceledAt === 'string') return { phase: 'ended', mark };
+  return { phase: 'waiting', mark };
+}
+
+/** 시작하지 않기로 한 줄의 표지(`meta.deviceWaitEnded`). 모양이 틀리면 `null` 이고 그때 화면은 서버 본문을 그린다. */
+export function readDeviceWaitEnded(m: Pick<MessageRow, 'kind' | 'meta'>): { callId: string; why: string } | null {
+  const e = (m.meta as Record<string, unknown> | undefined)?.deviceWaitEnded as { callId?: unknown; why?: unknown } | undefined;
+  if (m.kind !== 'system' || !e || typeof e !== 'object' || typeof e.callId !== 'string') return null;
+  return { callId: e.callId, why: typeof e.why === 'string' ? e.why : '' };
+}
+
+/** 오래 기다린 일을 주인에게 묻는 카드의 표지(`meta.deviceWaitCard`). */
+export function readDeviceWaitCard(meta: Record<string, unknown> | null | undefined): { lineId: string; callId: string; days: number } | null {
+  const c = meta?.deviceWaitCard as { lineId?: unknown; callId?: unknown; days?: unknown } | undefined;
+  if (!c || typeof c !== 'object' || typeof c.lineId !== 'string' || typeof c.callId !== 'string' || typeof c.days !== 'number') return null;
+  return { lineId: c.lineId, callId: c.callId, days: c.days };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -1931,6 +1973,12 @@ export interface FailureMeta {
      */
     modelMismatch?: { connection: string; model?: string; from: 'key' | 'thread' | 'agent' | 'missing'; holdsTier?: true };
     /**
+     * 턴에 지정한 연결을 못 써서 턴을 시작하지 않았다(서버가 적는다). 앱은 실패 카드 대신 한 줄로 그린다.
+     * `name` 은 연결 이름(지워졌으면 null), `miss` 는 못 쓴 까닭의 꼬리표(모르면 null).
+     * `required: false` 는 「꼭 이 연결로」 표시가 없던 지정이다(있었으면 칸이 없다).
+     */
+    turnPick?: { name: string | null; miss: string | null; required?: false };
+    /**
      * `account_gate` 의 **차례 주인** — 그 턴을 띄운 멘션을 쓴 사람(계정 id). 서버가 정한다:
      * 그 멘션이 이 에이전트를 실제로 깨웠고(inbox) 작성자가 사람일 때만 싣는다. 못 정하면 없다
      * (그래도 🙋 다 — 누구 차례인지 모를 뿐 사람이 풀어야 하는 것은 같다).
@@ -2029,7 +2077,7 @@ export const REPORT_MAX_NEXT = 4;
  * **모르는 `meta` 는 평문으로 흘린다.**
  *
  * `checks` 가 비면 `null` 이다: 형식을 안 지킨 보고는 **조용히 사라져** 본문만 남는다.
- * 계획서가 "형식을 안 지키면 조용히 사라지는 설계가 필수"라고 적은 그 자리다.
+ * 빈 상자만 남으면 화면이 요약 품질에 끌려다니기 때문이다.
  */
 export function readReportMeta(
   meta: Record<string, unknown> | null | undefined,
@@ -2805,7 +2853,7 @@ export interface DmView {
    * 이 DM 에서 **마지막으로 말이 오간 시각**. 삭제된 메시지는 세지 않고, 말이 하나도 없으면
    * `null` 이다.
    *
-   * 정본 문서 `docs/desktop-rail.html` 2단계가 요구한 **"최근순 한 목록"** 의 근거다.
+   * 레일 개편 2단계가 요구한 **"최근순 한 목록"** 의 근거다.
    * 문서: *"`DIRECT MESSAGES` 와 `AGENTS` 두 묶음을 최근순 한 목록으로."* 그 정렬 근거가
    * 화면에 없었다 — `DmView` 는 `{ id, memberIds }` 뿐이었고 서버는 `order by
    * c.created_at`(**만들어진** 순서)을 줬다.
@@ -3492,7 +3540,7 @@ export type WsServerEvent =
   | { type: 'agent_team.changed'; teamId: string; audience: 'all' | string[] }
   // 담기/해제/상태 변경(#219). 본인의 소켓에만 온다.
   | { type: 'saved.changed'; messageId: string; state: 'open' | 'done' | null; accountId: string }
-  /** 오퍼레이터가 등록·폐기·접속·단절됐다(스펙 2026-09-20 §4). 목록을 다시 읽으라는 신호다. */
+  /** 오퍼레이터가 등록·폐기·접속·단절됐다. 목록을 다시 읽으라는 신호다. */
   | { type: 'operator.changed'; operatorId: string; audience: 'all' | string[] }
   /**
    * 내 기기의 구독 사용량이나 「사용량 올리기」가 바뀌었다. **신호뿐이다** — 값과 이름은 싣지 않고 기기 주인에게만 간다.
@@ -3504,9 +3552,9 @@ export type WsServerEvent =
   /** 새로고침이 시작됐다(`asked`·`offline`)거나 기기 하나의 새로고침이 바뀌었다(`state`). 화면은 다시 부르기만 하면 된다. */
   | { type: 'usage.changed'; operatorId?: undefined; refresh: { n: number; asked: string[]; offline: string[] }; audience: string[] }
   | { type: 'usage.changed'; operatorId: string; refresh: { n: number; state: string }; audience: string[] }
-  /** 에이전트의 배정이 바뀌었다(§3). 화면은 그 에이전트 하나만 다시 읽는다. */
+  /** 에이전트의 배정이 바뀌었다. 화면은 그 에이전트 하나만 다시 읽는다. */
   | { type: 'agent_assignment.changed'; agentId: string; audience: 'all' }
-  /** grant 나 역할이 바뀌었다(§6). 그 계정의 화면 게이트가 다시 서야 한다. */
+  /** grant 나 역할이 바뀌었다. 그 계정의 화면 게이트가 다시 서야 한다. */
   | { type: 'grant.changed'; accountId: string; audience: 'all' | string[] }
   /**
    * 링크 미리보기가 준비됐다(#215). 가져오기는 비동기라 메시지가 먼저 뜨고 카드가 뒤에
@@ -3724,9 +3772,9 @@ export function skillGroupOf(skill: WorkspaceSkillView): SkillGroupId {
 }
 
 /**
- * ── Phase 2 attach: 러너 PTY ↔ 서버 ↔ 데스크탑 xterm 릴레이 (스펙 §5) ──
+ * ── Phase 2 attach: 러너 PTY ↔ 서버 ↔ 데스크탑 xterm 릴레이 ──
  *
- * 이 절의 타입이 **불투명 우체국**(스펙 §2)의 계약이다. 바이트는 항상 `data: string`
+ * 이 절의 타입이 **불투명 우체국**(서버는 내용을 열지 않고 나르기만 한다)의 계약이다. 바이트는 항상 `data: string`
  * (base64) 로만 오간다 — 서버는 봉투(JSON)를 열어 `sessionId` 만 읽고 `data` 는
  * **절대 디코드하지 않는다.** 디코드하면 잘린 UTF-8 이 U+FFFD 로 치환되고 ANSI
  * 이스케이프가 깨져 xterm 이 화면을 재구성하지 못한다(`packages/agent/src/pty.ts`
@@ -3889,6 +3937,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 고른 기기가 켜지기를 기다리는 줄. 그때 `wakeAt` 은 시작하는 때가 아니라 주인에게 묻는 날이다. */
+  deviceWait?: boolean;
   /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
   threadTitle?: { agent: string | null; manual: string | null } | null;
 }
@@ -3938,7 +3988,7 @@ export interface AgentTurnRequester {
 export type AgentSessionState = 'running' | 'ended' | 'runner-offline';
 
 /**
- * 러너가 다룰 줄 아는 개입 능력(#346, 스펙 §5-2 결정 2). `announce` 에 실려 서버가
+ * 러너가 다룰 줄 아는 개입 능력(#346). `announce` 에 실려 서버가
  * 구/신 러너를 가른다:
  * - `'input'` 이 없으면 서버는 그 러너로 `input` 을 포워딩하지 않고 뷰어에 `writer:false`
  *   만 내린다 — 구 러너에서 타이핑이 "고장"이 아니라 "안 열림"으로 보이게.
@@ -3970,7 +4020,7 @@ export type RelayRunnerFrame =
   /** ring buffer 재생(서버의 `replay.request` 에 대한 답). 빈 버퍼도 빈 문자열로 답한다. */
   | { type: 'replay'; sessionId: string; data: string }
   /**
-   * `interactive.open` 에 대한 응답(#337, 스펙 §5-2 결정 4). `created` 가 false 면 이미
+   * `interactive.open` 에 대한 응답(#337). `created` 가 false 면 이미
    * 돌고 있던 턴(멘션이든 인터랙티브든)의 세션을 그대로 준 것이다 — 서버는 이 sessionId 로
    * attach 티켓을 발급한다. 같은 소켓의 `session.started` 가 항상 이 프레임보다 먼저
    * 도착하므로(순서 보장), 서버가 이 응답을 받는 시점에 세션 조회는 성립한다.
@@ -4052,7 +4102,7 @@ export type RelayServerFrame =
   | { type: 'resize'; sessionId: string; cols: number; rows: number }
   /**
    * 이 세션을 보는 뷰어 수의 변동(#337). 러너의 인터랙티브 고아 회수가 읽는다 —
-   * exit 없이 viewer 가 0 이 되면 유예 뒤 SIGTERM(스펙 §5-2 결정 5). 패널 닫힘·소켓
+   * exit 없이 viewer 가 0 이 되면 유예 뒤 SIGTERM. 패널 닫힘·소켓
    * 단절·앱 강제종료가 서버 관점에서 전부 이 하나("viewer 소멸")로 수렴하므로, 명시적
    * 종료 프레임은 두지 않는다.
    */
@@ -4072,7 +4122,7 @@ export type RelayServerFrame =
    */
   | { type: 'local.view'; sessionId: string; viewKey: string; granted: boolean }
   /**
-   * 사람이 스스로 터미널을 연다(#337, 스펙 §5-2 결정 4). 세션이 아니라 **스레드**를
+   * 사람이 스스로 터미널을 연다(#337). 세션이 아니라 **스레드**를
    * 가리킨다 — 세션이 아직 없을 수 있고, 없으면 러너가 만든다. `requestId` 로
    * `interactive.opened`/`interactive.error` 와 상관된다. `openedByHandle` 은 조종 중
    * 유예 통지("지금 {handle} 이 직접 조종 중")의 재료다.
@@ -4099,7 +4149,7 @@ export type AttachServerFrame =
   | { type: 'output'; data: string }
   | { type: 'status'; state: AgentSessionState }
   /**
-   * 이 뷰어가 지금 **writer 인가**(스펙 §5-2 결정 2). attach 인가(붙어도 되는가)는 여전히
+   * 이 뷰어가 지금 **writer 인가**. attach 인가(붙어도 되는가)는 여전히
    * 티켓이 운반하지만, 쓰기 **차례**는 서버 허브가 산다: **마지막으로 attach 한 뷰어가
    * writer** 이고 나머지는 읽기 전용이다 — 소유자와 admin 이 동시에 붙어도 바이트가 섞이는
    * 상태 자체가 생기지 않는다(잠금 장치 대신 이 규칙 하나다). 새 뷰어가 붙으면 이전
@@ -4152,7 +4202,7 @@ export type AttachServerFrame =
  * 실제로 그랬다 — 원인이 무엇이든 "다른 창이 입력 중"이라고 적혀서, 아무도 안 붙은 멘션
  * 턴에서 없는 사람을 만들어 냈다.
  *
- * - `'other-writer'` — 더 최근에 붙은 창이 차례를 가져갔다(스펙 §5-2 결정 2).
+ * - `'other-writer'` — 더 최근에 붙은 창이 차례를 가져갔다.
  * - `'observe-only'` — 이 턴의 stdin 이 프롬프트 파일이라 PTY 로 넣은 입력이 자식에게
  *   닿지 않는다(#369, `AgentSessionView.acceptsInput`). 진행 중인 멘션 턴이 여기다.
  * - `'runner-outdated'` — 러너가 `input` 능력을 선언하지 않았거나 붙어 있지 않다(#346).
@@ -4165,8 +4215,7 @@ export type WriterDeniedReason = 'other-writer' | 'observe-only' | 'runner-outda
 /**
  * 뷰어 → 서버 프레임(#315). 사람이 그 터미널에 친 바이트다.
  *
- * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(위 `AttachServerFrame`, 스펙 §5-2
- * 결정 2). attach 인가는 소유자·admin 으로 좁혀져 있고(티켓 발급 시 `checkOwnerOrAdmin`),
+ * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(위 `AttachServerFrame`). attach 인가는 소유자·admin 으로 좁혀져 있고(티켓 발급 시 `checkOwnerOrAdmin`),
  * 그 안에서 누가 지금 치는가는 "마지막 attach 가 writer" 규칙 하나다 — writer 가 아닌
  * 뷰어의 input 은 서버가 조용히 버린다(화면이 아니라 서버가 진짜 게이트다).
  *
@@ -4179,7 +4228,7 @@ export type AttachClientFrame =
    * 이 뷰어의 패널 크기(#335). PTY 가 이 크기가 된다.
    *
    * **writer 의 폭이 정답이다**(#335 의 "소유자의 폭"이 writer 규칙(#346) 위에서 갱신된
-   * 표현이다 — 스펙 §5: "resize 는 writer 를 따른다"). 근거는 그대로 하나다 — **읽기
+   * 표현이다: "resize 는 writer 를 따른다"). 근거는 그대로 하나다 — **읽기
    * 전용은 아무것도 바꾸지 않는다.** 붙은 사람 중 가장 좁은 폭에 맞추면 읽기 전용 창을
    * 줄이는 것만으로 writer 의 작업 환경이 좁아지고, 그러면 그 창은 더 이상 읽기 전용이
    * 아니다. 러너 하나에 크기 하나이고, 그 하나를 정하는 주체는 지금의 writer 다.
@@ -4551,6 +4600,8 @@ export function harnessBinaryName(harness: string | undefined | null): string | 
       return 'pi';
     case 'omp':
       return 'omp';
+    case 'grok':
+      return 'grok';
     // `gemini` 는 `RUNNABLE_HARNESSES` 에 없어 러너가 실행하지 않는다(`PRESETS.gemini
     // === 'unsupported'`). 실행하지 않는 것의 실행 파일 이름을 말할 이유가 없다.
     default:
@@ -4587,6 +4638,10 @@ export function harnessFallbackBinDirs(harness: string | undefined | null): stri
     // omp 설치 스크립트의 기본 자리는 `~/.local/bin` 이다(`PI_INSTALL_DIR` 로 바꿀 수 있다, 2026-10-25 확인).
     case 'omp':
       return ['.local/bin'];
+    // grok 공식 설치 스크립트는 `~/.grok/bin` 에 놓는다(2027-01-01 확인). 하크룸이 받은 것은 `~/.harkroom-agent/tools/grok/bin` 이고
+    // 그것만 PATH **앞에** 붙는다(옛 1.x 보다 먼저) — 뒤에 붙는 자리를 적는 이 표에는 넣지 않는다.
+    case 'grok':
+      return ['.grok/bin'];
     // claude·codex 는 npm 전역이라 이미 PATH 에 있다 — 지어내지 않는다.
     default:
       return [];
@@ -4640,6 +4695,8 @@ export function installHint(binary: string | undefined | null): string | null {
       return 'pi 코딩 에이전트를 설치하면 함께 깔린다: https://github.com/earendil-works/pi';
     case 'omp':
       return 'oh-my-pi 18.12.6 을 설치하라(러너는 그 판만 받는다): https://github.com/can1357/oh-my-pi/releases/tag/v18.12.6';
+    case 'grok':
+      return '설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다. 러너는 2.0.31 만 받는다';
     case 'node':
       // 사이드카가 셔뱅(`#!/usr/bin/env node`)이라 **`node` 가 없으면 러너 자체가 안 뜬다.**
       // harkroom 가 동봉하지 않는 것 셋 중 하나다.
@@ -4650,7 +4707,7 @@ export function installHint(binary: string | undefined | null): string | null {
 }
 
 /**
- * 협업 탭이 읽는 것(`GET /collab/proposals`, `docs/hub-seat.md` 0단계).
+ * 협업 탭이 읽는 것(`GET /collab/proposals`).
  *
  * **정본은 서버의 `avcs/proposals.ts` 다** — 이 선언은 그 값이 wire 를 건너온 모양이고,
  * 라우트가 자기 응답을 이 타입으로 못박아(`collabRoutes.ts`) 둘이 갈라지면 빌드가 깨진다.
@@ -4798,7 +4855,7 @@ export interface MeView extends AccountView {
 }
 
 /**
- * 오퍼레이터 — 사람의 기기(스펙 2026-09-20 §3). 서버에 outbound WS 로 붙어 능력을 등록하고
+ * 오퍼레이터 — 사람의 기기. 서버에 outbound WS 로 붙어 능력을 등록하고
  * 배정을 받아 러너를 띄우는 프로세스다. 계정이 아니라 계정에 속한다.
  */
 export interface OperatorView {
@@ -4874,6 +4931,10 @@ export interface OperatorStatus {
    * 도는 턴은 어느 이유로도 끊기지 않는다.
    */
   waitReasons?: OperatorWaitReason[];
+  /**
+   * 최근 24시간 안에 샌드박스 안의 턴과 밖의 턴이 모두 시작된 기기인가. null = 기기가 알아내지 못했다, **없음** = 이 칸을 안 싣는 옛 오퍼레이터.
+   */
+  mixedTurns?: boolean | null;
   /** 에이전트별 러너가 돌리는 턴 수. */
   runners?: { agentId: string; turns: number }[];
   credentials?: { kind: 'claude' | 'codex' | 'mcp' | 'gh'; name: string; state: OperatorCredentialState; agentIds: string[] }[];
@@ -4935,7 +4996,7 @@ export interface HarnessModel {
   efforts?: string[];
 }
 
-/** 에이전트 → 오퍼레이터 배정(§3). 에이전트당 하나. */
+/** 에이전트 → 오퍼레이터 배정. 에이전트당 하나. */
 export interface AgentAssignmentView {
   agentId: string;
   operatorId: string;

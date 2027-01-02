@@ -36,7 +36,9 @@ import 'stall_choice.dart';
 const _serverOrigins = ['server_choice', 'server_grant'];
 
 /// 서버 그림에는 저장소·위치와 도구 카드에 7일이 없는 까닭을 적을 칸이 없다 — 그 값이 실린 카드는 앱의 카드가 그린다.
+/// 허락 줄([AskBundleItem.link])이 든 묶음도 그렇다: 묶음 그림은 줄의 물음만 실어 무엇을 허락하는지·단추·까닭이 없다.
 bool _needsAppCard(Map<String, Object?> meta) {
+  if (AskBundleMeta.read(meta)?.items.any((i) => i.link) ?? false) return true;
   final perm = PermissionCardInfo.read(meta);
   return perm != null && (perm.place != null || perm.toolNoWeek != null);
 }
@@ -656,7 +658,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
   /// 물음(`agent-prompt`)까지 서버가 쓴 카드(멈춤·막힘) — 한국어 고정이라 앱 언어로 바꾼다.
   bool get _serverPrompt =>
       widget.origin == 'server_choice' &&
-      (LoopStall.read(widget.message.meta) != null || StuckCard.read(widget.message.meta) != null);
+      (LoopStall.read(widget.message.meta) != null || StuckCard.read(widget.message.meta) != null || _deviceCard);
+
+  bool get _deviceCard => widget.message.meta['deviceWaitCard'] is Map;
 
   /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
   /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
@@ -934,7 +938,7 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
           grant && isMergeCard(widget.message.meta)
               ? mergeReasonText(text, widget.message.meta, t)
               : id == 'agent-prompt' && _serverPrompt
-                  ? t.loopStallPrompt
+                  ? (_deviceCard ? t.deviceCardPrompt : t.loopStallPrompt)
                   : text,
           key: Key('card-text-$id'),
           style: TextStyle(
@@ -1182,6 +1186,14 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
             key: Key('card-grant-$g'), outline: !router.grantIsPrimary(g, mandateDown: _mandateDown || _noStanding), chosen: chosen);
       case 'AccountSelect':
         if (router.onceAgentId == null || !_mayGrant(router, 'approve_once')) return const SizedBox.shrink();
+        // 계정은 책임자만 고른다 — 서버가 목록을 책임자에게만 준다. 다른 사람에게는 줄 카드처럼 누가 고르는지만 적는다.
+        final app = context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+        final ownerId = cardOwnerIdOf(widget.message.meta);
+        if (!(_decision.check?.asOwner ?? (app == null || (ownerId != null && ownerId == app.me?.id)))) {
+          return _closed
+              ? const SizedBox.shrink()
+              : Text(t.permOnceOperatorPicks, key: Key('card-account-operator-$id'), style: TextStyle(color: k.fgMuted));
+        }
         final accounts = _accounts;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

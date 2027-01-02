@@ -5,14 +5,14 @@ mod common;
 use axum::Router;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::Method;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use harkroom_server::auth::{Account, Auth, Operator, Via};
 use harkroom_server::core::ask::{AskState, answer};
 use harkroom_server::core::msg_post::PostState;
 use harkroom_server::core::turn_lease::{Issue, Issued, issue};
 use harkroom_server::core::{
-    agent_secret_reveal, api_checks, api_results, decide_routes, owner_ask, principal_shadow,
-    secret_writes, switches,
+    agent_secret_reveal, api_checks, api_results, connectors_upsert, decide_routes, owner_ask,
+    principal_shadow, secret_writes, switches,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -577,7 +577,7 @@ async fn setup_with(limited: bool) -> Option<Env> {
         allow: true,
         card: Some(post_state.clone()),
         bump: true,
-        secret: None,
+        secret: api_checks::load_secret_opener(&pool).await.unwrap(),
     });
     let results = Arc::new(api_results::ApiResultsState {
         post: post_state.clone(),
@@ -588,6 +588,10 @@ async fn setup_with(limited: bool) -> Option<Env> {
             .unwrap()
             .with_post(post_state),
     );
+    let connectors = Arc::new(connectors_upsert::ConnectorsUpsertState {
+        write: pool.clone(),
+        trust: trust.clone(),
+    });
     let writes = Arc::new(
         secret_writes::load_state(pool.clone(), pool.clone(), trust)
             .await
@@ -644,6 +648,12 @@ async fn setup_with(limited: bool) -> Option<Env> {
             Router::new()
                 .route("/secrets", post(secret_writes::create))
                 .with_state(writes),
+        )
+        .merge(
+            Router::new()
+                .route("/connectors", post(connectors_upsert::create))
+                .route("/connectors/{id}", patch(connectors_upsert::patch))
+                .with_state(connectors),
         )
         .layer(axum::middleware::from_fn(
             move |req: Request, next: axum::middleware::Next| {
@@ -1414,4 +1424,89 @@ async fn a_mirror_of_the_owner_card_shows_no_details() {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["prompt"], want);
     }
+}
+
+/// 「AI 연결」에서 넣은 키는 API 연결에 쓰지 않는다 — 만들기·고치기·호출 모두. 일반 비밀은 그대로다.
+#[tokio::test]
+async fn entered_keys_stay_out_of_connectors() {
+    let Some(e) = setup().await else { return };
+    let id_of = "select id::text from secret where name = $1";
+    let plain = one(&e.pool, id_of, &[SECRET]).await;
+    e.add_secret("entered-key").await;
+    let entered = one(&e.pool, id_of, &["entered-key"]).await;
+    run(
+        &e.pool,
+        "update secret set exec_entered = true where id = $1::uuid",
+        &[&entered],
+    )
+    .await;
+    let send = |method: Method, path: String, body: Value| {
+        let e = &e;
+        async move {
+            let (s, b) = e.call(&e.owner, method, &path, body).await;
+            (
+                s,
+                b["error"]["code"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+    };
+    let refused = (400, "exec_entered".to_owned());
+    let make = |name: &str, secret: &str| json!({"name": name, "baseUrl": "https://api.example.com", "authKind": "bearer", "secretId": secret, "methods": ["GET"]});
+    let r = send(Method::POST, "/connectors".into(), make("made-a", &entered)).await;
+    assert_eq!(r, refused);
+    let none = one(
+        &e.pool,
+        "select count(*)::text from api_connector where name = 'made-a'",
+        &[],
+    )
+    .await;
+    assert_eq!(none, "0");
+    let r = send(Method::POST, "/connectors".into(), make("made-b", &plain)).await;
+    assert_eq!(r, (201, String::new()));
+
+    // 고치기 — 새로 가리키는 것도, 이미 가리키는 연결의 다른 칸도 안 된다. 다른 비밀로 바꾸는 것은 된다.
+    let conn = one(
+        &e.pool,
+        "select id::text from api_connector where name = $1",
+        &[CONN],
+    )
+    .await;
+    let path = format!("/connectors/{conn}");
+    let bearer = |secret: &str| json!({"authKind": "bearer", "secretId": secret});
+    let r = send(Method::PATCH, path.clone(), bearer(&entered)).await;
+    assert_eq!(r, refused);
+    let kept = "select auth_kind from api_connector where id = $1::uuid";
+    assert_eq!(one(&e.pool, kept, &[&conn]).await, "none");
+    run(
+        &e.pool,
+        "update api_connector set auth_kind = 'bearer', secret_id = $2::uuid where id = $1::uuid",
+        &[&conn, &entered],
+    )
+    .await;
+    let moved = json!({"baseUrl": "https://other.example.com"});
+    let r = send(Method::PATCH, path.clone(), moved).await;
+    assert_eq!(r, refused);
+
+    // 호출 — 값을 열지 않고 접근 기록에 거절이 남는다.
+    let t = e.root().await;
+    let l = e.lease(&t, &e.owner, "{}").await;
+    assert_eq!(
+        e.api(&l, "GET", "/v1/x").await,
+        (403, "exec_entered".to_owned())
+    );
+    let logged = "select string_agg(result || ':' || reason, ',') from secret_access_log where secret_id = $1::uuid";
+    assert_eq!(
+        one(&e.pool, logged, &[&entered]).await,
+        "denied:exec_entered"
+    );
+
+    let r = send(Method::PATCH, path, bearer(&plain)).await;
+    assert_eq!(r, (200, String::new()));
+    run(
+        &e.pool,
+        "update account_grant set suspended_at = null, suspend_reason = null where scope = 'connector:' || $1",
+        &[&conn],
+    )
+    .await;
+    assert_eq!(e.api(&l, "GET", "/v1/x").await, (200, String::new()));
 }

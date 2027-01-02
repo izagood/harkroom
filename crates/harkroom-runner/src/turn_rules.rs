@@ -110,6 +110,8 @@ pub const POST_TOOLS: &[&str] = &[
 /// - `Workflow`: auto 모드에서도 매번 사용자 확인을 묻는다(사용자가 명시로 고른 때만 쓰는 도구) — 무인 턴에서는
 ///   그 확인이 gate 로 잡혀 사람이 답할 때까지 턴이 선다. 병렬 일은 `Agent` 로 한다.
 pub const MENTION_DENY_TOOLS: &[&str] = &["AskUserQuestion", "Workflow"];
+/// 샌드박스 턴에서 더 빼는 내장 도구. 하네스의 git 이 읽기 전용이라 worktree 를 만들지 못한다.
+pub const BOXED_DENY_TOOLS: &[&str] = &["EnterWorktree"];
 
 pub const MERGE_DENY_RULES: &[&str] = &[
     "Bash(gh pr merge:*)",
@@ -190,7 +192,7 @@ impl std::error::Error for TurnRulesError {}
 
 /// hook 명령에 넣을 오퍼레이터 경로 — 큰따옴표로 감싼다(TS `JSON.stringify` 와 같은 글자). 큰따옴표 안에서도 셸이 푸는
 /// `$`·백틱·`"`·`\` 와 제어 문자(개행 포함)는 거절한다.
-fn quoted_operator(operator_bin: &str) -> Result<String, TurnRulesError> {
+pub(crate) fn quoted_operator(operator_bin: &str) -> Result<String, TurnRulesError> {
     if operator_bin.is_empty()
         || operator_bin
             .chars()
@@ -205,10 +207,23 @@ fn hook_entry(matcher: &str, command: String) -> Value {
     json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command, "timeout": 15 }] })
 }
 
-/// `commandHookSettings` — 「정확한 명령」 PreToolUse hook(Bash 에만).
+/// 막는 판정의 hook — 시한을 넘기거나 뜨지 못해도 그 도구를 막는다. `onFailure` 는 Claude Code 2.1.295 부터 읽는다.
+fn blocking_hook_entry(matcher: &str, command: String) -> Value {
+    let mut entry = hook_entry(matcher, command);
+    entry["hooks"][0]["onFailure"] = json!("block");
+    entry
+}
+
+/// 판정 hook 하나를 담은 `--settings`. 이 값은 작업 폴더·계정 설정의 같은 키를 이긴다.
+fn judge_settings(entry: Value) -> String {
+    json!({ "disableAllHooks": false, "hooks": { "PreToolUse": [entry] } }).to_string()
+}
+
+/// `commandHookSettings` — 「정확한 명령」 PreToolUse hook(Bash 에만). 허락만 더하는 hook 이라, 답하지 못하면 하네스의 평소
+/// 규칙으로 간다.
 pub fn command_hook_settings(operator_bin: &str) -> Result<String, TurnRulesError> {
     let command = format!("{} hook pretool", quoted_operator(operator_bin)?);
-    Ok(json!({ "hooks": { "PreToolUse": [hook_entry("Bash", command)] } }).to_string())
+    Ok(judge_settings(hook_entry("Bash", command)))
 }
 
 /// 앞부분만 승인한 셸 규칙(`Bash(…:*)`)이 있으면, 그것이 비밀 읽기까지 열지 않게 하는 PreToolUse hook. 하네스에서는 hook 의 거절이
@@ -233,9 +248,10 @@ pub fn secret_hook_settings<S: AsRef<str>>(
         encode_lane_hook_rules(&shell),
         if exact { " --exact" } else { "" }
     );
-    Ok(Some(
-        json!({ "hooks": { "PreToolUse": [hook_entry(LOOK_MATCHER, command)] } }).to_string(),
-    ))
+    Ok(Some(judge_settings(blocking_hook_entry(
+        LOOK_MATCHER,
+        command,
+    ))))
 }
 
 /// 되돌리기 어려운 명령의 hook 이 하는 일.
@@ -269,8 +285,8 @@ pub fn with_look_hook(
     let bin = quoted_operator(operator_bin)?;
     pre.push(match mode {
         LookHook::Record => json!({ "matcher": LOOK_MATCHER, "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
-        // 하네스가 시한으로 끊으면 막지 않고 넘어간다 — hook 은 그보다 먼저(10초) 스스로 막고 끝난다.
-        LookHook::Guard(checked) => hook_entry(
+        // hook 은 하네스의 시한보다 먼저(10초) 스스로 막고 끝난다.
+        LookHook::Guard(checked) => blocking_hook_entry(
             if checked.agents {
                 GUARD_MATCHER
             } else {
@@ -306,7 +322,7 @@ pub fn lane_hook_settings<S: AsRef<str>>(
         quoted_operator(operator_bin)?,
         encode_lane_hook_rules(allow_rules)
     );
-    Ok(json!({ "hooks": { "PreToolUse": [hook_entry("*", command)] } }).to_string())
+    Ok(judge_settings(blocking_hook_entry("*", command)))
 }
 
 /// `postToolHookEntry` — 턴 도중 새 글 hook. 음수는 0(TS: 안전 정수 아니면 0).
@@ -428,9 +444,41 @@ fn with_plan_plugin_off(settings: Option<&str>) -> Result<String, TurnRulesError
     Ok(Value::Object(base).to_string())
 }
 
-/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다.
-pub fn plan_plugin_off_args() -> Vec<String> {
-    let off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+/// `--settings` 의 `env.PATH`. 계정 설정의 같은 칸을 이긴다.
+pub fn with_path(mut args: Vec<String>, path: Option<&str>) -> Result<Vec<String>, TurnRulesError> {
+    let Some(path) = path else {
+        return Ok(args);
+    };
+    let at = match args.iter().rposition(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => i + 1,
+        _ => {
+            args.extend(["--settings".to_string(), "{}".into()]);
+            args.len() - 1
+        }
+    };
+    let mut base = parse_object(Some(&args[at]))?;
+    let mut env = match base.get("env") {
+        Some(Value::Object(e)) => e.clone(),
+        _ => Map::new(),
+    };
+    env.insert("PATH".into(), path.into());
+    base.insert("env".into(), Value::Object(env));
+    args[at] = Value::Object(base).to_string();
+    Ok(args)
+}
+
+/// 내장 계획 플러그인만 끄는 `--settings` 한 벌 — 원 턴의 설정을 버리는 길(리뷰 포크·백그라운드 회차)이 쓴다. 원 턴이 정한
+/// PATH([`with_path`])는 그대로 잇는다.
+pub fn plan_plugin_off_args(turn_args: &[String]) -> Vec<String> {
+    let mut off = json!({ "enabledPlugins": { PLAN_PLUGIN_ID: false } });
+    let path = turn_args
+        .iter()
+        .rposition(|a| a == "--settings")
+        .and_then(|i| serde_json::from_str::<Value>(turn_args.get(i + 1)?).ok())
+        .and_then(|v| v.pointer("/env/PATH").cloned());
+    if let Some(p) = path {
+        off["env"] = json!({ "PATH": p });
+    }
     vec!["--settings".into(), off.to_string()]
 }
 
@@ -441,7 +489,7 @@ pub fn turn_off_plan_plugin(mut args: Vec<String>) -> Result<Vec<String>, TurnRu
         Some(i) if i + 1 < args.len() => {
             args[i + 1] = with_plan_plugin_off(Some(&args[i + 1]))?;
         }
-        _ => args.extend(plan_plugin_off_args()),
+        _ => args.extend(plan_plugin_off_args(&[])),
     }
     Ok(args)
 }

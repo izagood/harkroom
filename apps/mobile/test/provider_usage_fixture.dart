@@ -26,7 +26,7 @@ Map<String, Object?> account(
         'session': _limit(session, 150),
         'weekly': _limit(weekly, weeklyResetIn),
         'modelWeekly': [
-          if (model != null) {..._limit(model, 4000)!, 'label': 'Fable'},
+          if (model != null) {..._limit(model, 4000)!, 'label': 'Fable weekly'},
         ],
       },
       'failure': failure,
@@ -34,9 +34,9 @@ Map<String, Object?> account(
       'reportedAt': _at(-readAgo),
     };
 
-Map<String, Object?> pool(String name, List<Object?> accounts, {int? count}) => {
+Map<String, Object?> pool(String name, List<Object?> accounts, {int? count, String harness = 'claude-code'}) => {
       'credentialId': 'cred-$name',
-      'harness': 'claude-code',
+      'harness': harness,
       'pool': name,
       'accountCount': count ?? accounts.length,
       'accounts': accounts,
@@ -48,6 +48,7 @@ Map<String, Object?> device(
   bool upload = true,
   bool? canReport = true,
   List<Object?> pools = const [],
+  Map<String, Object?>? refresh,
 }) =>
     {
       'operatorId': name,
@@ -57,5 +58,16 @@ Map<String, Object?> device(
       'online': online,
       'upload': upload,
       'canReport': online ? canReport : null,
+      'refresh': refresh,
       'pools': pools,
     };
+
+/// 새로고침 상태. [ago] 는 시작한 지 몇 초인가 — 서버는 90초를 기다린다.
+Map<String, Object?> refreshed(String state, {int ago = 70}) {
+  final start = usageNow.subtract(Duration(seconds: ago));
+  return {
+    'state': state,
+    'startedAt': start.toUtc().toIso8601String(),
+    'endsAt': state == 'reading' ? start.add(const Duration(seconds: 90)).toUtc().toIso8601String() : null,
+  };
+}

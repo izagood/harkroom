@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type DevicePref, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -381,7 +381,7 @@ export class Controller {
     private store: AppStore = getActiveStore(),
     /**
      * 이 머신의 오퍼레이터에게 "무엇이 돌고 있나"를 묻는 표면(`#431` 2단계 A). 테스트가
-     * 장부를 만들 수 있게 주입한다. **앱은 러너를 띄우지 않는다**(스펙 2026-09-20 §2) —
+     * 장부를 만들 수 있게 주입한다. **앱은 러너를 띄우지 않는다** —
      * 앞 판본이 여기서 받던 키체인·spawner·로그인 PATH 는 전부 오퍼레이터의 것이 됐다.
      */
     daemonObserver: DaemonObserver = tauriDaemonObserver,
@@ -1235,7 +1235,7 @@ export class Controller {
       case 'presence.snapshot':
         store.set({ online: e.online });
         // 앞 판본은 여기서 러너 자동 기동을 시작했다(#250). 지금은 오퍼레이터가 서버의
-        // 배정을 받아 띄운다 — presence 는 화면이 읽을 뿐이다(스펙 2026-09-20 §2).
+        // 배정을 받아 띄운다 — presence 는 화면이 읽을 뿐이다.
         break;
       case 'agent.attention': {
         // 관문에 걸린 턴은 화면에 아무 신호도 남기지 않는다 — 답이 안 올 뿐이다. 사람은
@@ -2554,7 +2554,7 @@ export class Controller {
   }
 
   /**
-   * **조용한 실패로 끝난 집합 호출을 기록한다**(정본 문서: 집합 호출의 결과).
+   * **조용한 실패로 끝난 집합 호출을 기록한다.**
    *
    * 여기인 이유: 판정에 필요한 재료가 셋인데 그 셋이 모이는 자리가 여기뿐이다 —
    * 서버가 준 결과(`notified`), 내가 쓴 본문(무슨 집합을 불렀나), 스토어의 집합 목록
@@ -4124,7 +4124,7 @@ export class Controller {
     return this.api.inviteMailStatus();
   }
 
-  // --- 오퍼레이터·배정(스펙 2026-09-20 §3). 화면은 컨트롤러를 거친다 — `ApiClient` 를 직접 잡지 않는다. ---
+  // --- 오퍼레이터·배정. 화면은 컨트롤러를 거친다 — `ApiClient` 를 직접 잡지 않는다. ---
 
   operators(): Promise<import('@harkroom/shared').OperatorView[]> {
     return this.api.operators();
@@ -4210,6 +4210,11 @@ export class Controller {
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
+  agentDevice(agentId: string, threadRootId?: string) { return this.api.agentDevice(agentId, threadRootId); }
+  setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string) { return this.api.setAgentDevice(agentId, pick, threadRootId); }
+  deviceLine(messageId: string) { return this.api.deviceLine(messageId); }
+  startDeviceLine(messageId: string, deviceId: string) { return this.api.startDeviceLine(messageId, deviceId); }
+  stopDeviceLine(messageId: string) { return this.api.stopDeviceLine(messageId); }
   addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
   ownerApproval(messageId: string) { return this.api.ownerApproval(messageId); }
@@ -4234,7 +4239,7 @@ export class Controller {
   }
   declineDelegation(grantId: string): Promise<void> { return this.api.declineDelegation(grantId); }
 
-  // 호출 범위(스펙 2026-09-20 §6) — 전부 서버가 판정한다. 화면은 응답을 그대로 앉힌다.
+  // 호출 범위 — 전부 서버가 판정한다. 화면은 응답을 그대로 앉힌다.
   addInvoker(agentId: string, accountId: string): Promise<import('@harkroom/shared').AgentView> {
     return this.api.addInvoker(agentId, accountId);
   }

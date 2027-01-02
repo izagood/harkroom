@@ -323,6 +323,13 @@ pub fn parse_operator_status(value: &Value) -> Option<Value> {
             .collect();
         out.insert("waitReasons".into(), json!(reasons));
     }
+    // null 은 「기기가 모른다」, 없음은 「옛 기기」다 — 둘을 가른다.
+    if let Some(mixed) = v
+        .get("mixedTurns")
+        .filter(|m| m.is_boolean() || m.is_null())
+    {
+        out.insert("mixedTurns".into(), mixed.clone());
+    }
     if let Some(list) = v.get("runners").and_then(Value::as_array) {
         let runners: Vec<Value> = list
             .iter()
@@ -1087,6 +1094,9 @@ impl OperatorHub {
                             Instant::now(),
                         ));
                     }
+                    if st.get("mixedTurns") == Some(&Value::Bool(true)) {
+                        super::mixed_device_notice::heard(id);
+                    }
                     st.insert("receivedAt".into(), json!(now_iso()));
                     entry.status = Some(Value::Object(st));
                 }
@@ -1265,6 +1275,26 @@ impl OperatorHub {
             .live
             .get(operator_id)
             .is_some_and(|e| e.wake_frames && e.pool_agents.contains(agent_id))
+    }
+
+    /// 붙어 있는 어느 기기든 그 에이전트를 깨움으로 띄울 수 있다고 알렸는가([`Self::wakes_pool_agent`]). 훑을지 정하는 데만 쓴다 —
+    /// 어느 기기에 보낼지는 훑는 문장이 정한다.
+    pub fn any_wakes_pool_agent(&self, agent_id: &str) -> bool {
+        self.lock()
+            .live
+            .values()
+            .any(|e| e.wake_frames && e.pool_agents.contains(agent_id))
+    }
+
+    /// 그 기기가 마지막 박동에서 동시 턴 상한까지 찼다고 알렸는가. 박동이 없거나 상한이 없으면 아니다.
+    pub fn turns_full(&self, operator_id: &str) -> bool {
+        let s = self.lock();
+        let Some(status) = s.live.get(operator_id).and_then(|e| e.status.as_ref()) else {
+            return false;
+        };
+        let max = status["turns"]["max"].as_u64().filter(|n| *n != 0);
+        let running = status["turns"]["running"].as_u64().unwrap_or(0);
+        max.is_some_and(|m| running >= m)
     }
 
     pub fn is_online(&self, operator_id: &str) -> bool {
@@ -1677,6 +1707,24 @@ mod tests {
         assert!(parse_operator_status(&json!({ "turns": { "running": -1 } })).is_none());
         assert!(parse_operator_status(&json!({ "turns": { "running": 1.5 } })).is_none());
         assert!(parse_operator_status(&json!({})).is_none());
+    }
+
+    #[test]
+    fn mixed_turns_keeps_unknown_apart_from_absent() {
+        let mixed = |m: Value| {
+            parse_operator_status(&json!({ "turns": { "running": 1 }, "mixedTurns": m }))
+                .unwrap()
+                .get("mixedTurns")
+                .cloned()
+        };
+        for v in [json!(true), json!(false), Value::Null] {
+            assert_eq!(mixed(v.clone()), Some(v));
+        }
+        for v in [json!("true"), json!(1), json!({ "a": true })] {
+            assert_eq!(mixed(v), None);
+        }
+        let old = parse_operator_status(&json!({ "turns": { "running": 1 } })).unwrap();
+        assert!(old.get("mixedTurns").is_none());
     }
 
     #[test]

@@ -418,3 +418,111 @@ async fn server_lines_are_not_the_last_word() {
     .unwrap();
     assert_eq!(status(&root).await, "waiting");
 }
+
+/// 같은 알림 줄은 앞선 실패·막힌 부름도 풀지 않는다 — 종류가 `progress` 이고 글쓴이가 실패를 낸 에이전트라 해소 규칙 둘에 다 걸리지만,
+/// 에이전트가 움직인 것이 아니다. 스레드 상태와 목록의 세 칸이 같은 답을 낸다. 에이전트가 실제로 말하면 전처럼 풀린다.
+#[tokio::test]
+async fn server_lines_do_not_clear_a_failure() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let agent_sql = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let lead = id(&admin, agent_sql, "sf_lead").await;
+    let human = id(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "sf_human").await;
+    let ch_sql = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
+    let ch = id(&admin, ch_sql, "sf-home").await;
+    let mark = async |msg: &str, meta: serde_json::Value| {
+        sqlx::query("update message set meta = $2::jsonb where id = $1::uuid")
+            .bind(msg)
+            .bind(meta.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    };
+    let status = async |root: &str| {
+        refresh(&admin, root).await.unwrap();
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "select status, reason from thread_status where root_id = $1::uuid",
+        )
+        .bind(root)
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+    let list_sql = format!(
+        "select \"unresolvedFailureCount\"::int, \"credentialFailureCount\"::int, cardinality(\"openGateAccountIds\")::int from ({}) r",
+        v["read_list_row"].as_str().unwrap()
+    );
+    let list = async |root: &str| {
+        sqlx::query_as::<_, (i32, i32, i32)>(sqlx::AssertSqlSafe(list_sql.clone()))
+            .bind(&ch)
+            .bind(root)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+    };
+    let cases = [
+        (
+            json!({ "reason": "x", "code": "provider_lane", "laneCode": "credential_blocked" }),
+            ("stuck", (1, 1, 0)),
+        ),
+        (
+            json!({ "reason": "x", "code": "account_gate", "awaitingAccountId": human }),
+            ("my-turn", (1, 0, 1)),
+        ),
+        // 사람이 멈춘 것은 막힘 수에 들지 않고 「멈춤」으로 남는다.
+        (
+            json!({ "reason": "x", "code": "canceled" }),
+            ("done", (0, 0, 0)),
+        ),
+    ];
+    for line_meta in [
+        json!({ "quietLine": { "minutes": 40, "hidden": true } }),
+        json!({ "stuckResolved": { "cardId": "k" } }),
+    ] {
+        for (failure, (want, counts)) in &cases {
+            let root = say(&admin, &ch, None, &human, "user").await;
+            let fail = say(&admin, &ch, Some(&root), &lead, "user").await;
+            mark(&fail, json!({ "kind": "failure", "failure": failure })).await;
+            let before = status(&root).await;
+            assert_eq!(before.0, *want);
+            assert_eq!(list(&root).await, *counts);
+
+            let line = say(&admin, &ch, Some(&root), &lead, "progress").await;
+            mark(&line, line_meta.clone()).await;
+            assert_eq!(
+                status(&root).await,
+                before,
+                "{line_meta} 가 {failure} 를 풀었다"
+            );
+            assert_eq!(
+                list(&root).await,
+                *counts,
+                "{line_meta} 가 {failure} 를 풀었다"
+            );
+
+            say(&admin, &ch, Some(&root), &lead, "user").await;
+            assert_eq!(status(&root).await, ("done".to_owned(), None));
+            assert_eq!(list(&root).await, (0, 0, 0));
+        }
+        // 막힌 부름(🚨)도 알림 줄로는 풀리지 않고, 에이전트의 다음 말로 풀린다.
+        let root = say(&admin, &ch, None, &human, "user").await;
+        let denied = say(&admin, &ch, Some(&root), &lead, "user").await;
+        mark(&denied, json!({ "mentionDenied": ["x"] })).await;
+        let before = status(&root).await;
+        assert_eq!(before, ("stuck".to_owned(), Some("x".to_owned())));
+        let line = say(&admin, &ch, Some(&root), &lead, "progress").await;
+        mark(&line, line_meta.clone()).await;
+        assert_eq!(
+            status(&root).await,
+            before,
+            "{line_meta} 가 막힌 부름을 풀었다"
+        );
+        say(&admin, &ch, Some(&root), &lead, "user").await;
+        assert_eq!(status(&root).await.0, "done");
+    }
+}

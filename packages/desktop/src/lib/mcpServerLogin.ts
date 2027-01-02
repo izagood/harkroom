@@ -14,6 +14,19 @@ import { getExternalOpener } from './openExternal';
 export const SERVER_LOGIN_TOOLS = ['slack', 'jira'] as const;
 export type ServerLoginTool = (typeof SERVER_LOGIN_TOOLS)[number];
 
+/** 지운 기기가 받았던 호출용 토큰의 취소. `tries` 는 취소를 기다리는 동안만 있다. `loginEnded` = 그 로그인의 연결도 끊었다. */
+export interface RemovedToken { provider: string; state: 'wait' | 'done' | 'expired'; until: string; tries: number | null; loginEnded: boolean }
+
+/** 만료는 서버가 적었을 때만 말한다 — 이 컴퓨터의 시계가 빠르면 아직 통하는 토큰을 통하지 않는다고 하게 된다. */
+export function tokenRevokeState(x: RemovedToken): 'waiting' | 'done' | 'expired' | 'failing' {
+  if (x.state !== 'wait') return x.state;
+  return (x.tries ?? 0) > 0 ? 'failing' : 'waiting';
+}
+
+/** 지운 기기에서 아직 취소하지 못한 토큰 수. */
+export const unrevokedCount = (view: McpLoginsView | null): number =>
+  (view?.removed ?? []).flatMap((d) => d.tools).filter((x) => tokenRevokeState(x) === 'failing').length;
+
 export interface McpLoginsView {
   logins: { provider: string; state: 'ok' | 'relogin'; connectedAt: string; refreshedAt: string | null; refreshExpiresAt: string | null; until?: string | null }[];
   /** 서버 로그인으로 쓰기로 한 도구. */
@@ -22,6 +35,8 @@ export interface McpLoginsView {
   cleared: { provider: string; operatorId: string; accepted: boolean | null; at: string }[];
   /** 이 도구를 껐다가 다시 켜야 서버 로그인으로 쓸 수 있는 내 에이전트. */
   reenable?: { provider: string; agentId: string }[];
+  /** 토큰을 받은 적이 있는, 내가 지운 기기. 옛 서버는 주지 않는다. */
+  removed?: { operatorId: string; name: string; at: string; tools: RemovedToken[] }[];
   revokes: { provider: string; what: 'access' | 'refresh'; reason: string; operatorId: string | null; state: 'wait' | 'done' | 'refused' | 'expired'; until: string; tries: number }[];
 }
 
@@ -49,7 +64,7 @@ const invoke = (cmd: string, args: Record<string, unknown>): Promise<unknown> =>
 
 /** 흐름이 끝난 까닭 — 화면이 글로 옮긴다. */
 export class McpLoginError extends Error {
-  constructor(readonly code: 'port_in_use' | 'timeout' | 'cancelled' | 'denied' | 'bad_address' | 'failed') { super(code); }
+  constructor(readonly code: 'port_in_use' | 'timeout' | 'cancelled' | 'denied' | 'bad_address' | 'still_stopping' | 'failed') { super(code); }
 }
 const LISTEN_CODES = ['port_in_use', 'timeout', 'cancelled', 'denied'] as const;
 function listenError(e: unknown): McpLoginError {
@@ -66,6 +81,8 @@ export type LoginPhase =
 const CLEAR_WAIT_MS = 60_000;
 const CLEAR_POLL_MS = 2_000;
 const UNDO_TRIES = 3;
+/** 앞 흐름이 되돌리기를 끝내기까지 기다리는 상한. */
+const PREVIOUS_WAIT_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => { setTimeout(r, ms); });
 
 export interface LoginRun {
@@ -78,10 +95,17 @@ export interface LoginRun {
   undone(): 'no' | 'off' | 'failed';
 }
 
+/**
+ * 끝나는 중인 앞 흐름 — 화면을 떠나 그만둔 흐름은 뒤에서 「사용」을 되돌린다. 그것을 기다리지 않고 새로 시작하면 늦은 되돌리기가
+ * 새로 켠 것을 끈다. `end` 는 되돌리지 못했으면 참이다.
+ */
+const running = new WeakMap<ApiClient, Map<ServerLoginTool, { ending(): boolean; end: Promise<boolean> }>>();
+
 /** 로그인 한 번. 도중에 커뮤니티를 옮겨도 시작한 서버(`api`)로 끝난다. */
 export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices: OperatorView[], onPhase: (p: LoginPhase) => void): LoginRun {
   let port: number | null = null;
   let stopped = false;
+  let ending = false;
   let undone: 'no' | 'off' | 'failed' = 'no';
   let goOn = () => {};
   const forced = new Promise<void>((r) => { goOn = r; });
@@ -118,18 +142,33 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
     }
   };
 
+  const flows = running.get(api) ?? new Map<ServerLoginTool, { ending(): boolean; end: Promise<boolean> }>();
+  running.set(api, flows);
+  const before = flows.get(tool);
+  /** 앞 흐름이 끝나기 전에 이 흐름이 물러났다 — 다음 흐름이 앞 흐름의 끝까지 이어서 기다린다. */
+  let unfinished: Promise<boolean> | null = null;
+
   const run = async () => {
     let turnedOn = false;
-    let at: number;
     try {
-      port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
-    } catch (e) { throw listenError(e); }
-    try {
+      if (before?.ending()) {
+        unfinished = before.end;
+        // 그만두면 `forced` 도 풀린다.
+        const left = await Promise.race([before.end, forced, sleep(PREVIOUS_WAIT_MS)]);
+        // 앞 흐름이 되돌리지 못한 「사용」은 이 흐름이 이어받아, 브라우저를 열기 전에 끝나면 끈다.
+        if (typeof left === 'boolean') { unfinished = null; turnedOn = left; }
+        alive();
+        if (unfinished) throw new McpLoginError('still_stopping');
+      }
+      let at: number;
+      try {
+        port = at = await invoke('mcp_login_listen', { provider: tool }) as number;
+      } catch (e) { throw listenError(e); }
       alive();
       // 먼저 시작해 본다 — 서버가 이 도구를 시작할 수 없으면 옛 로그인을 건드리지 않는다.
       let flow = await begin(at);
       alive();
-      turnedOn = await turnOn();
+      turnedOn = await turnOn() || turnedOn;
       const until = Date.now() + CLEAR_WAIT_MS;
       for (;;) {
         alive();
@@ -153,11 +192,16 @@ export function startServerLogin(api: ApiClient, tool: ServerLoginTool, devices:
       await getExternalOpener().open(authUrl);
       await api.finishMcpLogin(tool, state, await waiting as string);
     } finally {
+      ending = true;
       close();
       if (turnedOn) await turnOff();
     }
   };
-  return { done: run(), cancel: () => { stopped = true; goOn(); close(); }, goOn: () => goOn(), undone: () => undone };
+  const done = run();
+  const flow = { ending: () => ending, end: done.then(() => false, () => unfinished ?? undone === 'failed') };
+  flows.set(tool, flow);
+  void flow.end.then(() => { if (flows.get(tool) === flow) flows.delete(tool); });
+  return { done, cancel: () => { stopped = true; ending = true; goOn(); close(); }, goOn: () => goOn(), undone: () => undone };
 }
 
 /** 이 서버가 서버 로그인을 하지 않으면(길이 없다) `null`. */

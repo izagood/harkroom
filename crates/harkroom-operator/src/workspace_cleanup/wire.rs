@@ -148,6 +148,7 @@ pub fn wire(w: WireInputs) -> Arc<WorkspaceCleanup> {
         gh_env: crate::local_merge::gh_env(&w.home, None),
         home: w.home.clone(),
         protected,
+        boxed: super::scan::boxes_used,
     });
     let agents_cfg = w.config.clone();
     let (base_url, token) = (w.base_url, w.token);

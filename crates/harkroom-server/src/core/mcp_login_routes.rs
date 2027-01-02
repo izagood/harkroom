@@ -221,6 +221,7 @@ async fn audit_with(
     .await;
 }
 
+/// `removed` 는 내가 지운 기기 가운데 토큰을 받은 적이 있는 것 — 취소가 모두 끝나고 하루가 지나면 뺀다.
 const LIST_SQL: &str = "select jsonb_build_object( \
     'logins', coalesce((select jsonb_agg(jsonb_build_object('provider', provider, 'state', state, 'connectedAt', created_at, \
         'refreshedAt', refreshed_at, 'refreshExpiresAt', refresh_expires_at, \
@@ -237,7 +238,23 @@ const LIST_SQL: &str = "select jsonb_build_object( \
         where m.enabled_by is distinct from $1::uuid or m.halted_at is not null), '[]'), \
     'revokes', coalesce((select jsonb_agg(jsonb_build_object('provider', provider, 'what', what, 'reason', reason, \
         'operatorId', operator_id, 'state', state, 'until', expires_at, 'tries', tries) order by created_at desc) \
-        from (select * from mcp_login_revoke where owner_account_id = $1::uuid order by created_at desc limit 100) r), '[]'))::text";
+        from (select * from mcp_login_revoke where owner_account_id = $1::uuid order by created_at desc limit 100) r), '[]'), \
+    'removed', coalesce((select jsonb_agg(jsonb_build_object('operatorId', d.id, 'name', d.name, 'at', d.revoked_at, 'tools', d.tools) \
+            order by d.revoked_at desc, d.id) \
+        from (select o.id, coalesce(o.label, o.name) as name, o.revoked_at, \
+                     jsonb_agg(jsonb_build_object('provider', t.provider, 'state', t.state, 'until', t.until, 'tries', t.tries, \
+                         'loginEnded', t.ended) order by t.provider) as tools \
+                from operator o join lateral (select r.provider, \
+                         case when bool_or(r.state = 'wait') then 'wait' when bool_or(r.state = 'expired') then 'expired' else 'done' end as state, \
+                         max(r.expires_at) as until, max(r.tries) filter (where r.state = 'wait') as tries, \
+                         bool_and(l.ended_at is not null) as ended, max(r.ended_at) as ended_at \
+                    from mcp_login_revoke r join mcp_login l on l.id = r.login_id \
+                   where r.owner_account_id = $1::uuid and r.what = 'access' and (r.operator_id = o.id or r.operator_id is null \
+                         and exists (select 1 from mcp_login_handed h where h.operator_id = o.id and h.login_id = r.login_id and h.token_no = r.token_no)) \
+                   group by r.provider) t on true \
+               where o.owner_account_id = $1::uuid and o.revoked_at is not null \
+               group by o.id \
+              having bool_or(t.state = 'wait') or max(t.ended_at) > now() - interval '1 day') d), '[]'))::text";
 
 pub async fn list(
     State(st): State<Arc<McpLoginState>>,

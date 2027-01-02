@@ -20,6 +20,7 @@ pub mod http_metrics;
 pub mod inbox_today;
 pub mod lists;
 pub mod loops;
+pub mod lossy;
 pub mod mem_chunk;
 pub mod memory_redup_metrics;
 pub mod memory_search_metrics;

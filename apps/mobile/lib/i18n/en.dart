@@ -1158,6 +1158,46 @@ class StringsEn implements Strings {
   @override
   String usageReadAt(String time) => 'Read at $time';
   @override
+  String get usageRefresh => 'Refresh usage';
+  @override
+  String get usageRefreshing => 'Refreshing…';
+  @override
+  String usageProgress(int done, int total) => '$done of $total devices read · Reading';
+  @override
+  String usageDeviceReading(String device) => '$device reading';
+  @override
+  String usageSomeUpdated(int done, int total) => '$done of $total devices updated';
+  @override
+  String get usageNoneUpdated => 'No devices updated';
+  @override
+  String usageBandAccounts(int n) => '$n ${n == 1 ? 'account' : 'accounts'} not updated';
+  @override
+  String usageBandAll(String device) => 'Couldn’t read usage on $device';
+  @override
+  String usageBandFailed(String device) => 'Couldn’t save the reading from $device';
+  @override
+  String usageBandNoResponse(String device) => '$device didn’t respond';
+  @override
+  String usageBandFrom(String device, String time) => '$device: from $time';
+  @override
+  String get usageReread => 'Read again';
+  @override
+  String usageNotUpdated(String? time) => time == null ? 'Not\u00a0updated' : 'Not\u00a0updated · from $time';
+  @override
+  String usageOutdated(String device) => 'Update Harkroom on $device to refresh it from here';
+  @override
+  String usageFileOff(String device) => '$device: upload is turned off in its settings file';
+  @override
+  String get usagePressNoneOnline => 'No devices are connected, so nothing was read';
+  @override
+  String get usagePressNoneReadable => 'No devices can be refreshed right now';
+  @override
+  String get usagePressJustRead => 'Just read. Try again in a moment';
+  @override
+  String get usagePressSoon => 'Try again in a moment';
+  @override
+  String get usagePressFailed => 'Couldn’t start refreshing';
+  @override
   String get usageStatusAvailable => 'Available';
   @override
   String get usageStatusNear => 'Almost full';
@@ -1226,7 +1266,7 @@ class StringsEn implements Strings {
   @override
   String usageCollapse(String name) => 'Collapse $name';
   @override
-  String get usageEmpty => 'No subscriptions connected';
+  String get usageEmpty => 'No AI connections';
   @override
   String get usageEmptyHint => 'Add one in the desktop app under Settings › AI connections and it appears here.';
   @override
@@ -1283,6 +1323,84 @@ class StringsEn implements Strings {
   String get usageNoticeFailServer => 'the server didn’t accept it';
   @override
   String get usageNoticeDone => 'Confirmed. Usage appears here as your devices upload it.';
+  @override
+  String get keyUsageTitle => 'API key usage';
+  @override
+  String get keyUsageSeparate => 'Separate from subscriptions. Recorded on the server even if Upload usage is off or you haven’t confirmed the notice.';
+  @override
+  String get keyUsageScope => 'Counts only use in Harkroom, not use of the same key elsewhere.';
+  @override
+  String get keyUsageRetention => 'Usage older than 90 days isn’t shown here. The server still keeps the token records after that.';
+  @override
+  String get keyUsagePeriod => 'Usage period';
+  @override
+  String get keyUsageDaysToday => 'Today';
+  @override
+  String get keyUsageDaysWeek => '7 days';
+  @override
+  String get keyUsageDaysMonth => '30 days';
+  @override
+  String keyUsageSinceToday(String date) => 'Since $date 00:00 · Korea time';
+  @override
+  String keyUsageRange(String date) => '$date to today · Korea time';
+  @override
+  String keyUsageFirstRecord(String date) => 'First record in this period: $date · Korea time';
+  @override
+  String get keyUsageInput => 'Input';
+  @override
+  String get keyUsageOutput => 'Output';
+  @override
+  String get keyUsageCacheRead => 'Cache read';
+  @override
+  String get keyUsageCacheWrite => 'Cache write';
+  @override
+  String get keyUsageInputHint => 'Doesn’t include tokens read from or written to the cache';
+  @override
+  String keyUsageTokens(String n) => '$n tokens';
+  @override
+  String keyUsageTurns(int count) => count == 1 ? '$count turn' : '$count turns';
+  @override
+  String get keyUsageLastUsed => 'Last used';
+  @override
+  String keyUsageToday(String time) => 'today $time';
+  @override
+  String keyUsageMoreModels(int n) => 'Show $n more';
+  @override
+  String get keyUsageNone => 'No recorded use in this period';
+  @override
+  String keyUsageMissed(int count) => count == 1 ? '$count turn without a token record' : '$count turns without a token record';
+  @override
+  String get keyUsageMissedNote => 'Any tokens these turns used aren’t in the numbers above. Some of them may have ended before using the key.';
+  @override
+  String keyUsageOnlyMissed(int count) => count == 1 ? 'Only $count turn, without a token record' : 'Only $count turns, all without a token record';
+  @override
+  String get keyUsageOnlyMissedNote => 'If Harkroom is out of date on the device running the agent, counting starts after you update it. Some of these turns may have ended before using the key.';
+  @override
+  String get keyUsageUnknownModel => 'Unknown model';
+  @override
+  String get keyUsageDeleted => 'Deleted key';
+  @override
+  String keyUsageDeletedTitle(String date) => 'Key last used $date';
+  @override
+  String keyUsageDeletedTitleTime(String date, String time) => 'Key last used $date $time';
+  @override
+  String keyUsageTopModel(String model, int n) => '$model + $n more';
+  @override
+  String get keyUsageDeletedNote => 'A key’s name is deleted with the key, so deleted keys are told apart by last use and model.';
+  @override
+  String keyUsageMoreDeleted(int count) => count == 1 ? 'Show $count more deleted key' : 'Show $count more deleted keys';
+  @override
+  String get keyUsageLoading => 'Loading API key usage…';
+  @override
+  String get keyUsageLoadFailed => 'Couldn’t load API key usage';
+  @override
+  String get keyUsageTag => 'API key';
+  @override
+  String keyUsageTitleProvider(String provider) => '$provider API key';
+  @override
+  String keyUsageTitleHost(String host) => 'API key for $host';
+  @override
+  String keyUsageUsedBy(String names) => 'Agents connected to this key: $names';
   @override
   String get savedTitle => 'Saved messages';
   @override
@@ -2091,6 +2209,135 @@ class StringsEn implements Strings {
   String get loopStallWrapUp => 'Stop this work';
   @override
   String get loopStallWrapUpHint => 'The agent closes this work with a failure report and tells whoever handed it off';
+
+  @override
+  String get deviceWaitHead => 'Waiting because the chosen device is off';
+  @override
+  String get deviceWaitStarts => 'Starts as soon as it turns on · {span}';
+  @override
+  String get deviceWaitAsked => 'Won’t start until the question is answered · {span}';
+  @override
+  String get deviceWaitMinutes => '{n} min so far';
+  @override
+  String get deviceWaitHours => '{n} hr so far';
+  @override
+  String get deviceWaitDays => '{n} days so far';
+  @override
+  String get deviceWaitStarted => 'Started when the device turned on';
+  @override
+  String get deviceWaitMoved => 'Started on another device';
+  @override
+  String get deviceWaitStopped => 'Called off';
+  @override
+  String get deviceWaitEnded => 'Closed without starting';
+  @override
+  String get deviceWaitOwnerMoves => 'Only the agent’s owner can move it to another device';
+  @override
+  String get deviceWaitFixed => 'This work runs only on this device';
+  @override
+  String get deviceOnlyMe => 'Only you';
+  @override
+  String get deviceOn => 'On';
+  @override
+  String get deviceOff => 'Off';
+  @override
+  String get deviceMoveElse => 'Use another device';
+  @override
+  String get deviceStop => 'Stop';
+  @override
+  String get deviceMoveTitle => 'Which device should start this?';
+  @override
+  String get deviceMoveNote => 'Moves only this work. Settings stay the same';
+  @override
+  String get deviceMoveStart => 'Start here';
+  @override
+  String get deviceNoConnection => 'No connection this device can use';
+  @override
+  String get deviceCannotUse => 'Can’t run on this device';
+  @override
+  String get deviceUnknown => 'Couldn’t check the devices';
+  @override
+  String get deviceRetry => 'Check again';
+  @override
+  String get deviceErrStarted => 'It already started';
+  @override
+  String get deviceErrOver => 'This work is already closed';
+  @override
+  String get deviceErrOff => 'That device just turned off. Pick another one';
+  @override
+  String get deviceErrFixed => 'It is set to run only on this device, so it can’t be moved';
+  @override
+  String get deviceErrFailed => 'Couldn’t send it. Try again';
+  @override
+  String get deviceMoveLine => 'Continues on {device} after this turn ends';
+  @override
+  String get deviceMoveLineDone => 'Continued on {device}';
+  @override
+  String get deviceMoveLineCanceled => 'Not moved to another device';
+  @override
+  String get deviceChosen => 'the chosen device';
+  @override
+  String get deviceNotLinked => 'The link to the original task doesn’t carry over — you may be asked for permission again';
+  @override
+  String get deviceEndedLine => '{name} won’t start the work it was waiting on — {why}';
+  @override
+  String get deviceEndedOpen => 'View the request';
+  @override
+  String get deviceWhyGone => 'the request was deleted or the channel was archived';
+  @override
+  String get deviceWhyAgentOff => 'the agent is turned off';
+  @override
+  String get deviceWhyRequester => 'the person who asked can’t call this agent now';
+  @override
+  String get deviceWhyClosed => 'the handed-off work is already closed';
+  @override
+  String get deviceWhyCanceled => 'the work was stopped';
+  @override
+  String get deviceWhyUnknown => 'it couldn’t tell which work the request came from';
+  @override
+  String get deviceWhyDevices => 'the device settings conflict, so no device can start it';
+  @override
+  String get deviceWhyStopped => 'the owner called it off';
+  @override
+  String get deviceWhyOther => 'it can no longer start';
+  @override
+  String get deviceCardBody => 'Some work has waited {n} days for the chosen device and hasn’t started. It won’t start until you answer, even if the device turns on.';
+  @override
+  String get deviceCardPrompt => 'What should happen next?';
+  @override
+  String get deviceCardKeep => 'Keep waiting';
+  @override
+  String get deviceCardKeepHint => 'Starts when the device turns on. Asks again if it is still off in 7 days';
+  @override
+  String get deviceCardRelease => 'Start on another device';
+  @override
+  String get deviceCardReleaseHint => 'Drops the device chosen for this work and starts on one that is on. If none is on, it starts on the first one that turns on';
+  @override
+  String get deviceCardStop => 'Call it off';
+  @override
+  String get deviceCardStopHint => 'Doesn’t start this work, and tells whoever handed it off';
+  @override
+  String get deviceWaitShort => 'Starts when the device turns on';
+  @override
+  String get deviceThreadTitle => 'Device';
+  @override
+  String get deviceThreadAgent => 'Same as the agent’s setting';
+  @override
+  String get deviceThreadNone => 'Not set · whichever device picks it up first';
+  @override
+  String get deviceThreadOnly => 'Only here for this thread';
+  @override
+  String get deviceThreadOnlyOn => 'Waits while it is off';
+  @override
+  String get deviceThreadOnlyOff => 'Uses another device that is on while it is off';
+  @override
+  String get deviceThreadWarn => 'The work folder and unpushed commits don’t come along';
+  @override
+  String get deviceThreadLocked => '{device} · only here';
+  @override
+  String get deviceThreadLockedHow => 'The agent runs only on this device, so the thread can’t change it. Change it in the agent’s settings in the desktop app';
+  @override
+  String get deviceThreadUnset => 'Couldn’t check';
   @override
   String get pastRunSummary => 'Past checks {n} · {range}';
   @override
@@ -2658,6 +2905,7 @@ class StringsEn implements Strings {
         'system.permission.approvedByUser': '🔓 {actorId} approved a permission request from {agentId} (not the owner) · {kind} {target} · revoke it in Settings › Agents · {ownerId}',
         'system.operator.outdated': "⬆️ Harkroom on “{operatorName}” ({version}) is older than this server's minimum ({min}), so it can't take new turns — update the app on that device.",
         'system.operator.outdatedUnknown': "⬆️ Harkroom on “{operatorName}” didn't report a version, so it can't take new turns (minimum {min}) — update the app on that device.",
+        'system.operator.sandboxMixed': "Some work on “{operatorName}” now runs without the sandbox. The sandbox keeps an agent from changing anything outside its own working folder; work without it can also change the working folders of other work. This is not a fault, and there is nothing to do. You won't be told again about this device.",
         'system.runDevice.added': "{agentId} can now also run on “{operatorName}” · No secrets open there · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
         'system.runDevice.addedSecrets': "{agentId} can now also run on “{operatorName}” · Secrets that open there: {secrets} · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
         'system.runDevice.addedOthers': "{agentId} can now also run on “{operatorName}” · Secrets that open there: {others} granted by other people · To stop this, remove the connection on this device under “Order of use” in the agent's settings in the desktop app. A subscription is removed for its other devices too; for an API key, use “Choose devices” to drop only this device",
@@ -2670,6 +2918,8 @@ class StringsEn implements Strings {
         'system.credRoute.prefBack': '{agentId}: back on the preferred “{to}”',
         'system.credRoute.tierDown': '{agentId}: runs on Tier {toTier} · “{to}” instead of Tier {fromTier} — {why}',
         'system.credRoute.tierUp': '{agentId}: back on Tier {toTier} · “{to}”',
+        'system.credRoute.turnMiss': '{agentId}: runs on “{to}” instead of {from} chosen for this turn — because {why}',
+        'system.credRoute.kindMiss': '{agentId}: runs on “{to}” instead of the preferred kind ({kind}) — because {why}',
         'system.setting.changed': '{agentId} changed settings ({n}): {names}',
         'system.setting.deleted': '{agentId} deleted an agent: {names}',
         'system.setting.automationDeleted': '{agentId} deleted an automation: {names}',
@@ -2716,6 +2966,34 @@ class StringsEn implements Strings {
   String get credRoutePrefUnnamed => 'the chosen model';
 
   @override
+  String credRoutePickNamed(String name) => '“$name”';
+
+  @override
+  String get credRoutePickUnnamed => 'the connection (deleted)';
+
+  @override
+  String get credRouteCrossedToApiKey => ' · moved from a subscription to an API key';
+
+  @override
+  String get credRouteCrossedToSubscription => ' · moved from an API key to a subscription';
+
+  @override
+  String credRouteStop(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — it had to run on “$name” only, and that can\'t be used because $why. Call again to run in the usual order';
+
+  @override
+  String credRouteStopPicked(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — the connection chosen for it can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — “$name”, the connection chosen for it, can\'t be used because $why. Call again to run in the usual order';
+
+  @override
+  String get prefKindSubscription => 'Subscription';
+
+  @override
+  String get prefKindApiKey => 'API key';
+
+  @override
   Map<String, String> get credRouteWhy => const {
         'miss.not_listed': 'the preferred connection is no longer listed',
         'miss.no_harness': 'the preferred AI tool is not available',
@@ -2729,6 +3007,16 @@ class StringsEn implements Strings {
         'reason.unreachable': 'no Tier {fromTier} connection is available right now (couldn\'t reach the model server)',
         'reason.model': 'no Tier {fromTier} connection can run the model {model} right now',
         'reason.modelUnset': 'no Tier {fromTier} connection is available right now (a connection has no model chosen yet)',
+        'pick.not_listed': 'it is not on the allowed list',
+        'pick.kindNotListed': 'no connection of that kind ({kind}) is allowed',
+        'pick.no_harness': 'this agent\'s AI tool can\'t use it',
+        'pick.limited': 'it is out of quota, logged out, or couldn\'t reach the model server',
+        'pick.not_here': 'no device that is on right now can use it',
+        'pick.busy': 'other turns are using all of it',
+        'pick.model': 'it can\'t use the model {model}',
+        'pick.modelAny': 'it can\'t use the chosen model',
+        'pick.modelUnset': 'no model has been chosen for it yet',
+        'pick.notReceived': 'the connection didn\'t arrive in time',
       };
 
   @override

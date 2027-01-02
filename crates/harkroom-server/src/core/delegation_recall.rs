@@ -46,6 +46,7 @@ pub const UNJUDGED_PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.created_at", "SELECT"),
     ("message", "SELECT"),
     ("agent_wake", "SELECT"),
+    ("device_wait", "SELECT"),
 ];
 
 /// 담당의 열린 위임 항목 하나 — `$1` 스레드, `$2` 에이전트. 가장 최근 위임. 자기 조각(담당 = 위임자)은 뺀다.
@@ -87,7 +88,7 @@ pub const NOTICE_SQL: &str = "insert into inbox (account_id, message_id, reason)
 /// 판정을 지나지 않은 열린 위임 항목(DB) — `$1` 턴이 안 선 채 기다린 초, `$2` 만료 뒤 기다린 초, `$3` 위임 나이 상한(초), `$4` 줄 수.
 /// 돌려주는 칸: 스레드, 담당, 까닭(`no_turn` | `lease_expired`). 그 (스레드, 담당)의 가장 최근 열린 위임만 본다([`CANDIDATE_SQL`] 과 같은 줄).
 /// 기준 시각(`anchor`)은 위임을 만든 때와 마지막으로 다시 부른 때 가운데 늦은 쪽이다.
-/// 빼는 것: 이미 막힘 · 자기 조각 · 살아 있는 임대 · 열린 카드(권한 카드 제외) · 걸린 예약 · 자기가 넘긴 열린 위임(그 스레드로
+/// 빼는 것: 이미 막힘 · 자기 조각 · 살아 있는 임대 · 열린 카드(권한 카드 제외) · 걸린 예약 · 꺼진 기기를 기다리는 부름(시작한 지 `$1` 초가 안 된 것도) · 자기가 넘긴 열린 위임(그 스레드로
 /// 보고하기로 한 다른 스레드의 부름 포함, P4)
 /// (`turn_end_judge` 의 기다림 근거와 같은 규칙). 열린 PR 감시는 [`decide`] 가 가른다.
 pub const UNJUDGED_SQL: &str = "with open as ( \
@@ -126,6 +127,8 @@ pub const UNJUDGED_SQL: &str = "with open as ( \
                            where k.account_id = o.agent and k.fired_at is null and k.canceled_at is null \
                              and (coalesce(km.thread_root_id, km.id) = o.thread \
                                or lower(km.meta->'wake'->'reportTo'->>'threadRootId') = o.thread::text)) \
+          and not exists (select 1 from device_wait dw where dw.agent_id = o.agent and dw.thread_root_id = o.thread and dw.ended_at is null \
+                             and (dw.fired_at is null or dw.fired_at > now() - ($1::int * interval '1 second'))) \
           and not exists (select 1 from team_delegation sd join team_delegation_item si on si.delegation_id = sd.id \
                            where sd.lead_account_id = o.agent \
                              and (sd.thread_root_id = o.thread or sd.report_to_root_id = o.thread) \

@@ -1,6 +1,7 @@
 //! SW3 — 스위치 시험: 시험 행, 시험 범위 줄, 서버 판정.
 //!
-//! 「시험 요청으로 재고 저절로 켬」 장치(안 A)의 세 번째 조각이다. 스위치 표([`super::switches`])에 **쓰는 길은 여기 하나**다.
+//! 「시험 요청으로 재고 저절로 켬」 장치(안 A)의 세 번째 조각이다. 스위치 표([`super::switches`])에 쓰는 길은 여기와
+//! 사람 카드([`super::switch_card`]) 둘이고, 같은 잠금을 잡는다.
 //!
 //! 흐름:
 //! 1. 에이전트가 `switch.trial`(키·값·시험 계정·스레드)로 시험을 연다([`open`]). 서버는 시험 행(`switch_trial`)과 **시험 범위 줄**
@@ -9,7 +10,7 @@
 //! 2. 판정 루프([`tick`], 30초)가 열린 시험마다 통과 조건([`Spec`])을 센다 — **시험 계정이 시험이 열린 뒤 남긴 측정 줄**
 //!    (`measure_event`)만. 조건을 다 채우면 통과, 기한까지 못 채우면 실패다([`judge`]).
 //! 3. 닫기([`close`]): 시험 범위 줄을 걷고, 통과이고 등급이 [`Grade::Auto`] 일 때만 전체 줄을 쓴다. 등급이 카드면 쓰지 않고
-//!    `needs_card` 로 닫는다(사람 카드로 켜는 길은 이 판에 없다). 실패는 아무것도 켜지 않는다.
+//!    `needs_card` 로 닫는다(켜는 것은 사람 카드의 몫이다). 실패는 아무것도 켜지 않는다.
 //! 4. 결과는 시험을 연 스레드에 서버 줄로 남고(조건마다 필요 값·잰 값) 시험을 연 에이전트를 깨운다([`notify`]).
 //!
 //! 경계(권한):
@@ -1075,6 +1076,8 @@ pub enum Refusal {
     TrialOpen,
     /// 24시간 안에 [`MAX_OPENS_PER_DAY`] 번 열었다.
     TooManyTrials,
+    /// 사람 카드로만 바꾸는 스위치다 — 카드 전용 등급이거나, 카드 장치가 켜져 있고 다른 스위치와 순서로 묶였거나 예행 중이다.
+    CardManaged,
 }
 
 impl Refusal {
@@ -1091,6 +1094,7 @@ impl Refusal {
             Refusal::NotAgent => "not_agent",
             Refusal::TrialOpen => "trial_open",
             Refusal::TooManyTrials => "too_many_trials",
+            Refusal::CardManaged => "card_managed",
         }
     }
 }
@@ -1113,6 +1117,9 @@ pub fn precheck<'a>(
         return Err(Refusal::NotOpener);
     }
     let sw = switches::find(key).ok_or(Refusal::UnknownSwitch)?;
+    if sw.grade == Grade::CardOnly {
+        return Err(Refusal::CardManaged);
+    }
     let target = switches::accept(sw, value).ok_or(Refusal::BadValue)?;
     let spec = specs
         .iter()
@@ -1183,7 +1190,7 @@ pub fn closing(v: Verdict, grade: Grade) -> Option<Closed> {
         (Verdict::Pending, _) => None,
         (Verdict::Fail, _) => Some(Closed::Failed),
         (Verdict::Pass, Grade::Auto) => Some(Closed::Passed),
-        (Verdict::Pass, Grade::Card) => Some(Closed::NeedsCard),
+        (Verdict::Pass, Grade::Card | Grade::CardOnly) => Some(Closed::NeedsCard),
     }
 }
 
@@ -1330,6 +1337,10 @@ pub async fn open(
         return Ok(Err(Refusal::SelfTrial));
     }
     let mut tx = write.begin().await?;
+    switches::lock_writes(&mut tx).await?;
+    if super::switch_card::manages(&mut tx, sw.key).await? {
+        return Ok(Err(Refusal::CardManaged));
+    }
     let is_agent: bool = sqlx::query_scalar(IS_AGENT_SQL)
         .bind(&account)
         .fetch_one(&mut *tx)
@@ -1409,6 +1420,7 @@ pub async fn close(
     result: &Value,
 ) -> sqlx::Result<bool> {
     let mut tx = write.begin().await?;
+    switches::lock_writes(&mut tx).await?;
     let hit: Option<String> = sqlx::query_scalar(CLOSE_SQL)
         .bind(&t.id)
         .bind(closed.status())

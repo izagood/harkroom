@@ -68,7 +68,8 @@ pub const AGENT_EXEC_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
 /// 오퍼레이터가 풀 답(`kind: "pool"` + 이름)을 읽을 줄 아는 하네스. 그 밖의 하네스의 풀 줄은 막는다(낮춰 보내지 않는다).
 /// codex 는 C2 부터 — 러너가 codex 풀 계정을 턴마다 바꿔 돌린다(C1b). 그 줄의 「있음」은 hello `poolHarnesses` 에 codex 를 실은
 /// 기기에만 선다([`super::operator_pools::turn_pool_harnesses`]). 옛 러너는 codex 턴에 풀이 정해져 오면 턴을 실패로 닫는다.
-pub const POOL_ANSWER_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi"];
+pub const POOL_ANSWER_HARNESSES: &[&str] =
+    &["claude-code", "codex", "opencode", "kilo", "pi", "grok"];
 
 /// 그 (에이전트, 스레드)의 자격 줄과 판정 재료를 한 문장으로 읽는다. **언제나 한 줄**이 나온다.
 /// `$1` 에이전트 · `$2` 스레드 뿌리(없으면 null — 고정 줄을 보지 않는다) · `$3` 이 물음을 보낸 오퍼레이터.
@@ -224,6 +225,8 @@ pub enum Denial {
     /// 남은 줄이 모두 그 턴의 모델을 쓸 수 없다([`super::cred_tier::settle_exhausted`]). 옛 러너는 모르는 코드를 「꽉 참」으로 읽고
     /// 계속 다시 물으므로 아는 코드로 낸다 — 모델과 연결 이름은 실패 글을 세울 때 서버가 적는다.
     ModelMismatch,
+    /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다([`super::run_pick`]). 까닭은 실패 글을 세울 때 서버가 적는다.
+    TurnPick,
 }
 
 impl Denial {
@@ -247,7 +250,8 @@ impl Denial {
             | Denial::KeyDevice
             | Denial::Unsupported
             | Denial::Unusable
-            | Denial::ModelMismatch => "combo_unusable",
+            | Denial::ModelMismatch
+            | Denial::TurnPick => "combo_unusable",
         }
     }
 
@@ -265,6 +269,7 @@ impl Denial {
             Denial::Unsupported => "unsupported",
             Denial::Unusable => "unusable",
             Denial::ModelMismatch => "model_mismatch",
+            Denial::TurnPick => "turn_pick",
         }
     }
 }
@@ -1000,6 +1005,7 @@ mod tests {
             Denial::Unsupported,
             Denial::Unusable,
             Denial::ModelMismatch,
+            Denial::TurnPick,
         ] {
             assert!(
                 [

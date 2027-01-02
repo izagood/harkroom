@@ -143,6 +143,7 @@ impl OperatorCore {
         super::wake_deliver::spawn(
             core.write.clone(),
             core.hub.clone(),
+            core.events.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
         // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
@@ -174,7 +175,7 @@ impl OperatorCore {
     }
 
     fn touch_last_seen(&self, operator_id: &str) {
-        let pool = self.write.clone();
+        let pool = crate::lossy::pool_or(&self.write).clone();
         let id = operator_id.to_owned();
         // 실패해도 흐름을 막지 않는다(TS 와 같음) — 기다리지 않는다.
         tokio::spawn(async move {
@@ -230,6 +231,8 @@ fn spawn_revoke_watch(core: Arc<OperatorCore>) {
             };
             for id in ids {
                 if revoked(&core.pool, &id).await == Some(true) {
+                    // 누가 거뒀는지는 이벤트에 없다 — 이름은 멈춤 줄에 적힐 뿐이라 비운다.
+                    super::mcp_login_hand::stop_device(&id, "");
                     core.hub.disconnect(&id, 4401, "operator revoked");
                 }
             }
@@ -312,9 +315,17 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let hash = auth.credential_hash.unwrap_or_default();
-    ws.on_upgrade(crate::direct::carry_socket(move |socket| {
+    let mut r = ws.on_upgrade(crate::direct::carry_socket(move |socket| {
         run(core, socket, op.id, hash)
-    }))
+    }));
+    // 오퍼레이터는 이 표시가 있을 때만, 사람이 정하지 않은 에이전트를 풀로 돌린다 — 깨움을 보내지 못하는 서버는 밝히지 않는다.
+    if !super::wake_deliver::known_off() {
+        r.headers_mut().insert(
+            harkroom_proto::POOL_WAKE_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    r
 }
 
 async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, token_hash: String) {

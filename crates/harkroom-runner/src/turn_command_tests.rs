@@ -377,7 +377,7 @@ fn turn_keys_need_a_delivery_path() {
     }
 }
 
-const RUNNABLE: [AgentHarness; 6] = crate::turn_preset::RUNNABLE_HARNESSES;
+const RUNNABLE: [AgentHarness; 7] = crate::turn_preset::RUNNABLE_HARNESSES;
 
 #[test]
 fn command_rule_env_and_stdin_pass_through() {
@@ -600,4 +600,51 @@ fn lane_shell_env_file_becomes_a_session_start_hook() {
     assert!(!p.args.iter().any(|a| a.contains("secret-v")));
     assert!(!p.env.contains_key(LANE_SHELL_ENV_FILE));
     assert_eq!(p.env["MY_TOKEN"], "secret-v");
+}
+
+#[test]
+fn a_boxed_claude_turn_pins_its_path_and_cannot_enter_a_worktree() {
+    let mut o = TurnCommandOptions::new(
+        AgentHarness::ClaudeCode,
+        TurnMode::Mention,
+        MentionPermission::Auto,
+        "/op",
+    );
+    o.session_id = Some("s");
+    o.mcp_config_path = "/m.json";
+    let settings = |p: &TurnPlan| -> serde_json::Value {
+        serde_json::from_str(&p.args[pos(&p.args, "--settings") + 1]).unwrap()
+    };
+    let plain = build(&o).unwrap();
+    assert!(settings(&plain).get("env").is_none());
+    assert!(!plain.args.iter().any(|a| a == "EnterWorktree"));
+
+    o.boxed_git = Some("/state/git");
+    let boxed = build(&o).unwrap();
+    assert!(boxed.env["PATH"].starts_with("/state/git"));
+    assert_eq!(settings(&boxed)["env"]["PATH"], boxed.env["PATH"].as_str());
+    assert_eq!(settings(&boxed)["hooks"], settings(&plain)["hooks"]);
+    let denied = pos(&boxed.args, "--disallowedTools")..pos(&boxed.args, "--allowedTools");
+    assert!(denied.contains(&pos(&boxed.args, "EnterWorktree")));
+    // 설정을 새로 싣는 하위 턴도 같은 PATH 를 쓴다.
+    let off = crate::turn_rules::plan_plugin_off_args(&boxed.args);
+    let off: serde_json::Value = serde_json::from_str(&off[1]).unwrap();
+    assert_eq!(off["env"]["PATH"], boxed.env["PATH"].as_str());
+
+    o.mode = TurnMode::Interactive;
+    let typed = build(&o).unwrap();
+    assert_eq!(settings(&typed)["env"]["PATH"], typed.env["PATH"].as_str());
+    let at = pos(&typed.args, "--disallowedTools");
+    assert_eq!(typed.args[at + 1], "EnterWorktree");
+    assert!(typed.args[at + 2].starts_with("--"));
+    o.boxed_git = None;
+    let plain = build(&o).unwrap();
+    assert!(!plain.args.iter().any(|a| a == "--disallowedTools"));
+    o.boxed_git = Some("/state/git");
+
+    o.harness = AgentHarness::Codex;
+    assert!(matches!(
+        build(&o),
+        Err(TurnCommandError::NoBox(AgentHarness::Codex))
+    ));
 }

@@ -945,7 +945,7 @@ async fn changed_files_supersede_only_the_same_askers() {
             add(bob, now).await,
         ];
         let new = add(bob, now).await;
-        sqlx::query(supersede_changed_sql(split))
+        sqlx::query(supersede_changed_sql(split, false))
             .bind(&new)
             .bind(now)
             .bind("2026-01-01T00:00:00Z")

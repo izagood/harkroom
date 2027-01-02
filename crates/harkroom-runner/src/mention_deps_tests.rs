@@ -497,6 +497,41 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     assert_eq!(logs(&h), 0);
 }
 
+/// codex 한도 턴의 기록 한 장에서 서버에 보내는 알림까지 — 다 쓴 창이 없고 문장에만 때가 있는 2026-12-30 실측 꼴.
+#[test]
+fn codex_limit_sentence_in_the_rollout_reaches_the_server_notice() {
+    use crate::account_failover::AccountFailureClass;
+    use crate::adapter::AgentHarness;
+    let rollout = [
+        r#"{"type":"event_msg","timestamp":"2026-12-30T13:41:16.000Z","payload":{"type":"task_started"}}"#,
+        r#"{"type":"event_msg","timestamp":"2026-12-30T13:41:27.000Z","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:04 PM.","codex_error_info":"usage_limit_exceeded"}}}"#,
+    ]
+    .join("\n");
+    let e = crate::harness_records::codex_turn_error_in_zone(&rollout, 0, &|_| 9 * 3600).unwrap();
+    let err = crate::turn_policy::AttemptError {
+        marks: crate::turn_failure::FailureMarks {
+            harness_turn_error: Some(e.into_harness(AgentHarness::Codex)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let last = err.account_failure().unwrap();
+    assert_eq!(last.resets_at.as_deref(), Some("2026-12-30T14:05:00Z"));
+
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    io.pool = Some("team-a".into());
+    assert!(deps(&mut io, &mut h).pool_exhausted(&[], Some(&last), "m1"));
+    // 문장의 「11:04 PM」(KST)이 끝나는 때 — 14:05:00Z.
+    assert_eq!(
+        io.limits,
+        vec![(
+            "m1".to_string(),
+            1_798_639_500_000,
+            Some("team-a".to_string())
+        )]
+    );
+}
+
 fn lease_with(h: Option<crate::adapter::AgentHarness>) -> LeaseOutcome {
     LeaseOutcome::Lease(TurnLease {
         id: "L1".into(),

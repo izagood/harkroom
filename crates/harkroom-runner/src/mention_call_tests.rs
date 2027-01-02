@@ -220,6 +220,7 @@ fn system() -> SystemInputs {
         api: None,
         secret_create: false,
         lane_model: None,
+        mcp_left_out: Vec::new(),
     }
 }
 

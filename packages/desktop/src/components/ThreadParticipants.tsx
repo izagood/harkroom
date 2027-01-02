@@ -7,6 +7,7 @@ import { canOpenTerminal } from './TerminalChip';
 import { useT } from '../i18n/useT';
 import { useLocalLanes } from '../lib/localLanes';
 import type { Liveness } from './../lib/threadState';
+import type { ThreadTurn } from '../lib/threadProgress';
 
 /**
  * 이 스레드에 참여 중인 에이전트의 얼굴(계획 Task 8 Step 3).
@@ -34,26 +35,39 @@ function threadAgents(messages: readonly MessageRow[], accounts: Readonly<Record
 /**
  * 이 스레드에서 내가 열 수 있는 터미널(⋯ 메뉴 「터미널 보기」). 세션은 **(에이전트, 스레드)당 하나**라 여럿이 일하면
  * 문도 여럿이다. 판정은 `TerminalChip` 과 같다 — 소유자 본인만이고, 남의 에이전트는 비활성이 아니라 **없다**.
+ *
+ * 글을 쓴 에이전트에 **지금 도는 에이전트**(`turns`)를 더한다 — 첫 글이 늦거나 시작하다 멈춘 때가 터미널을 가장 보고
+ * 싶은 때다. 말한 적도 없고 돌지도 않는 에이전트는 넣지 않는다: 열면 부르지도 않은 새 터미널이 뜬다.
  */
-export function useThreadTerminals(messages: readonly MessageRow[]): { id: string; handle: string; blocked: boolean; current: boolean; open: () => void }[] {
+export function useThreadTerminals(
+  messages: readonly MessageRow[],
+  rootId: string | null,
+  turns: readonly ThreadTurn[],
+): { id: string; handle: string; blocked: boolean; current: boolean; open: () => void }[] {
   const accounts = useActiveStore((s) => s.accounts);
   const me = useActiveStore((s) => s.me);
   const lanes = useLocalLanes();
   // 이 패널이 선 **창의** 터미널 자리 — 스레드·채널 창에서 고르면 그 창에 연다.
   const terminal = useWindowTerminal();
-  return useMemo(() => threadAgents(messages, accounts).filter((a) => canOpenTerminal(a, me)).map((a) => {
-    const last = [...messages].reverse().find((m) => m.authorId === a.id)!;
-    // #98 앵커식 — `TerminalChip` 과 같은 식이어야 러너가 만든 세션을 찾는다.
-    const threadRootId = last.threadRootId ?? last.id;
-    return {
+  return useMemo(() => [...new Set([
+    ...threadAgents(messages, accounts).map((a) => a.id),
+    ...turns.map((x) => x.agentAccountId),
+  ])].map((id) => accounts[id]).filter((a) => canOpenTerminal(a, me)).flatMap((account) => {
+    const a = account!;
+    const last = messages.findLast((m) => m.kind !== 'system' && m.authorId === a.id);
+    // #98 앵커식 — `TerminalChip` 과 같은 식이어야 러너가 만든 세션을 찾는다. 글이 없으면 이 스레드 자신이 그 자리다.
+    const threadRootId = last ? last.threadRootId ?? last.id : rootId;
+    const channelId = (last ?? messages[0])?.channelId;
+    if (!threadRootId || !channelId) return [];
+    return [{
       id: a.id,
       handle: a.handle,
       // API 키로 도는 에이전트는 아직 터미널을 못 연다(designer v3 ⑥).
       blocked: lanes.has(a.id),
       current: terminal.target?.agentAccountId === a.id && terminal.target.threadRootId === threadRootId,
-      open: () => terminal.open({ agentAccountId: a.id, channelId: last.channelId, threadRootId }),
-    };
-  }), [messages, accounts, me, lanes, terminal]);
+      open: () => terminal.open({ agentAccountId: a.id, channelId, threadRootId }),
+    }];
+  }), [messages, rootId, turns, accounts, me, lanes, terminal]);
 }
 
 export function ThreadParticipants({ messages, live, onMore }: {

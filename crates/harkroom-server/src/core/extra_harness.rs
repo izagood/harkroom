@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 /// 플래그 뒤에 있는 하네스(`harkroom_accounts::EXTRA_HARNESSES` 와 같다).
-pub const EXTRA_HARNESSES: [&str; 4] = ["opencode", "kilo", "pi", "omp"];
+pub const EXTRA_HARNESSES: [&str; 5] = ["opencode", "kilo", "pi", "omp", "grok"];
 
 /// 플래그 값의 뜻 — `on` 만 켜짐.
 pub fn parse(raw: Option<&str>) -> bool {

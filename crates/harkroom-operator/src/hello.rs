@@ -408,7 +408,7 @@ mod tests {
         // 하네스 칸은 서버 하네스 이름이고, 풀이 없는 하네스는 빈 목록이다. 계정 이름은 실리지 않는다.
         assert_eq!(
             serde_json::to_value(&pools).unwrap(),
-            json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": []})
+            json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": [], "grok": []})
         );
         // 크기(X2): 계정 하나, 로그인 흔적이 없으니 쓸 수 있는 계정 0 — 흔적을 두면 1.
         let (names, sizes, _, removed) = pool_report(&get, &home, true);
@@ -416,7 +416,7 @@ mod tests {
         assert!(removed.is_empty());
         assert_eq!(
             serde_json::to_value(&sizes).unwrap(),
-            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}, "opencode": {}, "kilo": {}, "pi": {}})
+            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}, "opencode": {}, "kilo": {}, "pi": {}, "grok": {}})
         );
         std::fs::write(
             root.join("team/acct-a/.claude.json"),
@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(v["poolHarnesses"], json!(["claude-code", "codex"]));
         assert_eq!(
             pool_turn_harnesses(true).collect::<Vec<_>>(),
-            ["claude-code", "codex", "opencode", "kilo", "pi"]
+            ["claude-code", "codex", "opencode", "kilo", "pi", "grok"]
         );
     }
 

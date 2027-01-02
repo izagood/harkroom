@@ -30,7 +30,7 @@ use crate::link::{LinkClient, LinkOptions, random_uuid};
 use crate::pty::{RingBuffer, TAIL_CAP_BYTES};
 use crate::pty_turn::PtyControls;
 
-/// 세션당 스크롤백 용량(정본 `RING_CAP_BYTES`, 스펙 §5). 러너 메모리에만 산다.
+/// 세션당 스크롤백 용량(정본 `RING_CAP_BYTES`). 러너 메모리에만 산다.
 pub const RING_CAP_BYTES: usize = 256 * 1024;
 /// `attention.required` 에 싣는 화면의 상한 — 주입 기계의 tail 상한과 같다(그보다 길게 올 일이 없지만 장부가 한 번 더 막는다).
 pub const ATTENTION_SCREEN_MAX_BYTES: usize = TAIL_CAP_BYTES;

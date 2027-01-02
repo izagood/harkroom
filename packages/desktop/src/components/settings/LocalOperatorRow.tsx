@@ -1,5 +1,5 @@
 /**
- * 에이전트 상세의 **이 머신** 절 — 스펙 2026-09-20 §3 능력. 배정은 서버의 결정이고 능력은
+ * 에이전트 상세의 **이 머신** 절. 배정은 서버의 결정이고 능력은
  * 오퍼레이터의 것이라 양쪽이 동의해야 돈다. 이 절은 그 둘째 절반이다: 이 머신의 오퍼레이터
  * 로컬 설정에 이 에이전트를 넣거나 뺀다(작업 디렉터리와 함께). Tauri 표면이 없으면(웹) 그리지
  * 않는다 — 그 머신에는 오퍼레이터가 없다.
@@ -13,7 +13,12 @@ import { errorText } from '../../lib/errorText';
 
 interface LocalState { registered: boolean; present: boolean; workingDir: string }
 
-export function LocalOperatorRow({ agentId, disabled }: { agentId: string; disabled?: boolean }) {
+export function LocalOperatorRow({ agentId, disabled, listed = false }: {
+  agentId: string;
+  disabled?: boolean;
+  /** 「도는 기기」 목록이 보인다 — 접힌 「돌릴 기기」 대신 그것을 가리킨다. */
+  listed?: boolean;
+}) {
   const t = useT();
   const available = hasOperatorLocalSurface();
   const baseUrl = getController().api?.baseUrl ?? null;
@@ -100,7 +105,7 @@ export function LocalOperatorRow({ agentId, disabled }: { agentId: string; disab
             </div>
           )}
           {notice && <p className="mt-1 text-meta text-fg-subtle" data-testid="agent-local-notice">{notice}</p>}
-          <p className="mt-1 text-meta text-fg-subtle">{t('agents.local.note')}</p>
+          <p className="mt-1 text-meta text-fg-subtle">{t(listed ? 'agents.local.noteListed' : 'agents.local.note')}</p>
         </>
       )}
     </div>

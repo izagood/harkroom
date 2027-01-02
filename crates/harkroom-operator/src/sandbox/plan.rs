@@ -9,11 +9,13 @@
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use super::gate;
+use super::limits::Limits;
 
 /// 상자 안의 홈.
 pub const HOME: &str = "/home/box";
-/// 홈과 `/tmp` 의 크기 상한.
-const TMP_BYTES: &str = "4294967296";
 
 /// 홈의 숨김 폴더 가운데 도구로 열 수 있는 것. 로그인 파일은 이 폴더들의 위에 있다(`~/.cargo/credentials.toml`).
 const HOME_TOOLS: &[&str] = &[
@@ -61,6 +63,8 @@ pub enum PlanError {
     Cwd,
     Tool(PathBuf),
     Env(String),
+    /// 기기의 메모리 크기를 읽지 못했다.
+    Memory,
 }
 
 /// 도우미가 뜰 때 정해지는 것. 셸은 이 값을 바꾸지 못한다.
@@ -68,8 +72,22 @@ pub enum PlanError {
 pub struct Plan {
     pub workspace: PathBuf,
     pub read_only: bool,
+    pub limits: Limits,
     tools: Vec<PathBuf>,
     env: Vec<(String, String)>,
+    /// 작업 폴더를 경로로 묶는가. 아니면 띄우는 쪽이 연 폴더를 준다.
+    by_path: bool,
+    scratch: Option<Scratch>,
+    /// 있으면 셸 명령의 상자가 문지기를 거쳐 밖에 닿는다.
+    pub(super) net: Option<Arc<gate::Turn>>,
+}
+
+/// 상자만의 빈 폴더 하나. 그 안의 자리는 띄우는 쪽이 묶음으로 채운다.
+#[derive(Debug, Clone)]
+struct Scratch {
+    at: PathBuf,
+    /// 그 안에 만들 링크(이름, 가리키는 곳).
+    links: Vec<(OsString, OsString)>,
 }
 
 /// 링크를 푼 절대 경로인가.
@@ -114,9 +132,43 @@ impl Plan {
         Ok(Self {
             workspace: workspace.to_path_buf(),
             read_only,
+            limits: Limits::here().map_err(|_| PlanError::Memory)?,
             tools: tools.to_vec(),
             env: env.to_vec(),
+            by_path: true,
+            scratch: None,
+            net: None,
         })
+    }
+
+    /// 하크룸이 스스로 읽기만 하는 상자. 작업 폴더는 띄우는 쪽이 연 것으로 묶고, 환경 변수는 여기 적힌 것만 든다.
+    pub(super) fn reading(
+        workspace: &Path,
+        home: &Path,
+        env: &[(&str, &str)],
+    ) -> Result<Self, PlanError> {
+        let mut p = Self::new(workspace, home, true, &[], &[])?;
+        p.env = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        p.by_path = false;
+        Ok(p)
+    }
+
+    /// 네트워크를 문지기로 연다. 같은 `turn` 을 쓰는 상자들은 보낼 수 있는 양을 나눠 쓴다.
+    pub(super) fn with_net(mut self, turn: Arc<gate::Turn>) -> Self {
+        self.net = Some(turn);
+        self
+    }
+
+    /// `at` 을 상자만의 빈 폴더로 둔다. 명령이 끝나면 사라진다.
+    pub(super) fn with_scratch(mut self, at: &Path, links: Vec<(OsString, OsString)>) -> Self {
+        self.scratch = Some(Scratch {
+            at: at.to_path_buf(),
+            links,
+        });
+        self
     }
 
     /// 명령이 시작할 폴더. 작업 폴더 안이어야 한다.
@@ -172,18 +224,27 @@ impl Plan {
         }
         a.push(&[&"--proc", &"/proc"]);
         a.push(&[&"--dev", &"/dev"]);
+        let tmp = self.limits.tmp().to_string();
         for d in ["/tmp", "/var/tmp", HOME] {
-            a.push(&[&"--perms", &"0700", &"--size", &TMP_BYTES, &"--tmpfs", &d]);
+            a.push(&[&"--perms", &"0700", &"--size", &tmp, &"--tmpfs", &d]);
         }
         for t in self.tools.iter().filter(|t| !t.starts_with("/usr")) {
             a.push(&[&"--ro-bind", t, t]);
         }
-        let bind = if self.read_only {
-            "--ro-bind"
-        } else {
-            "--bind"
-        };
-        a.push(&[&bind, &self.workspace, &self.workspace]);
+        if self.by_path {
+            let bind = if self.read_only {
+                "--ro-bind"
+            } else {
+                "--bind"
+            };
+            a.push(&[&bind, &self.workspace, &self.workspace]);
+        }
+        if let Some(s) = &self.scratch {
+            a.push(&[&"--perms", &"0700", &"--size", &tmp, &"--tmpfs", &s.at]);
+            for (name, to) in &s.links {
+                a.push(&[&"--symlink", to, &s.at.join(name)]);
+            }
+        }
         for (k, v) in [
             ("HOME", HOME),
             ("USER", "box"),

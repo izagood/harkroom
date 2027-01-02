@@ -528,7 +528,7 @@ export function attachReadOnlyWheel(
  * 버리면 안 되는 이유: attach 직후 서버가 보내는 첫 프레임이 ring buffer 재생이다 —
  * 그것을 버리면 사람이 보는 화면이 "붙은 순간부터"가 되어, 진행 중인 턴에 붙는다는
  * 이 기능의 값이 사라진다. 순서를 지키면 되는 이유: 서버가 이미 뷰어별로 재생 → 라이브
- * 순서를 보장하므로(스펙 §5), 도착 순서대로 쓰면 그 보장이 화면까지 그대로 온다.
+ * 순서를 보장하므로, 도착 순서대로 쓰면 그 보장이 화면까지 그대로 온다.
  */
 const xtermSink: TerminalSinkFactory = (el, opts) => {
   const pending: Uint8Array[] = [];

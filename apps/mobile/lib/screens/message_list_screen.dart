@@ -9,6 +9,7 @@ import '../api/models.dart';
 import '../api/owner_ask.dart';
 import '../api/setting_ask.dart';
 import '../i18n/i18n.dart';
+import '../i18n/system_text.dart';
 import '../mention/sticky.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -396,7 +397,7 @@ Widget buildFeedItem(
             ? AskBundleCard(message: m, bundle: bundle)
             : report != null
             ? ReportCard(message: m, report: report)
-            : failure != null
+            : failure != null && turnPickStopText(m, context.app.accounts, context.t) == null
                 ? FailureCard(message: m, failure: failure)
                 : null);
     row = MessageTile(

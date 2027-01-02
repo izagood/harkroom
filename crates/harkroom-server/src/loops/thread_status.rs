@@ -282,6 +282,14 @@ pub async fn read_facts(
         .await?;
     let Some(r) = r else { return Ok(None) };
     let Some(channel) = r.10 else { return Ok(None) };
+    let mut open_wake = parse_json(r.4);
+    // 켜질 기기를 기다리는 일은 예약 표에 없다. 울릴 시각이 없어 사유 자리에 표지를 준다.
+    if open_wake.is_none()
+        && crate::core::device_wait::ready()
+        && let Some(a) = crate::core::device_wait::waiting_in(conn, root).await?
+    {
+        open_wake = Some(serde_json::json!({ "accountId": a, "wakeAt": "device_wait" }));
+    }
     Ok(Some((
         channel,
         Facts {
@@ -289,7 +297,7 @@ pub async fn read_facts(
             failure: parse_json(r.1),
             denied_mention: parse_json(r.2),
             agent_wait: parse_json(r.3),
-            open_wake: parse_json(r.4),
+            open_wake,
             open_report_wake: parse_json(r.5),
             open_report_delegation: parse_json(r.6),
             pending_mention: parse_json(r.7),

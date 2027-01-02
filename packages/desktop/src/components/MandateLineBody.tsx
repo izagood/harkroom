@@ -1,4 +1,4 @@
-import { orderToolRuleWarnings, type MessageRow, type PermissionCardLine, type PermissionCardLineLimits, type PermissionCardMandate, type PermissionMirrorMeta, type ToolRuleWarning } from '@harkroom/shared';
+import { orderToolRuleWarnings, readAskBundleMeta, type MessageRow, type PermissionCardLine, type PermissionCardLineLimits, type PermissionCardMandate, type PermissionMirrorMeta, type ToolRuleWarning } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -12,7 +12,7 @@ import { standingLabel, untilText } from '../lib/mandateLabels';
 import { isMergeCard, mergeBodyLine, mergeBodyText } from '../lib/mergeCardText';
 import { OnceCardRows, useOnceApproval } from './PermissionOncePanel';
 import { CardMessageLink } from './CardMessageLink';
-import { CardAlsoThreads } from './SameRequest';
+import { BundleReach, CardAlsoThreads } from './SameRequest';
 import { DecideWaiting, NoWeekLine, RefusedLine, useCardDecision } from './useCardDecision';
 import type { CardWorkState } from './useCardWork';
 import type { DecideCheck } from '../lib/api';
@@ -54,8 +54,12 @@ export function readCardSource(meta: Record<string, unknown> | undefined): CardS
   return { line, mandate: validMandate(pr.mandate), mirror: null, request: pr };
 }
 
-/** 위치나 도구 카드에 7일이 없는 까닭이 실린 카드 — 서버 그림(`cardUi`)에는 그 칸이 없어 앱 카드로 그린다. */
+/**
+ * 서버 그림(`cardUi`)으로는 다 말할 수 없어 앱 카드로 그리는 카드 — 위치나 7일이 없는 까닭이 실린 도구 카드, 그리고 허락 줄이 든 묶음.
+ * 묶음 그림은 줄의 물음만 실어 무엇을 허락하는지·단추·까닭이 없다(허락 줄의 `link` 표지는 서버가 원본을 보고 붙인다).
+ */
 export function needsAppCard(meta: Record<string, unknown> | undefined): boolean {
+  if (readAskBundleMeta(meta)?.items.some((i) => i.link === true)) return true;
   const src = readCardSource(meta);
   return !!src && (!!readPlace(src) || !!readToolNoWeek(src));
 }
@@ -583,8 +587,9 @@ export function MandateLineBody({ message, src, canChoose, optionIds, answeredWi
         <p className="mt-1 text-meta text-fg-subtle" data-testid="mandate-owner-only" data-scope={check?.decideScope ?? undefined}>{waitingText(check, ownerHandle, t)}</p>
       )}
       {pending && canChoose && canDecide && !src.mirror && !decideHere && src.request?.kind === 'tool' && (
-        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingName : null} />
+        <CardAlsoThreads ids={src.request.alsoThreads} channelId={message.channelId} narrow={turnAvailable ? t('mandateCard.turn') : null} wide={standing ? standingShort : null} />
       )}
+      {pending && canChoose && canDecide && !src.mirror && decideHere && src.request?.kind === 'tool' && <BundleReach ids={src.request.alsoThreads} wide={standing ? standingShort : null} canDeny={canDeny} />}
       {pending && canChoose && canDecide && (
         // 긴 버튼 이름(영어 「…in the original channel」)은 좁은 칸에서 카드 밖으로 넘치지 않고 두 줄로 접힌다.
         <div className="mt-2 flex flex-wrap items-center gap-2 [&_.action-button]:h-auto [&_.action-button]:min-h-[32px] [&_.action-button]:max-w-full [&_.action-button]:shrink [&_.action-button]:whitespace-normal">
