@@ -229,7 +229,11 @@ fn trust_rows(workspace: &Path) -> std::io::Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// 못 쓰는 판일 때 사람이 보는 문장. 하크룸이 설치할 수 없는 기기에서는 설치하라고 하지 않는다.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub const GROK_VERSION_REFUSED: &str = "이 기기에 grok 2.0.31 이 없거나 판을 읽지 못해 턴을 띄우지 않았다 — 하크룸은 아직 이 기기에 Grok CLI를 설치할 수 없다. 이 에이전트를 맥이나 리눅스 기기에서 돌린다.";
 /// 못 쓰는 판일 때 사람이 보는 문장.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub const GROK_VERSION_REFUSED: &str = "이 기기에 grok 2.0.31 이 없거나 판을 읽지 못해 턴을 띄우지 않았다 — 설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다.";
 
 /// `grok --version` 출력으로 막을지 정한다. 못 읽은 것도 막는다 — 모르는 판에서는 이 모듈의 설정이 듣는지 알 수 없다.

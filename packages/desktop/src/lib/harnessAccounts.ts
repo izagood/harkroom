@@ -82,6 +82,8 @@ export interface HarnessInstallStatus {
   present?: boolean;
   /** 하크룸이 이 기기에 설치할 수 있는가. */
   supported: boolean;
+  /** 이 기기에서 로그인 창을 열 수 있는가. 옛 오퍼레이터는 싣지 않는다 — 그때는 막지 않는다. */
+  canLogin?: boolean;
   receivedBytes?: number;
   totalBytes?: number | null;
   error?: 'unsupported' | 'network' | 'checksum' | 'disk' | 'run' | string;
@@ -100,6 +102,10 @@ export async function harnessInstall(harness: string): Promise<void> {
 
 /** 연결 하나에 계정 하나만 넣고 한도가 차도 옮기지 않는 하네스인가 — 계정을 더하거나 나눠 쓰는 자리를 세우지 않는다. */
 export const oneAccountHarness = (spec: HarnessSpec): boolean => spec.harness === 'grok';
+
+/** 로그인 터미널을 열지 못한 거절인가 — 오퍼레이터가 거절 글에 붙이는 표지(`LOGIN_TERMINAL_FAILED`)로 안다. */
+export const loginTerminalFailed = (err: unknown): boolean =>
+  (err instanceof Error ? err.message : String(err)).includes('login-terminal-failed');
 
 /** 로그인 진행 통지 — claude·codex 통지의 공통 칸만. */
 export interface AccountLoginEvent {

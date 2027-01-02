@@ -226,6 +226,7 @@ fn a_device_without_an_official_build_is_unsupported() {
         Box::new(|| None),
     );
     assert_eq!(g.status()["supported"], false);
+    assert_eq!(g.status()["canLogin"], cfg!(target_os = "macos"));
     assert_eq!(g.install(), Err(InstallError::Unsupported));
 }
 
