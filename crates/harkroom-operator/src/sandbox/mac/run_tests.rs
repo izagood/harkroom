@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::limits::{Limits, Over};
@@ -148,8 +149,12 @@ fn a_box_whose_starter_died_is_found_and_ended() {
     std::fs::write(dir.join("lock"), "").unwrap();
     assert!(clean_leftovers(&h.plan.under).unwrap());
     assert!(!dir.exists() && live.scratch.exists());
-    // 표식이 사라졌으므로 지켜보던 쪽은 정상으로 끝났다고 하지 않는다.
-    assert!(r.wait().is_err());
+    // 지켜보던 쪽은 표식이 사라진 것을 보거나, 그보다 먼저 강제로 끝난 것을 본다.
+    let code = r.wait();
+    assert!(
+        !matches!(code, Ok(n) if n != 128 + libc::SIGKILL),
+        "{code:?}"
+    );
 }
 
 #[test]
@@ -177,4 +182,25 @@ fn the_tools_of_this_machine_work() {
         let (code, text) = h.run(c);
         assert_eq!(code.unwrap(), 0, "{text}");
     }
+}
+
+#[test]
+fn ending_one_box_does_not_touch_a_box_that_is_starting() {
+    let h = home();
+    let other = Seat::new(&h.plan.under).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    other.mark().end(Duration::from_secs(5));
+                }
+            });
+        }
+        let codes: Vec<_> = (0..40)
+            .map(|_| start(&h.plan, &h.ws, "true").and_then(Running::wait))
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        assert!(codes.iter().all(|c| matches!(c, Ok(0))), "{codes:?}");
+    });
 }
