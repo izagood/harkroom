@@ -12,7 +12,7 @@ pub(super) struct Room {
     root: PathBuf,
     home: PathBuf,
     ws: PathBuf,
-    scratch: PathBuf,
+    pub(super) scratch: PathBuf,
     pub(super) mark: Mark,
 }
 
@@ -235,7 +235,7 @@ fn the_network_and_outside_sockets_are_closed() {
     let _unix = std::os::unix::net::UnixListener::bind(&outside).unwrap();
     r.fails(&format!("exec 3<>/dev/tcp/127.0.0.1/{port}"));
     r.fails(&format!("nc -z -w 2 127.0.0.1 {port}"));
-    r.fails(&format!("nc -zu -w 2 192.0.2.1 53 && echo sent"));
+    r.fails("nc -zu -w 2 192.0.2.1 53 && echo sent");
     r.fails("nc -l 127.0.0.1 0 & sleep 0.3; kill %1");
     r.fails(&format!("nc -zU '{}'", outside.display()));
     // 상자 안의 것끼리는 된다.

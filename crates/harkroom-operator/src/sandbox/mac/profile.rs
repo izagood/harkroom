@@ -140,7 +140,12 @@ pub struct Profile<'a> {
     pub mark: &'a Mark,
 }
 
-fn is_real_dir(p: &Path) -> bool {
+/// 홈 밖에서 도구 폴더로 열 수 있는 자리인가.
+pub(super) fn is_system_tool(p: &Path) -> bool {
+    SYSTEM_TOOLS.iter().any(|d| p.starts_with(d))
+}
+
+pub(super) fn is_real_dir(p: &Path) -> bool {
     p.is_absolute() && p.is_dir() && std::fs::canonicalize(p).is_ok_and(|r| r == p)
 }
 
@@ -176,8 +181,8 @@ impl Profile<'_> {
             return Err(ProfileError::Mark);
         }
         for t in self.tools {
-            let known = SYSTEM_TOOLS.iter().any(|d| t.starts_with(d))
-                || HOME_TOOLS.iter().any(|d| t.starts_with(self.home.join(d)));
+            let known =
+                is_system_tool(t) || HOME_TOOLS.iter().any(|d| t.starts_with(self.home.join(d)));
             let apart = [ws, scratch]
                 .iter()
                 .all(|d| !t.starts_with(d) && !d.starts_with(t));

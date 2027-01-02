@@ -48,13 +48,20 @@ fn only_the_processes_of_this_box_are_found_and_ended() {
 #[test]
 fn processes_that_keep_multiplying_are_ended() {
     let r = room();
-    // 제 자식을 낳고 끝나기를 되풀이하는 것 셋. 수는 늘지 않는다.
-    let hop = "perl -e '$|=1; fork; fork; print \"go\" if $$; for (1..200000) { fork and exit }'";
+    // 자식을 낳고 끝나기를 되풀이하는 것 넷. 낳을 때마다 한 글자를 적는다. 시험이 실패해도 곧 스스로 끝난다.
+    let hop = "perl -e '$|=1; open F, \">>\", \"$ENV{TMPDIR}/n\"; fork; fork; print \"go\"; close STDOUT; close STDERR; $t = time; while (time - $t < 20) { fork and exit; syswrite F, \"x\" }'";
     let mut c = start(&r, hop);
     let _ = c.wait();
-    assert!(!r.mark.members().unwrap().is_empty());
+    let size = || std::fs::metadata(r.scratch.join("tmp/n")).unwrap().len();
+    let (before, end) = (size(), Instant::now() + WAIT);
+    while size() < before + 100 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(r.mark.end(WAIT));
-    std::thread::sleep(Duration::from_millis(50));
+    let after = size();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(size(), after);
     assert!(r.mark.members().unwrap().is_empty());
 }
 
