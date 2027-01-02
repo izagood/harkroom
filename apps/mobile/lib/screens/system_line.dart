@@ -27,7 +27,9 @@ String? _i18nKey(MessageRow m) {
 SystemLineShape? systemLineShape(MessageRow m) {
   if (m.kind != MessageKind.system) return null;
   if (m.meta.containsKey('chatApproval') || m.meta.containsKey('blocked') || m.meta.containsKey('secretNotice') ||
-      m.meta['skillSlug'] is String) {
+      m.meta['skillSlug'] is String ||
+      // 기다리던 일을 시작하지 않는다는 소식 — 사람이 다시 시킬지 볼 줄이라 기록 줄로 낮추지 않는다.
+      m.meta['deviceWaitEnded'] is Map) {
     return SystemLineShape.response;
   }
   final key = _i18nKey(m);
