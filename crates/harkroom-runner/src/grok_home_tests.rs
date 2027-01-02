@@ -97,6 +97,7 @@ fn account_home_links_only_that_login_and_keeps_other_trusted_folders() {
     assert_eq!(trust.matches("trusted = true").count(), 2);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn key_home_refuses_a_login_and_pool_accounts() {
     let d = Dir::new("lane");
@@ -229,6 +230,7 @@ fn trust_covers_the_git_root_and_the_main_checkout() {
 }
 
 /// 판정을 이루는 자리는 턴마다 러너가 쓴 것만 남는다. 구독 연결의 홈은 그대로다.
+#[cfg(not(windows))]
 #[test]
 fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
     let d = Dir::new("judge");
@@ -290,4 +292,22 @@ fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
         bad.ensure(&d.0.join("state/bad"), &d.0.join("ws"), Some(&lane))
             .is_err()
     );
+}
+
+/// Windows 에서는 샌드박스가 걸리지 않으므로 API 키 턴을 띄우지 않는다.
+#[cfg(windows)]
+#[test]
+fn key_home_is_refused_where_the_sandbox_is_not_enforced() {
+    let d = Dir::new("nosandbox");
+    let p = d.prep(true);
+    let home = p.turn_home("t1");
+    let lane = GrokLane {
+        base_url: "https://api.x.ai",
+        model: "grok-4.6",
+    };
+    assert_eq!(
+        p.ensure(&home, &d.0.join("ws"), Some(&lane)).unwrap_err(),
+        "grok_sandbox_unsupported"
+    );
+    assert!(!home.join("config.toml").exists());
 }
