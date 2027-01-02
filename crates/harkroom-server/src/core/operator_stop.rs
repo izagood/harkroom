@@ -123,6 +123,15 @@ fn not_found() -> Response {
     json_err(StatusCode::NOT_FOUND, "not_found", "no such agent")
 }
 
+/// 따로 띄운 일이 죽었을 때의 답.
+fn task_died() -> Response {
+    json_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "internal error",
+    )
+}
+
 fn json_text(body: String) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
@@ -217,7 +226,7 @@ pub async fn list_agents(
 
 /// `POST /accounts/agents/{id}/stop` — TS `requestAgentStop` + 감사 `agent.stop.requested` + 그 에이전트가 도는 기기 전부에 `unassign{drain}`
 /// (배정 기기, 문지기 켬이면 허용 표에 유효한 기기까지 — MO5).
-/// 배정 행은 남긴다(되돌리면 같은 곳에 다시 민다).
+/// 배정 행은 남긴다(되돌리면 같은 곳에 다시 민다). 신호를 보내기 전에 되돌렸으면 보내지 않는다.
 pub async fn stop(
     State(core): State<Arc<OperatorCore>>,
     Path(agent_id): Path<String>,
@@ -237,38 +246,43 @@ pub async fn stop(
     if db!(agent_view(&core.pool, &agent_id).await).is_none() {
         return not_found();
     }
-    db!(sqlx::query(
-        "insert into agent_config (account_id, stop_requested_at, stop_requested_by) \
+    // 표지 쓰기부터 답까지 한 일이다 — 보내기가 차례를 기다리는 사이 요청이 끊겨도 기기에 보내는 데까지 간다.
+    let ip = ip_of(&parts, &core.trust);
+    super::agent_disable::detached(async move {
+        db!(sqlx::query(
+            "insert into agent_config (account_id, stop_requested_at, stop_requested_by) \
          values ($1::uuid, now(), $2::uuid) \
          on conflict (account_id) do update set \
-           stop_requested_at = now(), stop_requested_by = $2::uuid, stop_acked_at = null, updated_at = now()"
-    )
-    .bind(&agent_id)
-    .bind(&me.id)
-    .execute(&core.write)
-    .await);
-    let Some((view, _)) = db!(agent_view(&core.pool, &agent_id).await) else {
-        return not_found();
-    };
-    record_audit(
-        &core.write,
-        AuditEntry {
-            action: "agent.stop.requested",
-            actor_id: Some(&me.id),
-            actor_handle: Some(&me.handle),
-            target: Some(&agent_id),
-            ip: ip_of(&parts, &core.trust).as_deref(),
-            detail: json!({ "handle": handle_of(&view) }),
-        },
-    )
-    .await;
-    for op in db!(devices_of(&core.pool, &agent_id).await) {
-        core.hub.send(
-            &op,
-            &json!({ "type": "unassign", "agentId": agent_id, "drain": true }),
-        );
-    }
-    json_text(view)
+           stop_requested_at = now(), stop_requested_by = $2::uuid, \
+           stop_acked_at = null, updated_at = now()"
+        )
+        .bind(&agent_id)
+        .bind(&me.id)
+        .execute(&core.write)
+        .await);
+        let Some((view, _)) = db!(agent_view(&core.pool, &agent_id).await) else {
+            return not_found();
+        };
+        record_audit(
+            &core.write,
+            AuditEntry {
+                action: "agent.stop.requested",
+                actor_id: Some(&me.id),
+                actor_handle: Some(&me.handle),
+                target: Some(&agent_id),
+                ip: ip.as_deref(),
+                detail: json!({ "handle": handle_of(&view) }),
+            },
+        )
+        .await;
+        let devices = db!(devices_of(&core.pool, &agent_id).await);
+        // 정의 보내기와 한 차례로 — 그 사이 되돌렸으면 쉬는지를 다시 읽어 거두지 않는다.
+        super::agent_disable::withdraw_from_removed(&core.pool, &core.hub, &agent_id, &devices)
+            .await;
+        json_text(view)
+    })
+    .await
+    .unwrap_or_else(task_died)
 }
 
 /// `POST /accounts/agents/{id}/stop/undo` — TS `undoAgentStopRequest`. 요청이 없었으면 아무것도 쓰지 않고 감사도 남기지 않은 채
@@ -292,35 +306,41 @@ pub async fn stop_undo(
     let Some((_, before_stop)) = db!(agent_view(&core.pool, &agent_id).await) else {
         return not_found();
     };
-    db!(sqlx::query(
-        "update agent_config set stop_requested_at = null, stop_acked_at = null, \
+    // [`stop`] 처럼 한 일이다 — 요청이 끊겨도, 되돌렸으면 정의까지 보낸다.
+    let ip = ip_of(&parts, &core.trust);
+    super::agent_disable::detached(async move {
+        db!(sqlx::query(
+            "update agent_config set stop_requested_at = null, stop_acked_at = null, \
            stop_requested_by = $2::uuid, updated_at = now() \
          where account_id = $1::uuid and stop_requested_at is not null"
-    )
-    .bind(&agent_id)
-    .bind(&me.id)
-    .execute(&core.write)
-    .await);
-    let Some((view, _)) = db!(agent_view(&core.pool, &agent_id).await) else {
-        return not_found();
-    };
-    if let Some(at) = before_stop {
-        record_audit(
-            &core.write,
-            AuditEntry {
-                action: "agent.stop.undone",
-                actor_id: Some(&me.id),
-                actor_handle: Some(&me.handle),
-                target: Some(&agent_id),
-                ip: ip_of(&parts, &core.trust).as_deref(),
-                detail: json!({ "handle": handle_of(&view), "stopRequestedAt": at }),
-            },
         )
-        .await;
-        // 사용 중지된 에이전트는 쉬게 하기 표지만 풀고 띄우지 않는다 — 다시 켤 때 민다(`agent_disable::enabled`).
-        db!(super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, None).await);
-    }
-    json_text(view)
+        .bind(&agent_id)
+        .bind(&me.id)
+        .execute(&core.write)
+        .await);
+        let Some((view, _)) = db!(agent_view(&core.pool, &agent_id).await) else {
+            return not_found();
+        };
+        if let Some(at) = before_stop {
+            record_audit(
+                &core.write,
+                AuditEntry {
+                    action: "agent.stop.undone",
+                    actor_id: Some(&me.id),
+                    actor_handle: Some(&me.handle),
+                    target: Some(&agent_id),
+                    ip: ip.as_deref(),
+                    detail: json!({ "handle": handle_of(&view), "stopRequestedAt": at }),
+                },
+            )
+            .await;
+            // 사용 중지된 에이전트는 쉬게 하기 표지만 풀고 띄우지 않는다 — 다시 켤 때 민다(`agent_disable::enabled`).
+            db!(super::agent_disable::push_lines(&core.pool, &core.hub, &agent_id, None).await);
+        }
+        json_text(view)
+    })
+    .await
+    .unwrap_or_else(task_died)
 }
 
 #[cfg(test)]
