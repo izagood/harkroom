@@ -142,6 +142,11 @@ impl TrustProxy {
         }
     }
 
+    /// 이 소켓 주소가 믿는 프록시인가 — 프록시가 적은 머리(`X-Forwarded-Proto` 등)를 읽어도 되는지 본다.
+    pub fn trusts_peer(&self, peer: IpAddr) -> bool {
+        self.trusts(&peer.to_string(), 0)
+    }
+
     /// fastify `req.ip` — 소켓 주소 `peer` 와 들어온 `X-Forwarded-For`(여러 줄이면 `, ` 로 이은 것).
     pub fn client_ip(&self, peer: IpAddr, xff: Option<&str>) -> String {
         let socket = peer.to_string();

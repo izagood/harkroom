@@ -400,6 +400,7 @@ TESTS=(
   key_usage
   session_device_key
   direct_entrance
+  external_entry
   loops
   wake
   outbox_listener

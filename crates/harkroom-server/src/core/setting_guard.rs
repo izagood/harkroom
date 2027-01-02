@@ -396,6 +396,10 @@ mod tests {
             &["POST /hooks/generic/{id}", "POST /hooks/github/{id}"],
         ),
         (
+            "외부 실행 에이전트의 입구. 봇 토큰만 받고 공용 인증을 지나지 않는다.",
+            &["POST /bot/mcp"],
+        ),
+        (
             "채널 만들기·고치기·지우기·문서. settings.change 가 아직 다루지 않아 원래 권한 판정에 맡긴다.",
             &[
                 "POST /channels",
@@ -420,6 +424,7 @@ mod tests {
     /// 경로를 글자가 아니라 이름으로 붙인 줄 — (파일, 적힌 이름, 경로).
     const NAMED: &[(&str, &str, &str)] = &[
         ("core/saved.rs", "one", "/saved/{messageId}"),
+        ("core/external_bot.rs", "BOT_PATH", "/bot/mcp"),
         (
             "core/msg_delete.rs",
             "also",

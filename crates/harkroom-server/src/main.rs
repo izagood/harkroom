@@ -941,6 +941,9 @@ async fn main() {
         }
         None => false,
     };
+    // 외부 실행 에이전트의 입구. 권한이 모자라면 달지 않는다.
+    let external_bot =
+        harkroom_server::core::external_bot::load(state.write.as_ref(), &state.trust).await;
     // 서버가 맡는 MCP 로그인(`HARKROOM_MCP_LOGIN=on`, 기본 꺼짐). 권한·키링이 다 있을 때만.
     let mcp_login =
         harkroom_server::core::mcp_login_routes::load(state.write.as_ref(), &state.trust).await;
@@ -7030,6 +7033,12 @@ async fn main() {
             core_routes.router = core_routes.router.merge(rc.router);
             core_routes.http.extend(rc.http);
             core_routes.sockets.extend(rc.sockets);
+        }
+        // 외부 실행 에이전트의 입구. 전체 스위치는 요청마다 본다(꺼짐 404).
+        if let Some(st) = external_bot {
+            let x = harkroom_server::core::external_bot::routes(st);
+            core_routes.router = core_routes.router.merge(x.router);
+            core_routes.http.extend(x.http);
         }
         // S5.4 — 에이전트 지우기 1줄. 권한·저장소가 있을 때만 — 아니면 TS 에 남는다.
         if let Some((write, storage)) = agent_delete_write {
