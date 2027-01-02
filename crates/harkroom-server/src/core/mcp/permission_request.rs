@@ -860,26 +860,21 @@ fn accepted_command(
     let (cmd, warnings, want) = match validate_exact_command(command) {
         // 켜져 있으면 셸 문자가 든 줄·kubectl 밖의 명령도 원문 그대로 받는다. 래퍼로만 하는 일은 카드 없이 닫힌다.
         ExactCommandVerdict::Refused(c) if any_line && c != "dangerous_flag" => {
-            use harkroom_proto::command_line::Longest;
-            let line = command.trim();
-            if crate::core::approval_line::longest(line) == Longest::WrapperOnly {
-                return Err(err(
-                    "wrapper_only",
-                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
-                ));
-            }
-            if crate::core::approval_line::picks_kubeconfig(line) {
-                return Err(err(
-                    "needs_kubeconfig",
-                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix",
-                ));
-            }
-            if !crate::core::approval_line::approvable(line) {
-                return Err(err(
-                    "bad_chars",
-                    "command must be one line without control characters",
-                ));
-            }
+            use crate::core::approval_line::{NotLine, raw_line};
+            let line = raw_line(command).map_err(|e| {
+                err(
+                    e.code(),
+                    match e {
+                        NotLine::WrapperOnly => {
+                            "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest"
+                        }
+                        NotLine::NeedsKubeconfig => {
+                            "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix"
+                        }
+                        NotLine::BadChars => "command must be one line without control characters",
+                    },
+                )
+            })?;
             return Ok(Some((line.to_owned(), Vec::new(), Vec::new())));
         }
         ExactCommandVerdict::Refused(c) => {

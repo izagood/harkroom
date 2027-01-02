@@ -172,6 +172,7 @@ mod tests {
                 "POST /agent/api-checks",
                 "POST /agent/api-results",
                 "POST /agent/command-grants/match",
+                "POST /agent/command-judge",
                 "POST /agent/command-looks",
                 "POST /agent/exec-combo/credential",
                 "POST /agent/exec-combo/credential/limit",

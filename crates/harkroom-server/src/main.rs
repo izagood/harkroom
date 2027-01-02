@@ -5792,6 +5792,18 @@ async fn main() {
             core_routes.http.extend(tp.http);
             core_routes.sockets.extend(tp.sockets);
         }
+        // 실행 직전의 명령 판정(`POST /agent/command-judge`). 늘 붙인다 — 켜졌는데 권한이 모자라면 경로가 503 으로 답한다.
+        let cj = harkroom_server::core::command_judge::routes(
+            harkroom_server::core::command_judge::JudgeState {
+                read: state.pool.clone(),
+                write: match_write.clone(),
+            },
+            auth.clone(),
+            state.cors.clone(),
+        );
+        core_routes.router = core_routes.router.merge(cj.router);
+        core_routes.http.extend(cj.http);
+        core_routes.sockets.extend(cj.sockets);
         // C3b B1 — 명령 grant 쓰기(`POST /agent/command-grants/match`). 쓰기 풀 권한이 다 있을 때만.
         if let Some(write) = match_write {
             let m = harkroom_server::core::command_match::routes(

@@ -5,9 +5,10 @@
 //! - 명령을 읽는 규칙과 가장 긴 승인은 `harkroom_proto::command_line` 이 정한다. 여기에 다시 적지 않는다.
 //! - 「읽기만」 라벨은 승인을 대신하지 않는다 — 승인이 없으면 읽기만 하는 명령도 닫힌다.
 //! - 순서: 임대 → 안 이어진 행위 → 래퍼로만 → 승인의 유무·기간·파일 → 열림. 앞에서 닫히면 끝이다.
+//! - 승인이 여럿 맞으면 긴 것부터 본다([`Term::rank`]) — 부르는 쪽이 준 순서는 같은 종류 안에서만 뜻이 있다.
 //! - 줄이 도는 OS 를 모르면 맥과 linux 로 다 읽어 더 닫힌 쪽을 쓴다.
 //! - 머지·push·외부 API·비밀은 입력 꼴만 있다. 이 입구로 옮기기 전에는 늘 [`Reason::NotConnected`] 로 닫는다.
-use harkroom_proto::command_line::{Longest, read_line};
+use harkroom_proto::command_line::{Longest, longest_approval, read_line};
 use harkroom_proto::readonly_command::Os;
 
 /// 하려는 일.
@@ -67,6 +68,16 @@ impl Term {
             Self::Hour => "hour",
             Self::SevenDays => "seven_days",
             Self::Mandate => "mandate",
+        }
+    }
+
+    /// 보는 순서 — 긴 승인이 있으면 짧은 것을 아낀다.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::SevenDays | Self::Mandate => 0,
+            Self::Hour => 1,
+            Self::Turn => 2,
+            Self::Once => 3,
         }
     }
 
@@ -196,10 +207,11 @@ pub fn judge<'a>(act: Act<'_>, lease: &Lease<'_>, facts: &Facts<'a>) -> Verdict<
 
 /// 줄 하나에서 읽은 것: 가장 긴 승인과, 첫 조각의 승인으로 전체를 여는가.
 fn read(line: &str, os: Os) -> (Longest, bool) {
-    // 못 읽은 줄은 1회·이번 턴까지만이다(`longest_approval` 과 같다).
-    read_line(line, os).map_or((Longest::OnceOrTurn, false), |l| {
-        (l.longest, l.opens_with_first_approval())
-    })
+    // 못 읽은 줄도 카드를 세우는 쪽과 같은 값을 쓴다.
+    read_line(line, os).map_or_else(
+        || (longest_approval(line, os), false),
+        |l| (l.longest, l.opens_with_first_approval()),
+    )
 }
 
 fn stricter(a: Longest, b: Longest) -> Longest {
@@ -225,7 +237,9 @@ fn command<'a>(line: &str, os: Option<Os>, facts: &Facts<'a>) -> Verdict<'a> {
     }
     let cards = cards_for(longest);
     let mut reason = Reason::NoApproval;
-    for a in facts.approvals {
+    let in_order = (0..=Term::Once.rank())
+        .flat_map(|r| facts.approvals.iter().filter(move |a| a.term.rank() == r));
+    for a in in_order {
         if !a.term.fits(longest, a.exact) || (a.covers == Covers::FirstSegment && !first_opens) {
             if reason == Reason::NoApproval {
                 reason = Reason::ApprovalNotAllowed;
@@ -325,6 +339,23 @@ mod tests {
                 ask("git push origin x", &[ap(term, true, Covers::Line)]),
                 closed(Reason::WrapperOnly, &[])
             );
+        }
+    }
+
+    #[test]
+    fn 못_읽은_줄도_래퍼로만인_일이_들었으면_닫는다() {
+        let once = [ap(Term::Once, true, Covers::Line)];
+        for line in ["make a && git push origin x", "cd r; gh pr merge 1"] {
+            assert_eq!(ask(line, &once), closed(Reason::WrapperOnly, &[]), "{line}");
+        }
+    }
+
+    #[test]
+    fn 준_순서와_상관없이_긴_승인부터_쓴다() {
+        let all = [Term::Once, Term::Turn, Term::Hour, Term::SevenDays];
+        let list: Vec<_> = all.map(|t| ap(t, true, Covers::Line)).into();
+        for n in (1..=all.len()).rev() {
+            assert_eq!(ask("make test", &list[..n]), open(all[n - 1]));
         }
     }
 
