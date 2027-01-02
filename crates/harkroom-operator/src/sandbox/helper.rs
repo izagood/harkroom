@@ -7,7 +7,7 @@
 //! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` 또는 `{"id", "open": true \| false}` |
 //! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
-//! | → 셸 | `{"out"}`·`{"err"}`(base64), 끝에 `{"exit"}` 또는 `{"refused"}` |
+//! | → 셸 | `{"out"}`·`{"err"}`(base64, 막힌 것이 있으면 마지막 `err` 는 [`notice`] 의 글), 끝에 `{"exit"}` 또는 `{"refused"}` |
 //!
 //! 러너의 입력이 닫히면 도는 상자를 죽이고, 그 상자들이 남긴 것을 치운 뒤 끝낸다([`STOP_WAIT`] 까지 기다린다).
 
@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use super::gate;
 use super::limits::wait_for_memory;
+use super::notice::{self, Clues};
 use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
 use super::run::{self, BoxError, Running, What};
@@ -324,12 +325,13 @@ impl Helper {
         let (out, err) = (r.child.stdout.take(), r.child.stderr.take());
         let to = Mutex::new(s);
         let over = AtomicBool::new(false);
+        let clues = Mutex::new(Clues::new(&self.plan.workspace));
         std::thread::scope(|t| {
             let watcher = t.spawn(|| watch(s, &mut r, &over, &self.talk.stopping));
             // 관은 상자가 통째로 끝나야 닫힌다(`bwrap` 도 함께 쥐고 있다).
             let pumps = [
-                t.spawn(|| pump(out, "out", &to)),
-                t.spawn(|| pump(err, "err", &to)),
+                t.spawn(|| pump(out, "out", &to, &clues)),
+                t.spawn(|| pump(err, "err", &to, &clues)),
             ];
             for p in pumps {
                 let _ = p.join();
@@ -338,7 +340,13 @@ impl Helper {
             over.store(true, Ordering::SeqCst);
             let _ = watcher.join();
         });
+        let refused = r.refused();
         let code = r.wait()?;
+        let clues = clues.into_inner().unwrap_or_else(|p| p.into_inner());
+        let net = refused.is_some();
+        if let Some(text) = notice::text(code, &refused.unwrap_or_default(), clues, net) {
+            let _ = say(&mut *lock(&to), &json!({ "err": STANDARD.encode(text) }));
+        }
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
         if let Ok(moved) =
             run::move_case_variants(&self.plan, &self.place, &self.known, &self.talk.stopping)
@@ -379,13 +387,14 @@ fn watch(peer: &UnixStream, running: &mut Running, over: &AtomicBool, stopping: 
 }
 
 /// 받는 쪽이 떠났어도 끝까지 읽는다 — 관이 막히면 상자가 안 끝난다.
-fn pump(from: Option<impl Read>, key: &str, to: &Mutex<&UnixStream>) {
+fn pump(from: Option<impl Read>, key: &'static str, to: &Mutex<&UnixStream>, clues: &Mutex<Clues>) {
     let Some(mut from) = from else { return };
     let mut buf = vec![0u8; 32 * 1024];
     while let Ok(n) = from.read(&mut buf) {
         if n == 0 {
             break;
         }
+        lock(clues).look(key, &buf[..n]);
         let _ = say(&mut *lock(to), &json!({ key: STANDARD.encode(&buf[..n]) }));
     }
 }
