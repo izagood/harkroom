@@ -52,6 +52,8 @@ pub struct HookArgs {
     pub event: String,
     pub lane: Option<(String, LaneMode)>,
     pub codex: bool,
+    /// grok API 키 턴의 판정(`pretool --grok`). 규칙은 턴 env 로만 온다.
+    pub grok: bool,
     /// 앞부분 규칙이 비밀 읽기를 열지 않게 막을 규칙들(`pretool --secrets <값>`, 구독형 턴).
     pub secrets: Option<String>,
     /// `--secrets` 와 함께 「정확한 명령」 승인도 묻는가.
@@ -90,6 +92,7 @@ pub fn parse_hook_args(argv: &[String]) -> HookArgs {
         event: event.clone(),
         lane: None,
         codex: false,
+        grok: flag == Some("--grok"),
         secrets: None,
         exact: false,
         // 모르는 옵션이면 막는 쪽이다.
@@ -459,7 +462,9 @@ pub fn hook_fallback(
         "posttool" | "notify" => quiet(),
         "permission" => permission_incident(env, temp_dir, now_ms, error),
         LOOK_EVENT if args.guard => block(Some(lane_deny(LOOK_GUARD_FAILED_REASON))),
-        "pretool" if args.codex || args.lane.is_some() || args.secrets.is_some() => block(None),
+        "pretool" if args.codex || args.grok || args.lane.is_some() || args.secrets.is_some() => {
+            block(None)
+        }
         crate::codex_permission::EVENT if args.codex => codex_permission_out(
             crate::codex_permission::decision(false, Some(crate::codex_permission::DENY_TIMEOUT)),
         ),
@@ -507,6 +512,23 @@ pub fn run_hook(args: &HookArgs, io: &mut HookIo) -> HookOutcome {
             codex_permission_out(d)
         }
         "pretool" => {
+            if args.grok {
+                let spec = crate::grok_hook::spec_from_env(io.env);
+                let raw = read_capped(io.stdin, HOOK_STDIN_MAX);
+                let verdict = match (&raw, &spec) {
+                    (Some(raw), Some(spec)) => crate::grok_hook::decide(raw, spec),
+                    _ => Err(LANE_HOOK_DENY_REASON),
+                };
+                // grok 의 `failClosed` 는 말 없이 0 으로 끝난 것도 막는다 — 허락도 글로 낸다.
+                return match verdict {
+                    Ok(()) => HookOutcome {
+                        stdout: Some(format!("{}\n", crate::grok_hook::allow())),
+                        stderr: None,
+                        exit: 0,
+                    },
+                    Err(why) => block(Some(lane_deny(why))),
+                };
+            }
             if args.codex {
                 // 값이 있는데 못 풀면 막는다. 값이 없으면 `CODEX_HOME` 의 규칙 파일만으로 판정한다(TS `hookMain`).
                 let spec = codex_spec_from_env(io.env);

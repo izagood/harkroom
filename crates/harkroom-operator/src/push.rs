@@ -406,12 +406,13 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
     out(true, 0, m)
 }
 
-/// 올린 것이 있으면 오퍼레이터에 알려 이 턴의 일과 잇는다(`git.pushed`). push 결과는 바꾸지 않고 `workRecorded` 만 더한다.
+/// 올렸거나 원격이 이미 그 head 면 오퍼레이터에 알려 이 턴의 일과 잇는다(`git.pushed`) — 앞선 보고가 실패했으면 같은 명령으로 다시 적는다.
+/// 누가 언제 올렸는지는 서버가 GitHub 의 시각으로 가린다. push 결과는 바꾸지 않고 `workRecorded` 만 더한다.
 pub fn report_pushed(done: (String, i32), report: AskCred<'_>) -> (String, i32) {
     let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(&done.0) else {
         return done;
     };
-    let pushed = m.get("pushed") == Some(&Value::Bool(true)) && !m.contains_key("upToDate");
+    let pushed = m.get("pushed") == Some(&Value::Bool(true));
     let (true, Some(head)) = (pushed, m.get("head").cloned()) else {
         return done;
     };
@@ -572,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_push_is_reported_and_the_result_stays() {
+    fn a_push_is_reported_and_the_result_stays() {
         let sent = RefCell::new(Vec::new());
         let reply = |ok: bool| {
             let sent = &sent;
@@ -596,16 +597,17 @@ mod tests {
             sent.borrow()[0],
             json!({"repo": "o/r", "branch": "b", "head": "h"})
         );
-        sent.borrow_mut().clear();
         let mut same = done.clone();
         same["upToDate"] = json!(true);
-        for (v, code) in [
-            (same, 0),
-            (json!({"pushed": false, "exit": 1, "error": {}}), 1),
-        ] {
-            let before = (v.to_string(), code);
-            assert_eq!(report_pushed(before.clone(), &reply(true)), before);
-        }
+        let (o, _) = report_pushed((same.to_string(), 0), &reply(true));
+        assert!(o.contains("\"workRecorded\":true") && o.contains("\"upToDate\":true"));
+        assert_eq!(sent.borrow().len(), 3);
+        sent.borrow_mut().clear();
+        let before = (
+            json!({"pushed": false, "exit": 1, "error": {}}).to_string(),
+            1,
+        );
+        assert_eq!(report_pushed(before.clone(), &reply(true)), before);
         assert!(sent.borrow().is_empty());
     }
 

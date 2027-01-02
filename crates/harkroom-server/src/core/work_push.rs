@@ -1,11 +1,12 @@
 //! `POST /agent/pushes` — push 와 시킨 일을 잇는 기록(299). 오퍼레이터의 push 래퍼가 브랜치를 올린 뒤 부른다. **적기만** 한다.
 //!
-//! - 본문은 `leaseId`·`token`·`repo`·`branch`·`headSha` 뿐이다. 누가 시킨 어느 일인지는 서버가 턴 임대에서 읽는다 — 보내온 값으로
+//! - 본문은 `leaseId`·`token`·`repo`·`branch`·`headSha` 와, 있으면 `remoteAt`(GitHub 이 말한 올린 시각) 뿐이다. 누가 시킨 어느 일인지는 서버가 턴 임대에서 읽는다 — 보내온 값으로
 //!   받지 않는다.
 //! - 묶는 열쇠는 뿌리 일이 아니라 (시킨 사람, 뿌리 스레드)다. 「계속 진행해」처럼 같은 스레드에서 다시 시키면 새 뿌리 일이 서지만
 //!   같은 묶음이다.
 //! - 일을 모르는 턴(자동화 등)과, 턴의 에이전트가 그 일의 담당이 아닌 턴은 일 칸을 비우고 적는다.
-//! - 같은 임대가 같은 head 를 다시 보고하면 줄을 더하지 않는다(200, 처음이면 201).
+//! - `remoteAt` 이 없거나 시각 꼴이 아니면 비운 채 적는다 — 옛 오퍼레이터의 보고도 그대로 받는다.
+//! - 같은 임대가 같은 head 를 같은 시각으로 다시 보고하면 줄을 더하지 않는다(200, 처음이면 201).
 //! - 줄이 말하는 것은 「그 임대의 턴이 이 head 를 올렸다고 보고했고, 오퍼레이터가 GitHub 의 그 브랜치에서 같은 head 를 봤다」이다.
 //! - fail-closed: 쓰기 풀에 [`WORK_PUSH_PRIVILEGES`] 가 다 있을 때만 붙는다(`main.rs`). 없어도 push 는 된다.
 use super::grant_reads::through_operator;
@@ -37,8 +38,8 @@ const LEASE_SQL: &str = "select exists (select 1 from secret_turn_lease l \
 
 /// 임대 `$1` 의 일에서 뿌리를 읽어 적는다. 뿌리가 온전하지 않으면(행이 없거나 시킨 사람이 다르다) 일 칸을 모두 비운다.
 const INSERT_SQL: &str = "insert into work_push \
-        (lease_id, agent_account_id, work_id, root_work_id, requester_account_id, root_thread_id, scope, branch, head_sha) \
-     select l.id, l.agent_id, w.work, w.root, w.requester, w.thread, $2, $3, $4 \
+        (lease_id, agent_account_id, work_id, root_work_id, requester_account_id, root_thread_id, scope, branch, head_sha, remote_at) \
+     select l.id, l.agent_id, w.work, w.root, w.requester, w.thread, $2, $3, $4, $5::timestamptz \
        from secret_turn_lease l \
        left join lateral (select k.id as work, r.id as root, r.requester_account_id as requester, r.thread_root_id as thread \
               from auth_work k join auth_work r on r.id = k.root_id and r.parent_id is null \
@@ -55,6 +56,8 @@ pub struct PushBody {
     pub repo: String,
     pub branch: String,
     pub head_sha: String,
+    /// GitHub 이 말한, 그 head 가 그 브랜치에 올라간 시각(RFC 3339).
+    pub remote_at: Option<String>,
 }
 
 /// 래퍼가 받는 브랜치 이름의 글자만(`harkroom-operator` `push::is_branch` 와 같은 글자).
@@ -79,6 +82,9 @@ pub fn parse_body(body: Option<&Value>) -> Option<PushBody> {
         repo: repo.to_owned(),
         branch: branch.to_owned(),
         head_sha: head.to_owned(),
+        remote_at: s("remoteAt")
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.to_rfc3339()),
     })
 }
 
@@ -114,6 +120,7 @@ pub async fn note(pool: &PgPool, agent: &str, operator: &str, b: &PushBody) -> s
         .bind(&scope)
         .bind(&b.branch)
         .bind(&b.head_sha)
+        .bind(&b.remote_at)
         .fetch_optional(pool)
         .await?;
     Ok(linked.map_or(Noted::Already, |linked| Noted::New { linked }))
@@ -202,6 +209,15 @@ mod tests {
             "branch": "feat/x", "headSha": "a".repeat(40),
         });
         assert_eq!(parse_body(Some(&good)).unwrap().branch, "feat/x");
+        for (at, kept) in [
+            (json!("2027-01-02T03:04:05Z"), true),
+            (json!("yesterday"), false),
+            (json!(1), false),
+        ] {
+            let mut b = good.clone();
+            b["remoteAt"] = at;
+            assert_eq!(parse_body(Some(&b)).unwrap().remote_at.is_some(), kept);
+        }
         for (k, v) in [
             ("leaseId", json!("x")),
             ("token", json!("")),
