@@ -23,6 +23,9 @@ http.Response _json(Object body, [int status = 200]) =>
 class _Server {
   Object? threads = <String, Object?>{};
   int status = 200;
+
+  /// 서버에 닿지 못한다.
+  bool down = false;
   int asked = 0;
 
   /// `/threads/m1/progress` 의 답.
@@ -34,6 +37,7 @@ class _Server {
 
   MockClient get client => MockClient((req) async {
         final path = req.url.path;
+        if (down) throw http.ClientException('down');
         if (path == '/auth/me') return _json({'id': 'me-1', 'handle': 'me', 'displayName': '나', 'isAdmin': false});
         if (path == '/channels') return _json({'channels': [{'id': 'c1', 'name': 'task', 'kind': 'standard'}]});
         if (path == '/accounts') return _json({'accounts': [{'id': 'bot', 'handle': 'builder', 'displayName': '', 'kind': 'agent'}]});
@@ -66,7 +70,7 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> open(WidgetTester tester, _Server server, {Widget home = const MessageListScreen(channelId: 'c1'), bool channel = true}) async {
+  Future<AppState> open(WidgetTester tester, _Server server, {Widget home = const MessageListScreen(channelId: 'c1'), bool channel = true}) async {
     final app = await tester.runAsync(() async {
       final app = AppState(
         sessions: SessionStore.inMemory(
@@ -91,6 +95,7 @@ void main() {
       home: home,
     ));
     await settle(tester);
+    return app!;
   }
 
   Finder chip(String emoji) => find.byKey(Key('reaction-m1-$emoji'));
@@ -211,6 +216,91 @@ void main() {
       expect(asked(), before + 2);
     }
     await tester.pumpWidget(const SizedBox());
+  });
+
+  const working = {
+    'turns': [turn],
+  };
+  final homes = <Widget>[const MessageListScreen(channelId: 'c1'), thread];
+
+  testWidgets('잠깐 못 읽으면 앞 상태를 두고, 오래되면 걷는다', (tester) async {
+    for (final home in homes) {
+      for (final status in [500, 429, null]) {
+        final server = _Server()
+          ..threads = {'m1': 'working'}
+          ..thread = working;
+        await open(tester, server, home: home);
+        expect(chip('💬'), findsOneWidget);
+        if (status == null) {
+          server.down = true;
+        } else {
+          server.status = status;
+        }
+        await tester.pump(ChannelElsewhere.poll);
+        await settle(tester);
+        expect(chip('💬'), findsOneWidget, reason: '$status');
+        await tester.pump(ChannelElsewhere.hold - ChannelElsewhere.poll);
+        await settle(tester);
+        expect(chip('💬'), findsNothing, reason: '$status');
+        expect(chip('✅'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      }
+    }
+  });
+
+  testWidgets('거절이면 앞 상태를 바로 걷는다', (tester) async {
+    for (final home in homes) {
+      for (final status in [403, 404]) {
+        final server = _Server()
+          ..threads = {'m1': 'working'}
+          ..thread = working;
+        await open(tester, server, home: home);
+        server.status = status;
+        await tester.pump(ChannelElsewhere.poll);
+        await settle(tester);
+        expect(chip('💬'), findsNothing, reason: '$status');
+        await tester.pumpWidget(const SizedBox());
+      }
+    }
+  });
+
+  testWidgets('신호가 오면 주기를 기다리지 않고 한 번만 읽는다 — 남의 신호와 꺼진 서버에는 묻지 않는다', (tester) async {
+    void signal(AppState app, String channelId, String rootId) =>
+        app.applyEvent({'type': 'thread.progress.changed', 'channelId': channelId, 'rootId': rootId, 'audience': 'all'});
+    const wait = Duration(seconds: 6);
+    for (final home in homes) {
+      final server = _Server();
+      int asked() => home == thread ? server.threadAsked : server.asked;
+      final app = await open(tester, server, home: home);
+      expect(asked(), 1);
+      server
+        ..threads = {'m1': 'working'}
+        ..thread = working;
+      signal(app, 'c9', 'x1');
+      app.applyEvent({'type': 'thread.progress.changed', 'channelId': 1});
+      await tester.pump(wait);
+      await settle(tester);
+      expect(asked(), 1);
+      for (var i = 0; i < 5; i++) {
+        signal(app, 'c1', 'm1');
+      }
+      await tester.pump(ChannelElsewhere.signalMin - const Duration(milliseconds: 1));
+      expect(asked(), 1);
+      await tester.pump(wait);
+      await settle(tester);
+      expect(asked(), 2);
+      expect(chip('💬'), findsOneWidget);
+      server.status = 404;
+      signal(app, 'c1', 'm1');
+      await tester.pump(wait);
+      await settle(tester);
+      expect(asked(), 3);
+      signal(app, 'c1', 'm1');
+      await tester.pump(wait);
+      await settle(tester);
+      expect(asked(), 3);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   test('상태를 얹는 차례 — 내 차례 → 막힘 → 일하는 중 → 기다림 → 끝남', () {
