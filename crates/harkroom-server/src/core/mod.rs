@@ -158,6 +158,7 @@ pub mod external_bot;
 pub mod external_line;
 pub mod external_live;
 pub mod external_seal;
+pub mod external_tools;
 pub mod external_webhook;
 pub mod external_write;
 pub mod extra_harness;
