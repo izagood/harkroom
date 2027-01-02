@@ -28,7 +28,7 @@ use crate::turn_command::{TurnCommandOptions, build_turn_command};
 use crate::turn_preset::{TurnMode, chrome_turn_for, preassigns_session_id};
 use crate::turn_registry::SharedControl;
 
-/// 뷰어가 없을 때 회수까지의 유예(스펙 §5-2 결정 5).
+/// 뷰어가 없을 때 회수까지의 유예.
 pub const ORPHAN_GRACE: Duration = Duration::from_secs(60);
 /// SIGTERM 뒤 SIGKILL 까지.
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -238,7 +238,7 @@ fn extra_mcp_for(
     })
 }
 
-/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다(스파이크 §2). 판정할 길이 없는 하네스는
+/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다. 판정할 길이 없는 하네스는
 /// 「안 생김」으로 둔다: 같은 id 로 첫 턴을 다시 시도하는 쪽이다.
 fn session_materialized(
     harness: AgentHarness,
@@ -270,7 +270,7 @@ fn prepare_workspace(
     claude_dir: Option<&Path>,
     codex_home: Option<&Path>,
     home: &Path,
-) -> Result<(), crate::skills_sync::FolderInTheWay> {
+) -> Result<(), crate::skills_sync::SettingsInTheWay> {
     crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir))?;
     crate::workspace_trust::prepare_harness_gates(
         harness,
@@ -494,6 +494,33 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             }
             None => c.pi.as_ref().map(|x| x.home.clone()),
         };
+        let grok_home = if crate::adapter::uses_grok_home(harness) {
+            let base = c
+                .grok
+                .as_ref()
+                .ok_or_else(|| "grok 홈이 없다".to_string())?;
+            base.check_version()?;
+            let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
+                Some((pool, a)) => base
+                    .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .map_err(|e| e.to_string())?,
+                None => base.clone(),
+            };
+            if g.lane {
+                return Err("grok API 키 연결은 터미널로 열 수 없다".to_string());
+            }
+            g.ensure(&g.home, Path::new(&rec.workspace_dir), None)
+                .map_err(|e| {
+                    if e == crate::grok_home::PROJECT_CONFIG_CODE {
+                        crate::grok_home::PROJECT_CONFIG_NOTICE.to_string()
+                    } else {
+                        "grok 홈을 맞추지 못했다".to_string()
+                    }
+                })?;
+            Some(g.home)
+        } else {
+            None
+        };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
         let plan = {
@@ -508,6 +535,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             o.codex_home = codex_home.as_deref();
             o.opencode_home = opencode_home.as_deref();
             o.pi_home = pi_home.as_deref();
+            o.grok_home = grok_home.as_deref();
             o.extra_mcp_servers = &extra_mcp;
             // 오퍼레이터가 이 기기에서 avcs 를 뺐으면(PATH 에 없음) 프리셋도 싣지 않는다.
             o.preset_avcs = harness != AgentHarness::Codex
@@ -1010,35 +1038,45 @@ mod roster_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// 설정 자리의 폴더를 못 옮기면 터미널도 띄우지 않는다.
+    /// 설정 자리의 폴더를 못 옮기거나 파일을 못 지우면 터미널도 띄우지 않는다.
     #[cfg(unix)]
     #[test]
-    fn a_settings_folder_that_cannot_be_moved_stops_the_terminal() {
+    fn settings_that_cannot_be_cleared_stop_the_terminal() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("hk-int-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let dot = d.join("ws/.claude");
-        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
-        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
-        let run = || {
-            prepare_workspace(
-                AgentHarness::ClaudeCode,
-                &d.join("ws").to_string_lossy(),
-                Some(&d),
-                None,
-                &d,
-            )
-        };
-        mode(0o555);
-        let blocked = std::fs::write(dot.join("probe"), "").is_err();
-        let ran = run();
-        mode(0o755);
-        if blocked {
-            assert!(ran.is_err());
-            run().unwrap();
-            assert!(!dot.join("settings.json").exists());
+        for folder in [true, false] {
+            let d =
+                std::env::temp_dir().join(format!("hk-int-stuck-{folder}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let dot = d.join("ws/.claude");
+            let at = dot.join("settings.json");
+            if folder {
+                std::fs::create_dir_all(&at).unwrap();
+            } else {
+                std::fs::create_dir_all(&dot).unwrap();
+                std::fs::write(&at, "{}").unwrap();
+            }
+            let mode =
+                |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+            let run = || {
+                prepare_workspace(
+                    AgentHarness::ClaudeCode,
+                    &d.join("ws").to_string_lossy(),
+                    Some(&d),
+                    None,
+                    &d,
+                )
+            };
+            mode(0o555);
+            let blocked = std::fs::write(dot.join("probe"), "").is_err();
+            let ran = run();
+            mode(0o755);
+            if blocked {
+                assert!(ran.is_err());
+                run().unwrap();
+                assert!(!at.exists());
+            }
+            let _ = std::fs::remove_dir_all(&d);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -37,14 +37,23 @@ struct Fired {
 
 /// TS `fireOneDue` — 시각이 된 깨움 하나를 띄운다. 없으면 `Ok(false)`. 잡은 행은 `skip` 에 넣어 같은 sweep 에서 다시 잡지 않는다.
 pub async fn fire_one_due(pool: &PgPool, skip: &mut Vec<String>) -> Result<bool, sqlx::Error> {
+    // 다른 기기로 옮기는 예약은 지금 턴이 정상으로 끝날 때까지 울리지 않는다([`crate::core::device_pick`]).
+    let held = crate::core::device_pick::holds_ready();
     let fired = {
         let mut tx = pool.begin().await?;
-        let row: Option<(String, String, String)> = sqlx::query_as(
+        let row: Option<(String, String, String)> = sqlx::query_as(if held {
             "select id::text, account_id::text, message_id::text from agent_wake \
               where wake_at <= now() and fired_at is null and canceled_at is null \
                 and not (id = any($1::uuid[])) \
-              order by wake_at limit 1 for update skip locked",
-        )
+                and not exists (select 1 from turn_device_pick p where p.message_id = agent_wake.message_id \
+                                  and p.agent_id = agent_wake.account_id and p.hold_lease_id is not null) \
+              order by wake_at limit 1 for update skip locked"
+        } else {
+            "select id::text, account_id::text, message_id::text from agent_wake \
+              where wake_at <= now() and fired_at is null and canceled_at is null \
+                and not (id = any($1::uuid[])) \
+              order by wake_at limit 1 for update skip locked"
+        })
         .bind(&*skip)
         .fetch_optional(&mut *tx)
         .await?;
@@ -172,6 +181,17 @@ async fn announce(pool: &PgPool, f: &Fired) {
 pub async fn sweep(pool: &PgPool) -> Result<usize, sqlx::Error> {
     let mut skip = vec![];
     let mut n = 0;
+    if crate::core::device_pick::holds_ready()
+        && let Err(e) = sqlx::query(crate::core::device_pick::DROP_SQL)
+            .execute(pool)
+            .await
+    {
+        eprintln!("loop wake: device move not dropped: {e}");
+    }
+    // 꺼진 기기를 기다리는 부름 — 세우기와 깨우기가 여기 하나다.
+    if let Err(e) = crate::core::device_wait::sweep(pool).await {
+        eprintln!("loop wake: device waits not swept: {e}");
+    }
     for _ in 0..WAKE_SWEEP_BATCH_SIZE {
         if !fire_one_due(pool, &mut skip).await? {
             break;

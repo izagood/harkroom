@@ -687,21 +687,116 @@ fn codex_usage_limit_takes_latest_exhausted_window_of_this_turn() {
     );
 }
 
-/// 창이 하나도 안 적힌 한도 — 풀리는 때 없는 한도다(문구 「try again at …」은 읽지 않는다, D3).
+fn seoul(_: i64) -> i64 {
+    9 * 3600
+}
+
+/// 다 쓴 창이 안 적힌 한도 턴 — 풀리는 때는 같은 줄의 오류 문장에서 읽는다. 앞의 둘은 2026-12-30 실측 값(0.169.0)이다: 창이 98% 에서
+/// 멈췄거나 빈 채 한도에 걸렸다. 다 쓴 창이 적혀 있으면 그것이 먼저다.
 #[test]
-fn codex_usage_limit_without_rate_limits_has_no_reset() {
-    let text = jl(&[
-        ev(T0 + 1000, json!({"type":"task_started"})),
+fn codex_usage_limit_without_exhausted_window_reads_the_error_sentence() {
+    const CLOCK: &str = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:04 PM.";
+    const DATED: &str = "You’ve hit your usage limit. Try again at Jan 2nd, 2027 3:09 PM.";
+    let null = serde_json::Value::Null;
+    let kind = |done: &str, primary: serde_json::Value, secondary, message: &str| {
+        let done = parse_iso_offset_ms(done).unwrap();
+        let rec = |payload| json!({"type":"event_msg","timestamp":"2026-12-30T10:41:00.000Z","payload":payload});
+        let mut end = rec(complete_err(json!("usage_limit_exceeded"), message));
+        end["timestamp"] = json!(harkroom_accounts::reset_time::rfc3339_utc(done as f64).unwrap());
+        let text = jl(&[
+            rec(json!({"type":"task_started"})),
+            rec(limits("codex", primary, secondary)),
+            rec(limits("premium", null.clone(), null.clone())),
+            end,
+        ]);
+        codex_turn_error_in_zone(&text, 0, &seoul).unwrap().kind
+    };
+    let first = "2026-12-30T10:41:06Z";
+    let last = "2026-12-30T13:41:27Z";
+    let at = |s: &str| parse_iso_offset_ms(s);
+    for (done, primary, secondary, message, want) in [
+        (
+            first,
+            win(98.0, 1_798_639_498),
+            win(26.0, 1_799_207_428),
+            CLOCK,
+            at("2026-12-30T14:05:00Z"),
+        ),
+        (
+            last,
+            null.clone(),
+            null.clone(),
+            CLOCK,
+            at("2026-12-30T14:05:00Z"),
+        ),
+        (
+            last,
+            null.clone(),
+            null.clone(),
+            DATED,
+            at("2027-01-02T06:10:00Z"),
+        ),
+        (
+            first,
+            win(100.0, 1_798_639_498),
+            null.clone(),
+            CLOCK,
+            Some(1_798_639_498_000),
+        ),
+        (
+            last,
+            null.clone(),
+            null.clone(),
+            "You’ve hit your usage limit. Try again later.",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            kind(done, primary, secondary, message),
+            HarnessErrorKind::Quota { resets_at_ms: want },
+            "{done} · {message}"
+        );
+    }
+}
+
+/// 같은 문장이라도 사람 글·모델의 말·한도가 아닌 오류에 있으면 한도가 아니다 — 이름(`codex_error_info`)이 정한다.
+#[test]
+fn a_retry_sentence_outside_a_usage_limit_error_is_not_a_quota() {
+    let said = "You’ve hit your usage limit. Try again at 11:34 PM.";
+    let user = ev(T0 + 2000, json!({"type":"user_message","message":said}));
+    let agent = ev(T0 + 3000, json!({"type":"agent_message","message":said}));
+    let start = ev(T0 + 1000, json!({"type":"task_started"}));
+    let ok = jl(&[
+        start.clone(),
+        user.clone(),
+        agent.clone(),
         ev(
             T0 + 4000,
-            complete_err(
-                json!("usage_limit_exceeded"),
-                "try again at Aug 5th, 2026 3:09 PM.",
-            ),
+            json!({"type":"task_complete","last_agent_message":said}),
+        ),
+    ]);
+    assert!(codex_turn_error_in_zone(&ok, T0, &seoul).is_none());
+    let other = jl(&[
+        start.clone(),
+        user.clone(),
+        ev(T0 + 4000, complete_err(json!("other"), said)),
+    ]);
+    assert_eq!(
+        codex_turn_error_in_zone(&other, T0, &seoul).unwrap().kind,
+        HarnessErrorKind::Other
+    );
+    // 때 없는 한도 턴에 사람이 쓴 시각을 빌려 오지 않는다.
+    let limit = jl(&[
+        start,
+        user,
+        agent,
+        ev(
+            T0 + 4000,
+            complete_err(json!("usage_limit_exceeded"), "Try again later."),
         ),
     ]);
     assert_eq!(
-        codex_turn_error_from_rollout(&text, T0).unwrap().kind,
+        codex_turn_error_in_zone(&limit, T0, &seoul).unwrap().kind,
         HarnessErrorKind::Quota { resets_at_ms: None }
     );
 }

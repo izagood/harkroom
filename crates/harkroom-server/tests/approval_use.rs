@@ -569,6 +569,12 @@ async fn already_granted_checks_the_giver_without_stages() {
 async fn a_turn_approval_keeps_the_stage_check() {
     let Some(e) = env().await else { return };
     assert!(approval_line::check_turn(&e.pool).await.unwrap().is_empty());
+    assert!(
+        harkroom_server::core::grant_place::prepare(&e.pool, &e.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     e.switch("HARKROOM_JUDGE", "on").await;
     assert!(approval_line::turn_on(&e.agent));
     let asked = e.turn(&e.bob).await;

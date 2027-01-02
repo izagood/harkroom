@@ -292,20 +292,31 @@ function pickWhy(tag: unknown, rawModel: unknown, t: Translate): string | null {
   return model && t('credRoute.pick.model', { model });
 }
 
+/** 구독과 API 키 사이를 넘었으면 까닭 뒤에 붙일 말. 넘지 않았거나 모르면(칸 없음) 빈 글자, 재료가 틀리면 `null`. */
+function crossedText(raw: unknown, t: Translate): string | null {
+  if (raw === undefined) return '';
+  const c = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  if (c.from === 'subscription' && c.to === 'api_key') return t('credRoute.crossed.api_key');
+  if (c.from === 'api_key' && c.to === 'subscription') return t('credRoute.crossed.subscription');
+  return null;
+}
+
 /**
- * 「꼭 이 연결로」 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. 그 실패가 아니거나 재료가 틀리면 `null` —
+ * 지정한 연결 때문에 시작하지 않은 턴(`meta.failure.turnPick`)의 한 줄. `required: false` 면 「꼭」 이라고 적지 않는다. 그 실패가 아니거나 재료가 틀리면 `null` —
  * 부르는 쪽이 실패 카드로 그린다. 결과는 글로만 그린다.
  */
 export function turnPickStopText(message: Pick<MessageRow, 'meta' | 'authorId'>, accounts: Record<string, { handle: string }>, t: Translate): string | null {
   const raw = readFailureMeta(message.meta)?.turnPick as unknown;
   if (!raw || typeof raw !== 'object') return null;
-  const { name, miss } = raw as Record<string, unknown>;
+  const { name, miss, required } = raw as Record<string, unknown>;
   const known = routeText(name);
   if (name !== null && !known) return null;
+  if (required !== undefined && typeof required !== 'boolean') return null;
   // 여기에는 모델 이름이 오지 않는다.
   const why = miss === null ? t('credRoute.pick.notReceived') : miss === 'model' ? t('credRoute.pick.modelAny') : pickWhy(miss, null, t);
   if (!why) return null;
   const agent = clean((Object.hasOwn(accounts, message.authorId) ? accounts[message.authorId]?.handle : undefined) ?? UNKNOWN_ACCOUNT_LABEL);
+  if (required === false) return known ? t('credRoute.stopPicked', { agent, name: known, why }) : t('credRoute.stopPickedUnnamed', { agent, why });
   return known ? t('credRoute.stop', { agent, name: known, why }) : t('credRoute.stopUnnamed', { agent, why });
 }
 
@@ -353,13 +364,15 @@ export function credRouteArgs(message: Pick<MessageRow, 'kind' | 'meta'>, t: Tra
       const why = pickWhy(r.miss, r.model, t);
       // 지정한 뒤 지워진 연결은 이름이 없다.
       const fromName = from === null ? t('credRoute.pickUnnamed') : routeText(from) && t('credRoute.pickNamed', { name: routeText(from)! });
-      return why && fromName ? { from: fromName, to: toName, why } : null;
+      const crossed = crossedText(r.crossed, t);
+      return why && fromName && crossed !== null ? { from: fromName, to: toName, why: why + crossed } : null;
     }
     case 'kind_miss': {
       if (r.prefKind !== 'subscription' && r.prefKind !== 'api_key') return null;
       const kind = t(r.prefKind === 'api_key' ? 'prefKind.api_key' : 'prefKind.subscription');
       const why = r.miss === 'not_listed' ? t('credRoute.pick.kindNotListed', { kind }) : pickWhy(r.miss, r.model, t);
-      return why ? { kind, to: toName, why } : null;
+      const crossed = crossedText(r.crossed, t);
+      return why && crossed !== null ? { kind, to: toName, why: why + crossed } : null;
     }
   }
 }

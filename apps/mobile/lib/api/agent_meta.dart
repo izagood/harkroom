@@ -109,7 +109,7 @@ enum WakeState {
 
 /// 대기 줄 — 에이전트가 걸어 둔 예약의 **시각**.
 class WakeMeta {
-  const WakeMeta({required this.wakeAt, this.reason, this.firedAt, this.canceledAt, this.checkedAt, this.loop});
+  const WakeMeta({required this.wakeAt, this.reason, this.firedAt, this.canceledAt, this.checkedAt, this.loop, this.deviceWait, this.deviceMove = false, this.notLinkedReason});
 
   final DateTime wakeAt;
   final String? reason;
@@ -121,11 +121,22 @@ class WakeMeta {
   /// 그때는 보통 대기 줄로 그린다.
   final WakeLoop? loop;
 
+  /// 꺼진 기기를 기다리는 줄(`wake.deviceWait`). 이 줄의 [wakeAt] 은 시작하는 날이 아니라 다음에 묻는 날이다.
+  final DeviceWaitMark? deviceWait;
+
+  /// 기기를 옮기는 예약(`wake.deviceMove`) — 시각이 아니라 지금 턴이 끝나면 울린다.
+  final bool deviceMove;
+
+  /// 맡은 일을 다음 턴에 잇지 못한 예약의 원래 사유(`wake.notLinked.reason`). [reason] 에는 옛 앱용 머리말이 붙어 있다.
+  final String? notLinkedReason;
+
   /// [ownerChecked] 는 줄 주인이 이 줄에 ✅를 달았는가다. 남이 단 ✅는 확인이 아니다.
   WakeState stateAt(DateTime now, {bool ownerChecked = false}) {
     if (checkedAt != null || ownerChecked) return WakeState.checked;
     if (canceledAt != null) return WakeState.canceled;
     if (firedAt != null) return WakeState.fired;
+    if (deviceWait?.ended != null) return WakeState.canceled;
+    if (deviceWait != null || deviceMove) return WakeState.waiting;
     final left = wakeAt.difference(now);
     if (left >= const Duration(minutes: 1)) return WakeState.waiting;
     return left > const Duration(minutes: -2) ? WakeState.soon : WakeState.passed;
@@ -144,8 +155,32 @@ class WakeMeta {
       canceledAt: _time(wake['canceledAt']),
       checkedAt: _time(wake['checkedAt']),
       loop: WakeLoop.read(wake['loop']),
+      deviceWait: DeviceWaitMark.read(wake['deviceWait']),
+      deviceMove: wake['deviceMove'] is Map,
+      notLinkedReason: switch (wake['notLinked']) { {'reason': final String r} => r, _ => null },
     );
   }
+}
+
+/// 꺼진 기기를 기다리는 줄의 표지(`meta.wake.deviceWait`). 기기 이름은 없다.
+class DeviceWaitMark {
+  const DeviceWaitMark({this.callId, this.moved = false, this.ended});
+
+  final String? callId;
+
+  /// 주인이 다른 기기로 옮겨 시작했다.
+  final bool moved;
+
+  /// 시작하지 않고 닫힌 까닭의 코드.
+  final String? ended;
+
+  static DeviceWaitMark? read(Object? raw) => raw is! Map
+      ? null
+      : DeviceWaitMark(
+          callId: raw['callId'] is String ? raw['callId'] as String : null,
+          moved: raw['moved'] == true,
+          ended: raw['ended'] is String ? raw['ended'] as String : null,
+        );
 }
 
 /// 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). 원본은 shared `readWakeLoop` 이다.

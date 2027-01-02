@@ -619,6 +619,11 @@ pub fn is_gate_code(c: &str) -> bool {
     matches!(c, "account_gate" | "folder_trust")
 }
 
+/// 턴이 아직 끝나지 않았는데 러너가 올리는 시작 통지 — 턴은 그 자리에서 이어질 수 있고, 끝나면 실패 글이 따로 선다.
+fn is_start_notice(c: &str) -> bool {
+    is_gate_code(c) || matches!(c, "slow_start" | "inject_unconfirmed")
+}
+
 /// TS `getThreadAgentModel(...)?.stale` — 그 스레드에 이 에이전트의 모델 지정이 있으면 `Some(stale)`.
 const THREAD_AGENT_MODEL_STALE_SQL: &str = "select (t.harness is distinct from coalesce(c.harness, 'claude-code')) \
      from thread_agent_model t left join agent_config c on c.account_id = t.agent_id \
@@ -731,53 +736,74 @@ async fn model_mismatch(
     })
 }
 
-/// 「꼭 이 연결로」 때문에 돌지 못한 턴.
+/// 다른 연결로 넘기지 않는 지정 때문에 돌지 못한 턴.
 struct PickStop {
     body: String,
     credential: Option<String>,
     name: Option<String>,
     miss: Option<crate::core::cred_tier::Miss>,
+    /// 「꼭 이 연결로」 표시가 있었는가.
+    required: bool,
 }
 
-/// 이 스레드의 턴에 지정된 연결을 끝내고, 「꼭 이 연결로」 때문에 못 돈 턴이면 그 까닭. `refused` 는 러너가 자격 거절로 알린 실패인가 —
-/// 이미 시작한 턴은 그때만 이 까닭이다. 지정은 이 스레드에서 불린 턴과 러너의 실패 글만 끝낸다. 못 읽으면 `None`: 러너가 적은 글이
-/// 그대로 선다.
+/// 실패한 턴에 지정된 연결을 어떻게 할까.
+enum PickEnd {
+    /// 다른 연결로 넘기지 않는 지정 때문에 못 돌았다 — 지정은 끝났다.
+    Stop(PickStop),
+    /// 한도가 풀리면 이어질 턴이다 — 지정을 대기 줄로 옮긴다. 줄이 서지 않으면 부르는 쪽이 끝낸다([`end_pick`]).
+    Carry(crate::core::run_pick::Held),
+}
+
+/// 이 스레드의 턴에 지정된 연결을 끝내거나 잇는다. `refused` 는 러너가 자격 거절로 알린 실패인가 — 이미 시작한 턴과
+/// 「꼭 이 연결로」 표시가 없는 지정은 그때만 지정의 멈춤이다. `waits` 는 이 실패가 대기 줄로 이어질 것인가. `call` 은 실패한 턴을 띄운 글이다 — 이 스레드의
+/// 글이 아니면 지정을 건드리지 않고, 모르면 자격 거절일 때 안 쓴 지정만 본다(거절 글에 부름을 싣지 않는 옛 러너).
+/// 못 읽으면 `None`: 러너가 적은 글이 그대로 선다.
+#[allow(clippy::too_many_arguments)]
 async fn turn_pick_failed(
     w: &sqlx::PgPool,
     agent: &str,
     root: &str,
     channel: &str,
     refused: bool,
-    cause: Option<&str>,
-    turn: Option<&str>,
-) -> Option<PickStop> {
+    waits: bool,
+    call: Option<&str>,
+) -> Option<PickEnd> {
     use crate::core::{cred_tier, run_pick};
     let read = async {
         if !run_pick::on(agent) {
             return Ok(None);
         }
-        // 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패다.
-        let ours = match cause {
-            Some(c) => run_pick::in_thread(w, c, root).await?,
-            None => turn.is_none(),
-        };
-        if !ours {
-            return Ok(None);
+        match call {
+            Some(call) if !run_pick::in_thread(w, call, root).await? => return Ok(None),
+            None if !refused => return Ok(None),
+            _ => {}
         }
+        let Some(s) = run_pick::live_on_fail(w, agent, root, call).await? else {
+            return Ok(None);
+        };
         // 지우기 전에 까닭을 읽는다.
-        let miss = cred_tier::turn_miss_now(w, agent, root, channel).await?;
-        let Some(s) = run_pick::spend_on_fail(w, agent, root).await? else {
-            return Ok(None);
+        let cred_tier::TurnNow { binds, miss } =
+            cred_tier::turn_now(w, agent, root, channel).await?;
+        // 표시가 없어도 다른 연결로 넘기지 않는 지정이면 자격 거절은 그 지정의 멈춤이다.
+        let stops = if refused {
+            s.required || binds
+        } else {
+            s.required && !s.started
         };
-        if !s.required || (s.started && !refused) {
+        if !stops && waits {
+            return Ok(Some(PickEnd::Carry(s.held)));
+        }
+        run_pick::end(w, agent, root, &s.held).await?;
+        if !stops {
             return Ok(None);
         }
-        Ok::<_, sqlx::Error>(Some(PickStop {
-            body: run_pick::fail_body(s.name.as_deref(), miss),
+        Ok::<_, sqlx::Error>(Some(PickEnd::Stop(PickStop {
+            body: run_pick::fail_body(s.name.as_deref(), miss, s.required),
             credential: s.credential_id,
             name: s.name,
             miss,
-        }))
+            required: s.required,
+        })))
     };
     read.await.unwrap_or_else(|e| {
         eprintln!(
@@ -788,18 +814,46 @@ async fn turn_pick_failed(
     })
 }
 
-/// 앱이 「꼭 이 연결로」 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
-/// 까닭은 이것 하나라 모델 짝 재료는 뺀다.
+/// 대기 줄이 서지 않아 이어질 턴이 없다 — 옮기려던 지정을 끝낸다. 실패는 로그 한 줄.
+async fn end_pick(
+    w: &sqlx::PgPool,
+    agent: &str,
+    root: Option<&str>,
+    held: Option<&crate::core::run_pick::Held>,
+) {
+    if let (Some(root), Some(held)) = (root, held)
+        && let Err(e) = crate::core::run_pick::end(w, agent, root, held).await
+    {
+        eprintln!(
+            "message.fail: turn credential pick not ended ({})",
+            crate::db_trace::kind(&e)
+        );
+    }
+}
+
+/// 이 실패가 기다리면 풀리는 것인가([`crate::core::quota_wait::classify`]) — 429 표지는 글에 싣지 않아도 갈래로는 읽는다.
+fn fail_wait(f: &FailArgs, keep_code: bool) -> Option<crate::core::quota_wait::Wait> {
+    use crate::core::quota_wait::{RATE_LIMITED_CODE, classify};
+    classify(
+        f.code.filter(|c| keep_code || *c == RATE_LIMITED_CODE),
+        f.lane_code,
+        f.wait_until_ms,
+    )
+}
+
+/// 앱이 지정한 연결 때문에 멈춘 줄을 제 언어로 그릴 재료. 모르는 것(지워진 연결의 이름·못 읽은 까닭)은 `null` 이다.
+/// 「꼭 이 연결로」 표시가 없던 지정에만 `required: false` 를 싣는다. 까닭은 이것 하나라 모델 짝 재료는 뺀다.
 fn put_turn_pick(meta: &mut Map<String, Value>, stop: &PickStop) {
     if let Some(Value::Object(failure)) = meta.get_mut("failure") {
         failure.remove("modelMismatch");
-        failure.insert(
-            "turnPick".into(),
-            serde_json::json!({
-                "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
-                "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
-            }),
-        );
+        let mut v = serde_json::json!({
+            "name": stop.name.as_deref().map(crate::core::cred_line::plain_label),
+            "miss": stop.miss.map(crate::core::cred_tier::Miss::tag),
+        });
+        if !stop.required {
+            v["required"] = Value::Bool(false);
+        }
+        failure.insert("turnPick".into(), v);
     }
 }
 
@@ -1077,29 +1131,49 @@ pub async fn answer_fail(
         put_credential(&mut meta, &id);
         put_model_mismatch(&mut meta, &name, &m);
     }
-    // 턴에 지정한 연결은 그 턴이 실패로 끝나면 함께 끝난다. 「꼭 이 연결로」 때문에 못 돈 것이면 그 까닭을 적는다.
+    // 방식은 글 작성자(인증된 계정)로 읽는다 — 시험이 열린 동안 시험 계정에게만 시험 값이 보인다(`switches::read_traced`).
+    let (wait_mode, wait_trial) = crate::core::quota_wait::switch_for(Some(&me.id));
+    // 턴에 지정한 연결은 그 턴이 실패로 끝나면 함께 끝난다 — 한도가 풀리면 이어질 턴이면 대기 줄로 옮긴다.
+    // 다른 연결로 넘기지 않는 지정 때문에 못 돈 것이면 그 까닭을 적는다.
+    let mut carried = None;
     if operator
         && me.kind == "agent"
+        && !f.code.is_some_and(is_start_notice)
+        // 턴 표지만 있고 원인 글이 없는 것은 어느 부름인지 모르는 턴의 글이다.
+        && (cause.is_some() || turn.is_none())
         && let Some(root) = f.args.post.thread_root.clone()
-        && let Some(stop) = turn_pick_failed(
+    {
+        let waits =
+            wait_mode == crate::core::quota_wait::Switch::On && fail_wait(&f, keep_code).is_some();
+        // 원인 글이 먼저다. 원인 글도 턴 id 도 없는 것만 러너가 스스로 올린 실패라 `mentionId` 를 믿는다.
+        let call = cause.or(f.mention_id.as_deref());
+        match turn_pick_failed(
             &st.write,
             &me.id,
             &root,
             &f.args.channel,
             f.lane_code == Some("combo_unusable"),
-            cause,
-            turn,
+            waits,
+            call,
         )
         .await
-    {
-        put_turn_pick(&mut meta, &stop);
-        if let Some(c) = &stop.credential {
-            put_credential(&mut meta, c);
+        {
+            Some(PickEnd::Stop(stop)) => {
+                put_turn_pick(&mut meta, &stop);
+                if let Some(c) = &stop.credential {
+                    put_credential(&mut meta, c);
+                }
+                f.args.post.body = stop.body;
+                // 멈춘 채 끝난 부름이다 — 한도가 풀리는 때나 429 표지가 실려 있어도 기다렸다 다시 뜨지 않는다.
+                f.code = f
+                    .code
+                    .filter(|c| *c != crate::core::quota_wait::RATE_LIMITED_CODE);
+                f.wait_until_ms = None;
+                f.wait_only = false;
+            }
+            Some(PickEnd::Carry(held)) => carried = Some(held),
+            None => {}
         }
-        f.args.post.body = stop.body;
-        // 멈춘 채 끝난 부름이다 — 한도가 풀리는 때가 실려 있어도 기다렸다 다시 뜨지 않는다.
-        f.wait_until_ms = None;
-        f.wait_only = false;
     }
     let hook = awaiting.map(|account| GateNotify { account });
     // s362 — 러너가 스스로 올리는 실패 글은 원인 헤더가 없다. 그 턴을 띄운 글(`mentionId`)은 의무 고르기와, 실패한 턴의 일로 스레드 머리
@@ -1115,23 +1189,15 @@ pub async fn answer_fail(
     // s245 W-B — 기다리면 풀리는 실패(풀리는 때를 실은 한도)는 의무를 닫지 않고, 글이 선 뒤 대기 줄을 세운다.
     // 스레드 밖 글은 대기 줄을 세울 자리가 없어 지금처럼 닫는다.
     // 스위치가 `shadow` 면 같은 판정을 측정 한 줄로만 남기고 지금처럼 닫는다(대기 줄·예약 없음).
-    // 방식은 글 작성자(인증된 계정)로 읽는다 — 시험이 열린 동안 시험 계정에게만 시험 값이 보인다(`switches::read_traced`).
-    let (wait_mode, wait_trial) = crate::core::quota_wait::switch_for(Some(&me.id));
     let wait_root = f
         .args
         .post
         .thread_root
         .clone()
         .filter(|_| me.kind == "agent" && wait_mode != crate::core::quota_wait::Switch::Off);
-    let wait = wait_root.clone().and_then(|root| {
-        crate::core::quota_wait::classify(
-            f.code
-                .filter(|c| keep_code || *c == crate::core::quota_wait::RATE_LIMITED_CODE),
-            f.lane_code,
-            f.wait_until_ms,
-        )
-        .map(|w| (w, root))
-    });
+    let wait = wait_root
+        .clone()
+        .and_then(|root| fail_wait(&f, keep_code).map(|w| (w, root)));
     // 연속 대기 수에는 상한이 없다(`turn.wake` 와 같다).
     let wait = match wait {
         Some((w, root)) => {
@@ -1156,7 +1222,7 @@ pub async fn answer_fail(
     let mut wait = wait;
     let mut line_failed = false;
     if f.code == Some(crate::core::quota_wait::RATE_LIMITED_CODE) {
-        use crate::core::quota_wait::{self, Handled, Scheduled, on_event, schedule_line};
+        use crate::core::quota_wait::{self, Handled, Scheduled, on_event, schedule_picked};
         // 기다림이 꺼져 있거나(그림자 포함) 스레드 밖이다 — 글을 세우지 않는다. 러너는 허가가 끝날 때까지 스스로 다시 한다.
         let Some((w, root)) = wait.clone() else {
             return Some(err("wait_off", "quota wait is off"));
@@ -1169,7 +1235,8 @@ pub async fn answer_fail(
         let note = |h| {
             crate::core::measure::record(on_event(&me.id, &channel, &root, Some(w), h, wait_trial));
         };
-        match schedule_line(st, &channel, &root, &me.id, w, wait_cause.as_deref()).await {
+        let (by, pick) = (wait_cause.as_deref(), carried.as_ref());
+        match schedule_picked(st, &channel, &root, &me.id, w, by, pick).await {
             Ok(Scheduled::Posted(row)) => {
                 note(Handled::LineOnly);
                 // 오래 이어졌다 — 대기는 그대로 두고 사람에게 한 번 알린다. 알림이 막혀도 줄은 섰으므로 기다린다는 답을 낸다.
@@ -1197,6 +1264,7 @@ pub async fn answer_fail(
         if line_failed {
             note(Handled::LineFailed);
             wait = None;
+            end_pick(&st.write, &me.id, Some(&root), carried.as_ref()).await;
         }
     }
     // 자격② 나머지 — 「대기 줄만」이 켜져 있으면 대기 줄을 먼저 세우고, **새로 섰을 때만** 실패 글을 건너뛴다. 도구 답은 그 대기 줄이다
@@ -1210,14 +1278,15 @@ pub async fn answer_fail(
         hook.is_some(),
     ) && let Some((w, root)) = wait.as_ref()
     {
-        use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_line};
+        use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_picked};
         // 글을 세우는 길(`post_full`)과 같은 검사를 같은 차례로 — 줄을 세우기 전에 본다.
         match channel_visible(&st.read, &me.id, &channel).await {
             Ok(true) => {}
             Ok(false) => return Some(err("forbidden", "not a member of this dm channel")),
             Err(_) => return None,
         }
-        match schedule_line(st, &channel, root, &me.id, *w, wait_cause.as_deref()).await {
+        let (by, pick) = (wait_cause.as_deref(), carried.as_ref());
+        match schedule_picked(st, &channel, root, &me.id, *w, by, pick).await {
             Ok(Scheduled::Posted(row)) => {
                 if let Some(out) = posted_result(&row, &[], "") {
                     crate::core::measure::record(on_event(
@@ -1259,6 +1328,9 @@ pub async fn answer_fail(
         }),
     )
     .await?;
+    if is_error_result(&out) {
+        end_pick(&st.write, &me.id, wait_root.as_deref(), carried.as_ref()).await;
+    }
     // 거절 답(`{"error":…}`)이면 글이 서지 않았다 — 대기 줄도 세우지 않는다. 대기 줄을 못 세워도 실패 글의 답은 그대로 낸다.
     // 켜진 길은 글이 선 실패마다 판정 한 줄을 남긴다(`quota.wait`) — 기다림이 아닌 실패가 지금처럼 닫혔는지도 여기서 보인다.
     if wait_mode == crate::core::quota_wait::Switch::On
@@ -1266,13 +1338,19 @@ pub async fn answer_fail(
         && let Some(root) = wait_root
         && !is_error_result(&out)
     {
-        use crate::core::quota_wait::{Handled, on_event, schedule};
+        use crate::core::quota_wait::{Handled, Scheduled, on_event, schedule_picked};
         let (w, handled) = match wait {
             Some((w, _)) => {
-                match schedule(st, &channel, &root, &me.id, w, wait_cause.as_deref()).await {
-                    Ok(true) => (Some(w), Handled::Waited),
-                    Ok(false) => (Some(w), Handled::AlreadyWaiting),
+                let (by, pick) = (wait_cause.as_deref(), carried.as_ref());
+                match schedule_picked(st, &channel, &root, &me.id, w, by, pick).await {
+                    Ok(Scheduled::Posted(_)) => (Some(w), Handled::Waited),
+                    Ok(Scheduled::AlreadyWaiting) => (Some(w), Handled::AlreadyWaiting),
+                    Ok(Scheduled::NotPosted) => {
+                        end_pick(&st.write, &me.id, Some(&root), pick).await;
+                        (Some(w), Handled::AlreadyWaiting)
+                    }
                     Err(e) => {
+                        end_pick(&st.write, &me.id, Some(&root), pick).await;
                         eprintln!("message.fail: quota wait line for {root} failed: {e}");
                         (Some(w), Handled::LineFailed)
                     }
@@ -2659,6 +2737,14 @@ pub async fn answer_call(
         if report_to.is_some() {
             return Some(err("bad_request", CALL_REPORT_TO_SELF_MSG));
         }
+        if args.get("devices").is_some()
+            && crate::core::device_pick::mode(&me.id) == Some(crate::core::device_pick::Mode::On)
+        {
+            return Some(err(
+                "bad_request",
+                "devices is not accepted when you call yourself; use turn.wake with devices to move to another device",
+            ));
+        }
         let mut d = Map::new();
         for k in [
             "channelId",
@@ -2731,6 +2817,20 @@ pub async fn answer_call(
             conn = st.read.acquire().await.ok()?;
             let hub = crate::core::operator_hub::process_hub();
             online.extend(super::delegate_gate::pool_wakeable(hub.as_ref(), rows));
+        }
+        // 기기를 고른 부름은 그 기기가 꺼져 있어도 세운다 — 켜질 때까지 기다린다. 고를 수 있는지는 아래에서 본다.
+        for (id, _) in &targets.agents {
+            if !online.contains(id)
+                && crate::core::device_wait::waits_for(
+                    &st.write,
+                    id,
+                    root.as_deref(),
+                    args.get("devices").is_some(),
+                )
+                .await
+            {
+                online.push(id.clone());
+            }
         }
         let (on, off): (Vec<_>, Vec<_>) = std::mem::take(&mut targets.agents)
             .into_iter()
@@ -2817,6 +2917,52 @@ pub async fn answer_call(
             names,
         ));
     }
+    // 이 부름이 돌 기기([`crate::core::device_pick`]). 꺼져 있으면 모르는 키처럼 버린다.
+    let mut picked: Option<(String, Vec<String>, String)> = None;
+    if let [(target, _)] = targets.agents.as_slice()
+        && crate::core::device_pick::mode(target) == Some(crate::core::device_pick::Mode::On)
+    {
+        use crate::core::device_pick::{self as dp, Refusal};
+        let list = match dp::parse_list(args) {
+            Ok(l) => l,
+            Err(m) => return Some(err("bad_request", m)),
+        };
+        if let Some(list) = list {
+            let no = |r: Refusal| Some(err(r.code(), r.message()));
+            let Some(owner) =
+                dp::owner_asked(&st.write, &me.id, cause.filter(|_| operator), target)
+                    .await
+                    .ok()?
+            else {
+                return no(Refusal::NotOwner);
+            };
+            match dp::check(&st.write, target, root.as_deref(), &list)
+                .await
+                .ok()?
+            {
+                Ok(d) => picked = Some((target.clone(), d, owner)),
+                Err(r) => return no(r),
+            }
+        }
+    } else if args.get("devices").is_some()
+        && targets.agents.iter().any(|(t, _)| {
+            crate::core::device_pick::mode(t) == Some(crate::core::device_pick::Mode::On)
+        })
+    {
+        return Some(err(
+            "bad_request",
+            "devices needs exactly one agent in to; call them one by one",
+        ));
+    }
+    let on_post = picked
+        .as_ref()
+        .map(|(agent, devices, owner)| crate::core::device_pick::OnPost {
+            agent,
+            devices,
+            owner,
+            by: &me.id,
+            posted: Default::default(),
+        });
     let body = targets.head_body(&a.post.body);
     if body.encode_utf16().count() > MAX_MESSAGE_BODY_CHARS {
         return Some(err(
@@ -2866,7 +3012,7 @@ pub async fn answer_call(
             report_to,
         }),
     };
-    post_full(
+    let out = post_full(
         st,
         me,
         a,
@@ -2881,12 +3027,28 @@ pub async fn answer_call(
         &[],
         None,
         None,
-        None,
+        on_post.as_ref().map(|h| h as &dyn msg_post::BeforeCommit),
         Some(&targets),
         oblige.as_ref(),
         None,
     )
-    .await
+    .await;
+    if let Some(h) = &on_post
+        && let Some(message) = h.posted.get()
+        && out.is_some()
+    {
+        crate::core::device_pick::audit_pick(
+            &st.write,
+            me,
+            h.agent,
+            h.owner,
+            message,
+            h.devices,
+            "agent.call",
+        )
+        .await;
+    }
+    out
 }
 
 /// 골든 문장 — TS `FOLD_WAKES_ON_REPORT_SQL`·`STAMP_WAKE_CLOSED_SQL`.

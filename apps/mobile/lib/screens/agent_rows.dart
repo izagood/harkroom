@@ -10,6 +10,7 @@ import '../time.dart';
 import '../ui/tokens.dart';
 import '../mention/render.dart';
 import 'agent_exchange.dart';
+import 'device_wait.dart';
 import 'lane_log.dart' show laneCountsText, lanePeriodText;
 import 'message_feed.dart';
 
@@ -185,15 +186,35 @@ class WakeRow extends StatelessWidget {
 
   Widget _line(BuildContext context) {
     final t = context.t;
-    final k = context.tokens;
     final now = DateTime.now().toUtc();
     final state = _state(now);
     if (wake.loop case final loop?) return _loopLine(context, loop, state, now);
-    final status = _statusLabel(state, now, t);
+    if (wake.deviceWait != null) {
+      return DeviceWaitRow(
+        message: message,
+        wake: wake,
+        now: now,
+        padding: inRun
+            ? const EdgeInsets.fromLTRB(12, 3, HarkroomSize.gutter, 3)
+            : const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 3),
+      );
+    }
+    if (wake.deviceMove) {
+      return DeviceLineLoader(
+        messageId: message.id,
+        builder: (context, read, _) => _plainLine(context, state, deviceMoveStatus(wake, read.line, t)),
+      );
+    }
+    return _plainLine(context, state, _statusLabel(state, now, t));
+  }
+
+  Widget _plainLine(BuildContext context, WakeState state, String status) {
+    final t = context.t;
+    final k = context.tokens;
     final past = state.isPast;
-    final reason = wake.reason == null || wake.reason!.trim().isEmpty
-        ? null
-        : renderMentions(wake.reason!, context.app.accounts, t.mentionUnknown);
+    final raw = wake.notLinkedReason ?? wake.reason;
+    final why = raw == null || raw.trim().isEmpty ? null : renderMentions(raw, context.app.accounts, t.mentionUnknown);
+    final reason = wake.notLinkedReason == null ? why : [t.deviceNotLinked, ?why].join(' · ');
     final icon = switch (state) {
       WakeState.checked => Icons.check,
       WakeState.canceled => Icons.block,
@@ -225,7 +246,7 @@ class WakeRow extends StatelessWidget {
                 if (reason != null) TextSpan(text: ' — $reason'),
               ]),
               style: TextStyle(fontSize: 12, height: 1.38, color: past ? k.fgSubtle : k.fgMuted),
-              maxLines: past && !inRun ? 1 : 2,
+              maxLines: past && !inRun ? 1 : wake.notLinkedReason == null ? 2 : 4,
               overflow: TextOverflow.ellipsis,
             ),
           ),

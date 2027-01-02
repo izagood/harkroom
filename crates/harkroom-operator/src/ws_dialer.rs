@@ -14,6 +14,7 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub use harkroom_proto::POOL_WAKE_HEADER;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -175,6 +176,17 @@ pub fn classify_failure(line: &str) -> (crate::link_state::LinkReason, Option<u1
 #[derive(Default)]
 pub struct WsDialer {
     tls: Option<Arc<rustls::ClientConfig>>,
+    on_server: Option<Box<dyn Fn(bool) + Send>>,
+}
+
+impl WsDialer {
+    /// `on_server` — 붙을 때마다, 그 서버가 깨움으로 풀 러너를 띄울 줄 안다고 밝혔는지([`POOL_WAKE_HEADER`])를 준다.
+    pub fn new(on_server: Box<dyn Fn(bool) + Send>) -> Self {
+        Self {
+            tls: None,
+            on_server: Some(on_server),
+        }
+    }
 }
 
 impl Dialer for WsDialer {
@@ -198,7 +210,7 @@ impl Dialer for WsDialer {
         let auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| "토큰에 머리에 못 넣는 글자가 있다".to_string())?;
         req.headers_mut().insert("authorization", auth);
-        let (socket, _resp) = tungstenite::client::client(req, stream).map_err(|e| match e {
+        let (socket, resp) = tungstenite::client::client(req, stream).map_err(|e| match e {
             tungstenite::HandshakeError::Failure(WsError::Http(resp)) => {
                 // 본문은 적지 않는다(무엇이 들었을지 모른다). 상태만.
                 format!("업그레이드 거절 HTTP {}", resp.status().as_u16())
@@ -211,6 +223,12 @@ impl Dialer for WsDialer {
             .tcp()
             .set_read_timeout(Some(POLL))
             .map_err(|e| e.to_string())?;
+        if let Some(f) = &self.on_server {
+            f(resp
+                .headers()
+                .get(POOL_WAKE_HEADER)
+                .is_some_and(|v| v == "1"));
+        }
         Ok(Box::new(WsConn {
             socket,
             last_ping: None,
@@ -416,6 +434,36 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
+    }
+
+    /// 밝힌 서버만 안다 — 머리말이 없거나 다른 값이면 모르는 서버다. 거절된 접속은 아무 말도 하지 않는다.
+    #[test]
+    fn the_server_says_it_wakes_pool_runners_in_the_upgrade_answer() {
+        use tungstenite::handshake::server::{Request, Response};
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let mut d = WsDialer::new(Box::new(move |w| sink.lock().unwrap().push(w)));
+        for header in [None, Some("1"), Some("0")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                #[allow(clippy::result_large_err)]
+                let answer = |_: &Request, mut r: Response| {
+                    if let Some(v) = header {
+                        r.headers_mut()
+                            .insert(POOL_WAKE_HEADER, HeaderValue::from_static(v));
+                    }
+                    Ok(r)
+                };
+                drop(tungstenite::accept_hdr(tcp, answer).unwrap());
+            });
+            let c = d.dial(&format!("ws://127.0.0.1:{port}/operator"), "t");
+            assert!(c.is_ok());
+            server.join().unwrap();
+        }
+        assert!(d.dial("ws://127.0.0.1:1/operator", "t").is_err());
+        assert_eq!(*seen.lock().unwrap(), [false, true, false]);
     }
 
     #[test]

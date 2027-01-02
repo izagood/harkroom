@@ -340,6 +340,26 @@ pub(crate) async fn notify_if_settled(
     Ok(Some(lead))
 }
 
+/// 담당 `agent` 가 시작하지 못하게 된 위임을 닫고, 남은 담당이 없으면 맡긴 쪽을 깨운다.
+pub(crate) async fn give_back(
+    conn: &mut sqlx::PgConnection,
+    delegation: &str,
+    agent: &str,
+    out: &mut Preempted,
+) -> Result<(), sqlx::Error> {
+    let closed = sqlx::query(sql().delegate_item.as_str())
+        .bind(delegation)
+        .bind(agent)
+        .execute(&mut *conn)
+        .await?;
+    if closed.rows_affected() > 0
+        && let Some(lead) = notify_if_settled(conn, delegation, out).await?
+    {
+        out.woke.push(lead);
+    }
+    Ok(())
+}
+
 /// TS `foldWakesForDelegation` — 위임자의 그 위임에 걸린 대기 예약을 접는다(보고처·대기 줄은 `out` 에 모은다).
 pub(crate) async fn fold_wakes_for_delegation(
     conn: &mut sqlx::PgConnection,

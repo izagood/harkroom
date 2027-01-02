@@ -38,6 +38,7 @@ const STATUS: Record<ShownStatus, { icon: string; key: MessageKey; tone: string 
   near: { icon: '!', key: 'allUsage.status.near', tone: 'text-warning' },
   full: { icon: '✕', key: 'allUsage.status.full', tone: 'text-warning' },
   signedOut: { icon: '⏻', key: 'allUsage.status.signedOut', tone: 'text-warning' },
+  needsLogin: { icon: '⏻', key: 'aiConn.needsLogin', tone: 'text-warning' },
   check: { icon: '⏻', key: 'claudeAccounts.signedOut.chipCheck', tone: 'text-warning' },
   stale: { icon: '◷', key: 'allUsage.status.stale', tone: 'text-fg-muted' },
   unknown: { icon: '?', key: 'allUsage.status.unknown', tone: 'text-fg-muted' },
@@ -51,7 +52,7 @@ export function StatusWord({ status, children }: { status: ShownStatus; children
 
 /** 맨 위 요약 — 상태마다 몇 개인가. 없는 상태는 적지 않는다. */
 export function StatusCounts({ statuses }: { statuses: readonly ShownStatus[] }) {
-  const shown = (['available', 'near', 'full', 'signedOut', 'check'] as const).map((s) => ({ s, n: statuses.filter((x) => x === s).length })).filter((x) => x.n > 0);
+  const shown = (['available', 'near', 'full', 'signedOut', 'needsLogin', 'check'] as const).map((s) => ({ s, n: statuses.filter((x) => x === s).length })).filter((x) => x.n > 0);
   if (shown.length === 0) return null;
   return <p data-testid="usage-counts" className="mb-3 flex flex-wrap gap-x-4 gap-y-1">{shown.map(({ s, n }) => <StatusWord key={s} status={s}> {n}</StatusWord>)}</p>;
 }

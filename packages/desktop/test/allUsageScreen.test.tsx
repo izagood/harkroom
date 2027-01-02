@@ -305,6 +305,25 @@ describe('이 기기의 연결 상자', () => {
     expect(within(line).queryByTestId('claude-account-signed-out-chip')).toBeNull();
     expect(within(line).getByTestId('claude-account-signed-out-reauth').textContent).toBe('다시 로그인');
   });
+  it('로그인한 적 없는 터미널 로그인 계정은 「로그인 풀림」이 아니라 「로그인 필요」다', async () => {
+    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+    const snap = { root: '', mode: 'pools', defaultPool: null, agents: {}, order: {}, strays: [], pools: [] as unknown[] };
+    (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async (cmd: string, args?: { verb?: string }) => (cmd === 'operator_agents_list' ? { communities: [{ baseUrl: BASE, registered: true, operatorId: 'd1', agents: {} }] }
+        : cmd !== 'harness_accounts_request' ? snap
+          : args?.verb === 'Harnesses' ? { harnesses: [grok] }
+            : args?.verb === 'InstallStatus' ? { state: 'ready', supported: true, version: '2.0.31' }
+              : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
+    };
+    setup(() => payload([dev('d1', { pools: [] })]));
+    useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
+    render(<ProviderAccountsSettings />);
+    const line = await screen.findByTestId('grok-account-grok-a');
+    await waitFor(() => expect(line.textContent).toContain('⏻ 로그인 필요'));
+    expect((await screen.findByTestId('usage-counts')).textContent).toBe('⏻ 로그인 필요 1');
+    expect(document.body.textContent).not.toMatch(/로그인 풀림|다시 로그인하면/);
+  });
   it('맨 위와 연결 머리는 줄에 적힌 상태대로 센다 — 「확인 필요」는 따로, 다른 기기의 로그인 풀림과 로그인 안 된 계정도 함께', async () => {
     machine([signedIn('a', 'Alpha', { authFailure: { atMs: Date.now() } }), signedIn('b', 'Beta'), { name: 'c', status: { loggedIn: false } }, signedIn('d', 'Delta')],
       [read('a', 10), { pool: 'work', account: 'b', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'unauthorized' }, read('d', 10)]);
@@ -396,6 +415,8 @@ describe('이 기기의 연결 상자', () => {
     await screen.findByText('Zeta');
     const line = screen.getByTestId('claude-account-work-a');
     await waitFor(() => expect(line.textContent).toContain('30%'));
+    // 머리글은 계정 줄이 선 다음 그리기에 나타날 수 있다.
+    await screen.findByTestId('usage-columns');
     const head = () => screen.getByTestId('usage-columns').textContent;
     expect(head()).toContain('Fable 주간');
     expect(head()).not.toContain('weekly');
@@ -454,7 +475,12 @@ describe('새로고침', () => {
     await waitFor(() => expect(api.refreshProviderUsage).toHaveBeenCalledWith(['d1']));
   });
   it('새로 읽지 못한 줄의 시각은 한 번만 적는다 — 「옛 값」이면 상태 아래에만, 아니면 이름 아래에만', async () => {
-    const at = (ago: number) => new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(-ago)));
+    // 자정 직후에 돌면 몇 분 앞도 어제다 — 화면은 그때 「어제」를 붙인다.
+    const at = (ago: number) => {
+      const then = new Date(iso(-ago));
+      const clock = new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(then);
+      return then.toDateString() === new Date().toDateString() ? clock : `어제 ${clock}`;
+    };
     setup(() => payload([dev('d1', { refresh: ref('done'), pools: [pool('c1', 'work', [acct('a', { group: 1, failure: 'timeout', ago: 50 }), acct('b', { group: 2, failure: 'timeout', ago: 10 })])] })]));
     render(<ProviderAccountsSettings />);
     const old = await screen.findByTestId('usage-remote-c1/g1');

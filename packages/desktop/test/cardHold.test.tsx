@@ -52,7 +52,7 @@ describe('보류 줄 — 서는 카드', () => {
   });
 
   it('권한·거울·머지 거절·사슬·멈춤 카드와 특정 계정 앞 카드에는 서지 않는다', () => {
-    for (const k of ['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop', 'loopStall', 'stuckCard']) {
+    for (const k of ['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop', 'loopStall', 'stuckCard', 'deviceWaitCard']) {
       expect(askHoldable({ meta: { [k]: {} } }, { kind: 'human' })).toBe(false);
     }
     expect(askHoldable({ meta: {} }, { kind: 'account' })).toBe(false);

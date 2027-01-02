@@ -195,12 +195,16 @@ mod tests {
     /// 넣기 트리거의 주소가 공급자 표와 같다 — 어긋나면 공식 주소의 키가 「모델을 골라야 함」으로 건너뛰어진다.
     #[test]
     fn trigger_knows_every_provider_address() {
-        let sql = include_str!("../../migrations/335_line_models.sql");
+        let sql = include_str!("../../migrations/351_line_model_xai.sql");
         for p in super::super::exec_key_enter::PROVIDERS {
             assert!(sql.contains(&format!("'{}'", p.base_url)), "{}", p.id);
         }
         assert_eq!(
-            sql.matches("'https://").count(),
+            sql.split("k_url not in")
+                .nth(1)
+                .unwrap()
+                .matches("'https://")
+                .count(),
             super::super::exec_key_enter::PROVIDERS.len()
         );
     }

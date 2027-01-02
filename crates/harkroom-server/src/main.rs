@@ -3195,6 +3195,51 @@ async fn main() {
         }
         _ => None,
     };
+    // 사람 카드로 스위치를 바꾸는 길(353) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절되고 스위치 읽기는 그대로다.
+    if harkroom_server::core::switch_card::device_on() {
+        use harkroom_server::core::switch_card;
+        let (tables, sequences) = switch_card::needed();
+        match &state.write {
+            None => eprintln!("front: switch cards off — no write pool"),
+            Some(w) => match write::missing_in(w, &tables, &sequences).await {
+                Ok(m) if m.is_empty() => {
+                    switch_card::enable();
+                    eprintln!(
+                        "front: switch cards {}",
+                        if switch_card::open() {
+                            "on"
+                        } else {
+                            "waiting — canary rows cannot be read yet"
+                        }
+                    );
+                }
+                Ok(m) => eprintln!("front: switch cards off — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: switch cards off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                ),
+            },
+        }
+    }
+    // 하네스 통과 기록을 적는 사람 카드(356) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절될 뿐이다.
+    if harkroom_server::core::harness_pass::device_on() {
+        use harkroom_server::core::harness_pass;
+        let (tables, sequences) = harness_pass::needed();
+        match &state.write {
+            None => eprintln!("front: harness pass cards off — no write pool"),
+            Some(w) => match write::missing_in(w, &tables, &sequences).await {
+                Ok(m) if m.is_empty() => {
+                    harness_pass::enable();
+                    eprintln!("front: harness pass cards on");
+                }
+                Ok(m) => eprintln!("front: harness pass cards off — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: harness pass cards off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                ),
+            },
+        }
+    }
     // S5.4 — 에이전트 고치기(PATCH) 성공 길(설정·스위치 칸만). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS.
     let agent_patch_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -4867,6 +4912,30 @@ async fn main() {
             ),
         }
     }
+    // 턴이 돌 기기 고르기(355) — 표·권한이 없으면 스위치 `HARKROOM_DEVICE_PICK` 을 켜도 돌지 않는다. `HARKROOM_RUN_DEVICE` 도 켜져야 한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::device_pick;
+        match write::missing_in(w, device_pick::DEVICE_PICK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => device_pick::enable(),
+            Ok(m) => eprintln!("front: device pick not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: device pick not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 꺼진 기기를 기다리는 부름(357) — 표·권한이 없으면 기다리지 않고 전처럼 거절한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::device_wait;
+        match write::missing_in(w, device_wait::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => device_wait::enable(),
+            Ok(m) => eprintln!("front: device wait not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: device wait not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;
@@ -5723,6 +5792,18 @@ async fn main() {
             core_routes.http.extend(tp.http);
             core_routes.sockets.extend(tp.sockets);
         }
+        // 실행 직전의 명령 판정(`POST /agent/command-judge`). 늘 붙인다 — 켜졌는데 권한이 모자라면 경로가 503 으로 답한다.
+        let cj = harkroom_server::core::command_judge::routes(
+            harkroom_server::core::command_judge::JudgeState {
+                read: state.pool.clone(),
+                write: match_write.clone(),
+            },
+            auth.clone(),
+            state.cors.clone(),
+        );
+        core_routes.router = core_routes.router.merge(cj.router);
+        core_routes.http.extend(cj.http);
+        core_routes.sockets.extend(cj.sockets);
         // C3b B1 — 명령 grant 쓰기(`POST /agent/command-grants/match`). 쓰기 풀 권한이 다 있을 때만.
         if let Some(write) = match_write {
             let m = harkroom_server::core::command_match::routes(
@@ -6831,6 +6912,21 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ar.router);
             core_routes.http.extend(ar.http);
             core_routes.sockets.extend(ar.sockets);
+        }
+        // 하네스 통과 기록의 목록과 거두기 — 관리자만.
+        {
+            use harkroom_server::core::harness_pass;
+            let hp = harness_pass::routes(
+                harness_pass::PassState {
+                    read: state.pool.clone(),
+                    write: state.write.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(hp.router);
+            core_routes.http.extend(hp.http);
+            core_routes.sockets.extend(hp.sockets);
         }
         // S5.4 — grant 거두기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_grant_revoke_write {

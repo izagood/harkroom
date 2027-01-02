@@ -373,29 +373,34 @@ pub async fn set_preference(
     raw: Bytes,
 ) -> Response {
     use super::run_pick as rp;
-    let done = async {
-        let owner = super::exec_combo::human(&me, &auth)?;
-        super::exec_combo::uuid(&agent_id, "agentId")?;
-        if !rp::on(&agent_id) {
-            return Ok(None);
+    // 정하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let done = async {
+            let owner = super::exec_combo::human(&me, &auth)?;
+            super::exec_combo::uuid(&agent_id, "agentId")?;
+            if !rp::on(&agent_id) {
+                return Ok(None);
+            }
+            let kind = body_json(&raw).and_then(|b| parse_preference(&b))?;
+            if !rp::set_kind(&st.write, owner, &agent_id, kind).await? {
+                return Err(ComboError::Forbidden);
+            }
+            Ok(Some(kind))
         }
-        let kind = body_json(&raw).and_then(|b| parse_preference(&b))?;
-        if !rp::set_kind(&st.write, owner, &agent_id, kind).await? {
-            return Err(ComboError::Forbidden);
+        .await;
+        match done {
+            Ok(Some(kind)) => {
+                let detail = json!({ "kind": kind.map(rp::Kind::tag) });
+                let action = "exec.credential.preference_set";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(None) => preference_off(),
+            Err(e) => fail(e),
         }
-        Ok(Some(kind))
-    }
-    .await;
-    match done {
-        Ok(Some(kind)) => {
-            let detail = json!({ "kind": kind.map(rp::Kind::tag) });
-            let action = "exec.credential.preference_set";
-            audit(&st, &parts, &me, action, &agent_id, detail).await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(None) => preference_off(),
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 /// 본문은 `kind` 한 칸이다. `null` 은 「정하지 않음」이고, 칸이 없으면 받지 않는다.
@@ -412,6 +417,308 @@ fn parse_preference(v: &serde_json::Value) -> Result<Option<super::run_pick::Kin
             .ok_or(ComboError::Invalid("kind")),
         _ => Err(ComboError::Invalid("kind")),
     }
+}
+
+fn device_off() -> Response {
+    crate::directory::json_err(
+        StatusCode::CONFLICT,
+        "device_pick_off",
+        "picking a device is not on",
+    )
+}
+
+/// 정해 둔 기기와 고를 수 있는 기기([`super::device_pick`]) — 그 에이전트의 주인만. 기기 이름이 실리므로 관리자도 못 본다.
+pub async fn get_device(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    axum::extract::RawQuery(q): axum::extract::RawQuery,
+) -> Response {
+    use super::device_pick as dp;
+    let read = async {
+        let viewer = super::exec_combo::human(&me, &auth)?;
+        super::exec_combo::uuid(&agent_id, "agentId")?;
+        // `?threadRootId=` — 있으면 그 스레드의 기기도 싣는다.
+        let thread = q
+            .as_deref()
+            .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("threadRootId=")));
+        if let Some(t) = thread {
+            super::exec_combo::uuid(t, "threadRootId")?;
+        }
+        if super::owner_memory::owner(&st.write, &agent_id)
+            .await
+            .as_deref()
+            != Some(viewer)
+        {
+            return Err(ComboError::Forbidden);
+        }
+        if dp::mode(&agent_id).is_none() {
+            return Ok(None);
+        }
+        let mut c = st.write.acquire().await?;
+        let prefs = dp::prefs(&mut c, &agent_id, thread).await?;
+        let pref = |p: &Option<dp::Pref>| {
+            p.as_ref()
+                .map(|p| json!({ "deviceId": p.device, "only": p.only }))
+        };
+        let devices: Vec<serde_json::Value> = dp::mine(&mut c, &agent_id)
+            .await?
+            .iter()
+            .map(dp::Mine::view)
+            .collect();
+        Ok(Some(json!({
+            "agentDevice": pref(&prefs.agent),
+            "threadDevice": pref(&prefs.thread),
+            "devices": devices,
+        })))
+    };
+    match read.await {
+        Ok(Some(v)) => json_ok(StatusCode::OK, v),
+        Ok(None) => device_off(),
+        Err(e) => fail(e),
+    }
+}
+
+/// 기기 정하기 `{ "deviceId": uuid|null, "only": bool, "threadRootId"?: uuid }` — 그 에이전트의 주인만(관리자도 못 함).
+/// `threadRootId` 가 없으면 에이전트의 기본 기기, `deviceId` 가 `null` 이면 거두기다. 없는 기기·남의 기기·돌 수 없는 기기는 한 답이다.
+pub async fn set_device(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(agent_id): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    use super::device_pick as dp;
+    // 정하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let done = async {
+            let owner = super::exec_combo::human(&me, &auth)?;
+            super::exec_combo::uuid(&agent_id, "agentId")?;
+            if super::owner_memory::owner(&st.write, &agent_id)
+                .await
+                .as_deref()
+                != Some(owner)
+            {
+                return Err(ComboError::Forbidden);
+            }
+            if dp::mode(&agent_id).is_none() {
+                return Ok(None);
+            }
+            let (pick, thread) = body_json(&raw).and_then(|b| parse_device(&b))?;
+            if let Some(t) = &thread
+                && !thread_seen(&st.write, owner, t).await?
+            {
+                return Err(ComboError::Invalid("threadRootId"));
+            }
+            if let Some(p) = &pick {
+                let mut c = st.write.acquire().await?;
+                let all = dp::devices(&mut c, &agent_id).await?;
+                if !all.iter().any(|d| d.id == p.device) {
+                    return Err(ComboError::Invalid("deviceId"));
+                }
+            }
+            if !dp::set_pref(
+                &st.write,
+                owner,
+                &agent_id,
+                thread.as_deref(),
+                pick.as_ref(),
+            )
+            .await?
+            {
+                return Err(ComboError::Forbidden);
+            }
+            Ok(Some((pick, thread)))
+        }
+        .await;
+        match done {
+            Ok(Some((pick, thread))) => {
+                let detail = json!({
+                    "deviceId": pick.as_ref().map(|p| &p.device),
+                    "only": pick.as_ref().is_some_and(|p| p.only),
+                    "threadRootId": thread,
+                });
+                audit(&st, &parts, &me, "device.preference_set", &agent_id, detail).await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(None) => device_off(),
+            Err(e) => fail(e),
+        }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
+}
+
+fn line_answer(r: sqlx::Result<super::device_line::Did>) -> Response {
+    use super::device_line::Did;
+    let no = |code, msg| crate::directory::json_err(StatusCode::CONFLICT, code, msg);
+    match r {
+        Ok(Did::Done) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Did::NoLine) => fail(ComboError::NotFound),
+        Ok(Did::Forbidden) => fail(ComboError::Forbidden),
+        Ok(Did::PickOff) => device_off(),
+        Ok(Did::Unavailable) => fail(ComboError::Invalid("deviceId")),
+        Ok(Did::Started) => no("already_started", "this work has already started"),
+        Ok(Did::Over) => no("wait_over", "this wait is already over"),
+        Ok(Did::DeviceOff) => no("device_off", "this device is off"),
+        Ok(Did::Fixed) => no(
+            "device_fixed",
+            "this agent or thread is fixed to one device",
+        ),
+        Err(e) => fail(ComboError::Db(e)),
+    }
+}
+
+/// 대기 줄 하나가 기다리는 기기 — 그 줄을 세운 에이전트의 주인만. 기기 이름이 실린다.
+pub async fn get_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+) -> Response {
+    if let Err(e) = super::exec_combo::uuid(&line, "messageId") {
+        return fail(e);
+    }
+    if !super::decide_routes::human_session(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    match super::device_line::read(&st.write, &me.id, &line).await {
+        Ok(Ok(v)) => json_ok(StatusCode::OK, v),
+        Ok(Err(no)) => line_answer(Ok(no)),
+        Err(e) => fail(ComboError::Db(e)),
+    }
+}
+
+/// 기다리는 일 하나를 고른 기기에서 지금 시작한다 `{ "deviceId": uuid }` — 그 에이전트의 주인만. 설정은 그대로다.
+pub async fn start_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+    parts: Parts,
+    raw: Bytes,
+) -> Response {
+    let device = body_json(&raw).and_then(|b| parse_start(&b));
+    on_line(st, me, auth, line, parts, Some(device)).await
+}
+
+/// 기다리는 일 하나를 그만둔다 — 그 에이전트의 주인만.
+pub async fn stop_device_line(
+    State(st): St,
+    RequireAccount(me, auth): RequireAccount,
+    Path(line): Path<String>,
+    parts: Parts,
+) -> Response {
+    on_line(st, me, auth, line, parts, None).await
+}
+
+async fn on_line(
+    st: Arc<ExecComboState>,
+    me: crate::auth::Account,
+    auth: crate::auth::Auth,
+    line: String,
+    parts: Parts,
+    device: Option<Result<String, ComboError>>,
+) -> Response {
+    if let Err(e) = super::exec_combo::uuid(&line, "messageId") {
+        return fail(e);
+    }
+    if !super::decide_routes::human_session(&me, &auth) {
+        return fail(ComboError::Forbidden);
+    }
+    let device = match device.transpose() {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    // 시작부터 감사까지 한 일이다 — 요청이 끊겨도 끝까지 간다.
+    super::agent_disable::detached(async move {
+        let did = match &device {
+            Some(d) => super::device_line::start(&st.write, &me.id, &line, d).await,
+            None => super::device_line::stop(&st.write, &me.id, &line).await,
+        };
+        if matches!(did, Ok(super::device_line::Did::Done)) {
+            let action = if device.is_some() {
+                "device.wait_start"
+            } else {
+                "device.wait_stop"
+            };
+            audit(
+                &st,
+                &parts,
+                &me,
+                action,
+                &line,
+                json!({ "deviceId": device }),
+            )
+            .await;
+        }
+        line_answer(did)
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
+}
+
+fn parse_start(v: &serde_json::Value) -> Result<String, ComboError> {
+    let o = v
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .ok_or(ComboError::Invalid("body"))?;
+    o.get("deviceId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| crate::lists::is_zod_uuid(s))
+        .map(str::to_lowercase)
+        .ok_or(ComboError::Invalid("deviceId"))
+}
+
+/// 이 사람이 볼 수 있는 채널의 스레드 뿌리인가.
+async fn thread_seen(pool: &sqlx::PgPool, viewer: &str, root: &str) -> Result<bool, sqlx::Error> {
+    let channel: Option<String> = sqlx::query_scalar(
+        "select channel_id::text from message \
+          where id = $1::uuid and thread_root_id is null and deleted_at is null",
+    )
+    .bind(root)
+    .fetch_optional(pool)
+    .await?;
+    match channel {
+        Some(c) => super::msg_read::channel_visible(pool, viewer, &c).await,
+        None => Ok(false),
+    }
+}
+
+type DeviceBody = (Option<super::device_pick::Pref>, Option<String>);
+
+/// 본문의 `deviceId` 는 꼭 있어야 한다. `only` 는 기기를 줄 때만 받고, 없으면 거짓이다.
+fn parse_device(v: &serde_json::Value) -> Result<DeviceBody, ComboError> {
+    use serde_json::Value;
+    let o = v.as_object().ok_or(ComboError::Invalid("body"))?;
+    if o.keys()
+        .any(|k| !["deviceId", "only", "threadRootId"].contains(&k.as_str()))
+    {
+        return Err(ComboError::Invalid("body"));
+    }
+    let id = |v: &Value, name: &'static str| {
+        v.as_str()
+            .filter(|s| crate::lists::is_zod_uuid(s))
+            .map(str::to_lowercase)
+            .ok_or(ComboError::Invalid(name))
+    };
+    let only = match o.get("only") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(ComboError::Invalid("only")),
+    };
+    let thread = o
+        .get("threadRootId")
+        .map(|t| id(t, "threadRootId"))
+        .transpose()?;
+    let pick = match (o.get("deviceId"), only) {
+        (Some(Value::Null), None) => None,
+        (Some(Value::Null), Some(_)) => return Err(ComboError::Invalid("only")),
+        (Some(d), only) => Some(super::device_pick::Pref {
+            device: id(d, "deviceId")?,
+            only: only.unwrap_or(false),
+        }),
+        (None, _) => return Err(ComboError::Invalid("deviceId")),
+    };
+    Ok((pick, thread))
 }
 
 /// 허용 목록 순서 바꾸기 — 감사에는 줄 수만 싣는다.
@@ -643,6 +950,11 @@ pub fn routes(
             "/exec/agents/{agentId}/credential-preference",
             set_preference,
         )
+        .get("/exec/agents/{agentId}/device", get_device)
+        .put("/exec/agents/{agentId}/device", set_device)
+        .get("/device-lines/{messageId}", get_device_line)
+        .post("/device-lines/{messageId}/start", start_device_line)
+        .post("/device-lines/{messageId}/stop", stop_device_line)
         .put(
             "/exec/agents/{agentId}/credentials/{credentialId}",
             allow_add,

@@ -11,7 +11,7 @@
 //! - 1회 승인으로 지난 머지는 두 길을 견주지 않는다(`approval`) — 그 길은 일과 무관하게 남는다.
 //! - 판정 밖에서 돈다: [`merge_shadow`] 는 다른 연결에서 읽기만 하고, 실패는 `error` 한 줄과 로그(오류 종류만)로 삼킨다.
 //! - 기록에는 id 와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
-//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(읽는 법은 `docs/work-model.md`).
+//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(갈래의 뜻은 그 SQL 파일 머리에 있다).
 use super::mandate_line_match::{self, MergeAction};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -152,16 +152,19 @@ pub const MANDATE_SQL: &str = "select m.id::text, m.owner_account_id::text, coal
       where r.id = $1::uuid";
 
 /// 임대 `$1` 의 턴이 선 뒤 그 스레드에 `$2`(시킨 사람 — 빈 글자면 임대의 사람) 아닌 사람의 글이 왔나. 같은 원인으로 다시 받은 임대가
-/// 있으면 처음 것부터 센다. 시킨 사람을 모르면 null.
+/// 있으면 처음 것부터 센다. 에이전트 이름으로 나간 자동화 글은 그 자동화의 주인이 쓴 것으로 센다. 시킨 사람을 모르면 null.
 pub const OTHERS_SQL: &str = "with t as (\
        select l.thread_root_id, coalesce(nullif($2, '')::uuid, l.principal_account_id) as asked, \
               (select min(f.created_at) from secret_turn_lease f \
                 where f.agent_id = l.agent_id and f.cause_message_id = l.cause_message_id and f.thread_root_id = l.thread_root_id) as since \
          from secret_turn_lease l where l.id = $1::uuid) \
      select case when t.asked is not null then exists (\
-              select 1 from message m join account a on a.id = m.author_id and a.kind = 'human' \
+              select 1 from message m join account a on a.id = m.author_id \
                where m.thread_root_id = t.thread_root_id and m.kind = 'user' and m.deleted_at is null \
-                 and m.author_id <> t.asked and m.created_at > t.since) end \
+                 and ((a.kind = 'human' and m.author_id <> t.asked) \
+                   or (a.kind = 'agent' and m.meta ? 'automation' \
+                     and m.meta->'automation'->>'ownerId' is distinct from t.asked::text)) \
+                 and m.created_at > t.since) end \
        from t";
 
 /// 취소된 일 `$1` 의 감시로 깬 턴(임대 `$2`)인데, 그 감시 구독이 그 일보다 먼저 걸렸나 — 앞선 일의 감시까지 막힌 경우다.

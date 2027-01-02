@@ -16,7 +16,7 @@ use crate::workspace_cleanup::ports::GitPorts;
 use crate::workspace_cleanup::scan::{self, BOX_FAILED, ScanDeps};
 use crate::workspace_cleanup::{CleanupItem, CleanupKind, CleanupPorts, CleanupPr, PrState};
 
-fn out(dir: &Path, a: &[&str]) -> String {
+pub(super) fn out(dir: &Path, a: &[&str]) -> String {
     let o = Command::new("/usr/bin/git")
         .arg("-C")
         .arg(dir)
@@ -30,7 +30,7 @@ fn out(dir: &Path, a: &[&str]) -> String {
 }
 
 /// 커밋 하나짜리 저장소. 커밋 제목이 `title` 이다.
-fn repo(at: &Path, title: &str) -> PathBuf {
+pub(super) fn repo(at: &Path, title: &str) -> PathBuf {
     std::fs::create_dir_all(at.join("sub")).unwrap();
     out(at, &["init", "-q", "-b", "main"]);
     std::fs::write(at.join("sub/a"), "a").unwrap();
@@ -39,7 +39,7 @@ fn repo(at: &Path, title: &str) -> PathBuf {
     at.to_path_buf()
 }
 
-fn worktree(of: &Path, at: &Path, branch: &str) -> PathBuf {
+pub(super) fn worktree(of: &Path, at: &Path, branch: &str) -> PathBuf {
     out(
         of,
         &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
@@ -304,7 +304,7 @@ fn no_opened_folder_is_left_to_the_command() {
     assert!(extra.is_empty(), "{text}");
 }
 
-fn fifo(p: &Path) {
+pub(super) fn fifo(p: &Path) {
     let _ = std::fs::remove_file(p);
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
     // SAFETY: NUL 로 끝나는 경로다.
@@ -328,7 +328,7 @@ fn a_repository_that_never_answers_ends_in_time() {
     refused(&d);
 }
 
-fn ports(r: &Room, boxed: fn() -> bool) -> GitPorts {
+pub(super) fn ports(r: &Room, boxed: fn() -> bool) -> GitPorts {
     GitPorts {
         deps: Arc::new(ScanDeps {
             exec: crate::local_merge::default_exec(),
@@ -392,7 +392,7 @@ fn the_cleaner_sees_the_same_in_the_box() {
 }
 
 /// `filter` 속성이 걸린 저장소와 worktree, 그 worktree 를 지우는 항목, 그 `filter` 를 정한 설정.
-fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
+pub(super) fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
     let main = repo(&r.root.join("main"), "mine");
     std::fs::write(main.join(".gitattributes"), "* filter=x\n").unwrap();
     out(&main, &["add", "."]);
@@ -415,11 +415,11 @@ fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
     (main, wt, item, body)
 }
 
-/// 다른 파일을 부르는 설정이 있으면 어디서 읽든 남긴다.
+/// 다른 파일을 부르는 설정은 샌드박스에서 보이는 것까지만 읽힌다. 밖에서 읽을 때는 그 안의 `filter` 도 보고 남긴다.
 #[test]
-fn a_worktree_whose_config_names_other_files_is_kept() {
+fn a_config_that_names_other_files_runs_nothing() {
     let Some(r) = room() else { return };
-    let (main, _, item, body) = filtered(&r);
+    let (main, wt, item, body) = filtered(&r);
     std::fs::write(main.join("shared.cfg"), &body).unwrap();
     std::fs::write(r.root.join("far.cfg"), &body).unwrap();
     let config = main.join(".git/config");
@@ -436,19 +436,29 @@ fn a_worktree_whose_config_names_other_files_is_kept() {
         ] {
             std::fs::write(&config, format!("{before}[{section}]\n\tpath = {path}\n")).unwrap();
             let got = p.check(&item, &HashSet::new());
-            assert!(got.is_some(), "{} {section} {path}", boxed());
-            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+            assert_eq!(got.is_none(), boxed(), "{section} {path}");
+            assert_eq!(scan::only_rebuildable_ignored(&p.deps, &item.path), boxed());
         }
+        // `.git` 안의 것은 샌드박스에서도 보인다.
+        std::fs::write(main.join(".git/near.cfg"), &body).unwrap();
+        std::fs::write(&config, format!("{before}[include]\n\tpath = near.cfg\n")).unwrap();
+        assert!(p.check(&item, &HashSet::new()).is_some());
         std::fs::write(&config, &before).unwrap();
     }
+    std::fs::write(&config, format!("{before}[include]\n\tpath = {far}\n")).unwrap();
+    std::fs::write(wt.join("sub/a"), "a").unwrap();
+    let p = ports(&r, || true);
+    assert_eq!(p.check(&item, &HashSet::new()), None);
+    p.remove(&item).unwrap();
+    assert!(!wt.exists());
     assert!(!r.root.join("ran").exists());
 }
 
-/// 설정 파일이 보통 파일이 아니면 어디서 읽든 남긴다.
+/// 설정 파일이 링크여도 샌드박스에서는 안에 보이는 것만 읽힌다. 파일도 링크도 아니면 남긴다.
 #[test]
-fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
+fn a_config_that_is_a_link_runs_nothing() {
     let Some(r) = room() else { return };
-    let (main, _, item, body) = filtered(&r);
+    let (main, wt, item, body) = filtered(&r);
     out(&main, &["config", "extensions.worktreeConfig", "true"]);
     let store = main.join(".git");
     let config = store.join("config");
@@ -463,8 +473,8 @@ fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
         assert_eq!(p.check(&item, &HashSet::new()), None);
         let kept = |what: &str| {
             let got = p.check(&item, &HashSet::new());
-            assert!(got.is_some(), "{} {what}", boxed());
-            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+            assert_eq!(got.is_none(), boxed(), "{what}");
+            assert_eq!(scan::only_rebuildable_ignored(&p.deps, &item.path), boxed());
         };
         for to in [far.as_path(), Path::new("../shared.cfg")] {
             std::fs::remove_file(&config).unwrap();
@@ -481,9 +491,20 @@ fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
         assert_eq!(p.check(&item, &HashSet::new()), None);
         std::fs::remove_file(&own).unwrap();
     }
-    // 본체의 것은 샌드박스에서 읽을 때만 본다.
+    let p = ports(&r, || true);
+    for f in [&config, &store.join("config.worktree"), &own] {
+        fifo(f);
+        assert!(p.check(&item, &HashSet::new()).is_some(), "{f:?}");
+        std::fs::remove_file(f).unwrap();
+        std::fs::write(&config, &before).unwrap();
+    }
+    std::fs::remove_file(&config).unwrap();
+    symlink(&far, &config).unwrap();
     symlink(&far, store.join("config.worktree")).unwrap();
-    assert!(ports(&r, || true).check(&item, &HashSet::new()).is_some());
+    std::fs::write(wt.join("sub/a"), "a").unwrap();
+    assert_eq!(p.check(&item, &HashSet::new()), None);
+    p.remove(&item).unwrap();
+    assert!(!wt.exists());
     assert!(!r.root.join("ran").exists());
 }
 

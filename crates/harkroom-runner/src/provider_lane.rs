@@ -65,8 +65,10 @@ pub const TURN_MCP_DIR: &str = "turn-mcp";
 
 /// 정본 `PROVIDER_LANE_NEEDS_MODEL` 를 보는 `laneModelMissing` — 모델이 비었거나 문법에 안 맞는가.
 pub fn lane_model_missing(lane: bool, harness: AgentHarness, model: Option<&str>) -> bool {
-    lane && matches!(harness, AgentHarness::Codex | AgentHarness::Pi)
-        && provider_lane_model_id(model).is_none()
+    lane && matches!(
+        harness,
+        AgentHarness::Codex | AgentHarness::Pi | AgentHarness::Grok
+    ) && provider_lane_model_id(model).is_none()
 }
 
 /// 정본 `LANE_TURN_FILE_ENV` — 키 대신 턴 파일 경로를 받는 env 이름.
@@ -124,6 +126,17 @@ pub fn pi_lane_version_ok(raw: Option<&str>) -> bool {
     measured_has(PI_LANE_MEASURED_VERSIONS, js_trim(raw.unwrap_or("")))
 }
 
+/// 가짜 모델로 잰 grok 판.
+pub const GROK_LANE_MEASURED_VERSIONS: &[&str] = &["2.0.31"];
+
+/// grok — 출력은 `grok <판> (<커밋>, …)` 한 줄.
+pub fn grok_lane_version_ok(raw: Option<&str>) -> bool {
+    js_trim(raw.unwrap_or(""))
+        .strip_prefix("grok ")
+        .and_then(|r| r.split(' ').next())
+        .is_some_and(|v| measured_has(GROK_LANE_MEASURED_VERSIONS, v))
+}
+
 type VersionOk = fn(Option<&str>) -> bool;
 
 /// 정본 `PROVIDER_LANE_MEASURED` — 판을 묻는 하네스만.
@@ -135,6 +148,7 @@ fn provider_lane_measured(harness: AgentHarness) -> Option<(VersionOk, &'static 
         Codex => Some((codex_lane_version_ok, CODEX_LANE_MEASURED_VERSIONS)),
         Omp => Some((omp_lane_version_ok, OMP_LANE_MEASURED_VERSIONS)),
         Pi => Some((pi_lane_version_ok, PI_LANE_MEASURED_VERSIONS)),
+        Grok => Some((grok_lane_version_ok, GROK_LANE_MEASURED_VERSIONS)),
         ClaudeCode | Gemini => None,
     }
 }
@@ -803,6 +817,14 @@ impl ProviderLane {
                 CODEX_LANE_KEY_ENV,
                 value.to_owned(),
                 CODEX_LANE_BASE_URL_ENV,
+                base_url,
+            ));
+        }
+        if harness == AgentHarness::Grok {
+            return Ok(pair(
+                crate::grok_home::GROK_LANE_KEY_ENV,
+                value.to_owned(),
+                crate::grok_home::GROK_LANE_BASE_URL_ENV,
                 base_url,
             ));
         }

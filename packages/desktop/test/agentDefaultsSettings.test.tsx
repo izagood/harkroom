@@ -180,7 +180,7 @@ describe('AgentDefaultsSettings', () => {
     useAppStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
     render(<AgentDefaultsSettings />);
     await openModels();
-    expect(services()).toEqual(['Claude', 'ChatGPT', 'opencode', 'kilo', 'pi', 'omp']);
+    expect(services()).toEqual(['Claude', 'ChatGPT', 'opencode', 'kilo', 'pi', 'omp', 'Grok']);
   });
 
   it('조회가 실패하면 오류를 보인다', async () => {

@@ -2,7 +2,7 @@ import { readAskMeta, type InboxTodayOpenItem, type MessageRow, type PermissionM
 import { useActiveStore } from '../state/communities';
 import { useT } from '../i18n/useT';
 import { lineWithHandles } from '../lib/mention';
-import { plainText } from '../lib/plainText';
+import { plainText, visibleLines } from '../lib/plainText';
 import { effectiveThreadTitle, ruleTitleFromText } from '../lib/threadTitle';
 import { CardMessageLink } from './CardMessageLink';
 import { STANDING } from './MandateLineBody';
@@ -41,9 +41,9 @@ export function AlsoThreads({ threads, narrow, wide }: { threads: NonNullable<In
   if (threads.length === 0) return null;
   const named = threads.flatMap((x) => {
     const name = effectiveThreadTitle({
-      // 지운 뒤에 비는 이름은 없는 이름이다 — 글자 없는 링크가 서지 않게 고르기 전에 지운다.
-      manual: plainText(x.threadTitle?.manual ?? ''), agent: plainText(x.threadTitle?.agent ?? ''),
-      rule: x.threadExcerpt ? ruleTitleFromText(plainText(lineWithHandles(x.threadExcerpt, accounts, groups, teams ?? undefined))) : null,
+      // 지운 뒤에 보이는 글자가 없는 이름은 없는 이름이다 — 글자 없는 링크가 서지 않게 고르기 전에 지운다.
+      manual: visibleLines(x.threadTitle?.manual ?? ''), agent: visibleLines(x.threadTitle?.agent ?? ''),
+      rule: x.threadExcerpt ? visibleLines(ruleTitleFromText(visibleLines(lineWithHandles(x.threadExcerpt, accounts, groups, teams ?? undefined))) ?? '') : null,
     })?.text;
     return name ? [{ id: x.threadRootId, name }] : [];
   });

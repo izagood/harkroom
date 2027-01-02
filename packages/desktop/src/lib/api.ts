@@ -581,7 +581,7 @@ export class ApiClient {
     return (await this.req<{ dms: DmView[] }>('GET', '/dms')).dms;
   }
   /**
-   * 협업 탭이 읽는 것(`docs/hub-seat.md` 0단계). **봉투를 벗기지 않는다** — `baseUrl` 이
+   * 협업 탭이 읽는 것. **봉투를 벗기지 않는다** — `baseUrl` 이
    * `null` 인 것("보고 있는 avcs 서버가 없다")과 저장소 목록이 빈 것("제안이 없다")은
    * 화면에서 다른 말이라, `repos` 만 꺼내면 그 구분이 사라진다.
    */
@@ -683,7 +683,7 @@ export class ApiClient {
    * 그리고 그 사실은 `MessageRow` 에 **없다** — 헤더로 오기 때문이고, 그것이 헤더인 이유는
    * `NOTIFIED_HEADER` 주석에 있다(본문에 형제 키를 얹으면 WebSocket 으로 오는 같은 메시지와
    * 모양이 갈린다). 여기서 헤더를 버리면 화면은 "셋을 불러 둘만 깼다"를 말할 재료가 없고,
-   * 그것이 정본 문서가 **조용한 실패**로 부르는 것이다.
+   * 그것이 화면 시안이 **조용한 실패**로 부르는 것이다.
    *
    * 호출부가 둘뿐이라(`controller.send`·`controller.reply`) 별도 메서드를 만들지 않고 이
    * 메서드의 반환형을 넓혔다 — 두 메서드로 두면 한쪽만 고쳐지는 자리가 생기고, 그때 어느
@@ -810,7 +810,7 @@ export class ApiClient {
     return this.req('DELETE', `/accounts/${accountId}/pats/${encodeURIComponent(label)}`);
   }
 
-  /** `mcpServers` 는 정의(AgentConfig)가 아니라 레지스트리 이름의 부분집합이라 따로 받는다(스펙 §6). */
+  /** `mcpServers` 는 정의(AgentConfig)가 아니라 레지스트리 이름의 부분집합이라 따로 받는다. */
   updateAgent(
     id: string, patch: Partial<AgentConfig> & { handle?: string; displayName?: string; mcpServers?: string[]; trustSiblings?: boolean; sharedInstructions?: boolean; sharedInstructionsRevision?: number },
   ): Promise<AgentView> {
@@ -989,7 +989,7 @@ export class ApiClient {
    * 쓸 수 있는 1회용이고, WS 핸드셰이크는 그 티켓만 소모한다.
    *
    * 쓰기 차례는 이 응답에 없다 — attach 뒤 서버가 소켓으로 `writer` 프레임을 보내 알린다
-   * (스펙 §5-2 결정 2, `agentTerminal.ts::AttachCallbacks.onWriter`). 응답에 실으면 attach
+   * (`agentTerminal.ts::AttachCallbacks.onWriter`). 응답에 실으면 attach
    * 시점의 판정이 얼어붙어, 다른 창이 붙고 떠나며 차례가 오가는 사실을 담지 못한다.
    */
   attachAgentSession(sessionId: string): Promise<{ ticket: string; session: AgentSessionView }> {
@@ -1016,7 +1016,7 @@ export class ApiClient {
   }
 
   /**
-   * 진행 중인 턴이 없어도 스스로 인터랙티브 터미널을 연다(#337, 스펙 §5-2 결정 4).
+   * 진행 중인 턴이 없어도 스스로 인터랙티브 터미널을 연다(#337).
    * 세션이 아니라 **스레드**를 가리킨다 — 러너가 세션을 확보(없으면 생성)해 인터랙티브
    * PTY 를 띄우고, 응답의 티켓은 attach 와 같은 1회용이라 기존 attach 흐름에 그대로
    * 합류한다. 실패(러너 오프라인 404 / 구버전 409 / codex 거절 409 / 응답 없음 504)는
@@ -1279,7 +1279,7 @@ export class ApiClient {
     return health.mail === 'on' ? 'on' : 'off';
   }
 
-  // --- 오퍼레이터·배정(스펙 2026-09-20 §3) ---------------------------------------------
+  // --- 오퍼레이터·배정 ---------------------------------------------
 
   /** 내가 볼 수 있는 오퍼레이터. `operator.manage` 가 있으면 전부, 아니면 내 것만(서버가 가른다). */
   async operators(): Promise<OperatorView[]> {
@@ -1349,7 +1349,7 @@ export class ApiClient {
     return this.req('DELETE', `/accounts/agents/${agentId}/assignment`);
   }
 
-  // --- 호출 범위(스펙 2026-09-20 §6) ---------------------------------------------------
+  // --- 호출 범위 ---------------------------------------------------
 
   /**
    * capability grant(055). 에이전트 머지 권한(`repo.merge`, 스레드 3deac356)이 첫 화면 사용자다 — scope 는
@@ -2112,6 +2112,39 @@ export class ApiClient {
   async setAgentCredentialPreference(agentId: string, kind: CredentialPreferenceKind | null): Promise<void> {
     await this.req('PUT', `/exec/agents/${agentId}/credential-preference`, { kind });
   }
+  /**
+   * 에이전트가 도는 기기와 고를 수 있는 기기 — 그 에이전트의 주인만 읽는다. 기능이 꺼진 서버(409)·옛 서버(404)·주인이 아닌
+   * 사람(403)이면 null 이고 화면은 지금 그대로다. 그 밖의 실패는 던진다 — 「정하지 않음」과 헷갈리지 않게.
+   */
+  async agentDevice(agentId: string, threadRootId?: string): Promise<AgentDeviceView | null> {
+    const q = threadRootId ? `?threadRootId=${encodeURIComponent(threadRootId)}` : '';
+    return this.orNull(() => this.req<AgentDeviceView>('GET', `/exec/agents/${agentId}/device${q}`));
+  }
+  /** 도는 기기를 정하거나(null 이면) 푼다. `threadRootId` 가 있으면 그 스레드에서만. */
+  async setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string): Promise<void> {
+    await this.req('PUT', `/exec/agents/${agentId}/device`, {
+      deviceId: pick?.deviceId ?? null, ...(pick ? { only: pick.only } : {}), ...(threadRootId ? { threadRootId } : {}),
+    });
+  }
+  /** 대기 줄이 기다리는(옮겨 갈) 기기 — 그 줄을 세운 에이전트의 주인만. 나머지는 null. */
+  async deviceLine(messageId: string): Promise<DeviceLineView | null> {
+    return this.orNull(() => this.req<DeviceLineView>('GET', `/device-lines/${messageId}`));
+  }
+  /** 기다리는 일 하나를 이 기기에서 지금 시작한다. 설정은 그대로다. */
+  async startDeviceLine(messageId: string, deviceId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/start`, { deviceId });
+  }
+  async stopDeviceLine(messageId: string): Promise<void> {
+    await this.req('POST', `/device-lines/${messageId}/stop`);
+  }
+  private async orNull<T>(read: () => Promise<T>): Promise<T | null> {
+    try {
+      return await read();
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404 || e.status === 409)) return null;
+      throw e;
+    }
+  }
   /** 스레드 × 에이전트 자격 지정(CR2b). 풀 길은 없다. */
   async threadAgentCredentials(channelId: string, rootId: string): Promise<ThreadAgentCredentialRow[]> {
     return (await this.req<{ agentCredentials: ThreadAgentCredentialRow[] }>(
@@ -2571,6 +2604,18 @@ export interface AllowedOperatorsView {
   allowed: AllowedOperatorRow[];
   /** 서버 0.5.234~ (D1). 없으면 옛 서버 — `off` 로 읽는다. */
   mode?: 'off' | 'shadow' | 'on';
+  /** 도는 기기를 「쓰는 차례」의 연결이 정하는 서버 — 기기를 더하거나 빼는 길을 두지 않는다. 없으면 꺼짐. */
+  runDevice?: boolean;
+}
+
+/** 정해 둔 기기. `only` = 「여기서만」. */
+export interface DevicePref { deviceId: string; only: boolean }
+/** 내 기기 하나. `operatorId` 는 지금 등록(`GET /operators`)의 id 다. `usable` 이 false 면 고를 수 없다(칸이 없으면 고를 수 있다). */
+export interface PickDevice { id: string; operatorId?: string; name: string; live: boolean; usable?: boolean; why?: string }
+export interface AgentDeviceView { agentDevice: DevicePref | null; threadDevice: DevicePref | null; devices: PickDevice[] }
+export interface DeviceLineView {
+  agentId: string; kind: 'wait' | 'move'; state: 'waiting' | 'started' | 'ended';
+  devices: (PickDevice & { picked?: boolean; order?: number })[]; canMove: boolean;
 }
 
 /** 「키 넣기」 커스텀 줄 — 직접 주소(https)·모델·추가 설정 env(이름 → 값). 비밀은 env 가 아니라 키 칸으로 간다. */
