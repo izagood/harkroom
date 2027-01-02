@@ -392,6 +392,7 @@ TESTS=(
   inbox_today_open
   agent_reply_wake
   external_agent
+  external_flow
   auth
   perm
   operator
