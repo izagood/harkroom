@@ -274,10 +274,12 @@ async fn edit_in_tx(
     let mut fresh: Vec<String> = vec![];
     let mut mandate = None;
     if invoke {
-        let already: Vec<String> = sqlx::query_scalar(s.already.as_str())
+        let mut already: Vec<String> = sqlx::query_scalar(s.already.as_str())
             .bind(message)
             .fetch_all(&mut *tx)
             .await?;
+        // 이 글의 부름을 대기 줄이 맡았던 에이전트도 이미 불렀다. 위 문장 뒤에 읽는다.
+        already.extend(super::device_wait::called(&mut tx, message).await?);
         let mut notified: HashSet<String> = already.iter().cloned().collect();
         mention_fanout::fan_out_calls(
             &mut tx,

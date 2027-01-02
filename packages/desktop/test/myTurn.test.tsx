@@ -213,6 +213,26 @@ describe('같은 요청으로 묶인 카드 — 스레드에서', () => {
     expect(box.textContent).not.toContain('어제 배포한');
     expect(box.textContent).toContain('7일 허락: 스레드 3곳에 모두 적용된다');
     expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    // 버튼과 같은 순서 — 좁은 허락, 7일 허락, 거절.
+    expect([...box.querySelectorAll('[data-testid^="reach-"]')].map((x) => (x as HTMLElement).dataset.testid)).toEqual(['reach-here', 'reach-wide', 'reach-deny']);
+  });
+
+  it('보이지 않는 문자뿐인 이름은 없는 이름이다 — 글자 없는 링크를 두지 않는다', () => {
+    const blank = { manual: '\u202e\u200b', agent: '\u2066' };
+    expect(within(also([ROOT], [row({ id: ROOT, body: '\u200b', threadTitle: blank })])).getByRole('link').textContent).toBe('1곳');
+    cleanup();
+    // 다음 이름이 있으면 그것을 쓴다.
+    expect(within(also([ROOT], [row({ id: ROOT, body: '글', threadTitle: { ...blank, agent: '배포\u202e 뒤 점검' } })])).getByRole('link').textContent).toBe('배포 뒤 점검');
+  });
+
+  it('보이는 글자가 하나도 없는 이름도 없는 이름이다 — 이모지를 잇는 문자는 지우지 않는다', () => {
+    for (const blank of ['\u200c', '\u200d\u200d', '\u00ad', '\u3164', '\u2800\u00a0', '\u034f\ufe0f']) {
+      expect(within(also([ROOT], [row({ id: ROOT, body: blank, threadTitle: { manual: blank, agent: null } })])).getByRole('link').textContent).toBe('1곳');
+      cleanup();
+    }
+    expect(within(also([ROOT], [row({ id: ROOT, body: '글', threadTitle: { manual: '\u3164', agent: '👩\u200d💻 점검' } })])).getByRole('link').textContent).toBe('👩\u200d💻 점검');
+    cleanup();
+    expect(within(also([ROOT], [row({ id: ROOT, body: '\u3164\n배포 점검', threadTitle: null })])).getByRole('link').textContent).toBe('배포 점검');
   });
 
   it('이름을 모르는 스레드가 하나면 「1곳」에 링크를 걸고, 여럿이면 수만 적는다', () => {
@@ -503,6 +523,88 @@ describe('내 차례 — 5초 뒤 보내기', () => {
     await pass(6_000);
     expect(approvePermissionOnce).toHaveBeenCalledWith('bot', `pm-${n}`, { relaxChecks: false, number: 42, headSha: 'a1b2c3d4e5' });
     expect((await screen.findByTestId('my-turn-failed')).textContent).toBe('이미 끝났다이 요청은 이미 끝났다. 어떻게 끝났는지는 스레드에서 본다.스레드 열기 →');
+  });
+
+  describe('책임자가 아닌 사람 — 서버가 준 범위만 누른다', () => {
+    const ONCE = { upTo: 'once', options: ['approve_once', 'approve_turn', 'deny'], why: 'stage', stage: 2 };
+    const NONE = { upTo: 'none', options: [], why: 'stage', stage: 1 };
+    const reply = (card?: unknown) => ({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: 'boss', ...(card ? { card } : {}) });
+    const expand = async (it: InboxTodayOpenItem, decideCheck: ReturnType<typeof vi.fn>, over: Record<string, unknown> = {}) => {
+      const accounts = { me: { id: 'me', handle: 'hana', kind: 'human' }, bot: { id: 'bot', handle: 'bot', kind: 'agent' }, boss: { id: 'boss', handle: 'alice', kind: 'human' } };
+      useAppStore.getState().set({ accounts, serverVersion: { version: '0.4.400' } } as never);
+      const m = await mount([{ ...it, permissionRequest: { ...it.permissionRequest, ownerAccountId: 'boss', requestId: `r-${n}` } }], { decideCheck, passwordResetNotices: async () => ({ notices: [] }), ...over });
+      fireEvent.click(screen.getByTestId('my-turn-expand'));
+      await screen.findByTestId('my-turn-permit');
+      return m;
+    };
+    const merge = () => perm('merge', once(), ['approve_new_mandate', 'deny'], { messageId: `mg-${n}`, permissionRequestId: `pm-${n}` });
+    afterEach(() => useAppStore.getState().set({ serverVersion: null } as never));
+    const shown = () => ['my-turn-allow', 'my-turn-deny'].filter((id) => screen.queryByTestId(id));
+
+    it('2단계 — 한 번 허락과 거절만, 줄 수 없는 더 긴 허락은 안내하지 않는다', async () => {
+      const decideCheck = vi.fn(async () => reply(ONCE));
+      await expand(tool(), decideCheck);
+      await waitFor(() => expect(shown()).toEqual(['my-turn-allow', 'my-turn-deny']));
+      expect(decideCheck).toHaveBeenCalledWith('bot', 'c1', `r-${n}`);
+      expect(screen.queryByText(/더 오래 가는 허락은/)).toBeNull();
+      await pass(31_000);
+      expect(decideCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('1단계 — 단추 없이 누가 정하는지 적는다', async () => {
+      await expand(tool(), vi.fn(async () => reply(NONE)));
+      expect((await screen.findByTestId('mandate-owner-only')).textContent).toBe('책임자 @alice가 정한다 (너는 1단계)');
+      expect(shown()).toEqual([]);
+      expect(screen.queryByText(/스레드에서만 고른다/)).toBeNull();
+    });
+
+    it('7일만 있는 카드 — 거절만 남고 까닭을 적는다', async () => {
+      await expand(perm('tool', {}, ['approve_mandate', 'deny'], { messageId: `w-${n}`, permissionRequestId: `pw-${n}` }), vi.fn(async () => reply(ONCE)));
+      await waitFor(() => expect(shown()).toEqual(['my-turn-deny']));
+      expect(screen.getByTestId('card-no-week').textContent).toContain('여기서 허락할 수 없다');
+      expect(screen.queryByText(/스레드에서만 고른다/)).toBeNull();
+    });
+
+    it('묻는 동안 단추를 짐작하지 않고, 실패하면 다시 시도한다', async () => {
+      const decideCheck = vi.fn(async (): Promise<unknown> => reply(ONCE)).mockRejectedValueOnce(new Error('offline'));
+      await expand(tool(), decideCheck);
+      await screen.findByTestId('card-decide-failed');
+      expect(shown()).toEqual([]);
+      fireEvent.click(screen.getByTestId('card-decide-retry'));
+      await waitFor(() => expect(shown()).toEqual(['my-turn-allow', 'my-turn-deny']));
+    });
+
+    it('머지 — 한 번 머지할 수 있고, 계정은 고르지 못한다', async () => {
+      const approvePermissionOnce = vi.fn(async () => ({}));
+      await expand(merge(), vi.fn(async () => reply(ONCE)), { approvePermissionOnce });
+      fireEvent.click(await screen.findByTestId('my-turn-allow'));
+      await pass(6_000);
+      expect(approvePermissionOnce).toHaveBeenCalledWith('bot', `r-${n}`, { relaxChecks: false, number: 42, headSha: 'a1b2c3d4e5' });
+    });
+
+    it('머지의 계정 칸 — 누가 고르는지만 적는다', async () => {
+      await expand(merge(), vi.fn(async () => reply(ONCE)));
+      expect((await screen.findByTestId('merge-once-operator-picks')).textContent).toBe('계정: 실행 기기가 고름 (기본)');
+      expect(screen.queryByTestId('merge-once-change-account')).toBeNull();
+    });
+
+    it('옛 서버 — 머지는 전처럼 스레드로 보낸다', async () => {
+      await expand(merge(), vi.fn(async () => reply()));
+      await waitFor(() => expect(shown()).toEqual(['my-turn-deny']));
+      expect(screen.getByText(/이 허락은 스레드에서만 고른다/)).toBeTruthy();
+    });
+
+    it('거절된 뒤 다시 펼치면 새로 묻는다', async () => {
+      const decideCheck = vi.fn(async () => reply(ONCE));
+      await expand(tool(), decideCheck, { answerAsk: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'x'); }) });
+      fireEvent.click(await screen.findByTestId('my-turn-allow'));
+      await pass(6_000);
+      decideCheck.mockImplementation(async () => reply(NONE));
+      fireEvent.click(within(await screen.findByTestId('my-turn-failed')).getAllByRole('button')[0]!);
+      fireEvent.click(await screen.findByTestId('my-turn-expand'));
+      await screen.findByTestId('mandate-owner-only');
+      expect(shown()).toEqual([]);
+    });
   });
 
   it('다시 부르기는 그 스레드에 올리고, 깨어나지 않으면 부르지 못했다고 한다', async () => {

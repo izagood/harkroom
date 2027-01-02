@@ -1,8 +1,8 @@
 //! API 키 줄을 쓸 기기 — `agent_exec_credential_device`(migration 298)와 `agent_exec_credential.devices_open`(327).
 //!
 //! 키 줄은 여기 적힌 기기에서만 쓴다. 판정은 SQL 함수 `exec_key_devices` 하나이고 고르기([`super::cred_tier`])·키를 주기 직전의
-//! 판정([`super::agent_exec_credential::judge`])·화면([`super::exec_line_status`])이 모두 그것을 읽는다. 좁히기만 한다 — 부여와 기기
-//! 판정은 따로 지나야 한다. 앱이 보낸 기기는 「주인이 고른 기기」이지 그 컴퓨터에서 넣었다는 증거가 아니다.
+//! 판정([`super::agent_exec_credential::judge`])·비밀을 쓰는 길([`secret_denied`])·화면([`super::exec_line_status`])이
+//! 모두 그것을 읽는다. 좁히기만 한다 — 부여와 기기 판정은 따로 지나야 한다. 앱이 보낸 기기는 「주인이 고른 기기」이지 그 컴퓨터에서 넣었다는 증거가 아니다.
 //!
 //! - 받는 기기는 넣는 사람의 폐기되지 않은 기기뿐이다. 남의 기기·없는 기기·폐기된 기기는 가르지 않고 요청을 거절한다 —
 //!   적지 않고 넘어가면 사람은 그 기기로 정해진 줄 안다.
@@ -32,9 +32,9 @@ pub const LINE_DEVICE_PRIVILEGES: &[(&str, &str)] = &[
 /// 기기 목록 바꾸기([`set`])가 더 쓰는 것. 없으면 그 길만 안 붙는다.
 pub const DEVICE_SET_PRIVILEGES: &[(&str, &str)] = &[("agent_exec_credential_device", "DELETE")];
 
-/// 측정 종류 — `shadow` 에서 막았을 것 한 건. `account_id` 는 에이전트, `ref_id` 는 기기, `detail.path` 는 `turn`·`name`.
+/// 측정 종류 — `shadow` 에서 막았을 것 한 건. `account_id` 는 에이전트, `ref_id` 는 기기, `detail.path` 는 `turn`·`name`·`api`.
 pub const KIND_WOULD_DENY: &str = "exec.key_device_shadow";
-/// 이름으로 꺼내기를 막았을 때 접근 기록(`secret_access_log.reason`)의 사유.
+/// 비밀을 쓰는 길을 막았을 때 접근 기록(`secret_access_log.reason`)의 사유.
 pub const DENY_REASON: &str = "key_device";
 
 fn mode() -> &'static str {
@@ -68,26 +68,37 @@ pub(crate) fn note_would_deny(agent: &str, device: &str, credential: Option<&str
     });
 }
 
-/// 이 비밀을 이은 키 줄이 이 기기를 고르지 않았나. 스위치가 꺼져 있으면 묻지 않는다.
-pub(crate) async fn secret_blocked(
+/// 비밀을 쓰는 길의 기기 판정 — 참이면 부른 쪽이 거절한다. `shadow` 는 막았을 것을 적고 거짓이다. 막는 값인데 못 읽으면 `Err` 라
+/// 통과로 읽히지 않는다. 스위치가 꺼져 있으면 묻지 않는다. `path` 는 측정에 적는 길 이름이다.
+pub(crate) async fn secret_denied(
     pool: &sqlx::PgPool,
     agent: &str,
     secret: &str,
     device: &str,
+    path: &str,
 ) -> sqlx::Result<bool> {
-    let sql = if super::run_device::on() {
-        SECRET_BLOCKED_LINES_SQL
-    } else if mode() == "off" {
+    let enforced = enforced();
+    if !enforced && mode() == "off" {
         return Ok(false);
-    } else {
-        SECRET_BLOCKED_SQL
-    };
-    sqlx::query_scalar(sql)
+    }
+    let blocked: sqlx::Result<bool> = sqlx::query_scalar(SECRET_BLOCKED_SQL)
         .bind(agent)
         .bind(secret)
         .bind(device)
+        .bind(super::run_device::on())
         .fetch_one(pool)
-        .await
+        .await;
+    match blocked {
+        Ok(true) if !enforced => {
+            note_would_deny(agent, device, None, path);
+            Ok(false)
+        }
+        Err(_) if !enforced => {
+            eprintln!("core: exec key device shadow read failed");
+            Ok(false)
+        }
+        r => r,
+    }
 }
 
 /// 한 줄에 고를 수 있는 기기 수.
@@ -149,14 +160,22 @@ pub const DEVICE_MINE_SQL: &str = "select exists ( \
 pub const CHOSEN_SQL: &str = "update agent_exec_credential set devices_open = false \
       where agent_id = $1::uuid and credential_id = $2::uuid and devices_open";
 
-/// 그 비밀을 이은 키 줄이 이 기기를 고르지 않았나. `$1` 에이전트 · `$2` 비밀 · `$3` 기기.
-pub const SECRET_BLOCKED_SQL: &str = "select exec_key_secret_blocked($1::uuid, $2::uuid, $3::uuid)";
-/// [`SECRET_BLOCKED_SQL`] 의 줄 판 — 아직 안 고른 옛 줄도 막는다. 바인드 같음.
-pub const SECRET_BLOCKED_LINES_SQL: &str = "select coalesce(bool_and(not coalesce($3::uuid = any (exec_key_devices(x.agent_id, x.credential_id)), false)), false) \
-     from agent_exec_credential x \
-     join exec_credential c on c.id = x.credential_id and c.kind = 'key' \
-     join exec_key_link k on k.id = c.key_link_id \
-    where x.agent_id = $1::uuid and k.secret_id = $2::uuid";
+/// 그 비밀을 이 기기에서 못 쓰나. `$1` 에이전트 · `$2` 비밀 · `$3` 기기 · `$4` 도는 기기를 줄에서 정하는가(그때는 아직 안 고른 옛 줄도
+/// 막는다). 이 에이전트의 키 줄이 있으면 그 줄만 본다. 없으면 그 키를 쓰는 줄 가운데 하나라도 이 기기를 골랐어야 한다 — 지금 있는
+/// 에이전트의 줄을 먼저 보고, 그것도 없을 때만 나머지 줄을 본다. 줄이 아예 없는
+/// 「키 넣기」 비밀은 쓸 기기가 없고, 그 밖의 비밀은 걸리지 않는다.
+pub const SECRET_BLOCKED_SQL: &str = "with line as ( \
+       select x.agent_id = $1::uuid as mine, \
+              exists (select 1 from account a where a.id = x.agent_id and a.deleted_at is null) as live, \
+              coalesce($3::uuid = any (exec_key_devices(x.agent_id, x.credential_id)), not $4::bool) as here \
+         from agent_exec_credential x \
+         join exec_credential c on c.id = x.credential_id and c.kind = 'key' \
+         join exec_key_link k on k.id = c.key_link_id \
+        where k.secret_id = $2::uuid) \
+     select coalesce((select not bool_or(here) from line where mine), \
+                     (select not bool_or(here) from line where live), \
+                     (select not bool_or(here) from line), \
+                     (select exec_entered from secret where id = $2::uuid), false)";
 
 /// 다시 등록한 기기 — 옛 기기가 적힌 줄에 새 기기를 적는다. 옛 줄은 폐기된 기기라 읽히지 않는다. `$1` 옛 기기 · `$2` 새 기기.
 pub const DEVICE_REPLACE_SQL: &str = "insert into agent_exec_credential_device (agent_id, credential_id, operator_id, added_by) \

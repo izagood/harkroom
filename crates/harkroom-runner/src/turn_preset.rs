@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, MentionPermission};
 use crate::turn_rules::{
-    self, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS, MERGE_DENY_RULES,
-    PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES, SETTINGS_SELF_EDIT_DENY_RULES,
-    TurnRulesError,
+    self, BOXED_DENY_TOOLS, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS,
+    MERGE_DENY_RULES, PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES,
+    SETTINGS_SELF_EDIT_DENY_RULES, TurnRulesError,
 };
 
 /// TS `TurnMode`.
@@ -59,6 +59,7 @@ pub struct RuleArgs<'a> {
     pub claude_config_dir: Option<&'a str>,
     pub command_hook: bool,
     pub provider_lane: bool,
+    pub boxed: bool,
     pub post_tool_since_seq: Option<i64>,
 }
 
@@ -91,7 +92,7 @@ pub mod claude {
         }
     }
 
-    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다(spec §7).
+    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다.
     pub fn mcp(mcp_config_path: &str) -> Vec<String> {
         v(&["--mcp-config", mcp_config_path, "--strict-mcp-config"])
     }
@@ -137,17 +138,19 @@ pub mod claude {
             return Ok(READONLY_RULES.clone());
         }
         if mode != TurnMode::Mention || mention_permission != MentionPermission::Auto {
-            return Ok(Vec::new());
+            return Ok(if a.boxed {
+                [&["--disallowedTools"], BOXED_DENY_TOOLS]
+                    .concat()
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            } else {
+                Vec::new()
+            });
         }
         let bin = a.operator_bin;
         // push 래퍼(`harkroom-operator push <repo> <branch>`) — 명령에 경로가 없어 규칙 하나로 끝난다. 범위·막음은 래퍼가 쥔다.
-        let mut allow = vec![
-            format!("Bash({bin} merge:*)"),
-            format!("Bash({bin} push:*)"),
-        ];
-        if !a.api_connectors.is_empty() {
-            allow.push(format!("Bash({bin} api:*)"));
-        }
+        let mut allow = operator_allows(a);
         if !a.api_delegatable.is_empty() {
             allow.push(GRANT_DELEGATE_TOOL.into());
         }
@@ -163,6 +166,9 @@ pub mod claude {
         out.extend(SETTINGS_SELF_EDIT_DENY_RULES.iter().map(|s| s.to_string()));
         out.extend(turn_rules::config_settings_deny_rules(a.claude_config_dir));
         out.extend(MENTION_DENY_TOOLS.iter().map(|s| s.to_string()));
+        if a.boxed {
+            out.extend(BOXED_DENY_TOOLS.iter().map(|s| s.to_string()));
+        }
         if a.provider_lane {
             out.extend(LANE_DENY.iter().map(|s| s.to_string()));
         }
@@ -197,6 +203,30 @@ pub mod claude {
         )?);
         Ok(out)
     }
+}
+
+/// 승인 없이 여는 오퍼레이터 명령 — 범위와 막음은 그 명령이 쥔다.
+fn operator_allows(a: &RuleArgs<'_>) -> Vec<String> {
+    let bin = a.operator_bin;
+    let mut allow = vec![
+        format!("Bash({bin} merge:*)"),
+        format!("Bash({bin} push:*)"),
+    ];
+    if !a.api_connectors.is_empty() {
+        allow.push(format!("Bash({bin} api:*)"));
+    }
+    allow
+}
+
+/// API 키 턴의 셸 승인 규칙 전부 — 판정을 오퍼레이터에 맡기는 하네스(grok)가 쓴다.
+pub fn lane_shell_allows(a: &RuleArgs<'_>) -> Vec<String> {
+    let mut allow = operator_allows(a);
+    allow.extend(
+        turn_rules::safe_tool_allows(a.tool_allows)
+            .into_iter()
+            .filter(|r| r.starts_with("Bash(")),
+    );
+    allow
 }
 
 /// 에이전트별 codex 샌드박스 설정(에이전트 정의 `codexSandbox`: `{ networkAccess, writableRoots }`). 칸이 없거나 모양이 틀리면
@@ -687,6 +717,46 @@ pub mod omp {
     }
 }
 
+/// grok 프리셋. 세션 id 는 러너가 정한다 — 첫 턴 `-s`, 그다음부터 `-r`(같은 id 로 `-s` 를 두 번 쓰지 않는다).
+pub mod grok {
+    use super::*;
+
+    pub const COMMAND: &str = "grok";
+    pub const ALLOWS_NULL_SESSION_ON_FIRST_TURN: bool = false;
+
+    pub fn session(session_id: &str, is_first_turn: bool) -> Vec<String> {
+        v(&[if is_first_turn { "-s" } else { "-r" }, session_id])
+    }
+
+    pub fn model(model: Option<&str>) -> Vec<String> {
+        model.map(|m| v(&["-m", m])).unwrap_or_default()
+    }
+
+    pub fn effort(effort: Option<&str>) -> Vec<String> {
+        effort.map(|e| v(&["--effort", e])).unwrap_or_default()
+    }
+
+    /// 설정 파일에도 적지만, 이어 여는 세션은 저장된 프로필을 따를 수 있어 인자로 못박는다.
+    pub fn lane_args() -> Vec<String> {
+        v(&["--sandbox", crate::grok_home::GROK_LANE_SANDBOX])
+    }
+
+    /// 읽기 전용은 셸·쓰기 도구를 모델에 주지 않고, harkroom 밖 MCP 는 묻지 않고 거절한다.
+    pub fn permission(p: MentionPermission) -> Vec<String> {
+        match p {
+            MentionPermission::Auto => v(&["--always-approve"]),
+            MentionPermission::Readonly => v(&[
+                "--permission-mode",
+                "dontAsk",
+                "--tools",
+                "Read,Grep,Glob",
+                "--allow",
+                "MCPTool(harkroom__*)",
+            ]),
+        }
+    }
+}
+
 // ---- 판정 헬퍼(TS `turn.ts` 863~1018) — 하네스 이름을 비교하지 않고 표(아래 `preset_of`)만 본다. ----
 
 /// TS `PRESETS` 의 칸 — 러너가 아직 지원하지 않는 하네스는 `None`(`'unsupported'`).
@@ -698,13 +768,14 @@ pub struct PresetInfo {
 }
 
 /// TS `RUNNABLE_HARNESSES`(`@harkroom/shared`).
-pub const RUNNABLE_HARNESSES: [AgentHarness; 6] = [
+pub const RUNNABLE_HARNESSES: [AgentHarness; 7] = [
     AgentHarness::ClaudeCode,
     AgentHarness::Codex,
     AgentHarness::Opencode,
     AgentHarness::Kilo,
     AgentHarness::Pi,
     AgentHarness::Omp,
+    AgentHarness::Grok,
 ];
 
 pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
@@ -716,6 +787,7 @@ pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
         }
         AgentHarness::Pi => (pi::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Omp => (omp::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
+        AgentHarness::Grok => (grok::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Gemini => return None,
     };
     Some(PresetInfo {

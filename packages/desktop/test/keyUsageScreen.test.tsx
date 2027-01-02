@@ -91,15 +91,24 @@ describe('꺼짐 · 옛 서버 · 읽기 실패', () => {
     if (button) await screen.findByRole('button', { name: button });
     expect(numbers()).toHaveLength(0);
     expect(within(await card()).getByRole('button', { name: 'Anthropic API 키 접기' })).toBeTruthy();
-    expect((await card()).textContent).toContain('쓰는 에이전트: writer');
+    expect((await card()).textContent).toContain('이 키에 연결된 에이전트: writer');
   });
 });
 
 describe('첫 답 전 — 기능이 켜졌는지 아직 모른다', () => {
   const plain = async () => within(await card()).queryByRole('button', { name: /쓸 에이전트 고치기/ }) !== null;
   const fresh = () => screen.queryByText('API 키 사용량') !== null;
-  /** 답을 손으로 놓는다. */
-  const held = () => { const go: ((v: unknown) => void)[] = []; return { answer: () => new Promise((ok) => { go.push(ok); }), go: (v: unknown) => act(async () => { go.forEach((f) => f(v)); await Promise.resolve(); }) }; };
+  /** 답을 손으로 놓는다. 키 줄이 선 뒤에도 요청은 아직 안 나갔을 수 있다 — 나간 다음에 놓는다. 먼저 놓으면 그 답은 영영 오지 않는다. */
+  const held = () => {
+    const waiting: ((v: unknown) => void)[] = [];
+    return {
+      answer: () => new Promise((ok) => { waiting.push(ok); }),
+      go: async (v: unknown) => {
+        await waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+        await act(async () => { waiting.forEach((f) => f(v)); await Promise.resolve(); });
+      },
+    };
+  };
   const open = async (v: unknown) => { const h = held(); setup(h.answer); const before = { plain: await plain(), fresh: fresh() }; await h.go(v); return before; };
   const on = () => keyUsage(7, [usageKey('k1', some)]);
 
@@ -137,6 +146,7 @@ describe('첫 답 전 — 기능이 켜졌는지 아직 모른다', () => {
 });
 
 describe('사람이 바뀔 때', () => {
+  interface Late { ok(v: unknown): void; no(e: unknown): void }
   /** 그린 것마다 누구의 화면이었는지와 어느 키의 값을 들었는지를 적는다. */
   function watch(answer: () => unknown) {
     setController({ api: { baseUrl: 'https://example.com', keyUsage: vi.fn(async () => answer()) } } as unknown as Controller);
@@ -173,6 +183,25 @@ describe('사람이 바뀔 때', () => {
     expect(seen.at(-1)).toEqual({ me: 'u2', key: 'of-u2' });
     expect(seen.some((x) => x.me === 'u2' && x.key === 'of-u1')).toBe(false);
   });
+  it.each([
+    ['켜짐', false, (go: Late) => go.ok(own('of-u1'))],
+    ['꺼짐', true, (go: Late) => go.ok({ enabled: false })],
+    ['길이 없음(404)', true, (go: Late) => go.no(new ApiError(404, 'not_found', 'x'))],
+  ])('버려진 답(%s)은 앞사람의 켜짐 기억을 바꾸지 않는다', async (_n, wasOn, reply) => {
+    const me = (id: string) => act(() => useActiveStore.getState().set({ me: acc(id, 'x') } as never));
+    /** u1 의 첫 그리기가 새 화면인가 — 켜짐을 기억하면 답 전부터 그렇다. */
+    const remembers = () => { setController({ api: { baseUrl: 'https://example.com', keyUsage: () => new Promise(() => {}) } } as unknown as Controller); me('u1'); const { result, unmount } = renderHook(() => useKeyUsage('k')); const on = !result.current.off; unmount(); return on; };
+    if (wasOn) { const seen = watch(() => own('of-u1')); await waitFor(() => expect(seen.at(-1)!.key).toBe('of-u1')); cleanup(); }
+    expect(remembers()).toBe(wasOn);
+    const late: Late[] = [];
+    watch(() => new Promise((ok, no) => { late.push({ ok, no }); }));
+    await waitFor(() => expect(late).toHaveLength(1));
+    swap();
+    await waitFor(() => expect(late).toHaveLength(2));
+    await act(async () => { reply(late[0]!); await new Promise((r) => setTimeout(r, 0)); });
+    cleanup();
+    expect(remembers()).toBe(wasOn);
+  });
 });
 
 describe('서버 값이 비거나 늦을 때', () => {
@@ -208,6 +237,12 @@ describe('서버 값이 비거나 늦을 때', () => {
 });
 
 describe('수와 줄', () => {
+  it('긴 주소는 점 뒤에서 꺾이되 마지막 점 뒤에서는 꺾이지 않는다', async () => {
+    setup((d) => keyUsage(d, [usageKey('k1', some)]), [{ ...key('k1', 'other'), baseUrl: 'https://llm.gateway.example.com' }]);
+    await waitFor(() => expect(numbers()).toHaveLength(4));
+    const name = [...(await card()).querySelectorAll('span')].find((x) => x.querySelector(':scope > wbr'))!;
+    expect(name.innerHTML).toContain('llm.<wbr>gateway.<wbr>example.com');
+  });
   it('접은 줄은 합계, 펼치면 많이 쓴 모델부터. 이름 모르는 모델은 맨 끝, 줄이지 않은 수는 title 에', async () => {
     setup((d) => keyUsage(d, [usageKey('k1', [model(null, 9_000_000, 0), ...[...some].reverse()])]));
     await waitFor(() => expect(numbers()).toHaveLength(4));
@@ -219,7 +254,7 @@ describe('수와 줄', () => {
     const lines = within(box).getAllByTestId('key-usage-model').map((m) => m.textContent);
     expect(lines.map((l) => /^(m-large|m-small|모델 이름 모름)/.exec(l!)?.[1])).toEqual(['m-large', 'm-small', '모델 이름 모름']);
     expect(lines[1]).toContain('출력 3.9천');
-    expect(box.textContent).toContain('쓰는 에이전트: writer');
+    expect(box.textContent).toContain('이 키에 연결된 에이전트: writer');
   });
   it('토큰 기록이 없는 턴만 있으면 0 이 아니라 그렇다고 적는다', async () => {
     setup((d) => keyUsage(d, [usageKey('k1', [], { turnsWithoutTokens: 12 })]));

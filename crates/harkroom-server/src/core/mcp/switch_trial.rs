@@ -53,6 +53,9 @@ pub fn refusal_text(r: Refusal) -> &'static str {
         Refusal::NotAgent => "the trial account is not an agent",
         Refusal::TrialOpen => "a trial for this switch is already open",
         Refusal::TooManyTrials => "this switch was tried too many times in the last 24 hours",
+        Refusal::CardManaged => {
+            "this switch is changed by a person's card here (switch.change), not by a trial"
+        }
     }
 }
 
@@ -103,7 +106,7 @@ pub async fn answer(
             Ok(Ok(o)) => text_result(
                 &json!({ "ok": true, "trialId": o.id, "key": sw.key, "value": target,
                          "accountId": account, "deadlineAt": o.deadline_at,
-                         "grade": match sw.grade { switches::Grade::Auto => "auto", switches::Grade::Card => "card" },
+                         "grade": match sw.grade { switches::Grade::Auto => "auto", switches::Grade::Card => "card", switches::Grade::CardOnly => "card_only" },
                          "criteria": spec.criteria.iter().map(|c| json!({ "name": c.name, "need": c.min })).collect::<Vec<_>>(),
                          "script": spec.script })
                 .to_string(),
@@ -155,6 +158,7 @@ mod tests {
             Refusal::NotAgent,
             Refusal::TrialOpen,
             Refusal::TooManyTrials,
+            Refusal::CardManaged,
         ] {
             assert!(!r.code().is_empty() && !refusal_text(r).is_empty());
         }

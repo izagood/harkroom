@@ -201,7 +201,7 @@ export function Sidebar({
    */
   footer?: ReactNode;
   /**
-   * 레일이 고른 칸(정본 문서 `docs/desktop-rail.html` 1단계). 이 패널은 **그 칸의 묶음만**
+   * 레일이 고른 칸(레일 개편 1단계). 이 패널은 **그 칸의 묶음만**
    * 그린다 — 문서의 해법이 "레일에서 고른 하나만 넓은 패널이 보여준다"이고, 그래야 각
    * 목록이 세로를 다 쓴다.
    *
@@ -554,7 +554,7 @@ export function Sidebar({
   const isHidden = (channelId: string) => !!channelPrefs[channelId]?.hiddenAt;
 
   /**
-   * 즐겨찾기 묶음(정본 문서 「즐겨찾기가 채널 위에 선다」).
+   * 즐겨찾기 묶음(화면 시안 「즐겨찾기가 채널 위에 선다」).
    *
    * 문서의 진단을 코드로 확인했다(2026-09-07): 별표는 **없던 것이 아니라 안 보이던 것**이다.
    * `toggleChannelStar` 와 `pref.starredAt` 은 이미 있고, `sortChannelsBySection` 이 별표를
@@ -1417,7 +1417,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
           </button>
         </div>
       {/*
-        찾기가 **맨 위**다(정본 문서 `docs/desktop-remaining-gaps.html` 「A · 찾기가 맨 위로」).
+        찾기가 **맨 위**다(화면 시안 「A · 찾기가 맨 위로」).
 
         **칸 분기 밖이자 `nav` 밖이다.** 두 이유가 각각 문서의 한 문장에 대응한다:
 
@@ -1452,7 +1452,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         }}
       >
         {/*
-          **레일이 고른 칸의 묶음만 그린다**(정본 문서 1단계). 이 `nav` 는 여전히
+          **레일이 고른 칸의 묶음만 그린다**(레일 개편 1단계). 이 `nav` 는 여전히
           `overflow-y-auto` 이지만, 이제 한 번에 한 목록만 담으므로 그 목록이 세로를 다 쓴다 —
           문서의 진단이 "셋 중 하나가 길어지면 나머지 둘이 화면 밖으로 나간다"였고, 밀려나는
           쪽이 하필 DM 과 에이전트였다.
@@ -1677,7 +1677,7 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         {/* DM 칸 — 줄 모양·차례·새 대화 고르기는 `DmList` 가 진다. */}
         {panel === 'dm' && <DmList onOpenClaudeReauth={onOpenClaudeReauth} />}
         {/*
-          **얼굴 그리드** — 정본 문서 `docs/desktop-rail.html` 3단계.
+          **얼굴 그리드** — 레일 개편 3단계.
 
           문서: *"에이전트는 대화가 아니라 인력이다. 그래서 목록이 아니라 얼굴 그리드 —
           설정 › 에이전트와 같은 카드 컴포넌트를 쓴다. 아직 DM 이 없는 에이전트도 여기서는
@@ -1770,8 +1770,8 @@ className="rounded-row px-2 py-0.5 text-meta text-fg-muted hover:bg-surface-rais
         )}
         {footer}
         {/*
-          **내 자리가 여기 있었다**(#488 A1). 레일 맨 아래로 갔다 — 정본 문서
-          `docs/desktop-rail.html` 「레일 맨 아래 · 나」: *"내 얼굴이 레일 맨 아래로 내려온다.
+          **내 자리가 여기 있었다**(#488 A1). 레일 맨 아래로 갔다 — 레일 시안
+          「레일 맨 아래 · 나」: *"내 얼굴이 레일 맨 아래로 내려온다.
           … 커뮤니티와 나는 패널이 무엇을 보여주든 자리가 안 변한다 — 레일에서 그 둘만
           고정이다."* 그리고 *"여기서 달라지는 것은 자리뿐이다 — 사이드바 맨 아래에서
           레일 맨 아래로."*

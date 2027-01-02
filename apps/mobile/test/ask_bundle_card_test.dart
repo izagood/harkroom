@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart' show showsServerCardUi;
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/api_error.dart';
 import 'package:harkroom/api/ask.dart';
@@ -134,6 +135,34 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 7일 허락과 거절이 몇 곳에 적용되는지 적는다', (tester) async {
+    final reach = find.byKey(const Key('perm-reach-deny'));
+    final wide = find.byKey(const Key('perm-reach-wide'));
+    final button = find.byKey(const Key('ask-option-r1-approve_new_mandate'));
+    for (final (also, check, shown) in [
+      (['t2', 't3'], _canDecide, true),
+      (<String>[], _canDecide, false),
+      (['t2'], const DecideCheck(viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: 'sec'), false),
+    ]) {
+      app = _FakeApp({'r1': _perm('r1', owner: check.ownerAccountId!, pr: {'alsoThreads': also})}, const [], decide: true, check: check);
+      await pump(tester, ['r1']);
+      await tester.pump();
+      expect(reach, shown ? findsOneWidget : findsNothing);
+      if (shown) {
+        expect(tester.widget<Text>(reach).data, '거절: 스레드 3곳에 모두 적용된다');
+        expect(tester.getBottomLeft(reach).dy <= tester.getTopLeft(button).dy, isTrue);
+        // 버튼과 같은 이름으로, 거절 줄 위에 선다.
+        final name = tester.widget<Text>(find.descendant(of: button, matching: find.byType(Text))).data;
+        expect(tester.widget<Text>(wide).data, '$name: 스레드 3곳에 모두 적용된다');
+        expect(tester.getBottomLeft(wide).dy <= tester.getTopLeft(reach).dy, isTrue);
+      } else {
+        expect(wide, findsNothing);
+      }
+      expect(find.byKey(const Key('perm-also-threads')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('권한 줄: 대상·이유·버튼을 펼쳐 그 자리에서 묶음 길로 정한다. 결정권은 요청 채널로 묻고 일괄에는 안 든다', (tester) async {
     app = _FakeApp({'r1': _perm('r1')}, const [], decide: true, check: _canDecide);
     await pump(tester, ['r1']);
@@ -175,6 +204,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.answered, ['ct/m-bundle/r1/approve_new_mandate']);
     expect(app.httpCalls, isEmpty);
+  });
+
+  test('서버가 그림을 실어 준 묶음: 허락 줄이 있으면 앱 카드로, 선택 줄만 있으면 서버 그림으로 그린다', () {
+    MessageRow bundle({required bool link}) => MessageRow.fromJson({
+          'id': 'm-bundle', 'seq': 1, 'channelId': 'ct', 'threadRootId': null, 'authorId': 'pm', 'kind': 'user', 'body': '모음',
+          'createdAt': _t0.toIso8601String(),
+          'meta': {'kind': 'askBundle', 'askBundle': {'items': [
+            {'rootId': 'r1', 'askerId': 'sec', 'prompt': '물음', 'options': _opts},
+            {'rootId': 'r2', 'askerId': 'sec', 'prompt': '권한을 줄까?', 'options': _opts, if (link) 'link': true},
+          ]}},
+          'uiOrigin': 'server_choice',
+          'cardUi': [
+            {'version': '1.0', 'createSurface': {'surfaceId': 'card', 'catalogId': harkroomA2uiCatalogId}},
+            {'version': '1.0', 'updateComponents': {'surfaceId': 'card', 'components': [
+              {'id': 'root', 'component': 'Column', 'children': ['item-0', 'item-1']},
+              {'id': 'item-0', 'component': 'BundleRow', 'item': 0},
+              {'id': 'item-1', 'component': 'BundleRow', 'item': 1},
+            ]}},
+          ],
+        });
+    expect(showsServerCardUi(bundle(link: false)), isTrue);
+    expect(showsServerCardUi(bundle(link: true)), isFalse);
   });
 
   testWidgets('권한 줄: 결정권이 없으면 버튼 없이 기다리는 줄만 선다', (tester) async {

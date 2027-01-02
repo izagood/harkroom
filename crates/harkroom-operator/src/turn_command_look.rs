@@ -197,11 +197,20 @@ fn post(looks: &Arc<Looks>, send: &Send1, body: impl FnOnce() -> String + Send +
         .is_ok()
 }
 
+/// 이 기기의 디스크가 아닌 곳을 가리킬 수 있는 꼴인가(`//이름/…` 과 그 `\` 꼴). 링크를 풀면 나오는 `\\?\C:` 는 이 기기다.
+fn names_a_host(path: &Path) -> bool {
+    match path.as_os_str().as_encoded_bytes() {
+        [b'\\', b'\\', b'?', b'\\', disk, b':', ..] => !disk.is_ascii_alphabetic(),
+        [b'/' | b'\\', b'/' | b'\\', ..] => true,
+        _ => false,
+    }
+}
+
 /// 마지막 이름은 끝에 `/` 가 있을 때만 푼다 — [`Scene::resolve`] 의 약속.
 fn resolve(path: &str) -> Option<String> {
     let whole = |p: &Path| Some(std::fs::canonicalize(p).ok()?.to_str()?.to_owned());
     let p = Path::new(path);
-    if !p.is_absolute() {
+    if !p.is_absolute() || (cfg!(windows) && names_a_host(p)) {
         return None;
     }
     // `Path` 는 끝의 `/.` 를 접어 버린다 — 글자로 본다.
@@ -449,6 +458,10 @@ fn needs_of(line: &str, cwd: Option<&str>) -> Needs {
     n.send_open |= files.len() > FILES_MAX;
     for f in files.iter().take(FILES_MAX) {
         let path = cwd.map_or_else(|| PathBuf::from(&f.0), |d| Path::new(d).join(&f.0));
+        if names_a_host(&path) {
+            n.send_open = true;
+            continue;
+        }
         match std::fs::metadata(&path) {
             Ok(m) if m.is_file() && path.is_absolute() => n.add_sent(m.len()),
             _ => n.send_open = true,
@@ -1093,6 +1106,27 @@ mod tests {
         ] {
             let n = needs_of(&line, cwd);
             assert_eq!((n.send_kib, n.send_open), (0, true), "{line}");
+        }
+        // 이 기기의 디스크라고 확신하지 못하는 이름은 양을 모르는 것으로 적는다.
+        let twice = format!("/{}/{SECRET}", ws.display());
+        for line in [
+            format!("curl -T {twice} {url}"),
+            format!(r"curl -T '\\files\share\a' {url}"),
+        ] {
+            let n = needs_of(&line, cwd);
+            assert_eq!((n.send_kib, n.send_open), (0, true), "{line}");
+        }
+        for (path, want) in [
+            ("//files/share/a", true),
+            (r"\\files\share\a", true),
+            (r"/\files/a", true),
+            (r"\\?\UNC\files\a", true),
+            (r"\\.\pipe\a", true),
+            (r"\\?\C:\w\a", false),
+            (r"C:\w\a", false),
+            ("/w/a", false),
+        ] {
+            assert_eq!(names_a_host(Path::new(path)), want, "{path}");
         }
         let _ = std::fs::remove_dir_all(ws);
     }

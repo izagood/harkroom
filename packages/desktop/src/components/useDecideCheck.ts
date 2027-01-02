@@ -14,6 +14,8 @@ const STALE_MS = 5_000;
 export type DecideState = {
   state: 'none' | 'loading' | 'failed' | 'ready';
   check: DecideCheck | null;
+  /** 답이 있고, 누름이 거절된 뒤라면 그 뒤에 새로 받은 것이다. */
+  fresh: boolean;
   /** 누름이 거절된 뒤나 사람이 눌러 다시 묻고 그 답을 준다. 못 받으면 null 이고 앞 답도 버린다. */
   recheck: () => Promise<DecideCheck | null>;
 };
@@ -97,7 +99,7 @@ export function useDecideCheck(agentId: string | null, channelId: string | null,
     e.doubt = true;
     return read(api, e, agentId, channelId, requestId);
   }, [key, agentId, channelId, requestId]);
-  if (!key) return { state: 'none', check: null, recheck };
+  if (!key) return { state: 'none', check: null, fresh: false, recheck };
   const e = entryOf(getController().api, key);
-  return { state: e.state, check: e.check, recheck };
+  return { state: e.state, check: e.check, fresh: !!e.check && !e.doubt, recheck };
 }

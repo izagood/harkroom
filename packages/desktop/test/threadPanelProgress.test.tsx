@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
+vi.mock('../src/components/TerminalPanel', () => ({ TerminalPanel: () => <div data-testid="terminal-panel" /> }));
+import { notifyThreadTurnsChanged } from '../src/lib/threadTurns';
 import { ThreadPanel } from '../src/components/ThreadPanel';
 import { acc, msg } from './helpers/fakeApi';
 
@@ -186,5 +188,47 @@ describe('상세 안의 작업 목록', () => {
       expect(at(821)).toMatchObject({ text: 'Status not confirmed', hint: 'Status not confirmed' });
       expect(at(420)).toMatchObject({ text: 'Unconfirmed', hint: 'Status not confirmed' });
     });
+  });
+});
+
+describe('아직 말하지 않은 에이전트의 터미널', () => {
+  const target = { agentAccountId: 'u2', channelId: 'c1', threadRootId: 'm1' };
+  const start = (ownerAccountId: string) => {
+    useAppStore.getState().set({
+      accounts: { u1: acc('u1', 'admin'), u2: acc('u2', 'bot', 'agent', false, { ownerAccountId }) },
+      messages: { c1: [root] },
+    });
+    api.threadTurns.mockResolvedValue([{ agentAccountId: 'u2', startedAt: null }]);
+    render(<ThreadPanel />);
+  };
+  const terminalItem = () => { fireEvent.click(screen.getByTestId('thread-menu')); return screen.queryByRole('menuitem', { name: /terminal/i }); };
+
+  it('「자세히」와 ⋯ 메뉴가 도는 턴의 자리를 열고, 턴이 말없이 끝나도 칸은 남는다', async () => {
+    start('u1');
+    fireEvent.click(await screen.findByTestId('thread-running-detail'));
+    expect(useAppStore.getState().terminalTarget).toEqual(target);
+    expect((screen.getByTestId('thread-side-tab-terminal') as HTMLButtonElement).disabled).toBe(false);
+
+    api.threadTurns.mockResolvedValue([]);
+    notifyThreadTurnsChanged('m1');
+    await waitFor(() => expect(screen.queryByTestId('thread-running')).toBeNull(), { timeout: 3000 });
+    expect(useAppStore.getState().terminalTarget).toEqual(target);
+    expect(screen.getByTestId('terminal-panel')).toBeTruthy();
+    expect(screen.getByTestId('thread-side-tab-terminal').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('⋯ 메뉴의 「터미널 보기」도 같은 자리를 연다', async () => {
+    start('u1');
+    await screen.findByTestId('thread-running');
+    fireEvent.click(terminalItem()!);
+    expect(useAppStore.getState().terminalTarget).toEqual(target);
+  });
+
+  it('남의 에이전트가 돌면 여는 길이 하나도 없다', async () => {
+    start('someone-else');
+    await screen.findByTestId('thread-running');
+    expect(screen.queryByTestId('thread-running-detail')).toBeNull();
+    expect((screen.getByTestId('thread-side-tab-terminal') as HTMLButtonElement).disabled).toBe(true);
+    expect(terminalItem()).toBeNull();
   });
 });

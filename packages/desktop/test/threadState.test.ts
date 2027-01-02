@@ -1,10 +1,10 @@
-// Task 6 — 스레드 상태 5단. **계획서가 "상태가 거짓말하면 전부 무너진다"고 적은 자리다.**
+// Task 6 — 스레드 상태 5단. **상태가 거짓말하면 전부 무너진다.**
 //
 // 이 파일이 지키는 유일한 치명적 실패 모드: **죽었는데 "도는 중"이면 사람은 영원히 기다린다.**
 // 그리고 그 반대편의 거짓말 — 소켓이 끊겼다고 도는 스레드를 전부 붉게 칠하는 것 — 도 함께 막는다.
 import { describe, it, expect } from 'vitest';
 import type { AskMeta, FailureMeta, MessageRow } from '@harkroom/shared';
-import { threadState, threadStateFromFacts, isBlocking, threadStateLabel, type Liveness, type ThreadState } from '../src/lib/threadState';
+import { openBundleCard, threadState, threadStateFromFacts, isBlocking, threadStateLabel, type Liveness, type ThreadState } from '../src/lib/threadState';
 import { LOCALES, translator } from '../src/i18n';
 import { msg } from './helpers/fakeApi';
 
@@ -160,6 +160,25 @@ describe('threadState — 실패는 다시 움직이면 풀린다', () => {
   it('사람이 되묻는 것은 풀지 않는다 — 그때는 정말 막혀 있다', () => {
     expect(state([fail('f1'), msg('u1', 'c1', 2, '왜 안 돼?', ME)])).toBe('stuck');
   });
+
+  // 두 줄은 실패를 낸 에이전트 이름으로 서므로 「진행」과 「같은 작성자」 두 조건에 다 걸린다.
+  it.each([['조용할 때 한 줄', { quietLine: { minutes: 40, hidden: true } }], ['막힘 풀림 줄', { stuckResolved: { cardId: 'k' } }]])(
+    '서버가 에이전트 이름으로 세운 %s은 실패·멈춤·관문을 풀지 않는다 — 에이전트가 실제로 말하면 풀린다',
+    (_, meta) => {
+      const line = msg('m2', 'c1', 2, '알림', FORGE, { kind: 'progress', threadRootId: 'root', meta });
+      const failed = (code?: string, extra: object = {}) => msg('m1', 'c1', 1, '못 끝냈다', FORGE, {
+        meta: { kind: 'failure', failure: { reason: 'x', retryable: true, ...(code ? { code } : {}), ...extra } },
+      });
+      const gate = failed('account_gate', { awaitingAccountId: ME });
+      expect(state([failed(), line])).toBe('stuck');
+      expect(state([gate, line])).toBe('my-turn');
+      expect(state([failed('slow_start'), line])).toBe('waiting');
+      expect(state([failed('canceled'), line])).toBe('stopped');
+      for (const f of [failed(), gate, failed('slow_start'), failed('canceled')]) {
+        expect(state([f, line, msg('m3', 'c1', 3, '이어서 했다', FORGE)])).toBe('done');
+      }
+    },
+  );
 
   it('다시 실패하면 다시 막힘이다', () => {
     expect(state([fail('f1'), progress('p1', FORGE), fail('f2')])).toBe('stuck');
@@ -334,4 +353,28 @@ describe('계정 관문 — 차례 주인에게는 내 차례', () => {
     expect(threadStateFromFacts({ row: { ...row, openGateAccountIds: [ME] }, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('my-turn');
     expect(threadStateFromFacts({ row, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('stuck');
   });
+
+describe('묶음 카드 — 열린 줄은 머리 글의 서버 상태로 안다', () => {
+  const head = (status: string, accountId: string | null = FORGE): MessageRow => msg('root', 'c1', 1, '해 줘', ME, {
+    statusReaction: { status, emoji: '', accountId, reason: null, updatedAt: '2027-01-01T00:00:00Z' },
+  } as unknown as Partial<MessageRow>);
+  const bundle = msg('b1', 'c1', 2, '모아서 골라 줘', FORGE, {
+    threadRootId: 'root', meta: { kind: 'askBundle', askBundle: { items: [{ rootId: 'r1', prompt: 'P', options: [], link: true }] } },
+  } as unknown as Partial<MessageRow>);
+  const at = (messages: MessageRow[], me: string | null = ME) => threadState({ messages, myAccountId: me, isAgent, live: new Set() });
+  const closedAsk = { ...ask('a1', { kind: 'human' }, true), threadRootId: 'root' };
+  const openAsk = { ...ask('a2', { kind: 'human' }), threadRootId: 'root' };
+
+  it('줄이 남았으면 끝남이 아니라 내 차례다. 다 고르면 끝남이다', () => {
+    expect(at([head('my-turn'), bundle])).toBe('my-turn');
+    expect(at([head('my-turn'), closedAsk, bundle])).toBe('my-turn');
+    expect(at([head('done'), bundle])).toBe('done');
+  });
+  it('그 상태가 다른 것의 것이면 묶음으로 세지 않는다', () => {
+    expect(openBundleCard([head('my-turn', CODEX), bundle])).toBeNull();
+    expect(openBundleCard([head('my-turn'), openAsk, bundle])).toBeNull();
+    expect(openBundleCard([head('my-turn')])).toBeNull();
+    expect(openBundleCard([bundle])).toBeNull();
+  });
+});
 });

@@ -5,12 +5,14 @@
 // 있어서 그 식이 통하지 않는다 — 시작 폭에 이동량을 더하는 **델타** 방식이어야 하고,
 // 이 파일이 그 방향(왼쪽으로 끌면 넓어진다)을 지킨다.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { useState } from 'react';
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import type { AgentSessionView } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { setController, type Controller } from '../src/state/controller';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { ThreadPanel } from '../src/components/ThreadPanel';
+import { PaneResizer } from '../src/components/PaneResizer';
 import { TerminalPanel } from '../src/components/TerminalPanel';
 import { setTerminalSinkFactory } from '../src/lib/terminalSink';
 import {
@@ -333,4 +335,18 @@ describe('paneStorage', () => {
     localStorage.setItem('harkroom.threadWidth', 'wide');
     expect(paneStorage.loadThreadWidth()).toBe(DEFAULT_THREAD_WIDTH);
   });
+});
+
+it('폭이 바뀔 때마다 onWidth 가 새 함수여도 끌기가 끊기지 않는다(채널 창)', () => {
+  function Host() {
+    const [width, setWidth] = useState(500);
+    return <div><div style={{ width }}><PaneResizer label="선" width={width} min={300} max={900} minRoomLeft={0} onWidth={(n) => setWidth(n)} /></div></div>;
+  }
+  render(<Host />);
+  fireEvent.mouseDown(screen.getByRole('separator', { name: '선' }), { clientX: 800 });
+  for (const x of [780, 740, 650]) fireEvent.mouseMove(document, { clientX: x });
+  expect(paneOf('선').style.width).toBe('650px');
+  fireEvent.mouseUp(document);
+  fireEvent.mouseMove(document, { clientX: 600 });
+  expect(paneOf('선').style.width).toBe('650px');
 });

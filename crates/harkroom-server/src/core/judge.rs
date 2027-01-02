@@ -1,13 +1,14 @@
 //! 판정기 입구(J2) — 「이 턴이 이 행위를 해도 되는가」를 한 곳에서 답하는 **순수 함수**다. DB·시계·환경을 읽지 않는다.
 //!
 //! - 묻는 것: 행위([`Act`]) + 턴 임대([`Lease`]) + 사실([`Facts`], 부르는 쪽이 찾아 온 승인과 파일 대조 결과).
-//! - 답: [`Verdict::Open`](연 승인의 종류) 또는 [`Verdict::Closed`](까닭 + 세울 수 있는 카드).
+//! - 답: [`Verdict::Open`](연 승인 하나의 id 와 종류) 또는 [`Verdict::Closed`](까닭 + 세울 수 있는 카드).
 //! - 명령을 읽는 규칙과 가장 긴 승인은 `harkroom_proto::command_line` 이 정한다. 여기에 다시 적지 않는다.
 //! - 「읽기만」 라벨은 승인을 대신하지 않는다 — 승인이 없으면 읽기만 하는 명령도 닫힌다.
 //! - 순서: 임대 → 안 이어진 행위 → 래퍼로만 → 승인의 유무·기간·파일 → 열림. 앞에서 닫히면 끝이다.
+//! - 승인이 여럿 맞으면 긴 것부터 본다([`Term::rank`]) — 부르는 쪽이 준 순서는 같은 종류 안에서만 뜻이 있다.
 //! - 줄이 도는 OS 를 모르면 맥과 linux 로 다 읽어 더 닫힌 쪽을 쓴다.
 //! - 머지·push·외부 API·비밀은 입력 꼴만 있다. 이 입구로 옮기기 전에는 늘 [`Reason::NotConnected`] 로 닫는다.
-use harkroom_proto::command_line::{Longest, read_line};
+use harkroom_proto::command_line::{Longest, longest_approval, read_line};
 use harkroom_proto::readonly_command::Os;
 
 /// 하려는 일.
@@ -70,6 +71,16 @@ impl Term {
         }
     }
 
+    /// 보는 순서 — 긴 승인이 있으면 짧은 것을 아낀다.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::SevenDays | Self::Mandate => 0,
+            Self::Hour => 1,
+            Self::Turn => 2,
+            Self::Once => 3,
+        }
+    }
+
     /// 이 줄에 둘 수 있는 승인인가. 1회·이번 턴보다 긴 것은 7일과 같은 기준으로 본다.
     fn fits(self, longest: Longest, exact: bool) -> bool {
         match (self, longest) {
@@ -101,7 +112,9 @@ pub enum Covers {
 
 /// 부르는 쪽이 찾은, 지금 살아 있고 이 행위에 맞는 승인 하나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Approval {
+pub struct Approval<'a> {
+    /// 그 승인 줄의 id. 열면 이 줄 하나만 쓴다.
+    pub id: &'a str,
     pub term: Term,
     /// 카드의 명령 그대로와 맞았는가(앞부분 꼴이면 `false`).
     pub exact: bool,
@@ -112,7 +125,7 @@ pub struct Approval {
 /// 부르는 쪽이 확인한 사실.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts<'a> {
-    pub approvals: &'a [Approval],
+    pub approvals: &'a [Approval<'a>],
 }
 
 /// 닫은 까닭.
@@ -153,16 +166,20 @@ pub enum Card {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    /// `files_changed` 는 승인 뒤 파일이 바뀌었다는 표시다 — 7일·위임장은 그것으로 닫지 않는다.
-    Open { term: Term, files_changed: bool },
+pub enum Verdict<'a> {
+    /// `id` 는 연 승인 줄이다. `files_changed` 는 승인 뒤 파일이 바뀌었다는 표시다 — 7일·위임장은 그것으로 닫지 않는다.
+    Open {
+        id: &'a str,
+        term: Term,
+        files_changed: bool,
+    },
     Closed {
         reason: Reason,
         cards: &'static [Card],
     },
 }
 
-fn closed(reason: Reason, cards: &'static [Card]) -> Verdict {
+fn closed(reason: Reason, cards: &'static [Card]) -> Verdict<'static> {
     Verdict::Closed { reason, cards }
 }
 
@@ -176,7 +193,7 @@ fn cards_for(longest: Longest) -> &'static [Card] {
 }
 
 /// 판정한다.
-pub fn judge(act: Act<'_>, lease: &Lease<'_>, facts: &Facts<'_>) -> Verdict {
+pub fn judge<'a>(act: Act<'_>, lease: &Lease<'_>, facts: &Facts<'a>) -> Verdict<'a> {
     if !lease.live {
         return closed(Reason::LeaseInvalid, &[]);
     }
@@ -190,10 +207,11 @@ pub fn judge(act: Act<'_>, lease: &Lease<'_>, facts: &Facts<'_>) -> Verdict {
 
 /// 줄 하나에서 읽은 것: 가장 긴 승인과, 첫 조각의 승인으로 전체를 여는가.
 fn read(line: &str, os: Os) -> (Longest, bool) {
-    // 못 읽은 줄은 1회·이번 턴까지만이다(`longest_approval` 과 같다).
-    read_line(line, os).map_or((Longest::OnceOrTurn, false), |l| {
-        (l.longest, l.opens_with_first_approval())
-    })
+    // 못 읽은 줄도 카드를 세우는 쪽과 같은 값을 쓴다.
+    read_line(line, os).map_or_else(
+        || (longest_approval(line, os), false),
+        |l| (l.longest, l.opens_with_first_approval()),
+    )
 }
 
 fn stricter(a: Longest, b: Longest) -> Longest {
@@ -206,7 +224,7 @@ fn stricter(a: Longest, b: Longest) -> Longest {
     if rank(a) <= rank(b) { a } else { b }
 }
 
-fn command(line: &str, os: Option<Os>, facts: &Facts<'_>) -> Verdict {
+fn command<'a>(line: &str, os: Option<Os>, facts: &Facts<'a>) -> Verdict<'a> {
     let (longest, first_opens) = match os {
         Some(os) => read(line, os),
         None => {
@@ -219,7 +237,9 @@ fn command(line: &str, os: Option<Os>, facts: &Facts<'_>) -> Verdict {
     }
     let cards = cards_for(longest);
     let mut reason = Reason::NoApproval;
-    for a in facts.approvals {
+    let in_order = (0..=Term::Once.rank())
+        .flat_map(|r| facts.approvals.iter().filter(move |a| a.term.rank() == r));
+    for a in in_order {
         if !a.term.fits(longest, a.exact) || (a.covers == Covers::FirstSegment && !first_opens) {
             if reason == Reason::NoApproval {
                 reason = Reason::ApprovalNotAllowed;
@@ -232,6 +252,7 @@ fn command(line: &str, os: Option<Os>, facts: &Facts<'_>) -> Verdict {
             continue;
         }
         return Verdict::Open {
+            id: a.id,
             term: a.term,
             files_changed,
         };
@@ -250,8 +271,9 @@ mod tests {
         live: true,
     };
 
-    fn ap(term: Term, exact: bool, covers: Covers) -> Approval {
+    fn ap(term: Term, exact: bool, covers: Covers) -> Approval<'static> {
         Approval {
+            id: term.as_str(),
             term,
             exact,
             covers,
@@ -259,7 +281,7 @@ mod tests {
         }
     }
 
-    fn ask(line: &str, approvals: &[Approval]) -> Verdict {
+    fn ask<'a>(line: &str, approvals: &'a [Approval<'a>]) -> Verdict<'a> {
         judge(
             Act::Command {
                 line,
@@ -270,14 +292,15 @@ mod tests {
         )
     }
 
-    fn open(term: Term) -> Verdict {
+    fn open(term: Term) -> Verdict<'static> {
         Verdict::Open {
+            id: term.as_str(),
             term,
             files_changed: false,
         }
     }
 
-    fn reason(v: Verdict) -> Reason {
+    fn reason(v: Verdict<'_>) -> Reason {
         match v {
             Verdict::Closed { reason, .. } => reason,
             v => panic!("{v:?}"),
@@ -316,6 +339,23 @@ mod tests {
                 ask("git push origin x", &[ap(term, true, Covers::Line)]),
                 closed(Reason::WrapperOnly, &[])
             );
+        }
+    }
+
+    #[test]
+    fn 못_읽은_줄도_래퍼로만인_일이_들었으면_닫는다() {
+        let once = [ap(Term::Once, true, Covers::Line)];
+        for line in ["make a && git push origin x", "cd r; gh pr merge 1"] {
+            assert_eq!(ask(line, &once), closed(Reason::WrapperOnly, &[]), "{line}");
+        }
+    }
+
+    #[test]
+    fn 준_순서와_상관없이_긴_승인부터_쓴다() {
+        let all = [Term::Once, Term::Turn, Term::Hour, Term::SevenDays];
+        let list: Vec<_> = all.map(|t| ap(t, true, Covers::Line)).into();
+        for n in (1..=all.len()).rev() {
+            assert_eq!(ask("make test", &list[..n]), open(all[n - 1]));
         }
     }
 
@@ -418,6 +458,7 @@ mod tests {
             assert_eq!(
                 ask("make test", &with(term)),
                 Verdict::Open {
+                    id: term.as_str(),
                     term,
                     files_changed: true
                 }
@@ -450,6 +491,27 @@ mod tests {
             ap(Term::Once, true, Covers::Line),
         ];
         assert_eq!(ask("bash x.sh", &two), open(Term::Once));
+    }
+
+    #[test]
+    fn 같은_종류가_둘이면_연_줄의_id_를_말한다() {
+        let with = |id, files| Approval {
+            id,
+            files,
+            ..ap(Term::Once, true, Covers::Line)
+        };
+        let opened = |two: &[Approval<'_>]| match ask("bash x.sh", two) {
+            Verdict::Open { id, .. } => id.to_owned(),
+            v => panic!("{v:?}"),
+        };
+        assert_eq!(
+            opened(&[with("a", Files::Same), with("b", Files::Same)]),
+            "a"
+        );
+        assert_eq!(
+            opened(&[with("a", Files::Changed), with("b", Files::Same)]),
+            "b"
+        );
     }
 
     #[test]

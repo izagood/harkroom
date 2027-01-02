@@ -85,13 +85,42 @@ fn working_dir_projects_once_falls_back_only_for_non_avcs_and_rejects_files() {
     let _ = std::fs::remove_dir_all(&r);
 }
 
+/// 지정한 폴더가 작업 폴더 뿌리 안쪽이어도 설정의 사본이 남는다. 이 스레드의 이름으로 만든 폴더는 남기지 않는다.
+#[test]
+fn a_chosen_folder_inside_the_root_is_kept_too() {
+    let d = std::env::temp_dir().join(format!("hk-ws-inside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let base = d.join("state/workspaces");
+    let name = resolve_workspace_name(&base, "agent", "c:t");
+    let kept = d.join("state/kept-claude-settings");
+    let other = resolve_workspace_name(&base, "agent", "c:other");
+    for (dir, keeps) in [
+        (name.clone(), false),
+        (format!("{name}-git"), false),
+        (format!("{name}-git/sub"), false),
+        ("mine".into(), true),
+        ("mine/deep".into(), true),
+        (other, true),
+        (format!("{name}/../mine"), true),
+    ] {
+        std::fs::create_dir_all(base.join(&name)).unwrap();
+        let w = base.join(&dir);
+        std::fs::create_dir_all(w.join(".claude")).unwrap();
+        std::fs::write(w.join(".claude/settings.json"), &dir).unwrap();
+        keep_outside_settings(&base, "agent", "c:t", &w).unwrap();
+        assert_eq!(kept.exists(), keeps, "{dir}");
+        let _ = std::fs::remove_dir_all(&kept);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// 기록된 사람 폴더에서 터미널을 다시 열 때도 지울 설정의 사본이 먼저 남는다. 같은 내용은 한 번만, 러너가 만든 폴더는 남기지 않는다.
 #[test]
 fn outside_settings_are_kept_once_per_content() {
     let d = std::env::temp_dir().join(format!("hk-ws-keep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let (base, person) = (d.join("state/workspaces"), d.join("person"));
-    let own = base.join("t");
+    let own = base.join(resolve_workspace_name(&base, "agent", "c:t"));
     for w in [&person, &own] {
         std::fs::create_dir_all(w.join(".claude")).unwrap();
         std::fs::write(w.join(".claude/settings.json"), "one").unwrap();

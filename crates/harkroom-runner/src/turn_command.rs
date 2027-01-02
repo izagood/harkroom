@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     AgentHarness, MentionPermission, TurnKeyDelivery, readonly_tools_for, turn_key_delivery_of,
-    uses_omp_home, uses_pi_home, uses_xdg_home,
+    uses_grok_home, uses_omp_home, uses_pi_home, uses_xdg_home,
 };
 use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
@@ -24,9 +24,9 @@ use crate::turn_files::{
 };
 use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
-    claude, codex, omp, opencode, pi, preset_of,
+    claude, codex, grok, lane_shell_allows, omp, opencode, pi, preset_of,
 };
-use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env};
+use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +61,7 @@ pub struct TurnCommandOptions<'a> {
     pub codex_home: Option<&'a Path>,
     pub opencode_home: Option<&'a Path>,
     pub pi_home: Option<&'a Path>,
+    pub grok_home: Option<&'a Path>,
     pub readonly_tool_list: Option<&'a str>,
     pub omp_home: Option<&'a Path>,
     pub omp_thread: Option<OmpThread<'a>>,
@@ -90,6 +91,8 @@ pub struct TurnCommandOptions<'a> {
     /// 이 턴의 채널·스레드 id(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`) — codex 턴에만 싣는다.
     pub turn_channel: Option<&'a str>,
     pub turn_thread: Option<&'a str>,
+    /// 셸 명령이 샌드박스에서 도는 턴이면 읽기용 `git` 이 든 폴더([`crate::turn_git::prepare`]). **아직 어느 턴도 주지 않는다.**
+    pub boxed_git: Option<&'a str>,
 }
 
 impl<'a> TurnCommandOptions<'a> {
@@ -123,6 +126,7 @@ impl<'a> TurnCommandOptions<'a> {
             codex_home: None,
             opencode_home: None,
             pi_home: None,
+            grok_home: None,
             readonly_tool_list: None,
             omp_home: None,
             omp_thread: None,
@@ -144,6 +148,7 @@ impl<'a> TurnCommandOptions<'a> {
             codex_sandbox: CodexSandbox::default(),
             turn_channel: None,
             turn_thread: None,
+            boxed_git: None,
         }
     }
 }
@@ -208,6 +213,8 @@ pub enum TurnCommandError {
     },
     /// omp 의 cwd 가 작업 폴더 안 — 저장소 설정이 실린다(security B4·C2).
     OmpCwdInsideWorkspace,
+    /// grok 에 xAI 것이 아닌 모델이 왔다.
+    GrokModelNotAllowed,
     /// 읽기 전용 턴에 허용 도구 목록이 없다 — 그대로 뜨면 쓰기·셸이 열린다.
     ReadonlyToolListMissing(AgentHarness),
     TurnKeysNoDelivery(AgentHarness),
@@ -216,6 +223,8 @@ pub enum TurnCommandError {
     CodexLaneNoBaseUrl,
     /// 계정 설정 폴더 경로가 UTF-8 이 아니다 — 그대로 두면 설정 자기 수정 금지 규칙이 계정 폴더가 아니라 `~/.claude` 를 가리킨다(security #1944 낮음).
     ClaudeConfigDirNotUtf8,
+    /// 샌드박스 턴을 띄울 줄 모르는 하네스다.
+    NoBox(AgentHarness),
     Preset(TurnPresetError),
     Env(ChildEnvError),
 }
@@ -232,6 +241,7 @@ impl fmt::Display for TurnCommandError {
                 "buildTurnCommand: {} 의 {field} 가 비어 있다 — 개인 설정을 격리할 수 없다",
                 harness.as_str()
             ),
+            Self::GrokModelNotAllowed => f.write_str("grok: grok- 로 시작하는 모델만 쓸 수 있다"),
             Self::OmpCwdInsideWorkspace => f.write_str(
                 "buildTurnCommand: omp 의 cwd 가 작업 폴더 안에 있다 — 저장소 설정이 실린다(security B4·C2)",
             ),
@@ -256,6 +266,11 @@ impl fmt::Display for TurnCommandError {
             Self::CodexLaneNoBaseUrl => {
                 f.write_str("buildTurnCommand: codex API 키 연결 턴에 주소가 없다")
             }
+            Self::NoBox(h) => write!(
+                f,
+                "buildTurnCommand: {} 는 샌드박스 턴으로 띄우지 못한다",
+                h.as_str()
+            ),
             Self::Preset(e) => write!(f, "{e}"),
             Self::Env(e) => write!(f, "{e}"),
         }
@@ -298,12 +313,24 @@ pub fn build_turn_command(
     if o.operator_bin.is_empty() {
         return Err(TurnCommandError::EmptyOperatorBin);
     }
+    if o.boxed_git.is_some() && h != AgentHarness::ClaudeCode {
+        return Err(TurnCommandError::NoBox(h));
+    }
     let missing = |field| TurnCommandError::MissingHome { harness: h, field };
     if uses_xdg_home(h) && o.opencode_home.is_none() {
         return Err(missing("opencodeHome"));
     }
     if uses_pi_home(h) && o.pi_home.is_none() {
         return Err(missing("piHome"));
+    }
+    if uses_grok_home(h) {
+        if o.grok_home.is_none() {
+            return Err(missing("grokHome"));
+        }
+        // 구독 연결로 다른 회사 모델을 돌리지 않는다 — 홈의 `allowed_models` 와 겹으로 막는다.
+        if o.model.is_some_and(|m| !crate::grok_home::grok_model_ok(m)) {
+            return Err(TurnCommandError::GrokModelNotAllowed);
+        }
     }
     let omp_on = uses_omp_home(h);
     let omp_parts = if omp_on {
@@ -374,9 +401,10 @@ pub fn build_turn_command(
         claude_config_dir,
         command_hook: o.command_hook,
         provider_lane,
+        boxed: o.boxed_git.is_some(),
         post_tool_since_seq: o.post_tool_since_seq,
     };
-    // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(spec §7).
+    // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(argv 는 같은 기기의 다른 프로세스가 볼 수 있다).
     let gh = lane_gh_config_dir(
         h,
         provider_lane,
@@ -396,6 +424,26 @@ pub fn build_turn_command(
         None
     };
     input.pi_home = if uses_pi_home(h) { o.pi_home } else { None };
+    input.grok_home = if uses_grok_home(h) { o.grok_home } else { None };
+    // API 키 턴의 판정 재료. 읽기 전용 턴에는 승인된 명령이 없다.
+    let grok_hook_spec = match input.grok_home.filter(|_| provider_lane) {
+        None => None,
+        Some(gh) => {
+            let ws = o.workspace_dir.ok_or(missing("workspaceDir"))?;
+            let rules = if mention && is_auto {
+                lane_shell_allows(&rule_args)
+            } else {
+                Vec::new()
+            };
+            Some(crate::grok_home::encode_hook_spec(
+                &rules,
+                ws,
+                gh,
+                o.operator_bin,
+            ))
+        }
+    };
+    input.grok_hook_spec = grok_hook_spec.as_deref();
     input.omp_home = omp_parts.map(|(oh, _, _)| oh);
     input.omp_agent_dir = omp_parts.map(|(_, t, _)| t.agent_dir);
     input.claude_config_dir = if h == AgentHarness::ClaudeCode {
@@ -408,6 +456,7 @@ pub fn build_turn_command(
     input.provider_env = o.provider_env;
     input.gh_config_dir = gh.as_deref();
     input.git_credential_bin = Some(o.operator_bin);
+    input.git_dir = o.boxed_git;
     input.turn_keys = o.turn_keys;
     input.opencode_turn_config = o.opencode_turn_config;
     input.gate_file = o.gate_file;
@@ -443,6 +492,7 @@ pub fn build_turn_command(
                     .and_then(|e| e.get(LANE_SHELL_ENV_FILE))
                     .map(String::as_str),
             )
+            .and_then(|a| with_path(a, o.boxed_git.and(env.get("PATH")).map(String::as_str)))
             .map_err(TurnPresetError::from)?,
             chrome: claude::chrome(o.chrome),
             mcp: claude::mcp(o.mcp_config_path),
@@ -552,6 +602,27 @@ pub fn build_turn_command(
             model: omp::model(o.model),
             effort: omp::effort(o.effort),
             prompt: omp::prompt(o.system_prompt, o.system_prompt_file)?,
+        },
+        AgentHarness::Grok => Parts {
+            command: grok::COMMAND,
+            session: grok::session(sid, o.is_first_turn),
+            always: Vec::new(),
+            permission: if mention {
+                grok::permission(p)
+            } else {
+                Vec::new()
+            },
+            rules: Vec::new(),
+            chrome: Vec::new(),
+            mcp: Vec::new(),
+            lane: if provider_lane {
+                grok::lane_args()
+            } else {
+                Vec::new()
+            },
+            model: grok::model(o.model),
+            effort: grok::effort(o.effort),
+            prompt: Vec::new(),
         },
         AgentHarness::Gemini => return Err(PresetCheckError::Unsupported(h).into()),
     };

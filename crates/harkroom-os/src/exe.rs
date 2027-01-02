@@ -2,7 +2,7 @@
 //!
 //! Windows 에서 무엇을 실제로 띄울지는 [`resolve_launch`] 가 정한다(W4). `PATHEXT` 는 믿지 않는다 — `.exe`·`.com` 과
 //! npm 이 만든 `.cmd` shim 만 본다. `.cmd` 는 cmd.exe 로 띄우지 않고, shim 이 가리키는 대상(`node.exe <스크립트>` 또는
-//! `.exe`)을 직접 띄운다(cmd.exe 가 인자를 다시 해석하는 길을 열지 않는다, W1 설계 §3.3).
+//! `.exe`)을 직접 띄운다(cmd.exe 가 인자를 다시 해석하는 길을 열지 않는다).
 
 use std::path::{Path, PathBuf};
 

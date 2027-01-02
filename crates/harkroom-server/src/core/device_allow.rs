@@ -323,9 +323,14 @@ pub async fn list_route(
         );
     }
     match list(pool, &agent_id).await {
-        Ok(rows) => crate::directory::json_ok(
-            serde_json::json!({ "allowed": rows, "mode": mode() }).to_string(),
-        ),
+        Ok(rows) => {
+            let mut v = serde_json::json!({ "allowed": rows, "mode": mode() });
+            // 도는 기기를 연결에서 정하는 서버다 — 앱은 기기 더하기·빼기를 숨긴다.
+            if super::run_device::on() {
+                v["runDevice"] = true.into();
+            }
+            crate::directory::json_ok(v.to_string())
+        }
         Err(e) => crate::directory::internal(e),
     }
 }
@@ -549,7 +554,13 @@ pub async fn add_judged_harness(
     if let Some(device_gate) = gate {
         if let Some(cred) = credential {
             match super::exec_credential::allow_add_in_harness(
-                &mut tx, by, agent, cred, true, grant,
+                &mut tx,
+                by,
+                agent,
+                cred,
+                true,
+                grant,
+                (by, grant != KeyGrant::Denied),
             )
             .await?
             {
@@ -834,65 +845,68 @@ pub async fn add_route(
             return crate::directory::json_err(StatusCode::FORBIDDEN, "forbidden", "forbidden");
         }
     }
-    let out = add_judged_harness(
-        pool,
-        &agent,
-        &operator,
-        &me.id,
-        credential.as_deref(),
-        judge_now(),
-        super::exec_key_central::key_grant(&me, &auth),
-    )
-    .await;
-    // H2(security r1) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 부여를 정지했다. 허용 줄 넣기 라우트와 같은 감사.
-    if let (Ok(Ok(added)), Some(cred)) = (&out, credential.as_deref()) {
-        if let Some(h) = &added.new_harness {
-            audit_new_harness(pool, &me, &agent, cred, h).await;
+    // 더하기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사와 기기에 보내기까지 간다.
+    super::agent_disable::detached(async move {
+        let out = add_judged_harness(
+            pool,
+            &agent,
+            &operator,
+            &me.id,
+            credential.as_deref(),
+            judge_now(),
+            super::exec_key_central::key_grant(&me, &auth),
+        )
+        .await;
+        // H2(security r1) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 부여를 정지했다. 허용 줄 넣기 라우트와 같은 감사.
+        if let (Ok(Ok(added)), Some(cred)) = (&out, credential.as_deref()) {
+            if let Some(h) = &added.new_harness {
+                audit_new_harness(pool, &me, &agent, cred, h).await;
+            }
+            if added.key_granted {
+                audit_key_granted(pool, &me, &agent, cred).await;
+            }
+            if added.key_device_added {
+                audit_key_device(pool, &me, &agent, cred, &operator).await;
+            }
+            let session = super::decide_routes::human_session(&me, &auth);
+            super::grant_pause::notify_line(&me, session, added.stopped.clone());
         }
-        if added.key_granted {
-            audit_key_granted(pool, &me, &agent, cred).await;
+        if matches!(out, Ok(Ok(_))) {
+            // 더한 기기가 이미 붙어 있으면 정의를 바로 보낸다 — 안 보내면 다음에 다시 붙을 때까지 그 기기는 이 에이전트를 모른다.
+            push_to(pool, &operator, &agent).await;
+            // 같이 넣은 줄이 풀이면 이미 돌던 기기의 풀 목록도 바뀐다.
+            if let Some(cred) = credential.as_deref() {
+                super::exec_credential_push::line_changed(pool, &agent, cred);
+            }
         }
-        if added.key_device_added {
-            audit_key_device(pool, &me, &agent, cred, &operator).await;
-        }
-        let session = super::decide_routes::human_session(&me, &auth);
-        super::grant_pause::notify_line(&me, session, added.stopped.clone());
-    }
-    if matches!(out, Ok(Ok(_))) {
-        // 더한 기기가 이미 붙어 있으면 정의를 바로 보낸다 — 안 보내면 다음에 다시 붙을 때까지 그 기기는 이 에이전트를 모른다.
-        push_to(pool, &operator, &agent).await;
-        // 같이 넣은 줄이 풀이면 이미 돌던 기기의 풀 목록도 바뀐다.
-        if let Some(cred) = credential.as_deref() {
-            super::exec_credential_push::line_changed(pool, &agent, cred);
-        }
-    }
-    manage_answer(out.map(|r| r.map(|_| ())))
+        manage_answer(out.map(|r| r.map(|_| ())))
+    })
+    .await
+    .unwrap_or_else(|| crate::directory::internal(sqlx::Error::WorkerCrashed))
 }
 
-/// 문지기 켬일 때 막 더한 기기에 정의를 보낸다. 배정 기기거나 허용이 유효하지 않으면 보내지 않는다. 실패해도 더하기는 그대로다.
+/// 문지기 켬일 때 막 더한 기기에 정의를 보낸다. 배정 기기거나 허용이 유효하지 않으면 보내지 않는다. 실패해도 더하기는 그대로이고,
+/// 뒤에서 다시 해 본다([`super::agent_disable::now_or_later`]).
 async fn push_to(pool: &PgPool, operator: &str, agent: &str) {
     let Some(hub) = super::operator_hub::process_hub() else {
         return;
     };
-    let extra = match super::gate_shadow::extra_devices(agent).await {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "core: allowed-device push read failed ({})",
-                crate::db_trace::kind(&e)
-            );
-            return;
+    let (pool, operator, agent) = (pool.clone(), operator.to_owned(), agent.to_owned());
+    super::agent_disable::now_or_later("allowed-device push", move || {
+        let (pool, hub) = (pool.clone(), hub.clone());
+        let (operator, agent) = (operator.clone(), agent.clone());
+        async move {
+            // 답이 이 읽기를 기다린다 — 시한이 있는 쪽으로 읽는다.
+            if !super::gate_shadow::extra_devices_in_turn(&agent)
+                .await?
+                .contains(&operator)
+            {
+                return Ok(());
+            }
+            super::agent_disable::push_lines(&pool, &hub, &agent, Some(&operator)).await
         }
-    };
-    if !extra.iter().any(|o| o == operator) {
-        return;
-    }
-    if let Err(e) = super::agent_disable::push_lines(pool, &hub, agent, Some(operator)).await {
-        eprintln!(
-            "core: allowed-device push failed ({})",
-            crate::db_trace::kind(&e)
-        );
-    }
+    })
+    .await;
 }
 
 /// `DELETE /accounts/agents/{id}/allowed-operators/{operatorId}` — 관리자만. 스위치가 꺼져 있으면 404. 없는 줄도 204.
@@ -907,23 +921,28 @@ pub async fn remove_route(
         Err(r) => return r,
     };
     let by_lines = super::run_device::on();
-    let out = remove_by(pool, &agent, &operator, lines_on(), by_lines, Some(&me)).await;
-    if let Ok(Ok(Removed::HeldBy(ids))) = &out {
-        return held_answer(ids);
-    }
-    if let Ok(Ok(Removed::Done(stopped))) = &out {
-        let session = super::decide_routes::human_session(&me, &auth);
-        super::grant_pause::notify_device(&me.id, session, stopped.clone());
-        // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
-        // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
-        if by_lines {
-            // 허용 줄은 도는 기기를 정하지 않는다 — 줄에서 다시 셈해 보내고 거둔다.
-            super::exec_credential_push::agents_changed(pool, vec![agent.clone()]);
-        } else {
-            withdraw_from(&operator, &agent);
+    // 빼기부터 답까지 한 일이다 — 요청이 끊겨도, 빠졌으면 그 기기에서 정의를 거둔다.
+    super::agent_disable::detached(async move {
+        let out = remove_by(pool, &agent, &operator, lines_on(), by_lines, Some(&me)).await;
+        if let Ok(Ok(Removed::HeldBy(ids))) = &out {
+            return held_answer(ids);
         }
-    }
-    manage_answer(out.map(|r| r.map(|_| ())))
+        if let Ok(Ok(Removed::Done(stopped))) = &out {
+            let session = super::decide_routes::human_session(&me, &auth);
+            super::grant_pause::notify_device(&me.id, session, stopped.clone());
+            // MO5(security m2): 문지기 켬이면 그 기기에 이미 내려간 정의를 바로 거둔다 — 다음 hello 까지 기다리지 않는다.
+            // 배정된 기기는 `remove` 가 거절하므로 여기 오는 기기는 허용으로만 받은 곳이다(없던 정의면 오퍼레이터가 무시한다).
+            if by_lines {
+                // 허용 줄은 도는 기기를 정하지 않는다 — 줄에서 다시 셈해 보내고 거둔다.
+                super::exec_credential_push::agents_changed(pool, vec![agent.clone()]);
+            } else {
+                withdraw_from(&operator, &agent);
+            }
+        }
+        manage_answer(out.map(|r| r.map(|_| ())))
+    })
+    .await
+    .unwrap_or_else(|| crate::directory::internal(sqlx::Error::WorkerCrashed))
 }
 
 /// MO5(security m2) — 문지기 켬일 때 허용으로만 받은 기기에서 그 에이전트 정의를 거둔다(`unassign`, drain).

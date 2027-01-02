@@ -8,11 +8,11 @@ export function acct(account: string, o: { session?: number | null; weekly?: num
   const w = (n: number, at = resetsAt) => ({ usedPercent: n, resetsAt: at });
   return {
     account, label: o.label === undefined ? `Team ${account}` : o.label, sameGroup: o.group ?? null, failure: o.failure ?? null, readAt: iso(-(o.ago ?? 3)), reportedAt: iso(-1),
-    limits: o.session === null ? null : { session: w(o.session ?? 20), weekly: o.weekly === undefined ? null : w(o.weekly, iso(3000)), modelWeekly: o.fable === undefined ? [] : [{ label: 'Fable', ...w(o.fable, iso(3000)) }] },
+    limits: o.session === null ? null : { session: w(o.session ?? 20), weekly: o.weekly === undefined ? null : w(o.weekly, iso(3000)), modelWeekly: o.fable === undefined ? [] : [{ label: 'Fable weekly', ...w(o.fable, iso(3000)) }] },
   };
 }
 export const pool = (credentialId: string, name: string, accounts: unknown[], accountCount = accounts.length) => ({ credentialId, harness: 'claude-code', pool: name, accountCount, accounts });
 export const dev = (operatorId: string, o: Record<string, unknown> = {}) => ({
   operatorId, name: operatorId, label: null, lastSeenAt: iso(-1), online: true, upload: true, canReport: true, refresh: null, pools: [], ...o,
 });
-export const payload = (devices: unknown[], o: Record<string, unknown> = {}) => ({ devices, needsNotice: false, now: iso(0), ...o });
+export const payload = (devices: unknown[], o: Record<string, unknown> = {}) => ({ devices, enabled: true, needsNotice: false, now: iso(0), ...o });

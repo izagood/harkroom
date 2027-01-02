@@ -1,4 +1,4 @@
-// 서버 ↔ 오퍼레이터 프레임(스펙 2026-09-20 §4)의 파서. 얕게 본다 — `type` 이 아는 것인지와
+// 서버 ↔ 오퍼레이터 프레임의 파서. 얕게 본다 — `type` 이 아는 것인지와
 // 다중화 키(`runnerId`)가 필요한 프레임에 그것이 있는지. 본문의 깊은 검증은 받는 쪽의 일이다
 // (릴레이 허브가 세션 프레임을 검증하듯). 모르는 타입은 null 로 버린다: 구·신 세대가 섞여도
 // 한쪽이 죽지 않는다.
@@ -120,6 +120,12 @@ describe('박동(status) — 원격 호스트 관리 P2a', () => {
     // 앞 64개만 본다.
     expect(wait([...Array(63).fill('cpu'), 'memory', 'disk'])?.waitReasons).toEqual(['cpu', 'memory']);
     for (const v of [undefined, null, 'cpu', { cpu: true }]) expect(wait(v)).not.toHaveProperty('waitReasons');
+  });
+
+  it('섞임은 참·거짓·모름(null)만 받고, 없음과 모름을 가른다', () => {
+    const mixed = (mixedTurns: unknown) => parseOperatorStatus({ turns: { running: 1 }, mixedTurns });
+    for (const v of [true, false, null]) expect(mixed(v)?.mixedTurns).toBe(v);
+    for (const v of [undefined, 'true', 1, {}]) expect(mixed(v)).not.toHaveProperty('mixedTurns');
   });
 
   it('turns.running 이 없거나 틀리면 박동 전체를 버린다. 상한 0 은 상한 없음', () => {

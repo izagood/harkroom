@@ -74,6 +74,7 @@ fn ask_takes_text(meta: &Value) -> bool {
         "permissionMirror",
         "mergeDenial",
         "chainBackstop",
+        super::device_wait::CARD_KEY,
     ]
     .iter()
     .all(|k| meta.get(k).is_none())

@@ -1986,8 +1986,36 @@ async fn check_by_work(
         now_ms_of(now),
     )
     .await;
-    let work = judged.audit(cause);
+    let mut work = judged.audit(cause);
     let Some(line) = judged.line else {
+        // 맞는 줄이 없어서만 닫혔으면 시킨 일의 머지인지 이어서 본다(기본 꺼짐). 다른 까닭으로 닫힌 것은 열지 않는다.
+        if judged.closed == Some(super::auth_work_shadow::Closed::NoLine.code())
+            && let Some(owners) = super::merge_asked_judge::owners()
+        {
+            let s = |k: &str| o.get(k).and_then(Value::as_str);
+            let b = |k: &str| o.get(k).and_then(Value::as_bool);
+            let ask = super::merge_asked_judge::Ask {
+                agent,
+                lease: &lease.id,
+                action: &merge_action(o),
+                head_ref: s("headRef"),
+                cross_repo: b("crossRepo"),
+                private: b("private"),
+                base_ref: s("baseRef"),
+            };
+            let asked = super::merge_asked_judge::judge(
+                pool,
+                &ask,
+                owners,
+                &super::review_verdict::Gates::from_env(),
+                now_ms_of(now),
+            )
+            .await;
+            work["asked"] = asked.audit();
+            if asked.allowed() {
+                return allow_asked(pool, agent, operator, o, lease, scope, &asked, work).await;
+            }
+        }
         return not_granted_code(
             pool,
             post,
@@ -2028,6 +2056,54 @@ async fn check_by_work(
     Ok(super::grant_reads::ok_no_store(&mandate_allow_body(
         scope, lease, &line,
     )))
+}
+
+/// 시킨 일로 본 허락([`super::merge_asked_judge`]) — 쓴 줄이 없으니 줄 칸은 비우고, 준 사람은 일을 시킨 사람이다.
+#[allow(clippy::too_many_arguments)]
+async fn allow_asked(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    operator: &str,
+    o: &Value,
+    lease: &super::lease_read::LeaseRow,
+    scope: &str,
+    asked: &super::merge_asked_judge::Asked,
+    work: Value,
+) -> sqlx::Result<Response> {
+    crate::write::record_audit(
+        pool,
+        crate::write::AuditEntry {
+            action: "repo.merge.checked",
+            actor_id: Some(agent),
+            actor_handle: None,
+            target: Some(scope),
+            ip: None,
+            detail: json!({
+                "number": o.get("number").cloned().unwrap_or(Value::Null),
+                "headSha": o.get("headSha").cloned().unwrap_or(Value::Null),
+                "operatorId": operator,
+                "leaseId": lease.id,
+                "grantedBy": asked.requester,
+                "mandateId": asked.mandate,
+                "viaAsked": asked.via,
+                "ghUser": o.get("ghUser").cloned().unwrap_or(Value::Null),
+                "ciOverride": false,
+                "causeByHuman": lease.cause_by_human(),
+                "work": work,
+            }),
+        },
+    )
+    .await;
+    record_shadow(pool, "allowed", agent, scope, o, lease, None, None).await;
+    Ok(super::grant_reads::ok_no_store(&json!({
+        "allowed": true,
+        "repo": &scope["repo:".len().min(scope.len())..],
+        "grantedBy": asked.requester,
+        "causeByHuman": lease.cause_by_human(),
+        "channelId": lease.channel_id,
+        "threadRootId": lease.thread_root_id,
+        "viaAsked": asked.via,
+    })))
 }
 
 /// TS `shadowMandate` — 스위치가 꺼졌으면 임대의 위임장으로 `findLine` 을 돌리고, 켜졌으면 판정이 쓴 줄(`line`)을 그대로 적는다.

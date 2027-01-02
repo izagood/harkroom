@@ -126,6 +126,18 @@ fn preflight_workspace_protected_returns_code_only() {
     assert!(!shown.contains(f.ws.to_str().unwrap()), "{shown}");
 }
 
+#[test]
+fn preflight_stops_on_grok_project_folder() {
+    let f = fx();
+    fs::create_dir_all(f.ws.join(".grok")).unwrap();
+    for h in [AgentHarness::Grok, AgentHarness::Codex] {
+        assert_eq!(
+            code(lane_preflight(&pre(&f, h, true, Some("grok-4.6")))),
+            Some("workspace_protected")
+        );
+    }
+}
+
 /// claude 가 남긴 빈 `.claude/.cc-writes` 만 있으면 API 키 턴이 뜬다. 안에 무엇이 들면 막히고, 하위 이름은 로그에만 남는다.
 #[test]
 fn preflight_passes_empty_cc_writes_only() {

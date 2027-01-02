@@ -75,6 +75,7 @@ fn deps(f: impl Fn(&[String]) -> ExecResult + Send + Sync + 'static) -> (ScanDep
             gh_env: vec![],
             home: "/h".into(),
             protected: vec![],
+            boxed: || false,
         },
         calls,
     )

@@ -601,6 +601,33 @@ async fn deleting_messages_wins_over_the_record() {
     );
 }
 
+/// 열린 일이 많아도 가장 오래 멈춘 일이 기록된다 — 500개를 넘을 때와 상한까지 넘을 때 모두.
+#[tokio::test]
+async fn the_oldest_work_is_recorded_however_many_are_open() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, w) = t.asked(&t.bot).await;
+    t.turn(&root, &t.bot, 60, Some(50)).await;
+    let s = format!("work:{w}");
+    for (more, missed) in [(600, "0"), (stalled_work::MAX_WORKS, "601")] {
+        t.run(
+            "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id) \
+             select g, g, $1::uuid, $2::uuid, $3::uuid from (select gen_random_uuid() as g from generate_series(1, $4::text::int)) x",
+            &[&t.channel, &root, &t.lead, &more.to_string()],
+        )
+        .await;
+        t.run("delete from stalled_span", &[]).await;
+        assert_eq!(t.why(&s).await, "silent", "{more}");
+        assert_eq!(
+            t.one(
+                "select missed::text from stalled_sweep order by id desc limit 1",
+                &[]
+            )
+            .await,
+            missed
+        );
+    }
+}
+
 /// 상한 밖의 일은 끝난 것이 아니다 — 열린 멈춤을 닫지 않고 못 본 수를 적는다.
 #[tokio::test]
 async fn work_beyond_the_limit_is_counted_not_closed() {
@@ -610,9 +637,10 @@ async fn work_beyond_the_limit_is_counted_not_closed() {
     let s = format!("work:{w}");
     assert_eq!(t.why(&s).await, "silent");
     t.run(
-        "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id) \
-         select g, g, $1::uuid, $2::uuid, $3::uuid from (select gen_random_uuid() as g from generate_series(1, 500)) x",
-        &[&t.channel, &root, &t.lead],
+        "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id, created_at) \
+         select g, g, $1::uuid, $2::uuid, $3::uuid, now() - interval '3 hours' \
+           from (select gen_random_uuid() as g from generate_series(1, $4::text::int)) x",
+        &[&t.channel, &root, &t.lead, &stalled_work::MAX_WORKS.to_string()],
     )
     .await;
     assert_eq!(t.why(&s).await, "silent");

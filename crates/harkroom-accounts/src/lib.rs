@@ -654,6 +654,56 @@ pub enum AccountHarness {
     Kilo,
     Pi,
     Omp,
+    Grok,
+}
+
+/// 하크룸이 받은 grok 의 전용 폴더(홈 기준). 오퍼레이터가 받고 러너가 PATH **맨 앞**에 붙인다 — 사람 PATH 의 옛 1.x 보다 먼저다.
+pub const GROK_TOOL_DIR: &str = ".harkroom-agent/tools/grok";
+pub const GROK_BIN_DIR: &str = ".harkroom-agent/tools/grok/bin";
+
+/// `grok --version`(`grok 2.0.31 (…) [unified]`)에서 판만 꺼낸다.
+pub fn grok_version_number(raw: &str) -> Option<&str> {
+    let v = raw
+        .trim()
+        .strip_prefix("grok ")?
+        .split_whitespace()
+        .next()?;
+    v.starts_with(|c: char| c.is_ascii_digit()).then_some(v)
+}
+
+/// 돌리는 grok 의 판 — 하나뿐이다. 올리려면 그 판으로 설정·화면·실행 시험을 다시 통과해야 한다.
+pub const GROK_VERSION: &str = "2.0.31";
+
+/// 돌려도 되는 grok 인가 — [`GROK_VERSION`] 만.
+pub fn grok_version_supported(raw: &str) -> bool {
+    grok_version_number(raw) == Some(GROK_VERSION)
+}
+
+#[cfg(test)]
+mod grok_version_tests {
+    use super::*;
+
+    #[test]
+    fn only_major_two_is_supported() {
+        assert_eq!(
+            grok_version_number("grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]\n"),
+            Some("2.0.31")
+        );
+        assert!(grok_version_supported("grok 2.0.31 (x)"));
+        assert!(!grok_version_supported("grok 2.4.0"));
+        assert!(!grok_version_supported("grok 2.0.310"));
+        for bad in [
+            "grok 1.0.122",
+            "grok 20.1.0",
+            "grok 3.0.0",
+            "2.0.31",
+            "grok",
+            "",
+            "grok v2",
+        ] {
+            assert!(!grok_version_supported(bad), "{bad:?}");
+        }
+    }
 }
 
 /// 하네스 등록부(H11a) — 계정 풀을 가진 하네스마다 **줄 하나**. 하네스마다 다른 것은 여기 꽂음 칸뿐이고, 계정 저장소·
@@ -749,6 +799,21 @@ pub const HARNESS_REGISTRY: &[HarnessSpec] = &[
         legacy: LegacyLayout::None,
         pool_turns: false,
     },
+    // xAI grok CLI 2.x(2.0.31 실측). 자격은 `GROK_HOME/auth.json` 이고 로그인 전에는 없다.
+    HarnessSpec {
+        harness: AccountHarness::Grok,
+        runner_id: "grok",
+        id: "grok",
+        accounts_dir: "grok-accounts",
+        accounts_dir_env: "HARKROOM_GROK_ACCOUNTS_DIR",
+        community_pools_file: "grok-pools.json",
+        home: HomeKind::Env("GROK_HOME"),
+        login: LoginKind::Terminal("grok login"),
+        logged_in: LoggedInMarker::File("auth.json"),
+        usage: UsageKind::GrokPlan,
+        legacy: LegacyLayout::None,
+        pool_turns: true,
+    },
 ];
 
 /// 등록부 한 줄 — 하네스 하나의 꽂음 칸(home·login·loggedIn·usage·legacy)과 고정 이름들.
@@ -817,6 +882,8 @@ pub enum LoggedInMarker {
 pub enum UsageKind {
     ClaudeOauth,
     CodexRateLimit,
+    /// `grok usage --json` — 구독 전체의 한도 하나(주 단위).
+    GrokPlan,
     /// 계측 없음 — 화면은 「모름」.
     Unknown,
 }
@@ -844,6 +911,7 @@ impl UsageKind {
         match self {
             Self::ClaudeOauth => "claudeOauth",
             Self::CodexRateLimit => "codexRateLimit",
+            Self::GrokPlan => "grokPlan",
             Self::Unknown => "unknown",
         }
     }
@@ -863,13 +931,14 @@ impl HarnessSpec {
 
 impl AccountHarness {
     /// 등록부 순서 그대로.
-    pub const ALL: [AccountHarness; 6] = [
+    pub const ALL: [AccountHarness; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Opencode,
         Self::Kilo,
         Self::Pi,
         Self::Omp,
+        AccountHarness::Grok,
     ];
 
     /// 이 하네스의 등록부 줄.

@@ -1,0 +1,419 @@
+//! 시킨 일의 머지 — 일로 본 판정([`super::merge_work_judge`])이 **맞는 머지 줄이 없어서만** 닫혔을 때 이어서 본다. 기본은 꺼짐이고,
+//! 켜도 [`OWNERS_ENV`] 에 적힌 소유자가 자기 에이전트에게 시킨 일에만 듣는다.
+//!
+//! 줄 말고는 모두 그대로 본다: 살아 있는 일·시킨 사람·소유자·위임장([`reach`]), 7일 쉼, 위임장 잠금. 그 위에 아래 가운데 하나가 있어야 한다.
+//! - `pushed`: 같은 사람이 같은 뿌리 스레드에서 시킨, 살아 있는 일의 턴이 이 저장소·브랜치에 바로 이 head 를 올렸다. GitHub 이 말한 올린
+//!   시각이 그 턴의 임대가 선 뒤이고, 그보다 먼저 이 head 를 적은 다른 묶음이 없다.
+//! - `named`: 시킨 사람이 그 스레드에서 일을 시킨 글에 이 PR 의 머지를 콕 집어 적었다([`super::merge_named`]). 하루 안의, 고치지 않은
+//!   글만이고, 이 브랜치에 다른 묶음이 올린 것이 없어야 한다.
+//!
+//! 근거에서 빼는 것: 계획 단계 카드의 답으로 깬 턴과 거기서 이어진 턴(둘 다), 목적 다시 알림·알리는 부름으로 이은 일(`named`).
+//! 공개 저장소는 이 head 의 security OK 기록이 있어야 한다. 비공개인지 모르면 공개로 본다.
+//!
+//! 못 읽거나 모르면 닫는다 — 닫히면 지금처럼 카드다. 에이전트가 쓴 글은 근거로 읽지 않는다.
+use super::auth_work_shadow::{LEASE_SQL, Reach, Seen, has, reach, recorded};
+use super::mandate_line_match::MergeAction;
+use super::mandate_line_write::LOCK_MANDATE_SHARE;
+use super::merge_approval_peek::repo_scope;
+use super::merge_named::{Said, said};
+use super::msg_read::is_uuid;
+use super::review_verdict::{Gates, Now, Standing, latest, standing};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use std::sync::OnceLock;
+
+/// 켤 소유자 계정 id 목록(`<uuid>,<uuid>`). 없거나 한 칸이라도 꼴이 틀리면 꺼짐이다.
+pub const OWNERS_ENV: &str = "HARKROOM_MERGE_ASKED_OWNERS";
+
+/// 공개 저장소에서 보는 검토 게이트.
+const GATE: &str = "security";
+
+/// [`super::merge_work_judge`] 가 쓰는 권한에 더해 드는 것 — 모두 읽기다.
+pub const ASKED_JUDGE_PRIVILEGES: &[(&str, &str)] = &[
+    ("work_push", "SELECT"),
+    ("review_verdict", "SELECT"),
+    ("mandate_line", "SELECT"),
+];
+
+static OWNERS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// 목록 읽기 — 꼴이 틀리면 통째로 빈 목록이다.
+pub fn parse_owners(v: Option<&str>) -> Vec<String> {
+    let ids: Vec<String> = v
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    if ids.iter().all(|i| is_uuid(i)) {
+        ids
+    } else {
+        vec![]
+    }
+}
+
+/// 켠다(프로세스에 한 번).
+pub fn enable(owners: Vec<String>) {
+    let _ = OWNERS.set(owners);
+}
+
+/// 켜져 있으면 그 소유자들.
+pub fn owners() -> Option<&'static [String]> {
+    OWNERS.get().map(Vec::as_slice).filter(|o| !o.is_empty())
+}
+
+/// 머지할 것. PR 의 사실은 오퍼레이터가 GitHub 에서 읽은 값이고, 못 읽었으면 비어 있다.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    pub agent: &'a str,
+    pub lease: &'a str,
+    pub action: &'a MergeAction<'a>,
+    pub head_ref: Option<&'a str>,
+    pub cross_repo: Option<bool>,
+    pub private: Option<bool>,
+    pub base_ref: Option<&'a str>,
+}
+
+/// 판정 하나.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    /// 닫은 까닭. 비면 허락이다.
+    pub closed: Option<&'static str>,
+    /// 허락의 근거 — `pushed` · `named`.
+    pub via: Option<&'static str>,
+    pub requester: Option<String>,
+    pub mandate: Option<String>,
+    /// 근거가 된 push 를 적은 임대.
+    pub push_lease: Option<String>,
+    /// 공개 저장소에서 쓴 검토 기록.
+    pub verdict: Option<String>,
+}
+
+impl Asked {
+    pub fn allowed(&self) -> bool {
+        self.closed.is_none() && self.via.is_some()
+    }
+
+    /// 머지 감사의 `asked` 칸 — id 와 갈래만.
+    pub fn audit(&self) -> Value {
+        json!({
+            "closed": self.closed,
+            "via": self.via,
+            "pushLeaseId": self.push_lease,
+            "verdictId": self.verdict,
+        })
+    }
+}
+
+/// 일 `$1` 로 도는 임대 `$2` 의 턴이, 출처 `$3` 으로 깬 턴이거나 그런 턴에서 이어졌나. 이어진 것을 따로 적는 칸이 없어 좁게 본다:
+/// 같은 일에서 그런 턴이 먼저 돌았으면 이어진 것으로 본다(사람 글이나 그 일을 맡긴 글로 바로 깬 턴은 빼고). 위쪽 일은 그런 턴이 돈 뒤에
+/// 아래 일이 생겼을 때만이다.
+const FOLLOWS_SQL: &str = "with recursive up as (\
+       select k.id, k.parent_id, k.assignee_account_id, k.created_at, null::timestamptz as below from auth_work k where k.id = $1::uuid \
+       union all \
+       select p.id, p.parent_id, p.assignee_account_id, p.created_at, up.created_at from up join auth_work p on p.id = up.parent_id), \
+     me as (\
+       select l.id, l.created_at, \
+              coalesce((select bool_and(w.origin in ('human_post', 'human_reply', 'message_edit', 'delegation')) from wake w \
+                         where w.account_id = l.agent_id and w.message_id = l.cause_message_id), false) as direct \
+         from secret_turn_lease l where l.id = $2::uuid) \
+     select coalesce((select true from up cross join me \
+         join secret_turn_lease s on s.agent_id = up.assignee_account_id and s.auth_work_id = up.id \
+         join wake o on o.account_id = s.agent_id and o.message_id = s.cause_message_id and o.origin = any($3::text[]) \
+        where case when up.below is null then s.id = me.id or (s.created_at <= me.created_at and not me.direct) \
+                   else s.created_at <= up.below end \
+        limit 1), not exists (select 1 from me))";
+
+/// 뿌리 `$1` 의 스레드에서, 같은 사람이 처음 시킨 뒤에 끝난 위임장이 있나.
+const ENDED_SQL: &str = "select exists (select 1 from auth_work r \
+       join mandate e on e.root_message_id = r.thread_root_id and e.automation_id is null \
+      where r.id = $1::uuid and e.ended_at >= (select min(k.created_at) from auth_work k \
+            where k.parent_id is null and k.thread_root_id = r.thread_root_id and k.requester_account_id = r.requester_account_id))";
+
+/// 위임장 `$1` 의 `$2`(저장소)·`$3`(그 주인 전부) 머지 줄에서: 거둔 줄이 마지막인가, 살아 있는 줄이 다른 gh 계정(`$4` 가 아닌)을 정했나.
+const LINES_SQL: &str = "select \
+       coalesce((select l.revoked_at is not null from mandate_line l where l.mandate_id = $1::uuid and l.cap = 'merge' \
+                    and lower(l.scope) in ($2, $3) order by l.created_at desc, l.revoked_at desc nulls last limit 1), false), \
+       exists (select 1 from mandate_line l where l.mandate_id = $1::uuid and l.cap = 'merge' and l.revoked_at is null \
+                    and lower(l.scope) in ($2, $3) and l.limits->>'ghUser' is not null \
+                    and lower(l.limits->>'ghUser') is distinct from lower($4))";
+
+/// 뿌리 `$1` 의 묶음이 `$2` 저장소의 `$3` 브랜치에 head `$4` 를 올린 줄 — (일, 임대, 먼저 적은 다른 묶음이 있나). GitHub 의 시각이
+/// 그 임대보다 이르거나 없으면 뺀다.
+const PUSHES_SQL: &str = "select w.work_id::text, w.lease_id::text, \
+            exists (select 1 from work_push o where o.scope = w.scope and o.branch = w.branch and o.head_sha = w.head_sha \
+                       and o.pushed_at <= w.pushed_at \
+                       and not coalesce(o.requester_account_id = r.requester_account_id and o.root_thread_id = r.thread_root_id, false)) \
+       from auth_work r \
+       join work_push w on w.scope = $2 and w.branch = $3 and w.head_sha = $4 \
+                       and w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id \
+       join secret_turn_lease l on l.id = w.lease_id and l.agent_id = w.agent_account_id and w.remote_at >= l.created_at \
+      where r.id = $1::uuid order by w.pushed_at desc limit 20";
+
+/// 그 브랜치에 다른 묶음이 올린 것이 있나(head 는 가리지 않는다).
+const SHARED_SQL: &str = "select exists (select 1 from auth_work r \
+       join work_push w on w.scope = $2 and w.branch = $3 \
+        and not coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) \
+      where r.id = $1::uuid)";
+
+/// 뿌리 `$1` 의 스레드에서 같은 사람이 일을 시킨 글들, 새것부터 — (글, 근거로 쓸 수 있나). 고치거나, 하루가 지나거나, 멈췄거나, 서버가
+/// 본문을 쓴 「시작」 글은 근거가 아니다. 그런 글도 막는 말은 읽는다.
+const POSTS_SQL: &str = "select m.body, \
+            bool_and((m.edited_at is null or m.edited_at = k.created_at) and k.canceled_at is null and k.created_at > now() - interval '24 hours') \
+              and not exists (select 1 from wake p where p.message_id = m.id and p.origin = 'plan_start') \
+       from auth_work r \
+       join auth_work k on k.parent_id is null and k.requester_account_id = r.requester_account_id and k.thread_root_id = r.thread_root_id \
+       join message m on m.id = k.source_message_id and m.author_id = r.requester_account_id and m.kind = 'user' and m.deleted_at is null \
+      where r.id = $1::uuid group by m.id order by m.seq desc";
+
+async fn follows(
+    conn: &mut PgConnection,
+    work: &str,
+    lease: &str,
+    origins: &[&str],
+) -> sqlx::Result<bool> {
+    let origins: Vec<String> = origins.iter().map(|o| (*o).to_owned()).collect();
+    sqlx::query_scalar(FOLLOWS_SQL)
+        .bind(work)
+        .bind(lease)
+        .bind(origins)
+        .fetch_one(conn)
+        .await
+}
+
+/// 이 묶음의 살아 있는 일이 이 head 를 올린 임대. 없으면 까닭.
+async fn pushed(
+    conn: &mut PgConnection,
+    root: &str,
+    scope: &str,
+    branch: &str,
+    head: &str,
+) -> sqlx::Result<Result<String, &'static str>> {
+    let rows: Vec<(String, String, bool)> = sqlx::query_as(PUSHES_SQL)
+        .bind(root)
+        .bind(scope)
+        .bind(branch)
+        .bind(head)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut why = "not_ours";
+    for (work, lease, elsewhere) in rows {
+        why = if elsewhere {
+            "pushed_elsewhere"
+        } else if super::wake_origin::canceled(conn, &work).await != Some(false) {
+            "push_canceled"
+        } else if follows(conn, &work, &lease, &["ask_step"]).await? {
+            "push_step_answer"
+        } else {
+            return Ok(Ok(lease));
+        };
+    }
+    Ok(Err(why))
+}
+
+/// 시킨 글들이 이 PR 의 머지를 두고 한 마지막 말 — 막는 말이 가장 나중이면 `Ban`.
+fn last_word(posts: &[(String, bool)], repo: &str, number: i64) -> Option<Said> {
+    posts
+        .iter()
+        .find_map(|(body, usable)| match said(body, repo, number)? {
+            Said::Order if !usable => Some(Said::Doubt),
+            s => Some(s),
+        })
+}
+
+async fn decide(
+    pool: &PgPool,
+    f: &Ask<'_>,
+    owners: &[String],
+    gates: &Gates,
+    now_ms: i64,
+    a: &mut Asked,
+) -> sqlx::Result<Result<(), &'static str>> {
+    let (Some(scope), Some(number), Some(head)) =
+        (repo_scope(f.action.repo), f.action.pr, f.action.head)
+    else {
+        return Ok(Err("bad_request"));
+    };
+    let branch = match (f.head_ref, f.cross_repo) {
+        (Some(b), Some(false)) => b,
+        (_, Some(true)) => return Ok(Err("fork")),
+        _ => return Ok(Err("source_unknown")),
+    };
+    let mut tx = pool.begin().await?;
+    let mut seen = Seen::default();
+    type Row = (Option<String>, Option<String>, Option<bool>, Option<bool>);
+    let row: Option<Row> = sqlx::query_as(LEASE_SQL)
+        .bind(f.lease)
+        .bind(f.agent)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((Some(work), origins, _, _)) = row else {
+        return Ok(Err("no_work"));
+    };
+    if !recorded(&origins) {
+        return Ok(Err("unrecorded"));
+    }
+    let first = match reach(&mut tx, &work, f.agent, &mut seen).await? {
+        Ok(r) => r,
+        Err(c) => return Ok(Err(c.code())),
+    };
+    let Reach {
+        root,
+        requester,
+        owner: Some(owner),
+        mandate: Some(mandate),
+    } = first.clone()
+    else {
+        return Ok(Err("no_mandate"));
+    };
+    if owner != requester || !owners.contains(&owner) {
+        return Ok(Err("other_owner"));
+    }
+    sqlx::query(LOCK_MANDATE_SHARE)
+        .bind(&mandate)
+        .execute(&mut *tx)
+        .await?;
+    // 잠근 뒤 다시 본다 — 그 사이에 끝났거나 멈췄으면 닫는다.
+    match reach(&mut tx, &work, f.agent, &mut seen).await? {
+        Ok(r) if r == first => {}
+        Ok(_) => return Ok(Err("broken")),
+        Err(c) => return Ok(Err(c.code())),
+    }
+    if !super::mandate_line_match::still_valid(&mut tx, &mandate, now_ms).await? {
+        return Ok(Err("mandate_idle"));
+    }
+    let owner_scope = format!("{}/*", scope.split('/').next().unwrap_or_default());
+    let (revoked, other_user): (bool, bool) = sqlx::query_as(LINES_SQL)
+        .bind(&mandate)
+        .bind(&scope)
+        .bind(&owner_scope)
+        .bind(f.action.gh_user)
+        .fetch_one(&mut *tx)
+        .await?;
+    if revoked {
+        return Ok(Err("line_revoked"));
+    }
+    if other_user {
+        return Ok(Err("gh_user"));
+    }
+    if follows(&mut tx, &work, f.lease, &["ask_step"]).await? {
+        return Ok(Err("step_answer"));
+    }
+    if follows(&mut tx, &work, f.lease, &["objective_loop"]).await? {
+        let ended: bool = sqlx::query_scalar(ENDED_SQL)
+            .bind(&root)
+            .fetch_one(&mut *tx)
+            .await?;
+        if ended {
+            return Ok(Err("goal_ended"));
+        }
+    }
+    let posts: Vec<(String, bool)> = sqlx::query_as(POSTS_SQL)
+        .bind(&root)
+        .fetch_all(&mut *tx)
+        .await?;
+    let word = last_word(&posts, f.action.repo, number);
+    if word == Some(Said::Ban) {
+        return Ok(Err("told_not"));
+    }
+    a.via = match pushed(&mut tx, &root, &scope, branch, head).await? {
+        Ok(lease) => {
+            a.push_lease = Some(lease);
+            Some("pushed")
+        }
+        Err(why) if word != Some(Said::Order) => return Ok(Err(why)),
+        Err(_) => {
+            let shared: bool = sqlx::query_scalar(SHARED_SQL)
+                .bind(&root)
+                .bind(&scope)
+                .bind(branch)
+                .fetch_one(&mut *tx)
+                .await?;
+            if shared {
+                return Ok(Err("branch_shared"));
+            }
+            // 알리는 부름은 불린 쪽 자신의 일로 이었을 때만 그 일의 임대가 선다 — 그래서 출처만 본다.
+            if has(&origins, "agent_call")
+                || follows(&mut tx, &work, f.lease, &["objective_loop", "agent_call"]).await?
+            {
+                return Ok(Err("resumed"));
+            }
+            Some("named")
+        }
+    };
+    tx.commit().await?;
+    if f.private != Some(true) {
+        let last = latest(pool, &scope["repo:".len()..], number, GATE).await?;
+        // 그 사이 검토자에서 빠진 계정의 기록은 세지 않는다.
+        let last = last.filter(|l| gates.allows(GATE, &l.reviewer_id));
+        let now = Now {
+            head,
+            diff_id: "",
+            base_ref: f.base_ref.unwrap_or_default(),
+            merger: f.agent,
+            author: None,
+        };
+        match standing(last.as_ref(), now) {
+            Standing::Pass { id, .. } => a.verdict = Some(id),
+            Standing::Missing(_) => return Ok(Err("no_review")),
+        }
+    }
+    a.requester = Some(requester);
+    a.mandate = Some(mandate);
+    Ok(Ok(()))
+}
+
+/// 판정한다. 읽기만 하고, 실패도 닫힌 판정(`error`)으로 돌려준다.
+pub async fn judge(
+    pool: &PgPool,
+    f: &Ask<'_>,
+    owners: &[String],
+    gates: &Gates,
+    now_ms: i64,
+) -> Asked {
+    let mut a = Asked::default();
+    match decide(pool, f, owners, gates, now_ms, &mut a).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => a.closed = Some(why),
+        Err(e) => {
+            eprintln!("merge asked: not judged ({})", crate::db_trace::kind(&e));
+            a.closed = Some("error");
+        }
+    }
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owners_are_read_whole_or_not_at_all() {
+        let (a, b) = (
+            "11111111-2222-4333-8444-555555555555",
+            "AAAAAAAA-2222-4333-8444-555555555555",
+        );
+        assert_eq!(
+            parse_owners(Some(&format!(" {a}, {b}"))),
+            [a.to_owned(), b.to_lowercase()]
+        );
+        for bad in [None, Some(""), Some("on"), Some("*")] {
+            assert!(parse_owners(bad).is_empty(), "{bad:?}");
+        }
+        assert!(parse_owners(Some(&format!("{a},"))).is_empty());
+        assert!(parse_owners(Some(&format!("{a},x"))).is_empty());
+    }
+
+    #[test]
+    fn the_latest_word_decides() {
+        let p = |v: &[(&str, bool)]| {
+            let v: Vec<_> = v.iter().map(|(b, u)| ((*b).to_owned(), *u)).collect();
+            last_word(&v, "o/r", 7)
+        };
+        let (order, ban) = ("o/r#7 머지해", "o/r#7 머지하지 마");
+        assert_eq!(p(&[(order, true), (ban, true)]), Some(Said::Order));
+        assert_eq!(p(&[(ban, false), (order, true)]), Some(Said::Ban));
+        assert_eq!(p(&[("고마워", true), (order, true)]), Some(Said::Order));
+        assert_eq!(p(&[(order, false), (order, true)]), Some(Said::Doubt));
+        assert_eq!(p(&[("고마워", true)]), None);
+    }
+}

@@ -133,14 +133,21 @@ pub const REACH_SQL: &str = "select o.id::text from operator o \
              or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
       order by 1";
 
-/// 책임자가 `$2` 였을 때 에이전트(`$1`)의 정의를 받았을 만한 기기와, 그것이 지금 책임자의 기기인가 — [`REACH_SQL`] 은 지금 책임자의 기기만 찾는다.
+/// 책임자가 `$2`(여럿) 가운데 하나였을 때 에이전트(`$1`)의 정의를 받았을 만한 기기와, 그것이 지금 책임자의 기기인가 — [`REACH_SQL`] 은 지금 책임자의 기기만 찾는다.
 pub const FORMER_SQL: &str = "select o.id::text, \
              exists (select 1 from agent_config g where g.account_id = $1::uuid and g.owner_account_id = o.owner_account_id) \
        from operator o \
       where o.revoked_at is null \
-        and (o.owner_account_id = $2::uuid \
+        and (o.owner_account_id = any($2::uuid[]) \
              or exists (select 1 from agent_assignment s where s.agent_id = $1::uuid and s.operator_id = o.id) \
              or exists (select 1 from agent_operator_allow w where w.agent_id = $1::uuid and w.operator_id = o.id)) \
+      order by 1";
+
+/// 에이전트들(`$2`) 가운데 기기(`$1`)의 주인이 책임자가 아닌 것. 이 서버에 없는 것과 꺼진 것은 빼고 답한다.
+pub const FOREIGN_SQL: &str = "select a.id::text from account a \
+       left join agent_config g on g.account_id = a.id \
+      where a.id = any($2::uuid[]) and a.kind = 'agent' and a.disabled_at is null \
+        and not exists (select 1 from operator o where o.id = $1::uuid and o.owner_account_id = g.owner_account_id) \
       order by 1";
 
 /// 허용 표(`agent_operator_allow al`) 자리에 끼우는 하위 질의 — 칸 이름이 같다(`agent_id`·`operator_id`).
@@ -296,6 +303,24 @@ pub async fn agents_now(device: &str) -> Result<Option<Vec<String>>, sqlx::Error
         .await?;
     tx.commit().await?;
     Ok(Some(runs))
+}
+
+/// 이 가운데 기기의 주인이 책임자가 아닌 에이전트([`FOREIGN_SQL`]). 꺼져 있으면 빈 목록. 읽기에 시한이 있다.
+pub(super) async fn foreign_among(
+    device: &str,
+    agents: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    let Some(db) = POOL.get().filter(|_| !agents.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let mut tx = super::agent_disable::read_tx(db).await?;
+    let out = sqlx::query_scalar(FOREIGN_SQL)
+        .bind(device)
+        .bind(agents)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(out)
 }
 
 /// 거둘 후보([`REACH_SQL`]). 꺼져 있으면 `None`.

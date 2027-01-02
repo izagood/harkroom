@@ -1,5 +1,6 @@
 import { loopOf } from './loopWake';
 import { isAskOpen, isServerLine, readAskMeta, readFailureMeta, readReportMeta, type AgentWakeView, type MessageRow } from '@harkroom/shared';
+import { openBundleCard, resolvesFailure } from './threadState';
 import type { ThreadRead } from './threadTurns';
 import type { ThreadTurn } from './threadProgress';
 
@@ -68,6 +69,7 @@ export interface DrawerItem {
     | { kind: 'planBlocked'; count: number }
     | { kind: 'turn' }
     | { kind: 'turnUnknown' }
+    | { /** 고른 기기가 켜지기를 기다린다. */ kind: 'deviceWait' }
     | { kind: 'wake'; /** 목적 확인 줄이면 그 회차(`meta.wake.loop`). 보통 예약이면 없다. */ loop?: { round: number; max: number } }
     | { kind: 'wakeUnknown' }
     | { kind: 'work'; openChildren: number }
@@ -107,7 +109,7 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     if (fm != null && fm.code !== 'canceled') {
       failure = m;
       gateMine = (fm.code === 'account_gate' || fm.code === 'folder_trust') && myAccountId != null && fm.awaitingAccountId === myAccountId;
-    } else if (failure && (m.kind === 'progress' || m.kind === 'wake' || readReportMeta(m.meta) != null || m.authorId === failure.authorId)) {
+    } else if (failure && resolvesFailure(m, failure.authorId)) {
       failure = null;
       gateMine = false;
     }
@@ -126,6 +128,11 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
       at: m.createdAt,
       messageId: m.id,
     });
+  }
+
+  const bundle = myAccountId != null ? openBundleCard(messages) : null;
+  if (bundle) {
+    items.push({ key: `ask:${bundle.id}`, group: 'myTurn', actorId: bundle.authorId, title: titleOf(bundle), detail: { kind: 'ask', awaitingId: null }, at: bundle.createdAt, messageId: bundle.id });
   }
 
   if (failure) {
@@ -170,6 +177,11 @@ export function threadWorkItems(input: ThreadWorkInput): DrawerItem[] {
     items.push({ key: 'wakes-unknown', group: 'waiting', actorId: null, title: null, detail: { kind: 'wakeUnknown' }, at: null, messageId: null });
   } else {
     for (const w of wakes) {
+      if (w.deviceWait) {
+        // `wakeAt` 은 주인에게 묻는 날이라 싣지 않는다.
+        items.push({ key: `wake:${w.id}`, group: 'waiting', actorId: w.agentAccountId, title: null, detail: { kind: 'deviceWait' }, at: null, messageId: w.messageId });
+        continue;
+      }
       // 회차는 예약 읽기에 없다 — 그 예약의 대기 줄(받아 둔 글)에서 읽는다. 글이 없으면 보통 예약으로 그린다.
       const row = messages.find((m) => m.id === w.messageId);
       const loop = row ? loopOf(row) : null;

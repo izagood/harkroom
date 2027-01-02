@@ -76,7 +76,7 @@ fn parse(text: &str, now: u64) -> Option<i32> {
 }
 
 /// `X.app/Contents/MacOS/<실행 파일>` 의 `X.app`. 번들이 아니면 `None` — 그때 tauri 는 실행 파일을 직접 띄운다.
-fn bundle_root(exe: &Path) -> Option<PathBuf> {
+pub fn bundle_root(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let root = contents.parent()?;

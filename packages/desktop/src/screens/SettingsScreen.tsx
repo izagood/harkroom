@@ -19,6 +19,8 @@ import { AutomationsSettings } from '../components/settings/AutomationsSettings'
 import { SettingChangesSettings, useSettingChangesShown } from '../components/settings/SettingChangesSettings';
 import { SecretsSettings } from '../components/settings/SecretsSettings';
 import { UpdatesSettings } from '../components/settings/UpdatesSettings';
+import { SharedMcpLogins, useMcpLogins } from '../components/settings/McpServerLogin';
+import { unrevokedCount } from '../lib/mcpServerLogin';
 import { useCleanupWarnCount } from '../components/settings/WorkspaceCleanupSettings';
 import { getController } from '../state/controller';
 import { DEFAULT_SECTION, SETTINGS_GROUPS, navKey, navSectionOf, sectionFrom, workspaceEditable, type SectionId } from '../components/settings/sections';
@@ -56,6 +58,9 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
 }) {
   const t = useT();
   const cleanupWarn = useCleanupWarnCount();
+  const logins = useMcpLogins();
+  const unrevoked = unrevokedCount(logins.view);
+  const deviceWarns: [number, MessageKey][] = [[cleanupWarn, 'devices.tab.stuck'], [unrevoked, 'devices.removed.warn']];
   const settingChangesShown = useSettingChangesShown();
   const [skillsToConfirm, setSkillsToConfirm] = useSkillsToConfirm();
   /**
@@ -143,7 +148,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           >
             <MenuGlyph size={18} /> {t('settings.menu.title')}
           </button>
-          <MenuWarn testId="settings-menu-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm'], [cleanupWarn, 'devices.tab.stuck']]} />
+          <MenuWarn testId="settings-menu-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm'], ...deviceWarns]} />
         </div>
         {menuOpen && <div data-testid="settings-menu-scrim" className="absolute inset-0 z-20 bg-black/30 md:hidden" onClick={() => setMenuOpen(false)} />}
         <aside
@@ -188,7 +193,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
                   >
                     {t(navKey(item.id))}
                     {/* ⚠ 가 있을 때만 붙인다 — 늘 숫자를 달면 소음이 된다(시안 v3). */}
-                    {item.id === 'operators' && <MenuWarn end testId="settings-nav-cleanup-warn" counts={[[cleanupWarn, 'devices.tab.stuck']]} />}
+                    {item.id === 'operators' && <MenuWarn end testId="settings-nav-cleanup-warn" counts={deviceWarns} />}
                     {item.id === 'skills' && <MenuWarn end testId="settings-nav-skills-warn" counts={[[skillsToConfirm, 'settings.menu.skillsToConfirm']]} />}
                   </button>
                 ))}
@@ -201,6 +206,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           </div>
         </aside>
 
+        <SharedMcpLogins value={logins}>
         <main key={communityId} inert={menuOpen} className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface">
           {section === 'profile' && <ProfileSettings onSignOut={onSignOut} />}
           {section === 'notifications' && <NotificationSettings />}
@@ -235,6 +241,7 @@ export function SettingsScreen({ initialSection = DEFAULT_SECTION, targetId, onB
           {section === 'secrets' && <SecretsSettings targetId={targetId} onOpenAgent={openAgent} onOpenSection={setSection} />}
           {section === 'gallery' && <GallerySettings />}
         </main>
+        </SharedMcpLogins>
       </div>
     </div>
   );

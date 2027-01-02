@@ -10,13 +10,14 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// 러너가 실제로 부르는 실행 파일 이름(TS `HARNESS_BINARIES`). 순서도 TS 객체 순서와 같다.
-pub const HARNESS_BINARIES: [(&str, &str); 6] = [
+pub const HARNESS_BINARIES: [(&str, &str); 7] = [
     ("claude-code", "claude"),
     ("codex", "codex"),
     ("opencode", "opencode"),
     ("kilo", "kilo"),
     ("pi", "pi"),
     ("omp", "omp"),
+    ("grok", "grok"),
 ];
 
 /// TS shared `harnessFallbackBinDirs` — PATH 밖에 설치되는 자리(홈 기준).
@@ -26,6 +27,7 @@ pub fn fallback_bin_dir(harness: &str) -> Option<&'static str> {
         "kilo" => Some(".kilo/bin"),
         "pi" => Some(".pi/agent/bin"),
         "omp" => Some(".local/bin"),
+        "grok" => Some(".grok/bin"),
         _ => None,
     }
 }
@@ -51,6 +53,7 @@ fn credential_file(harness: &str, env: &dyn Fn(&str) -> Option<String>, home: &P
         "pi" => {
             env_or(env, "PI_CODING_AGENT_DIR", home.join(".pi").join("agent")).join("auth.json")
         }
+        "grok" => env_or(env, "GROK_HOME", home.join(".grok")).join("auth.json"),
         // TS 와 같이 omp 도 PI_CODING_AGENT_DIR 를 본다(기본 `~/.omp/agent`).
         _ => env_or(env, "PI_CODING_AGENT_DIR", home.join(".omp").join("agent")).join("models.yml"),
     }
@@ -83,6 +86,9 @@ pub fn detect_harnesses(
         let mut installed = bin_in(&dirs, bin, exists);
         if !installed && let Some(rel) = fallback_bin_dir(harness) {
             installed = bin_in(&[home.join(rel)], bin, exists);
+        }
+        if !installed && harness == "grok" {
+            installed = bin_in(&[home.join(harkroom_accounts::GROK_BIN_DIR)], bin, exists);
         }
         let cred = credential_file(harness, env, home);
         let logged_in = if harness == "pi" {
@@ -154,7 +160,7 @@ mod tests {
     #[test]
     fn nothing_without_path_or_files() {
         let v = run(None, &[], &[]);
-        assert_eq!(v.as_object().unwrap().len(), 6);
+        assert_eq!(v.as_object().unwrap().len(), HARNESS_BINARIES.len());
         for (h, _) in HARNESS_BINARIES {
             assert_eq!(v[h], json!({"installed": false, "loggedIn": false}), "{h}");
         }
@@ -188,6 +194,9 @@ mod tests {
         assert_eq!(v["kilo"], json!({"installed": true, "loggedIn": false}));
         assert_eq!(v["pi"], json!({"installed": false, "loggedIn": true}));
         assert_eq!(v["omp"], json!({"installed": true, "loggedIn": true}));
+        // 하크룸이 전용 폴더에 받은 grok 도 설치된 것이다.
+        let v = run(None, &[], &["/h/.harkroom-agent/tools/grok/bin/grok"]);
+        assert_eq!(v["grok"]["installed"], json!(true));
     }
 
     #[test]

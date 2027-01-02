@@ -2,7 +2,7 @@ import type { FaceState } from './faceState';
 
 /**
  * 팀 카드의 얼굴 줄이 차지하는 **칸 수 — `+N` 칸까지 포함한다**
- * (`docs/desktop-agent-cards.html` 4단계: *"얼굴 넷까지 겹쳐 세우고 나머지는 `+N`"*).
+ * (에이전트 카드 개편 4단계: *"얼굴 넷까지 겹쳐 세우고 나머지는 `+N`"*).
  *
  * 앞 판은 얼굴 넷을 세우고 그 뒤에 `+N` 을 **다섯째 칸**으로 붙였다. 그리고 얼굴 크기가
  * `h-11` 이라 `--spacing`(×1.111)을 따라 49px 로 커졌다 — 고정 164px 카드(안쪽 ≈135px)에
@@ -39,7 +39,7 @@ export function splitTeamFaces<T>(ordered: T[], total = ordered.length): { shown
 }
 
 /**
- * **겹치는 순서 — 고장난 것부터**(`docs/desktop-agent-cards.html` 4단계).
+ * **겹치는 순서 — 고장난 것부터**(에이전트 카드 개편 4단계).
  *
  * 문서가 이 순서에 값을 매긴 문장이 그대로 이 함수의 존재 이유다:
  *

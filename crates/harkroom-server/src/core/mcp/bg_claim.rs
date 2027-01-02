@@ -342,6 +342,10 @@ pub async fn claim_with(
     owner_only: bool,
 ) -> Option<String> {
     use super::respond::text_result;
+    // 정해 둔 기기가 따로 있으면 이 기기는 집지 않는다([`crate::core::device_pick`]) — 일감은 그 기기를 기다린다.
+    if !crate::core::device_pick::round_here(read, me, operator).await {
+        return Some(text_result("{\"job\":null,\"reason\":\"none\"}"));
+    }
     let windowed = background && in_window(now_ms);
     let mut tx = write.begin().await.ok()?;
     sqlx::query(CLAIMER_SQL)

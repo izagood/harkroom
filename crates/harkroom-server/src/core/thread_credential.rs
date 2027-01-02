@@ -58,7 +58,7 @@ pub const THREAD_CREDENTIAL_PRIVILEGES: &[(&str, &str)] = &[
     ("audit_log", "INSERT"),
 ];
 
-/// X3b(자격 설계 최종판 §3 X3 줄) — 고른 자격이 그 에이전트 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인지와
+/// X3b — 고른 자격이 그 에이전트 허용 줄의 **1단계 밖**(가장 앞 tier 보다 뒤)인지와
 /// 에이전트 주인(`agent_config.owner_account_id` — 허용 줄 `added_by` 와 같은 주인 칸, `cred_tier` 의 allowed 판정이 쓰는 칸).
 /// 줄이 없으면 행 없음(앞의 [`super::agent_exec_credential::PICK_ALLOWED_SQL`] 이 이미 403 으로 막았다). `$1` 에이전트 · `$2` 자격 줄.
 pub const TIER_OWNER_SQL: &str = "select x.tier > (select min(y.tier) from agent_exec_credential y where y.agent_id = x.agent_id), \

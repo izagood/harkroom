@@ -56,7 +56,7 @@ use serde_json::{json, Value};
 
 /// 앱 ↔ 오퍼레이터 연결 하나. 유닉스는 유닉스 소켓, Windows 는 named pipe(`harkroom_os::ipc::Stream`) —
 /// 둘 다 `Read`·`Write`·`try_clone`·`set_read_timeout` 을 같은 꼴로 준다. Windows 쪽은 접속할 때 서버가
-/// 나(같은 사용자·medium 이상 무결성)인지를 hello 전에 확인한다(설계: internal#8 §2).
+/// 나(같은 사용자·medium 이상 무결성)인지를 hello 전에 확인한다.
 #[cfg(unix)]
 type OperatorStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
@@ -334,7 +334,7 @@ pub fn dev_partition_name(source: &str) -> String {
 /// 붙기를 막고(제 일을 했다) 우리 daemon 은 `EXIT_OCCUPIED`(10)로 물러나 — **붙지도
 /// 띄우지도 못하는 교착**이 됐다(`ensure_at`·`same_entry_path` 주석).
 ///
-/// 그 자리에서 두 앱은 **바이너리로 구별할 수 없다**: `docs/roadmap.md` 의 결정대로 설치본도
+/// 그 자리에서 두 앱은 **바이너리로 구별할 수 없다**: 개인용 설치본도
 /// 같은 `tauri build` 산출물을 `/Applications` 에 복사한 것이라 identifier·프로파일·서명이
 /// 전부 같다. 다른 것은 **놓인 자리** 하나뿐이고, 그래서 그것으로 판정한다.
 ///
@@ -2606,11 +2606,11 @@ impl DaemonConnection {
         self.request(ty, body)
     }
 
-    // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────
+    // ── 오퍼레이터 로컬 설정 ─────────────────────────
     //
     // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 오퍼레이터의 `operator.json` 이고 그 writer 는
     // 오퍼레이터 하나다. 앱은 소켓으로 넣고 뺄 뿐이다 — 계정 풀과 같은 규율.
-    /// 등록(스펙 §3): 앱이 발급한 코드를 넘기면 오퍼레이터가 claim 하고 곧바로 붙는다.
+    /// 등록: 앱이 발급한 코드를 넘기면 오퍼레이터가 claim 하고 곧바로 붙는다.
     pub fn operator_register(&self, base_url: &str, code: &str, name: Option<&str>) -> Result<Value, String> {
         self.request(
             "operatorRegister",
@@ -2659,7 +2659,7 @@ impl DaemonConnection {
         )
     }
 
-    // 이 머신의 MCP 정의(스펙 2026-09-20 §6) — `mcp-servers.json` 의 writer 도 오퍼레이터다.
+    // 이 머신의 MCP 정의 — `mcp-servers.json` 의 writer 도 오퍼레이터다.
     // 목록은 env·headers 의 값을 싣지 않는다(키만). 정의는 웹뷰가 준 JSON 을 그대로 넘기고
     // 검사는 오퍼레이터(`readOperatorMcpSetPayload`)가 한다.
     pub fn operator_mcp_list(&self) -> Result<Value, String> {
@@ -4069,6 +4069,9 @@ const HARNESS_ACCOUNT_VERBS: &[(&str, &str)] = &[
     ("Move", "accountsMove"),
     ("Remove", "accountsRemove"),
     ("PoolRemove", "accountsPoolRemove"),
+    ("Usage", "accountsUsage"),
+    ("Install", "accountsInstall"),
+    ("InstallStatus", "accountsInstallStatus"),
 ];
 
 /// 동사·하네스 이름을 재고 소켓 요청(이름, 몸통)을 만든다. 몸통은 객체여야 하고 `harness` 는 여기서 덮어쓴다.
@@ -4117,6 +4120,12 @@ mod harness_account_request_tests {
                 .unwrap();
         assert_eq!(ty, "accountsMove");
         assert_eq!(body["harness"], "codex", "harness 는 인자 값으로 덮는다");
+        assert_eq!(harness_account_request("Install", "grok", None).unwrap(), ("accountsInstall", json!({ "harness": "grok" })));
+        assert_eq!(harness_account_request("InstallStatus", "grok", None).unwrap().0, "accountsInstallStatus");
+        assert_eq!(
+            harness_account_request("Usage", "grok", Some(json!({ "force": true }))).unwrap(),
+            ("accountsUsage", json!({ "force": true, "harness": "grok" }))
+        );
         assert!(harness_account_request("Activate", "codex", None).is_err());
         assert!(harness_account_request("List", "../x", None).is_err());
         assert!(harness_account_request("List", "Codex", None).is_err());

@@ -333,6 +333,7 @@ fn full_prompt(base: &Value, input: &Value) -> String {
             delegatable: &delegatable,
         }),
         secret_create: flag(input, "secretCreate"),
+        mcp_left_out: &[],
         lane_model: input.get("laneModel").and_then(Value::as_str),
         read_only: flag(input, "readOnly"),
     })
@@ -386,6 +387,7 @@ fn lane_model_and_budget_lines_follow_input() {
         permissions: None,
         api: None,
         secret_create: false,
+        mcp_left_out: &[],
         lane_model: Some(""),
         read_only: false,
     };
@@ -399,4 +401,8 @@ fn lane_model_and_budget_lines_follow_input() {
     assert!(s.contains("이 턴의 모델 ID 는 `m-1` 이다"));
     assert!(s.contains("이 턴의 예산은 1분이다."));
     assert!(s.contains(&format!("답변은 {BODY_LIMIT}자를")));
+    assert!(!s.contains("이 턴에는 MCP 서버"));
+    let gone = ["a".to_string(), "b".to_string()];
+    o.mcp_left_out = &gone;
+    assert!(build_system_prompt(&o).contains("**이 턴에는 MCP 서버 `a`·`b` 이(가) 없다.**"));
 }

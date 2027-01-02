@@ -8,7 +8,7 @@ export type FaceState = 'ok' | 'stopped' | 'failed' | 'unknown' | 'retiring';
 
 /**
  * **종료 요청 중** — `stopRequestedAt` 은 있고 `stopAckedAt` 은 없는 동안이다
- * (`docs/desktop-agent-cards.pdf` 2쪽 「종료 요청 중은 따로 말한다」: *"도는 것도 멈춘
+ * (에이전트 카드 시안 「종료 요청 중은 따로 말한다」: *"도는 것도 멈춘
  * 것도 아니다"*).
  *
  * ## 왜 `FaceState` 유니온에 넣지 않았나 — **사이드바가 이 값을 받을 수 없다**
@@ -52,7 +52,7 @@ export function isStopping(agent: {
 }
 
 /**
- * ## 이 함수가 컴포넌트가 아니라 여기 있는 이유 (`docs/desktop-rail.html` 2단계)
+ * ## 이 함수가 컴포넌트가 아니라 여기 있는 이유 (레일 개편 2단계)
  *
  * 문서 2단계가 DM 목록과 에이전트 목록을 한 목록으로 합치면서 *"상태 표현은 아바타 규칙을
  * 그대로 쓴다(「나머지 여덟 곳」 B1)"* 고 못 박았다. 그래서 **DM 줄도 이 판정을 쓴다** —

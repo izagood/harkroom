@@ -146,6 +146,8 @@ const GUARD_ARGS: &[&str] = &[
     "-c",
     "protocol.https.allow=always",
 ];
+/// 로컬만 읽는 호출에 더 주는 env — 어떤 접속도 하지 않는다. `ls-remote`·`push` 에는 주지 않는다.
+const NO_PROTOCOL: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "none");
 /// 부분 복제가 남기는 키(값은 받는 방식일 뿐이고, 더 받기는 `GIT_NO_LAZY_FETCH` 로 끈다).
 const PROMISOR_KEY: &str = "remote.origin.promisor";
 const PARTIAL_FILTER_KEY: &str = "remote.origin.partialclonefilter";
@@ -253,7 +255,8 @@ fn cred_args() -> Vec<String> {
 /// 판정·실행 전부(링크·git 은 손잡이로). (출력 한 줄, 종료 코드).
 pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String, i32) {
     // ⓪ 저장소 설정 — 허용 목록 밖의 키(훅 경로·URL 바꾸기·프록시·자격·fsmonitor 등)가 있으면 아무것도 돌리지 않는다.
-    let cfg = raw_git(&s(&["config", "--list", "--show-scope", "-z"]), &[]);
+    let offline = [(NO_PROTOCOL.0.to_string(), NO_PROTOCOL.1.to_string())];
+    let cfg = raw_git(&s(&["config", "--list", "--show-scope", "-z"]), &offline);
     if cfg.code != 0 {
         return err(
             "unsafe_repo_config",
@@ -277,7 +280,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
         raw_git(&full, env)
     };
     // ① origin 이 그 저장소인가.
-    let origin = git(&s(&["remote", "get-url", "origin"]), &[]);
+    let origin = git(&s(&["remote", "get-url", "origin"]), &offline);
     if origin.code != 0 {
         return err(
             "not_a_repo",
@@ -298,7 +301,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
             .into_iter()
             .chain([format!("refs/heads/{}", a.branch)])
             .collect::<Vec<_>>(),
-        &[],
+        &offline,
     );
     if local.code != 0 {
         return err(
@@ -391,7 +394,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
             .into_iter()
             .chain([format!("refs/heads/{}", a.branch)])
             .collect::<Vec<_>>(),
-        &[],
+        &offline,
     );
     if head.code == 0 {
         m.insert("head".into(), json!(head.stdout.trim()));
@@ -403,12 +406,13 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
     out(true, 0, m)
 }
 
-/// 올린 것이 있으면 오퍼레이터에 알려 이 턴의 일과 잇는다(`git.pushed`). push 결과는 바꾸지 않고 `workRecorded` 만 더한다.
+/// 올렸거나 원격이 이미 그 head 면 오퍼레이터에 알려 이 턴의 일과 잇는다(`git.pushed`) — 앞선 보고가 실패했으면 같은 명령으로 다시 적는다.
+/// 누가 언제 올렸는지는 서버가 GitHub 의 시각으로 가린다. push 결과는 바꾸지 않고 `workRecorded` 만 더한다.
 pub fn report_pushed(done: (String, i32), report: AskCred<'_>) -> (String, i32) {
     let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(&done.0) else {
         return done;
     };
-    let pushed = m.get("pushed") == Some(&Value::Bool(true)) && !m.contains_key("upToDate");
+    let pushed = m.get("pushed") == Some(&Value::Bool(true));
     let (true, Some(head)) = (pushed, m.get("head").cloned()) else {
         return done;
     };
@@ -569,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_push_is_reported_and_the_result_stays() {
+    fn a_push_is_reported_and_the_result_stays() {
         let sent = RefCell::new(Vec::new());
         let reply = |ok: bool| {
             let sent = &sent;
@@ -593,16 +597,17 @@ mod tests {
             sent.borrow()[0],
             json!({"repo": "o/r", "branch": "b", "head": "h"})
         );
-        sent.borrow_mut().clear();
         let mut same = done.clone();
         same["upToDate"] = json!(true);
-        for (v, code) in [
-            (same, 0),
-            (json!({"pushed": false, "exit": 1, "error": {}}), 1),
-        ] {
-            let before = (v.to_string(), code);
-            assert_eq!(report_pushed(before.clone(), &reply(true)), before);
-        }
+        let (o, _) = report_pushed((same.to_string(), 0), &reply(true));
+        assert!(o.contains("\"workRecorded\":true") && o.contains("\"upToDate\":true"));
+        assert_eq!(sent.borrow().len(), 3);
+        sent.borrow_mut().clear();
+        let before = (
+            json!({"pushed": false, "exit": 1, "error": {}}).to_string(),
+            1,
+        );
+        assert_eq!(report_pushed(before.clone(), &reply(true)), before);
         assert!(sent.borrow().is_empty());
     }
 
@@ -725,6 +730,20 @@ mod tests {
         );
         assert!(!out.to_string().contains(TOKEN));
         assert!(args.contains(&"--no-verify".to_string()));
+    }
+
+    #[test]
+    fn only_the_two_remote_calls_may_connect() {
+        let w = World::new();
+        assert_eq!(w.run("feat/x").1, 0);
+        let calls = w.calls.borrow();
+        let remote = |a: &[String]| a.iter().any(|x| x == "ls-remote" || x == "push");
+        assert_eq!(calls.iter().filter(|(a, _)| remote(a)).count(), 2);
+        assert!(calls.len() > 2);
+        for (args, env) in calls.iter() {
+            let shut = env.contains(&(NO_PROTOCOL.0.into(), NO_PROTOCOL.1.into()));
+            assert_eq!(shut, !remote(args), "{args:?}");
+        }
     }
 
     #[test]

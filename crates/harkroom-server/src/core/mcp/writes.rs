@@ -83,6 +83,13 @@ pub const SERVED: &[&str] = &[
     // 설정 읽기·바꾸기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
     "settings.get",
     "settings.change",
+    // 자기 다음 턴의 연결 지정 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::turn_credential::NAME,
+    super::device_list::NAME,
+    // 스위치를 바꾸는 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::switch_change::NAME,
+    // 하네스 통과 기록 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::harness_pass_ask::NAME,
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -283,7 +290,8 @@ pub async fn answer(
             .is_some_and(|v| v.as_f64() != Some(0.0));
         let leasing = args.get("lease").is_some();
         // 접기·수령 풀이 있으면 빈 즉답 폴도 여기서 — `tools::answer` 는 쓰지 않는다.
-        if versioned || waiting || leasing || writes.inbox_poll_write.is_some() {
+        let by_device = crate::core::device_pick::mode(&me.id).is_some();
+        if versioned || waiting || leasing || by_device || writes.inbox_poll_write.is_some() {
             let write = match (versioned, writes.runner_version.as_ref()) {
                 (false, _) => None,
                 (true, Some(w)) => Some(w),
@@ -301,7 +309,8 @@ pub async fn answer(
             };
             let fold = writes.inbox_poll_write.as_ref();
             return Some(
-                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args).await,
+                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args, operator)
+                    .await,
             );
         }
     }
@@ -785,10 +794,10 @@ mod tests {
         for n in SERVED {
             let s = super::super::find(n).expect(n);
             // `thread.note`·`thread.plan` 은 인자에 따라 읽기·쓰기가 갈리는 도구(Access 표의 ReadSide)다.
-            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을, `settings.get` 은 글 쓰기 풀을 쓰므로 이 목록에 있다.
+            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을, `settings.get`·`device.list` 는 글 쓰기 풀을 쓰므로 이 목록에 있다.
             let want = if *n == "thread.note" || *n == "thread.plan" || *n == "thread.decision" {
                 super::super::Access::ReadSide
-            } else if *n == "turn.context" || *n == "settings.get" {
+            } else if matches!(*n, "turn.context" | "settings.get" | "device.list") {
                 super::super::Access::Read
             } else {
                 super::super::Access::Write

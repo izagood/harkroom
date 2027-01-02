@@ -231,9 +231,6 @@ const CONSUME_SQL: &str = "update mandate_line set used_count = used_count + 1 \
 
 const AGENT_OWNER_SQL: &str =
     "select owner_account_id::text from agent_config where account_id = $1::uuid";
-/// 지금 턴을 시킨 사람 — `$1` 임대, `$2` 그 임대의 에이전트. 비면 모름이다.
-const LEASE_ASKER_SQL: &str = "select principal_account_id::text from secret_turn_lease \
-      where id = $1::uuid and agent_id = $2::uuid";
 const MANDATE_ROW_SQL: &str = "select owner_account_id::text, coalesce(delegator_account_id, owner_account_id)::text, channel_id::text \
        from mandate where id = $1::uuid";
 /// TS `listMandateLines` 의 상시 줄 문장(merge 판정이라 `repo.merge` 만 쓴다 — `tool.allow` 줄은 cap 이 달라 어차피 맞지 않는다).
@@ -513,13 +510,13 @@ async fn candidate_lines(
     // 가를 준비가 끝나지 않았으면 펼치지 않는다.
     let key = super::grant_key::gate(agent);
     let keyed = key == Gate::Open;
-    let merge_asker = if keyed {
+    let mut asker = if keyed {
         super::grant_key::merge_asker(&mut *conn, lease, agent).await?
     } else {
         None
     };
     if keyed {
-        if merge_asker.as_deref() == Some(delegator.as_str()) {
+        if asker.as_deref() == Some(delegator.as_str()) {
             let grants: Vec<StandingRow> = sqlx::query_as(STANDING_OF_ASKER_SQL)
                 .bind(&m_owner)
                 .bind(&now_txt)
@@ -561,17 +558,10 @@ async fn candidate_lines(
         })
         .collect();
     // C-3: 소유자가 아닌 사람이 준 저장된 줄은 그 사람이 지금도 이 위임장 채널에서 정할 수 있을 때만.
-    let asker: Option<String> =
-        if stage == Gate::Open && lines.iter().any(|l| l.granted_by != owner) {
-            sqlx::query_scalar::<_, Option<String>>(LEASE_ASKER_SQL)
-                .bind(lease)
-                .bind(agent)
-                .fetch_optional(&mut *conn)
-                .await?
-                .flatten()
-        } else {
-            None
-        };
+    // 시킨 사람은 7일 허가와 같은 값이다.
+    if !keyed && stage == Gate::Open && lines.iter().any(|l| l.granted_by != owner) {
+        asker = super::grant_key::merge_asker(&mut *conn, lease, agent).await?;
+    }
     let mut still: std::collections::HashMap<(String, bool), bool> =
         std::collections::HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
@@ -591,11 +581,7 @@ async fn candidate_lines(
                     Some(&channel),
                     super::decide_stage::Need::card(
                         super::decide_stage::STANDING,
-                        if keyed && l.read_only {
-                            merge_asker.as_deref()
-                        } else {
-                            asker.as_deref()
-                        },
+                        asker.as_deref(),
                     ),
                 )
                 .await?

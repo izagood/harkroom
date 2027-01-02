@@ -144,4 +144,63 @@ describe('스레드 옆 칸', () => {
     expect(isShown()).toBe(true);
     expect(document.activeElement).toBe(document.body);
   });
+
+  describe('세로 선을 끌어 폭을 바꾼다', () => {
+    const sep = () => screen.getByRole('separator');
+    const width = () => screen.getByTestId('thread-side').style.width;
+    const drag = (from: number, to: number) => {
+      fireEvent.mouseDown(sep(), { clientX: from });
+      fireEvent.mouseMove(document, { clientX: to });
+      fireEvent.mouseUp(document);
+    };
+
+    it.each(['plan', 'terminal', 'preview'])('%s 탭에서 끌리고, 손을 떼면 멈춘다', (which) => {
+      render(<Pane latest={page} />);
+      fireEvent.click(tab(which));
+      expect(selected()).toBe(which);
+      expect(width()).toBe('380px');
+      // 한 번 누른 채 여러 번 움직여도 끊기지 않는다.
+      fireEvent.mouseDown(sep(), { clientX: 800 });
+      fireEvent.mouseMove(document, { clientX: 760 });
+      fireEvent.mouseMove(document, { clientX: 700 });
+      expect(width()).toBe('480px');
+      fireEvent.mouseUp(document);
+      fireEvent.mouseMove(document, { clientX: 600 });
+      expect(width()).toBe('480px');
+      expect(document.body.dataset.paneDragging).toBeUndefined();
+    });
+
+    it('탭을 바꾸거나 다시 열어도 끈 폭 그대로다', () => {
+      const first = render(<Pane latest={page} />);
+      drag(800, 700);
+      fireEvent.click(tab('preview'));
+      expect(width()).toBe('480px');
+      first.unmount();
+      render(<Pane />);
+      expect(width()).toBe('480px');
+    });
+
+    it('최소 폭 아래로 줄지 않고, 대화에 최소 폭을 남긴다', () => {
+      render(<Pane width={1200} />);
+      drag(800, 4000);
+      expect(width()).toBe('320px');
+      drag(800, -4000);
+      expect(width()).toBe('800px');
+    });
+
+    it('저장한 폭보다 자리가 좁으면 줄어서 서고, 거기서 바로 끌린다', () => {
+      localStorage.setItem('harkroom.threadSideWidth', '900');
+      render(<Pane width={1000} />);
+      expect(width()).toBe('600px');
+      drag(400, 410);
+      expect(width()).toBe('590px');
+    });
+
+    it('대화를 덮을 때는 나눌 선이 없어 손잡이도 없다', () => {
+      render(<Pane width={780} />);
+      fireEvent.click(screen.getByTestId('plan-button'));
+      expect(isShown()).toBe(true);
+      expect(screen.queryByRole('separator')).toBeNull();
+    });
+  });
 });

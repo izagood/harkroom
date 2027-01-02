@@ -76,7 +76,11 @@ bool askTakesText(Map<String, Object?> meta) =>
     !meta.containsKey('permissionRequest') &&
     !meta.containsKey('permissionMirror') &&
     !meta.containsKey('mergeDenial') &&
-    !meta.containsKey('chainBackstop');
+    !meta.containsKey('chainBackstop') &&
+    !meta.containsKey('deviceWaitCard');
+
+/// 고르지 않고 닫을 수 있는 카드인가(shared `askClosable`) — 꺼진 기기를 기다리는 일의 물음은 서버가 닫기를 받지 않는다.
+bool askClosable(Map<String, Object?> meta) => !meta.containsKey('deviceWaitCard');
 
 /// 이 카드를 **보류**(「지금은 안 고름」, `ask-close` `reason: held`)할 수 있는가 — 서버 `may_hold` 와 같은 판정이다.
 /// 사람 아무나에게 간 보통 선택 카드뿐이다: 권한·머지 거절·사슬 카드, 멈춤 카드(`loopStall`)·막힘 카드(`stuckCard`), 특정 계정에게 간 카드

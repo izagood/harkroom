@@ -458,11 +458,12 @@ class _WakeRow extends StatelessWidget {
     final name = _nameOf(context.app, wake.agentAccountId);
     final (text, real) = title;
     final at = wake.wakeAt;
-    final time = at == null
+    // 꺼진 기기를 기다리는 줄의 시각은 시작하는 때가 아니다 — 글로 적는다.
+    final time = at == null && !wake.deviceWait
         ? null
-        : Text(when(at, now, t),
+        : Text(wake.deviceWait ? t.deviceWaitShort : when(at!, now, t),
             style: TextStyle(fontSize: 13, color: k.fgMuted, fontFeatures: const [FontFeature.tabularFigures()]));
-    final large = _largeText(context);
+    final large = _largeText(context) || wake.deviceWait;
     return _TapRow(
       onTap: onTap,
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

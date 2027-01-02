@@ -71,12 +71,16 @@ const OPEN_IN_THREAD_SQL: &str = concat!(
 );
 
 /// TS `ownsOpenPermissionCardInThread`.
-const OWNS_PERMISSION_IN_THREAD_SQL: &str = "select exists(select 1 from permission_request p \
+const OWNS_PERMISSION_IN_THREAD_SQL: &str = concat!(
+    "select exists(select 1 from permission_request p \
        join message m on m.id = p.card_message_id and m.deleted_at is null \
        join agent_config c on c.account_id = p.agent_id \
       where m.channel_id = $1::uuid and (m.id = $2::uuid or m.thread_root_id = $2::uuid) and m.seq < $3 \
         and c.owner_account_id = $4::uuid and p.status = 'pending' and p.expires_at > now() \
-        and p.kind not in ('secret', 'api', 'setting'))";
+        and p.kind not in ",
+    crate::owner_card_kinds!(),
+    ")"
+);
 
 fn js_truthy(v: Option<&Value>) -> bool {
     match v {

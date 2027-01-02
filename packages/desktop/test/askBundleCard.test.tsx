@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import type { AskBundleItem, MessageRow } from '@harkroom/shared';
+import { HARKROOM_A2UI_CATALOG_ID } from '@harkroom/shared/a2ui';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
 import { setController, type Controller } from '../src/state/controller';
@@ -76,9 +77,12 @@ describe('AskBundleCard', () => {
     useAppStore.getState().set({ me: acc('u-other', 'carol') });
     const card = { upTo: 'once', options: ['approve_once', 'deny'], why: 'stage', stage: 2 };
     decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: ME, card });
-    roots = { r1: permRoot('r1') };
+    roots = { r1: permRoot('r1', { alsoThreads: ['t2', 't3'] }) };
     render(<MessageItem message={bundleMessage([item('r1', { options: [] })])} />);
     expect((await screen.findByTestId('card-no-week')).textContent).toContain('여기서 허락할 수 없다');
+    // 7일 버튼이 없는 사람에게는 거절의 범위만 적는다.
+    expect(screen.getByTestId('reach-deny')).toBeTruthy();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
     expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
     expect(screen.getByTestId('ask-option-deny')).toBeTruthy();
     cleanup();
@@ -120,6 +124,31 @@ describe('AskBundleCard', () => {
     expect(answerBundleItem).toHaveBeenCalledWith('m-bundle', 'c-task', 'r1', 'approve_new_mandate');
     fireEvent.click(screen.getByTestId('ask-bundle-original-r1'));
     expect(openMessage).toHaveBeenCalledWith('r1');
+  });
+
+  it('권한 줄: 같은 요청을 기다리는 스레드가 더 있으면 7일 허락과 거절이 몇 곳에 적용되는지 적는다', async () => {
+    newServer();
+    roots = { r1: permRoot('r1', { alsoThreads: ['t2', 't3'] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('ask-option-deny');
+    expect(screen.getByTestId('reach-deny').textContent).toBe('거절: 스레드 3곳에 모두 적용된다');
+    expect(screen.getByTestId('reach-wide').textContent).toBe('최대 7일 허락: 스레드 3곳에 모두 적용된다');
+    expect(screen.getByTestId('reach-wide').nextElementSibling).toBe(screen.getByTestId('reach-deny'));
+    expect(screen.queryByTestId('also-threads')).toBeNull();
+    // 혼자 기다리는 카드와, 거절할 수 없는 사람에게는 없다.
+    cleanup();
+    roots = { r1: permRoot('r1', { requestId: 'q2', alsoThreads: [] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('ask-option-approve_new_mandate');
+    expect(screen.queryByTestId('reach-deny')).toBeNull();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
+    cleanup();
+    decideCheck.mockResolvedValue({ viewerCanDecide: false, asOwner: false, decideScope: 'owner', ownerAccountId: SEC });
+    roots = { r1: permRoot('r1', { requestId: 'q3', ownerAccountId: SEC, alsoThreads: ['t2'] }) };
+    render(<MessageItem message={bundleMessage([item('r1', { link: true })])} />);
+    await screen.findByTestId('mandate-owner-only');
+    expect(screen.queryByTestId('reach-deny')).toBeNull();
+    expect(screen.queryByTestId('reach-wide')).toBeNull();
   });
 
   it('권한 줄: 결정권이 없으면 버튼·링크 없이 기다리는 줄만 선다', async () => {
@@ -390,5 +419,42 @@ describe('AskBundleCard', () => {
     await waitFor(() => expect(screen.getByTestId('ask-bundle-row-r1').dataset.state).toBe('open'));
     expect((screen.getByTestId('ask-bundle-option-r1-a') as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByTestId('ask-bundle-accept')).toBeNull();
+  });
+
+  describe('서버가 카드 그림을 실어 준 묶음', () => {
+    const drawn = (items: AskBundleItem[]): MessageRow => ({
+      ...bundleMessage(items),
+      uiOrigin: 'server_choice',
+      cardUi: [
+        { version: '1.0', createSurface: { surfaceId: 'card', catalogId: HARKROOM_A2UI_CATALOG_ID } },
+        { version: '1.0', updateComponents: { surfaceId: 'card', components: [
+          { id: 'root', component: 'Column', children: items.map((_, i) => `item-${i}`) },
+          ...items.map((_, i) => ({ id: `item-${i}`, component: 'BundleRow', item: i })),
+        ] } },
+      ],
+    } as unknown as MessageRow);
+
+    it('허락 줄이 있으면 줄마다 대상·단추·까닭을 그리고, 권한이 열리지 않는다고 적지 않는다', async () => {
+      newServer();
+      useAppStore.getState().set({ me: acc('u-other', 'carol') });
+      decideCheck.mockResolvedValue({ viewerCanDecide: true, asOwner: false, decideScope: 'list', ownerAccountId: ME, card: { upTo: 'once', options: ['approve_once', 'deny'], why: 'stage', stage: 2 } });
+      roots = { r1: permRoot('r1'), r2: root('r2') };
+      render(<MessageItem message={drawn([item('r1', { link: true }), item('r2')])} />);
+      expect((await screen.findByTestId('card-no-week')).textContent).toContain('여기서 허락할 수 없다');
+      expect(screen.getByTestId('mandate-line-scope').textContent).toBe('Bash(kubectl logs:*)');
+      expect(screen.queryByTestId('ask-option-approve_new_mandate')).toBeNull();
+      expect(screen.getByTestId('ask-option-deny')).toBeTruthy();
+      expect(screen.getByTestId('ask-bundle-option-r2-a')).toBeTruthy();
+      expect(screen.getByTestId('ask-bundle-head').textContent).toBe('정할 것 2/2 남음');
+      expect(screen.queryByTestId('card-bundle-row')).toBeNull();
+      expect(screen.queryByTestId('card-caption')).toBeNull();
+    });
+
+    it('선택 줄만 있으면 서버 그림 그대로다', () => {
+      roots = { r1: root('r1') };
+      render(<MessageItem message={drawn([item('r1')])} />);
+      expect(screen.getByTestId('card-bundle-row')).toBeTruthy();
+      expect(screen.queryByTestId('ask-bundle')).toBeNull();
+    });
   });
 });

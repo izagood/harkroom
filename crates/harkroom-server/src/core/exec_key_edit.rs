@@ -454,6 +454,8 @@ pub async fn edit_route(
         Ok(v) => v,
         Err(e) => return fail(e.into()),
     };
+    // 고치기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
     let value = value.as_ref().map(|v| -> &[u8] { v });
     match edit(&st, &me, &auth, &credential_id, &input, value).await {
         Ok(done) => {
@@ -474,6 +476,9 @@ pub async fn edit_route(
         }
         Err(e) => fail(e),
     }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed).into()))
 }
 
 pub fn routes(

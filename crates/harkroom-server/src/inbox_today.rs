@@ -144,11 +144,14 @@ pub const BLOCKED_STALE_AFTER: &str = crate::loops::permission_expire::ASK_STALE
 /// 열린 것의 재료 — `$1` 계정(uuid), `$2` 사람인가. `counts` 면 진행·대기 스레드 수를 세는 줄까지 낸다.
 ///
 /// 계정의 인박스를 `message` 와 **통째로 잇지 않는다**(글이 쌓일수록 느려지고, 앱이 30초마다 부른다). 필요한 것만 짚는다:
-/// - `recent`: 물음·실패 글은 어차피 [`BLOCKED_STALE_AFTER`]·`ASK_STALE_AFTER` 안의 것만 목록에 선다. 인박스 줄은 글이 선 뒤에
-///   생기므로(`created_at` 은 둘 다 넣을 때의 `now()`) 인박스 시각으로 먼저 거르고, 하루를 더 봐 긴 트랜잭션의 어긋남을 덮는다.
-///   마지막 판정은 여전히 글의 `created_at` 이다.
+/// - `r`: 물음·실패 글은 어차피 [`BLOCKED_STALE_AFTER`]·`ASK_STALE_AFTER` 안의 것만 목록에 선다. 그래서 인박스가 아니라 **그 두 kind 만 담은
+///   부분 색인**(`message_ask_failure_created_idx`)에서 나이로 출발하고, 내 인박스에 든 글인지는 뒤에 본다 — 인박스에서 출발하면 최근 글을
+///   전부 하나씩 읽고 거의 다 버린다. kind 목록과 `deleted_at is null` 은 색인의 술어와 같아야 플래너가 고른다(두 자리를 함께 고친다).
+/// - `fails`: 실패 글 **바로 뒤부터** 차례(`seq`)대로 읽다가 풀어 준 글을 만나면 멈춘다. 뿌리와 답글을 `or` 로 묶으면 `seq` 가 색인 조건이 되지
+///   못해 실패 글마다 그 스레드의 글을 전부 읽는다. 같은 스레드·같은 쓴 이의 글이 `r` 에 더 뒤로 있으면 앞 실패는 이미 풀린 것이라
+///   마지막 줄만 본다(취소한 실패·물음도 푼다 — 전부터의 판정이다).
 /// - `cand`: 인박스가 아니라 `thread_status` 에서 출발한다 — 막힌 스레드, 목록에 선 줄의 끝난 스레드(`staleHint`), (`counts` 면)
-///   진행·대기 스레드. 그중 이 계정이 볼 수 있는 인박스 글이 든 것만 `st` 다
+///   진행·대기 스레드. 그중 이 계정이 볼 수 있는 인박스 글이 든 것만 `st` 다 — 스레드의 뒤쪽 글부터 보다가 하나 찾으면 멈춘다
 ///   (`known` 은 목록에 선 물음·실패 글의 스레드라 이미 그렇다 — 다시 뒤지지 않는다).
 fn open_ctes(counts: bool) -> String {
     let vis = &frags().vis;
@@ -161,16 +164,14 @@ fn open_ctes(counts: bool) -> String {
         ""
     };
     format!(
-        "with mine as materialized (
-    select i.message_id, i.created_at from inbox i where i.account_id = $1::uuid
-  ), recent as materialized (
-    select distinct message_id from mine
-     where created_at > now() - greatest(interval '{ask_age}', interval '{denial_age}', interval '{blocked_age}') - interval '1 day'
-  ), r as materialized (
+        "with r as materialized (
     select m.id, coalesce(m.thread_root_id, m.id) as root, m.channel_id, m.author_id,
            m.created_at, m.seq, m.meta
-      from recent join message m on m.id = recent.message_id join channel c on c.id = m.channel_id
-     where m.deleted_at is null and m.meta->>'kind' in ('ask', 'failure') and {vis}
+      from message m join channel c on c.id = m.channel_id
+     where m.deleted_at is null and (m.meta->>'kind') in ('ask', 'failure')
+       and m.created_at > now() - greatest(interval '{ask_age}', interval '{denial_age}', interval '{blocked_age}')
+       and exists (select 1 from inbox i where i.message_id = m.id and i.account_id = $1::uuid)
+       and {vis}
   ),
   asks as (
     select r.* from r
@@ -183,14 +184,20 @@ fn open_ctes(counts: bool) -> String {
        and ((r.meta->'ask'->'to'->>'kind' = 'human' and $2::boolean)
          or (r.meta->'ask'->'to'->>'kind' = 'account' and r.meta->'ask'->'to'->>'accountId' = $1::text))
   ), fails as (
-    select r.* from r
+    select r.* from (select distinct on (root, author_id) * from r order by root, author_id, seq desc) r
      where $2::boolean and r.meta->>'kind' = 'failure'
        and r.meta->'failure'->>'code' is distinct from 'canceled'
        and r.created_at > now() - interval '{blocked_age}'
        and not exists (
          select 1 from message x
-          where (x.id = r.root or x.thread_root_id = r.root) and x.deleted_at is null and x.seq > r.seq
-            and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id))
+          where x.id = r.root and x.deleted_at is null and x.seq > r.seq
+            and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id)
+            and not (x.kind = 'progress' and (x.meta ? 'quietLine' or x.meta ? 'stuckResolved')))
+       and (select x.seq from message x
+             where x.thread_root_id = r.root and x.deleted_at is null and x.seq > r.seq
+               and (x.kind in ('progress', 'wake') or x.meta->>'kind' = 'report' or x.author_id = r.author_id)
+               and not (x.kind = 'progress' and (x.meta ? 'quietLine' or x.meta ? 'stuckResolved'))
+             order by x.seq limit 1) is null
   ), perms as (
     select pr.id, pr.card_message_id, pr.thread_root_id, pr.channel_id, pr.agent_id, pr.kind, pr.target, pr.reason, pr.created_at
       from permission_request pr
@@ -242,15 +249,15 @@ fn open_ctes(counts: bool) -> String {
      where ts.status = 'done'
        and ts.root_id in (select root from known union select thread_root_id from perms)
   ), seen_roots as (
-    select cand.root_id
-      from cand join message m on m.thread_root_id = cand.root_id
-      join mine on mine.message_id = m.id join channel c on c.id = m.channel_id
-     where not cand.known and m.deleted_at is null and {vis}
-    union
-    select cand.root_id
-      from cand join mine on mine.message_id = cand.root_id
-      join message m on m.id = cand.root_id join channel c on c.id = m.channel_id
-     where not cand.known and m.deleted_at is null and {vis}
+    select cand.root_id from cand
+     where not cand.known
+       and ((select m.seq from message m join channel c on c.id = m.channel_id
+              where m.thread_root_id = cand.root_id and m.deleted_at is null and {vis}
+                and exists (select 1 from inbox i where i.message_id = m.id and i.account_id = $1::uuid)
+              order by m.seq desc limit 1) is not null
+         or exists (select 1 from message m join channel c on c.id = m.channel_id
+                     where m.id = cand.root_id and m.deleted_at is null and {vis}
+                       and exists (select 1 from inbox i where i.message_id = m.id and i.account_id = $1::uuid)))
   ), st as (
     select cand.* from cand where cand.known or cand.root_id in (select root_id from seen_roots)
   )"
@@ -268,7 +275,8 @@ const DENIED_AT: &str = concat!(
 );
 
 /// 행마다 JS 가 `Date` 로 읽어 쓰는 값(밀리초로 버림)을 SQL 에서 미리 낸다: ISO 글자·epoch 밀리초·UTC 날짜 차.
-fn open_rows_sql(counts: bool) -> &'static str {
+/// 시험이 실행 계획을 보려고 `pub`.
+pub fn open_rows_sql(counts: bool) -> &'static str {
     static ITEMS: OnceLock<String> = OnceLock::new();
     static WITH_COUNTS: OnceLock<String> = OnceLock::new();
     let cell = if counts { &WITH_COUNTS } else { &ITEMS };
@@ -287,14 +295,14 @@ fn open_rows_sql(counts: bool) -> &'static str {
          from fails f join message m on m.id = f.id
        union all
        select 'perm', p.card_message_id, p.thread_root_id, p.channel_id, p.agent_id, p.created_at, pm.meta,
-              left(coalesce(case when p.kind in ('secret', 'api', 'setting') then
+              left(coalesce(case when p.kind in {kinds} then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = p.card_message_id) end, p.target), {TEXT_MAX}),
               p.kind, p.reason, p.id
          from perms p
          left join message pm on pm.id = p.card_message_id and pm.channel_id = p.channel_id and pm.deleted_at is null
        union all
        select 'lapsed', l.card_message_id, l.thread_root_id, l.channel_id, l.agent_id, l.expires_at, null,
-              left(coalesce(case when l.kind in ('secret', 'api', 'setting') then
+              left(coalesce(case when l.kind in {kinds} then
                 (select split_part(m.body, chr(10), 1) from message m where m.id = l.card_message_id) end, l.target), {TEXT_MAX}),
               l.kind, l.reason, l.id
          from lapsed l
@@ -310,6 +318,7 @@ fn open_rows_sql(counts: bool) -> &'static str {
             rows.meta::text, rows.text, rows.status, rows.reason, rows.perm_id::text
        from rows",
             ctes = open_ctes(counts),
+            kinds = crate::owner_card_kinds!(),
             iso = crate::iso!("rows.created_at"),
         )
     })

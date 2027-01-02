@@ -89,6 +89,16 @@ void main() {
     }
   });
 
+  test('일이 섞이기 시작한 기기의 줄 — 기록 줄 ⓘ, 할 일이 있는 「최소 버전」 줄은 그대로 응답 줄', () {
+    final m = row({'key': 'system.operator.sandboxMixed', 'args': {'operatorName': 'mac'}});
+    expect(systemLineShape(m), SystemLineShape.record);
+    expect(systemRecordIcon(m), 'ⓘ');
+    expect(systemText(m, accounts, ko), startsWith('기기 「mac」에 샌드박스 없이'));
+    expect(systemText(m, accounts, en), startsWith('Some work on “mac” now'));
+    final old = row({'key': 'system.operator.outdatedUnknown', 'args': {'operatorName': 'mac', 'min': '1'}});
+    expect(systemLineShape(old), SystemLineShape.response);
+  });
+
   test('새 기기에서 돌 수 있게 된 줄 — 기록 줄, 아이콘은 문장에 없다', () {
     final lines = {
       'added': <String, Object>{},

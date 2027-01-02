@@ -9,6 +9,7 @@ struct Fake {
     spawns: Mutex<Vec<(String, String)>>,
     expects: Mutex<Vec<(String, String)>>,
     restarts_seen: Mutex<u32>,
+    signals: Mutex<Vec<Sig>>,
     owner: Mutex<Option<String>>,
     alive: Mutex<bool>,
     /// 자동으로 받을까의 답.
@@ -21,6 +22,8 @@ struct Fake {
     /// 작업 스레드를 세워 둘 자리 — 시험이 프레임 순서를 정한다.
     mcp_gate: Mutex<Option<Gate>>,
     consent_gate: Mutex<Option<Gate>>,
+    combo_gate: Mutex<Option<Gate>>,
+    owner_gate: Mutex<Option<Gate>>,
     /// 자동으로 받을지 물은 에이전트.
     consents: Mutex<Vec<String>>,
     tasks: Mutex<Vec<Task>>,
@@ -62,7 +65,8 @@ impl AssignmentDeps for Fake {
             runner_id: runner_id.into(),
         })
     }
-    fn signal(&self, _agent_id: &str, _sig: Sig) -> bool {
+    fn signal(&self, _agent_id: &str, sig: Sig) -> bool {
+        lock(&self.signals).push(sig);
         *lock(&self.restarts_seen) += 1;
         *lock(&self.alive) = false;
         true
@@ -78,6 +82,7 @@ impl AssignmentDeps for Fake {
     }
     fn link_forget(&self, _r: &str) {}
     fn operator_owner_id(&self) -> Option<String> {
+        stop_at(&self.owner_gate);
         lock(&self.owner).clone()
     }
     fn auto_consent(&self, d: &AgentDefinition, _had: Option<LocalAgent>) -> Option<LocalAgent> {
@@ -113,6 +118,10 @@ impl AssignmentDeps for Fake {
     fn log(&self, _line: &str) {}
     fn now_ms(&self) -> u64 {
         0
+    }
+    fn combo_boot(&self, _agent_id: &str) -> Result<crate::assignments::ComboWant, String> {
+        stop_at(&self.combo_gate);
+        Err("묻지 못함".into())
     }
 }
 
@@ -1292,13 +1301,13 @@ fn a_scheduled_respawn_of_an_assignment_missing_from_the_bundle_does_not_run() {
             }
         };
 
-        frames.reset_synced();
         if owner_unknown {
             // 소유자를 모르는 동안 예약이 돌면 다시 예약된다.
             *lock(&f.owner) = None;
             run();
             assert_eq!(lock(&f.tasks).len(), 2);
         }
+        frames.reset_synced();
         // 모양이 틀린 묶음으로는 빼지 않는다. 그다음 제대로 된 묶음이 왔다.
         frames.on_frame(&synced(&[""]), &some);
         frames.on_frame(&synced(&["kept"]), &some);
@@ -1349,6 +1358,339 @@ fn a_stale_bundle_does_not_drop_a_scheduled_respawn() {
         for t in respawn {
             t();
         }
+        if !newer_assign {
+            // 예약은 살아 있지만 이번 연결이 확인할 때까지 미룬다.
+            assert_eq!(spawns_of(&f, "gone"), before);
+            frames.on_frame(&synced(&["gone"]), &some);
+            assert!(frames.flush(WAIT));
+            run_tasks(&f);
+        }
         assert_eq!(spawns_of(&f, "gone"), before + 1, "newer={newer_assign}");
+    }
+}
+
+/// 걸린 예약을 모두 지금 부른다(이 대역의 취소는 빈 동작이라 걷힌 예약도 돈다).
+fn run_tasks(f: &Fake) {
+    let tasks: Vec<Task> = std::mem::take(&mut *lock(&f.tasks));
+    for t in tasks {
+        t();
+    }
+}
+
+fn pool_local(on: bool) -> impl Fn(&str) -> Option<LocalAgent> {
+    move |_: &str| {
+        Some(LocalAgent {
+            pool: on,
+            ..Default::default()
+        })
+    }
+}
+
+/// 배정된 풀 에이전트들이 일을 마치고 러너를 반납한 뒤 연결이 끊긴 상태. 그때까지의 띄움은 지운다.
+fn parked_then_cut(ids: &[&str]) -> (Arc<Fake>, Arc<AssignmentFrames>, Sent) {
+    let (f, frames, sent) = setup();
+    for id in ids {
+        frames.on_frame(
+            &assign(def(id, CredentialScope::Community, None)),
+            &pool_local(true),
+        );
+    }
+    frames.on_frame(&synced(ids), &pool_local(true));
+    assert!(frames.flush(WAIT));
+    *lock(&f.alive) = false;
+    for id in ids {
+        frames.on_runner_exit(id, Some(0), None);
+    }
+    lock(&f.spawns).clear();
+    frames.reset_synced();
+    (f, frames, sent)
+}
+
+/// 끊긴 사이 배정이 풀렸고, 다시 붙은 서버가 깨움을 밝히지 않아 풀이 꺼졌다 — 새로 뜨는 러너가 없다.
+#[test]
+fn an_agent_unassigned_offline_does_not_start_when_the_pool_turns_off() {
+    let (f, frames, _sent) = parked_then_cut(&["gone"]);
+    // 접속 답에서 표시가 사라진 것을 hello 전에 안다.
+    frames.set_locals(&pool_local(false));
+    run_tasks(&f);
+    assert_eq!(spawns_of(&f, "gone"), 0, "이번 연결의 배정을 받기 전");
+    frames.reset_synced();
+    run_tasks(&f);
+    frames.on_frame(&synced(&[]), &pool_local(false));
+    assert!(frames.flush(WAIT));
+    run_tasks(&f);
+    assert_eq!(spawns_of(&f, "gone"), 0, "묶음에 없다");
+}
+
+/// 배정이 그대로면 이번 연결의 배정이나 묶음 끝 어느 쪽으로든 한 번 뜬다.
+#[test]
+fn an_agent_still_assigned_starts_once_after_this_link_confirms_it() {
+    for with_assign in [true, false] {
+        let (f, frames, _sent) = parked_then_cut(&["kept"]);
+        let off = pool_local(false);
+        frames.set_locals(&off);
+        frames.reset_synced();
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "kept"), 0);
+        if with_assign {
+            frames.on_frame(&assign(def("kept", CredentialScope::Community, None)), &off);
+            assert!(frames.flush(WAIT));
+            assert_eq!(spawns_of(&f, "kept"), 1, "묶음 끝을 기다리지 않는다");
+        }
+        frames.on_frame(&synced(&["kept"]), &off);
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "kept"), 1, "with_assign={with_assign}");
+    }
+}
+
+/// 쉬는 풀 러너의 훑기와, 배정보다 먼저 온 깨움도 같은 문을 지난다 — 미뤘다가 배정이 확인된 것만 띄운다.
+#[test]
+fn a_sweep_or_wake_before_this_link_confirms_is_deferred_not_lost() {
+    for wake in [false, true] {
+        let (f, frames, _sent) = parked_then_cut(&["kept", "gone"]);
+        if wake {
+            frames.on_wake("kept");
+            frames.on_wake("gone");
+            assert!(frames.flush(WAIT));
+        } else {
+            run_tasks(&f);
+        }
+        assert!(lock(&f.spawns).is_empty(), "wake={wake}");
+        frames.on_frame(&synced(&["kept"]), &pool_local(true));
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "kept"), 1, "wake={wake}");
+        assert_eq!(spawns_of(&f, "gone"), 0, "wake={wake}");
+    }
+}
+
+/// 정의가 이 기기가 받을 수 없는 개인 자격으로 바뀌어 거절했다 — 앞서 받은 옛 정의로도 띄우지 않는다.
+#[test]
+fn a_refused_personal_assign_drops_the_old_one_and_its_held_start() {
+    for wake in [false, true] {
+        let (f, frames, _sent) = parked_then_cut(&["a1", "other"]);
+        *lock(&f.owner) = Some("me".into());
+        let pool = pool_local(true);
+        // 다시 붙어 확인되기 전에 깨움이나 훑기가 왔다 — 띄우기를 미뤄 둔다.
+        if wake {
+            frames.on_wake("a1");
+            frames.on_wake("other");
+            assert!(frames.flush(WAIT));
+        } else {
+            run_tasks(&f);
+        }
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("someone-else"))),
+            &pool,
+        );
+        frames.on_frame(&synced(&["a1", "other"]), &pool);
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 0, "wake={wake}");
+        assert_eq!(spawns_of(&f, "other"), 1, "wake={wake}");
+
+        // 받을 수 있는 정의가 다시 오면 뜬다.
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("me"))),
+            &pool,
+        );
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 1, "wake={wake}");
+    }
+}
+
+/// 띄우기 전에 실행 조합을 서버에 묻는 동안 끊겼다 — 답이 와도 지난 연결의 배정으로 띄우지 않는다.
+#[test]
+fn a_cut_while_asking_the_boot_mode_defers_the_start() {
+    let (f, frames, _sent) = setup();
+    let pool = pool_local(true);
+    frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &pool);
+    frames.on_frame(&synced(&["a1"]), &pool);
+    assert!(frames.flush(WAIT));
+    *lock(&f.alive) = false;
+    frames.on_runner_exit("a1", Some(0), None);
+    lock(&f.spawns).clear();
+    let (g, at, go) = gate();
+    *lock(&f.combo_gate) = Some(g);
+    frames.on_wake("a1");
+    at.recv_timeout(WAIT).expect("서버에 묻는 중");
+    frames.reset_synced();
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert!(lock(&f.spawns).is_empty(), "이번 연결이 확인하기 전");
+    frames.on_frame(&synced(&["a1"]), &pool);
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "a1"), 1);
+}
+
+/// 끊기기 전에 받았지만 아직 처리하지 못한 배정은 이번 연결의 배정이 아니다.
+#[test]
+fn an_assign_queued_before_the_cut_does_not_start_after_it() {
+    let (f, frames, _sent) = setup();
+    let (g, at, go) = gate();
+    *lock(&f.mcp_gate) = Some(g);
+    let some = |_: &str| Some(LocalAgent::default());
+    for id in ["first", "late"] {
+        frames.on_frame(&assign(def(id, CredentialScope::Community, None)), &some);
+    }
+    at.recv_timeout(WAIT).unwrap();
+    frames.reset_synced();
+    go.send(()).unwrap();
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "late"), 0);
+    frames.on_frame(
+        &assign(def("late", CredentialScope::Community, None)),
+        &some,
+    );
+    assert!(frames.flush(WAIT));
+    assert_eq!(spawns_of(&f, "late"), 1);
+}
+
+/// 끊겼다 다시 붙고 풀 여부가 바뀌어도 도는 러너에는 SIGTERM(턴을 마치고 물러난다) 말고는 가지 않는다.
+#[test]
+fn a_running_turn_survives_the_reconnect() {
+    for pool_turns_off in [false, true] {
+        let (f, frames, _sent) = setup();
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Community, None)),
+            &pool_local(true),
+        );
+        frames.on_frame(&synced(&["a1"]), &pool_local(true));
+        assert!(frames.flush(WAIT));
+        frames.reset_synced();
+        frames.set_locals(&pool_local(!pool_turns_off));
+        frames.on_frame(&synced(&["a1"]), &pool_local(!pool_turns_off));
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        let want: &[Sig] = if pool_turns_off { &[Sig::Term] } else { &[] };
+        assert_eq!(*lock(&f.signals), want);
+        assert_eq!(spawns_of(&f, "a1"), 1, "두 벌 뜨지 않는다");
+    }
+}
+
+/// 정의가 개인 자격으로 바뀌었는데 소유자를 모른다 — 옛 정의로는 뜨지 않고, 알게 되면 새 정의로 한 번 뜬다.
+#[test]
+fn a_replaced_assign_waits_for_the_owner_instead_of_starting_the_old_one() {
+    for wake in [false, true] {
+        let (f, frames, _sent) = parked_then_cut(&["a1"]);
+        *lock(&f.entry) = pool_local(true)("a1");
+        let pool = pool_local(true);
+        if wake {
+            frames.on_wake("a1");
+            assert!(frames.flush(WAIT));
+        } else {
+            run_tasks(&f);
+        }
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("me"))),
+            &pool,
+        );
+        frames.on_frame(&synced(&["a1"]), &pool);
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 0, "소유자를 모른다 wake={wake}");
+        owner_becomes_known(&f, &frames);
+        run_tasks(&f);
+        assert_eq!(spawns_of(&f, "a1"), 1, "wake={wake}");
+    }
+}
+
+/// 새 정의의 소유자 확인을 기다리는 동안 앞서 걸린 예약이 돌아도 옛 정의로 뜨지 않는다.
+#[test]
+fn a_scheduled_start_during_the_owner_check_does_not_use_the_old_definition() {
+    for (reconnect, owner, want) in [
+        (false, Some("me"), 1),
+        (false, Some("someone-else"), 0),
+        (false, None, 0),
+        (true, Some("me"), 1),
+        (true, Some("someone-else"), 0),
+        (true, None, 0),
+    ] {
+        let case = format!("reconnect={reconnect} owner={owner:?}");
+        let (f, frames, _sent) = setup();
+        let some = |_: &str| Some(LocalAgent::default());
+        frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &some);
+        frames.on_frame(&synced(&["a1"]), &some);
+        assert!(frames.flush(WAIT));
+        *lock(&f.alive) = false;
+        frames.on_runner_exit("a1", Some(1), None);
+        lock(&f.spawns).clear();
+        if reconnect {
+            frames.reset_synced();
+        }
+        *lock(&f.owner) = owner.map(str::to_string);
+        let (g, at, go) = gate();
+        *lock(&f.owner_gate) = Some(g);
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("me"))),
+            &some,
+        );
+        at.recv_timeout(WAIT).expect("소유자를 기다리는 중");
+        run_tasks(&f);
+        let during = spawns_of(&f, "a1");
+        go.send(()).unwrap();
+        assert!(frames.flush(WAIT));
+        frames.on_frame(&synced(&["a1"]), &some);
+        assert!(frames.flush(WAIT));
+        run_tasks(&f);
+        assert_eq!(during, 0, "기다리는 동안 {case}");
+        assert_eq!(spawns_of(&f, "a1"), want, "{case}");
+    }
+}
+
+/// 옛 정의의 예약이 소유자를 기다리는 동안 배정이 갈렸다 — 답이 와도 옛 정의로 띄우지 않는다.
+#[test]
+fn a_scheduled_start_waiting_for_the_owner_gives_way_to_a_newer_assign() {
+    let (f, frames, _sent) = setup();
+    let some = |_: &str| Some(LocalAgent::default());
+    *lock(&f.owner) = Some("me".into());
+    frames.on_frame(
+        &assign(def("a1", CredentialScope::Personal, Some("me"))),
+        &some,
+    );
+    assert!(frames.flush(WAIT));
+    *lock(&f.alive) = false;
+    lock(&f.tasks).clear();
+    frames.on_runner_exit("a1", Some(1), None);
+    lock(&f.spawns).clear();
+    let (g, at, go) = gate();
+    *lock(&f.owner_gate) = Some(g);
+    std::thread::scope(|s| {
+        let timer = s.spawn(|| run_tasks(&f));
+        at.recv_timeout(WAIT).expect("예약이 소유자를 기다리는 중");
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("someone-else"))),
+            &some,
+        );
+        assert!(frames.flush(WAIT));
+        go.send(()).unwrap();
+        timer.join().unwrap();
+    });
+    assert_eq!(spawns_of(&f, "a1"), 0);
+}
+
+/// 개인 자격이라 거절하면 도는 러너에 SIGTERM(턴을 마치고 물러난다)만 보내고 다시 띄우지 않는다.
+/// 소유자를 모를 뿐이면 신호를 보내지 않는다.
+#[test]
+fn a_refused_personal_assign_drains_the_running_runner() {
+    for (owner, want) in [(Some("me"), &[Sig::Term][..]), (None, &[][..])] {
+        let (f, frames, _sent) = setup();
+        let some = |_: &str| Some(LocalAgent::default());
+        frames.on_frame(&assign(def("a1", CredentialScope::Community, None)), &some);
+        assert!(frames.flush(WAIT));
+        *lock(&f.owner) = owner.map(str::to_string);
+        frames.on_frame(
+            &assign(def("a1", CredentialScope::Personal, Some("someone-else"))),
+            &some,
+        );
+        assert!(frames.flush(WAIT));
+        assert_eq!(*lock(&f.signals), want, "owner={owner:?}");
+        frames.on_runner_exit("a1", Some(0), None);
+        *lock(&f.alive) = false;
+        run_tasks(&f);
+        assert_eq!(*lock(&f.signals), want, "owner={owner:?}");
+        assert_eq!(spawns_of(&f, "a1"), 1, "owner={owner:?}");
     }
 }

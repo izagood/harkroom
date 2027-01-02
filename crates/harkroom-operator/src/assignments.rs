@@ -1,7 +1,7 @@
 //! 배정 조정기(s21c-1) — 서버의 `assign`/`unassign` 을 "이 머신에서 무엇을 띄우고 내릴까"로 바꾼다.
-//! 옮겨 온 원본은 옛 Node 오퍼레이터(P3 에서 지움)의 `src/assignments.ts`(`createAssignmentReconciler`)다. 스펙 2026-09-20 §3(배정)·§9(drain 상한).
+//! 옮겨 온 원본은 옛 Node 오퍼레이터(P3 에서 지움)의 `src/assignments.ts`(`createAssignmentReconciler`)다.
 //!
-//! 러너 env 는 여기서 조립한다 — **URL·PAT 은 없다**(스펙 §5). 러너가 받는 것은 이 머신의 오퍼레이터 소켓과
+//! 러너 env 는 여기서 조립한다 — **URL·PAT 은 없다**. 러너가 받는 것은 이 머신의 오퍼레이터 소켓과
 //! 자기 id·secret, 하네스에 물려줄 `mcp-bridge` 명령의 경로뿐이다. id·secret 은 spawn 마다 새로 만들고
 //! **spawn 직전에** `link.expect` 로 적는다 — 그래야 러너의 hello 가 통한다. 안 띄웠으면(이미 있음·retiring·실패) 바로 잊는다.
 //!
@@ -82,6 +82,19 @@ pub enum PoolWake {
     WaitFull,
     /// 띄우지 못했다 — 다음 훑기 때 다시 본다.
     Failed,
+    /// 이번 연결에서 아직 배정을 확인하지 못했다 — 확인되면 그때 띄운다.
+    Deferred,
+}
+
+/// 이번 연결의 배정을 기다리느라 미룬 띄우기([`AssignmentReconciler::link_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// 다시 띄우기 예약(풀 끔·죽은 러너).
+    Respawn,
+    /// 반납된 풀 에이전트의 훑기.
+    Sweep,
+    /// 반납된 풀 에이전트의 깨움.
+    Wake,
 }
 
 /// 그 턴 스레드의 실행 조합이 바라는 러너 모드(J2c 「다」). `Local` 은 조합 줄 없음 — 로컬 설정 그대로다.
@@ -295,10 +308,14 @@ struct Assigned {
     base_url: String,
     definition: AgentDefinition,
     local: Option<LocalAgent>,
+    /// 정의를 받을 때마다 바뀌는 번호 — 기다리는 사이 새 정의로 갈렸는지 견준다.
+    rev: u64,
 }
 
 #[derive(Default)]
 struct State {
+    /// 마지막으로 준 [`Assigned::rev`].
+    last_rev: u64,
     /// 회수 중인 러너 → (강제 종료 시각, 예약 취소).
     reclaims: HashMap<String, (u64, Cancel)>,
     assigned: HashMap<String, Assigned>,
@@ -325,6 +342,11 @@ struct State {
     next_mode: HashMap<String, ComboWant>,
     /// 다음 기동 모드를 얹어 뜬 러너.
     runner_over: HashSet<String>,
+    /// 지난 연결에서 받은 배정 — 이번 연결에서 확인되기 전에는 러너를 새로 띄우지 않는다. 끊긴 사이 풀렸을 수 있다.
+    /// 새 정의가 와서 받을지 재는 동안의 옛 배정도 여기 든다([`AssignmentReconciler::hold`]).
+    unconfirmed: HashSet<String>,
+    /// 그동안 미룬 띄우기. 확인되면 하고, 배정이 사라지면 버린다.
+    held: HashMap<String, Held>,
 }
 
 pub struct AssignmentReconciler {
@@ -338,8 +360,25 @@ fn take_and_cancel<T>(map: &mut HashMap<String, T>, key: &str) -> Option<T> {
     map.remove(key)
 }
 
+/// 이번 연결이 아직 확인하지 않은 배정이면 풀 띄우기를 미루고 `true`.
+fn hold_unconfirmed(st: &mut State, agent_id: &str, from_wake: bool) -> bool {
+    if !st.unconfirmed.contains(agent_id) {
+        return false;
+    }
+    // 먼저 미룬 다시 띄우기가 있으면 그대로 둔다. 깨움은 훑기를 이긴다(빈 훑기로 세지 않게).
+    let want = if from_wake { Held::Wake } else { Held::Sweep };
+    let held = st.held.entry(agent_id.to_string()).or_insert(want);
+    if from_wake && *held == Held::Sweep {
+        *held = Held::Wake;
+    }
+    true
+}
+
 /// 이 기기의 소유자를 확인하지 못해 거절한 personal 배정의 사유 코드. 「소유자가 아니다」와 다르다 — 확인되면 다시 띄운다.
 pub const OWNER_UNKNOWN: &str = "operator_owner_unknown";
+
+/// 개인 자격증명을 쓰는 에이전트인데 이 기기의 소유자가 그 주인이 아니라 거절한 사유 코드.
+pub const PERSONAL_ON_FOREIGN: &str = "personal_on_foreign_operator";
 
 /// 다시 띄우려는데 소유자를 모를 때 또 보는 간격.
 const OWNER_UNKNOWN_RETRY_MS: u64 = 30_000;
@@ -398,10 +437,32 @@ impl AssignmentReconciler {
                 let now = {
                     let mut st = me.st();
                     st.respawns.remove(&id);
+                    if st.unconfirmed.contains(&id) {
+                        st.held.insert(id.clone(), Held::Respawn);
+                        return;
+                    }
                     st.assigned.get(&id).cloned()
                 };
                 let Some(cur) = now else { return };
-                match me.on_assign(&cur.base_url, cur.definition, cur.local) {
+                let refused = me.refusal(&cur.definition);
+                // 소유자를 기다리는 동안 배정이 바뀌었을 수 있다 — 지금 배정으로 다시 본다.
+                let cur = {
+                    let mut st = me.st();
+                    let Some(now) = st.assigned.get(&id).filter(|e| e.rev == cur.rev).cloned()
+                    else {
+                        return;
+                    };
+                    if st.unconfirmed.contains(&id) {
+                        st.held.insert(id.clone(), Held::Respawn);
+                        return;
+                    }
+                    now
+                };
+                let out = match refused {
+                    Some(r) => Ok(AssignOutcome::Refused(r.into())),
+                    None => me.start(&cur.base_url, cur.definition, cur.local),
+                };
+                match out {
                     Err(e) => me.deps.log(&format!("다시 띄우기 실패: {e}")),
                     // 소유자를 아직 확인하지 못했을 뿐이다 — 여기서 그만두면 확인된 뒤에도 뜨지 않는다.
                     Ok(AssignOutcome::Refused(r)) if r == OWNER_UNKNOWN => {
@@ -428,26 +489,42 @@ impl AssignmentReconciler {
         definition: AgentDefinition,
         local: Option<LocalAgent>,
     ) -> Result<AssignOutcome, String> {
-        let agent_id = definition.agent_id.clone();
-        // 교차 불변식(스펙 §7) — 오퍼레이터는 서버만 믿지 않는다.
+        match self.refusal(&definition) {
+            Some(r) => Ok(AssignOutcome::Refused(r.into())),
+            None => self.start(base_url, definition, local),
+        }
+    }
+
+    /// 이 기기가 그 정의를 받을 수 없으면 사유 코드. 기기 소유자를 읽느라 기다릴 수 있다.
+    pub fn refusal(&self, definition: &AgentDefinition) -> Option<&'static str> {
+        // 교차 불변식(개인 자격증명은 그 주인의 기기에서만 돈다) — 오퍼레이터는 서버만 믿지 않는다.
         if definition.credential_scope == CredentialScope::Personal {
             let Some(owner) = self.deps.operator_owner_id() else {
                 self.deps.log(&format!(
                     "배정을 거절한다: agent={} — personal 자격증명인데 이 기기의 소유자를 확인하지 못했다(확인되면 다시 띄운다)",
                     definition.handle
                 ));
-                return Ok(AssignOutcome::Refused(OWNER_UNKNOWN.into()));
+                return Some(OWNER_UNKNOWN);
             };
             if definition.owner_account_id.as_ref() != Some(&owner) {
                 self.deps.log(&format!(
                     "배정을 거절한다: agent={} — personal 자격증명인데 이 오퍼레이터의 소유자가 아니다",
                     definition.handle
                 ));
-                return Ok(AssignOutcome::Refused(
-                    "personal_on_foreign_operator".into(),
-                ));
+                return Some(PERSONAL_ON_FOREIGN);
             }
         }
+        None
+    }
+
+    /// [`Self::refusal`] 을 지난 정의로 러너를 띄운다.
+    pub fn start(
+        &self,
+        base_url: &str,
+        definition: AgentDefinition,
+        local: Option<LocalAgent>,
+    ) -> Result<AssignOutcome, String> {
+        let agent_id = definition.agent_id.clone();
         let mcp_path = match self.deps.mcp_config(&definition) {
             Ok(p) => p,
             Err(e) => {
@@ -460,9 +537,12 @@ impl AssignmentReconciler {
         };
         let (old_respawn, old_reclaim) = {
             let mut st = self.st();
+            st.last_rev += 1;
+            let rev = st.last_rev;
             st.assigned.insert(
                 agent_id.clone(),
                 Assigned {
+                    rev,
                     base_url: base_url.to_string(),
                     definition: definition.clone(),
                     local: local.clone(),
@@ -470,6 +550,8 @@ impl AssignmentReconciler {
             );
             // 띄우는 길에 들어섰다 — 반납 표지를 지운다(실패하면 풀 길이 다시 적는다).
             st.parked.remove(&agent_id);
+            // 지금 띄운다 — 미룬 띄우기가 뒤따라 또 띄우지 않게 한다.
+            st.held.remove(&agent_id);
             (
                 take_and_cancel(&mut st.respawns, &agent_id),
                 // 회수 중이던 에이전트가 다시 배정됐다 — 예약된 SIGKILL 을 놓는다.
@@ -710,6 +792,64 @@ impl AssignmentReconciler {
         }
     }
 
+    /// 연결이 열리거나 끊겼다 — 지금 가진 배정은 모두 지난 연결의 것이다. 도는 러너는 건드리지 않는다.
+    pub fn link_reset(&self) {
+        let mut st = self.st();
+        st.unconfirmed = st.assigned.keys().cloned().collect();
+    }
+
+    /// 새 정의가 왔다 — 받을지 정할 때까지 앞서 받은 정의로 새로 띄우지 않는다. 도는 러너는 건드리지 않는다.
+    pub fn hold(&self, agent_id: &str) {
+        let mut st = self.st();
+        if st.assigned.contains_key(agent_id) {
+            st.unconfirmed.insert(agent_id.to_string());
+        }
+    }
+
+    /// 이번 연결에서 온 정의를 받기로 했다 — 앞서 받은 배정이 있으면 새 정의로 바꾸고 확인된 것으로 적는다.
+    pub fn confirm(&self, definition: &AgentDefinition, local: &LocalAgent) {
+        let mut st = self.st();
+        let st = &mut *st;
+        if let Some(e) = st.assigned.get_mut(&definition.agent_id) {
+            st.last_rev += 1;
+            e.rev = st.last_rev;
+            e.definition = definition.clone();
+            e.local = Some(local.clone());
+        }
+        st.unconfirmed.remove(&definition.agent_id);
+    }
+
+    /// 이번 연결의 배정 묶음에 든 에이전트를 확인된 것으로 적는다. 미룬 띄우기는 [`Self::release_held`] 가 한다.
+    pub fn confirm_all(&self, keep: &HashSet<String>) {
+        self.st().unconfirmed.retain(|a| !keep.contains(a));
+    }
+
+    /// 확인된 에이전트의 미룬 띄우기를 한다. 그 사이 또 끊겼으면 다시 미뤄진다.
+    pub fn release_held(&self) {
+        let ready: Vec<(String, Held)> = {
+            let mut st = self.st();
+            let st = &mut *st;
+            let unconfirmed = &st.unconfirmed;
+            st.held
+                .extract_if(|a, _| !unconfirmed.contains(a))
+                .collect()
+        };
+        for (id, held) in ready {
+            match held {
+                Held::Respawn => self.schedule_reassign(&id, 0),
+                Held::Sweep | Held::Wake => {
+                    self.pool_borrow(&id, held == Held::Wake);
+                }
+            }
+        }
+    }
+
+    /// 새 배정을 이 기기가 받을 수 없다 — 앞서 받은 배정과 미룬 띄우기·예약을 지워 옛 정의로 뜨지 않게 한다.
+    /// 떠 있는 러너에는 신호를 보내지 않는다.
+    pub fn drop_replaced(&self, agent_id: &str) {
+        self.forget(agent_id);
+    }
+
     /// 배정과 그것에 달린 표지·예약을 지운다. 회수 예약(`reclaims`)은 둔다 — 물러나는 러너의 SIGKILL 이 남아야 한다.
     fn forget(&self, agent_id: &str) {
         let respawn = {
@@ -722,6 +862,8 @@ impl AssignmentReconciler {
             st.sweep_at.remove(agent_id);
             st.restarting.remove(agent_id);
             st.next_mode.remove(agent_id);
+            st.unconfirmed.remove(agent_id);
+            st.held.remove(agent_id);
             st.respawns.remove(agent_id)
         };
         if let Some(c) = respawn {
@@ -1144,7 +1286,7 @@ impl AssignmentReconciler {
     /// `from_wake` 는 깨움 프레임이 부른 것인가 — 예약(훑기·칸 재시도)이 불렀으면 거짓이다.
     fn pool_borrow(&self, agent_id: &str, from_wake: bool) -> PoolWake {
         let now = self.deps.now_ms();
-        let (cur, sweep_at, others) = {
+        let (sweep_at, others, asked) = {
             let mut st = self.st();
             let Some(cur) = st.assigned.get(agent_id).cloned() else {
                 return PoolWake::NotMine;
@@ -1158,6 +1300,9 @@ impl AssignmentReconciler {
                 st.woke.insert(agent_id.to_string());
                 return PoolWake::Running;
             }
+            if hold_unconfirmed(&mut st, agent_id, from_wake) {
+                return PoolWake::Deferred;
+            }
             // 기한이 안 적혀 있으면(있을 수 없는 자리) 찬 것으로 본다 — 안전망 쪽으로.
             let at = st.sweep_at.get(agent_id).copied().unwrap_or(0);
             let others: Vec<String> = st
@@ -1170,7 +1315,7 @@ impl AssignmentReconciler {
                 })
                 .filter_map(|(a, _)| st.current_runner.get(a).cloned())
                 .collect();
-            (cur, at, others)
+            (at, others, cur)
         };
         // 훑기 기한이 찬 것은 칸이 없어도 띄운다 — 러너가 제 차례를 기다린다(오늘의 상주 러너와 같다). 안전망이 칸에 막히지 않게.
         let due = now >= sweep_at;
@@ -1179,8 +1324,33 @@ impl AssignmentReconciler {
             return PoolWake::WaitFull;
         }
         self.seed_boot_mode(agent_id);
+        let refused = self.refusal(&asked.definition);
+        // 서버에 묻거나 소유자를 기다리는 동안 배정이 빠졌거나 연결이 바뀌었을 수 있다 — 지금 배정으로 다시 본다.
+        let cur = {
+            let mut st = self.st();
+            let Some(cur) = st.assigned.get(agent_id).cloned() else {
+                return PoolWake::NotMine;
+            };
+            if hold_unconfirmed(&mut st, agent_id, from_wake) {
+                return PoolWake::Deferred;
+            }
+            if cur.rev != asked.rev {
+                // 그 사이 새 정의로 갈렸다 — 그 처리가 띄운다. 못 띄우고 반납된 채면 곧 새 정의로 다시 본다.
+                let parked = st.parked.contains_key(agent_id);
+                drop(st);
+                if parked {
+                    self.schedule_pool(agent_id, POOL_WAIT_RETRY_MS);
+                }
+                return PoolWake::Running;
+            }
+            cur
+        };
         let handle = cur.definition.handle.clone();
-        match self.on_assign(&cur.base_url, cur.definition, cur.local) {
+        let out = match refused {
+            Some(r) => Ok(AssignOutcome::Refused(r.into())),
+            None => self.start(&cur.base_url, cur.definition, cur.local),
+        };
+        match out {
             Ok(AssignOutcome::Spawned) | Ok(AssignOutcome::Already) => {
                 // 기한이 차서 예약이 띄운 것만 훑기다 — 깨움(칸이 나기를 기다린 깨움 포함)이 띄운 것은 빈 훑기로 세지 않는다.
                 let mut st = self.st();
