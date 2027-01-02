@@ -113,6 +113,16 @@ async fn the_lease_says_whose_work_it_is() {
         assert_eq!(no_key(&theirs).await, Gate::NoKey);
         assert_eq!(no_key(&unknown).await, Gate::NoKey);
     }
+    // `all` 은 소유자가 시킨 턴도 중계로만 보낸다. 그 밖은 `on` 과 같다.
+    let all =
+        async |l: &str, b: &serde_json::Value| gate(p, Mode::All, &bot, &op, l, b).await.unwrap();
+    assert_eq!(all(&mine, &ready).await, Gate::AskOwner(owner.clone()));
+    assert_eq!(all(&mine, &json!({})).await, Gate::Refuse);
+    for l in [&theirs, &unknown] {
+        for b in [&ready, &json!({})] {
+            assert_eq!(all(l, b).await, ask(l, b).await);
+        }
+    }
     // 다른 에이전트·오퍼레이터의 임대는 여기서 가르지 않는다(뒤에서 lease_invalid).
     assert_eq!(
         gate(p, Mode::Relay, &other, &op, &theirs, &ready)
@@ -426,4 +436,29 @@ async fn a_local_line_answers_only_the_owners_turn() {
         assert_eq!((s, b["error"]["code"].clone()), refused, "{b}");
     }
     assert_eq!(opened().await, before, "거절한 턴이 비밀을 풀었다");
+
+    // ── `all`: 소유자 턴의 로컬·풀 답에도 중계 칸이 붙고, 그 밖의 턴은 `on` 과 같다.
+    flip("all").await;
+    for (name, l, want) in [("local", &local, 0), ("pool", &line, 1)] {
+        let (s, mut b) = ask_at(&base, &format!("all-mine-{name}"), Some(&owner), Some(l)).await;
+        assert_eq!(b["relay"], json!({ "who": owner }), "{name} {b}");
+        b.as_object_mut().unwrap().remove("relay");
+        assert_eq!((s, b), answers[0][want], "{name}");
+    }
+    let got = ask_at(&base, "all-mine-key", Some(&owner), Some(&key)).await;
+    assert_eq!(got, answers[0][2]);
+    let (s, b) = ask_at(&bare, "all-mine-bare", Some(&owner), None).await;
+    assert_eq!(
+        (s, &b["error"]["code"]),
+        (503, &json!("relay_unavailable")),
+        "{b}"
+    );
+    for (who_name, who) in [("theirs", Some(other.as_str())), ("unknown", None)] {
+        let (s, b) = ask_at(&base, &format!("all-{who_name}"), who, Some(&local)).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (403, &json!("device_key_owner_only")),
+            "{b}"
+        );
+    }
 }
