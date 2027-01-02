@@ -390,6 +390,7 @@ TESTS=(
   agent_activity
   collab_scope
   inbox_today_open
+  external_calls
   agent_reply_wake
   external_agent
   auth

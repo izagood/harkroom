@@ -977,6 +977,8 @@ async fn main() {
         }
         None => None,
     };
+    // 외부 실행 에이전트 부르기를 적을 권한.
+    harkroom_server::core::external_live::load(state.write.as_ref()).await;
     // 키 줄을 쓸 기기 적기(migration 298) — 권한이 없으면 이 기록만 꺼지고 키 넣기는 그대로 돈다.
     if let Some(w) = &exec_credential {
         use harkroom_server::core::exec_line_device as d;
