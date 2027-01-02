@@ -3594,6 +3594,12 @@ export type WsServerEvent =
    */
   | { type: 'thread.turns.changed'; channelId: string; rootId: string; audience: 'all' | string[] }
   /**
+   * 이 스레드가 맡긴 일의 턴이 **다른 스레드에서** 시작했거나 끝났다. **신호뿐이다** — 어느 스레드의 누구인지는 싣지 않는다.
+   * 그 일이 도는 채널도 볼 수 있는 사람에게만 온다. 화면은 `GET /threads/:rootId/progress`(목록은 `GET /channels/:channelId/progress`)를
+   * 다시 부른다. 턴이 아닌 것이 바뀐 때에는 오지 않으므로 느린 폴을 함께 둔다.
+   */
+  | { type: 'thread.progress.changed'; channelId: string; rootId: string; audience: 'all' | string[] }
+  /**
    * 스레드 계획판이 바뀌었다(P1). `progress` 는 **청중 기준**으로 센다 — 연결 그룹은 부모 채널 청중이 다 볼 수 있는
    * 자식(public standard 채널이거나 같은 채널)만 열고 나머지는 볼 수 없음으로 센다. 그래서 사람마다 다를 수 없고
    * 목록 칩에 그대로 쓴다. 패널은 `GET /threads/:rootId/plan` 으로 자기 권한 값을 받는다. 계획이 지워졌으면 `rev`·`progress` 가 null.

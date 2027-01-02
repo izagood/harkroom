@@ -5456,6 +5456,13 @@ async fn main() {
                         }
                     }
                 },
+                // 맡긴 쪽 스레드의 진행 신호 — 그 진행을 읽는 길이 뜬 때만. 켜고 끄는 것은 같은 스위치다.
+                upper: thread_progress_read_on.then(|| {
+                    (
+                        state.pool.clone(),
+                        harkroom_server::core::thread_progress_signal::EVERY,
+                    )
+                }),
                 ..Default::default()
             },
         )
