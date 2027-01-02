@@ -672,10 +672,15 @@ mod tests {
             users,
             [
                 "src/core/chat_lane.rs",
+                "src/core/external_write.rs",
                 "src/core/ledger_mandate.rs",
                 "src/core/msg_post.rs"
             ]
         );
+        // 외부 실행 에이전트의 글은 principal 을 싣지 않는다(언제나 null).
+        let external = std::fs::read_to_string(root.join("src/core/external_write.rs"))
+            .expect("read source");
+        assert!(!external.contains("principal"));
         let post = std::fs::read_to_string(root.join("src/core/msg_post.rs")).expect("read source");
         assert!(post.contains(".bind(principal.as_ref().map(|(p, _)| p))"));
         assert!(post.contains(

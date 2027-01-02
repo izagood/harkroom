@@ -12,6 +12,7 @@ pub mod bg;
 pub mod bg_produce;
 pub mod delegation_deadline;
 pub mod delegation_stuck;
+pub mod external_delivery;
 pub mod failure_repeat;
 pub mod key_usage;
 pub mod mandate_idle;

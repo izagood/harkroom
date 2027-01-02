@@ -155,6 +155,7 @@ pub mod exec_line_status;
 pub mod external_admin;
 pub mod external_agent;
 pub mod external_bot;
+pub mod external_line;
 pub mod external_live;
 pub mod external_seal;
 pub mod external_webhook;
