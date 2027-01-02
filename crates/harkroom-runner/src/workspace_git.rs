@@ -75,25 +75,33 @@ fn ask(repo: &Path, boxed: bool, args: &[&str]) -> std::io::Result<Output> {
     }
 }
 
-/// 지정한 폴더가 커밋에 없는 것이 맞는지 샌드박스에서 본다. 커밋에 있거나, 커밋을 읽지 못해 모르는 것이면 오류다.
-fn surely_absent(repo: &Path) -> Result<(), String> {
+/// 지정한 폴더가 커밋에 없는 것이 맞는지 본다. 커밋에 있거나, 커밋을 읽지 못해 모르는 것이면 오류다.
+fn surely_absent(repo: &Path, boxed: bool) -> Result<(), String> {
     let said = |args: &[&str]| {
-        let o = ask(repo, true, args).ok()?;
-        Some((o.status.code()?, o.stdout.is_empty()))
+        let o = ask(repo, boxed, args).ok()?;
+        Some((o.status.code()?, text(&o)))
     };
     match said(&["ls-tree", "HEAD", "./"]) {
-        Some((0, true)) => Ok(()),
-        Some((0, false)) => Err(format!("{} 가 커밋에 있는지 읽지 못했다", repo.display())),
-        // 커밋이 아직 없다.
-        _ if matches!(
-            said(&["rev-parse", "--verify", "--quiet", "HEAD"]),
-            Some((1, _))
-        ) =>
-        {
-            Ok(())
+        Some((0, out)) if out.is_empty() => return Ok(()),
+        Some((0, _)) => {
+            return Err(format!("{} 가 커밋에 있는지 읽지 못했다", repo.display()));
         }
-        _ => Err(format!("{} 의 커밋을 읽지 못했다", repo.display())),
+        _ => {}
     }
+    // 커밋이 아직 없는 저장소인가 — `HEAD` 가 가리키는 브랜치를 읽을 수 있고, 그 브랜치도 그 기록(reflog)도 없다.
+    let none = |args: &[&str]| matches!(said(args), Some((1, _)));
+    let unborn = none(&["rev-parse", "--verify", "--quiet", "HEAD"])
+        && match said(&["symbolic-ref", "-q", "HEAD"]) {
+            Some((0, branch)) => none(&["reflog", "exists", &branch]),
+            _ => false,
+        };
+    if unborn {
+        return Ok(());
+    }
+    Err(format!(
+        "{} 의 지금 커밋을 읽지 못했다 — 그 폴더에서 `git status` 와 `git fsck` 로 브랜치가 온전한지 본다",
+        repo.display()
+    ))
 }
 
 fn text(o: &Output) -> String {
@@ -244,9 +252,7 @@ pub fn thread_folder(repo: &Path, dir: &Path, clone: bool) -> Result<Made, Strin
             &["rev-parse", "--verify", "--quiet", "HEAD:./"],
         );
         if !matches!(&probe, Ok(o) if o.status.success()) {
-            if boxed {
-                surely_absent(repo)?;
-            }
+            surely_absent(repo, boxed)?;
             return Ok(Made::NotIsolable);
         }
         if let Some(parent) = dir.parent() {
