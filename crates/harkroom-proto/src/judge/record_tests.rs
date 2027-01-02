@@ -1266,3 +1266,96 @@ fn a_chart_is_found_before_an_option_and_its_value() {
     ];
     assert_eq!(wrong(&far, |n| n.hosts.fresh == 1), [""; 0]);
 }
+
+#[test]
+fn xargs_options_are_read_in_every_form() {
+    let lines = [
+        "ls | xargs -I{} -l2 tar",
+        "ls | xargs -I{} -l tar",
+        "ls | xargs -0I{} -rl2 tar",
+        "ls | xargs -I{} --max-a=2 tar",
+        "ls | xargs -I{} --max-ar 2 tar",
+        "ls | xargs -I{} --max-l tar",
+        "ls | xargs --rep=% tar % a",
+        "ls | xargs --rep sed {} a",
+        "ls | xargs -iFILE sed FILE a",
+        "ls | xargs -i\"$P\" ls a",
+        "ls | xargs -ei tar",
+        "ls | xargs -J % tar",
+        "ls | xargs -J % tar --exclude=%",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs -l2 -I{} ls {}",
+        "ls | xargs -l2 ls",
+        "ls | xargs -e ls",
+        "ls | xargs --max-a 2 ls",
+        "ls | xargs -I{} --max-a=1 ls {}",
+        "ls | xargs -I{} --max-p=2 ls {}",
+        "ls | xargs --rep=% tar czf %.tgz %",
+        "ls | xargs -J % cp % a",
+        "ls | xargs -J % cp a",
+        "ls | xargs -J %",
+        "ls | xargs -- ls",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn words_from_an_outer_command_reach_the_inner_one() {
+    let lines = [
+        "xargs -a a xargs -I{} tar",
+        "xargs -a a xargs -J % tar %",
+        "xargs -a a env xargs -I{} tar",
+        "xargs -a a xargs -I{}",
+        "xargs -a a xargs",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "xargs -a a xargs -I{} cp {} b",
+        "xargs -a a xargs ls",
+        "xargs -I% xargs -I{} sort",
+        "xargs -I{}",
+        "xargs",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn awk_options_keep_the_value_written_with_them() {
+    let lines = ["-dW", "-DW", "-LW", "-oW", "-pW", "-bdW", "-dfile", "-d"]
+        .map(|option| format!("gawk {option} 'BEGIN {{ system(\"x\") }}'"));
+    assert_eq!(
+        wrong(&lines.each_ref().map(String::as_str), |n| n.blind),
+        [""; 0]
+    );
+    let plain = [
+        "gawk -dW '{ print }' a",
+        "gawk -pfile '{ print }' a",
+        "gawk -Lfatal '{ print }' a",
+        "gawk -o '{ print }' a",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_init_reads_its_own_options() {
+    let lines = [
+        "git init --b --template=x",
+        "git init --ba --template x",
+        "git init --sh --template=x",
+        "git init --bare --te x",
+        "git init --in a --template=x",
+        "git init --object-format sha1 --template=x",
+        "git init -qb a --template=x",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git init --b a",
+        "git init --sh --in main a",
+        "git init -b --template=x a",
+        "git init --template= a",
+        "git init --separate-git-dir a b",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}

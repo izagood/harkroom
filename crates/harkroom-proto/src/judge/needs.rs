@@ -10,7 +10,9 @@ use super::ask::{Act, Backstop, Can, Credential, Lane, Mode, ShellAct};
 use super::basis::Outside;
 use super::cluster::{cluster, deployer, fetched, worse};
 use super::door::{DoorRefused, Host, Seen, SendCap};
-use super::options::{FOUND, ITEM, Opt, Spec, fill, is_here, only_options, option};
+use super::options::{
+    FOUND, ITEM, Opt, Spec, fill, full_names, glued, is_here, only_options, option,
+};
 use super::runs;
 use super::settle::{Do, settle};
 use super::state;
@@ -168,10 +170,21 @@ const WRAPPERS: &[(&str, Spec)] = &[
     ("nice", wrapper("n", &["--adjustment"])),
     ("ionice", wrapper("cn", &["--class", "--classdata"])),
     ("stdbuf", wrapper("ioe", &["--input", "--output", "--error"])),
-    ("xargs", wrapper("InPLdEasJRS", &[
-        "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var",
-    ])),
+    ("xargs", XARGS),
 ];
+
+const XARGS: Spec = Spec {
+    short: "InPLdEasJRS",
+    long: &[
+        "--arg-file",
+        "--delimiter",
+        "--max-args",
+        "--max-procs",
+        "--max-chars",
+        "--process-slot-var",
+    ],
+    switches: ("", &["--replace", "--max-lines"]),
+};
 
 const fn wrapper(short: &'static str, long: &'static [&'static str]) -> Spec {
     Spec {
@@ -371,7 +384,7 @@ impl Reader {
     }
 
     fn piece(&mut self, p: &Piece, depth: usize) {
-        self.command(&p.words, p, depth);
+        self.command(&p.words, p, depth, false);
     }
 
     /// 줄 하나에서 읽을 만큼 읽었다.
@@ -379,7 +392,8 @@ impl Reader {
         self.commands > MAX_COMMANDS || self.words > MAX_WORDS || self.read > MAX_READ
     }
 
-    fn command(&mut self, mut words: &[Word], p: &Piece, depth: usize) {
+    /// `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
+    fn command(&mut self, mut words: &[Word], p: &Piece, depth: usize, mut more: bool) {
         self.commands += 1;
         self.words += words.len();
         self.read += words.iter().map(|w| w.text.len()).sum::<usize>();
@@ -388,17 +402,18 @@ impl Reader {
             return;
         }
         // 셸의 예약어·변수 앞붙임·감싸는 프로그램을 벗긴다.
-        // 줄에 없는 낱말이 뒤에 더 붙는다.
-        let mut more = false;
         // 앞의 프로그램이 명령 없이도 셸을 띄운다.
         let mut opens_shell = false;
         let mut last = "";
+        // 맨 안쪽 `xargs` 의 바깥에서 낱말이 더 붙는다.
+        let mut outer = false;
         let name = loop {
             let Some((first, rest)) = words.split_first() else {
                 if opens_shell {
                     self.typed(p, depth);
                 }
-                self.n.blind |= more && last != "xargs";
+                // 명령이 없는 `xargs` 는 받은 낱말을 적기만 한다. 바깥에서 붙는 낱말은 그 명령이 된다.
+                self.n.blind |= if last == "xargs" { outer } else { more };
                 return;
             };
             words = rest;
@@ -419,10 +434,19 @@ impl Reader {
             }
             if let Some((_, spec)) = WRAPPERS.iter().find(|(n, _)| *n == base) {
                 last = base;
-                more |= base == "xargs";
-                // 낱말을 뒤에 붙이지 않고 이 글자가 있는 자리에 넣는다.
-                let mut place = None;
-                let mut counts = false;
+                if base == "xargs" {
+                    outer = more;
+                    more = true;
+                    let (place, rest) = Place::read(words);
+                    words = rest;
+                    if let Some(place) = place {
+                        self.n.blind |= place.open;
+                        let more = outer || place.misses(words);
+                        self.command(&place.fill(words), p, depth + 1, more);
+                        return;
+                    }
+                    continue;
+                }
                 while let Some(o) = option(words, spec) {
                     opens_shell |= matches!(base, "sudo" | "doas") && starts_shell(&words[0], spec);
                     if base == "env" && matches!(o.name, "S" | "--split-string") {
@@ -436,28 +460,11 @@ impl Reader {
                     if base == "command" && o.name.contains(['v', 'V']) {
                         return;
                     }
-                    if base == "xargs" {
-                        if let Some(new) = placed(&o) {
-                            place = Some(new);
-                            counts = false;
-                        }
-                        counts |= match o.name {
-                            "n" | "--max-args" => o.value != Some(("1", false)),
-                            "L" | "--max-lines" => true,
-                            _ => false,
-                        };
-                    }
                     let end = o.name == "--";
                     words = &words[o.used..];
                     if end {
                         break;
                     }
-                }
-                if let Some((place, open)) = place {
-                    // 수를 그 뒤에 적으면 낱말이 뒤에 붙는다.
-                    self.n.blind |= open || counts;
-                    self.command(&fill(words, place, ITEM), p, depth + 1);
-                    return;
                 }
                 if base == "timeout" {
                     words = words.get(1..).unwrap_or_default();
@@ -496,7 +503,7 @@ impl Reader {
                         .iter()
                         .position(|w| matches!(w.text.as_str(), ";" | "+"));
                     let inner = fill(&inner[..end.unwrap_or(inner.len())], "{}", FOUND);
-                    self.command(&inner, p, depth + 1);
+                    self.command(&inner, p, depth + 1, false);
                 }
             }
             "npx" | "uvx" | "bunx" => {
@@ -804,17 +811,70 @@ fn only_reads(method: &str) -> bool {
         .any(|m| m.eq_ignore_ascii_case(method))
 }
 
-/// `xargs` 의 이 옵션이 정한, 낱말을 넣을 자리의 글자와 셸이 그것을 채우는지.
-fn placed<'a>(o: &Opt<'a>) -> Option<(&'a str, bool)> {
-    match o.name {
-        "I" | "J" => o.value,
-        "--replace" => Some(o.value.unwrap_or(("{}", false))),
-        // `-i` 뒤의 글자는 없어도 된다.
-        n if !n.starts_with("--") => {
-            let (_, place) = n.strip_prefix('-')?.split_once('i')?;
-            Some((if place.is_empty() { "{}" } else { place }, false))
+/// `xargs` 가 낱말을 뒤에 붙이지 않고 넣는 자리.
+struct Place {
+    text: String,
+    /// 자리를 모르거나, 낱말이 뒤에도 붙을 수 있다.
+    open: bool,
+    /// 이 글자와 똑같은 낱말만 자리다.
+    whole: bool,
+}
+
+impl Place {
+    /// `xargs` 의 옵션을 읽고 남은 낱말과 함께 낸다.
+    fn read(mut words: &[Word]) -> (Option<Self>, &[Word]) {
+        let mut found: Option<Self> = None;
+        let at = |text: &str, open, whole| {
+            let text = text.to_owned();
+            Some(Self { text, open, whole })
+        };
+        while let Some(first) = words.first() {
+            // 수를 자리 뒤에 적으면 낱말이 뒤에 붙는다.
+            let mut counts = false;
+            let used = if let Some((c, _, value)) = glued(first, &XARGS, "eil") {
+                match c {
+                    'i' if value.is_empty() => found = at("{}", false, false),
+                    'i' => found = at(value, first.open, false),
+                    c => counts = c == 'l',
+                }
+                1
+            } else {
+                let mut head = full_names(&words[..1], &[XARGS.long, XARGS.switches.1].concat());
+                head.extend(words.get(1).cloned());
+                let Some(o) = option(&head, &XARGS) else {
+                    break;
+                };
+                match (o.name, o.value) {
+                    ("I" | "J", Some((text, open))) => found = at(text, open, o.name == "J"),
+                    ("--replace", value) => {
+                        let (text, open) = value.unwrap_or(("{}", false));
+                        found = at(text, open, false);
+                    }
+                    ("n" | "--max-args", value) => counts = value != Some(("1", false)),
+                    ("L" | "--max-lines", _) => counts = true,
+                    ("--", _) => return (found, &words[1..]),
+                    _ => {}
+                }
+                o.used
+            };
+            if let Some(place) = &mut found {
+                place.open |= counts;
+            }
+            words = &words[used..];
         }
-        _ => None,
+        (found, words)
+    }
+
+    /// 자리가 없어 낱말이 뒤에 붙는가.
+    fn misses(&self, words: &[Word]) -> bool {
+        self.whole && !words.is_empty() && !words.iter().any(|w| w.text == self.text)
+    }
+
+    fn fill(&self, words: &[Word]) -> Vec<Word> {
+        if self.misses(words) {
+            return words.to_vec();
+        }
+        fill(words, &self.text, ITEM)
     }
 }
 
