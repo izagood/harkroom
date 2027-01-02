@@ -253,24 +253,81 @@ const SCRIPT_ENDS: &[&str] = &[
 /// 이 폴더의 프로그램은 작업 중에 바뀌는 파일로 보지 않는다.
 const SYSTEM_DIRS: &[&str] = &["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/"];
 
+/// 낱말 자리 하나를 명령의 시작으로 봤을 때.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// 파일에 적힌 코드를 실행한다.
+    Script,
+    /// 뒤의 어느 낱말이든 명령일 수 있다.
+    AnyLater,
+    /// 이 자리에서 몇 낱말 뒤가 명령이다.
+    Later(usize),
+    Other,
+}
+
+/// 줄에서 명령이 시작하는 자리들과 그 뜻. 가리키는 곳은 늘 뒤쪽이라 앞에서부터 자리마다 한 번만 본다.
+fn starts<'w, 'a>(words: &'w [&'a str]) -> impl Iterator<Item = (Start, &'w [&'a str])> {
+    let mut look = vec![false; words.len()];
+    let mut all = false;
+    (0..words.len()).filter_map(move |at| {
+        if !(all || at == 0 || look[at]) {
+            return None;
+        }
+        let start = start_of(&words[at..]);
+        match start {
+            Start::AnyLater => all = true,
+            Start::Later(n) => {
+                if let Some(l) = look.get_mut(at + n) {
+                    *l = true;
+                }
+            }
+            Start::Script | Start::Other => {}
+        }
+        Some((start, &words[at..]))
+    })
+}
+
 /// 이 명령이 파일에 적힌 코드를 실행하는가(`bash x.sh`, `python x.py`, `./x.sh`). 글자만 본다 — 애매하면 실행한다고 본다.
 fn runs_script(words: &[&str]) -> bool {
+    starts(words).any(|(s, _)| s == Start::Script)
+}
+
+/// 7일이면 [`RUNS_FILE_CODE_KO`] 를 싣는 명령(`make`, `npm run` 등)이 줄 어딘가에 있는가. 그 경고가 서지 않는 카드에서 쓴다.
+fn runs_project_code(command: &str) -> bool {
+    pieces(command).any(|words| {
+        starts(&words).any(|(_, rest)| {
+            let line = rest.join(" ").replace(['"', '\''], "");
+            // 시스템 폴더의 경로로 부른 것도 같은 명령이다.
+            let line = SYSTEM_DIRS
+                .iter()
+                .find_map(|d| line.strip_prefix(d))
+                .unwrap_or(&line);
+            longest(line) == Longest::SevenDaysExact
+        })
+    })
+}
+
+fn start_of(words: &[&str]) -> Start {
     let plain = |w: &str| w.trim_matches(['"', '\'']).to_owned();
     let Some((head, rest)) = words.split_first() else {
-        return false;
+        return Start::Other;
     };
     let head = plain(head);
     let name = head.rsplit('/').next().unwrap_or("").to_lowercase();
     if head.contains('/') && !head.contains('=') && !SYSTEM_DIRS.iter().any(|d| head.starts_with(d))
         || SCRIPT_ENDS.iter().any(|e| name.ends_with(e))
     {
-        return true;
+        return Start::Script;
     }
     if matches!(name.as_str(), "." | "source") {
-        return !rest.is_empty();
+        return if rest.is_empty() {
+            Start::Other
+        } else {
+            Start::Script
+        };
     }
     if RUNS_NEXT.contains(&name.as_str()) {
-        return (0..rest.len()).any(|i| runs_script(&rest[i..]));
+        return Start::AnyLater;
     }
     // `python3.12` 도 `python` 이다.
     let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
@@ -280,16 +337,16 @@ fn runs_script(words: &[&str]) -> bool {
         .find_map(|(n, i)| (*n == bare).then_some(*i))
         .or(shell.then_some("c"))
     else {
-        return false;
+        return Start::Other;
     };
     let mut at = 0;
     while let Some(w) = rest.get(at).filter(|w| w.starts_with('-')) {
         at += 1;
         if matches!(*w, "--version" | "--help" | "-V" | "-h") {
-            return false;
+            return Start::Other;
         }
         if matches!(w.split('=').next(), Some("--eval" | "--print")) {
-            return false;
+            return Start::Other;
         }
         if w.starts_with("--") {
             continue;
@@ -297,7 +354,11 @@ fn runs_script(words: &[&str]) -> bool {
         for (i, c) in w.char_indices().skip(1) {
             if inline.contains(c) {
                 // 셸이 받은 줄은 그 안의 명령을 본다.
-                return shell && runs_script(&rest[at..]);
+                return if shell {
+                    Start::Later(1 + at)
+                } else {
+                    Start::Other
+                };
             }
             // 값을 받는 옵션 — 붙은 글자나 다음 낱말이 그 값이다.
             if "oOWXIMr".contains(c) {
@@ -306,7 +367,7 @@ fn runs_script(words: &[&str]) -> bool {
             }
         }
     }
-    true
+    Start::Script
 }
 
 /// 이 줄이 읽는 파일 가운데 승인이 내용에 묶지 못한 것이 있는가 — kubectl·helm 이 읽는 파일·차트와, 줄이 실행하는 스크립트. `measured` 는
@@ -520,7 +581,7 @@ pub struct Offer {
     pub runs_file_code: bool,
     /// 7일이 시킨 사람의 일에만 통하는가.
     pub by_principal: bool,
-    /// 명령이 읽는 파일의 내용에 승인이 묶이지 않는다([`files_unchecked`]).
+    /// 명령이 읽는 파일의 내용에 승인이 묶이지 않는다([`files_unchecked`]). 7일 단추가 없으면 파일의 코드를 실행하는 명령도 든다.
     pub files_unchecked: bool,
     /// 그중 고정 판이 아닌 helm 차트가 있다.
     pub chart_unchecked: bool,
@@ -538,7 +599,8 @@ pub fn offer(command: &str, by_principal: bool, asker_known: bool, measured: &[&
         week,
         runs_file_code: week.is_ok() && longest(command) == Longest::SevenDaysExact,
         by_principal,
-        files_unchecked: files_unchecked(command, measured),
+        files_unchecked: files_unchecked(command, measured)
+            || week.is_err() && runs_project_code(command),
         chart_unchecked: chart_unchecked(command),
         files_measured: !measured.is_empty(),
     }
@@ -548,7 +610,8 @@ impl Offer {
     /// 7일을 뺀다. 이미 없으면 앞의 까닭을 남긴다.
     pub fn without_week(mut self, why: NoWeek) -> Offer {
         self.week = self.week.and(Err(why));
-        self.runs_file_code = false;
+        // 7일 경고가 빠지는 자리에 파일 경고를 싣는다.
+        self.files_unchecked |= std::mem::take(&mut self.runs_file_code);
         self
     }
 
@@ -887,6 +950,78 @@ mod tests {
     }
 
     #[test]
+    fn 칠일이_없는_카드도_파일의_코드를_실행하면_파일_경고를_싣는다() {
+        let warning = |o: &Offer| (o.runs_file_code, o.files_unchecked, o.body_warning());
+        let files = Some(format!("⚠ {FILES_UNCHECKED_KO}"));
+        for c in [
+            "make test | xargs echo",
+            "make a && make b",
+            "git status; npm run build",
+            "env A=1 make a",
+            "sudo make install",
+            "timeout 60 cargo test",
+            "bash -c 'make a'",
+            "bash -lc make",
+            "echo $(npm test)",
+            "/usr/bin/make test",
+            "sudo /usr/bin/make test",
+        ] {
+            let o = offer(c, false, false, &[]);
+            assert!(o.week.is_err(), "{c}");
+            assert_eq!(warning(&o), (false, true, files.clone()), "{c}");
+        }
+        // 7일이 있으면 7일 경고만, 7일을 빼면 파일 경고만 선다.
+        let week = offer("make test", false, false, &[]);
+        assert_eq!(
+            warning(&week),
+            (true, false, Some(format!("⚠ {RUNS_FILE_CODE_KO}")))
+        );
+        for why in [NoWeek::PlaceUnknown, NoWeek::MovesFolder] {
+            let o = week.clone().without_week(why);
+            assert_eq!(warning(&o), (false, true, files.clone()));
+        }
+        let o = offer("make test", true, false, &[]);
+        assert_eq!(warning(&o), (false, true, files.clone()));
+        for c in [
+            "git status && git log",
+            "kubectl get pods; ls",
+            "bash -c 'git log'",
+            "env A=1 git status",
+        ] {
+            assert_eq!(
+                warning(&offer(c, false, false, &[])),
+                (false, false, None),
+                "{c}"
+            );
+        }
+        let o = offer("git status", false, false, &[]).without_week(NoWeek::PlaceUnknown);
+        assert_eq!(warning(&o), (false, false, None));
+    }
+
+    #[test]
+    fn 긴_줄도_낱말_자리마다_한_번만_본다() {
+        let long = |unit: &str| unit.repeat(300 / unit.len());
+        for unit in [
+            "env ",
+            "env bash -c ",
+            "bash -c ",
+            "sudo env ",
+            "bash -c env -x ",
+            "env make ",
+        ] {
+            let line = long(unit);
+            let words = words_of(&line);
+            assert!(starts(&words).count() <= words.len(), "{unit}");
+            offer(&line, false, false, &[]);
+        }
+        for unit in ["env ", "env bash -c "] {
+            let line = long(unit);
+            assert!(!files_unchecked(&line, &[]), "{unit}");
+            assert!(files_unchecked(&format!("{line}./x.sh"), &[]), "{unit}");
+        }
+    }
+
+    #[test]
     fn 셸_문자가_있어도_받고_래퍼로만은_닫는다() {
         for c in ["make test | tail -5", "a; b", "(a)", "a > b", "bash x.sh"] {
             assert!(approvable(c), "{c}");
@@ -1057,7 +1192,7 @@ mod tests {
         let o = offer("npm run build", true, false, &[]);
         assert_eq!(o.meta()["noWeek"], "asker_unknown");
         assert_eq!(ids(&o), ["approve_once", "approve_turn", "deny"]);
-        assert_eq!(o.body_warning(), None);
+        assert_eq!(o.body_warning(), Some(format!("⚠ {FILES_UNCHECKED_KO}")));
         // 시킨 사람별로 가르지 않으면 몰라도 7일이 선다.
         assert!(offer("npm run build", false, false, &[]).week.is_ok());
         assert!(!offer("kubectl get pods", false, false, &[]).runs_file_code);
