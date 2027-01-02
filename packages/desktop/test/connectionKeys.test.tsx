@@ -388,6 +388,148 @@ describe('넣은 키 고치기', () => {
   });
 });
 
+describe('claude 명령 고치기', () => {
+  const RULES = { permissionModes: ['auto'], args: [{ name: '--fallback-model', value: true }, { name: '--verbose', value: false }], lockedArgs: ['--permission-mode', '--mcp-config'] };
+  const NOW: ExecKeySettings = {
+    provider: 'custom', custom: true, baseUrl: 'https://gw.example.com', model: null, envNames: ['MAX_THINKING_TOKENS'], lineModels: true,
+    command: null, commandProblem: null, keyIsolation: true, commandRules: RULES,
+  };
+  const AUTO: ExecKeySettings = { ...NOW, command: { permissionMode: 'auto', args: ['--verbose'] }, keyIsolation: false };
+  const row = key({ provider: 'custom', baseUrl: NOW.baseUrl, agentIds: ['a1'] });
+  const open = async (now: ExecKeySettings = NOW, over: Record<string, unknown> = {}, isAdmin = true) => {
+    const api = setup({ execKeys: vi.fn(async () => [row]), execKeySettings: vi.fn(async () => now), ...over }, { isAdmin });
+    fireEvent.click(await screen.findByRole('button', { name: /설정 고치기$/ }));
+    await screen.findByLabelText('새 키 (선택)');
+    return api;
+  };
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const save = () => screen.getByTestId('key-edit-save') as HTMLButtonElement;
+  const form = () => screen.getByTestId('key-edit-k1').textContent;
+  const preview = () => screen.getByTestId('key-command-preview').textContent;
+  const chips = (kind: string) => [...screen.getByTestId('key-command-preview').querySelectorAll(`[data-chip="${kind}"]`)].map((c) => c.textContent);
+
+  it('고치지 않은 키는 기본값으로 서고, 쓰는 에이전트 수를 말한다', async () => {
+    await open();
+    expect(form()).toContain('✓ 기본값');
+    expect(preview()).toContain('지금 수동으로 열린다');
+    expect(preview()).toContain('키 격리 켬');
+    expect(form()).toContain('에이전트 1명이');
+    expect(chips('changed')).toEqual([]);
+    expect(screen.queryByTestId('key-command-reset')).toBeNull();
+    expect(save().disabled).toBe(true);
+  });
+
+  it('auto 를 고르면 바뀔 명령과 위험을 보이고, 키를 다시 넣어야 저장된다', async () => {
+    const api = await open();
+    fireEvent.click(screen.getByRole('radio', { name: 'auto' }));
+    expect(preview()).toContain('저장하면 auto로 열린다');
+    expect(chips('changed')).toContain('+ --permission-mode auto');
+    expect(chips('gone')).toEqual(['--permission-mode dontAsk']);
+    expect(screen.getByTestId('key-command-auto-note').textContent).toContain('이 키를 읽을 수 있게 된다');
+    expect(form()).toContain('auto로 바꾸려면 키를 다시 넣는다');
+    expect(save().disabled).toBe(true);
+    type('새 키', VALUE);
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: { permissionMode: 'auto', args: [] }, value: VALUE }));
+  });
+
+  it('추가 인자만 고치면 키 없이 저장된다', async () => {
+    const api = await open();
+    type('추가 인자 (선택)', '--fallback-model m-2');
+    expect(chips('changed')).toEqual(['+ --fallback-model=m-2']);
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: { permissionMode: null, args: ['--fallback-model=m-2'] } }));
+  });
+
+  it('쓸 수 없는 인자와 환경변수는 줄마다 까닭을 말하고 저장을 막는다 — 값은 명령 줄에 그리지 않는다', async () => {
+    const api = await open();
+    fireEvent.click(screen.getByRole('radio', { name: 'auto' }));
+    type('새 키', VALUE);
+    expect(save().disabled).toBe(false);
+    type('추가 인자 (선택)', '--permission-mode bypassPermissions\n--mcp-config /tmp/my.json');
+    expect(form()).toContain('✗ 1번째 줄: 권한 검사를 건너뛰는 모드');
+    expect(form()).toContain('✗ 2번째 줄: --mcp-config 인자는 하크룸이 정한다');
+    expect(preview()).toContain('✗ 저장할 수 없음');
+    expect(preview()).not.toContain('/tmp/my.json');
+    expect(save().disabled).toBe(true);
+    type('추가 인자 (선택)', '');
+    expect(save().disabled).toBe(false);
+    type('환경변수 (선택)', 'MAX_THINKING_TOKENS=••••••\nCLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1');
+    expect(form()).toContain('✗ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB — 이 값이 있으면 auto를 골라도');
+    expect(chips('bad')).toEqual(['✗ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=••••••']);
+    expect(preview()).not.toContain('키 격리 끔');
+    fireEvent.submit(screen.getByTestId('key-edit-k1'));
+    expect(api.editExecKey).not.toHaveBeenCalled();
+  });
+
+  it('되돌리기는 확인을 묻고 환경변수는 남긴다 — 칸을 열어 둔 채 기본값을 다시 보인다', async () => {
+    const execKeySettings = vi.fn(async () => NOW).mockResolvedValueOnce(AUTO);
+    const api = await open(AUTO, { execKeySettings });
+    expect(form()).toContain('고침 2곳');
+    fireEvent.click(screen.getByTestId('key-command-reset'));
+    const band = screen.getByTestId('key-command-confirm').textContent;
+    expect(band).toContain('지움권한 모드 auto, 추가 인자 1줄');
+    expect(band).toContain('남김키, 주소, 환경변수 1개');
+    expect(api.editExecKey).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('key-command-reset-go'));
+    expect((await screen.findByTestId('key-command-reset-done')).textContent).toContain('기본값으로 되돌렸다');
+    expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: null });
+    expect(form()).toContain('✓ 기본값');
+    expect(screen.getByRole('radio', { name: /기본값/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('체크했을 때만 환경변수도 지우고, 거절되면 고친 명령이 남는다', async () => {
+    const api = await open(AUTO, { editExecKey: vi.fn(async () => { throw new ApiError(403, 'forbidden', 'forbidden'); }) });
+    fireEvent.click(screen.getByTestId('key-command-reset'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /환경변수도 지우기/ }));
+    expect(screen.getByTestId('key-command-confirm').textContent).toContain('남김키, 주소환경변수도 지우기');
+    fireEvent.click(screen.getByTestId('key-command-reset-go'));
+    expect((await screen.findByTestId('key-edit-failed')).textContent).toContain('바뀐 것은 없다');
+    expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: null, env: {} });
+    expect(form()).toContain('고침 2곳');
+  });
+
+  it('이미 auto 인 키는 인자만 고칠 때 키를 묻지 않는다', async () => {
+    const api = await open(AUTO);
+    type('추가 인자 (선택)', '');
+    fireEvent.click(save());
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: { permissionMode: 'auto', args: [] } }));
+  });
+
+  it('저장된 명령을 읽지 못하면 까닭을 말하고 되돌릴 수 있다', async () => {
+    const api = await open({ ...NOW, commandProblem: { code: 'command_arg_unknown', name: '--old' } });
+    expect(screen.getByTestId('key-command-problem').textContent).toContain('--old — 쓸 수 없는 인자다');
+    fireEvent.click(screen.getByTestId('key-command-reset'));
+    fireEvent.click(screen.getByTestId('key-command-reset-go'));
+    await waitFor(() => expect(api.editExecKey).toHaveBeenCalledWith('k1', { command: null }));
+  });
+
+  it('저장된 환경변수가 막으면 그 줄을 짚는다 — 되돌리기로 풀리지 않으므로 단추를 세우지 않는다', async () => {
+    await open({ ...NOW, envNames: ['BUN_OPTIONS'], commandProblem: { code: 'command_bypass_refused', name: 'BUN_OPTIONS' } });
+    expect(screen.getByTestId('key-command-problem').textContent).toContain('BUN_OPTIONS');
+    expect(screen.queryByTestId('key-command-reset')).toBeNull();
+  });
+
+  it('서버가 명령을 거절하면 까닭을 우리 말로 옮긴다', async () => {
+    await open(NOW, { editExecKey: vi.fn(async () => { throw new ApiError(400, 'command_auto_model', 'this command cannot be used for the key'); }) });
+    fireEvent.click(screen.getByRole('radio', { name: 'auto' }));
+    type('새 키', VALUE);
+    fireEvent.click(save());
+    expect((await screen.findByTestId('key-edit-failed')).textContent).toContain('auto에는 모델이 필요하다');
+  });
+
+  it('관리자가 아니거나 규칙이 오지 않는 서버에서는 서지 않는다', async () => {
+    await open(NOW, {}, false);
+    expect(screen.queryByTestId('key-command')).toBeNull();
+    expect(screen.getByTestId('key-command-admin')).toBeTruthy();
+    cleanup();
+    const { command: _c, commandProblem: _p, keyIsolation: _k, commandRules: _r, ...old } = NOW;
+    await open(old);
+    expect(screen.queryByTestId('key-command')).toBeNull();
+    expect(screen.getByLabelText('추가 설정 (선택)')).toBeTruthy();
+  });
+});
+
 describe('서버와 사람에 따라', () => {
   it('길이 없는 서버: 에이전트를 골라 옛 길로 넣고, 새 길은 하나도 부르지 않는다', async () => {
     const mine = (id: string, harness: string, ownerAccountId = 'u1') => ({ id, handle: id, harness, ownerAccountId, deleted: false });

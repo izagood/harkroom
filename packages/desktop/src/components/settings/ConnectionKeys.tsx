@@ -420,7 +420,7 @@ function KeyLine({ k, title, tag, marked, usage, onChanged, onDeleting }: { k: E
   const below = open || note ? (
     <div className="space-y-2">
       {open === 'agents' && <EditAgents k={k} title={title} onClose={close} onDone={(text, ok, noDevice) => { setNote({ ok, text, noDevice }); if (ok) close(); return onChanged(); }} />}
-      {open === 'edit' && <EditExecKeyForm credentialId={k.id} marked={marked} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
+      {open === 'edit' && <EditExecKeyForm credentialId={k.id} agentCount={k.agentIds.length} marked={marked} title={title} replaceOnly={(v) => getController().api.replaceExecKey(k.id, v)} onClose={close}
         onUnsure={() => void onChanged()} onSaved={() => { close(); setNote({ ok: true, text: t('execKey.edit.done') }); void onChanged(); }} />}
       {open === 'delete' && (
         <ConfirmBand label={t('aiKeys.delete.title', { name: title })} testId={`ai-key-delete-${k.id}`} actions={<>
