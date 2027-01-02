@@ -1312,7 +1312,11 @@ class AgentWake {
     required this.wakeAt,
     required this.reason,
     this.threadTitle,
+    this.deviceWait = false,
   });
+
+  /// 꺼진 기기를 기다리는 줄인가 — 그때 [wakeAt] 은 시작하는 때가 아니다.
+  final bool deviceWait;
 
   /// 예약 id. 한 에이전트가 같은 스레드에 여럿 걸 수 있어 줄은 이것으로 가린다.
   final String id;
@@ -1335,6 +1339,7 @@ class AgentWake {
         wakeAt: wakeAt,
         reason: reason,
         threadTitle: next,
+        deviceWait: deviceWait,
       );
 
   static AgentWake fromJson(Map<String, Object?> j) => AgentWake(
@@ -1345,6 +1350,7 @@ class AgentWake {
         wakeAt: j['wakeAt'] is String ? DateTime.tryParse(j['wakeAt'] as String) : null,
         reason: j['reason'] is String ? j['reason'] as String : null,
         threadTitle: ThreadTitle.fromJson(j['threadTitle']),
+        deviceWait: j['deviceWait'] == true,
       );
 }
 

@@ -3,24 +3,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   IDLE_AFTER_MS, MAX_TRIES, RETRY_AFTER_MS, idleUpdateTick, noteRailPanel, resetIdleUpdateForTest, setIdleUpdateEnabled,
-  setIdleUpdateSurface, startIdleUpdate, takePlace, type IdleUpdateSurface,
+  setIdleUpdateSurface, startIdleUpdate, takePlace, type IdleUpdateSurface, type Verdict, watchIdleInput,
 } from '../src/lib/idleUpdate';
 import { setAppUpdater, type AppUpdater } from '../src/lib/appUpdater';
 import { useUpdateCheck } from '../src/lib/useUpdateCheck';
 import { getActiveEntry, getActiveStore, useCommunityRegistry } from '../src/state/communities';
 import type { PendingUpload } from '../src/state/appStore';
-import { useAppWindows } from '../src/lib/appWindows';
+import { noteAppWindowInside, openAppWindow, resetAppWindowsForTest, setWindowOpener, useAppWindows, type AppWindowTarget } from '../src/lib/appWindows';
 
 const T0 = new Date('2026-12-01T00:00:00Z').getTime();
 let stop: () => void = () => {};
 let latest: Awaited<ReturnType<AppUpdater['check']>>;
 let calls: string[];
+let windows: string[];
+let notes: Verdict[];
 let agents: 'idle' | 'busy' | 'unknown';
 let manual: ReturnType<typeof vi.fn<AppUpdater['downloadAndInstall']>>;
 
 function surface(over: Partial<IdleUpdateSurface> = {}): IdleUpdateSurface {
   return {
-    state: async () => ({ supported: true, agents }),
+    state: async () => ({ supported: true, agents, windows }),
+    note: async (line) => { notes.push(line); },
     download: async (c, v) => { calls.push(`download ${c} ${v}`); },
     apply: async () => { calls.push('apply'); return true; },
     discard: async () => { calls.push('discard'); },
@@ -36,6 +39,8 @@ beforeEach(() => {
   vi.setSystemTime(T0);
   localStorage.clear();
   calls = [];
+  windows = ['main'];
+  notes = [];
   agents = 'idle';
   manual = vi.fn<AppUpdater['downloadAndInstall']>(async () => undefined);
   latest = { version: '9.9.9' };
@@ -51,7 +56,7 @@ afterEach(() => {
   document.body.innerHTML = '';
   setAppUpdater(null);
   setIdleUpdateSurface(null);
-  useAppWindows.setState({ entries: [] });
+  resetAppWindowsForTest();
   getActiveStore().getState().set({ uploads: {}, terminalTarget: null, threadRootId: null, activeChannelId: null, myTurnOpen: false });
   vi.useRealTimers();
 });
@@ -101,7 +106,7 @@ describe('언제 설치하나', () => {
   it('설치하기 직전에 다시 물어, 그 사이 거둬들인 판은 깔지 않는다', async () => {
     setIdleUpdateSurface(surface({ download: async () => { throw new Error('offline'); } }));
     away(IDLE_AFTER_MS);
-    expect(await idleUpdateTick()).toBe('failed');
+    expect(await idleUpdateTick()).toBe('download-failed');
     setIdleUpdateSurface(surface());
     latest = null;
     away(RETRY_AFTER_MS[0]);
@@ -138,7 +143,6 @@ describe('잃을 것이 있으면 기다린다', () => {
     ['attachment', () => getActiveStore().getState().set({ uploads: { u: upload('uploading') } })],
     ['attachment', () => getActiveStore().getState().set({ uploads: { u: upload('done') } })],
     ['terminal', () => getActiveStore().getState().set({ terminalTarget: { agentAccountId: 'a', channelId: 'c', threadRootId: 't' } })],
-    ['extra-window', () => useAppWindows.setState({ entries: [{} as never] })],
     ['dialog', body('<div role="dialog"></div>')],
     ['unsaved-text', body('<textarea>고치던 글</textarea>')],
     ['saved-panel', () => noteRailPanel('saved')],
@@ -148,7 +152,8 @@ describe('잃을 것이 있으면 기다린다', () => {
   ])('%s', async (why, arrange) => {
     arrange();
     away(IDLE_AFTER_MS);
-    expect(await idleUpdateTick()).toBe(why);
+    expect(await idleUpdateTick()).toBe('unsafe');
+    expect(notes.at(-1)?.blockers).toEqual([`main:${why}`]);
     expect(calls).toEqual([]);
   });
 
@@ -159,18 +164,93 @@ describe('잃을 것이 있으면 기다린다', () => {
   });
 });
 
+describe('따로 띄운 창', () => {
+  const T1 = '0b7e2c1a-1111-4a4a-9c9c-123456789abc';
+  const thread: AppWindowTarget = { kind: 'thread', channelId: 'c1', rootId: T1 };
+  /** 창 하나를 띄우고, 화면이 하는 일(뿌리를 달고 안의 것을 적는다)까지 한다. */
+  function openWindow(target: AppWindowTarget, html = '', drawn = true): Document {
+    const doc = document.implementation.createHTMLDocument('');
+    const win = Object.assign(new EventTarget(), { document: doc, closed: false, focus() {} }) as unknown as Window;
+    setWindowOpener({ open: () => win });
+    const r = openAppWindow(target, { attachment: { id: 'a1' } as never });
+    if (r.kind !== 'opened') throw new Error(r.kind);
+    windows.push(`win-${r.entry.key}`);
+    if (drawn) {
+      doc.body.innerHTML = `<div id="hk-window-root">${html}</div>`;
+      noteAppWindowInside(r.entry.key, []);
+    }
+    return doc;
+  }
+  const blockers = async () => { away(IDLE_AFTER_MS); await idleUpdateTick(); return notes.at(-1)?.blockers; };
+
+  it('다시 열리는 스레드·채널 창은 막지 않는다', async () => {
+    openWindow(thread, '<div data-testid="composer"><textarea>쓰던 글</textarea></div>');
+    openWindow({ kind: 'channel', channelId: 'c2' });
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('restarting');
+  });
+  it.each<[string, AppWindowTarget]>([
+    ['plan-0b7e2c1a', { kind: 'plan', channelId: 'c1', rootId: T1 }],
+    ['artifact-a1', { kind: 'artifact', channelId: 'c1', attachmentId: 'a1' }],
+  ])('다시 열리지 않는 창은 막는다: %s', async (name, target) => {
+    openWindow(target);
+    expect(await blockers()).toEqual([`${name}:not-reopened`]);
+    expect(calls).toEqual([]);
+  });
+  it.each(['terminal', 'side-panel', 'open-thread'] as const)('창 안의 %s 를 잃지 않는다', async (what) => {
+    openWindow(thread);
+    noteAppWindowInside(`thread-${T1}`, [what]);
+    expect(await blockers()).toEqual([`thread-0b7e2c1a:${what}`]);
+  });
+  it('그려지지 않은 창, 장부에 없는 창은 모르는 것이라 막는다', async () => {
+    openWindow(thread, '', false);
+    windows.push('win-channel-c9');
+    expect(await blockers()).toEqual(['thread-0b7e2c1a:unknown', 'channel-c9:unknown']);
+  });
+  it('걸린 것을 창마다 전부, 바뀔 때만 적는다', async () => {
+    document.body.innerHTML = '<div data-testid="workspace"><div role="dialog"></div><textarea>비밀 글</textarea></div>';
+    openWindow(thread, '<textarea>비밀 글</textarea>');
+    agents = 'busy';
+    const all = ['main:dialog', 'main:unsaved-text', 'thread-0b7e2c1a:unsaved-text', 'agents-busy'];
+    expect(await blockers()).toEqual(all);
+    await idleUpdateTick();
+    expect(notes).toHaveLength(1);
+    expect(JSON.stringify(notes)).not.toContain('비밀');
+    fireEvent.keyDown(window, { key: 'a' });
+    await idleUpdateTick();
+    expect(notes.map((n) => n.blockers)).toEqual([all, ['in-use', ...all]]);
+  });
+  it('그 창에 손을 대는 것도 쓰는 것이다', async () => {
+    const win = new EventTarget() as unknown as Window;
+    const unwatch = watchIdleInput(win);
+    away(IDLE_AFTER_MS);
+    win.dispatchEvent(new Event('keydown'));
+    expect(await idleUpdateTick()).toBe('in-use');
+    unwatch();
+    away(IDLE_AFTER_MS);
+    win.dispatchEvent(new Event('keydown'));
+    expect(await idleUpdateTick()).toBe('restarting');
+    expect(notes.at(-1)).toEqual({ result: 'restarting', found: '9.9.9', blockers: [] });
+  });
+  it('기록하지 못해도 설치는 된다', async () => {
+    setIdleUpdateSurface(surface({ note: async () => { throw new Error('disk full'); } }));
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('restarting');
+  });
+});
+
 describe('실패', () => {
   it('같은 판은 세 번까지만, 사이를 벌려 가며 해 본다', async () => {
     const apply = vi.fn(async () => { throw new Error('disk full'); });
     setIdleUpdateSurface(surface({ apply }));
     away(IDLE_AFTER_MS);
-    expect(await idleUpdateTick()).toBe('failed');
+    expect(await idleUpdateTick()).toBe('install-failed');
     expect(await idleUpdateTick()).toBe('tried');
     for (const gap of RETRY_AFTER_MS) {
       away(gap - 1);
       expect(await idleUpdateTick()).toBe('tried');
       away(1);
-      expect(await idleUpdateTick()).toBe('failed');
+      expect(await idleUpdateTick()).toBe('install-failed');
     }
     away(30 * 24 * 60 * 60_000);
     expect(await idleUpdateTick()).toBe('tried');
@@ -193,7 +273,7 @@ describe('실패', () => {
     }
     render(<Manual />);
     away(IDLE_AFTER_MS);
-    await act(async () => { expect(await idleUpdateTick()).toBe('failed'); });
+    await act(async () => { expect(await idleUpdateTick()).toBe('install-failed'); });
     await waitFor(() => expect(screen.getByRole('button').textContent).toBe('available'));
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     expect(manual).toHaveBeenCalledWith('stable', '9.9.9');

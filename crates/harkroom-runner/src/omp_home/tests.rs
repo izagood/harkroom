@@ -126,7 +126,7 @@ fn ensure_thread_git_inits_and_copies_shared_files_0600() {
     );
 }
 
-/// `.git` 자리에 이미 있는 것은 덮지 않는다. 진짜 폴더면 그대로 쓰고 아니면 띄우지 않는다.
+/// `.git` 자리에 이미 있는 것은 덮지 않는다. 든 것이 있는 폴더면 그대로 쓰고, 빈 폴더면 새로 만들고, 아니면 띄우지 않는다.
 #[test]
 fn whatever_sits_at_the_git_dir_is_never_replaced() {
     let root = tmpdir();
@@ -144,15 +144,16 @@ fn whatever_sits_at_the_git_dir_is_never_replaced() {
     assert!(matches!(ensure("file"), Err(OmpHomeError::GitInit { .. })));
     assert_eq!(fs::read_to_string(d.join(".git")).unwrap(), "mine");
 
-    for (key, inside) in [("empty", false), ("full", true)] {
-        let d = cwd(key).join(".git");
-        fs::create_dir(&d).unwrap();
-        if inside {
-            fs::write(d.join("mine"), "x").unwrap();
-        }
-        ensure(key).unwrap();
-        assert_eq!(list_names(&d).len(), usize::from(inside), "{key}");
-    }
+    let full = cwd("full").join(".git");
+    fs::create_dir(&full).unwrap();
+    fs::write(full.join("mine"), "x").unwrap();
+    ensure("full").unwrap();
+    assert_eq!(list_names(&full), ["mine"]);
+
+    let empty = cwd("empty").join(".git");
+    fs::create_dir(&empty).unwrap();
+    ensure("empty").unwrap();
+    assert!(empty.join("HEAD").is_file());
 
     #[cfg(unix)]
     for (key, to) in [("link", root.0.clone()), ("dangling", root.0.join("none"))] {

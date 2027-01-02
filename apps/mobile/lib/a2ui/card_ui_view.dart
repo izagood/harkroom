@@ -658,7 +658,9 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
   /// 물음(`agent-prompt`)까지 서버가 쓴 카드(멈춤·막힘) — 한국어 고정이라 앱 언어로 바꾼다.
   bool get _serverPrompt =>
       widget.origin == 'server_choice' &&
-      (LoopStall.read(widget.message.meta) != null || StuckCard.read(widget.message.meta) != null);
+      (LoopStall.read(widget.message.meta) != null || StuckCard.read(widget.message.meta) != null || _deviceCard);
+
+  bool get _deviceCard => widget.message.meta['deviceWaitCard'] is Map;
 
   /// 답했거나 닫힌 물음에서 접는 컴포넌트 — 선택지와 Reply 칸. 답은 아래 「✓ 라벨 시각」 상태 줄이 말한다
   /// (옛 AskCard 의 `showOptions = ask.isOpen` 과 같다, 12-01 실기기: 끈 채 남아 있어 안 접힌 것으로 보였다).
@@ -936,7 +938,7 @@ class _CardUiViewState extends State<CardUiView> with CardDecisionState<CardUiVi
           grant && isMergeCard(widget.message.meta)
               ? mergeReasonText(text, widget.message.meta, t)
               : id == 'agent-prompt' && _serverPrompt
-                  ? t.loopStallPrompt
+                  ? (_deviceCard ? t.deviceCardPrompt : t.loopStallPrompt)
                   : text,
           key: Key('card-text-$id'),
           style: TextStyle(

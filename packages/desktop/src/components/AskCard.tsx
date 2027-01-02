@@ -269,7 +269,7 @@ function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSe
       </div>
       {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
       {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
-      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
+      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : message.meta?.deviceWaitCard !== undefined ? t('deviceWait.card.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
       <LoopStallGoal message={message} className="px-3 pt-0.5" />
       <StuckCardThread message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (

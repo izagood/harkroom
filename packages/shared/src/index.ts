@@ -1687,8 +1687,40 @@ export interface WakeMeta {
    *
    * `loop`: 서버가 목적을 다시 알리려고 세운 줄의 회차(목적 루프, 2026-11-29). 서버만 쓴다. `round`/`max` 는 몇 번째 확인인지,
    * `changed` 는 지난 회차 뒤 바뀐 것이 있었는지, `workId` 는 그 목적의 작업이다. 읽을 때는 `readWakeLoop` 을 지난다.
+   *
+   * `deviceWait`·`deviceMove`·`notLinked`: 고른 기기를 기다리거나 옮겨 가는 줄의 표지(서버만 쓴다). 읽을 때는 `readDeviceWait`·
+   * `readNotLinked` 을 지난다. 기기 이름은 여기 없다 — 모두에게 가는 값이라 주인만 따로 읽는다.
    */
-  wake: { wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+  wake: { deviceWait?: DeviceWaitMark; deviceMove?: Record<string, unknown>; notLinked?: { reason?: string }; wakeAt: string; reason?: string; reportTo?: WakeReportTo; watch?: boolean; origin?: string; checkedAt?: string; firedAt?: string; canceledAt?: string; delegationId?: string; callId?: string; loop?: WakeLoop };
+}
+
+/** 고른 기기가 켜지기를 기다리는 줄의 표지(`meta.wake.deviceWait`). `moved` = 주인이 다른 기기에서 시작했다, `ended` = 시작하지 않은 까닭. */
+export interface DeviceWaitMark { callId?: string; rootWorkId?: string | null; moved?: boolean; ended?: string }
+
+/** 기다림의 지금 모습. `wakeAt` 은 다음에 묻는 날이라 여기서 읽지 않는다. */
+export type DeviceWaitPhase = 'waiting' | 'started' | 'moved' | 'stopped' | 'ended';
+
+export function readDeviceWait(wake: WakeMeta['wake'] | null | undefined): { phase: DeviceWaitPhase; mark: DeviceWaitMark } | null {
+  const mark = wake?.deviceWait;
+  if (!wake || !mark || typeof mark !== 'object') return null;
+  if (typeof wake.firedAt === 'string') return { phase: mark.moved === true ? 'moved' : 'started', mark };
+  if (mark.ended === 'stopped') return { phase: 'stopped', mark };
+  if (typeof mark.ended === 'string' || typeof wake.canceledAt === 'string') return { phase: 'ended', mark };
+  return { phase: 'waiting', mark };
+}
+
+/** 시작하지 않기로 한 줄의 표지(`meta.deviceWaitEnded`). 모양이 틀리면 `null` 이고 그때 화면은 서버 본문을 그린다. */
+export function readDeviceWaitEnded(m: Pick<MessageRow, 'kind' | 'meta'>): { callId: string; why: string } | null {
+  const e = (m.meta as Record<string, unknown> | undefined)?.deviceWaitEnded as { callId?: unknown; why?: unknown } | undefined;
+  if (m.kind !== 'system' || !e || typeof e !== 'object' || typeof e.callId !== 'string') return null;
+  return { callId: e.callId, why: typeof e.why === 'string' ? e.why : '' };
+}
+
+/** 오래 기다린 일을 주인에게 묻는 카드의 표지(`meta.deviceWaitCard`). */
+export function readDeviceWaitCard(meta: Record<string, unknown> | null | undefined): { lineId: string; callId: string; days: number } | null {
+  const c = meta?.deviceWaitCard as { lineId?: unknown; callId?: unknown; days?: unknown } | undefined;
+  if (!c || typeof c !== 'object' || typeof c.lineId !== 'string' || typeof c.callId !== 'string' || typeof c.days !== 'number') return null;
+  return { lineId: c.lineId, callId: c.callId, days: c.days };
 }
 
 /** 목적 루프 대기 줄의 회차 칸(`meta.wake.loop`). */
@@ -3905,6 +3937,8 @@ export interface AgentWakeView {
    * "기다리는 것이 없다"고 거짓말한다).
    */
   reason: string | null;
+  /** 고른 기기가 켜지기를 기다리는 줄. 그때 `wakeAt` 은 시작하는 때가 아니라 주인에게 묻는 날이다. */
+  deviceWait?: boolean;
   /** 그 스레드의 정해 둔 제목. 없거나 **보는 사람이 그 채널을 볼 수 없으면** `null`, 옛 서버면 없다. */
   threadTitle?: { agent: string | null; manual: string | null } | null;
 }
