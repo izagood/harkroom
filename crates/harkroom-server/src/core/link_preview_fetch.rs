@@ -1,16 +1,17 @@
 //! S5.4 — 링크 미리보기 가져오기(TS `services/linkPreview.ts` 의 `queueLinkPreviewFetch`·`fetchLinkPreview`·`checkFetchable`·
-//! `httpFetchHop`·`parseHtml`). SSRF 방어는 TS 와 같다: 이름 차단(`BLOCKED_HOST_SUFFIXES`) → 해석된 **모든** 주소 검사
+//! `httpFetchHop`·`parseHtml`). SSRF 방어([`super::net_guard`]): 이름 차단 → 해석된 **모든** 주소 검사
 //! (사설·루프백·링크로컬·CGNAT·문서용·멀티캐스트·IPv4 매핑/NAT64/6to4) → 검사한 주소로 **고정 접속**(DNS 재바인딩 없음) →
 //! 리다이렉트마다 다시 검사(최대 3회, 제자리면 실패) → hop 당 총 5초 · 본문 512KB.
 //! 쓰기 권한은 [`LINK_PREVIEW_WRITE_PRIVILEGES`](+ `event_outbox` 는 `write.rs` 기본 묶음).
 use super::link_preview_read::normalize_preview_url;
+use super::net_guard::{Unreachable, clean_host, lookup, resolve_public, tls};
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const LINK_PREVIEW_WRITE_PRIVILEGES: &[(&str, &str)] = &[
@@ -37,65 +38,6 @@ const TIMEOUT: Duration = Duration::from_millis(5_000);
 const MAX_REDIRECTS: usize = 3;
 const MAX_FIELD_LENGTH: usize = 200;
 const USER_AGENT: &str = "harkroom-link-preview";
-const BLOCKED_HOST_SUFFIXES: &[&str] = &[
-    "localhost",
-    "localdomain",
-    "local",
-    "internal",
-    "metadata.google.internal",
-    "kubernetes.default.svc",
-];
-
-fn blocked_host_name(host: &str) -> bool {
-    BLOCKED_HOST_SUFFIXES
-        .iter()
-        .any(|s| host == *s || host.ends_with(&format!(".{s}")))
-}
-
-fn blocked_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
-    a == 0
-        || a == 10
-        || a == 127
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && b == 168)
-        || (a == 192 && b == 0)
-        || (a == 198 && (b == 18 || b == 19))
-        || (a == 198 && b == 51)
-        || (a == 203 && b == 0)
-        || a >= 224
-}
-
-fn blocked_v6(ip: Ipv6Addr) -> bool {
-    let g = ip.segments();
-    let embedded = || Ipv4Addr::new((g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8);
-    if g[..5].iter().all(|x| *x == 0) && (g[5] == 0xffff || g[5] == 0) {
-        if g[6] == 0 && (g[7] == 0 || g[7] == 1) {
-            return true;
-        }
-        return blocked_v4(embedded());
-    }
-    if g[0] == 0x64 && g[1] == 0xff9b && g[2..6].iter().all(|x| *x == 0) {
-        return blocked_v4(embedded());
-    }
-    let f = g[0];
-    (f & 0xfe00) == 0xfc00
-        || (f & 0xffc0) == 0xfe80
-        || (f & 0xff00) == 0xff00
-        || (f == 0x2001 && g[1] == 0x0db8)
-        || f == 0x2002
-        || (f == 0x0100 && g[1] == 0 && g[2] == 0 && g[3] == 0)
-}
-
-/// TS `isBlockedAddress`.
-pub(crate) fn blocked_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => blocked_v4(v),
-        IpAddr::V6(v) => blocked_v6(v),
-    }
-}
 
 enum Verdict {
     Ok { host: String, ip: IpAddr },
@@ -110,57 +52,12 @@ async fn check_fetchable(raw: &str) -> Verdict {
     let Ok(u) = url::Url::parse(&n) else {
         return Verdict::No("blocked");
     };
-    let host = u
-        .host_str()
-        .unwrap_or("")
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_lowercase();
-    if host.is_empty() || blocked_host_name(&host) {
-        return Verdict::No("blocked");
+    let host = clean_host(&u);
+    match resolve_public(&host, lookup).await {
+        Ok(addrs) => Verdict::Ok { host, ip: addrs[0] },
+        Err(Unreachable::Blocked) => Verdict::No("blocked"),
+        Err(Unreachable::Dns) => Verdict::No("failed"),
     }
-    let addrs: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-        vec![ip]
-    } else {
-        match tokio::net::lookup_host((host.as_str(), 0)).await {
-            Ok(it) => {
-                // TS: resolve4 다음 resolve6 순서.
-                let all: Vec<IpAddr> = it.map(|s| s.ip()).collect();
-                let mut v: Vec<IpAddr> = all.iter().copied().filter(IpAddr::is_ipv4).collect();
-                v.extend(all.iter().copied().filter(IpAddr::is_ipv6));
-                v.dedup();
-                v
-            }
-            Err(_) => return Verdict::No("failed"),
-        }
-    };
-    if addrs.is_empty() {
-        return Verdict::No("failed");
-    }
-    if addrs.iter().any(|ip| blocked_address(*ip)) {
-        return Verdict::No("blocked");
-    }
-    Verdict::Ok { host, ip: addrs[0] }
-}
-
-fn tls() -> Arc<rustls::ClientConfig> {
-    static T: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    T.get_or_init(|| {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        Arc::new(
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("tls versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-        )
-    })
-    .clone()
 }
 
 struct Hop {
@@ -488,44 +385,6 @@ pub(crate) async fn queue_fetch(pool: PgPool, url: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ssrf_like_ts() {
-        for ip in [
-            "0.0.0.0",
-            "10.1.2.3",
-            "127.0.0.1",
-            "100.64.0.1",
-            "169.254.169.254",
-            "172.16.0.1",
-            "192.168.1.1",
-            "192.0.2.1",
-            "198.18.0.1",
-            "198.51.100.1",
-            "203.0.113.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "::ffff:127.0.0.1",
-            "::127.0.0.1",
-            "64:ff9b::a00:1",
-            "fd00::1",
-            "fe90::1",
-            "ff02::1",
-            "2001:db8::1",
-            "2002::1",
-            "100::1",
-        ] {
-            assert!(blocked_address(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["8.8.8.8", "2606:4700::1111", "::ffff:8.8.8.8", "172.32.0.1"] {
-            assert!(!blocked_address(ip.parse().unwrap()), "{ip}");
-        }
-        assert!(blocked_host_name("localhost"));
-        assert!(blocked_host_name("a.internal"));
-        assert!(!blocked_host_name("notlocalhost"));
-    }
 
     #[test]
     fn parse_like_ts() {
