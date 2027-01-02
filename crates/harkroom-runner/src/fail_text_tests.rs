@@ -288,11 +288,16 @@ fn box_helper_failures_say_what_to_do() {
         ("no_bwrap", "bubblewrap"),
         ("books_version", "새 판으로"),
         ("books_not_private", "권한(700)"),
-        ("box_not_started", "보안 설정"),
-        ("no_limits", "systemctl --user"),
+        ("not_closed", "하크룸 앱도 새 판으로"),
         ("bad_plan", "홈 안에 따로 만든 폴더"),
         ("unsupported_cpu", "다른 기기"),
         ("died", "오퍼레이터를 다시"),
+        #[cfg(not(target_os = "macos"))]
+        ("box_not_started", "보안 설정"),
+        #[cfg(not(target_os = "macos"))]
+        ("no_limits", "systemctl --user"),
+        #[cfg(target_os = "macos")]
+        ("no_limits", "메모리 상한"),
     ] {
         let t = box_helper_notice(code);
         assert!(

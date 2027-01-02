@@ -11,7 +11,7 @@
 //!
 //! 러너의 입력이 닫히면 도는 상자를 죽이고, 그 상자들이 남긴 것을 치운 뒤 끝낸다([`STOP_WAIT`] 까지 기다린다).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -27,12 +27,12 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::gate;
-use super::limits::wait_for_memory;
-use super::place::{Place, PlaceError, books_dir};
-use super::plan::Plan;
-use super::run::{self, BoxError, Running, What};
+#[cfg(target_os = "linux")]
+use super::host;
+#[cfg(target_os = "macos")]
+use super::mac::host;
 use super::tickets::is_ticket_no;
+use host::{BooksError, BoxError, Host, Running, books_dir, wait_for_memory};
 
 /// 표를 물은 답을 기다리는 시간.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
@@ -114,10 +114,7 @@ impl Talk {
 }
 
 struct Helper {
-    plan: Plan,
-    place: Arc<Place>,
-    /// 턴이 시작할 때 이미 있던, 대소문자만 다른 보호 이름.
-    known: BTreeSet<String>,
+    host: Host,
     talk: Arc<Talk>,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
@@ -134,19 +131,8 @@ fn say(to: &mut dyn Write, v: &Value) -> std::io::Result<()> {
 
 /// 이 OS 사용자의 연결인가. 소켓 폴더의 권한에 더한 보조 확인이다.
 fn same_user(s: &UnixStream) -> bool {
-    // SAFETY: 크기를 함께 넘기는 지역 구조체에 커널이 채운다.
-    unsafe {
-        let mut c: libc::ucred = std::mem::zeroed();
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut c).cast(),
-            &mut len,
-        ) == 0
-            && c.uid == libc::getuid()
-    }
+    // SAFETY: 실패가 없는 부름이다.
+    host::peer_uid(s) == Some(unsafe { libc::getuid() })
 }
 
 /// 돌아오면 도우미를 끝낸다. 준비에 실패하면 까닭의 낱말을 돌려준다.
@@ -155,60 +141,40 @@ fn same_user(s: &UnixStream) -> bool {
 pub fn serve(
     input: impl Read,
     output: Out,
-    books: impl Fn(&str) -> Result<PathBuf, PlaceError>,
+    books: impl Fn(&str) -> Result<PathBuf, BooksError>,
 ) -> Result<(), &'static str> {
     let mut input = BufReader::new(input);
     let mut line = String::new();
     input.read_line(&mut line).map_err(|_| "bad_setup")?;
     let setup: Setup = serde_json::from_str(&line).map_err(|_| "bad_setup")?;
-    let plan = Plan::new(
-        &setup.workspace,
-        &setup.home,
-        setup.read_only,
-        &setup.tools,
-        &setup.env,
-    )
-    .map_err(|_| "bad_plan")?;
     // 작업 폴더 안에 두면 상자가 소켓을 만진다.
     if !setup.socket.is_absolute() || setup.socket.starts_with(&setup.workspace) {
         return Err("bad_setup");
     }
-    let place = books(&setup.user)
-        .and_then(|dir| Place::open(&setup.workspace, &dir))
-        .map_err(|e| e.code())?;
-    let place = Arc::new(place);
-    super::guard::clean_leftovers(&place).map_err(|_| "bad_state")?;
-    run::probe().map_err(|e| e.code())?;
+    let host = Host::open(&setup, books)?;
     let listener = UnixListener::bind(&setup.socket).map_err(|_| "bad_socket")?;
     let _unlink = Unlink(setup.socket.clone());
     std::fs::set_permissions(&setup.socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|_| "bad_socket")?;
-    let known = super::guard::case_variants(&setup.workspace).map_err(|_| "bad_plan")?;
     let talk = Arc::new(Talk {
         runner: Mutex::new(output),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
         stopping: AtomicBool::new(false),
     });
-    let plan = if setup.net {
+    let host = if setup.net {
         let talk = talk.clone();
-        plan.with_net(Arc::new(gate::Turn::new(move |h| {
-            let host = json!({ "name": h.name(), "port": h.port(), "seen": h.seen() });
-            talk.ask(json!({ "host": host })).is_some_and(|a| a.open)
-        })))
+        host.with_net(move |to| talk.ask(json!({ "host": to })).is_some_and(|a| a.open))?
     } else {
-        plan
+        host
     };
     let h = Arc::new(Helper {
-        plan,
-        place,
-        known,
+        host,
         talk,
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
     });
-    // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
-    let _ = h.place.mark_boxed();
+    h.host.mark_used();
     say(&mut *lock(&h.talk.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
     {
         let h = h.clone();
@@ -255,11 +221,7 @@ impl Helper {
         while self.boxes.load(Ordering::SeqCst) > 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = super::guard::clean_leftovers(&self.place);
-        // 소켓을 받는 스레드가 이 값을 끝까지 들고 있어, 떨어지기를 기다리지 않고 놓는다. 아직 도는 상자가 있으면 프로세스가 끝날 때 풀린다.
-        if self.boxes.load(Ordering::SeqCst) == 0 {
-            self.place.leave();
-        }
+        self.host.close(self.boxes.load(Ordering::SeqCst) == 0);
     }
 
     fn stopping(&self) -> bool {
@@ -311,25 +273,20 @@ impl Helper {
     }
 
     fn run(&self, job: &Job, s: &UnixStream) -> Result<i32, BoxError> {
-        let mut r = run::start(
-            &self.plan,
-            &self.place,
-            &job.cwd,
-            What::Shell(&job.command),
-            &[],
-        )?;
+        let mut r = self.host.start(&job.cwd, &job.command)?;
         if r.partial() && !self.told_partial.swap(true, Ordering::SeqCst) {
             let _ = say(&mut *lock(&self.talk.runner), &json!({ "partial": true }));
         }
         let (out, err) = (r.child.stdout.take(), r.child.stderr.take());
         let to = Mutex::new(s);
         let over = AtomicBool::new(false);
+        let seen = Mutex::new(Seen::default());
         std::thread::scope(|t| {
             let watcher = t.spawn(|| watch(s, &mut r, &over, &self.talk.stopping));
             // 관은 상자가 통째로 끝나야 닫힌다(`bwrap` 도 함께 쥐고 있다).
             let pumps = [
-                t.spawn(|| pump(out, "out", &to)),
-                t.spawn(|| pump(err, "err", &to)),
+                t.spawn(|| pump(out, "out", &to, &seen)),
+                t.spawn(|| pump(err, "err", &to, &seen)),
             ];
             for p in pumps {
                 let _ = p.join();
@@ -339,11 +296,16 @@ impl Helper {
             let _ = watcher.join();
         });
         let code = r.wait()?;
-        // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
-        if let Ok(moved) =
-            run::move_case_variants(&self.plan, &self.place, &self.known, &self.talk.stopping)
-            && !moved.is_empty()
+        if code != 0
+            && let Some(text) = host::hint(&lock(&seen))
         {
+            let _ = say(
+                &mut *lock(&to),
+                &json!({ "err": STANDARD.encode(format!("{text}\n")) }),
+            );
+        }
+        let moved = self.host.tidy(&self.talk.stopping);
+        if !moved.is_empty() {
             let _ = say(&mut *lock(&self.talk.runner), &json!({ "moved": moved }));
         }
         Ok(code)
@@ -354,7 +316,7 @@ impl Helper {
 fn gone(peer: &UnixStream, ms: i32) -> bool {
     let mut p = libc::pollfd {
         fd: peer.as_raw_fd(),
-        events: libc::POLLRDHUP,
+        events: host::GONE,
         revents: 0,
     };
     // SAFETY: 살아 있는 지역 구조체 하나를 넘긴다.
@@ -378,14 +340,37 @@ fn watch(peer: &UnixStream, running: &mut Running, over: &AtomicBool, stopping: 
     }
 }
 
+/// 출력에 나온 적이 있는 낱말. 출력 자체는 들고 있지 않는다.
+#[derive(Default)]
+pub struct Seen {
+    pub not_permitted: bool,
+    pub no_name: bool,
+    /// 관마다 앞 조각의 끝. 낱말이 두 조각에 걸칠 수 있다.
+    tails: HashMap<&'static str, Vec<u8>>,
+}
+
+impl Seen {
+    pub fn look(&mut self, key: &'static str, bytes: &[u8]) {
+        const LONGEST: usize = 32;
+        let tail = self.tails.entry(key).or_default();
+        tail.extend_from_slice(bytes);
+        let has = |word: &str| tail.windows(word.len()).any(|w| w == word.as_bytes());
+        self.not_permitted |= has("peration not permitted") || has("EPERM");
+        self.no_name |= has("ould not resolve host") || has("ENOTFOUND");
+        let cut = tail.len().saturating_sub(LONGEST);
+        tail.drain(..cut);
+    }
+}
+
 /// 받는 쪽이 떠났어도 끝까지 읽는다 — 관이 막히면 상자가 안 끝난다.
-fn pump(from: Option<impl Read>, key: &str, to: &Mutex<&UnixStream>) {
+fn pump(from: Option<impl Read>, key: &'static str, to: &Mutex<&UnixStream>, seen: &Mutex<Seen>) {
     let Some(mut from) = from else { return };
     let mut buf = vec![0u8; 32 * 1024];
     while let Ok(n) = from.read(&mut buf) {
         if n == 0 {
             break;
         }
+        lock(seen).look(key, &buf[..n]);
         let _ = say(&mut *lock(to), &json!({ key: STANDARD.encode(&buf[..n]) }));
     }
 }

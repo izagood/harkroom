@@ -1,4 +1,4 @@
-//! 셸 명령을 가두어 돌리는 상자(리눅스, `bwrap`). **아직 어느 턴도 이것을 쓰지 않는다** — 표를 만드는 쪽이 연결돼 있지 않다. 하크룸이 부르는 git 은
+//! 셸 명령을 가두어 돌리는 상자(리눅스는 `bwrap`, 맥은 [`mac`]). **아직 어느 턴도 이것을 쓰지 않는다** — 표를 만드는 쪽이 연결돼 있지 않다. 하크룸이 부르는 git 은
 //! 이 기기에서 샌드박스를 쓴 적이 있을 때만 여기서 돈다([`harkroom_os::boxes::used`]).
 //!
 //! ```text
@@ -12,6 +12,7 @@
 //! |---|---|
 //! | `tickets.rs` | 한 번만 쓰는 표. 명령은 오퍼레이터의 메모리에만 있다 |
 //! | `helper.rs` | `box-helper` — 표 번호를 받아 상자를 띄운다. 러너가 턴마다 띄운다 |
+//! | `host.rs` | 도우미가 이 OS 의 상자를 부르는 자리 |
 //! | `client.rs` | `box-run <번호>` — 하네스의 셸에서 도는 쪽 |
 //! | `plan.rs` | 상자에 무엇이 보이나 |
 //! | `guard.rs` | 작업 폴더의 보호 이름과 git 설정을 쓰기 금지로 묶고, 막느라 만든 빈 자리를 치운다 |
@@ -32,7 +33,10 @@
 
 pub mod tickets;
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+pub mod mac;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod client;
 #[cfg(target_os = "linux")]
 mod filter;
@@ -42,8 +46,10 @@ mod gate;
 pub mod git;
 #[cfg(target_os = "linux")]
 mod guard;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod helper;
+#[cfg(target_os = "linux")]
+mod host;
 #[cfg(target_os = "linux")]
 mod inlet;
 #[cfg(target_os = "linux")]
