@@ -415,6 +415,8 @@ describe('이 기기의 연결 상자', () => {
     await screen.findByText('Zeta');
     const line = screen.getByTestId('claude-account-work-a');
     await waitFor(() => expect(line.textContent).toContain('30%'));
+    // 머리글은 계정 줄이 선 다음 그리기에 나타날 수 있다.
+    await screen.findByTestId('usage-columns');
     const head = () => screen.getByTestId('usage-columns').textContent;
     expect(head()).toContain('Fable 주간');
     expect(head()).not.toContain('weekly');
@@ -473,7 +475,12 @@ describe('새로고침', () => {
     await waitFor(() => expect(api.refreshProviderUsage).toHaveBeenCalledWith(['d1']));
   });
   it('새로 읽지 못한 줄의 시각은 한 번만 적는다 — 「옛 값」이면 상태 아래에만, 아니면 이름 아래에만', async () => {
-    const at = (ago: number) => new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(Date.parse(iso(-ago)));
+    // 자정 직후에 돌면 몇 분 앞도 어제다 — 화면은 그때 「어제」를 붙인다.
+    const at = (ago: number) => {
+      const then = new Date(iso(-ago));
+      const clock = new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit' }).format(then);
+      return then.toDateString() === new Date().toDateString() ? clock : `어제 ${clock}`;
+    };
     setup(() => payload([dev('d1', { refresh: ref('done'), pools: [pool('c1', 'work', [acct('a', { group: 1, failure: 'timeout', ago: 50 }), acct('b', { group: 2, failure: 'timeout', ago: 10 })])] })]));
     render(<ProviderAccountsSettings />);
     const old = await screen.findByTestId('usage-remote-c1/g1');

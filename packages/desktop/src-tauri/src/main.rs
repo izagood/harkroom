@@ -1318,6 +1318,7 @@ fn main() {
             update_channel::app_update_check,
             update_channel::app_update_install,
             idle_update::idle_update_state,
+            idle_update::idle_update_note,
             idle_update::idle_update_download,
             idle_update::idle_update_apply,
             idle_update::idle_update_discard,

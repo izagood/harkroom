@@ -89,7 +89,7 @@ fn command_hook_settings_matches_ts() {
     assert_eq!(
         command_hook_settings(OP).unwrap(),
         format!(
-            r#"{{"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool","timeout":15}}]}}]}}}}"#
+            r#"{{"disableAllHooks":false,"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool","timeout":15}}]}}]}}}}"#
         )
     );
 }
@@ -100,7 +100,7 @@ fn lane_hook_settings_matches_ts() {
     assert_eq!(
         lane_hook_settings(OP, &["Bash(git status)"]).unwrap(),
         format!(
-            r#"{{"hooks":{{"PreToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool --lane {enc} || exit 2","timeout":15}}]}}]}}}}"#
+            r#"{{"disableAllHooks":false,"hooks":{{"PreToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool --lane {enc} || exit 2","timeout":15,"onFailure":"block"}}]}}]}}}}"#
         )
     );
 }
@@ -119,7 +119,9 @@ fn secret_hook_only_with_prefix_shell_rules() {
             serde_json::from_str(&secret_hook_settings(OP, &allows, exact).unwrap().unwrap())
                 .unwrap();
         let hook = &v["hooks"]["PreToolUse"][0];
+        assert_eq!(v["disableAllHooks"], false);
         assert_eq!(hook["matcher"], "Bash|Monitor");
+        assert_eq!(hook["hooks"][0]["onFailure"], "block");
         assert_eq!(
             hook["hooks"][0]["command"],
             format!("\"{OP}\" hook pretool --secrets {enc}{tail} || exit 2")
@@ -177,7 +179,7 @@ fn settings_args_cases() {
     assert_eq!(out[0], "--settings");
     assert_eq!(
         out[1],
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/op\" hook pretool","timeout":15}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/op\" hook posttool --since 7","timeout":15}]}]}}"#
+        r#"{"disableAllHooks":false,"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/op\" hook pretool","timeout":15}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/op\" hook posttool --since 7","timeout":15}]}]}}"#
     );
 
     // 물음 hook 만(앞 설정 없음).
@@ -259,6 +261,7 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
         "\"/op\" hook look --guard --skills WyJkZW1vIl0 || exit 2"
     );
     assert_eq!(hook["timeout"], 15);
+    assert_eq!(hook["onFailure"], "block");
     assert_eq!(v["disableAllHooks"], false);
     assert_eq!(v["disableSkillShellExecution"], true);
     let change = &v["hooks"]["ConfigChange"][0];

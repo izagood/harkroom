@@ -195,6 +195,18 @@ pub async fn merge_asker<'e>(
         .flatten())
 }
 
+/// 머지 1회 승인(`merge_approval`)을 준 사람이 임대 `$9` 를 시킨 사람인가 — 값은 [`merge_asker`] 와 같다. `by_work` 는 머지 판정이 켜졌나.
+pub const fn merge_approved_by_asker(by_work: bool) -> &'static str {
+    if by_work {
+        "merge_approval.approved_by = (select k.requester_account_id from secret_turn_lease l \
+           join auth_work k on k.id = l.auth_work_id and k.assignee_account_id = l.agent_id \
+          where l.id = $9::uuid and l.agent_id = merge_approval.agent_id)"
+    } else {
+        "merge_approval.approved_by = (select l.principal_account_id from secret_turn_lease l \
+          where l.id = $9::uuid and l.agent_id = merge_approval.agent_id)"
+    }
+}
+
 /// 그 턴을 시킨 사람 — 이 원인으로 난 살아 있는 임대의 값. `$1` 에이전트 · `$2` 원인 글 · `$3` 오퍼레이터(null 이면 안 본다).
 const TURN_PRINCIPAL_SQL: &str = "select l.principal_account_id::text from secret_turn_lease l \
       where l.agent_id = $1::uuid and l.cause_message_id = $2::uuid and ($3::uuid is null or l.operator_id = $3::uuid) \

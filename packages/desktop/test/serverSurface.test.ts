@@ -51,6 +51,8 @@
 // `/accounts/me/provider-usage…` 셋과 `/operators/:p/usage-upload`(내 모든 기기의 AI 사용량)도 같다 — 읽기가 404 이거나 답에 `needsNotice` 가 없으면 앞 화면
 // 그대로 서고, 나머지는 읽기가 답한 뒤에만 부른다(`allUsageScreen.test.tsx`).
 // `/accounts/me/key-usage`(API 키 사용량)도 같다 — 읽기가 404 면 키 줄이 앞 모습 그대로 선다(`keyUsageScreen.test.tsx`).
+// `/exec/agents/:p/device` 둘과 `/device-lines…` 셋(도는 기기 고르기)도 같다 — 읽기가 403·404·409 면 지금 화면 그대로 서고, 나머지는 읽은 뒤에만
+// 부른다(`devicePick.test.tsx`).
 // `/skills/:p/confirm`·`/restore`(에이전트가 바로 쓴 스킬의 확인)도 같다 — 새 서버만 싣는 `unconfirmedAt` 이 있는 줄에서만 부른다(`skillConfirm.test.tsx`).
 //
 // **아직 서버에 없는 표면**은 `serverSurfaceGated.json` 에 가짜 번호 대신 `"unreleased"` 로 적는다. 서버 소스에 그 라우트가 들어오는 순간

@@ -481,7 +481,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 기본 기기를 비울지 묻는 중인 에이전트 — 다른 에이전트로 옮기면 묻던 것이 남지 않게 id 로 둔다. */
   const [clearingBase, setClearingBase] = useState<{ agentId: string; error: string | null } | null>(null);
   /** 「도는 기기」 목록이 기본 기기까지 보이는 동안은 같은 기기를 두 칸에서 말하지 않는다. */
-  const [devicesListed, setDevicesListed] = useState(false);
+  const [extraListed, setDevicesListed] = useState(false);
+  /** 「도는 기기」 한 줄이 서 있다 — 또는 기기를 연결이 정하는 서버다. 어느 쪽이든 「돌릴 기기」 고르개는 필요 없다. */
+  const [devicePicked, setDevicePicked] = useState(false);
+  const [runDevice, setRunDevice] = useState(false);
+  const devicesListed = extraListed || devicePicked || runDevice;
   /**
    * **이 기기의 오퍼레이터** — 만들기 화면의 기본 배정처(#856).
    *
@@ -2676,7 +2680,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           .finally(() => setPoolGateBusy(false));
                       }}
                       onGoToAssignment={() => {
-                        document.querySelector(`[data-testid="${devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
+                        document.querySelector(`[data-testid="${devicePicked ? 'agent-device' : devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
                           ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                         setAssignmentFlash(true);
                         window.setTimeout(() => setAssignmentFlash(false), 1600);
@@ -2771,6 +2775,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       others: otherDevices,
                       agentName: selected.displayName || selected.handle,
                       onListed: setDevicesListed,
+                      onPicked: setDevicePicked,
+                      onRunDevice: setRunDevice,
                       onMakeBase: assignTo,
                       onUnassign: unassign,
                       flash: devicesListed && assignmentFlash,

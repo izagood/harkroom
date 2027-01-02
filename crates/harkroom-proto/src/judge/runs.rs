@@ -1,7 +1,7 @@
 //! 글이나 파일을 다루는 프로그램이 옵션이나 스크립트로 다른 명령을 돌리는가. 세는 데만 쓴다([`super::needs`]).
 //!
 //! 읽지 못한 스크립트는 「돌린다」로 센다.
-use super::options::{Args, Spec, full_names, only_options};
+use super::options::{Args, Spec, full_names, glued, only_options};
 use crate::shell_scan::Word;
 
 /// 셸이 채우는 자리를 바꿔 적는 글자.
@@ -87,6 +87,17 @@ const GIT_CLONE: Spec = Spec {
         "--server-option",
         "--filter",
         "--bundle-uri",
+    ],
+    switches: ("", &[]),
+};
+const GIT_INIT: Spec = Spec {
+    short: "b",
+    long: &[
+        "--template",
+        "--initial-branch",
+        "--separate-git-dir",
+        "--object-format",
+        "--ref-format",
     ],
     switches: ("", &[]),
 };
@@ -283,7 +294,8 @@ pub(super) fn git(words: &[Word], more: bool) -> bool {
             "cherry-pick" | "revert" => merges(rest, &PICK),
             "grep" => GIT_GREP.used(rest),
             "config" => git_config(rest, more),
-            "clone" | "init" => git_clone(rest) || outside(),
+            "clone" => git_clone(rest, &GIT_CLONE) || outside(),
+            "init" => git_clone(rest, &GIT_INIT) || outside(),
             "remote" => outside(),
             "fetch" | "pull" | "push" | "ls-remote" | "archive" | "fetch-pack" | "send-pack" => {
                 GIT_PACK.used(rest) || outside() || (sub.text == "pull" && merges(rest, &PULL))
@@ -295,7 +307,8 @@ pub(super) fn git(words: &[Word], more: bool) -> bool {
 /// 옵션과 그 값만 있나.
 fn nameless(sub: &str, words: &[Word]) -> bool {
     let spec = match sub {
-        "clone" | "init" => &GIT_CLONE,
+        "clone" => &GIT_CLONE,
+        "init" => &GIT_INIT,
         "rebase" => &REBASE,
         "merge" => &MERGE,
         "pull" => &PULL,
@@ -327,9 +340,9 @@ fn merges(words: &[Word], spec: &Spec) -> bool {
 }
 
 /// 다른 프로그램이나, 그것이 든 틀을 받는가.
-fn git_clone(words: &[Word]) -> bool {
-    let words = full_names(words, GIT_CLONE.long);
-    let a = Args::read(&words, &GIT_CLONE);
+fn git_clone(words: &[Word], spec: &Spec) -> bool {
+    let words = full_names(words, spec.long);
+    let a = Args::read(&words, spec);
     a.opts.iter().any(|o| match o.name {
         "u" | "--upload-pack" => true,
         "c" | "--config" => !o.value.is_some_and(|(v, _)| plain_config(v)),
@@ -426,7 +439,10 @@ fn is_filled(text: &str) -> bool {
     text.trim().chars().all(|c| c == FILLED) && text.contains(FILLED)
 }
 
-/// `-W 이름` 을 `--이름` 으로 바꾼다.
+/// 값을 붙여서 받는 awk 의 짧은 옵션. `W` 만 다음 낱말도 받는다.
+const AWK_GLUED: &str = "dDLopW";
+
+/// `-W 이름` 을 `--이름` 으로 바꾸고, 그 밖의 [`AWK_GLUED`] 에 붙은 값은 뗀다.
 fn awk_names(words: &[Word]) -> Vec<Word> {
     let mut out = Vec::with_capacity(words.len());
     let mut rest = words.iter();
@@ -435,22 +451,18 @@ fn awk_names(words: &[Word]) -> Vec<Word> {
             out.push(w.clone());
             break;
         }
-        let at = w
-            .text
-            .find('W')
-            .filter(|at| dashed(w) && !w.text[1..*at].contains(|c| AWK.short.contains(c)));
-        let named = match at.map(|at| &w.text[at + 1..]) {
-            Some("") => rest.next(),
-            Some(_) => Some(w),
-            None => None,
-        };
-        let Some(named) = named else {
-            out.push(w.clone());
-            continue;
-        };
-        let mut word = named.clone();
-        let glued = at.filter(|_| std::ptr::eq(named, w)).map_or(0, |at| at + 1);
-        word.text = format!("--{}", &named.text[glued..]);
+        let mut word = w.clone();
+        match glued(w, &AWK, AWK_GLUED) {
+            Some(('W', _, "")) => {
+                if let Some(name) = rest.next() {
+                    word = name.clone();
+                    word.text.insert_str(0, "--");
+                }
+            }
+            Some(('W', _, name)) => word.text = format!("--{name}"),
+            Some((_, at, _)) => word.text.truncate(at + 1),
+            None => {}
+        }
         out.push(word);
     }
     out.extend(rest.cloned());

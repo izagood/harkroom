@@ -165,19 +165,23 @@ pub fn check_owned_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 폴더 `from` 을 `to` 로 옮긴다. `to` 에 무엇이든(빈 폴더·링크도) 있으면 덮지 않고 실패한다. 리눅스에서 파일 시스템이 이
-/// 옮기기를 모르면(`EINVAL` — NFS) 자리를 먼저 만들고 옮긴다([`rename_claimed`]).
+/// 폴더 `from` 을 `to` 로 옮긴다. `to` 에 무엇이든(빈 폴더·링크도) 있으면 덮지 않고 실패한다. 파일 시스템이 이 옮기기를
+/// 모르면(NFS) 자리를 먼저 만들고 옮긴다([`rename_claimed`]).
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    /// 파일 시스템이 덮지 않는 옮기기를 모를 때의 답.
+    const UNSUPPORTED: i32 = if cfg!(target_os = "macos") {
+        libc::ENOTSUP
+    } else {
+        libc::EINVAL
+    };
     match rename_noreplace(from, to) {
-        #[cfg(target_os = "linux")]
-        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => rename_claimed(from, to, || ()),
+        Err(e) if e.raw_os_error() == Some(UNSUPPORTED) => rename_claimed(from, to, || ()),
         r => r,
     }
 }
 
 /// 빈 폴더를 `to` 에 새로 만들고(무엇이 있으면 실패한다) 그 위로 옮긴다. 그 사이 `to` 가 링크·파일·찬 폴더로 바뀌면 옮기기가
 /// 실패한다. 실패하면 만든 빈 폴더만 지운다. `between` 은 시험이 그 사이에 끼어드는 자리다.
-#[cfg(any(target_os = "linux", test))]
 fn rename_claimed(from: &Path, to: &Path, between: impl FnOnce()) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(to)?;
     between();

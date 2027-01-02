@@ -343,7 +343,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             // 않는다.** 대신된 카드는 한 줄로 접힌다 — 물음은 새 카드에 있다.
             if (ask.prompt != null && !ask.isSuperseded && pickerId == null && stuckEnded == null) ...[
               const SizedBox(height: 6),
-              Text(loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
+              Text(widget.message.meta['deviceWaitCard'] is Map ? t.deviceCardPrompt : loopStall ? t.loopStallPrompt : ask.prompt!, style: theme.textTheme.bodyMedium),
             ],
             StuckThreadLink(meta: widget.message.meta),
             if (quote != null && quote.isNotEmpty) ...[
