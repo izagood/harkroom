@@ -342,3 +342,187 @@ async fn report_to_delegation_waits_then_clears() {
     refresh(&w, &root2).await.unwrap().expect("changed");
     assert_eq!(row(&admin, &root2).await.unwrap().0, "done");
 }
+
+/// 서버가 위임자 이름으로 세운 알림 줄(조용할 때 한 줄·막힘 풀림)은 종류가 `progress` 여도 마지막 말이 아니다 — 위임자의 턴이 없어도
+/// 🚨 가 되지 않고, 있어도 💬 가 되지 않는다. 다른 스레드로 넘긴 일을 기다리면 ⏳ 그대로다.
+#[tokio::test]
+async fn server_lines_are_not_the_last_word() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let agent_sql = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let lead = id(&admin, agent_sql, "sl_lead").await;
+    let worker = id(&admin, agent_sql, "sl_worker").await;
+    let ch_sql = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
+    let home = id(&admin, ch_sql, "sl-home").await;
+    let away = id(&admin, ch_sql, "sl-away").await;
+    let mark = async |msg: &str, meta: serde_json::Value| {
+        sqlx::query("update message set meta = $2::jsonb where id = $1::uuid")
+            .bind(msg)
+            .bind(meta.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    };
+    let status = async |root: &str| {
+        refresh(&admin, root).await.unwrap();
+        row(&admin, root).await.unwrap().0
+    };
+    let last_kind = async |root: &str| {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+        let sql = format!(
+            "select \"lastKind\" from ({}) r",
+            v["read_list_row"].as_str().unwrap()
+        );
+        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+            .bind(&home)
+            .bind(root)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+    };
+    let marks = [
+        json!({ "quietLine": { "minutes": 40, "hidden": true } }),
+        json!({ "stuckResolved": { "cardId": "k" } }),
+    ];
+
+    // 넘긴 일의 결말은 났고(기다리는 위임 없음) PR 의 CI 만 도는 사이 줄이 섰다. 위임자는 살아 있지 않다.
+    let root = say(&admin, &home, None, &lead, "user").await;
+    for m in &marks {
+        let line = say(&admin, &home, Some(&root), &lead, "progress").await;
+        assert_eq!(status(&root).await, "stuck", "표지가 없으면 멈춘 진행이다");
+        assert_eq!(last_kind(&root).await.as_deref(), Some("progress"));
+        mark(&line, m.clone()).await;
+        assert_eq!(status(&root).await, "done");
+        assert_eq!(last_kind(&root).await.as_deref(), Some("user"));
+    }
+
+    // 다른 채널로 넘기고 보고처만 여기로 둔 일이 열려 있다 — 줄이 마지막이어도 기다리는 중이다.
+    let x = say(&admin, &away, None, &lead, "user").await;
+    sqlx::query(
+        "with d as (insert into team_delegation(message_id, lead_account_id, channel_id, thread_root_id, deadline_at, report_to_channel_id, report_to_root_id) \
+                    values ($1::uuid, $2::uuid, $3::uuid, $1::uuid, now() + interval '1 hour', $4::uuid, $5::uuid) returning id) \
+         insert into team_delegation_item(delegation_id, delegate_account_id) select id, $6::uuid from d",
+    )
+    .bind(&x)
+    .bind(&lead)
+    .bind(&away)
+    .bind(&home)
+    .bind(&root)
+    .bind(&worker)
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(status(&root).await, "waiting");
+}
+
+/// 같은 알림 줄은 앞선 실패·막힌 부름도 풀지 않는다 — 종류가 `progress` 이고 글쓴이가 실패를 낸 에이전트라 해소 규칙 둘에 다 걸리지만,
+/// 에이전트가 움직인 것이 아니다. 스레드 상태와 목록의 세 칸이 같은 답을 낸다. 에이전트가 실제로 말하면 전처럼 풀린다.
+#[tokio::test]
+async fn server_lines_do_not_clear_a_failure() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let admin = PgPool::connect(&url).await.unwrap();
+    let agent_sql = "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text";
+    let lead = id(&admin, agent_sql, "sf_lead").await;
+    let human = id(&admin, "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text", "sf_human").await;
+    let ch_sql = "insert into channel(name, kind) values ($1, 'standard') returning id::text";
+    let ch = id(&admin, ch_sql, "sf-home").await;
+    let mark = async |msg: &str, meta: serde_json::Value| {
+        sqlx::query("update message set meta = $2::jsonb where id = $1::uuid")
+            .bind(msg)
+            .bind(meta.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    };
+    let status = async |root: &str| {
+        refresh(&admin, root).await.unwrap();
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "select status, reason from thread_status where root_id = $1::uuid",
+        )
+        .bind(root)
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../golden/sql_fragments.json")).unwrap();
+    let list_sql = format!(
+        "select \"unresolvedFailureCount\"::int, \"credentialFailureCount\"::int, cardinality(\"openGateAccountIds\")::int from ({}) r",
+        v["read_list_row"].as_str().unwrap()
+    );
+    let list = async |root: &str| {
+        sqlx::query_as::<_, (i32, i32, i32)>(sqlx::AssertSqlSafe(list_sql.clone()))
+            .bind(&ch)
+            .bind(root)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+    };
+    let cases = [
+        (
+            json!({ "reason": "x", "code": "provider_lane", "laneCode": "credential_blocked" }),
+            ("stuck", (1, 1, 0)),
+        ),
+        (
+            json!({ "reason": "x", "code": "account_gate", "awaitingAccountId": human }),
+            ("my-turn", (1, 0, 1)),
+        ),
+        // 사람이 멈춘 것은 막힘 수에 들지 않고 「멈춤」으로 남는다.
+        (
+            json!({ "reason": "x", "code": "canceled" }),
+            ("done", (0, 0, 0)),
+        ),
+    ];
+    for line_meta in [
+        json!({ "quietLine": { "minutes": 40, "hidden": true } }),
+        json!({ "stuckResolved": { "cardId": "k" } }),
+    ] {
+        for (failure, (want, counts)) in &cases {
+            let root = say(&admin, &ch, None, &human, "user").await;
+            let fail = say(&admin, &ch, Some(&root), &lead, "user").await;
+            mark(&fail, json!({ "kind": "failure", "failure": failure })).await;
+            let before = status(&root).await;
+            assert_eq!(before.0, *want);
+            assert_eq!(list(&root).await, *counts);
+
+            let line = say(&admin, &ch, Some(&root), &lead, "progress").await;
+            mark(&line, line_meta.clone()).await;
+            assert_eq!(
+                status(&root).await,
+                before,
+                "{line_meta} 가 {failure} 를 풀었다"
+            );
+            assert_eq!(
+                list(&root).await,
+                *counts,
+                "{line_meta} 가 {failure} 를 풀었다"
+            );
+
+            say(&admin, &ch, Some(&root), &lead, "user").await;
+            assert_eq!(status(&root).await, ("done".to_owned(), None));
+            assert_eq!(list(&root).await, (0, 0, 0));
+        }
+        // 막힌 부름(🚨)도 알림 줄로는 풀리지 않고, 에이전트의 다음 말로 풀린다.
+        let root = say(&admin, &ch, None, &human, "user").await;
+        let denied = say(&admin, &ch, Some(&root), &lead, "user").await;
+        mark(&denied, json!({ "mentionDenied": ["x"] })).await;
+        let before = status(&root).await;
+        assert_eq!(before, ("stuck".to_owned(), Some("x".to_owned())));
+        let line = say(&admin, &ch, Some(&root), &lead, "progress").await;
+        mark(&line, line_meta.clone()).await;
+        assert_eq!(
+            status(&root).await,
+            before,
+            "{line_meta} 가 막힌 부름을 풀었다"
+        );
+        say(&admin, &ch, Some(&root), &lead, "user").await;
+        assert_eq!(status(&root).await.0, "done");
+    }
+}

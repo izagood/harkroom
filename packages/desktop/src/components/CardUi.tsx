@@ -48,6 +48,7 @@ import {
 import { A2uiRowBox, InRowCell } from './A2uiRow';
 import { A2uiImage } from './A2uiImage';
 import { A2uiAudio, A2uiAuthor, A2uiIcon, A2uiListBox, A2uiModalBox, A2uiModalOpenLabel, A2uiTabsBox, A2uiVideo, InModalTrigger } from './A2uiV9';
+import { needsAppCard } from './MandateLineBody';
 import { readMergeDenial } from './MergeDenialPanel';
 import { A2uiChecklist } from './A2uiChecklist';
 import { readPermissionOnce } from './PermissionOncePanel';
@@ -970,7 +971,13 @@ export function AccountSelect({ node: _node }: { node: A2uiComponent }) {
   const ctx = useCard();
   const d = readPermissionOnce(ctx.message.meta);
   const [logins, setLogins] = useState<string[] | 'loading' | 'error' | null>(null);
+  const meId = useActiveStore((s) => s.me?.id ?? null);
+  const ownerId = ownerIdOf(ctx.message.meta);
   if (!d || (ctx.decide && !ctx.settled && !ctx.decide.may('approve_once'))) return null;
+  // 계정은 책임자만 고른다 — 서버가 목록을 책임자에게만 준다. 다른 사람에게는 줄 카드처럼 누가 고르는지만 적는다.
+  if (!(ctx.decide?.d.check ? ctx.decide.d.check.asOwner : !!ownerId && ownerId === meId)) {
+    return ctx.settled ? null : <p className="text-meta text-fg-subtle" data-testid="merge-once-operator-picks">{t('mergeOnce.rowAccount')}: {t('mergeOnce.pick')}</p>;
+  }
   // B3: 계정 목록은 누를 때만 묻는다. 서버가 고른 값을 다시 판정한다.
   const load = () => {
     setLogins('loading');
@@ -1290,7 +1297,7 @@ export function uiRevOf(editedAt: string | null | undefined): number {
 export function serverCardUi(m: MessageRow): { origin: 'server_choice' | 'server_grant'; ui: unknown[] } | null {
   const origin = readUiOrigin(m);
   const ui = (m as { cardUi?: unknown }).cardUi;
-  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui)) return null;
+  if ((origin !== 'server_choice' && origin !== 'server_grant') || !Array.isArray(ui) || needsAppCard(m.meta)) return null;
   return judgeTree(ui, origin).ok ? { origin, ui } : null;
 }
 

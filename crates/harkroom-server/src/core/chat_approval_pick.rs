@@ -166,7 +166,7 @@ macro_rules! candidate_sql {
        p.denial_id::text, c.owner_account_id::text, m.seq, floor(extract(epoch from m.created_at) * 1000)::bigint, \
        m.meta->'permissionRequest'->'once', m.meta->'ask'->'options' \
   from permission_request p \
-  join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ('secret', 'api') \
+  join message m on m.id = p.card_message_id and m.deleted_at is null and p.kind not in ", crate::owner_card_kinds!(), " \
   join account a on a.id = p.agent_id \
   left join agent_config c on c.account_id = p.agent_id \
   left join channel ch on ch.id = p.channel_id ", $tail)
@@ -255,11 +255,13 @@ async fn with_deciders(
 
 /// TS `ownsPendingRequest`.
 pub async fn owns_pending_request(conn: &mut PgConnection, actor: &str) -> sqlx::Result<bool> {
-    let r: Option<i32> = sqlx::query_scalar(
+    let r: Option<i32> = sqlx::query_scalar(concat!(
         "select 1 from permission_request p join agent_config c on c.account_id = p.agent_id \
           where c.owner_account_id = $1::uuid and p.status = 'pending' and p.expires_at > now() \
-            and p.kind not in ('secret', 'api') limit 1",
-    )
+            and p.kind not in ",
+        crate::owner_card_kinds!(),
+        " limit 1",
+    ))
     .bind(actor)
     .fetch_optional(conn)
     .await?;

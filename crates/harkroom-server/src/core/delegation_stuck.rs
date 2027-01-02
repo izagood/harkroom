@@ -13,8 +13,8 @@
 //! - 목적 루프가 스스로 건 예약(`meta.wake.loop`)과 한도 대기(`quotaWait`)는 기다릴 근거로 보지 않는다 — 둘 다 담당이 멈춘 것이다.
 //! - 배포와 앱 릴리스는 보지 않는다. 실패는 로그 한 줄(오류 종류만)로 삼킨다.
 use super::pr_watch_status::{Status, mergeable};
-use sqlx::PgPool;
-use std::collections::BTreeMap;
+use sqlx::{PgConnection, PgPool};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 이 기록이 쓰는 권한(쓰기 풀). 하나라도 없으면 `main.rs` 가 켜지 않는다.
@@ -36,6 +36,7 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("message", "SELECT"),
     ("wake", "SELECT"),
     ("agent_wake", "SELECT"),
+    ("device_wait", "SELECT"),
     ("secret_turn_lease.agent_id", "SELECT"),
     ("secret_turn_lease.thread_root_id", "SELECT"),
     ("secret_turn_lease.ended_at", "SELECT"),
@@ -57,14 +58,33 @@ pub fn on() -> bool {
         && super::switches::read(&super::switches::DELEGATION_STUCK) == "on"
 }
 
-/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드(권한 카드도 든다). 막혀서 서버가 세운 카드([`super::stuck_card`])는 뺀다 — 그 카드는
-/// 막힘을 알릴 뿐이라 막힌 상태와 시계를 바꾸지 않는다.
+/// 글 `q` 가 사람 앞에 열린 카드인가(권한 카드도 든다). 막혀서 서버가 세운 카드([`super::stuck_card`])는 뺀다 — 그 카드는 막힘을 알릴 뿐이라
+/// 막힌 상태와 시계를 바꾸지 않는다.
+macro_rules! ask_open {
+    () => {
+        "q.deleted_at is null and q.meta ? 'ask' and not (q.meta ? 'stuckCard') \
+            and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null"
+    };
+}
+
+/// 카드 `q` 를 위임 `d` 의 담당이나 넘긴 쪽이 세웠나.
+macro_rules! asked_here {
+    () => {
+        "(q.author_id = d.lead_account_id or exists (select 1 from team_delegation_item qi \
+                   where qi.delegation_id = d.id and qi.delegate_account_id = q.author_id))"
+    };
+}
+
+/// 위임 `d` 에서 담당이나 넘긴 쪽이 사람 앞에 세운 열린 카드가 있나.
 macro_rules! open_card {
     () => {
-        "exists (select 1 from message q where q.thread_root_id = d.thread_root_id and q.deleted_at is null and q.meta ? 'ask' \
-            and not (q.meta ? 'stuckCard') and q.meta->'ask'->>'answeredWith' is null and q.meta->'ask'->>'closedAt' is null \
-            and (q.author_id = d.lead_account_id or exists (select 1 from team_delegation_item qi \
-                   where qi.delegation_id = d.id and qi.delegate_account_id = q.author_id)))"
+        concat!(
+            "exists (select 1 from message q where q.thread_root_id = d.thread_root_id and ",
+            ask_open!(),
+            " and ",
+            asked_here!(),
+            ")"
+        )
     };
 }
 
@@ -95,6 +115,22 @@ macro_rules! owner_sql {
         )
     };
 }
+
+/// 두 주 안에 머지된 PR 들의 주인 위임.
+pub(crate) const MERGED_OWNER_SQL: &str =
+    owner_sql!("p.state = 'merged' and p.ended_at > now() - interval '14 days'");
+
+/// 일 하나(`tree` — 부르는 쪽의 with 절)에 이어진, 닫히지 않은 PR 들의 주인 위임.
+pub(crate) const JOB_OWNER_SQL: &str = owner_sql!(
+    "p.state <> 'closed' and exists (select 1 from delegation_pr q join tree t on t.id = q.delegation_id \
+        where q.scope = p.scope and q.number = p.number)"
+);
+
+/// [`JOB_OWNER_SQL`] 과 같되 머지하지 않고 닫힌 PR 들.
+pub(crate) const JOB_CLOSED_SQL: &str = owner_sql!(
+    "p.state = 'closed' and exists (select 1 from delegation_pr q join tree t on t.id = q.delegation_id \
+        where q.scope = p.scope and q.number = p.number)"
+);
 
 /// 자리를 연다 — `$1` 위임, `$2` 자리, `$3` 단계, `$4` 까닭. 이미 열려 있으면 시계는 그대로 두고 위임과 까닭만 맞춘다. 풀린 지 30분
 /// 안이면 앞 줄을 잇는다(풀려 있던 시간은 빼고 잰다). 담당의 자리는 이 위임보다 먼저 끝난 같은 스레드·같은 담당의 위임 것도 잇는다.
@@ -133,42 +169,68 @@ const OPENER_SQL: &str = concat!(
     open_card!()
 );
 
-/// 보는 위임의 담당마다 한 줄. 살아 있는 의무 · 못 했다고 끝났는데 뒤이은 것이 없는 의무 · 열린 PR 의 주인 위임의 의무.
-/// 돌려주는 칸: 위임, 담당, 결말 전인가, 못 했나, 턴이 도나, 곧 깨나(5분 안의 깨움), 한도 대기, 예약, 하위 위임, 카드.
+/// 볼 만한 위임의 담당마다 한 줄. 살아 있는 의무 · 못 했다고 끝난 의무 · 열린 PR 의 주인 위임의 의무.
+/// 돌려주는 칸: 위임, 스레드, 담당, 결말 전인가, 못 했다고 끝났나, 열린 PR 의 주인인가, 턴이 도나, 곧 깨나(5분 안의 깨움), 한도 대기, 예약, 하위 위임.
+/// `own` 은 `materialized` 여야 한다 — 펼쳐지면 그 비용이 의무 수만큼 곱해져, 통계가 있는 표에서 수백 건이면 `jit_above_cost` 를 넘는다.
+/// 스레드·담당마다 따로 찾지 않고 지금 살아 있는 것(턴·깨움·예약·하위 위임)을 한 번씩 모아 맞춘다 — 줄 수를 많게 어림해도 예상 비용이 작다.
 const ITEMS_SQL: &str = concat!(
-    "with own as (",
+    "with own as materialized (",
     owner_sql!("p.state = 'open'"),
-    "), it as ( \
-       select d.id, d.thread_root_id, d.lead_account_id, i.delegate_account_id as who, i.outcome is null as open, \
-              (i.outcome in ('failed', 'timeout') \
-                and not exists (select 1 from team_delegation n join team_delegation_item ni on ni.delegation_id = n.id \
-                       where n.thread_root_id = d.thread_root_id and ni.delegate_account_id = i.delegate_account_id and n.created_at > d.created_at) \
-                and not exists (select 1 from message m where m.thread_root_id = d.thread_root_id and m.author_id = i.delegate_account_id \
-                       and m.deleted_at is null and m.meta->>'kind' = 'report' and m.created_at > i.closed_at)) is true as failed \
+    "), seen as materialized ( \
+       select * from (select d.id, d.thread_root_id, i.delegate_account_id as who, i.outcome is null as open, \
+              (i.outcome in ('failed', 'timeout')) is true as lapsed, exists (select 1 from own where own.id = d.id) as owned \
          from report_duty r join team_delegation d on d.id = r.delegation_id \
          join team_delegation_item i on i.delegation_id = d.id \
         where d.created_at > now() - interval '30 days' and not ",
     dropped!(),
-    ") select d.id::text, d.who::text, d.open, d.failed, \
-          exists (select 1 from secret_turn_lease l where l.agent_id = d.who and l.thread_root_id = d.thread_root_id \
-                    and l.ended_at is null and l.expires_at > now()), \
-          exists (select 1 from wake w join message m on m.id = w.message_id \
-                   where w.account_id = d.who and w.state in ('pending', 'delivered') and w.created_at > now() - interval '5 minutes' \
-                     and coalesce(m.thread_root_id, m.id) = d.thread_root_id), \
+    ") x where x.open or x.lapsed or x.owned \
+     ), live as materialized ( \
+       select distinct l.agent_id as who, l.thread_root_id as root from secret_turn_lease l where l.ended_at is null and l.expires_at > now() \
+     ), fresh as materialized ( \
+       select distinct w.account_id as who, coalesce(m.thread_root_id, m.id) as root from wake w join message m on m.id = w.message_id \
+        where w.state in ('pending', 'delivered') and w.created_at > now() - interval '5 minutes' \
+     ), later as materialized ( \
+       select a.account_id as who, coalesce(m.thread_root_id, m.id) as root, bool_or(m.meta->'wake' ? 'quotaWait') as quota, \
+              bool_or(not (m.meta->'wake' ? 'quotaWait') and not (m.meta->'wake' ? 'loop')) as booked \
+         from (select account_id, message_id from agent_wake where fired_at is null and canceled_at is null \
+               union all select agent_id, line_id from device_wait where fired_at is null and ended_at is null) a \
+         join message m on m.id = a.message_id group by 1, 2 \
+     ), child as materialized ( \
+       select distinct c.id, c.lead_account_id as who, c.thread_root_id as root, c.parent_delegation_id as parent \
+         from team_delegation c join team_delegation_item ci on ci.delegation_id = c.id and ci.outcome is null \
+     ) select d.id::text, d.thread_root_id::text, d.who::text, d.open, d.lapsed, d.owned, \
+          exists (select 1 from live l where l.who = d.who and l.root = d.thread_root_id), \
+          exists (select 1 from fresh f where f.who = d.who and f.root = d.thread_root_id), \
           coalesce(k.quota, false), coalesce(k.booked, false), \
-          exists (select 1 from team_delegation c join team_delegation_item ci on ci.delegation_id = c.id and ci.outcome is null \
-                   where c.lead_account_id = d.who and c.id <> d.id \
-                     and (c.thread_root_id = d.thread_root_id or c.parent_delegation_id = d.id)), ",
-    open_card!(),
-    " from it d left join lateral ( \
-         select bool_or(m.meta->'wake' ? 'quotaWait') as quota, \
-                bool_or(not (m.meta->'wake' ? 'quotaWait') and not (m.meta->'wake' ? 'loop')) as booked \
-           from agent_wake a join message m on m.id = a.message_id \
-          where a.account_id = d.who and a.fired_at is null and a.canceled_at is null \
-            and coalesce(m.thread_root_id, m.id) = d.thread_root_id) k on true \
-      where d.open or d.failed or exists (select 1 from own where own.id = d.id) \
+          exists (select 1 from child c where c.who = d.who and c.id <> d.id and (c.root = d.thread_root_id or c.parent = d.id)) \
+       from seen d left join later k on k.who = d.who and k.root = d.thread_root_id \
       order by d.id, d.who"
 );
+
+/// 못 했다고 끝난 의무(`$1` 위임, `$2` 담당 — 나란한 배열) 가운데 뒤이은 위임도 보고도 없는 것.
+const FAILED_SQL: &str = "select d.id::text, i.delegate_account_id::text from unnest($1::uuid[], $2::uuid[]) as x(id, who) \
+       join team_delegation d on d.id = x.id join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = x.who \
+      where not exists (select 1 from team_delegation n join team_delegation_item ni on ni.delegation_id = n.id \
+               where n.thread_root_id = d.thread_root_id and ni.delegate_account_id = i.delegate_account_id and n.created_at > d.created_at) \
+        and not exists (select 1 from message m where m.thread_root_id = d.thread_root_id and m.author_id = i.delegate_account_id \
+               and m.deleted_at is null and m.meta->>'kind' = 'report' and m.created_at > i.closed_at)";
+
+/// `$1` 스레드들에 선 `$2` 위임 가운데 사람 앞 카드가 열려 있는 것. 글은 스레드마다 한 번만 읽는다 — `lateral` 안의 `distinct` 는 계획이
+/// 글 표를 통째로 읽는 조인으로 바뀌지 않게 한다.
+const CARDS_SQL: &str = concat!(
+    "with asks as materialized ( \
+       select t.root, c.author_id from unnest($1::uuid[]) as t(root) cross join lateral ( \
+          select distinct q.author_id from message q where q.thread_root_id = t.root and ",
+    ask_open!(),
+    ") c) select d.id::text from team_delegation d where d.id = any($2::uuid[]) \
+        and exists (select 1 from asks q where q.root = d.thread_root_id and ",
+    asked_here!(),
+    ")"
+);
+
+/// 글을 찾아 읽는 문장([`FAILED_SQL`]·[`CARDS_SQL`]) 하나에 싣는 의무·스레드 수. 예상 비용이 이 수에 비례한다 — 다 실으면 위임이 늘 때
+/// `jit_above_cost`(기본 100,000)를 넘어, DB 가 실행보다 JIT 컴파일에 훨씬 오래 쓴다.
+const BATCH: usize = 50;
 
 /// 열린 PR 마다 주인 위임과 지금 값 — 체크, 큐, 지금 head 에 막음 판정이 있나, 아직 안 풀린 머지 거절이 있나.
 const PRS_SQL: &str = concat!(
@@ -433,7 +495,23 @@ fn decide(items: &[Item], prs: &[Pr], block: Option<&str>) -> (&'static str, Str
     to("waiting", if prs.is_empty() { "other" } else { "merge" })
 }
 
-type ItemRow = (
+/// [`ITEMS_SQL`] 의 한 줄.
+type SeenRow = (
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+);
+
+/// 보는 위임의 담당 하나: 위임, 담당, 결말 전인가, 못 했나, 턴이 도나, 곧 깨나, 한도 대기, 예약, 하위 위임, 카드.
+pub type ItemRow = (
     String,
     String,
     bool,
@@ -452,9 +530,64 @@ struct Job {
     prs: Vec<Pr>,
 }
 
+/// 훑기의 읽기 트랜잭션. 여러 문장이 한 시점의 표를 본다 — 읽는 사이에 답한 카드나 끝난 의무가 줄마다 다르게 보이지 않는다.
+pub const LOAD_BEGIN: &str = "begin isolation level repeatable read read only";
+
+/// 보는 위임의 담당들을 위임·담당 차례로 읽는다. [`LOAD_BEGIN`] 으로 연 트랜잭션에서 부른다.
+pub async fn items(tx: &mut PgConnection) -> sqlx::Result<Vec<ItemRow>> {
+    let rows: Vec<SeenRow> = sqlx::query_as(ITEMS_SQL).fetch_all(&mut *tx).await?;
+    let lapsed: Vec<&SeenRow> = rows.iter().filter(|r| r.4).collect();
+    let mut failed: HashSet<(String, String)> = HashSet::new();
+    for part in lapsed.chunks(BATCH) {
+        let ids: Vec<&str> = part.iter().map(|r| r.0.as_str()).collect();
+        let whos: Vec<&str> = part.iter().map(|r| r.2.as_str()).collect();
+        let found: Vec<(String, String)> = sqlx::query_as(FAILED_SQL)
+            .bind(ids)
+            .bind(whos)
+            .fetch_all(&mut *tx)
+            .await?;
+        failed.extend(found);
+    }
+    let mut kept: Vec<(SeenRow, bool)> = Vec::new();
+    for r in rows {
+        let bad = r.4 && failed.contains(&(r.0.clone(), r.2.clone()));
+        if r.3 || r.5 || bad {
+            kept.push((r, bad));
+        }
+    }
+    let mut threads: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (r, _) in &kept {
+        threads.entry(&r.1).or_default().insert(&r.0);
+    }
+    let threads: Vec<_> = threads.into_iter().collect();
+    let mut carded: HashSet<String> = HashSet::new();
+    for part in threads.chunks(BATCH) {
+        let roots: Vec<&str> = part.iter().map(|t| t.0).collect();
+        let ids: Vec<&str> = part.iter().flat_map(|t| t.1.iter().copied()).collect();
+        let found: Vec<String> = sqlx::query_scalar(CARDS_SQL)
+            .bind(roots)
+            .bind(ids)
+            .fetch_all(&mut *tx)
+            .await?;
+        carded.extend(found);
+    }
+    Ok(kept
+        .into_iter()
+        .map(
+            |((d, _, who, open, _, _, live, fresh, quota, booked, child), failed)| {
+                let card = carded.contains(&d);
+                (
+                    d, who, open, failed, live, fresh, quota, booked, child, card,
+                )
+            },
+        )
+        .collect())
+}
+
 async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
-    let rows: Vec<ItemRow> = sqlx::query_as(ITEMS_SQL).fetch_all(pool).await?;
+    let mut tx = pool.begin_with(LOAD_BEGIN).await?;
+    let rows = items(&mut tx).await?;
     for (d, who, open, failed, live, fresh, quota, booked, child, card) in rows {
         jobs.entry(d).or_default().items.push(Item {
             who,
@@ -469,7 +602,8 @@ async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
         });
     }
     let rows: Vec<(String, String, i32, String, bool, bool, bool)> =
-        sqlx::query_as(PRS_SQL).fetch_all(pool).await?;
+        sqlx::query_as(PRS_SQL).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     for (d, scope, number, checks, in_queue, review_block, denied) in rows {
         // 30일이 넘은 위임의 PR 은 담당 줄이 없다 — 새로 보지 않는다.
         if let Some(j) = jobs.get_mut(&d) {

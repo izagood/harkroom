@@ -31,12 +31,14 @@ export function useCardDecision({ agentId, channelId, requestId, rev, isOwner, o
   isOwner: boolean; owner: string | null; approvals: readonly string[];
 }): CardDecision {
   const t = useT();
-  const { state, check, recheck } = useDecideCheck(agentId, channelId, requestId, rev);
+  const { state, check, fresh, recheck } = useDecideCheck(agentId, channelId, requestId, rev);
   const [refused, setRefused] = useState<Refused | null>(null);
   const [locked, setLocked] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (timer.current) clearTimeout(timer.current); }; }, []);
+  // 다시 읽지 못했다고 적은 뒤 새 답이 왔다(앱으로 돌아옴·카드 바뀜) — 단추가 돌아왔으니 그 줄도 지운다.
+  useEffect(() => { if (fresh && refused?.unread) setRefused(null); }, [fresh, refused]);
   const card = isOwner ? null : readDecideCard(check);
   const hold = isOwner || !requestId ? null : state === 'loading' || state === 'failed' ? state : null;
   const may = (id: string) => hold === null && (!card || card.options.includes(id));

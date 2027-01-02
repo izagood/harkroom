@@ -35,7 +35,7 @@
  *
  * UI 문자열은 **영어**다 — 저장소 관례이고 한 번 어겨 되돌린 적이 있다. 주석은 한국어다.
  */
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { CLAUDE_POOL_NAME_PATTERN, resolveAssignThresholds, type ClaudePoolsConfig } from '@harkroom/shared/claudePools';
@@ -51,7 +51,7 @@ import {
 } from '../../lib/claudeAccounts';
 import {
   FALLBACK_HARNESSES,
-  harnessAccountsApi,
+  harnessAccountsApi, loginTerminalFailed, oneAccountHarness,
   type AccountLoginEvent,
   type HarnessSpec,
 } from '../../lib/harnessAccounts';
@@ -59,11 +59,15 @@ import { getExternalOpener } from '../../lib/openExternal';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Menu } from '../Menu';
 import { Button, Field, SettingsGroup, SettingsPage, TextInput } from './primitives';
+import { GrokCliRow, GrokNoLoginNote, grokLoginNote, grokNeedsCli, grokNoLogin, useGrokCli } from './GrokCli';
 import { LoadError, Mark, RowActions, RowNote, SettingBox, SettingRow, Tag } from './rows';
 import { serviceName } from './serviceName';
 import { deviceNames, usePoolDevices, type PoolDeviceIndex } from './usePoolDevices';
 import { AccountRowsSkeleton, ProviderUsageBars, ProviderUsageSkeleton, UsageRefreshControl } from './ProviderUsageBars';
 import { ClaudeAssignThresholdsRow } from './ClaudeAssignThresholds';
+import { localFailure, localLimits, type ShownStatus, type UsageRow } from '../../lib/allUsage';
+import { countedOf, findPool, findTwins, modelsOf, newest, RemoteRows, serverAccount, sharedPools, sideOf, type CountedAccount, type RowMark, type UsageBoard } from './usageBoard';
+import { DeviceChips, PoolAvailable, UsageLine } from './UsageRows';
 import { refreshKey, usageFor, usageUpdatedAt, useProviderUsage } from '../../lib/providerUsage';
 import { useLocale, useT } from '../../i18n/useT';
 import type { MessageKey, Translate } from '../../i18n';
@@ -80,12 +84,18 @@ export interface AccountsPage {
   hidden: boolean;
   devices: PoolDeviceIndex;
   onSummary(harness: string, next: AccountsSummary): void;
+  /** 연결 이름 옆의 회사·개인 표시. 낼 것이 없으면 비운다. */
+  poolTag?(runnerHarness: string, pool: string): ReactNode;
+  /** 내 모든 기기의 사용량. 없으면(옛 서버) 이 기기의 값만 앞 모습으로 그린다. */
+  board?: UsageBoard | null;
 }
 export interface AccountsSummary {
   /** 목록을 읽었으면 연결 이름들, 아직이면 null. */
   pools: string[] | null;
   failed: boolean;
   usage: { refreshing: boolean; updatedAtMs: number | null; error: string | null; refresh(): void } | null;
+  /** 사용량 판이 있을 때, 이 묶음에 선 계정들의 상태(다른 기기에만 있는 계정도 든다). */
+  counted?: CountedAccount[];
 }
 
 /** 되돌릴 수 없는 일 하나를 기다리는 상태. `null` 은 대기 중인 것이 없다. */
@@ -137,6 +147,9 @@ function teamLabel(a: ClaudeAccountView, t: Translate): string {
   // 메일·조직이 없는 하네스(opencode 등)는 id 를 되풀이하지 않는다 — id 는 둘째 칸에만 선다(designer #3122 n1).
   return a.status.orgName ?? a.status.email ?? t('harnessAccounts.signedIn');
 }
+
+/** 터미널 로그인은 계정 폴더가 먼저 생긴다 — 로그인한 적이 없을 수 있어 「로그인 풀림」이라고 하지 않는다. */
+const neverIn = (spec: HarnessSpec, a: ClaudeAccountView): boolean => spec.login === 'terminal' && !a.status.loggedIn && !a.authFailure;
 
 /** 첫 칸 색 — 모름은 경고가 아니라 흐린 글자다. */
 function teamTone(a: ClaudeAccountView): string {
@@ -244,6 +257,8 @@ export function HarnessAccountsSection({ spec, page }: {
   const [terminalOpened, setTerminalOpened] = useState<string | null>(null);
   /** 터미널에서 돌아와 표식이 사라진 계정(`pool/account`). 한 번 알리고 다음 조회 때 내린다. */
   const [terminalBack, setTerminalBack] = useState<string | null>(null);
+  /** 로그인 터미널을 여는 중인 연결. */
+  const openingLogin = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     if (!available) return;
@@ -335,6 +350,48 @@ export function HarnessAccountsSection({ spec, page }: {
   const refreshRef = useRef(refreshUsage);
   refreshRef.current = refreshUsage;
   const poolKey = snap ? JSON.stringify(snap.pools.map((p) => p.name)) : null;
+  // 연결마다 그릴 계정 — 이 기기의 계정은 직접 잰 값과 서버 값 가운데 나중 것이고, 그 뒤에 다른 기기에만 있는 계정이 선다.
+  const board = page?.board ?? null;
+  // 이 기기의 계정끼리는 메일과 팀 이름이 모두 같으면 같은 구독이다 — 두 연결에 넣어도 맨 위에서 한 번만 센다.
+  const sameHere = (a: ClaudeAccountView): string | null => (a.status.loggedIn && a.status.email ? `m${JSON.stringify([spec.harness, a.status.email, a.status.orgName ?? ''])}` : null);
+  const read = board && snap ? snap.pools.map((pool) => {
+    const found = pool.name ? findPool(board, null, spec.runnerHarness, pool.name) : null;
+    const mine = pool.accounts.map((a) => {
+      const pu = providerSnap ? usageFor(providerSnap, a.name, pool.name) : null;
+      const at = serverAccount(board, found?.id ?? null, a.name);
+      const v = newest({ limits: localLimits(pu), readAt: pu && !pu.error ? pu.fetchedAtMs || null : null }, at?.row ?? null, isSignedOut(a, pu?.error) || !a.status.loggedIn, board.now);
+      // 줄에 적는 상태 그대로 센다 — 러너의 표식 없이 조회만 거절됐으면 「확인 필요」다.
+      const status: ShownStatus = isSignedOut(a, pu?.error) && !a.authFailure ? 'check' : neverIn(spec, a) ? 'needsLogin' : v.status;
+      // 서버에 이 기기의 줄이 없는 계정만 이름으로 견준다.
+      const unmatched = !at && a.status.loggedIn ? a.status.orgName ?? a.status.email : null;
+      return { v, status, key: sameHere(a), row: at?.row ?? null, group: at?.account.group ?? null, unmatched };
+    });
+    const others = found?.rows.filter((x) => !x.sources.some((o) => o.device.id === board.here)) ?? [];
+    return { pool: found, mine, others };
+  }) : null;
+  // 한 연결에만 서버 번호가 있으면 다른 연결의 같은 계정도 그 번호로 센다.
+  const groupHere = new Map((read ?? []).flatMap((b) => b.mine.flatMap((m): [string, number][] => (m.key && m.group !== null ? [[m.key, m.group]] : []))));
+  const groupOf = (m: { key: string | null; group: number | null }) => m.group ?? (m.key ? groupHere.get(m.key) ?? null : null);
+  const known = new Set(read?.flatMap((b) => b.mine.flatMap((m) => m.group ?? [])));
+  // 줄·연결 머리·맨 위가 같은 규칙으로 견준다: 번호를 아는 것은 번호로, 모르는 것만 이름으로.
+  const boxes = read?.map((b) => {
+    const byName = findTwins(b.mine.map((m) => (groupOf(m) === null ? m.unmatched : null)), b.others.filter((o) => o.group === null || !known.has(o.group)));
+    const groups = new Set(b.mine.flatMap((m) => groupOf(m) ?? []));
+    const same = b.others.filter((o) => o.group !== null && groups.has(o.group));
+    // 이 기기에 계정이 있는 상자에서는 다른 기기의 줄에 늘 기기 이름을 적는다. 「에만」은 그 줄과 이 기기 계정의 번호를 모두 알 때만이다.
+    const sure = b.mine.every((m) => groupOf(m) !== null);
+    const mixed = board!.here !== null && b.mine.length > 0;
+    const marks = new Map(b.others.flatMap((o): [UsageRow, RowMark][] => {
+      const mark = same.includes(o) ? 'same' : byName.marked.has(o) ? 'maybe' : !mixed ? null : sure && o.group !== null ? 'only' : 'device';
+      return mark ? [[o, mark]] : [];
+    }));
+    return { ...b, byName, marks, sure, counts: b.others.filter((o) => !byName.skipped.has(o) && !same.includes(o)) };
+  }) ?? null;
+  // 번호가 같은 줄은 열쇠가 같아 맨 위에서 저절로 한 번만 센다 — 이름으로 뺀 줄만 표시한다.
+  const counted = boxes && JSON.stringify(boxes.flatMap((b, i) => [
+    ...b.mine.map((m, j): CountedAccount => { const g = groupOf(m); return { key: g !== null ? `g${g}` : m.key ?? `l${spec.harness}/${i}/${j}`, status: m.status, models: modelsOf(m.v.limits) }; }),
+    ...b.others.map((o) => ({ ...countedOf(o), twin: b.byName.skipped.has(o) })),
+  ]));
   const usageAt = usageUpdatedAt(providerSnap);
   const usageBusy = usageRefreshing.size > 0;
   const listFailed = snap === null && error !== null;
@@ -344,8 +401,11 @@ export function HarnessAccountsSection({ spec, page }: {
       failed: listFailed,
       usage: usageKind === null ? null
         : { refreshing: usageBusy, updatedAtMs: usageAt, error: usageOf ? null : usageRefreshError, refresh: () => { setUsageOf(null); void refreshRef.current(); } },
+      ...(counted ? { counted: JSON.parse(counted) as CountedAccount[] } : {}),
     });
-  }, [spec.harness, poolKey, listFailed, usageKind, usageBusy, usageAt, usageRefreshError, usageOf]);
+  }, [spec.harness, poolKey, listFailed, usageKind, usageBusy, usageAt, usageRefreshError, usageOf, counted]);
+
+  const cli = useGrokCli(spec.harness === 'grok' && !!snap?.pools.some((p) => p.name));
 
   // [+ 연결 추가] 가 시킨 로그인 — 새 연결이면 먼저 만들고 이어서 로그인한다.
   const startRef = useRef<(pool: string, create: boolean) => Promise<void>>(async () => undefined);
@@ -404,14 +464,20 @@ export function HarnessAccountsSection({ spec, page }: {
    * 「터미널을 열었다」 안내로 둔다. 있는 계정에도 같은 길이다(데몬은 있는 폴더도 받는다, designer #3122 ②).
    */
   const openLoginTerminal = async (pool: string, account: string): Promise<void> => {
+    // 목록을 다시 읽기 전에 또 누르면 「계정 없음」으로 알고 새 이름을 지어 둘째 계정을 만든다.
+    if (openingLogin.current.has(pool)) return;
+    openingLogin.current.add(pool);
     try {
       await api.loginStart(pool, account);
       setTerminalOpened(`${pool}/${account}`);
       setTerminalBack(null);
-      setError(null);
-      void refresh();
+      await refresh();
     } catch (err) {
-      setError(errorText(err, t), pool);
+      // 실패했어도 계정 폴더가 남았을 수 있다 — 다시 읽어 다음 누름이 그 계정을 쓰게 한다. 까닭은 그 뒤에 세운다(읽기가 지운다).
+      await refresh();
+      setError(loginTerminalFailed(err) ? t('harnessAccounts.terminalLogin.openFailed') : errorText(err, t), pool);
+    } finally {
+      openingLogin.current.delete(pool);
     }
   };
 
@@ -508,12 +574,19 @@ export function HarnessAccountsSection({ spec, page }: {
       {/* 첫 목록을 기다리는 동안 — 비워 두면 "계정이 없다"로 읽힌다. 실패면 위 오류가 대신 선다. */}
       {!snap && !error && <div className="mb-4 rounded-card border border-border bg-surface-raised"><AccountRowsSkeleton /></div>}
 
-      {snap?.pools.map((pool) => {
+      {snap?.pools.map((pool, poolAt) => {
+        const box = boxes?.[poolAt] ?? null;
         // 연결 상자는 서비스와 상관없이 같은 모양이다. 기기는 서버가 아는 것, 「이 기기」는 이 앱이 도는 기기다.
         const poolName = pool.name || t('claudeAccounts.pool.ungrouped');
         const isDefault = !!pool.name && snap.defaultPool === pool.name;
         const devices = pool.name ? poolDevices.devicesOf(spec.runnerHarness, pool.name) : null;
-        const out = pool.accounts.filter((a) => !!a.authFailure).length;
+        const statuses = box && [...box.mine.map((m) => m.status), ...box.counts.map((o) => o.status)];
+        const out = statuses ? statuses.filter((s) => s === 'signedOut').length : pool.accounts.filter((a) => !!a.authFailure).length;
+        const check = statuses?.filter((s) => s === 'check').length ?? 0;
+        // 연결 하나에 계정 하나인 서비스 — 계정 줄의 이름·메뉴를 연결 머리로 합친다. 밖에서 둘을 넣어 두었으면 줄마다 다룬다.
+        const one = oneAccountHarness(spec);
+        const single = one && pool.accounts.length <= 1;
+        const only = single ? pool.accounts[0] : undefined;
         const limits = resolveAssignThresholds({ defaultPool: null, order: {}, agents: {}, assign: snap.assign ?? {} }, pool.name || null);
         return (
         <section
@@ -527,27 +600,36 @@ export function HarnessAccountsSection({ spec, page }: {
             label={(
               <span className="flex flex-wrap items-center gap-1.5">
                 <span data-testid="connection-name">{poolName}</span>
+                {page?.poolTag?.(spec.runnerHarness, pool.name)}
                 <Tag>{t('aiConn.subscription', { service })}</Tag>
                 {isDefault && <Tag tone="now">{t('aiConn.default')}</Tag>}
+                {board && box?.pool && <DeviceChips devices={box.pool.devices} here={board.here} now={board.now} failed={board.failed} uploads={board.usage.enabled !== false} />}
               </span>
             )}
             note={(
               <span data-testid="connection-summary">
-                {t('aiConn.accounts', { count: pool.accounts.length })}
-                {out > 0 && ` · ${t('aiConn.signedOutCount', { count: out })}`}
-                {devices && devices.length > 0 && ` · ${t('aiConn.devices', { names: deviceNames(devices, poolDevices.thisDeviceId, t) })}`}
+                {!single ? t('aiConn.accounts', { count: pool.accounts.length + (box?.counts.length ?? 0) }) : t(only ? 'grok.noSwitch' : 'grok.noLogin')}
+                {!single && out > 0 && ` · ${t('aiConn.signedOutCount', { count: out })}`}
+                {!single && check > 0 && ` · ${t('aiConn.checkCount', { count: check })}`}
+                {!box?.pool && devices && devices.length > 0 && ` · ${t('aiConn.devices', { names: deviceNames(devices, poolDevices.thisDeviceId, t) })}`}
                 {isDefault && ` · ${t('aiConn.defaultNote')}`}
               </span>
             )}
             below={errorAt === pool.name && error ? <RowNote testId={`${tid}-error-${pool.name}`}>{error}</RowNote> : undefined}
           >
             <RowActions>
+              {!single && statuses && statuses.length > 0 && <PoolAvailable statuses={statuses} />}
               {pool.name && !isDefault && (
                 <Button ariaLabel={t('aiConn.makeDefaultAria', { name: pool.name })} onClick={() => void writeConfig({ defaultPool: pool.name }, pool.name)}>
                   {t('claudeAccounts.pool.makeDefault')}
                 </Button>
               )}
-              {pool.name && (
+              {pool.name && one && !pool.accounts.length && !grokNoLogin(cli) && (
+                <Button variant="solid" disabled={grokNeedsCli(cli)} testId={`${tid}-pool-login-${pool.name}`} ariaLabel={t('harnessAccounts.terminalLogin.signInTo', { account: pool.name })} onClick={() => void beginLogin(pool.name, [])}>
+                  {t('harnessAccounts.terminalLogin.signIn')}
+                </Button>
+              )}
+              {pool.name && !one && (
                 <Button
                   ariaLabel={t('claudeAccounts.pool.addAccountTo', { pool: pool.name })}
                   onClick={() => void beginLogin(pool.name, pool.accounts.map((a) => a.name))}
@@ -559,11 +641,15 @@ export function HarnessAccountsSection({ spec, page }: {
               {pool.name && (
                 <MoreMenu label={t('claudeAccounts.pool.actionsAria', { pool: pool.name })} items={[
                   ...(hasThresholds && pool.accounts.length > 1 ? [{ label: t('aiConn.limits'), onSelect: () => setLimitsOf(pool.name) }] : []),
+                  ...(only?.status.loggedIn && !grokNoLogin(cli) ? [{ label: t('harnessAccounts.terminalLogin.signInAgainTo', { account: pool.name }), onSelect: () => { void openLoginTerminal(pool.name, only.name); } }] : []),
                   { label: t('claudeAccounts.pool.remove', { pool: pool.name }), tone: 'danger' as const, onSelect: () => askPending({ kind: 'pool', pool: pool.name }) },
                 ]} />
               )}
             </RowActions>
           </SettingRow>
+          {/* 판이 안 맞으면 연결을 새로 만들지 않고 여기서 맞춘다. */}
+          {pool.name && one && grokNeedsCli(cli) && <GrokCliRow cli={cli} />}
+          {pool.name && one && grokLoginNote(cli) && !pool.accounts.some((a) => a.status.loggedIn) && <GrokNoLoginNote />}
           {/* 기준은 `pools.json` 에만 산다 — 평평한 구조(이름 없는 풀)에는 적을 자리가 없다. */}
           {hasThresholds && pool.name && pool.accounts.length > 1 && (
             <ClaudeAssignThresholdsRow
@@ -580,26 +666,19 @@ export function HarnessAccountsSection({ spec, page }: {
             />
           )}
 
-          {pool.accounts.map((a) => {
+          {pool.accounts.map((a, accountAt) => {
             // 풀까지 맞춘다 — 이름이 같은 계정이 다른 풀에도 있을 수 있다.
             const pu = providerSnap ? usageFor(providerSnap, a.name, pool.name) : null;
             // 같은 로그인이 둘이면 페일오버가 같은 한도로 옮겨 탈 뿐이다 — 사람이 알아야 한다.
             const dup = sameSignInAs(pool.accounts, a.name);
-            const who = accountWho(a, pool.accounts);
+            const who = single ? pool.name : accountWho(a, pool.accounts);
             const signedOut = isSignedOut(a, pu?.error);
-            return (
-              // 줄과 막대를 **한 자식**으로 묶는다 — 상자가 자식 사이에 선을 긋는데, 막대가 따로 서면 계정과 그 한도 사이에 선이 생긴다.
-              <div key={a.name}>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3.5 pb-1.5 pt-3" data-testid={`${tid}-account-${pool.name}-${a.name}`}>
-                <div className="flex min-w-0 flex-[1_1_220px] flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]" title={statusLine(a.status, t, a.name)}>
-                  <span className={`font-medium ${teamTone(a)}`} data-testid={`${tid}-account-label-${pool.name}-${a.name}`}>{teamLabel(a, t)}</span>
-                  {/* 어느 로그인인지는 메일이 말한다. 풀린 계정도 메일을 지우지 않는다 — 다시 들어갈 로그인이 그것이다. */}
-                  {a.status.loggedIn && signedInAs(a.status) && <span className="text-meta text-fg-muted">{signedInAs(a.status)}</span>}
-                  {/* 메일이 없으면 계정을 가를 것이 이름표뿐이다. */}
-                  {(!a.status.loggedIn || !a.status.email || dup) && <span className="text-meta text-fg-muted">{t('aiConn.accountTag', { name: a.name })}</span>}
-                </div>
+            // 사용량 판에서는 상태 칸과 막대 자리가 로그인 풀림을 말하므로 표지와 되풀이하는 줄을 뺀다.
+            const onBoard = !!board && !!box;
+            const marks = (
+              <>
                 {pu && !signedOut && hasThresholds && pool.accounts.length > 1 && <SkippedTag usage={pu} limits={limits} />}
-                {signedOut && (
+                {signedOut && !onBoard && (
                   <Mark kind="attention" testId={`${tid}-account-signed-out-chip`}>
                     {/* 401 만이면 단정하지 않는다 — 이유 줄의 「풀렸을 수 있습니다」와 같은 말(designer q1). */}
                     {a.authFailure ? t('claudeAccounts.signedOut.chip') : t('claudeAccounts.signedOut.chipCheck')}
@@ -607,8 +686,8 @@ export function HarnessAccountsSection({ spec, page }: {
                 )}
                 {dup && <Mark kind="attention" testId={`${tid}-account-duplicate`}>{t('claudeAccounts.account.duplicate', { name: dup.name })}</Mark>}
                 {/* 로그인 안 된 터미널 로그인 계정은 메뉴를 열지 않아도 다시 할 길이 보인다(designer #3122 ②). */}
-                {spec.login === 'terminal' && !a.status.loggedIn && (
-                  <Button variant="solid" ariaLabel={t('harnessAccounts.terminalLogin.signInTo', { account: who })} testId={`${tid}-account-terminal-login`}
+                {spec.login === 'terminal' && !a.status.loggedIn && !grokNoLogin(cli) && (
+                  <Button variant="solid" disabled={grokNeedsCli(cli)} ariaLabel={t('harnessAccounts.terminalLogin.signInTo', { account: who })} testId={`${tid}-account-terminal-login`}
                     onClick={() => { void openLoginTerminal(pool.name, a.name); }}>
                     {t('harnessAccounts.terminalLogin.signIn')}
                   </Button>
@@ -621,7 +700,10 @@ export function HarnessAccountsSection({ spec, page }: {
                     {t('claudeAccounts.account.signInAgain')}
                   </Button>
                 )}
-                <MoreMenu label={t('claudeAccounts.account.actionsAria', { account: who })}
+              </>
+            );
+            const menu = single ? null : (
+              <MoreMenu label={t('claudeAccounts.account.actionsAria', { account: who })}
                   // 그 서비스에 없는 꽂음(사용량·다시 로그인·터미널)은 메뉴에 세우지 않는다.
                   items={[...(usageKind ? [{
                     label: t('providerUsage.refreshAccount', { account: who }),
@@ -629,7 +711,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   }] : []), ...(api.reauth ? [{
                     label: t('claudeAccounts.account.signInAgainTo', { account: who }),
                     onSelect: () => setReauthAsk({ pool: pool.name, account: a.name, who, label: accountLabel(a, t) }),
-                  }] : []), ...(spec.login === 'terminal' ? [{
+                  }] : []), ...(spec.login === 'terminal' && !grokNoLogin(cli) ? [{
                     // 로그인이 보이는 줄은 claude 처럼 「다시 로그인」 결이다(designer #3122 n3). 흔적 「모름」(omp)은
                     // 로그인됐는지 모르니 「로그인」으로 둔다.
                     label: t(
@@ -646,7 +728,9 @@ export function HarnessAccountsSection({ spec, page }: {
                     label: t('claudeAccounts.account.remove', { account: who }), tone: 'danger' as const, separatorBefore: true,
                     onSelect: () => askPending({ kind: 'account', pool: pool.name, account: a.name, who, label: accountLabel(a, t) }),
                   }]} />
-              </div>
+            );
+            const attention = (
+              <>
               {/*
                 러너가 이 계정을 **사람의 선택을 기다리는 화면** 때문에 건너뛰었다(조직 관리 설정 승인·첫 실행
                 등 — 판정은 문구가 아니라 상태다, `agent/src/pty.ts::waitingQuietMs`). 러너는 그 화면을 대신
@@ -673,24 +757,81 @@ export function HarnessAccountsSection({ spec, page }: {
                   </button>}
                 </div>
               )}
+              </>
+            );
+            const signedOutWhy = (
+              <span className="text-fg">
+                {/* 러너 표식이 있을 때만 「에이전트가 건너뛴다」가 사실이다 — 배정기(`readAccountBlocked`)는 사용량
+                    401 만으로는 건너뛰지 않는다(security n1). 401 만이면 사용량 쪽 사실만 말한다. */}
+                {a.authFailure ? t('claudeAccounts.signedOut.notice') : t('claudeAccounts.signedOut.usageNotice')}
+                {a.authFailure && formatAtTime(locale, a.authFailure.atMs)}
+              </span>
+            );
+            const signedOutNote = (
+                <div
+                  className="flex flex-wrap items-baseline gap-x-2 px-3.5 pb-3 text-meta"
+                  data-testid={`${tid}-account-signed-out`}
+                >
+                  {signedOutWhy}
+                  <span className="text-fg-muted">{t('claudeAccounts.signedOut.hint')}</span>
+                </div>
+            );
+            const failedNote = (
+              <>
+              {/* 이 계정만 새로 읽다 실패했다 — 누른 줄에서 말한다. */}
+              {usageOf === `${pool.name}/${a.name}` && usageRefreshError && (
+                <div className="px-3.5 pb-3"><RowNote>{t('providerUsage.refreshFailed', { reason: usageRefreshError })}</RowNote></div>
+              )}
+              </>
+            );
+            if (board && box) {
+              const { v, status, row, group } = box.mine[accountAt]!;
+              const poolId = box.pool?.id ?? '';
+              const busy = usageRefreshing.has('*') || usageRefreshing.has(refreshKey({ pool: pool.name, account: a.name }));
+              const out = signedOut || !a.status.loggedIn;
+              // 이 기기가 직접 잰 때로 바꿔 적는다 — 서버의 값은 올린 때의 것이라 더 옛것일 수 있다.
+              const readers = row?.readers.map((x) => (x.device.id === board.here && pu && !pu.error && pu.fetchedAtMs ? { ...x, account: { ...x.account, readAt: pu.fetchedAtMs } } : x));
+              const label = teamLabel(a, t);
+              return (
+                <UsageLine key={a.name} testId={`${tid}-account-${pool.name}-${a.name}`} {...v} status={status} now={board.now} here={board.here} busy={busy}
+                  title={label} name={<span data-testid={`${tid}-account-label-${pool.name}-${a.name}`} className={teamTone(a)}>{label}</span>}
+                  side={[!single && (dup || !a.status.loggedIn || !a.status.email) ? t('aiConn.accountTag', { name: a.name }) : null, sideOf(board, row, poolId, t, undefined, box?.sure)].filter(Boolean).join(' · ') || null}
+                  email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
+                  failure={localFailure(pu?.error)}
+                  why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : status === 'needsLogin' ? null : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
+                    : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
+                  menu={menu}
+                  extra={(
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 px-3.5 pb-2.5 empty:hidden">{marks}</div>
+                      {attention}
+                      {failedNote}
+                    </>
+                  )} />
+              );
+            }
+            return (
+              // 줄과 막대를 **한 자식**으로 묶는다 — 상자가 자식 사이에 선을 긋는데, 막대가 따로 서면 계정과 그 한도 사이에 선이 생긴다.
+              <div key={a.name}>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3.5 pb-1.5 pt-3" data-testid={`${tid}-account-${pool.name}-${a.name}`}>
+                <div className="flex min-w-0 flex-[1_1_220px] flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]" title={statusLine(a.status, t, a.name)}>
+                  <span className={`font-medium ${teamTone(a)}`} data-testid={`${tid}-account-label-${pool.name}-${a.name}`}>{teamLabel(a, t)}</span>
+                  {/* 어느 로그인인지는 메일이 말한다. 풀린 계정도 메일을 지우지 않는다 — 다시 들어갈 로그인이 그것이다. */}
+                  {a.status.loggedIn && signedInAs(a.status) && <span className="text-meta text-fg-muted">{signedInAs(a.status)}</span>}
+                  {/* 메일이 없으면 계정을 가를 것이 이름표뿐이다. */}
+                  {!single && (!a.status.loggedIn || !a.status.email || dup) && <span className="text-meta text-fg-muted">{t('aiConn.accountTag', { name: a.name })}</span>}
+                </div>
+                {marks}
+                {menu}
+              </div>
+              {attention}
               {/*
                 로그인이 풀렸으면 사용량 막대 자리를 **이유 줄**로 바꾼다(designer 시안 ③) — 회색 「재인증하세요」
                 글자 위에 ⚠ 가 따로 서지 않게 한 줄로. 관문 ⚠ 줄(`claude-account-attention`)과 같은 모양이고,
                 [다시 로그인] 은 기존 확인창을 연다. 표식에는 시한이 없어 「다시 로그인하면 풀린다」를 같이 적는다(security n4).
               */}
               {signedOut ? (
-                <div
-                  className="flex flex-wrap items-baseline gap-x-2 px-3.5 pb-3 text-meta"
-                  data-testid={`${tid}-account-signed-out`}
-                >
-                  <span className="text-fg">
-                    {/* 러너 표식이 있을 때만 「에이전트가 건너뛴다」가 사실이다 — 배정기(`readAccountBlocked`)는 사용량
-                        401 만으로는 건너뛰지 않는다(security n1). 401 만이면 사용량 쪽 사실만 말한다. */}
-                    {a.authFailure ? t('claudeAccounts.signedOut.notice') : t('claudeAccounts.signedOut.usageNotice')}
-                    {a.authFailure && formatAtTime(locale, a.authFailure.atMs)}
-                  </span>
-                  <span className="text-fg-muted">{t('claudeAccounts.signedOut.hint')}</span>
-                </div>
+                signedOutNote
               ) : pu ? (
                 <div
                   // 이 계정(또는 전부)을 새로 재는 중이면 막대를 흐리게 — 지금 보이는 % 가 곧 바뀐다는 뜻이다.
@@ -711,16 +852,14 @@ export function HarnessAccountsSection({ spec, page }: {
                   {t('poolCard.usageUnknown')}
                 </div>
               ) : null}
-              {/* 이 계정만 새로 읽다 실패했다 — 누른 줄에서 말한다. */}
-              {usageOf === `${pool.name}/${a.name}` && usageRefreshError && (
-                <div className="px-3.5 pb-3"><RowNote>{t('providerUsage.refreshFailed', { reason: usageRefreshError })}</RowNote></div>
-              )}
+              {failedNote}
               </div>
             );
           })}
+          {board && box?.pool && <RemoteRows board={board} pool={box.pool} rows={box.others} marks={box.marks} />}
           {terminalOpened && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalOpened) && (
             <div className="flex flex-wrap items-baseline gap-x-2 px-3.5 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-note`}>
-              <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: nameOfOpened(pool.accounts, terminalOpened) })}</span>
+              <span>{t(terminalNoteKey(spec, pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)), { account: single ? pool.name : nameOfOpened(pool.accounts, terminalOpened) })}</span>
               {/* 흔적 「모름」은 목록이 바뀌지 않는다 — 사람이 마쳤다고 닫는다(designer #3122 ①). */}
               {spec.login === 'terminal' && pool.accounts.find((a) => `${pool.name}/${a.name}` === terminalOpened)?.status.marker === 'unknown' && (
                 <button
@@ -736,7 +875,7 @@ export function HarnessAccountsSection({ spec, page }: {
           )}
           {terminalBack && pool.accounts.some((a) => `${pool.name}/${a.name}` === terminalBack) && (
             <div className="px-3.5 py-3 text-meta text-fg" data-testid={`${tid}-account-terminal-back`}>
-              {t(spec.login === 'terminal' ? 'harnessAccounts.terminalLogin.back' : 'claudeAccounts.terminal.back', { account: nameOfOpened(pool.accounts, terminalBack) })}
+              {t(spec.login === 'terminal' ? 'harnessAccounts.terminalLogin.back' : 'claudeAccounts.terminal.back', { account: single ? pool.name : nameOfOpened(pool.accounts, terminalBack) })}
             </div>
           )}
         </section>

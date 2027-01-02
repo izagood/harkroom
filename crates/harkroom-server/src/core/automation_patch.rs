@@ -11,19 +11,21 @@
 //!   트리거 비교는 TS 처럼 `JSON.stringify` 글자 비교 — 새 값은 zod 키 순서, 옛 값은 jsonb 키 순서.
 //! - 권한은 [`AUTOMATION_PATCH_PRIVILEGES`] + [`super::perm_card::PERM_CARD_PRIVILEGES`] — 없으면 TS 에 남는다.
 use super::automation_approve::{broken, invalid_body};
-use super::automation_delete::end_automation_mandates;
+use super::automation_speaker;
 use super::mcp::automation_propose::{
-    jsonb_order, parse_patch, stringify_ordered, zod_trigger_order,
+    PatchArgs, jsonb_order, parse_patch, stringify_ordered, zod_trigger_order,
 };
-use crate::auth::{RequireAccount, Via};
+use super::perm_card::refresh_mandate_cards;
+use crate::auth::{Account, RequireAccount, Via};
 use crate::directory::{internal, json_err};
+use crate::loops::automation::end_automation_mandates_tx;
 use crate::write::Body;
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 
 /// 쓰기 풀이 쓰는 칸 권한(WHERE·`returning`·회차 join 의 SELECT, SET 의 UPDATE). 위임 끝내기·카드 몫은 `PERM_CARD_PRIVILEGES`.
@@ -69,9 +71,63 @@ pub const AUTOMATION_PATCH_PRIVILEGES: &[(&str, &str)] = &[
     ("mandate.automation_id", "SELECT"),
 ];
 
-/// TS `getAutomation` 중 여기서 쓰는 칸.
-const CUR_SQL: &str = "select a.body, a.channel_id::text, a.trigger::text, a.enabled, (a.approved_at is not null) \
-     from automation a where a.id = $1::uuid and a.owner_id = $2::uuid and a.deleted_at is null";
+/// 고치기 앞의 값. 줄을 잠가 판정과 쓰기 사이에 바뀌지 않게 한다.
+const CUR_SQL: &str = "select a.name, a.body, a.channel_id::text, a.trigger, a.enabled, a.debounce_sec, a.approved_at is not null as approved \
+     from automation a where a.id = $1::uuid and a.owner_id = $2::uuid and a.deleted_at is null for update";
+
+#[derive(Debug, Clone)]
+pub(crate) struct Cur {
+    pub(crate) name: String,
+    pub(crate) body: String,
+    pub(crate) channel: String,
+    pub(crate) trigger: Value,
+    pub(crate) enabled: bool,
+    pub(crate) debounce: Option<i32>,
+    pub(crate) approved: bool,
+}
+
+/// 주인 `owner` 의 자동화를 잠그고 읽는다.
+pub(crate) async fn load(
+    conn: &mut PgConnection,
+    id: &str,
+    owner: &str,
+) -> sqlx::Result<Option<Cur>> {
+    type Row = (String, String, String, Value, bool, Option<i32>, bool);
+    let row: Option<Row> = sqlx::query_as(CUR_SQL)
+        .bind(id)
+        .bind(owner)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.map(
+        |(name, body, channel, trigger, enabled, debounce, approved)| Cur {
+            name,
+            body,
+            channel,
+            trigger,
+            enabled,
+            debounce,
+            approved,
+        },
+    ))
+}
+
+/// 누가 고치나.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Writer<'a> {
+    /// 주인. `session` 은 로그인한 앱에서 왔나.
+    Person { session: bool },
+    /// 설정을 맡은 에이전트가 바로 — 사람의 승인으로 남기지 않는다.
+    Agent(&'a str),
+    /// 그 에이전트가 낸 변경을 주인이 승인 카드에서 승인했다. 카드는 바뀐 줄만 보이므로, 에이전트가 쓴 본문이었으면 주인의 글이 되지 않는다.
+    /// 어느 쪽이든 자동화의 위임장까지 연 것은 아니다.
+    Approved(&'a str),
+}
+
+pub(crate) struct Wrote {
+    pub(crate) view: String,
+    /// 끝낸 위임장 — 커밋한 뒤 카드를 고친다([`refresh_mandate_cards`]).
+    pub(crate) ended: Vec<String>,
+}
 
 /// 시간 트리거로 바뀌면 수신을 닫는다(065) — 지우기만 한다.
 pub(crate) const CLEAR_INGRESS_SQL: &str = "update automation set ingress_enabled_at = null, ingress_token_hash = null, ingress_secret_enc = null \
@@ -87,11 +143,123 @@ pub struct PatchState {
 }
 
 /// TS `JSON.stringify(patch.trigger) !== JSON.stringify(cur.trigger)`.
-fn trigger_changed(new: &Value, cur_text: &str) -> bool {
-    let Ok(cur) = serde_json::from_str::<Value>(cur_text) else {
-        return true;
+fn trigger_changed(new: &Value, cur: &Value) -> bool {
+    stringify_ordered(new, &zod_trigger_order) != stringify_ordered(cur, &jsonb_order)
+}
+
+/// 읽어 둔([`load`]) 자동화에 쓴다. 판정은 부르는 쪽이 끝냈다. 수신 키 지우기, 글쓴이, 사람 승인 표시, 위임장 끝내기까지 이 트랜잭션에서 한다.
+/// `Err` 는 다음 회차를 셀 수 없는 일정이고 아무것도 쓰지 않았다.
+pub(crate) async fn write_in(
+    conn: &mut PgConnection,
+    id: &str,
+    owner: &str,
+    cur: &Cur,
+    p: &PatchArgs,
+    by: Writer<'_>,
+) -> sqlx::Result<Result<Wrote, &'static str>> {
+    let trigger_text = p
+        .trigger
+        .as_ref()
+        .map(|t| stringify_ordered(t, &zod_trigger_order));
+    let reschedule = p.trigger.is_some() || (p.enabled == Some(true) && !cur.enabled);
+    let next_at = if reschedule {
+        let text = trigger_text
+            .clone()
+            .unwrap_or_else(|| cur.trigger.to_string());
+        let now = super::msg_post::now_ms();
+        match crate::core::automation_approve::initial_next_at(&text, now) {
+            Some(v) => v,
+            None => return Ok(Err("trigger is not a readable schedule")),
+        }
+    } else {
+        None
     };
-    stringify_ordered(new, &zod_trigger_order) != stringify_ordered(&cur, &jsonb_order)
+    // 밖에서 부르지 않는 시작 조건으로 바꾸면 수신 키를 지운다.
+    let kind = p.trigger.as_ref().unwrap_or(&cur.trigger).get("kind");
+    if matches!(kind.and_then(Value::as_str), Some("schedule" | "failure")) {
+        sqlx::query(CLEAR_INGRESS_SQL)
+            .bind(id)
+            .bind(owner)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let view: String = sqlx::query_scalar(super::automations_read::PATCH_SQL)
+        .bind(id)
+        .bind(owner)
+        .bind(&p.name)
+        .bind(&p.body)
+        .bind(&p.channel)
+        .bind(&trigger_text)
+        .bind(p.enabled)
+        .bind(reschedule)
+        .bind(next_at)
+        .bind(p.enabled == Some(true))
+        .bind(p.debounce.is_some())
+        .bind(p.debounce.flatten())
+        .fetch_one(&mut *conn)
+        .await?;
+    let changed = p.body.as_ref().is_some_and(|b| *b != cur.body)
+        || p.channel.as_ref().is_some_and(|c| *c != cur.channel)
+        || p.trigger
+            .as_ref()
+            .is_some_and(|t| trigger_changed(t, &cur.trigger));
+    // 사람의 승인으로 남길 것인가. `None` 은 있던 표시를 그대로 둔다.
+    let vouched = match by {
+        Writer::Person { session } => {
+            // 에이전트가 쓴 본문은 주인이 앱에서 그 본문을 저장할 때만 주인의 글이 된다. 시각만 고친 저장은 본문을 승인한 것이 아니다.
+            let spoken = automation_speaker::get(conn, id).await?.is_some();
+            let takes = spoken && session && p.body.is_some();
+            if takes {
+                automation_speaker::set(conn, id, None).await?;
+            }
+            changed.then_some(session && (!spoken || takes))
+        }
+        Writer::Agent(_) | Writer::Approved(_) => {
+            let content = p.name.is_some()
+                || p.body.is_some()
+                || p.channel.is_some()
+                || p.trigger.is_some()
+                || p.debounce.is_some();
+            match by {
+                Writer::Agent(agent) if content => {
+                    automation_speaker::set(conn, id, Some(agent)).await?;
+                }
+                Writer::Approved(agent)
+                    if content && automation_speaker::get(conn, id).await?.is_some() =>
+                {
+                    automation_speaker::set(conn, id, Some(agent)).await?;
+                }
+                _ => {}
+            }
+            // 기다리던 수정 제안은 고치기 전의 값에 대고 쓴 것이다 — 주인이 보지 못한 조합이 승인되지 않게 거둔다.
+            sqlx::query("delete from automation_edit where automation_id = $1::uuid")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            (content || p.enabled == Some(true)).then_some(false)
+        }
+    };
+    if let Some(vouched) = vouched {
+        sqlx::query(SESSION_SQL)
+            .bind(id)
+            .bind(vouched)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let reason = if changed {
+        Some("automation_changed")
+    } else if p.enabled == Some(false) && cur.enabled {
+        Some("automation_off")
+    } else if !matches!(by, Writer::Person { .. }) && vouched.is_some() {
+        Some("automation_changed")
+    } else {
+        None
+    };
+    let ended = match reason {
+        Some(r) => end_automation_mandates_tx(conn, id, r).await?,
+        None => Vec::new(),
+    };
+    Ok(Ok(Wrote { view, ended }))
 }
 
 /// `PATCH /automations/:id`.
@@ -134,6 +302,20 @@ pub async fn patch(
     let Some(p) = parsed else {
         return invalid_body();
     };
+    let by_session = me.kind == "human" && auth.via == Some(Via::Session);
+    apply(&st, &me, by_session, &id, p, None).await
+}
+
+/// 판정하고 쓴다 — 사람이 고치기와 수정 제안 승인([`super::automation_edit::approve`])이 같이 지난다.
+/// `edit` 가 있으면 그 제안을 같은 트랜잭션에서 거둔다. 그 사이 바뀌었으면 아무것도 쓰지 않는다.
+pub(crate) async fn apply(
+    st: &PatchState,
+    me: &Account,
+    by_session: bool,
+    id: &str,
+    p: PatchArgs,
+    edit: Option<&str>,
+) -> Response {
     if let Some(ch) = &p.channel {
         let exists: Option<i32> =
             match sqlx::query_scalar("select 1 from channel where id = $1::uuid")
@@ -177,122 +359,54 @@ pub async fn patch(
             }
         }
     }
-    let cur: Option<(String, String, String, bool, bool)> = match sqlx::query_as(CUR_SQL)
-        .bind(&id)
-        .bind(&me.id)
-        .fetch_optional(&st.write)
-        .await
+    if let Some(t) = &p.trigger
+        && let Some(r) = super::automation_failure::refuse(&st.read, &me.id, t).await
     {
-        Ok(r) => r,
+        return r;
+    }
+    // 아래에서 돌아가면 tx 는 버려지며 되돌린다.
+    let mut tx = match st.write.begin().await {
+        Ok(t) => t,
         Err(e) => return internal(e),
     };
-    let Some((cur_body, cur_channel, cur_trigger, cur_enabled, approved)) = cur else {
-        return json_err(StatusCode::NOT_FOUND, "not_found", "automation not found");
+    let cur = match load(&mut tx, id, &me.id).await {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return json_err(StatusCode::NOT_FOUND, "not_found", "automation not found");
+        }
+        Err(e) => return internal(e),
     };
-    if p.enabled == Some(true) && !approved {
+    if p.enabled == Some(true) && !cur.approved {
         return json_err(
             StatusCode::CONFLICT,
             "not_approved",
             "approve the proposal first",
         );
     }
-    if let Some(t) = &p.trigger
-        && let Some(r) = super::automation_failure::refuse(&st.read, &me.id, t).await
-    {
-        return r;
-    }
-    let trigger_text = match &p.trigger {
-        Some(t) => stringify_ordered(t, &zod_trigger_order),
-        None => cur_trigger.clone(),
-    };
-    let enabled = p.enabled.unwrap_or(cur_enabled);
-    let reschedule = p.trigger.is_some() || (p.enabled == Some(true) && !cur_enabled);
-    let next_at = if reschedule {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        match now_ms
-            .and_then(|n| crate::core::automation_approve::initial_next_at(&trigger_text, n))
-        {
-            Some(v) => v,
-            // 새 트리거는 zod 를, 옛 트리거는 저장될 때 zod 를 지났다 — 아직 아무것도 쓰지 않았다.
-            None => return broken("patch: trigger is not a readable schedule"),
-        }
-    } else {
-        None
-    };
-    // 밖에서 부르지 않는 시작 조건으로 바꾸면 수신 키를 지운다.
-    let no_ingress = serde_json::from_str::<Value>(&trigger_text)
-        .ok()
-        .and_then(|t| {
-            t.get("kind")
-                .and_then(Value::as_str)
-                .map(|k| matches!(k, "schedule" | "failure"))
-        })
-        .unwrap_or(false);
-    let mut tx = match st.write.begin().await {
-        Ok(t) => t,
-        Err(e) => return internal(e),
-    };
-    if no_ingress
-        && let Err(e) = sqlx::query(CLEAR_INGRESS_SQL)
-            .bind(&id)
-            .bind(&me.id)
+    if let Some(edit) = edit {
+        match sqlx::query(super::automation_edit::TAKE_SQL)
+            .bind(id)
+            .bind(edit)
             .execute(&mut *tx)
             .await
-    {
-        return internal(e);
+        {
+            Ok(r) if r.rows_affected() == 0 => return super::automation_edit::edit_changed(),
+            Ok(_) => {}
+            Err(e) => return internal(e),
+        }
     }
-    let view: Option<String> = match sqlx::query_scalar(super::automations_read::PATCH_SQL)
-        .bind(&id)
-        .bind(&me.id)
-        .bind(&p.name)
-        .bind(&p.body)
-        .bind(&p.channel)
-        .bind(&trigger_text)
-        .bind(enabled)
-        .bind(reschedule)
-        .bind(next_at)
-        .bind(p.enabled == Some(true))
-        .bind(p.debounce.is_some())
-        .bind(p.debounce.flatten())
-        .fetch_optional(&mut *tx)
-        .await
-    {
-        Ok(v) => v,
+    let by = Writer::Person {
+        session: by_session,
+    };
+    let Wrote { view, ended } = match write_in(&mut tx, id, &me.id, &cur, &p, by).await {
+        Ok(Ok(w)) => w,
+        Ok(Err(why)) => return broken(&format!("patch: {why}")),
         Err(e) => return internal(e),
     };
     if let Err(e) = tx.commit().await {
         return internal(e);
     }
-    let Some(view) = view else {
-        return json_err(StatusCode::NOT_FOUND, "not_found", "automation not found");
-    };
-    let changed = p.body.as_ref().is_some_and(|b| *b != cur_body)
-        || p.channel.as_ref().is_some_and(|c| *c != cur_channel)
-        || p.trigger
-            .as_ref()
-            .is_some_and(|t| trigger_changed(t, &cur_trigger));
-    let by_session = me.kind == "human" && auth.via == Some(Via::Session);
-    if changed {
-        if let Err(e) = sqlx::query(SESSION_SQL)
-            .bind(&id)
-            .bind(by_session)
-            .execute(&st.write)
-            .await
-        {
-            return internal(e);
-        }
-        if let Err(e) = end_automation_mandates(&st.write, &id, "automation_changed").await {
-            return internal(e);
-        }
-    } else if p.enabled == Some(false)
-        && cur_enabled
-        && let Err(e) = end_automation_mandates(&st.write, &id, "automation_off").await
-    {
-        return internal(e);
-    }
+    refresh_mandate_cards(&st.write, &ended).await;
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
@@ -309,6 +423,14 @@ pub fn routes(
     use crate::route_table::Table;
     let t = Table::<Arc<PatchState>>::new()
         .patch("/automations/{id}", patch)
+        .post(
+            "/automations/{id}/edits/{editId}/approve",
+            super::automation_edit::approve,
+        )
+        .delete(
+            "/automations/{id}/edits/{editId}",
+            super::automation_edit::decline,
+        )
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
@@ -359,13 +481,13 @@ mod tests {
         // 같은 webhook — 키 하나라 순서가 같다.
         assert!(!trigger_changed(
             &json!({"kind": "webhook"}),
-            r#"{"kind": "webhook"}"#
+            &json!({"kind": "webhook"})
         ));
         // jsonb 는 짧은 키 먼저(tz·freq·kind·time) — zod 순서(kind·freq·time·tz)와 글자가 다르다(TS 도 바뀐 것으로 본다).
         let t = json!({"kind": "schedule", "freq": "daily", "time": "09:00", "tz": "UTC"});
         assert!(trigger_changed(
             &t,
-            r#"{"tz": "UTC", "freq": "daily", "kind": "schedule", "time": "09:00"}"#
+            &json!({"tz": "UTC", "freq": "daily", "kind": "schedule", "time": "09:00"})
         ));
     }
 }

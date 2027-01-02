@@ -244,8 +244,9 @@ impl LaunchRelease for TurnRelease<'_> {
     }
 }
 
-/// 턴 끝에 턴 열쇠를 가릴 **모든** 기록 경로(정본 `[transcript, ...(preassigns && !pi && !omp ? [dirname/sessionId] : [])]`).
+/// 턴 끝에 턴 열쇠를 가릴 **모든** 기록 경로 — 기록 파일과 그 옆 폴더.
 /// claude 는 jsonl 옆 `<sessionId>/` 에 큰 도구 출력(`tool-results`)·서브에이전트 전사(`subagents`)를 따로 남긴다.
+/// pi·omp 의 옆 폴더는 `<기록 이름>/` 이다(파일 이름이 `<시각>_<세션 id>` 라 세션 id 와 다르다).
 /// 기록 파일을 못 찾았으면(`None`) 빈 목록이다.
 pub fn turn_record_paths(
     harness: AgentHarness,
@@ -256,10 +257,12 @@ pub fn turn_record_paths(
         return Vec::new();
     };
     let mut out = vec![t.to_path_buf()];
-    let sidecar = preassigns_session_id(harness).unwrap_or(false)
-        && !uses_pi_home(harness)
-        && !uses_omp_home(harness);
-    if sidecar
+    if uses_pi_home(harness) || uses_omp_home(harness) {
+        // 확장자가 없으면 폴더 이름이 기록 파일 자신이다.
+        if t.extension().is_some() {
+            out.push(t.with_extension(""));
+        }
+    } else if preassigns_session_id(harness).unwrap_or(false)
         && let Some(id) = session_id
             .filter(|s| !s.is_empty() && !s.contains(['/', '\\']) && *s != ".." && *s != ".")
         && let Some(dir) = t.parent()
@@ -318,7 +321,7 @@ pub fn find_transcript(
     None
 }
 
-/// 기록 찾기 → [`turn_record_paths`] — 턴 끝 가리기가 쓰는 **바로 그** 경로들(찾은 기록 파일 + 옆 `<sessionId>/`).
+/// 기록 찾기 → [`turn_record_paths`] — 턴 끝 가리기가 쓰는 **바로 그** 경로들(찾은 기록 파일 + 옆 폴더).
 pub fn transcript_record_paths(
     harness: AgentHarness,
     session_id: Option<&str>,

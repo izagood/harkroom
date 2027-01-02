@@ -83,6 +83,7 @@ export function ThreadWorkDrawer({ items, work, onOpenMessage, onClose, children
       case 'turn': return t('thread.work.turn');
       case 'turnUnknown': return t('thread.work.turnUnknown');
       case 'wake': return t('thread.work.wake');
+      case 'deviceWait': return t('deviceWait.list');
       case 'wakeUnknown': return t('thread.work.wakeUnknown');
       case 'work': return d.openChildren > 0 ? t('thread.work.workWaitingOn', { count: d.openChildren }) : t('thread.work.workWaiting');
       case 'report': return t('thread.work.report');

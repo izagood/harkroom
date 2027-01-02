@@ -91,7 +91,7 @@ pub mod claude {
         }
     }
 
-    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다(spec §7).
+    /// `--strict-mcp-config` 는 늘 — 운영자 전역 MCP 상속을 막는다.
     pub fn mcp(mcp_config_path: &str) -> Vec<String> {
         v(&["--mcp-config", mcp_config_path, "--strict-mcp-config"])
     }
@@ -116,8 +116,10 @@ pub mod claude {
         }
     }
 
-    pub fn always_args(_mode: TurnMode) -> Vec<String> {
-        Vec::new()
+    /// 모든 턴은 계정과 작업 폴더의 설정만 읽는다. 허락과 hook 은 [`permission_rules`] 가 `--settings` 로 따로 주므로 그대로 산다.
+    /// 백그라운드 회차와 리뷰 포크도 멘션 턴의 argv 에서 만들어져 같다. 사람이 여는 터미널도 같다.
+    pub fn always_args() -> Vec<String> {
+        v(&["--setting-sources", "user,project"])
     }
 
     /// 꺼짐도 플래그로 말한다(계정 기억으로 스스로 켜지는 것을 막는다).
@@ -170,10 +172,12 @@ pub mod claude {
 
         let pre = if a.provider_lane {
             Some(turn_rules::lane_hook_settings(bin, &allow)?)
-        } else if a.command_hook {
-            Some(turn_rules::command_hook_settings(bin)?)
         } else {
-            None
+            let approved = turn_rules::safe_tool_allows(a.tool_allows);
+            match turn_rules::secret_hook_settings(bin, &approved, a.command_hook)? {
+                None if a.command_hook => Some(turn_rules::command_hook_settings(bin)?),
+                hook => hook,
+            }
         };
         // API 키 턴은 승인된 도구만 쓰므로 살피지 않는다.
         let pre = if a.provider_lane {
@@ -683,6 +687,41 @@ pub mod omp {
     }
 }
 
+/// grok 프리셋. 세션 id 는 러너가 정한다 — 첫 턴 `-s`, 그다음부터 `-r`(같은 id 로 `-s` 를 두 번 쓰지 않는다).
+pub mod grok {
+    use super::*;
+
+    pub const COMMAND: &str = "grok";
+    pub const ALLOWS_NULL_SESSION_ON_FIRST_TURN: bool = false;
+
+    pub fn session(session_id: &str, is_first_turn: bool) -> Vec<String> {
+        v(&[if is_first_turn { "-s" } else { "-r" }, session_id])
+    }
+
+    pub fn model(model: Option<&str>) -> Vec<String> {
+        model.map(|m| v(&["-m", m])).unwrap_or_default()
+    }
+
+    pub fn effort(effort: Option<&str>) -> Vec<String> {
+        effort.map(|e| v(&["--effort", e])).unwrap_or_default()
+    }
+
+    /// 읽기 전용은 셸·쓰기 도구를 모델에 주지 않고, harkroom 밖 MCP 는 묻지 않고 거절한다.
+    pub fn permission(p: MentionPermission) -> Vec<String> {
+        match p {
+            MentionPermission::Auto => v(&["--always-approve"]),
+            MentionPermission::Readonly => v(&[
+                "--permission-mode",
+                "dontAsk",
+                "--tools",
+                "Read,Grep,Glob",
+                "--allow",
+                "MCPTool(harkroom__*)",
+            ]),
+        }
+    }
+}
+
 // ---- 판정 헬퍼(TS `turn.ts` 863~1018) — 하네스 이름을 비교하지 않고 표(아래 `preset_of`)만 본다. ----
 
 /// TS `PRESETS` 의 칸 — 러너가 아직 지원하지 않는 하네스는 `None`(`'unsupported'`).
@@ -694,13 +733,14 @@ pub struct PresetInfo {
 }
 
 /// TS `RUNNABLE_HARNESSES`(`@harkroom/shared`).
-pub const RUNNABLE_HARNESSES: [AgentHarness; 6] = [
+pub const RUNNABLE_HARNESSES: [AgentHarness; 7] = [
     AgentHarness::ClaudeCode,
     AgentHarness::Codex,
     AgentHarness::Opencode,
     AgentHarness::Kilo,
     AgentHarness::Pi,
     AgentHarness::Omp,
+    AgentHarness::Grok,
 ];
 
 pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
@@ -712,6 +752,7 @@ pub fn preset_of(h: AgentHarness) -> Option<PresetInfo> {
         }
         AgentHarness::Pi => (pi::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Omp => (omp::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
+        AgentHarness::Grok => (grok::ALLOWS_NULL_SESSION_ON_FIRST_TURN, false),
         AgentHarness::Gemini => return None,
     };
     Some(PresetInfo {
@@ -1003,6 +1044,11 @@ mod tests {
     }
 
     #[test]
+    fn claude_names_its_setting_sources() {
+        assert_eq!(claude::always_args(), ["--setting-sources", "user,project"]);
+    }
+
+    #[test]
     fn claude_chrome_off_is_explicit() {
         assert_eq!(claude::chrome(false), ["--no-chrome"]);
         assert_eq!(claude::chrome(true), ["--chrome"]);
@@ -1042,6 +1088,33 @@ mod tests {
         assert!(r.iter().any(|x| x == PERMISSION_REQUEST_TOOL));
         // 구독형 auto 는 하네스 물음 hook 이 붙는다.
         assert!(r.iter().any(|x| x == "--settings"));
+    }
+
+    #[test]
+    fn claude_rules_auto_guards_prefix_shell_rules() {
+        let settings = |allows: &[&str], command_hook: bool| {
+            let allows: Vec<String> = allows.iter().map(|s| s.to_string()).collect();
+            let a = RuleArgs {
+                operator_bin: "/op",
+                tool_allows: &allows,
+                command_hook,
+                ..Default::default()
+            };
+            let r =
+                claude::permission_rules(TurnMode::Mention, MentionPermission::Auto, &a).unwrap();
+            let at = r.iter().position(|x| x == "--settings").unwrap();
+            r[at + 1].clone()
+        };
+        for on in [false, true] {
+            let s = settings(&["Bash(git log:*)"], on);
+            assert_eq!(s.matches("hook pretool").count(), 1);
+            assert!(s.contains("hook pretool --secrets "));
+            assert_eq!(s.contains("--exact"), on);
+            assert!(s.contains("hook look"));
+            let s = settings(&["Bash(git status)"], on);
+            assert!(!s.contains("--secrets"));
+            assert_eq!(s.contains("hook pretool"), on);
+        }
     }
 
     #[test]

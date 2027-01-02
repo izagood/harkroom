@@ -95,6 +95,30 @@ describe('시스템 줄 두 겹', () => {
     }
   });
 
+  it('일이 섞이기 시작한 기기의 줄은 기록 줄 ⓘ — 할 일이 있는 「최소 버전」 줄은 그대로 응답 줄', () => {
+    const line = (key: string, args: Record<string, string>) => ({ kind: 'system' as const, meta: { i18n: { key, args } } });
+    const mixed = line('system.operator.sandboxMixed', { operatorName: 'mac' });
+    expect(systemLineShape(mixed)).toBe('record');
+    expect(systemRecordIcon(mixed)).toBe('ⓘ');
+    expect(systemLineShape(line('system.operator.outdatedUnknown', { operatorName: 'mac', min: '1' }))).toBe('response');
+  });
+
+  it('새 기기에서 돌 수 있게 된 줄은 기록 줄 — 🖥️ 하나, 「요청」 칩이 없다', () => {
+    const args = { agentId: 'a1', operatorName: 'mac' };
+    const lines = { added: {}, addedSecrets: { secrets: 'k1' }, addedOthers: { others: '2' }, addedSecretsOthers: { secrets: 'k1', others: '2' } };
+    for (const [key, more] of Object.entries(lines)) {
+      const m = { kind: 'system' as const, meta: { i18n: { key: `system.runDevice.${key}`, args: { ...args, ...more } } } };
+      expect(systemLineShape(m)).toBe('record');
+      expect(systemRecordIcon(m)).toBe('🖥️');
+    }
+    render(<MessageItem message={msg('s10', 'c1', 1, 'x', 'a1', { kind: 'system', meta: { i18n: { key: 'system.runDevice.addedSecrets', args: { ...args, secrets: 'k1' } } } })} />);
+    expect(screen.queryByTestId('system-target-chip')).toBeNull();
+    const line = screen.getByTestId('system-record-line');
+    expect(line.textContent).toContain('k1');
+    // 아이콘은 줄 옆에 따로 선다 — 문장에 또 있으면 겹친다.
+    expect(line.textContent).not.toContain('🖥️');
+  });
+
   // 러너 알림 줄(2026-11-02, designer 1·2) — 사람 멘션의 상태라 기록 줄이다. 응답 줄이면 「↳ 에이전트의 요청에 대해」 칩이 틀린 말을 한다.
   it('러너 알림 줄은 기록 줄 — 대기는 ⏳, 넘겨받음은 ↪, 문장에는 기호가 없다', () => {
     const runner = (key: string, args: Record<string, unknown>) => ({ kind: 'system' as const, meta: { i18n: { key, args } } });

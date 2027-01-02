@@ -398,18 +398,54 @@ pub async fn handle(
                     r,
                 )
                 .await;
+                let r = super::disposal::after(
+                    &pool,
+                    writes.decision.as_ref(),
+                    &me,
+                    disposal_root.as_deref(),
+                    &disposal,
+                    &side,
+                    r,
+                )
+                .await;
+                // 턴 도중에 생긴 소식 — 아직 안 알린 것을 답에 싣는다.
                 return Some(
-                    super::disposal::after(
-                        &pool,
-                        writes.decision.as_ref(),
-                        &me,
-                        disposal_root.as_deref(),
-                        &disposal,
-                        &side,
-                        r,
-                    )
-                    .await,
+                    crate::core::untold_news::after(&pool, &me, disposal_root.as_deref(), &side, r)
+                        .await,
                 );
+            }
+            if matches!(tool, super::settings::GET | super::settings::CHANGE) {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                let guard = writes.leak.clone();
+                return super::settings::handle(st, guard, &me, tool, &args, op, c).await;
+            }
+            if tool == super::switch_change::NAME {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::switch_change::handle(st, &me, &args, op, c).await;
+            }
+            if tool == super::harness_pass_ask::NAME {
+                let st = writes.post.as_ref()?;
+                let op = operator_id.as_deref().filter(|_| has_operator);
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::harness_pass_ask::handle(st, &me, &args, op, c).await;
+            }
+            if tool == super::turn_credential::NAME {
+                let st = writes.post.as_ref()?;
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::turn_credential::answer(&pool, &st.write, &me, &args, c).await;
+            }
+            if tool == super::device_list::NAME {
+                let st = writes.post.as_ref()?;
+                let c = cause.as_deref().filter(|_| has_operator);
+                return super::device_list::answer(&st.write, &me, &args, c).await;
+            }
+            if tool == "news.told" {
+                let st = writes.post.as_ref()?;
+                return crate::core::untold_news::answer_told(&st.write, &me, &args).await;
             }
             if tool == "message.askBundle"
                 && args.get("bundleId").is_none()
@@ -444,8 +480,17 @@ pub async fn handle(
                 return r;
             }
             let c = write_cause(tool, has_operator, cause.as_deref());
-            if let Some(r) =
-                super::writes::answer(&pool, &writes, &me, tool, &args, runner, c).await
+            if let Some(r) = super::writes::answer(
+                &pool,
+                &writes,
+                &me,
+                tool,
+                &args,
+                runner,
+                operator_id.as_deref(),
+                c,
+            )
+            .await
             {
                 // 어느 기기의 러너가 이 버전으로 도는지 — 러너의 폴만(턴이 부른 폴은 제 버전을 모른다). 화면의 뒤처짐 판정이 읽는다.
                 if let ("inbox.poll", true, true, Some(w), Some(op), Some(v)) = (
@@ -593,6 +638,11 @@ fn lifecycle_reply(
     // 도구 목록은 TS 가 지은 스냅숏 — 위임 v2 는 언제나 켬이라 `delegation.close` 가 든 목록을 싣는다.
     let tools_list =
         crate::core::report_fields::tools_list(super::lifecycle::tools_list(Some(true)));
+    let tools_list = super::settings::tools_list(tools_list);
+    let tools_list = super::switch_change::tools_list(tools_list);
+    let tools_list = super::harness_pass_ask::tools_list(tools_list);
+    let tools_list = super::turn_credential::tools_list(tools_list, pre.agent_id);
+    let tools_list = super::device_list::tools_list(tools_list, pre.agent_id);
     let reply = super::lifecycle::answer(&v, tools_list)?;
     presence.mark(pre.agent_id);
     Some(match reply {
@@ -601,7 +651,7 @@ fn lifecycle_reply(
     })
 }
 
-/// 백그라운드 회차가 쓸 수 있는 도구 — TS `BG_ALLOWED_TOOLS`(설계 5절). 이 밖은 회차 상태를 보기 전에 거절한다.
+/// 백그라운드 회차가 쓸 수 있는 도구 — TS `BG_ALLOWED_TOOLS`. 이 밖은 회차 상태를 보기 전에 거절한다.
 pub const BG_ALLOWED_TOOLS: &[&str] = &[
     "memory.get",
     "memory.list",
@@ -630,7 +680,7 @@ pub fn bg_cause(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// 원인 글로 시킨 사람이나 그 턴의 일을 옮겨 적는 도구 — 오퍼레이터를 거친 요청의 헤더만 받는다.
-const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial"];
+const OPERATOR_CAUSE_TOOLS: &[&str] = &["pr.watch", "switch.trial", "delegation.close"];
 
 /// [`super::writes::answer`] 에 넘기는 원인 글.
 fn write_cause<'a>(tool: &str, has_operator: bool, cause: Option<&'a str>) -> Option<&'a str> {
@@ -955,9 +1005,39 @@ pub async fn serve_pre(
     }
     let v = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     // SDK 는 어떤 처리기(입장 확인·leakGuard·회차 관문 포함)보다 먼저 zod 로 인자를 본다 — 같은 자리에서 같은 글자로 답한다.
-    if let Some(r) = zod_reply(&v, pre) {
-        return Some(r);
-    }
+    let Some(refused) = zod_reply(&v, pre) else {
+        return serve_checked(ci, headers, v, served, answer, pre).await;
+    };
+    // 뜻이 하나뿐인 꼴이면 고친 인자로 처음부터 간다(입장 확인·leakGuard 도 고친 것을 본다). Rust 가 답하지 못하면 원래 거절이다 —
+    // 넘기는 것은 고치지 않은 원래 바이트라서다.
+    let Some(fixed) = repaired(&v) else {
+        return Some(refused);
+    };
+    Some(
+        serve_checked(ci, headers, fixed, served, answer, pre)
+            .await
+            .unwrap_or(refused),
+    )
+}
+
+/// 거절될 `tools/call` 의 인자를 고친 요청([`super::zod_gate::repair`]). 고칠 수 없으면 `None`.
+fn repaired(v: &serde_json::Value) -> Option<serde_json::Value> {
+    let name = v.pointer("/params/name")?.as_str()?;
+    let args = super::zod_gate::repair(name, v.pointer("/params/arguments")?)?;
+    let mut v = v.clone();
+    *v.pointer_mut("/params/arguments")? = args;
+    Some(v)
+}
+
+/// 인자 검증을 지난 요청 — [`serve_pre`] 의 나머지(갈림 → 앞부분 → 입장 확인 → 도구).
+async fn serve_checked(
+    ci: ConnectInfo<SocketAddr>,
+    headers: &axum::http::HeaderMap,
+    v: serde_json::Value,
+    served: &[&str],
+    answer: &Answer<'_>,
+    pre: &Pre<'_>,
+) -> Option<Response<Body>> {
     if served.is_empty() {
         return None;
     }
@@ -1150,7 +1230,7 @@ mod tests {
     #[test]
     fn write_cause_is_operator_only_for_carrying_tools() {
         let c = Some("00000000-0000-4000-8000-000000000001");
-        for tool in ["pr.watch", "switch.trial"] {
+        for tool in ["pr.watch", "switch.trial", "delegation.close"] {
             assert_eq!(write_cause(tool, false, c), None, "{tool}");
             assert_eq!(write_cause(tool, true, c), c, "{tool}");
             assert_eq!(write_cause(tool, true, None), None, "{tool}");

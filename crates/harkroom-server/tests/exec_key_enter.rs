@@ -91,6 +91,7 @@ async fn enter(
         secret_id: &secret_id,
         sealed: "ke-sealed-marker",
         size_bytes: 6,
+        env: None,
     };
     ke::enter(pool, who, &session(), agent_id, &body, s)
         .await
@@ -262,6 +263,7 @@ async fn key_entry_builds_the_whole_line_in_one_transaction() {
             secret_id: &secret_id,
             sealed: "ke-sealed-marker",
             size_bytes: 6,
+            env: None,
         };
         assert!(matches!(
             ke::enter(&pool, &me, &pat, &bot, &body, s).await,
@@ -304,6 +306,7 @@ async fn key_entry_builds_the_whole_line_in_one_transaction() {
         secret_id: &clash,
         sealed: "ke-sealed-marker",
         size_bytes: 6,
+        env: None,
     };
     assert!(matches!(
         ke::enter(&pool, &me, &session(), &bot, &body, dup).await,
@@ -466,4 +469,48 @@ async fn the_entering_device_is_recorded_with_the_line() {
     )
     .await;
     assert_eq!(one(&pool, DEVICES, &[&bot, &done.credential_id]).await, "");
+}
+
+/// 추가 env 는 이름과 상관없이 등록되고, DB 에는 봉인 글만 남는다. 봉인 글이 없으면 아무것도 저장되지 않는다.
+#[tokio::test]
+async fn extra_env_of_any_name_is_stored_sealed_only() {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let owner = human(&pool, "ke-env-owner").await;
+    let bot = agent(&pool, "ke-env-bot", &owner, "claude-code").await;
+    let me = person(&owner, "admin");
+    let body = json!({"baseUrl": "https://gw.example.com", "value": "k",
+        "env": {"API_TIMEOUT_MS": "600000", "https_proxy": "http://proxy.example.com", "MY_CUSTOM_KEY": "hidden-value"}});
+    // 봉인 글 없이는 값을 그대로 적지 않고 거절한다.
+    assert!(matches!(
+        enter(&pool, &me, &bot, body.clone()).await,
+        Err(ke::EnterError::Combo(ComboError::Invalid("env")))
+    ));
+    let secret_id = one(&pool, ke::NEW_ID_SQL, &[]).await;
+    let s = ke::Sealed {
+        secret_id: &secret_id,
+        sealed: "ke-sealed-marker",
+        size_bytes: 6,
+        env: Some("ke-env-sealed-marker"),
+    };
+    ke::enter(&pool, &me, &session(), &bot, &body, s)
+        .await
+        .unwrap();
+    let stored = one(
+        &pool,
+        "select env::text from exec_key_link where secret_id = $1::uuid",
+        &[&secret_id],
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+        json!({"$sealed": "ke-env-sealed-marker"})
+    );
+    assert!(matches!(
+        ke::StoredEnv::read(Some(&stored)),
+        Some(ke::StoredEnv::Sealed(_))
+    ));
 }

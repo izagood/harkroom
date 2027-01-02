@@ -35,6 +35,7 @@ function setup(rows: GrantRow[] = []) {
     listConnectors: vi.fn(async () => []),
     putGrant: vi.fn(async () => rows),
     deleteGrant: vi.fn(async () => {}),
+    deleteGrantById: vi.fn(async () => {}),
     loadChannelMembers: vi.fn(async () => [{ accountId: 'agent-1' }]),
   };
   setController(c as unknown as Controller);
@@ -120,6 +121,23 @@ describe('명령 허용 줄', () => {
     await waitFor(() => expect(c.putGrant).toHaveBeenCalledWith('agent-1', expect.objectContaining({ capability: 'tool.allow', scope: row.scope })));
   });
 
+  it('버튼 수가 달라도 줄마다 칸이 같다 — 칸 폭은 목록이 정하고 줄은 그대로 물려받는다', async () => {
+    setup([
+      tool(READ_RULE, { expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), grantedAt: new Date().toISOString() }),
+      tool('Bash(gh pr view -R izagood/harkroom:*)', { expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), grantedAt: new Date().toISOString() }),
+    ]);
+    render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+    const list = await screen.findByTestId('agent-tool-allows');
+    expect(list.className).toContain('sm:grid-cols-[');
+    const rows = [...list.children];
+    expect(rows.map((r) => within(r as HTMLElement).getAllByRole('button').length)).toEqual([2, 1]);
+    for (const r of rows) {
+      expect(r.className.split(/\s+/)).toEqual(expect.arrayContaining(['col-span-full', 'grid-cols-subgrid']));
+      expect(r.className).not.toContain('grid-cols-[');
+    }
+    expect(screen.getByText('카드로').className.split(/\s+/)).toEqual(expect.arrayContaining(['inline-block', 'whitespace-nowrap']));
+  });
+
   it('만료 없이 남은 위험 규칙 줄은 경고를 띄우고 [30일로] 를 준다(security 지적 2)', async () => {
     setup([tool(READ_RULE), tool(RISKY_RULE)]);
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
@@ -171,6 +189,87 @@ describe('명령 허용 줄', () => {
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
     await screen.findByTestId(`agent-tool-allow-${READ_RULE}`);
     expect(screen.getByTestId('agent-grants').textContent).not.toContain('준 권한 없음');
+  });
+
+  describe('저장소와 위치', () => {
+    const soon = () => ({ grantedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString() });
+    const MAKE = 'Bash(make test)';
+    const at = (id: string, repo: string, repoPath: string, over: Partial<GrantRow> = {}) => tool(MAKE, { ...soon(), id, repo, repoPath, placeState: 'bound', ...over });
+    const free = (rule: string, id: string, placeState: GrantRow['placeState'], over: Partial<GrantRow> = {}) => tool(rule, { ...soon(), id, repo: '', repoPath: '', placeState, ...over });
+    const show = async (rows: GrantRow[]) => {
+      const c = setup(rows);
+      render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+      await screen.findByTestId('agent-tool-allows');
+      return c;
+    };
+    const revoke = (n: number) => fireEvent.click(within(screen.getByTestId('agent-tool-allows')).getAllByText('거두기')[n]!);
+
+    it('같은 명령의 두 폴더가 갈려 보이고, 브랜치 줄은 목록 위에 한 번만 선다', async () => {
+      await show([at('g1', 'acme/web', 'packages/api'), at('g2', 'acme/web', '.')]);
+      expect(screen.getAllByTestId('grant-place-path').map((e) => e.textContent)).toEqual(['packages/api', '저장소의 맨 위 폴더']);
+      expect(screen.getAllByTestId('tool-allow-branches')).toHaveLength(1);
+      expect(screen.queryByText('30일로')).toBeNull();
+    });
+
+    it('위치 없이 준 줄은 상태를 적고 [30일로] 가 없다 — 위치를 따지지 않는 줄은 그대로다', async () => {
+      await show([free('Bash(npm run lint)', 'g1', 'anywhere'), free('Bash(npm run:*)', 'g2', 'closed'), free('Bash(gh pr view:*)', 'g3', 'none')]);
+      expect(screen.getAllByTestId('tool-allow-place-state').map((e) => e.textContent)).toEqual([
+        '⚠ 위치 제한 없음 — 위치를 적기 전에 준 허락이라 폴더를 가리지 않는다',
+        '✗ 더는 통하지 않는다 — 위치 없이 넓게 준 허락이다. 필요하면 새 카드에서 다시 허락한다',
+      ]);
+      expect(screen.getByTestId('agent-tool-allow-Bash(npm run:*)').textContent).not.toContain('일 남음');
+      expect(screen.getAllByText('30일로')).toHaveLength(1);
+      expect(screen.queryByTestId('tool-allow-branches')).toBeNull();
+    });
+
+    it('위치가 적혔는데 통하지 않는 줄은 위치와 함께 그렇다고 적는다', async () => {
+      await show([at('g1', 'acme/web', 'packages/api', { placeState: 'closed' })]);
+      expect(screen.getByTestId('grant-place-path').textContent).toBe('packages/api');
+      expect(screen.getByTestId('tool-allow-place-state').textContent).toContain('✗ 지금은 통하지 않는다');
+    });
+
+    it('만료된 줄에는 상태를 적지 않고 위치만 남긴다', async () => {
+      const old = { grantedAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-08T00:00:00Z' };
+      setup([at('g1', 'acme/web', 'packages/api', old), free('Bash(npm run lint)', 'g2', 'anywhere', old)]);
+      render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+      fireEvent.click(await screen.findByText('보기'));
+      expect(screen.getAllByTestId('grant-place')).toHaveLength(1);
+      expect(screen.queryByTestId('tool-allow-place-state')).toBeNull();
+      expect(screen.queryByText('다시 30일')).toBeNull();
+    });
+
+    it('그 줄 하나만 id 로 거두고, 어느 폴더인지와 남는 허락을 확인 창에 적는다', async () => {
+      const c = await show([at('g1', 'acme/web', 'packages/api'), free(MAKE, 'g2', 'anywhere')]);
+      revoke(0);
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByTestId('grant-place').textContent).toContain('packages/api');
+      expect(dialog.textContent).toContain('이 폴더의 허락만 거둔다');
+      expect(within(dialog).getByTestId('tool-revoke-remains').textContent).toContain('위치 제한 없는 허락이 따로 남는다');
+      fireEvent.click(screen.getByTestId('confirm-ok'));
+      await waitFor(() => expect(c.deleteGrantById).toHaveBeenCalledWith('agent-1', 'g1'));
+      expect(c.deleteGrant).not.toHaveBeenCalled();
+    });
+
+    it('위치 없는 줄도 같은 명령의 줄이 더 있으면 id 로 거둔다 — 혼자면 옛 길이다', async () => {
+      const c = await show([free(MAKE, 'g1', 'anywhere'), at('g2', 'acme/web', '.'), free('Bash(npm run lint)', 'g3', 'anywhere')]);
+      revoke(0);
+      expect(screen.getByRole('dialog').textContent).toContain('폴더를 정해 준 같은 명령은 남는다');
+      fireEvent.click(screen.getByTestId('confirm-ok'));
+      await waitFor(() => expect(c.deleteGrantById).toHaveBeenCalledWith('agent-1', 'g1'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      revoke(2);
+      fireEvent.click(screen.getByTestId('confirm-ok'));
+      await waitFor(() => expect(c.deleteGrant).toHaveBeenCalledWith('agent-1', 'tool.allow', `tool:${CH}:Bash(npm run lint)`));
+    });
+
+    it('id 로 거두지 못하면 모든 폴더를 지우는 길로 넘어가지 않는다', async () => {
+      const c = await show([at('g1', 'acme/web', 'packages/api')]);
+      c.deleteGrantById.mockRejectedValue(Object.assign(new Error('x'), { status: 404 }));
+      revoke(0);
+      fireEvent.click(screen.getByTestId('confirm-ok'));
+      await waitFor(() => expect(c.deleteGrantById).toHaveBeenCalled());
+      expect(c.deleteGrant).not.toHaveBeenCalled();
+    });
   });
 
   describe('만료된 기록', () => {

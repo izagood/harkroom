@@ -7,15 +7,17 @@
  * 누가 나왔나: 스레드 글의 작성자 중 에이전트 + 본문이 부른 에이전트(`<@id>` 토큰) + 지정이
  * 있는 에이전트. 지정이 있는데 스레드에 안 보이는 에이전트도 빼지 않는다 — 값이 걸려 있다.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MENTION_TOKEN_PATTERN, type MessageRow, type ThreadAgentModelView } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { getController } from '../state/controller';
 import { AgentModelChip } from './AgentModelChip';
 import { CredentialChip, ThreadCredentialChips } from './ThreadCredentialChips';
+import { ThreadDeviceChip } from './ThreadDeviceChip';
 import { Identity } from './Identity';
 import type { ThreadAgentCredentialRow } from '../lib/api';
-import { setByAgentHandle, threadRowFor } from '../lib/threadModels';
+import { setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
+import type { SectionId } from './settings/sections';
 import { useT } from '../i18n/useT';
 import { useHostDocument } from '../lib/hostDocument';
 
@@ -82,8 +84,16 @@ export function credentialSummary(t: T, agentIds: readonly string[], rows: reado
   return parts.join(' · ');
 }
 
+/** 고른 모델을 적는다. 연결까지 골랐으면 서버가 그 연결을 먼저 쓰기로 함께 정하므로 연결 칩도 다시 읽는다. */
+async function applyThreadModel(channelId: string, rootId: string, agentId: string, v: ModelValue, onCredentialChanged: () => void): Promise<void> {
+  if (!v.credentialId) { await getController().setThreadAgentModel(channelId, rootId, agentId, v.model, v.effort, v.harness); return; }
+  await getController().setThreadAgentModel(channelId, rootId, agentId, v.model, v.effort, null, v.credentialId);
+  onCredentialChanged();
+}
+
 export function ThreadModelRow({ channelId, rootId, thread, expanded, credentials = null, onCredentialChanged = () => {},
-  panelOpen = false, onPanelOpenChange = () => {} }: {
+  panelOpen = false, onPanelOpenChange = () => {}, onOpenSettings }: {
+  onOpenSettings?: (section?: SectionId, targetId?: string) => void;
   channelId: string; rootId: string; thread: readonly MessageRow[]; expanded: boolean;
   credentials?: readonly ThreadAgentCredentialRow[] | null; onCredentialChanged?: () => void;
   /** 에이전트 표 패널(4명 이상). 머리의 아바타 `+N` 도 이것을 연다 — 그래서 상태는 ThreadPanel 이 쥔다. */
@@ -107,6 +117,9 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
   const credText = credentials === null ? null : credentialSummary(t, agentIds, credentials);
   const summaryText = [t('threadHead.summary.model', { value: modelSummary(t, agentIds, rows) }),
     credText === null ? null : t('threadHead.summary.cred', { value: credText })].filter(Boolean).join(' · ');
+
+  const deviceChip = (id: string, inPanel: boolean) => <ThreadDeviceChip inPanel={inPanel} key={`device:${id}`} rootId={rootId} agentId={id} handle={accounts[id]?.handle ?? id.slice(0, 8)}
+    onOpenSettings={onOpenSettings && (() => onOpenSettings('agents', id))} />;
 
   return (
     <div data-testid="thread-models" className="relative border-b border-border px-4 py-1.5">
@@ -140,7 +153,9 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
               stale={row?.stale ?? false}
               setByAgent={setByAgentHandle(row, accounts)}
               mode="thread"
-              onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort, v.harness)}
+              thread={{ channelId, rootId }}
+              connectionId={(credentials ?? []).find((r) => r.agentId === id)?.credentialId ?? null}
+              onApply={(v) => applyThreadModel(channelId, rootId, id, v, onCredentialChanged)}
               onReset={() => getController().setThreadAgentModel(channelId, rootId, id, null, null)}
             />
           );
@@ -153,11 +168,12 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
           rows={credentials}
           onChanged={onCredentialChanged}
         />
+        {agentIds.map((id) => deviceChip(id, false))}
       </div>
       )}
       {summary && panelOpen && (
         <AgentTablePanel channelId={channelId} rootId={rootId} agentIds={agentIds} rows={rows}
-          credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={(refocus) => { onPanelOpenChange(false); if (refocus) summaryRef.current?.focus(); }} />
+          deviceChip={(id) => deviceChip(id, true)} credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={(refocus) => { onPanelOpenChange(false); if (refocus) summaryRef.current?.focus(); }} />
       )}
       {/* 무효는 실패가 아니다 — 경고 색으로, 왜(하네스가 무엇으로 바뀌었나)와 할 일([다시 고르기])을
           함께 둔다(designer 검토 3). 다시 고르기는 그 에이전트의 칩을 연다 — 고르개는 지금 하네스의
@@ -172,7 +188,8 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
             value={null}
             mode="thread"
             trigger={t('threadModel.repick')}
-            onApply={(v) => getController().setThreadAgentModel(channelId, rootId, r.agentId, v.model, v.effort, v.harness)}
+            thread={{ channelId, rootId }}
+            onApply={(v) => applyThreadModel(channelId, rootId, r.agentId, v, onCredentialChanged)}
             onReset={() => getController().setThreadAgentModel(channelId, rootId, r.agentId, null, null)}
           />
         </p>
@@ -185,7 +202,8 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
  * 에이전트 표 패널(시안 v1 B·5절) — 검색 · [지정만 N]/[전체 N] · 행마다 기존 모델·자격 고르개.
  * 지정(모델) 또는 고정(자격)된 행이 먼저, 그 안은 등장 순이다. 고르개는 칩 줄과 같은 컴포넌트라 바꾸는 길이 하나다.
  */
-function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCredentialChanged, onClose }: {
+function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCredentialChanged, onClose, deviceChip }: {
+  deviceChip: (agentId: string) => ReactNode;
   channelId: string; rootId: string; agentIds: readonly string[]; rows: readonly ThreadAgentModelView[];
   credentials: readonly ThreadAgentCredentialRow[] | null; onCredentialChanged: () => void;
   /** `refocus` 면 포커스를 요약 칩으로 돌려준다(Esc). 바깥을 눌러 닫을 때는 누른 곳에 둔다. */
@@ -271,13 +289,16 @@ function AgentTablePanel({ channelId, rootId, agentIds, rows, credentials, onCre
                 setByAgent={setByAgentHandle(row, accounts)}
                 mode="thread"
                 inPanel
-                onApply={(v) => getController().setThreadAgentModel(channelId, rootId, id, v.model, v.effort, v.harness)}
+                thread={{ channelId, rootId }}
+              connectionId={(credentials ?? []).find((r) => r.agentId === id)?.credentialId ?? null}
+              onApply={(v) => applyThreadModel(channelId, rootId, id, v, onCredentialChanged)}
                 onReset={() => getController().setThreadAgentModel(channelId, rootId, id, null, null)}
               />
               {credentials !== null && (
                 <CredentialChip channelId={channelId} rootId={rootId} agentId={id} handle={handle} inPanel
                   row={credentials.find((r) => r.agentId === id) ?? null} onChanged={onCredentialChanged} />
               )}
+              {deviceChip(id)}
               </div>
             </li>
           );

@@ -10,6 +10,7 @@ import '../time.dart';
 import '../ui/tokens.dart';
 import '../mention/render.dart';
 import 'agent_exchange.dart';
+import 'device_wait.dart';
 import 'lane_log.dart' show laneCountsText, lanePeriodText;
 import 'message_feed.dart';
 
@@ -40,6 +41,32 @@ class _MinuteTickerState extends State<_MinuteTicker> {
 
   @override
   Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// 조용할 때 한 줄·「막힌 곳이 풀렸습니다」 — 본문만 그린다(데스크톱 `ServerLineRow`). 서버가 넘긴 에이전트 이름으로 세우지만 그 에이전트가
+/// 일하는 중이라는 뜻이 아니라, 이름도 도는 표시도 붙이지 않는다. 뜻은 글과 맨 앞의 기호(⏱·✓)가 말하고 색은 쓰지 않는다.
+/// 「40분째」는 줄이 선 때의 값이라, 나중에 열어도 지금 일로 읽히지 않게 선 시각을 기호 바로 뒤에 적는다.
+class ServerLineRow extends StatelessWidget {
+  const ServerLineRow({super.key, required this.message});
+
+  final MessageRow message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final line = displayBody(message, context.app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.mentionUnknown, t: t);
+    final mark = RegExp('^[⏱✓] ').stringMatch(line) ?? '';
+    return Padding(
+      key: Key('server-line-${message.id}'),
+      padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter + HarkroomSize.avatar + 10, 4, HarkroomSize.gutter, 6),
+      child: Text(
+        '$mark${stampLabel(message.createdAt, DateTime.now())} · ${line.substring(mark.length)}',
+        style: TextStyle(fontSize: 12, height: 1.35, color: context.tokens.fgMuted),
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
 }
 
 /// 진행 줄 — **말풍선이 아니라 상태 한 줄**이다.
@@ -159,15 +186,35 @@ class WakeRow extends StatelessWidget {
 
   Widget _line(BuildContext context) {
     final t = context.t;
-    final k = context.tokens;
     final now = DateTime.now().toUtc();
     final state = _state(now);
     if (wake.loop case final loop?) return _loopLine(context, loop, state, now);
-    final status = _statusLabel(state, now, t);
+    if (wake.deviceWait != null) {
+      return DeviceWaitRow(
+        message: message,
+        wake: wake,
+        now: now,
+        padding: inRun
+            ? const EdgeInsets.fromLTRB(12, 3, HarkroomSize.gutter, 3)
+            : const EdgeInsets.symmetric(horizontal: HarkroomSize.gutter, vertical: 3),
+      );
+    }
+    if (wake.deviceMove) {
+      return DeviceLineLoader(
+        messageId: message.id,
+        builder: (context, read, _) => _plainLine(context, state, deviceMoveStatus(wake, read.line, t)),
+      );
+    }
+    return _plainLine(context, state, _statusLabel(state, now, t));
+  }
+
+  Widget _plainLine(BuildContext context, WakeState state, String status) {
+    final t = context.t;
+    final k = context.tokens;
     final past = state.isPast;
-    final reason = wake.reason == null || wake.reason!.trim().isEmpty
-        ? null
-        : renderMentions(wake.reason!, context.app.accounts, t.mentionUnknown);
+    final raw = wake.notLinkedReason ?? wake.reason;
+    final why = raw == null || raw.trim().isEmpty ? null : renderMentions(raw, context.app.accounts, t.mentionUnknown);
+    final reason = wake.notLinkedReason == null ? why : [t.deviceNotLinked, ?why].join(' · ');
     final icon = switch (state) {
       WakeState.checked => Icons.check,
       WakeState.canceled => Icons.block,
@@ -199,7 +246,7 @@ class WakeRow extends StatelessWidget {
                 if (reason != null) TextSpan(text: ' — $reason'),
               ]),
               style: TextStyle(fontSize: 12, height: 1.38, color: past ? k.fgSubtle : k.fgMuted),
-              maxLines: past && !inRun ? 1 : 2,
+              maxLines: past && !inRun ? 1 : wake.notLinkedReason == null ? 2 : 4,
               overflow: TextOverflow.ellipsis,
             ),
           ),

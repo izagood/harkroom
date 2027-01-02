@@ -26,10 +26,12 @@ pub const AGENT_WAKES_READ_PRIVILEGES: &[(&str, &str)] = &[
 
 /// `{visible}` 자리에 보는 사람의 채널 가시성 술어를 끼운다. 소유자·관리자 범위는 줄을 채널로 거르지 않으므로(자기 에이전트의
 /// 예약은 다 보인다) 스레드 제목은 여기서 따로 가린다 — 볼 수 없는 채널이면 null.
+/// 스레드의 첫 글이 지워졌어도 null 이다(줄은 남긴다).
 const BASE: &str = "select w.id, w.account_id, w.channel_id, w.message_id, w.wake_at, \
      coalesce(m.thread_root_id, m.id) as thread_root_id, \
      case when m.deleted_at is null then m.body else null end as reason, \
      case when {visible} then (select json_build_object('agent', tt.agent_title, 'manual', tt.manual_title) from thread_title tt \
+       join message r on r.id = tt.thread_root_id and r.deleted_at is null \
        where tt.thread_root_id = coalesce(m.thread_root_id, m.id) \
          and (tt.agent_title is not null or tt.manual_title is not null)) end as thread_title \
      from agent_wake w join message m on m.id = w.message_id join channel c on c.id = w.channel_id \
@@ -59,6 +61,49 @@ fn sql(s: Scope) -> &'static str {
         Scope::All => ALL.get_or_init(|| build(String::new())),
         Scope::Owned => OWNED.get_or_init(|| build(" and w.account_id = any($2::uuid[])".into())),
         Scope::Visible => VIS.get_or_init(|| build(format!(" and {vis}"))),
+    }
+}
+
+/// 켜질 기기를 기다리는 일([`super::device_wait`]) — 예약 표에 없어 따로 읽는다. 칸과 가림은 [`BASE`] 와 같고, `wake_at` 은 주인에게
+/// 다시 물을 때다.
+const WAITS: &str = "select w.id, w.agent_id as account_id, w.channel_id, w.line_id as message_id, w.ask_at as wake_at, \
+     w.thread_root_id, case when m.deleted_at is null then m.body else null end as reason, \
+     case when {visible} then (select json_build_object('agent', tt.agent_title, 'manual', tt.manual_title) from thread_title tt \
+       join message r on r.id = tt.thread_root_id and r.deleted_at is null \
+       where tt.thread_root_id = w.thread_root_id \
+         and (tt.agent_title is not null or tt.manual_title is not null)) end as thread_title \
+     from device_wait w join message m on m.id = w.line_id join channel c on c.id = w.channel_id \
+     where w.fired_at is null and w.ended_at is null";
+
+/// 기다리는 일의 줄. 기다리기가 꺼져 있거나 읽지 못하면 빈 목록이다 — 예약 목록은 그대로 나간다.
+async fn device_waits(pool: &PgPool, me: &str, s: Scope) -> Vec<Value> {
+    if !super::device_wait::ready() {
+        return vec![];
+    }
+    let vis = frag("channel_visible_c_p1uuid");
+    let base = WAITS.replace("{visible}", vis);
+    let extra = match s {
+        Scope::All => String::new(),
+        Scope::Owned => " and exists (select 1 from agent_config g where g.account_id = w.agent_id and g.owner_account_id = $1::uuid)".into(),
+        Scope::Visible => format!(" and {vis}"),
+    };
+    let text = rows_sql(
+        &format!("{base}{extra} order by w.created_at limit 200"),
+        &["wake_at"],
+    );
+    match sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(text))
+        .bind(me)
+        .fetch_one(pool)
+        .await
+    {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_default(),
+        Err(e) => {
+            eprintln!(
+                "agent wakes: device waits skipped ({})",
+                crate::db_trace::kind(&e)
+            );
+            vec![]
+        }
     }
 }
 
@@ -114,7 +159,19 @@ pub async fn agent_wakes(
     let rows: Vec<Value> = text
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let wakes: Vec<String> = rows.iter().map(view).collect();
+    let mut wakes: Vec<String> = rows.iter().map(view).collect();
+    let scope = if me.is_admin {
+        Scope::All
+    } else if visible_only {
+        Scope::Visible
+    } else {
+        Scope::Owned
+    };
+    for w in device_waits(&pool, &me.id, scope).await {
+        let mut one = view(&w);
+        one.pop();
+        wakes.push(format!("{one},\"deviceWait\":true}}"));
+    }
     json_ok(format!("{{\"wakes\":[{}]}}", wakes.join(",")))
 }
 

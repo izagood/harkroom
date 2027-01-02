@@ -146,6 +146,8 @@ const GUARD_ARGS: &[&str] = &[
     "-c",
     "protocol.https.allow=always",
 ];
+/// 로컬만 읽는 호출에 더 주는 env — 어떤 접속도 하지 않는다. `ls-remote`·`push` 에는 주지 않는다.
+const NO_PROTOCOL: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "none");
 /// 부분 복제가 남기는 키(값은 받는 방식일 뿐이고, 더 받기는 `GIT_NO_LAZY_FETCH` 로 끈다).
 const PROMISOR_KEY: &str = "remote.origin.promisor";
 const PARTIAL_FILTER_KEY: &str = "remote.origin.partialclonefilter";
@@ -253,7 +255,8 @@ fn cred_args() -> Vec<String> {
 /// 판정·실행 전부(링크·git 은 손잡이로). (출력 한 줄, 종료 코드).
 pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String, i32) {
     // ⓪ 저장소 설정 — 허용 목록 밖의 키(훅 경로·URL 바꾸기·프록시·자격·fsmonitor 등)가 있으면 아무것도 돌리지 않는다.
-    let cfg = raw_git(&s(&["config", "--list", "--show-scope", "-z"]), &[]);
+    let offline = [(NO_PROTOCOL.0.to_string(), NO_PROTOCOL.1.to_string())];
+    let cfg = raw_git(&s(&["config", "--list", "--show-scope", "-z"]), &offline);
     if cfg.code != 0 {
         return err(
             "unsafe_repo_config",
@@ -277,7 +280,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
         raw_git(&full, env)
     };
     // ① origin 이 그 저장소인가.
-    let origin = git(&s(&["remote", "get-url", "origin"]), &[]);
+    let origin = git(&s(&["remote", "get-url", "origin"]), &offline);
     if origin.code != 0 {
         return err(
             "not_a_repo",
@@ -298,7 +301,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
             .into_iter()
             .chain([format!("refs/heads/{}", a.branch)])
             .collect::<Vec<_>>(),
-        &[],
+        &offline,
     );
     if local.code != 0 {
         return err(
@@ -391,7 +394,7 @@ pub fn run_push(a: &PushArgs, ask: AskCred<'_>, raw_git: GitExec<'_>) -> (String
             .into_iter()
             .chain([format!("refs/heads/{}", a.branch)])
             .collect::<Vec<_>>(),
-        &[],
+        &offline,
     );
     if head.code == 0 {
         m.insert("head".into(), json!(head.stdout.trim()));
@@ -725,6 +728,20 @@ mod tests {
         );
         assert!(!out.to_string().contains(TOKEN));
         assert!(args.contains(&"--no-verify".to_string()));
+    }
+
+    #[test]
+    fn only_the_two_remote_calls_may_connect() {
+        let w = World::new();
+        assert_eq!(w.run("feat/x").1, 0);
+        let calls = w.calls.borrow();
+        let remote = |a: &[String]| a.iter().any(|x| x == "ls-remote" || x == "push");
+        assert_eq!(calls.iter().filter(|(a, _)| remote(a)).count(), 2);
+        assert!(calls.len() > 2);
+        for (args, env) in calls.iter() {
+            let shut = env.contains(&(NO_PROTOCOL.0.into(), NO_PROTOCOL.1.into()));
+            assert_eq!(shut, !remote(args), "{args:?}");
+        }
     }
 
     #[test]

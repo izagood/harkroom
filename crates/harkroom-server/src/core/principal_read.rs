@@ -37,6 +37,7 @@ pub const GATED: &[&str] = &[
     "thread.decision",
     "thread.title",
     "thread.continue",
+    "turn.credential",
     "attachment.fetch",
     "inbox.poll",
     "message.askBundle",
@@ -514,6 +515,10 @@ mod tests {
             "workitem.list",
             "secret.list",
             "turn.context",
+            // 글이 아니라 에이전트 설정이다. 지정한 사람의 요청인지는 `setting_judge::reader` 가 본다.
+            "settings.get",
+            // 글이 아니라 기기다. 주인이 시킨 턴인지는 `device_pick::owner_asked` 가 본다.
+            "device.list",
         ];
         for t in TOOLS {
             if matches!(t.access, Access::Read | Access::ReadSide) && !t.name.starts_with("memory.")

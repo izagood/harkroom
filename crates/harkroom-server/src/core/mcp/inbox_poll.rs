@@ -236,11 +236,13 @@ async fn fold_old_runner(
     if ids.is_empty() {
         return Some(());
     }
-    // 켜져 있으면 깨움 행도 같은 문장에서 닫는다(꺼져 있으면 [`FOLD_SQL`] 과 같은 문장 하나).
-    // 깨움 행 정본이면 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]). 아니면 지금 길.
-    crate::core::wake_only::mark_read_for(fold?, &me.id, &me.kind, &ids)
-        .await
-        .ok()?;
+    // 깨움을 `wire_id` 로 닫는다([`crate::core::wake_only`]). 처리한 읽음이 아니라서 준 번호만 닫는다.
+    if me.kind == "agent" {
+        crate::core::wake_only::mark_read_only(fold?, &me.id, &ids).await
+    } else {
+        crate::core::wake_write::mark_read(fold?, &me.id, &ids).await
+    }
+    .ok()?;
     Some(())
 }
 
@@ -387,11 +389,44 @@ fn empty_text(agent: bool, stop: Option<(Option<String>, bool)>) -> Option<Strin
     )))
 }
 
+/// 이 기기에 보일 줄 — 다른 기기로 갈 부름은 뺀다([`crate::core::device_pick`]). 꺼져 있으면 그대로다. 못 읽으면 `None`.
+async fn list_here(
+    pool: &PgPool,
+    me: &Account,
+    leased: bool,
+    v2: bool,
+    operator: Option<&str>,
+) -> Option<Vec<crate::core::inbox_list::InboxRow>> {
+    use crate::core::device_pick;
+    let rows = list_inbox(pool, &me.id, unread(me, leased), v2)
+        .await
+        .ok()?;
+    if me.kind != "agent" || rows.is_empty() || device_pick::mode(&me.id).is_none() {
+        return Some(rows);
+    }
+    let id_of = |r: &crate::core::inbox_list::InboxRow| {
+        serde_json::from_str::<Value>(&r.body)
+            .ok()?
+            .get("messageId")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let ids: Vec<String> = rows.iter().filter_map(id_of).collect();
+    let hidden = device_pick::poll_hidden(pool, &me.id, &ids, operator)
+        .await
+        .ok()?;
+    Some(
+        rows.into_iter()
+            .filter(|r| id_of(r).is_none_or(|id| !hidden.contains(&id)))
+            .collect(),
+    )
+}
+
 pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String> {
     if !quick(args, false) {
         return None;
     }
-    respond(pool, None, me, args, None, false).await
+    respond(pool, None, me, args, None, false, None).await
 }
 
 /// `version` 이 온 폴 — 답이 정해지면 TS 처럼 버전을 기록하고(빈 글자는 기록하지 않는다, TS `if (version)`) 답한다. 기록이 실패하면 TS.
@@ -401,6 +436,7 @@ pub async fn answer(pool: &PgPool, me: &Account, args: &Value) -> Option<String>
 /// 종료 요청)가 보이면 기다리지 않고 넘긴다 — TS 가 처음부터 다시 기다리지 않게.
 ///
 /// `fold` 는 [`INBOX_POLL_WRITE_PRIVILEGES`] 쓰기 풀 — 옛 러너 접기와 승인 안 된 종료 요청의 수령 기록을 TS 처럼 여기서 쓴다. 없으면 그 둘은 TS.
+#[allow(clippy::too_many_arguments)]
 pub async fn answer_full(
     read: &PgPool,
     write: Option<&PgPool>,
@@ -409,6 +445,7 @@ pub async fn answer_full(
     fold: Option<&PgPool>,
     me: &Account,
     args: &Value,
+    operator: Option<&str>,
 ) -> Option<String> {
     if !quick_with(args, write.is_some(), hub.is_some()) {
         return None;
@@ -429,8 +466,10 @@ pub async fn answer_full(
     let version = args.get("version").and_then(Value::as_str);
     let wait = timeout_ms(args)?;
     let out = match hub.filter(|_| wait > 0) {
-        Some(h) => wait_then_respond(read, fold, me, args, version, h, wait, leased).await?,
-        None => respond(read, fold, me, args, version, leased).await?,
+        Some(h) => {
+            wait_then_respond(read, fold, me, args, version, h, wait, leased, operator).await?
+        }
+        None => respond(read, fold, me, args, version, leased, operator).await?,
     };
     if let (Some(w), Some(v)) = (write, version.filter(|v| !v.is_empty())) {
         record_runner_version(w, &me.id, v).await.ok()?;
@@ -464,17 +503,16 @@ async fn wait_then_respond(
     hub: &crate::core::events::Hub,
     wait_ms: u64,
     leased: bool,
+    operator: Option<&str>,
 ) -> Option<String> {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     // 첫 읽기 전에 구독한다 — 그 왕복 사이에 온 깨움을 잃지 않게(TS 주석과 같은 까닭).
     let mut rx = hub.subscribe();
     let mut drain = drain_tx().subscribe();
     fold_old_runner(pool, fold, me, args, version, leased).await?;
-    let rows = list_inbox(pool, &me.id, unread(me, leased), false)
-        .await
-        .ok()?;
+    let rows = list_here(pool, me, leased, false, operator).await?;
     if !rows.is_empty() {
-        return respond(pool, fold, me, args, version, leased).await;
+        return respond(pool, fold, me, args, version, leased, operator).await;
     }
     // 비었는데 승인 안 된 종료 요청이 있고 수령을 쓸 풀이 없으면 TS 가 답한다 — 기다리기 전에 넘긴다. 풀이 있으면 TS 처럼
     // 기다린 뒤 다시 읽으며 수령을 찍는다([`respond`]).
@@ -530,7 +568,7 @@ async fn wait_then_respond(
         .await;
     }
     // 깨웠거나 시한을 다 기다렸다 — TS 처럼 다시 읽어 답한다.
-    respond(pool, fold, me, args, version, leased).await
+    respond(pool, fold, me, args, version, leased, operator).await
 }
 
 async fn respond(
@@ -540,16 +578,15 @@ async fn respond(
     args: &Value,
     version: Option<&str>,
     leased: bool,
+    operator: Option<&str>,
 ) -> Option<String> {
     // TS `fetchUnread` 처럼 읽기마다 먼저 접는다.
     fold_old_runner(pool, fold, me, args, version, leased).await?;
     // 빈 목록에는 위임 요약이 붙지 않으니 `v2` 값과 무관하다.
-    let rows = list_inbox(pool, &me.id, unread(me, leased), false)
-        .await
-        .ok()?;
+    let rows = list_here(pool, me, leased, false, operator).await?;
     let agent = me.kind == "agent";
     if !rows.is_empty() {
-        return batch(pool, me, args, &rows, agent, version, leased).await;
+        return batch(pool, me, args, &rows, agent, version, leased, operator).await;
     }
     let mut stop = if agent {
         sqlx::query_as::<_, (Option<String>, bool)>(AGENT_STOP_SQL)
@@ -572,6 +609,7 @@ async fn respond(
     empty_text(agent, stop)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn batch(
     pool: &PgPool,
     me: &Account,
@@ -580,14 +618,13 @@ async fn batch(
     agent: bool,
     version: Option<&str>,
     leased: bool,
+    operator: Option<&str>,
 ) -> Option<String> {
     // 위임 v2 는 언제나 켬(옛 스위치 `HARKROOM_DELEGATION_V2` 는 걷었다).
     let v2 = true;
     // 위에서 `v2=false` 로 읽었으니, 켜졌으면 위임 요약이 붙은 줄로 다시 읽는다.
     let rows = if v2 {
-        list_inbox(pool, &me.id, unread(me, leased), true)
-            .await
-            .ok()?
+        list_here(pool, me, leased, true, operator).await?
     } else {
         rows.to_vec()
     };

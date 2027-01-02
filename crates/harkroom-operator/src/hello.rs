@@ -154,6 +154,9 @@ pub fn build_hello_labeled(
         // I2b — 잡기 프레임을 보낼 줄 안다(실제로 보내는지는 서버 스위치와 그 에이전트의 `runnerPool` 이 정한다).
         work_claim: Some(true),
         work_nudge: Some(true),
+        // 사용량 폴러가 떠 있는지 아는 쪽(serve)이 채운다.
+        usage_report: None,
+        usage_refresh: None,
         // 풀 에이전트 목록은 배정을 아는 쪽(serve)이 채운다 — 여기서는 비운다.
         pool_agents: None,
         // 계정 풀 이름도 기기 설정을 읽는 쪽(serve)이 채운다.
@@ -405,7 +408,7 @@ mod tests {
         // 하네스 칸은 서버 하네스 이름이고, 풀이 없는 하네스는 빈 목록이다. 계정 이름은 실리지 않는다.
         assert_eq!(
             serde_json::to_value(&pools).unwrap(),
-            json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": []})
+            json!({"claude-code": ["team"], "codex": [], "opencode": [], "kilo": [], "pi": [], "grok": []})
         );
         // 크기(X2): 계정 하나, 로그인 흔적이 없으니 쓸 수 있는 계정 0 — 흔적을 두면 1.
         let (names, sizes, _, removed) = pool_report(&get, &home, true);
@@ -413,7 +416,7 @@ mod tests {
         assert!(removed.is_empty());
         assert_eq!(
             serde_json::to_value(&sizes).unwrap(),
-            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}, "opencode": {}, "kilo": {}, "pi": {}})
+            json!({"claude-code": {"team": {"accounts": 1, "usable": 0}}, "codex": {}, "opencode": {}, "kilo": {}, "pi": {}, "grok": {}})
         );
         std::fs::write(
             root.join("team/acct-a/.claude.json"),
@@ -457,7 +460,7 @@ mod tests {
         assert_eq!(v["poolHarnesses"], json!(["claude-code", "codex"]));
         assert_eq!(
             pool_turn_harnesses(true).collect::<Vec<_>>(),
-            ["claude-code", "codex", "opencode", "kilo", "pi"]
+            ["claude-code", "codex", "opencode", "kilo", "pi", "grok"]
         );
     }
 

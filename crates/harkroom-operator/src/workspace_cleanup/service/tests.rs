@@ -98,6 +98,7 @@ fn service_with(
             gh_env: vec![],
             home: root.to_str().unwrap().into(),
             protected: vec![],
+            boxed: || false,
         }),
         now: Box::new(|| NOW),
         log: Box::new(|_| {}),

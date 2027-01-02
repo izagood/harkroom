@@ -267,7 +267,7 @@ impl Drop for PendingWrite {
 }
 
 /// TS `randomUUID()` — 소문자 v4.
-fn uuid_v4() -> Result<String, StoreError> {
+pub(crate) fn uuid_v4() -> Result<String, StoreError> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| StoreError::Io(io::Error::other(e.to_string())))?;
     b[6] = (b[6] & 0x0f) | 0x40;

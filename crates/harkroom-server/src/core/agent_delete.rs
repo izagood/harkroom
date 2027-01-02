@@ -119,6 +119,7 @@ pub(crate) async fn free_deleted_handle(
     Ok(format!("{DELETED_HANDLE_PREFIX}{}", hex::encode(b)))
 }
 
+#[derive(Debug)]
 pub struct Removed {
     handle: String,
     revoked_pats: Vec<String>,
@@ -130,6 +131,20 @@ pub struct Removed {
 }
 
 impl Removed {
+    /// 감사에 적을 것.
+    pub(super) fn detail(&self) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::from_iter([
+            ("handle".to_owned(), json!(self.handle)),
+            ("revokedPats".to_owned(), json!(self.revoked_pats)),
+            ("keysDeleted".to_owned(), json!(self.keys_deleted)),
+        ])
+    }
+
+    /// 지우기 전 이름.
+    pub fn handle(&self) -> &str {
+        &self.handle
+    }
+
     /// 같이 지운 「키 넣기」 키 수.
     pub fn keys_deleted(&self) -> u64 {
         self.keys_deleted
@@ -142,19 +157,34 @@ async fn delete_agent_account(
     id: &str,
     by_id: Option<&str>,
 ) -> Result<Option<Removed>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let removed = delete_in(&mut tx, id, by_id).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// 목록 잠금들은 계정 행 잠금보다 먼저 잡는다(넣기와 같은 순서). 「키 넣기」가 꺼져 있으면 그 잠금은 없다. 같은 tx 에서 다시 불러도 된다.
+pub(super) async fn lock(tx: &mut sqlx::PgConnection, id: &str) -> Result<(), sqlx::Error> {
+    super::use_grant_revoke::lock(&mut *tx).await?;
+    super::exec_key_remove::lock_agent(tx, id).await
+}
+
+/// 같은 일을 부르는 쪽의 트랜잭션에서 한다. 커밋한 뒤 [`after_delete`] 를 부른다.
+pub(super) async fn delete_in(
+    tx: &mut sqlx::PgConnection,
+    id: &str,
+    by_id: Option<&str>,
+) -> Result<Option<Removed>, sqlx::Error> {
+    lock(&mut *tx, id).await?;
     let handle: Option<String> = sqlx::query_scalar(
         "select handle from account where id = $1::uuid and kind = 'agent' and deleted_at is null",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(handle) = handle else {
         return Ok(None);
     };
-    let mut tx = pool.begin().await?;
-    super::use_grant_revoke::lock(&mut tx).await?;
-    // K2c — 목록 잠금은 계정 행 잠금보다 먼저 잡는다(넣기와 같은 순서). 꺼져 있으면 아무것도 안 한다.
-    super::exec_key_remove::lock_agent(&mut tx, id).await?;
     let pics: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "select avatar_attachment_id::text, avatar_source_attachment_id::text from account \
           where id = $1::uuid for update",
@@ -162,7 +192,7 @@ async fn delete_agent_account(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let tombstone = free_deleted_handle(&mut tx, id).await?;
+    let tombstone = free_deleted_handle(&mut *tx, id).await?;
     sqlx::query(
         "update account set deleted_at = now(), disabled_at = coalesce(disabled_at, now()), handle = $2, \
                 avatar_attachment_id = null, avatar_source_attachment_id = null, avatar_crop = null \
@@ -199,10 +229,10 @@ async fn delete_agent_account(
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
-    super::use_grant_revoke::revoke_agent(&mut tx, id, by_id).await?;
+    super::use_grant_revoke::revoke_agent(&mut *tx, id, by_id).await?;
+    super::agent_role::close_on_delete(&mut *tx, id, by_id).await?;
     // K2c — 이 에이전트만 쓰던 「키 넣기」 줄은 키(비밀)까지 같이 지운다. 다른 목록이 쓰는 줄은 남는다.
-    let keys_deleted = super::exec_key_remove::drop_for_agent(&mut tx, id).await?;
-    tx.commit().await?;
+    let keys_deleted = super::exec_key_remove::drop_for_agent(&mut *tx, id).await?;
     let (a, s) = pics.unwrap_or((None, None));
     Ok(Some(Removed {
         handle,
@@ -224,11 +254,27 @@ pub async fn remove_agent(
 ) -> Result<Option<Removed>, sqlx::Error> {
     let removed = delete_agent_account(pool, id, by_id).await?;
     if let Some(r) = &removed {
-        // 허용 줄이 있는 기기까지 거두므로, 허용 표 맞추기(그 줄들을 지운다)는 그 뒤다.
-        super::agent_disable::withdraw(pool, id, by, r.operator_ids.clone()).await;
-        super::device_allow::sync(Some(id));
+        put_away(pool, id, by, r).await;
     }
     Ok(removed)
+}
+
+async fn put_away(pool: &PgPool, id: &str, by: &str, r: &Removed) {
+    // 허용 줄이 있는 기기까지 거두므로, 허용 표 맞추기(그 줄들을 지운다)는 그 뒤다.
+    super::agent_disable::withdraw(pool, id, by, r.operator_ids.clone()).await;
+    super::device_allow::sync(Some(id));
+}
+
+/// [`delete_in`] 을 커밋한 뒤의 일 — 도는 러너를 거두고, 옛 사진을 정리한다. 감사는 부르는 쪽이 그 트랜잭션에서 적는다.
+pub(super) async fn after_delete(
+    pool: &PgPool,
+    storage: &LocalStorage,
+    id: &str,
+    by: &str,
+    removed: &Removed,
+) {
+    put_away(pool, id, by, removed).await;
+    tidy(pool, storage, id, removed).await;
 }
 
 /// `DELETE /accounts/agents/{id}`.
@@ -270,7 +316,7 @@ pub async fn delete_agent(
     }
 }
 
-/// 지우고, 거두고, 옛 사진을 정리하고, 감사를 남긴다. 없거나 이미 지웠으면 `false`.
+/// 지우고, 거두고, 옛 사진을 정리한다. 감사는 부르는 쪽이 그 트랜잭션에서 적는다. 없거나 이미 지웠으면 `false`.
 async fn delete_and_record(
     st: &AgentDeleteState,
     id: &str,
@@ -280,9 +326,26 @@ async fn delete_and_record(
     let Some(removed) = remove_agent(&st.write, id, &actor.handle, Some(&actor.id)).await? else {
         return Ok(false);
     };
-    super::avatar_write::release_files(&st.write, &st.storage, removed.avatar_ids).await;
+    tidy(&st.write, &st.storage, id, &removed).await;
+    record_audit(
+        &st.write,
+        AuditEntry {
+            action: "agent.deleted",
+            actor_id: Some(&actor.id),
+            actor_handle: Some(&actor.handle),
+            target: Some(id),
+            ip: ip.as_deref(),
+            detail: serde_json::Value::Object(removed.detail()),
+        },
+    )
+    .await;
+    Ok(true)
+}
+
+async fn tidy(write: &PgPool, storage: &LocalStorage, id: &str, removed: &Removed) {
+    super::avatar_write::release_files(write, storage, removed.avatar_ids.clone()).await;
     let ev = json!({ "type": "avatar.changed", "accountId": id, "avatarAttachmentId": null });
-    match st.write.acquire().await {
+    match write.acquire().await {
         Ok(mut conn) => {
             if let Err(e) = emit_event(&mut conn, &ev).await {
                 eprintln!(
@@ -296,23 +359,6 @@ async fn delete_and_record(
             crate::db_trace::kind(&e)
         ),
     }
-    record_audit(
-        &st.write,
-        AuditEntry {
-            action: "agent.deleted",
-            actor_id: Some(&actor.id),
-            actor_handle: Some(&actor.handle),
-            target: Some(id),
-            ip: ip.as_deref(),
-            detail: json!({
-                "handle": removed.handle,
-                "revokedPats": removed.revoked_pats,
-                "keysDeleted": removed.keys_deleted,
-            }),
-        },
-    )
-    .await;
-    Ok(true)
 }
 
 pub fn routes(

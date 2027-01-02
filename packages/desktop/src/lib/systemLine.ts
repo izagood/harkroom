@@ -1,4 +1,4 @@
-import { parseSystemI18n, type MessageRow } from '@harkroom/shared';
+import { parseSystemI18n, readDeviceWaitEnded, type MessageRow } from '@harkroom/shared';
 import { messageLinkFromMeta } from './link';
 import { credRouteOf } from './systemText';
 
@@ -21,11 +21,16 @@ export type SystemLineShape = 'record' | 'response';
 // credFailover: 실행 자격 넘김 줄(R2b) — 그 턴이 다른 자격으로 돌았다는 기록이다.
 // credRoute: 자격 길 줄(P2 s47) — 선호 빗나감·단계 넘어감이 바뀐 때의 기록이다.
 // sharedInstructions: 공통 지시문 주인 알림 — 남이 내 에이전트에 실리는 글을 바꿨다는 기록이다(에이전트의 요청이 아니다).
-const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions)\./;
+// setting: 맡은 에이전트가 설정을 바꾸거나 사람이 되돌린 줄 — 바뀐 것의 기록이고, 옆의 「기록」이 그 내용을 연다.
+// runDevice: 에이전트가 새 기기에서 돌 수 있게 된 줄 — 줄·풀·키가 바뀐 결과의 기록이다(에이전트의 요청이 아니다).
+// operator.sandboxMixed: 샌드박스 안과 밖의 일이 섞이기 시작한 기기 — 기기 상태의 기록이고 할 일이 없다. 같은 operator 의 「최소 버전」 줄은 할 일이 있어 기록이 아니다.
+const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|credRoute|runner|plan|uiCheck|sharedInstructions|setting|runDevice)\.|^system\.operator\.sandboxMixed$/;
 
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
   const meta = (message.meta ?? {}) as Record<string, unknown>;
+  // 기다리던 일을 시작하지 않는다는 소식 — 사람이 다시 시킬지 볼 것이라 회색 기록 줄이 아니다.
+  if (readDeviceWaitEnded(message)) return 'response';
   if (meta.chatApproval !== undefined || meta.blocked !== undefined || meta.secretNotice !== undefined
     || typeof meta.skillSlug === 'string') return 'response';
   const parsed = parseSystemI18n(meta.i18n);
@@ -33,7 +38,7 @@ export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): Sys
   return RECORD_KEY.test(parsed.key) ? 'record' : 'response';
 }
 
-const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴' } as const;
+const CRED_ROUTE_ICON = { pref_miss: '↪', pref_back: '↩', tier_down: '⤵', tier_up: '⤴', turn_miss: '↪', kind_miss: '↪' } as const;
 
 /**
  * 기록 줄의 색 — 경고색(warning)은 사람이 알아차려야 할 단계 넘어감(⤵)에만 `tier` 로 입힌다.
@@ -52,7 +57,8 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pic
   const key = parseSystemI18n((message.meta as Record<string, unknown> | undefined)?.i18n)?.key ?? '';
   if (key.startsWith('system.member.added')) return '＋';
   if (key.startsWith('system.member.')) return '−';
-  if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.')) return '⚙';
+  if (key === 'system.setting.reverted') return '↩';
+  if (key.startsWith('system.threadModel.') || key.startsWith('system.threadCredential.') || key.startsWith('system.setting.')) return '⚙';
   if (key.startsWith('system.credRoute.')) {
     const route = credRouteOf(message as Pick<MessageRow, 'kind' | 'meta'>);
     if (route) return CRED_ROUTE_ICON[route];
@@ -62,6 +68,8 @@ export function systemRecordIcon(message: Pick<MessageRow, 'meta'> & Partial<Pic
   if (key.startsWith('system.uiCheck.')) return '☑';
   if (key.startsWith('system.runner.')) return '⏳';
   if (key.startsWith('system.sharedInstructions.')) return '📌';
+  if (key.startsWith('system.runDevice.')) return '🖥️';
+  if (key === 'system.operator.sandboxMixed') return 'ⓘ';
   return '•';
 }
 

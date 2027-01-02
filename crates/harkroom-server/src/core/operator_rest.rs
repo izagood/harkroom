@@ -150,7 +150,18 @@ pub(super) fn json_text(body: String) -> Response {
         .into_response()
 }
 
-/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. MCP 칸은 주인에게만(viewer 가 없으면 그대로).
+/// 박동에서 기기 주인만 보는 칸(`mcp`·`mixedTurns`)을 남에게는 뺀다. viewer 가 없으면 그대로다.
+fn for_viewer(mut status: Value, owner: &str, viewer: Option<&str>) -> Value {
+    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
+        && v != owner
+    {
+        m.remove("mcp");
+        m.remove("mixedTurns");
+    }
+    status
+}
+
+/// TS `view(row, viewer)` — 행 JSON 끝에 `online`·`status` 를 붙인다. 주인에게만 보내는 칸은 [`for_viewer`] 가 뺀다.
 fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
     let parsed: Value = serde_json::from_str(row).unwrap_or(Value::Null);
     let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
@@ -158,12 +169,7 @@ fn view(core: &OperatorCore, row: &str, viewer: Option<&str>) -> String {
         .get("ownerAccountId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let mut status = core.hub.status(id).unwrap_or(Value::Null);
-    if let (Some(v), Value::Object(m)) = (viewer, &mut status)
-        && v != owner
-    {
-        m.remove("mcp");
-    }
+    let status = for_viewer(core.hub.status(id).unwrap_or(Value::Null), owner, viewer);
     let head = row.strip_suffix('}').unwrap_or(row);
     format!(
         r#"{head},"online":{},"status":{status}}}"#,
@@ -220,6 +226,10 @@ pub fn parse_claim(body: &Body) -> Result<(String, String, Option<String>), &'st
     Ok((code, name, replaces))
 }
 
+/// 다시 등록한 기기(`$2`)가 옛 등록(`$1`)과 같은 기기라고 적는다. 여러 번 다시 등록해도 맨 처음 id 를 잇는다.
+const FIRST_SQL: &str = "update operator n set first_operator_id = coalesce(o.first_operator_id, o.id) \
+      from operator o where o.id = $1::uuid and n.id = $2::uuid";
+
 /// `POST /operators/claim` — 인증 없음(코드가 인증). 새 행·옛 행 폐기·배정 이동·비밀 grant 세우기는 한 트랜잭션.
 pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Response {
     let (body, _, parts) = tri!(body_auth(req).await);
@@ -264,6 +274,12 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             .await
         );
         if let Some(label) = hit {
+            db!(sqlx::query(FIRST_SQL)
+                .bind(old)
+                .bind(&new_id)
+                .execute(&mut *tx)
+                .await);
+            db!(super::mcp_login_revoke::on_device_revoked(&mut tx, old).await);
             if let Some(label) = label {
                 row = db!(sqlx::query_scalar(concat!(
                     "update operator set label = $2 where id = $1::uuid returning ",
@@ -274,6 +290,15 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_one(&mut *tx)
                 .await);
             }
+            // 「사용량 올리기」를 꺼 둔 기기는 다시 등록해도 꺼져 있다.
+            db!(sqlx::query(
+                "update operator n set usage_upload = false from operator o \
+                      where n.id = $2::uuid and o.id = $1::uuid and not o.usage_upload"
+            )
+            .bind(old)
+            .bind(&new_id)
+            .execute(&mut *tx)
+            .await);
             let moved: Vec<String> = db!(
                 sqlx::query_scalar(
                     "update agent_assignment set operator_id = $2::uuid where operator_id = $1::uuid returning agent_id::text"
@@ -283,20 +308,11 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
                 .fetch_all(&mut *tx)
                 .await
             );
+            db!(super::exec_line_device::replace_in(&mut tx, old, &new_id).await);
             let ip = ip_of(&parts, &core.trust);
             for agent in &moved {
                 // TS `suspendSecretGrants(client, { agentId, exceptOperatorId }, 'assignment_changed')`.
-                db!(
-                    sqlx::query(
-                        "update secret_grant set suspended_at = now(), suspend_reason = $2 \
-                          where agent_id = $1::uuid and suspended_at is null and operator_id is not null and operator_id <> $3::uuid"
-                    )
-                    .bind(agent)
-                    .bind("assignment_changed")
-                    .bind(&new_id)
-                    .execute(&mut *tx)
-                    .await
-                );
+                db!(super::secret_device::suspend_on_move(&mut tx, agent, &new_id).await);
                 let reason = "assignment_changed";
                 let ids = super::grant_pause::stopped_in(&mut tx, agent, reason).await;
                 let who = super::grant_pause::DeviceActor {
@@ -310,7 +326,17 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
             replaced = Some((old.clone(), moved));
         }
     }
-    db!(tx.commit().await);
+    let old = replaced.as_ref().map(|(old, _)| old.as_str());
+    // 이름은 멈춤 줄에 적힐 뿐이다 — 못 읽어도 멈춘다.
+    let by: Option<String> = match old {
+        Some(_) => sqlx::query_scalar("select handle from account where id = $1::uuid")
+            .bind(&owner)
+            .fetch_one(&core.pool)
+            .await
+            .ok(),
+        None => None,
+    };
+    db!(commit_and_cut(&core, tx, old, by.as_deref().unwrap_or("")).await);
     // 등록 코드는 소유자가 로그인해서 낸다 — 옮긴 이는 그 소유자다.
     super::grant_pause::notify_device(&owner, true, stopped);
     // H1 허용 표(기록만) — 옮겨진 배정을 따라 맞춘다.
@@ -320,10 +346,7 @@ pub async fn claim(State(core): State<Arc<OperatorCore>>, req: Request) -> Respo
         }
     }
     let operator = view(&core, &row, None);
-    // commit 뒤의 일은 응답을 막지 못한다(security #1025) — 끊기·감사·이벤트가 실패해도 토큰은 돌려준다.
-    if let Some((old, _)) = &replaced {
-        core.hub.disconnect(old, 4401, "operator revoked");
-    }
+    // commit 뒤의 일은 응답을 막지 못한다(security #1025) — 감사·이벤트가 실패해도 토큰은 돌려준다.
     let ip = ip_of(&parts, &core.trust);
     let mut detail = json!({ "name": name });
     if let Some((old, _)) = &replaced {
@@ -638,6 +661,27 @@ pub async fn rename(
     json_text(view(&core, &row, Some(&me.id)))
 }
 
+/// 커밋하고, 거둔 기기(`gone`)가 있으면 그 기기의 턴을 멈춘 뒤 연결을 끊는다. 한 일로 묶어 요청이 끊겨도 끝까지 간다.
+async fn commit_and_cut(
+    core: &Arc<OperatorCore>,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    gone: Option<&str>,
+    by: &str,
+) -> sqlx::Result<()> {
+    let Some(gone) = gone.map(str::to_owned) else {
+        return tx.commit().await;
+    };
+    let (core, by) = (core.clone(), by.to_owned());
+    super::agent_disable::detached(async move {
+        tx.commit().await?;
+        super::mcp_login_hand::stop_device(&gone, &by);
+        core.hub.disconnect(&gone, 4401, "operator revoked");
+        Ok(())
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+}
+
 /// `DELETE /operators/{id}` — 폐기, 붙어 있던 소켓은 4401. 204.
 pub async fn revoke(
     State(core): State<Arc<OperatorCore>>,
@@ -646,17 +690,20 @@ pub async fn revoke(
 ) -> Response {
     let (_, auth, parts) = tri!(body_auth(req).await);
     let me = tri!(require_cap(&core.pool, &auth, "operator.manage", Some(op_target(&id))).await);
+    let mut tx = db!(core.write.begin().await);
     let hit: Option<String> = db!(
         sqlx::query_scalar(
             "update operator set revoked_at = now() where id = $1::uuid and revoked_at is null returning id::text"
         )
         .bind(&id)
-        .fetch_optional(&core.write)
+        .fetch_optional(&mut *tx)
         .await
     );
     if hit.is_none() {
         return not_found();
     }
+    db!(super::mcp_login_revoke::on_device_revoked(&mut tx, &id).await);
+    db!(commit_and_cut(&core, tx, Some(&id), &me.handle).await);
     record_audit(
         &core.write,
         AuditEntry {
@@ -669,7 +716,6 @@ pub async fn revoke(
         },
     )
     .await;
-    core.hub.disconnect(&id, 4401, "operator revoked");
     core.changed_all(&id);
     // 다른 서버 프로세스에 붙은 연결도 곧바로 끊기게 outbox 로도 낸다.
     super::operator_device_key::announce(&core, &id).await;
@@ -679,6 +725,17 @@ pub async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_only_status_fields_are_dropped_for_others() {
+        let status = json!({ "turns": { "running": 1 }, "mcp": [], "mixedTurns": true });
+        assert_eq!(for_viewer(status.clone(), "u1", Some("u1")), status);
+        assert_eq!(for_viewer(status.clone(), "u1", None), status);
+        assert_eq!(
+            for_viewer(status, "u1", Some("u2")),
+            json!({ "turns": { "running": 1 } })
+        );
+    }
 
     #[test]
     fn label_normalize_matches_shared_cases() {

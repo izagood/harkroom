@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, TurnKeyDelivery, turn_key_delivery_of};
+use crate::lane_shell_env::LANE_SHELL_ENV_FILE;
 use crate::omp_home::omp_dirs;
 use crate::opencode_home::{opencode_dirs, opencode_lane_home};
 
@@ -124,6 +125,16 @@ pub const RUNNER_TURN_THREAD_ENV: &str = crate::codex_rules::TURN_THREAD_ENV;
 pub const RUNNER_TURN_KEY_SHELL_ENV: &str = "HARKROOM_TURN_GRANT";
 pub const RUNNER_TURN_KEY_BRIDGE_ENV: &str = "HARKROOM_TURN_BRIDGE_KEY";
 pub const RUNNER_LINK_SECRET_ENV: &str = "HARKROOM_RUNNER_SECRET";
+/// grok 의 `config.toml` 이 harkroom 다리에 넘기는 이름들. grok 은 env 에 없는 이름을 글자 그대로(`${이름}`) 넘기므로,
+/// 비어 있더라도 늘 env 에 둔다(다리는 빈 값을 「없음」으로 읽는다).
+pub const GROK_BRIDGE_ENV: [&str; 6] = [
+    crate::config::RUNNER_LINK_ENV_KEYS[0],
+    crate::config::RUNNER_LINK_ENV_KEYS[1],
+    RUNNER_LINK_SECRET_ENV,
+    RUNNER_TURN_CAUSE_ENV,
+    RUNNER_TURN_ID_ENV,
+    RUNNER_TURN_KEY_BRIDGE_ENV,
+];
 pub const GH_CONFIG_DIR_ENV: &str = "GH_CONFIG_DIR";
 
 /// 정본 `PROVIDER_LANE_ENV_KEYS` — lane 이 넣을 수 있는 키. 없는 하네스는 lane 을 못 쓴다.
@@ -136,6 +147,7 @@ pub fn provider_lane_keys(h: AgentHarness) -> Option<&'static [&'static str]> {
         Codex => Some(&["HARKROOM_LANE_API_KEY", "HARKROOM_LANE_BASE_URL"]),
         Omp => Some(&["HARKROOM_OMP_LANE_BASE_URL", "HARKROOM_OMP_LANE_KEY_FILE"]),
         Pi => Some(&["HARKROOM_PI_LANE_BASE_URL", "HARKROOM_PI_LANE_KEY_FILE"]),
+        Grok => Some(&["HARKROOM_GROK_LANE_KEY", "HARKROOM_GROK_LANE_BASE_URL"]),
         Gemini => None,
     }
 }
@@ -147,6 +159,7 @@ pub fn provider_lane_argv_only_keys(h: AgentHarness) -> &'static [&'static str] 
         Codex => &["HARKROOM_LANE_BASE_URL"],
         Omp => &["HARKROOM_OMP_LANE_BASE_URL", "HARKROOM_OMP_LANE_KEY_FILE"],
         Pi => &["HARKROOM_PI_LANE_BASE_URL", "HARKROOM_PI_LANE_KEY_FILE"],
+        Grok => &["HARKROOM_GROK_LANE_BASE_URL"],
         _ => &[],
     }
 }
@@ -182,7 +195,7 @@ fn add_local_no_proxy(env: &mut BTreeMap<String, String>) {
     }
 }
 
-/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 늘 얹는 동작 스위치.
+/// 정본 `PROVIDER_LANE_FIXED_ENV` — lane 턴에 기본으로 얹는 동작 스위치. 키의 추가 설정에 같은 이름이 있으면 그 값이 이긴다.
 pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
     use AgentHarness::*;
     match h {
@@ -199,6 +212,18 @@ pub fn provider_lane_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'st
             ("KILO_DISABLE_EXTERNAL_SKILLS", "1"),
             ("KILO_DISABLE_AUTOUPDATE", "1"),
         ],
+        _ => &[],
+    }
+}
+
+/// 러너가 띄우는 하네스에 **늘** 얹는 스위치 — 계정 로그인이든 lane 이든, 어느 모드든 같다.
+///
+/// claude 의 자동 메모리(`<CLAUDE_CONFIG_DIR>/projects/<cwd>/memory/`)를 끈다. 거기 적힌 기억은 그 기기·계정·작업 폴더에서만
+/// 보이므로, 기억을 쓰는 자리를 서버(`memory.set`) 하나로 둔다(소유자 결정 2026-12-29). 설정(`autoMemoryEnabled`)이 아니라
+/// env 인 까닭: 모든 claude 턴이 [`child_env`] 를 지나고, `--settings` 는 모드·권한마다 따로 지어져 빠지는 길이 생기기 쉽다.
+pub fn harness_fixed_env(h: AgentHarness) -> &'static [(&'static str, &'static str)] {
+    match h {
+        AgentHarness::ClaudeCode => &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")],
         _ => &[],
     }
 }
@@ -220,6 +245,7 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
         Kilo => &[".kilo/bin"],
         Pi => &[".pi/agent/bin"],
         Omp => &[".local/bin"],
+        Grok => &[".grok/bin"],
         _ => &[],
     }
 }
@@ -229,6 +255,12 @@ pub fn harness_fallback_bin_dirs(h: AgentHarness) -> &'static [&'static str] {
 pub const PATH_LIST_SEP: &str = if cfg!(windows) { ";" } else { ":" };
 
 pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> String {
+    // 하크룸이 받은 grok 은 **앞에** 붙인다 — 사람 PATH 에 못 쓰는 다른 판이 있어도 받은 판으로 돈다.
+    let own = (h == AgentHarness::Grok).then(|| {
+        home.join(harkroom_accounts::GROK_BIN_DIR)
+            .to_string_lossy()
+            .into_owned()
+    });
     let fallback: Vec<String> = harness_fallback_bin_dirs(h)
         .iter()
         .map(|d| home.join(d).to_string_lossy().into_owned())
@@ -236,7 +268,7 @@ pub fn harness_path(h: AgentHarness, base_path: Option<&str>, home: &Path) -> St
     if fallback.is_empty() {
         return base_path.unwrap_or("").to_owned();
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<String> = own.into_iter().collect();
     if let Some(p) = base_path.filter(|p| !p.is_empty()) {
         parts.push(p.to_owned());
     }
@@ -304,6 +336,7 @@ pub struct ChildEnvInput<'a> {
     pub claude_config_dir: Option<&'a Path>,
     pub opencode_home: Option<&'a Path>,
     pub pi_home: Option<&'a Path>,
+    pub grok_home: Option<&'a Path>,
     pub omp_home: Option<&'a Path>,
     pub omp_agent_dir: Option<&'a Path>,
     pub cause_message_id: Option<&'a str>,
@@ -342,6 +375,7 @@ impl<'a> ChildEnvInput<'a> {
             claude_config_dir: None,
             opencode_home: None,
             pi_home: None,
+            grok_home: None,
             omp_home: None,
             omp_agent_dir: None,
             cause_message_id: None,
@@ -445,8 +479,11 @@ pub fn child_env(
     if let Some(lane) = input.provider_env {
         env.retain(|k, _| lane_env_allowed(k));
         let allowed = provider_lane_keys(h).unwrap_or(&[]);
-        for (k, v) in lane.iter().filter(|(k, _)| *k != LANE_LOCAL_ENV) {
-            // 커스텀 키 줄의 모델·추가 env 는 공용 규칙(`harkroom_proto::exec_key_env`)을 지난 이름만 — claude-code 만 싣는다.
+        for (k, v) in lane
+            .iter()
+            .filter(|(k, _)| *k != LANE_LOCAL_ENV && *k != LANE_SHELL_ENV_FILE)
+        {
+            // 커스텀 키 줄의 모델·추가 env 는 이름이 자유다(공용 규칙 `harkroom_proto::exec_key_env`) — claude-code 만 싣는다.
             let custom = h == AgentHarness::ClaudeCode
                 && harkroom_proto::exec_key_env::env_name_ok(k)
                 && harkroom_proto::exec_key_env::env_value_ok(v);
@@ -462,10 +499,19 @@ pub fn child_env(
             env.remove(*k);
         }
         for (k, v) in provider_lane_fixed_env(h) {
-            env.insert((*k).to_owned(), (*v).to_owned());
+            // 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다(부모 env 의 값은 따르지 않는다).
+            if !lane.contains_key(*k) {
+                env.insert((*k).to_owned(), (*v).to_owned());
+            }
         }
         if lane.contains_key(LANE_LOCAL_ENV) {
             add_local_no_proxy(&mut env);
+        }
+    }
+    // 커스텀 키 줄의 추가 env 에 같은 이름이 있으면 그 값을 따른다 — 사용자가 적은 값을 조용히 덮지 않는다.
+    for (k, v) in harness_fixed_env(h) {
+        if !input.provider_env.is_some_and(|lane| lane.contains_key(*k)) {
+            env.insert((*k).to_owned(), (*v).to_owned());
         }
     }
     if let Some(p) = input.codex_home {
@@ -555,6 +601,15 @@ pub fn child_env(
         && input.provider_env.is_none()
     {
         add_git_credential_env(&mut env, bin);
+    }
+    if let Some(p) = input.grok_home {
+        for k in crate::grok_home::DROPPED_ENV {
+            env.remove(k);
+        }
+        set(&mut env, "GROK_HOME", p);
+        for k in GROK_BRIDGE_ENV {
+            env.entry(k.into()).or_default();
+        }
     }
     let path = harness_path(h, env.get("PATH").map(String::as_str), home);
     if !path.is_empty() {

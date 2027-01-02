@@ -8,6 +8,8 @@
 //! - 막는 hook(`hook look --guard`)에는 판정까지 마쳤을 때만 [`Pass`] 를 더해 준다. 없으면 hook 이 막는다. 허락하는 값은 없다.
 //! - 적은 줄은 세는 데만 쓴다. **허락하거나 묻지 않을 근거로 쓰지 않는다**.
 //! - **명령의 글자·폴더·이름은 이 프로세스 밖으로 나가지 않는다.** 서버로 가는 것은 [`body`] 의 칸뿐이고, 로그에도 싣지 않는다.
+//! - 새 판정기가 볼 것(어디에 닿나, 얼마나 보내나)은 [`needs_of`] 가 갈래와 수로만 읽어 같은 본문에 싣는다. 답을 돌려준 뒤에 읽으므로 지금 판정과
+//!   명령을 늦추지 않고, 읽다가 멈추면 그 칸만 빈다.
 //! - 표를 받기 전(오퍼레이터가 막 떴을 때)의 명령은 적지 않는다 — 명령이 네트워크를 기다리지 않게, 표는 뒤에서 받는다.
 //! - [`Scene`] 에는 이 프로세스가 파일 시스템에서 본 것만 넣는다. 만든 폴더는 [`born_in_turn`] 이 가린다. 시험용 DB·컨테이너(`trial`)는
 //!   확인할 길이 아직 없어 비워 둔다 — 그래서 그 대상의 줄은 실제보다 많이 걸린다.
@@ -15,6 +17,7 @@ use crate::turn_leases::TurnLease;
 use crate::turn_peek::{tool_call, tool_result};
 use crate::turn_uploads::is_agent_turn_workspace;
 use harkroom_proto::hard_to_undo::{Answer, Repo, Scene, Table, Verdict, Why, judge};
+use harkroom_proto::judge::{Needs, needs};
 use harkroom_proto::p1::{RunnerLinkKind, RunnerLinkRequest, RunnerLinkResponse};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -42,6 +45,8 @@ const WALK_TIME: Duration = Duration::from_millis(300);
 const SENDING_MAX: usize = 16;
 /// 한 명령에서 싣는 줄 이름의 상한(서버와 같은 값).
 const RULES_MAX: usize = 16;
+/// 한 명령에서 크기를 보는, 보낼 파일의 상한. 넘으면 양을 모르는 것으로 적는다.
+const FILES_MAX: usize = 16;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -65,6 +70,22 @@ struct Slot {
     got: Option<Got>,
     next: Instant,
     fetching: bool,
+    /// 마지막으로 보낸 요청의 번호.
+    asked: u64,
+    /// 지금 쓰는 답을 받은 요청의 번호.
+    answered: u64,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            got: None,
+            next: Instant::now(),
+            fetching: false,
+            asked: 0,
+            answered: 0,
+        }
+    }
 }
 
 /// 서버(주소)마다의 표와, 떠 있는 전송 수.
@@ -84,11 +105,7 @@ impl Looks {
     /// 지금 쓸 표. 없거나 낡았으면 `true` 를 같이 준다 — 부르는 쪽이 뒤에서 받아 [`Looks::store`] 한다.
     fn table(&self, server: &str) -> (Option<Got>, bool) {
         let mut t = lock(&self.tables);
-        let slot = t.entry(server.to_owned()).or_insert_with(|| Slot {
-            got: None,
-            next: Instant::now(),
-            fetching: false,
-        });
+        let slot = t.entry(server.to_owned()).or_insert_with(Slot::new);
         let fetch = !slot.fetching && slot.next <= Instant::now();
         slot.fetching |= fetch;
         // 꺼졌다는 답은 때가 지나면 믿지 않는다. 표는 새것을 받을 때까지 쓴다.
@@ -97,7 +114,16 @@ impl Looks {
         (got.filter(|g| !(old && matches!(g, Got::Off))), fetch)
     }
 
-    fn store(&self, server: &str, answer: Result<(u16, String), String>) {
+    /// 표를 묻기 직전에 받는 번호 — 답을 [`Looks::store`] 에 넣을 때 같이 준다.
+    fn number(&self, server: &str) -> u64 {
+        let mut t = lock(&self.tables);
+        let slot = t.entry(server.to_owned()).or_insert_with(Slot::new);
+        slot.asked += 1;
+        slot.asked
+    }
+
+    /// `asked` 는 이 답을 부른 요청의 번호다. 더 늦게 보낸 요청의 답을 이미 쓰고 있으면 버린다.
+    fn store(&self, server: &str, asked: u64, answer: Result<(u16, String), String>) {
         let (got, wait) = match answer {
             Ok((200, text)) => {
                 let table = Table::parse(&text)
@@ -111,6 +137,12 @@ impl Looks {
         let mut t = lock(&self.tables);
         if let Some(slot) = t.get_mut(server) {
             slot.fetching = false;
+            if asked < slot.answered {
+                return;
+            }
+            if got.is_some() {
+                slot.answered = asked;
+            }
             slot.next = Instant::now() + wait;
             // 받지 못했으면 있던 표는 두고, 꺼졌다는 답은 버린다.
             if got.is_some() || matches!(slot.got, Some(Got::Off)) {
@@ -129,9 +161,12 @@ fn refresh(looks: &Arc<Looks>, server: &str, send: &Send1) {
     let (l, url, send) = (Arc::clone(looks), server.to_owned(), Arc::clone(send));
     let up = std::thread::Builder::new()
         .name("undo-table".into())
-        .spawn(move || l.store(&url, send("GET", TABLE_PATH, None)));
+        .spawn(move || {
+            let asked = l.number(&url);
+            l.store(&url, asked, send("GET", TABLE_PATH, None));
+        });
     if up.is_err() {
-        looks.store(server, Err("spawn".into()));
+        looks.store(server, looks.number(server), Err("spawn".into()));
     }
 }
 
@@ -144,7 +179,7 @@ impl Drop for Sending {
 }
 
 /// 뒤에서 보낸다. 실패한 줄은 버린다.
-fn post(looks: &Arc<Looks>, send: &Send1, body: String) -> bool {
+fn post(looks: &Arc<Looks>, send: &Send1, body: impl FnOnce() -> String + Send + 'static) -> bool {
     let before = looks.sending.fetch_add(1, Ordering::Relaxed);
     let seat = Sending(Arc::clone(looks));
     if before >= SENDING_MAX {
@@ -155,16 +190,27 @@ fn post(looks: &Arc<Looks>, send: &Send1, body: String) -> bool {
         .name("command-look".into())
         .spawn(move || {
             let _seat = seat;
-            let _ = send("POST", LOOKS_PATH, Some(body));
+            if let Some(body) = quietly(body) {
+                let _ = send("POST", LOOKS_PATH, Some(body));
+            }
         })
         .is_ok()
+}
+
+/// 이 기기의 디스크가 아닌 곳을 가리킬 수 있는 꼴인가(`//이름/…` 과 그 `\` 꼴). 링크를 풀면 나오는 `\\?\C:` 는 이 기기다.
+fn names_a_host(path: &Path) -> bool {
+    match path.as_os_str().as_encoded_bytes() {
+        [b'\\', b'\\', b'?', b'\\', disk, b':', ..] => !disk.is_ascii_alphabetic(),
+        [b'/' | b'\\', b'/' | b'\\', ..] => true,
+        _ => false,
+    }
 }
 
 /// 마지막 이름은 끝에 `/` 가 있을 때만 푼다 — [`Scene::resolve`] 의 약속.
 fn resolve(path: &str) -> Option<String> {
     let whole = |p: &Path| Some(std::fs::canonicalize(p).ok()?.to_str()?.to_owned());
     let p = Path::new(path);
-    if !p.is_absolute() {
+    if !p.is_absolute() || (cfg!(windows) && names_a_host(p)) {
         return None;
     }
     // `Path` 는 끝의 `/.` 를 접어 버린다 — 글자로 본다.
@@ -406,6 +452,24 @@ fn body(lease: &TurnLease, l: &Look, took: Duration) -> Value {
     })
 }
 
+/// 명령에 필요한 것 — 갈래와 수뿐이다. 보낼 파일은 크기만 보고 이름은 버린다.
+fn needs_of(line: &str, cwd: Option<&str>) -> Needs {
+    let (mut n, files) = needs(line);
+    n.send_open |= files.len() > FILES_MAX;
+    for f in files.iter().take(FILES_MAX) {
+        let path = cwd.map_or_else(|| PathBuf::from(&f.0), |d| Path::new(d).join(&f.0));
+        if names_a_host(&path) {
+            n.send_open = true;
+            continue;
+        }
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() && path.is_absolute() => n.add_sent(m.len()),
+            _ => n.send_open = true,
+        }
+    }
+    n.capped()
+}
+
 /// 막는 hook 이 읽는 답.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
@@ -444,14 +508,13 @@ fn quietly<T>(f: impl FnOnce() -> T) -> Option<T> {
             }
         }));
     });
-    struct Reset;
+    struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            JUDGING.set(false);
+            JUDGING.set(self.0);
         }
     }
-    JUDGING.set(true);
-    let _reset = Reset;
+    let _reset = Reset(JUDGING.replace(true));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
 }
 
@@ -532,7 +595,8 @@ fn run(
     let (mut got, fetch) = looks.table(turn.server);
     if guard && got.is_none() {
         // 막는 hook 은 답 없이 지나가지 못한다 — 다른 명령이 받는 중이어도 기다리지 않고 여기서 받는다.
-        looks.store(turn.server, send("GET", TABLE_PATH, None));
+        let asked = looks.number(turn.server);
+        looks.store(turn.server, asked, send("GET", TABLE_PATH, None));
         got = looks.table(turn.server).0;
     } else if fetch {
         refresh(looks, turn.server, send);
@@ -557,7 +621,13 @@ fn run(
         // 못 읽은 것도 허락이 아니라 「여기서는 묻지 않는다」이다.
         Answer::Clear | Answer::Unread => Pass::None,
     };
-    let sent = post(looks, send, body(lease, &l, t.elapsed()).to_string());
+    let mut out = body(lease, &l, t.elapsed());
+    let (line, cwd) = (line.to_owned(), arg("cwd").map(str::to_owned));
+    let sent = post(looks, send, move || {
+        let n = quietly(|| needs_of(&line, cwd.as_deref()));
+        out["needs"] = n.map_or(Value::Null, |n| json!(n));
+        out.to_string()
+    });
     (sent, Some(pass))
 }
 
@@ -728,6 +798,11 @@ mod tests {
         let r = quietly(|| -> u8 { panic!("{SECRET}") });
         assert_eq!(r, None);
         assert!(!JUDGING.get());
+        // 안쪽이 끝나도 바깥은 아직 판정하는 중이다.
+        assert_eq!(
+            quietly(|| quietly(|| 1).map(|_| JUDGING.get())),
+            Some(Some(true))
+        );
         let line = panic_line(Some(std::panic::Location::caller()));
         assert!(line.contains("turn_command_look.rs:"), "{line}");
     }
@@ -891,6 +966,32 @@ mod tests {
         }
     }
 
+    /// 방금 물어 바로 받은 답.
+    fn put(looks: &Arc<Looks>, answer: Result<(u16, String), String>) {
+        looks.store("https://s", looks.number("https://s"), answer);
+    }
+
+    #[test]
+    fn a_late_answer_to_an_earlier_request_is_dropped() {
+        let s = "https://s";
+        let looks: Arc<Looks> = Arc::default();
+        let (first, second) = (looks.number(s), looks.number(s));
+        looks.store(s, second, Ok((200, TABLE.into())));
+        for late in [Ok((404, OFF.into())), Ok((503, String::new()))] {
+            looks.store(s, first, late);
+            assert!(matches!(looks.table(s), (Some(Got::Table(_)), false)));
+        }
+        // 뒤에 보낸 요청이 답을 받지 못했으면 앞 요청의 답을 쓴다.
+        let looks: Arc<Looks> = Arc::default();
+        let (first, second) = (looks.number(s), looks.number(s));
+        looks.store(s, second, Err("down".into()));
+        looks.store(s, first, Ok((200, TABLE.into())));
+        assert!(matches!(looks.table(s).0, Some(Got::Table(_))));
+        // 새로 물은 답은 언제나 쓴다.
+        put(&looks, Ok((404, OFF.into())));
+        assert!(matches!(looks.table(s).0, Some(Got::Off)));
+    }
+
     /// 다음 명령이 다시 묻게 한다.
     fn expire(looks: &Arc<Looks>) {
         for s in lock(&looks.tables).values_mut() {
@@ -902,18 +1003,18 @@ mod tests {
     fn a_failed_answer_never_replaces_the_table() {
         let looks: Arc<Looks> = Arc::default();
         looks.table("https://s");
-        looks.store("https://s", Ok((200, TABLE.into())));
+        put(&looks, Ok((200, TABLE.into())));
         for (status, text) in [
             (404, ""),
             (404, r#"{"error":{"code":"not_found"}}"#),
             (503, OFF),
         ] {
-            looks.store("https://s", Ok((status, text.into())));
+            put(&looks, Ok((status, text.into())));
             let (send, _rx) = server(status, "");
             let answer = guarded(&looks, "rm -rf /srv/x", RunnerLinkKind::Hook, &send);
             assert_eq!(answer, "ask", "{status} {text}");
         }
-        looks.store("https://s", Ok((404, OFF.into())));
+        put(&looks, Ok((404, OFF.into())));
         assert!(matches!(looks.table("https://s").0, Some(Got::Off)));
         let slots = lock(&looks.tables);
         let left = slots["https://s"].next - Instant::now();
@@ -932,7 +1033,7 @@ mod tests {
         let (on, _rx) = server(200, TABLE);
         assert_eq!(guarded(&looks, "rm -rf /srv/x", hook, &on), "ask");
         // 다시 물었는데 답이 없으면 꺼졌다고 하지 않는다.
-        looks.store("https://s", Ok((404, OFF.into())));
+        put(&looks, Ok((404, OFF.into())));
         expire(&looks);
         let (down, _rx) = server(503, "");
         for _ in 0..2 {
@@ -976,11 +1077,58 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "answer", "leaseId", "micros", "rules", "spared", "token", "why"
+                "answer", "leaseId", "micros", "needs", "rules", "spared", "token", "why"
             ]
         );
         assert_eq!(v["answer"], "ask");
         assert_eq!(v["rules"], json!(["sql_change"]));
+        assert_eq!(v["needs"]["links"], json!(["login"]));
+    }
+
+    #[test]
+    fn files_to_send_leave_only_their_size() {
+        let ws = workspace("sent");
+        std::fs::write(ws.join(SECRET), vec![0; 3000]).unwrap();
+        let cwd = ws.to_str();
+        let url = "https://a.example.com";
+        let n = needs_of(&format!("curl -T {SECRET} {url}"), cwd);
+        assert_eq!((n.send_kib, n.send_open), (3, false));
+        assert!(!json!(n).to_string().contains(SECRET));
+        // 없는 파일·폴더·어디인지 모르는 파일은 양을 모른다.
+        for (line, cwd) in [
+            (format!("curl -T none {url}"), cwd),
+            (format!("curl -T . {url}"), cwd),
+            (format!("curl -T {SECRET} {url}"), None),
+            (
+                format!("curl {} {url}", "-T none ".repeat(FILES_MAX + 1)),
+                cwd,
+            ),
+        ] {
+            let n = needs_of(&line, cwd);
+            assert_eq!((n.send_kib, n.send_open), (0, true), "{line}");
+        }
+        // 이 기기의 디스크라고 확신하지 못하는 이름은 양을 모르는 것으로 적는다.
+        let twice = format!("/{}/{SECRET}", ws.display());
+        for line in [
+            format!("curl -T {twice} {url}"),
+            format!(r"curl -T '\\files\share\a' {url}"),
+        ] {
+            let n = needs_of(&line, cwd);
+            assert_eq!((n.send_kib, n.send_open), (0, true), "{line}");
+        }
+        for (path, want) in [
+            ("//files/share/a", true),
+            (r"\\files\share\a", true),
+            (r"/\files/a", true),
+            (r"\\?\UNC\files\a", true),
+            (r"\\.\pipe\a", true),
+            (r"\\?\C:\w\a", false),
+            (r"C:\w\a", false),
+            ("/w/a", false),
+        ] {
+            assert_eq!(names_a_host(Path::new(path)), want, "{path}");
+        }
+        let _ = std::fs::remove_dir_all(ws);
     }
 
     #[test]

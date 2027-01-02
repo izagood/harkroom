@@ -71,6 +71,22 @@ describe('ConnectorsSection', () => {
     }));
   });
 
+  it('「AI 연결」에서 넣은 키는 고를 수 없고, 서버가 거절하면 까닭을 말한다', async () => {
+    setup({ createConnector: vi.fn(async () => { throw new ApiError(400, 'exec_entered', 'x'); }) }, []);
+    render(<ConnectorsSection secrets={[secret, { ...secret, id: 's2', name: 'entered-key', execEntered: true }]} enabled onChanged={async () => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ API 연결 만들기' }));
+    const form = screen.getByTestId('connector-form');
+    const key = within(form).getByLabelText('키') as HTMLSelectElement;
+    expect([...key.options].map((o) => o.value)).toEqual(['', 's1']);
+    expect(form.textContent).toContain('「AI 연결」에서 넣은 키는 나오지 않는다.');
+    const [name, url] = within(form).getAllByRole('textbox');
+    fireEvent.change(name!, { target: { value: 'lab-api' } });
+    fireEvent.change(url!, { target: { value: 'https://api.example.internal' } });
+    fireEvent.change(key, { target: { value: 's1' } });
+    fireEvent.click(within(form).getByRole('button', { name: '만들기' }));
+    expect((await screen.findByTestId('connectors-error')).textContent).toContain('「AI 연결」에서 넣은 키');
+  });
+
   it('지우기가 실패하면 확인 띠를 열어 둔 채 까닭이 그 줄 안에 선다', async () => {
     setup({ deleteConnector: vi.fn(async () => { throw new ApiError(500, 'internal', 'boom'); }) }, [conn(), conn({ id: 'c2', name: 'tail' })]);
     render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
@@ -95,6 +111,14 @@ describe('ConnectorsSection', () => {
     const error = await screen.findByTestId('connectors-error');
     expect(screen.getByTestId('connector-form').contains(error)).toBe(true);
     expect((name as HTMLInputElement).value).toBe('lab-api');
+  });
+
+  it.each([['ko', '권한 받은 에이전트 2'], ['en', 'agents with permission: 2']] as const)('연결 줄에 권한 받은 에이전트 수가 숫자로 나온다(%s)', async (locale, text) => {
+    usePrefsStore.getState().setLocale(locale);
+    setup({}, [conn({ grantCount: 2 })]);
+    const { container } = render(<ConnectorsSection secrets={[secret]} enabled onChanged={async () => {}} />);
+    await waitFor(() => expect(container.textContent).toContain(text));
+    expect(container.textContent).not.toMatch(/\{\w+\}/);
   });
 
   it('권한이 있는 연결의 주소를 바꾸면 확인창을 거치고, 멈춘 수를 알린다', async () => {

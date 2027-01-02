@@ -37,6 +37,7 @@ import type { Translate } from '../../i18n';
 import { runnerStatusLabel } from '../RunnerStatus';
 import { AgentList } from './AgentList';
 import { LocalOperatorRow } from './LocalOperatorRow';
+import { formatModelValue } from '../../lib/threadModels';
 import { ModelPicker } from './ModelPicker';
 import { AgentExecCredentials, execHeadKind, execLaneUse, isLegacyLocal, type ExecLaneUse } from './AgentExecCredentials';
 import { ExecLaneMoveBand } from './ExecLaneMoveBand';
@@ -46,8 +47,11 @@ import { poolGateEditable, poolGateOf, poolOrderUnused } from '../../lib/poolGat
 import { useAgentTurns } from '../../lib/agentTurns';
 import { isAccountRank, isPoolRank } from '@harkroom/shared';
 import { AgentMcpSection } from './AgentMcpSection';
+import { agentDeviceIds } from '../../lib/agentDevices';
 import { AgentScopeSection } from './AgentScopeSection';
+import { RoleSection } from './RoleSection';
 import { UseGrantsSection } from './UseGrantsSection';
+import { useAgentRole } from '../../lib/agentRole';
 import { useUseGrants } from '../../lib/useGrants';
 import { AgentGrantsSection } from './AgentGrantsSection';
 import { kindLabel, MemoryDetail } from './MemoryDetail';
@@ -58,11 +62,11 @@ import { assumedState, lastActivityAt, withDisabled, type AgentFix, type AgentSt
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
-// 팀 묶음(`docs/desktop-agent-cards.html` 4단계).
+// 팀 묶음(에이전트 카드 개편 4단계).
 import { TeamGrid } from './TeamGrid';
 import { TeamDetail } from './TeamDetail';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 레일의 에이전트 칸이 같은 판정을 쓴다
-// (`docs/desktop-rail.html` 3단계). 사본을 두면 두 화면이 같은 사람에게 다르게 답한다.
+// (레일 개편 3단계). 사본을 두면 두 화면이 같은 사람에게 다르게 답한다.
 import { AVATAR_ACCEPT, AVATAR_FORMATS } from '../../lib/avatar';
 import { Identity } from '../Identity';
 import { Button, SettingsColumns, SettingsWrap } from './primitives';
@@ -285,7 +289,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 상세의 탭(`agentDetailTabs.ts`). 새 에이전트 만들기에는 탭이 없다 — 칸이 셋뿐이다. */
   const [detailTab, setDetailTab] = useState<AgentDetailTab>('profile');
   /**
-   * **묶음 둘 — 에이전트 / 팀** (`docs/desktop-agent-cards.html` 4단계).
+   * **묶음 둘 — 에이전트 / 팀** (에이전트 카드 개편 4단계).
    *
    * 그 단계가 팀을 이 화면으로 옮기면서 설정 목차의 `Teams` 를 없앴다(`sections.ts`).
    * 근거는 문서의 첫 문장이다: *"팀은 에이전트를 묶는 일이다. 묶을 대상이 옆 화면에 있으면
@@ -450,6 +454,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const defaultsRef = useRef<AgentDefaults | 'error' | null>(null);
   // null 이면 'harness 기본값 사용'. 되돌릴 때 model·effort 를 명시적 null 로 비워야 한다.
   const [customized, setCustomized] = useState(false);
+  /** 고른 에이전트의 연결마다 모델을 고르는 서버인가 — 그러면 기본 모델 칸은 연결 목록 아래에 접혀 선다. */
+  const [lineModels, setLineModels] = useState(false);
   /**
    * #251: PAT 목록도 **세 상태**다 — null(아직 안 읽음) / 'error'(못 읽음) / 목록.
    * 러너는 v0.2.9 부터 PAT 를 쓰지 않고 발급도 닫혔다(서버 410) — 이 칸은 **살아 있는 옛 토큰을
@@ -466,12 +472,20 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   // (docs/design.md 4절). 러너 쪽 MemoryContext 가 같은 이유로 세 상태다.
   const [memories, setMemories] = useState<MemoryEntry[] | 'error' | null>(null);
   /**
-   * 배정 고르개의 후보(스펙 2026-09-20 §3). 상세를 열 때 한 번 읽는다 — 목록은 짧고
+   * 배정 고르개의 후보. 상세를 열 때 한 번 읽는다 — 목록은 짧고
    * 화면을 여는 동안 바뀔 일이 드물다. `'error'` 는 "못 읽었다"이고 빈 배열은 "없다"다 —
    * 둘을 같게 그리면 등록된 오퍼레이터가 있는데도 "먼저 등록하라"고 말한다.
    */
   const [operators, setOperators] = useState<OperatorView[] | 'error' | null>(null);
   const [assigning, setAssigning] = useState(false);
+  /** 기본 기기를 비울지 묻는 중인 에이전트 — 다른 에이전트로 옮기면 묻던 것이 남지 않게 id 로 둔다. */
+  const [clearingBase, setClearingBase] = useState<{ agentId: string; error: string | null } | null>(null);
+  /** 「도는 기기」 목록이 기본 기기까지 보이는 동안은 같은 기기를 두 칸에서 말하지 않는다. */
+  const [extraListed, setDevicesListed] = useState(false);
+  /** 「도는 기기」 한 줄이 서 있다 — 또는 기기를 연결이 정하는 서버다. 어느 쪽이든 「돌릴 기기」 고르개는 필요 없다. */
+  const [devicePicked, setDevicePicked] = useState(false);
+  const [runDevice, setRunDevice] = useState(false);
+  const devicesListed = extraListed || devicePicked || runDevice;
   /**
    * **이 기기의 오퍼레이터** — 만들기 화면의 기본 배정처(#856).
    *
@@ -893,6 +907,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   const isOwner = !isAdmin && selected !== null && myId !== undefined && selected.ownerAccountId === myId;
   const useGrants = useUseGrants(selected && (isAdmin || isOwner) ? selected.id : null, selected?.canOpenUseGrants === true);
+
+  const role = useAgentRole(selected && (isAdmin || isOwner) ? selected.id : null, JSON.stringify([selected?.ownerAccountId, selected?.instructions]));
+  /** 역할 폼에 쓰던 것이 있다. 저장 바에는 넣지 않는다 — 역할은 제 버튼으로만 저장한다. 떠날 때만 묻는다. */
+  const [roleDirty, setRoleDirty] = useState(false);
 
   const loadPats = (a: AgentView) => {
     if (!canReadSecrets(a)) return;
@@ -1410,7 +1428,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 저장 안 한 것이 있는데 상세를 떠나려 할 때 — 떠날 길을 들고 묻는다. */
   const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
   const guardLeave = (go: () => void) => {
-    if (selected !== null && pendingTotal > 0) setLeaving({ go });
+    if (selected !== null && (pendingTotal > 0 || roleDirty)) setLeaving({ go });
     else go();
   };
   // 설정 목차·← 뒤로로 화면째 떠날 때도 같은 것을 묻는다 — 저장 안 한 것이 있는 동안만 건다.
@@ -1418,7 +1436,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   const newDraftDirty = creating && view === 'detail' && draft !== null
     && ((defaults !== null && defaults !== 'error' && JSON.stringify(draft) !== JSON.stringify(emptyDraft(defaults)))
       || createLane.url !== '' || createLane.secretId !== '');
-  const hasPending = (selected !== null && pendingTotal > 0) || newDraftDirty;
+  const hasPending = (selected !== null && (pendingTotal > 0 || roleDirty)) || newDraftDirty;
   useEffect(() => (hasPending ? setLeaveGuard((go) => setLeaving({ go })) : undefined), [hasPending]);
 
   /**
@@ -1690,6 +1708,64 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    */
   /** [재시작] — 배정은 두고 러너만 갈아 띄운다. 새 MCP config·지시문이 여기서 읽힌다. */
   const [restartSent, setRestartSent] = useState(false);
+  /** 기본 기기를 정한다 — 「돌릴 기기」 고르개와 「도는 기기」 목록의 ⋯ 가 함께 쓴다. 못 정했으면 그 까닭을 돌려준다. */
+  const assignTo = (operatorId: string): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
+    setError(null);
+    setAssigning(true);
+    // controller 는 **여기서 한 번** 잡는다 — 응답을 기다리는 사이 커뮤니티를 바꾸면
+    // 늦게 다시 부른 `getController()` 는 다른 커뮤니티의 주소를 명령에 찍는다.
+    const controller = getController();
+    const baseUrl = controller.api?.baseUrl ?? null;
+    const agentId = selected.id;
+    return controller.assignAgent(agentId, operatorId)
+      .then((assignment) => {
+        // 응답의 배정을 **그대로** 앉힌다 — 목록을 다시 읽지 않아도 방금 고른
+        // 것이 화면에 선다(`requestStop` 과 같은 규율).
+        const updated = { ...selected, assignment };
+        setSelected(updated);
+        setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+        return null;
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === 'not_capable') {
+          // 앱이 없는 기기(리눅스 서버 등)는 로컬 목록을 CLI 로만 채운다 — 그대로 칠 수 있는
+          // 명령을 문장 아래 칸에 따로 보인다. 주소를 모르면 칸을 뺀다: 자리표시 글자(`<url>`)가
+          // 든 명령은 붙여 넣는 순간 셸이 리다이렉트로 읽는다.
+          const text = t('agents.assignment.notCapable');
+          setError(text);
+          setErrorCommand(baseUrl
+            ? { forError: text, command: t('agents.assignment.notCapableCmd', { id: agentId, baseUrl }) }
+            : null);
+          return text;
+        }
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
+      })
+      .finally(() => setAssigning(false));
+  };
+  const unassign = (): Promise<string | null> => {
+    if (!selected) return Promise.resolve(null);
+    setError(null);
+    setAssigning(true);
+    return getController().unassignAgent(selected.id)
+      .then(() => {
+        const updated = { ...selected, assignment: null };
+        setSelected(updated);
+        setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
+        return null;
+      })
+      .catch((err: unknown) => {
+        const text = t('agents.assignment.failed', { reason: errorText(err, t) });
+        setError(text);
+        return text;
+      })
+      .finally(() => setAssigning(false));
+  };
+  /** 기본 기기 말고 러너가 최근에 돈 기기의 이름 — 더한 기기 목록은 관리자만 읽으므로, 책임자에게는 이것으로 알린다. */
+  const otherDevices = selected ? agentDeviceIds(selected).slice(1).map((id) =>
+    operatorNameOf(Array.isArray(operators) ? operators.find((o) => o.id === id) : undefined) ?? t('agents.assignment.unknownOperator')) : [];
   const restartRunner = async () => {
     if (!selected) return;
     setError(null);
@@ -1917,7 +1993,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   );
 
   /**
-   * ## 팀 묶음 (`docs/desktop-agent-cards.html` 4단계)
+   * ## 팀 묶음 (에이전트 카드 개편 4단계)
    *
    * **에이전트 묶음과 같은 세 상태**다 — 격자 · 상세 · 만들기. `view` 를 공유하지 않는
    * 이유는 `group` 상태의 주석에 있다(두 축이다).
@@ -2458,34 +2534,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               {draft !== null && (() => {
                 // Run 을 두 절로 나눈다(재설계 AG7, 시안 v3 ②). 모델 절은 하네스 → 모델 → effort 순서다 — 하네스가 모델 목록과
                 // 쓸 수 있는 자격을 정하므로 맨 위다. 칸은 옮기기만 했고 동작·저장 길은 그대로다.
-                const modelGroup = (
-                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
-                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
-                {!selected && (
-                <label className={label}>
-                  {t('agents.run.harness')}
-                  <select
-                    className={`${field} app-select`}
-                    aria-label={t('agents.run.harness')}
-                    value={draft.harness}
-                    onChange={(e) => {
-                      const harness = e.target.value as AgentConfig['harness'];
-                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
-                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
-                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
-                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
-                    }}
-                  >
-                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
-                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
-                      <option key={value} value={value} disabled={off}>
-                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                )}
-
+                const modelFields = (
+                <>
                 <div>
                   {/* 두 단추는 아래 모델·Effort 칸과 같은 12px 이다 — 글자 크기를 안 적으면 단추는 브라우저 기본 16px 로 서서
                       한 단계 커 보였다(designer #1263 nit 3). */}
@@ -2537,6 +2587,37 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     </label>
                   </div>
                 )}
+                </>
+                );
+                const modelGroup = (
+                <FieldGroup title={t('agents.run.modelSection.title')} note={t('agents.run.modelSection.note')}>
+                {/* 이미 만든 에이전트에는 하네스를 적지 않는다(소유자 결정) — AI 연결이 정한다. 저장된 값은 그대로 둔다. */}
+                {!selected && (
+                <label className={label}>
+                  {t('agents.run.harness')}
+                  <select
+                    className={`${field} app-select`}
+                    aria-label={t('agents.run.harness')}
+                    value={draft.harness}
+                    onChange={(e) => {
+                      const harness = e.target.value as AgentConfig['harness'];
+                      // API 키 연결의 모델 칸은 하네스와 상관없이 gateway 가 받는 이름 그대로다 — opencode 의 lane 머리는 러너가 안에서
+                      // 붙인다(2026-10-24). 예전에 붙여 둔 머리가 남아 있으면 하네스를 바꿀 때 뗀다.
+                      const laneModel = providerLane.lane ? laneModelRaw(draft.model ?? null) : null;
+                      setDraft({ ...draft, harness, ...(laneModel ? { model: laneModel } : {}) });
+                    }}
+                  >
+                    {/* 지금 고를 수 있는 것만 보인다. 이 에이전트가 이미 숨긴 하네스면 그 값만 「꺼짐」으로 남긴다 — 다른 하네스인 척하지 않는다. */}
+                    {harnessChoices(draft.harness, extraOn).map(({ value, off }) => (
+                      <option key={value} value={value} disabled={off}>
+                        {t(off ? 'agents.run.harnessOff' : 'agents.run.harnessOptionDefault', { harness: value })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                )}
+
+                {modelFields}
 
                 </FieldGroup>
                 );
@@ -2599,7 +2680,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           .finally(() => setPoolGateBusy(false));
                       }}
                       onGoToAssignment={() => {
-                        document.querySelector('[data-testid="agent-assignment-section"]')
+                        document.querySelector(`[data-testid="${devicePicked ? 'agent-device' : devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
                           ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                         setAssignmentFlash(true);
                         window.setTimeout(() => setAssignmentFlash(false), 1600);
@@ -2682,12 +2763,23 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                     stdioServers={stdioServers}
                     onOpenPermissions={() => setDetailTab('permissions')}
                     localExtra={poolBlock || undefined}
+                    defaultModel={modelFields}
+                    agentDefault={formatModelValue({ model: selected.model, effort: selected.effort })}
+                    onLineModels={setLineModels}
                     devices={(isAdmin || isOwner) ? {
                       assignedOperatorId: selected.assignment?.operatorId ?? null,
                       operators,
                       isAdmin,
                       myId,
                       disabled: busy || assigning,
+                      others: otherDevices,
+                      agentName: selected.displayName || selected.handle,
+                      onListed: setDevicesListed,
+                      onPicked: setDevicePicked,
+                      onRunDevice: setRunDevice,
+                      onMakeBase: assignTo,
+                      onUnassign: unassign,
+                      flash: devicesListed && assignmentFlash,
                     } : undefined}
                   />
                 )}
@@ -2771,17 +2863,18 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 </FieldGroup>
                 );
                 // 만들기와 상세 모두 모델 → AI 연결 차례다(에이전트 설정 시안 8판). 기기는 그 아래에 이어진다.
-                return <>{modelGroup}{linesGroup}</>;
+                return <>{(!selected || !lineModels) && modelGroup}{linesGroup}</>;
               })()}
 
               {selected && (isAdmin || isOwner) && (<>
               {(providerLane.lane || providerLane.pending) && <ModelConnectionStatus lane={providerLane} harness={selected.harness} onRestart={() => void restartRunner()} />}
-              {/* 스펙 2026-09-20 §3: **어디서 돌리나.** 앱은 러너를 띄우지 않는다 — 이 고르개가
+              {/* **어디서 돌리나.** 앱은 러너를 띄우지 않는다 — 이 고르개가
                   서버에 배정을 쓰면 그 오퍼레이터가 러너를 띄운다. 러너 실행·중지 절 바로 뒤에
                   두는 이유: 그 절의 '실행'이 실제로 무엇을 켜는지가 이 배정으로 정해진다. */}
               {selected && (isAdmin || isOwner) && (
-                <div data-testid="agent-assignment-section" data-flash={assignmentFlash || undefined}
-                  className={`rounded-row border p-3 transition-shadow ${assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
+                <div data-testid="agent-assignment-section" data-flash={(!devicesListed && assignmentFlash) || undefined}
+                  className={devicesListed && !hasOperatorLocalSurface() ? '' : `rounded-row border p-3 transition-shadow ${!devicesListed && assignmentFlash ? 'border-state-active ring-2 ring-state-active' : 'border-border'}`}>
+                  {!devicesListed && (<>
                   <div className="text-meta font-medium text-fg-muted">{t('agents.assignment.heading')}</div>
                   <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-current">
                     {(() => {
@@ -2794,7 +2887,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         : t('agents.assignment.current', { name });
                     })()}
                   </p>
-                  {/* 오퍼레이터가 배정을 거절한 사유(스펙 §7·§6). 서버 메모리의 사실이라 러너가 뜨면 사라진다 —
+                  {otherDevices.length > 0 && (
+                    <p className="mt-1 max-w-[68ch] text-meta text-fg-subtle" data-testid="agent-assignment-also">
+                      {t('agents.assignment.alsoOn', { devices: otherDevices.join(' · ') })}
+                    </p>
+                  )}
+                  {/* 오퍼레이터가 배정을 거절한 사유(자격증명 범위·MCP 정의 부재 등). 서버 메모리의 사실이라 러너가 뜨면 사라진다 —
                       이것이 없으면 사람은 "배정했는데 왜 안 뜨나"를 오퍼레이터 로그에서 찾아야 한다. */}
                   {selected.runnerRefusal && (
                     <p className="mt-1 text-meta text-warning" data-testid="agent-assignment-refused">
@@ -2819,36 +2917,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         onChange={(e) => {
                           const operatorId = e.target.value;
                           if (!operatorId || operatorId === selected.assignment?.operatorId) return;
-                          setError(null);
-                          setAssigning(true);
-                          // controller 는 **여기서 한 번** 잡는다 — 응답을 기다리는 사이 커뮤니티를 바꾸면
-                          // 늦게 다시 부른 `getController()` 는 다른 커뮤니티의 주소를 명령에 찍는다.
-                          const controller = getController();
-                          const baseUrl = controller.api?.baseUrl ?? null;
-                          const agentId = selected.id;
-                          void controller.assignAgent(agentId, operatorId)
-                            .then((assignment) => {
-                              // 응답의 배정을 **그대로** 앉힌다 — 목록을 다시 읽지 않아도 방금 고른
-                              // 것이 화면에 선다(`requestStop` 과 같은 규율).
-                              const updated = { ...selected, assignment };
-                              setSelected(updated);
-                              setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                            })
-                            .catch((err: unknown) => {
-                              if (err instanceof ApiError && err.code === 'not_capable') {
-                                // 앱이 없는 기기(리눅스 서버 등)는 로컬 목록을 CLI 로만 채운다 — 그대로 칠 수 있는
-                                // 명령을 문장 아래 칸에 따로 보인다. 주소를 모르면 칸을 뺀다: 자리표시 글자(`<url>`)가
-                                // 든 명령은 붙여 넣는 순간 셸이 리다이렉트로 읽는다.
-                                const text = t('agents.assignment.notCapable');
-                                setError(text);
-                                setErrorCommand(baseUrl
-                                  ? { forError: text, command: t('agents.assignment.notCapableCmd', { id: agentId, baseUrl }) }
-                                  : null);
-                                return;
-                              }
-                              setError(t('agents.assignment.failed', { reason: errorText(err, t) }));
-                            })
-                            .finally(() => setAssigning(false));
+                          void assignTo(operatorId);
                         }}
                       >
                         <option value="">{t('agents.assignment.pick')}</option>
@@ -2863,30 +2932,34 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                         <button
                           className="rounded-row border border-border px-2 py-1 text-meta font-medium text-fg hover:bg-surface-sunken disabled:opacity-50"
                           disabled={assigning || busy}
-                          onClick={() => {
-                            setError(null);
-                            setAssigning(true);
-                            void getController().unassignAgent(selected.id)
-                              .then(() => {
-                                const updated = { ...selected, assignment: null };
-                                setSelected(updated);
-                                setAgents((prev) => prev.map((x) => (x.id === updated.id ? withHarnessSet(x, updated) : x)));
-                              })
-                              .catch((err: unknown) => setError(
-                                t('agents.assignment.failed', { reason: errorText(err, t) }),
-                              ))
-                              .finally(() => setAssigning(false));
-                          }}
+                          onClick={() => setClearingBase({ agentId: selected.id, error: null })}
                         >
-                          {t('agents.assignment.unassign')}
+                          {t('agents.devices.clearBase')}
                         </button>
                       )}
                     </div>
                   )}
+                  {/* 이 고르개는 더한 기기 목록을 못 읽을 때 선다 — 없다고 단정하지 않고 늘 묻는다(서버가 더한 기기도 함께 지운다). */}
+                  {clearingBase?.agentId === selected.id && (
+                    <ConfirmDialog
+                      title={t('agents.devices.clearBaseTitle')}
+                      detail={t('agents.devices.clearBaseDetailUnknown')}
+                      detailKind="note"
+                      confirmLabel={t('agents.devices.clearBase')}
+                      cancelLabel={t('agents.devices.addCancel')}
+                      danger
+                      busy={assigning}
+                      error={clearingBase.error}
+                      onConfirm={() => void unassign().then((failed) =>
+                        setClearingBase((prev) => (prev?.agentId === selected.id ? (failed ? { ...prev, error: failed } : null) : prev)))}
+                      onCancel={() => setClearingBase(null)}
+                    />
+                  )}
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
+                  </>)}
                   {/* 「추가로 돌릴 기기」(MO6)는 실행 탭의 실행 줄 목록 안으로 옮겼다(RT6) — 기기를 더할 때 그 기기에서 쓸 줄을 함께 고른다. */}
-                  {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
-                  <LocalOperatorRow agentId={selected.id} disabled={busy} />
+                  {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정. */}
+                  <LocalOperatorRow agentId={selected.id} disabled={busy} listed={devicesListed} />
                 </div>
               )}
 
@@ -2918,6 +2991,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       ))}
                     </select>
                     <span className="text-meta text-fg-subtle">{t('agents.permissions.ownerNote')}</span>
+                    {role.state.kind === 'ready' && role.state.answer.role && <span data-testid="role-owner-closes" className="text-meta text-fg-muted">! {t('role.ownerCloses')}</span>}
                   </label>
                 )}
                 {!isAdmin && (
@@ -2929,7 +3003,13 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 )}
                 </FieldGroup>
               )}
-              {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
+              </>);
+              // 역할은 책임자가 바뀌면 닫힌다 — 그래서 책임자 바로 아래다.
+              const duty = selected && role.state.kind !== 'off' && role.state.kind !== 'checking' && (
+                <RoleSection key={selected.id} agent={selected} state={role.state} reload={role.reload} onAnswer={role.take} onDirty={setRoleDirty} disabled={busy} />
+              );
+              const use = (<>
+              {/* 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
                   personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
               {selected && (isAdmin || isOwner) && (() => {
                 const scope = (part?: 'agents') => (
@@ -2947,10 +3027,10 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   />
                 );
                 // 「사용 허용」을 모르거나 꺼 둔 서버, 아직 모르는 동안에는 옛 절 그대로다.
-                const use = useGrants.state;
-                if (use.kind === 'off' || (use.kind === 'checking' && !use.known)) return scope();
+                const list = useGrants.state;
+                if (list.kind === 'off' || (list.kind === 'checking' && !list.known)) return scope();
                 return (
-                  <UseGrantsSection key={selected.id} agent={selected} state={use} reload={useGrants.reload} disabled={busy}>
+                  <UseGrantsSection key={selected.id} agent={selected} state={list} reload={useGrants.reload} disabled={busy}>
                     {scope('agents')}
                   </UseGrantsSection>
                 );
@@ -2959,11 +3039,12 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
               // 「사용 허용」은 칸이 여섯이라 두 칸 위에 전체 폭으로 선다. 옛 절은 그대로 주 칸 첫머리다.
               const full = useGrants.state.kind !== 'off' && !(useGrants.state.kind === 'checking' && !useGrants.state.known);
               return (<>
-              {full && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}</div>}
+              {(full || duty) && <div data-testid="agent-permissions-full" className="flex min-w-0 flex-col gap-4">{who}{duty}{full && use}</div>}
               <SettingsColumns
                 testId="agent-permissions-columns"
                 main={<>
-              {!full && who}
+              {!full && !duty && who}
+              {!full && use}
               {draft !== null && (
                 <FieldGroup title={t('agents.permissions.title')} note={t('agents.permissions.note')}>
                 {/* #253 의 표에서 `mentionPermission` 은 **admin 전용**이다. 소유자에게는 비활성
@@ -3635,14 +3716,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
       )}
       {leaving && (
         <ConfirmDialog
-          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal) }) : t('settings.leaveDraftTitle')}
+          title={selected !== null ? t('agents.detail.leaveTitle', { n: String(pendingTotal + (roleDirty ? 1 : 0)) }) : t('settings.leaveDraftTitle')}
           detail={t('agents.detail.leaveNote')}
           detailKind="note"
           confirmLabel={t('agents.detail.leaveDiscard')}
           cancelLabel={t('agents.detail.leaveStay')}
           danger
           busy={busy}
-          extraLabel={selected !== null ? t('agents.detail.leaveSave') : undefined}
+          // 역할은 여기서 저장하지 않는다 — 쓰던 역할이 있으면 「저장하고 나가기」를 두지 않는다.
+          extraLabel={selected !== null && !roleDirty ? t('agents.detail.leaveSave') : undefined}
           // 저장하고 나간다(designer n2). 하나라도 못 저장하면 떠나지 않는다 — 실패를 말할 자리(바)가
           // 이 화면에 있다.
           onExtra={() => {

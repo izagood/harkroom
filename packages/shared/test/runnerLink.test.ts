@@ -1,6 +1,6 @@
-// 러너 ↔ 오퍼레이터 링크(스펙 2026-09-20 §5 PTY 행)의 **말**. 러너는 옛 릴레이 프레임
+// 러너 ↔ 오퍼레이터 링크의 **말**. 러너는 옛 릴레이 프레임
 // (`RelayRunnerFrame`/`RelayServerFrame`)을 그대로 쓰고, 오퍼레이터가 `runnerId` 를 붙여
-// 서버 채널에 싣는다 — 러너는 서버를 모르고(§5), 다중화는 오퍼레이터의 일이다. 여기서 재는
+// 서버 채널에 싣는다 — 러너는 서버를 모르고, 다중화는 오퍼레이터의 일이다. 여기서 재는
 // 것은 그 감싸기·풀기가 **정보를 잃지 않고 왕복하는가**와, 첫 줄 hello 의 모양이다.
 import { describe, it, expect } from 'vitest';
 import type { RelayRunnerFrame, RelayServerFrame } from '../src/index.js';

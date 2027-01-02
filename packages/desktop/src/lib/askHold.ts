@@ -9,7 +9,7 @@ import type { MessageRow } from '@harkroom/shared';
 export function askHoldable(message: Pick<MessageRow, 'meta'>, to: { kind: string }): boolean {
   if (to.kind !== 'human') return false;
   const meta = message.meta ?? {};
-  return !['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop', 'loopStall', 'stuckCard'].some((k) => meta[k] !== undefined);
+  return !['permissionRequest', 'permissionMirror', 'mergeDenial', 'chainBackstop', 'loopStall', 'stuckCard', 'deviceWaitCard'].some((k) => meta[k] !== undefined);
 }
 
 /** 보류가 거절된 까닭 — 줄 아래 한 줄로 말한다. `network` 만 빨강이다(다시 누르면 된다). */

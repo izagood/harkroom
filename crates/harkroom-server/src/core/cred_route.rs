@@ -14,6 +14,7 @@ use super::cred_limit::Limit;
 use super::cred_line::{LINE_KEY_PREFIX, plain_label};
 use super::cred_tier::{Miss, Pref, PrefOut, Tier, TierRow};
 use super::lease_pick::Turn;
+use super::run_pick::Kind;
 
 /// 줄 meta 의 종류.
 pub const LINE_KIND: &str = "cred.route";
@@ -29,6 +30,11 @@ pub struct Now {
     pub out: PrefOut,
     /// 첫 단계의 첫 줄에 살아 있는 한도 표지(⤵ 까닭).
     pub lead_limit: Option<Limit>,
+    /// 비켜 간 줄이 쓸 수 없는 모델 — 선호한 줄의 것([`Miss::Model`]), 아니면 첫 단계의 첫 안 맞는 줄의 것.
+    /// 빈 글자면 모델을 아직 고르지 않은 줄이다([`super::model_pair::From::Missing`]).
+    pub model: Option<String>,
+    /// 선호 종류의 줄 id 들 — 앞 임대가 그 종류로 돌았는지 본다.
+    pub of_kind: Vec<String>,
 }
 
 /// 바로 앞 임대.
@@ -47,6 +53,8 @@ pub enum Route {
         pref: Pref,
         to: String,
         harness: String,
+        /// [`Miss::Model`] 일 때 그 모델.
+        model: Option<String>,
     },
     PrefBack {
         to: String,
@@ -57,10 +65,26 @@ pub enum Route {
         to_tier: i16,
         to: String,
         reason: Limit,
+        /// 있으면 까닭은 한도가 아니라 모델이다.
+        model: Option<String>,
     },
     Up {
         to_tier: i16,
         to: String,
+    },
+    /// 턴에 지정한 줄(`from`)을 못 써서 다른 줄로 돈다. 지정은 한 번이라 앞 임대와 견주지 않고 늘 적는다.
+    TurnMiss {
+        miss: Miss,
+        from: Option<String>,
+        to: String,
+        model: Option<String>,
+    },
+    /// 선호 종류를 못 써서 다른 줄로 돈다.
+    KindMiss {
+        miss: Miss,
+        kind: Kind,
+        to: String,
+        model: Option<String>,
     },
 }
 
@@ -71,7 +95,14 @@ impl Route {
             Route::PrefBack { .. } => "pref_back",
             Route::Down { .. } => "tier_down",
             Route::Up { .. } => "tier_up",
+            Route::TurnMiss { .. } => "turn_miss",
+            Route::KindMiss { .. } => "kind_miss",
         }
+    }
+
+    /// 턴이 일을 시작하기 전에 서야 하는 줄인가 — 지정한 연결·선호 종류를 비켜 갔다.
+    pub fn before_start(&self) -> bool {
+        matches!(self, Route::TurnMiss { .. } | Route::KindMiss { .. })
     }
 }
 
@@ -86,7 +117,16 @@ pub fn now_of(rows: &[TierRow], tier: &Tier, pref: &Pref, out: PrefOut) -> Optio
     else {
         return None;
     };
-    let first_tier = rows.iter().map(|r| r.tier).min()?;
+    // 선호 종류로 골랐으면 그 종류의 줄만 놓고 단계를 센다 — 비켜 간 것이 아니라 보지 않은 단계다.
+    let seen = |r: &&TierRow| out != PrefOut::KindHit || Kind::of(r) == pref.kind;
+    let first_tier = rows.iter().filter(seen).map(|r| r.tier).min()?;
+    let by_pref = out == PrefOut::Miss(Miss::Model);
+    let turn = pref.turn.as_ref().and_then(|t| t.credential_id.as_ref());
+    let passed = |r: &&TierRow| match out {
+        PrefOut::TurnMiss(_) => r.row.id.as_ref() == turn,
+        PrefOut::KindMiss(_) => Kind::of(r) == pref.kind,
+        _ => seen(r) && passed_tier(r, by_pref, pref, first_tier),
+    };
     Some(Now {
         cred: chosen.id()?.to_owned(),
         harness: harness.clone(),
@@ -96,9 +136,27 @@ pub fn now_of(rows: &[TierRow], tier: &Tier, pref: &Pref, out: PrefOut) -> Optio
         out,
         lead_limit: rows
             .iter()
+            .filter(seen)
             .filter(|r| r.tier == first_tier)
             .find_map(|r| r.limited_here),
+        model: rows
+            .iter()
+            .filter(passed)
+            .find_map(|r| r.misfit.as_ref().map(|m| m.model.clone())),
+        of_kind: rows
+            .iter()
+            .filter(|r| pref.kind.is_some() && Kind::of(r) == pref.kind)
+            .filter_map(|r| r.row.id.clone())
+            .collect(),
     })
+}
+
+fn passed_tier(r: &TierRow, by_pref: bool, pref: &Pref, first_tier: i16) -> bool {
+    match (by_pref, &pref.credential_id, &pref.harness) {
+        (true, Some(id), _) => r.row.id.as_ref() == Some(id),
+        (true, None, Some(h)) => r.row.harness == *h,
+        _ => r.tier == first_tier,
+    }
 }
 
 fn on_pref(p: &Prev, pref: &Pref) -> bool {
@@ -109,6 +167,10 @@ fn on_pref(p: &Prev, pref: &Pref) -> bool {
             .harness
             .as_deref()
             .is_none_or(|h| p.harness.as_deref() == Some(h))
+}
+
+fn on_kind(p: &Prev, now: &Now) -> bool {
+    p.cred.as_ref().is_some_and(|c| now.of_kind.contains(c))
 }
 
 /// 바뀔 때만 줄(순수, D6·D9).
@@ -128,8 +190,31 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
                 pref: now.pref.clone(),
                 to: now.cred.clone(),
                 harness: now.harness.clone(),
+                model: now.model.clone().filter(|_| miss == Miss::Model),
             })
         }
+        PrefOut::TurnHit => None,
+        PrefOut::TurnMiss(miss) => Some(Route::TurnMiss {
+            miss,
+            from: now.pref.turn.as_ref().and_then(|t| t.credential_id.clone()),
+            to: now.cred.clone(),
+            model: now.model.clone().filter(|_| miss == Miss::Model),
+        }),
+        PrefOut::KindMiss(miss) => {
+            let kind = now.pref.kind?;
+            let changed = prev
+                .is_none_or(|p| on_kind(p, now) || p.cred.as_deref() != Some(now.cred.as_str()));
+            changed.then(|| Route::KindMiss {
+                miss,
+                kind,
+                to: now.cred.clone(),
+                model: now.model.clone().filter(|_| miss == Miss::Model),
+            })
+        }
+        PrefOut::KindHit if prev.is_some_and(|p| !on_kind(p, now)) => Some(Route::PrefBack {
+            to: now.cred.clone(),
+            harness: now.harness.clone(),
+        }),
         PrefOut::Hit if prev.is_some_and(|p| !on_pref(p, &now.pref)) => Some(Route::PrefBack {
             to: now.cred.clone(),
             harness: now.harness.clone(),
@@ -137,7 +222,7 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
         // 자격 선호로 고른 줄은 단계를 건너뛴 것이라 넘김이 아니다. 하네스 선호는 `T*` 안에서만 고르므로(security ①)
         // 그 단계가 뒤 단계면 단계 넘어감·돌아옴 줄은 선호가 없을 때와 같다.
         PrefOut::Hit if now.pref.credential_id.is_some() => None,
-        PrefOut::Hit | PrefOut::Unset => {
+        PrefOut::Hit | PrefOut::Unset | PrefOut::KindHit => {
             let prev_tier = prev.and_then(|p| p.tier);
             if now.tier > now.first_tier && prev_tier != Some(now.tier) {
                 Some(Route::Down {
@@ -145,6 +230,8 @@ pub fn route_of(now: &Now, prev: Option<&Prev>) -> Option<Route> {
                     to_tier: now.tier,
                     to: now.cred.clone(),
                     reason: now.lead_limit.unwrap_or(Limit::Quota),
+                    // 첫 단계에 한도에 걸린 줄이 있으면 전처럼 한도를 적는다.
+                    model: now.model.clone().filter(|_| now.lead_limit.is_none()),
                 })
             } else if now.tier == now.first_tier && prev_tier.is_some_and(|t| t > now.first_tier) {
                 Some(Route::Up {
@@ -197,12 +284,47 @@ pub fn line_key(lease_id: &str, route: &Route) -> String {
 
 fn miss_why(m: Miss) -> &'static str {
     match m {
+        Miss::Model => "선호한 연결이 고른 모델을 쓸 수 없음",
         Miss::NotListed => "선호한 연결이 목록에 없음",
         Miss::NoHarness => "선호한 AI 도구를 쓸 수 없음",
         Miss::Limited => "선호한 연결이 한도 소진·로그인 끊김",
         Miss::NotHere => "이 기기에서 쓸 수 없음",
         Miss::Busy => "선호한 연결이 바쁨",
     }
+}
+
+/// 턴 지정·선호 종류를 비켜 간 까닭. 빈 모델은 아직 고르지 않은 것이다.
+fn passed_why(m: Miss, model: Option<&str>) -> String {
+    match model.map(plain_label).as_deref() {
+        Some("") => "쓸 모델을 아직 고르지 않음".to_owned(),
+        Some(m) => format!("{m} 모델을 쓸 수 없음"),
+        None => super::run_pick::why(m).to_owned(),
+    }
+}
+
+fn put_model(detail: &mut serde_json::Value, model: Option<&str>) {
+    if let Some(m) = model.map(plain_label).filter(|m| !m.is_empty()) {
+        detail["model"] = serde_json::json!(m);
+    }
+}
+
+/// 구독과 API 키 사이를 넘었으면 (앞, 뒤) 종류(순수). 한쪽을 모르면(지워진 연결) `None`.
+fn crossed(from: Option<Kind>, to_line: &str) -> Option<(Kind, Kind)> {
+    let to = Kind::of_line(Some(to_line))?;
+    from.filter(|f| *f != to).map(|f| (f, to))
+}
+
+/// 종류를 넘었다는 말 — 본문 끝에 붙인다. 앱이 제 언어로 그릴 재료는 `crossed` 칸이다.
+fn put_crossed(detail: &mut serde_json::Value, crossed: Option<(Kind, Kind)>) -> String {
+    let Some((from, to)) = crossed else {
+        return String::new();
+    };
+    detail["crossed"] = serde_json::json!({ "from": from.tag(), "to": to.tag() });
+    match to {
+        Kind::ApiKey => " · 구독에서 API 키로 넘어감",
+        Kind::Subscription => " · API 키에서 구독으로 넘어감",
+    }
+    .to_owned()
 }
 
 /// 줄의 본문과 meta(순수). `name` 은 자격 줄 id → (이름, 종류).
@@ -221,6 +343,7 @@ pub fn route_line(
             pref,
             to,
             harness,
+            model,
         } => {
             let (to_name, to_kind) = label(to)?;
             let pref_name = pref
@@ -233,13 +356,20 @@ pub fn route_line(
                 Some(n) if pref.harness.is_none() || *n != to_name => n.as_str(),
                 _ => "고른 모델",
             };
+            let model = model.as_deref().map(plain_label);
+            let why = match model.as_deref() {
+                Some("") => "선호한 연결의 모델을 아직 고르지 않음".to_owned(),
+                Some(m) => format!("선호한 연결은 {m} 모델을 쓸 수 없음"),
+                None => miss_why(*miss).to_owned(),
+            };
+            let mut detail = json!({ "miss": miss.tag(), "pref": { "name": pref_name, "harness": pref.harness },
+                        "to": { "name": to_name, "kind": to_kind, "harness": harness } });
+            if let Some(m) = model.filter(|m| !m.is_empty()) {
+                detail["model"] = json!(m);
+            }
             (
-                format!(
-                    "↪ {who}: 선호({pref_txt}) 대신 「{to_name}」(으)로 돎 — 까닭: {}",
-                    miss_why(*miss)
-                ),
-                json!({ "miss": miss.tag(), "pref": { "name": pref_name, "harness": pref.harness },
-                        "to": { "name": to_name, "kind": to_kind, "harness": harness } }),
+                format!("↪ {who}: 선호({pref_txt}) 대신 「{to_name}」(으)로 돎 — 까닭: {why}"),
+                detail,
                 "system.credRoute.prefMiss",
             )
         }
@@ -256,18 +386,38 @@ pub fn route_line(
             to_tier,
             to,
             reason,
+            model,
         } => {
             let (to_name, to_kind) = label(to)?;
-            let why = match reason {
-                Limit::Quota => "사용 한도 소진·로그인 끊김",
-                Limit::KeyCap => "키 예산 상한 도달",
+            let model = model.as_deref().map(plain_label);
+            let why = match (model.as_deref(), reason) {
+                (Some(""), _) => format!(
+                    "{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)"
+                ),
+                // 그 단계에 다른 까닭으로 못 쓰는 줄이 섞여 있어도 맞는 말이어야 한다 — 「모두」라고 하지 않는다.
+                (Some(m), _) => {
+                    format!("{from_tier}단계에 지금 {m} 모델로 돌 수 있는 연결이 없음")
+                }
+                (None, Limit::Quota) => {
+                    format!(
+                        "{from_tier}단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)"
+                    )
+                }
+                (None, Limit::Unreachable) => {
+                    format!("{from_tier}단계에 지금 쓸 수 있는 연결이 없음(모델 서버에 닿지 못함)")
+                }
             };
+            let tag = model.as_ref().map_or(reason.tag(), |_| Miss::Model.tag());
+            let mut detail = json!({ "fromTier": from_tier, "toTier": to_tier, "reason": tag,
+                        "to": { "name": to_name, "kind": to_kind } });
+            if let Some(m) = model.filter(|m| !m.is_empty()) {
+                detail["model"] = json!(m);
+            }
             (
                 format!(
-                    "⤵ {who}: {from_tier}단계 대신 {to_tier}단계 · 「{to_name}」(으)로 돎 — 까닭: {from_tier}단계 모두 {why}"
+                    "⤵ {who}: {from_tier}단계 대신 {to_tier}단계 · 「{to_name}」(으)로 돎 — 까닭: {why}"
                 ),
-                json!({ "fromTier": from_tier, "toTier": to_tier, "reason": reason.tag(),
-                        "to": { "name": to_name, "kind": to_kind } }),
+                detail,
                 "system.credRoute.tierDown",
             )
         }
@@ -277,6 +427,51 @@ pub fn route_line(
                 format!("⤴ {who}: 다시 {to_tier}단계 · 「{to_name}」(으)로 돌아옴"),
                 json!({ "toTier": to_tier, "to": { "name": to_name, "kind": to_kind } }),
                 "system.credRoute.tierUp",
+            )
+        }
+        Route::TurnMiss {
+            miss,
+            from,
+            to,
+            model,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let (from_name, from_kind) = from.as_deref().and_then(label).unzip();
+            let why = passed_why(*miss, model.as_deref());
+            let mut detail = json!({ "miss": miss.tag(), "from": { "name": from_name },
+                        "to": { "name": to_name, "kind": to_kind } });
+            put_model(&mut detail, model.as_deref());
+            let from_kind = Kind::of_line(from_kind.as_deref());
+            let over = put_crossed(&mut detail, crossed(from_kind, &to_kind));
+            let from_txt =
+                from_name.map_or_else(|| "지정한 연결".to_owned(), |n| format!("「{n}」"));
+            (
+                format!(
+                    "↪ {who}: 이 턴에 지정한 {from_txt} 대신 「{to_name}」(으)로 돎 — 까닭: {why}{over}"
+                ),
+                detail,
+                "system.credRoute.turnMiss",
+            )
+        }
+        Route::KindMiss {
+            miss,
+            kind,
+            to,
+            model,
+        } => {
+            let (to_name, to_kind) = label(to)?;
+            let why = passed_why(*miss, model.as_deref());
+            let mut detail = json!({ "miss": miss.tag(), "prefKind": kind.tag(),
+                        "to": { "name": to_name, "kind": to_kind } });
+            put_model(&mut detail, model.as_deref());
+            let over = put_crossed(&mut detail, crossed(Some(*kind), &to_kind));
+            (
+                format!(
+                    "↪ {who}: 선호하는 {} 대신 「{to_name}」(으)로 돎 — 까닭: {why}{over}",
+                    kind.label()
+                ),
+                detail,
+                "system.credRoute.kindMiss",
             )
         }
     };
@@ -331,6 +526,11 @@ pub async fn announce_on(
         Route::PrefBack { to, .. } | Route::Down { to, .. } | Route::Up { to, .. } => {
             ids.push(to.clone())
         }
+        Route::TurnMiss { from, to, .. } => {
+            ids.push(to.clone());
+            ids.extend(from.clone());
+        }
+        Route::KindMiss { to, .. } => ids.push(to.clone()),
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as(NAMES_SQL)
         .bind(&ids)
@@ -396,8 +596,91 @@ mod tests {
             pref,
             out,
             lead_limit: Some(Limit::Quota),
+            model: None,
+            of_kind: Vec::new(),
         }
     }
+    #[test]
+    fn a_missed_turn_pick_is_told_every_time_and_a_missed_kind_once() {
+        let p = Pref {
+            turn: Some(crate::core::run_pick::TurnPick {
+                credential_id: Some("a".into()),
+                required: false,
+                by_owner: false,
+            }),
+            ..Pref::default()
+        };
+        let n = now(PrefOut::TurnMiss(Miss::Limited), 1, p);
+        for before in [None, Some(prev("a", 1)), Some(prev("b", 1))] {
+            let r = route_of(&n, before.as_ref()).expect("told");
+            assert_eq!(r.tag(), "turn_miss");
+        }
+        let kind = Pref {
+            kind: Some(Kind::ApiKey),
+            ..Pref::default()
+        };
+        let mut n = now(PrefOut::KindMiss(Miss::Limited), 1, kind.clone());
+        n.of_kind = vec!["k".into()];
+        let tag = |p: Option<Prev>, n: &Now| route_of(n, p.as_ref()).map(|r| r.tag());
+        assert_eq!(tag(None, &n), Some("kind_miss"));
+        assert_eq!(tag(Some(prev("k", 1)), &n), Some("kind_miss"));
+        assert_eq!(tag(Some(prev("b", 1)), &n), None, "바뀔 때만");
+        let mut back = now(PrefOut::KindHit, 1, kind);
+        back.cred = "k".into();
+        back.of_kind = vec!["k".into()];
+        assert_eq!(tag(Some(prev("b", 1)), &back), Some("pref_back"));
+        assert_eq!(tag(Some(prev("k", 1)), &back), None);
+    }
+
+    #[test]
+    fn a_missed_pick_says_when_it_crossed_between_subscription_and_key() {
+        let name = |id: &str| match id {
+            "sub" | "sub2" => Some((id.to_owned(), "pool".to_owned())),
+            "key" => Some((id.to_owned(), "key".to_owned())),
+            _ => None,
+        };
+        let turn = |from: &str, to: &str| {
+            let r = Route::TurnMiss {
+                miss: Miss::Limited,
+                from: Some(from.into()),
+                to: to.into(),
+                model: None,
+            };
+            assert!(r.before_start());
+            route_line("a", "bot", &r, &name).unwrap()
+        };
+        let (body, meta) = turn("sub", "key");
+        assert!(body.ends_with(" · 구독에서 API 키로 넘어감"), "{body}");
+        assert_eq!(
+            meta["credRoute"]["crossed"],
+            serde_json::json!({ "from": "subscription", "to": "api_key" })
+        );
+        assert!(
+            turn("key", "sub")
+                .0
+                .ends_with(" · API 키에서 구독으로 넘어감")
+        );
+        // 같은 종류이거나 지정한 연결이 지워져 종류를 모르면 적지 않는다.
+        for from in ["sub2", "gone"] {
+            let (body, meta) = turn(from, "sub");
+            assert!(!body.contains("넘어감"), "{body}");
+            assert!(meta["credRoute"].get("crossed").is_none());
+        }
+        let r = Route::KindMiss {
+            miss: Miss::NotListed,
+            kind: Kind::ApiKey,
+            to: "sub".into(),
+            model: None,
+        };
+        assert!(r.before_start());
+        assert!(
+            route_line("a", "bot", &r, &name)
+                .unwrap()
+                .0
+                .ends_with(" · API 키에서 구독으로 넘어감")
+        );
+    }
+
     fn prev(cred: &str, tier: i16) -> Prev {
         Prev {
             cred: Some(cred.into()),
@@ -409,6 +692,7 @@ mod tests {
         Pref {
             credential_id: Some("a".into()),
             harness: None,
+            ..Pref::default()
         }
     }
 
@@ -455,6 +739,7 @@ mod tests {
         let h = Pref {
             credential_id: None,
             harness: Some("claude-code".into()),
+            ..Pref::default()
         };
         let mut down = now(PrefOut::Hit, 2, h.clone());
         down.cred = "b".into();
@@ -505,9 +790,11 @@ mod tests {
             pref: Pref {
                 credential_id: Some("a".into()),
                 harness: Some("codex".into()),
+                ..Pref::default()
             },
             to: "b".into(),
             harness: "claude-code".into(),
+            model: None,
         };
         let (body, meta) = route_line("agent-1", "bot", &r, &name).unwrap();
         assert_eq!(
@@ -521,9 +808,11 @@ mod tests {
                 pref: Pref {
                     credential_id: id,
                     harness: Some("codex".into()),
+                    ..Pref::default()
                 },
                 to: "b".into(),
                 harness: "claude-code".into(),
+                model: None,
             };
             assert_eq!(
                 route_line("agent-1", "bot", &r, &name).unwrap().0,
@@ -538,11 +827,56 @@ mod tests {
             to_tier: 2,
             to: "b".into(),
             reason: Limit::Quota,
+            model: None,
         };
         assert_eq!(
             route_line("agent-1", "bot", &d, &name).unwrap().0,
-            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계 모두 사용 한도 소진·로그인 끊김"
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(사용 한도 소진·로그인 끊김)"
         );
+        // 모델이 안 맞아 비켜 갔으면 한도가 아니라 모델을 적는다.
+        let m = Route::Down {
+            from_tier: 1,
+            to_tier: 2,
+            to: "b".into(),
+            reason: Limit::Quota,
+            model: Some("glm-4.6".into()),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
+        assert_eq!(
+            body,
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 glm-4.6 모델로 돌 수 있는 연결이 없음"
+        );
+        assert_eq!(meta["credRoute"]["reason"], "model");
+        assert_eq!(meta["credRoute"]["model"], "glm-4.6");
+        // 모델을 고르지 않은 연결을 비켜 갔으면 빈 모델 이름을 적지 않는다.
+        let m = Route::Down {
+            from_tier: 1,
+            to_tier: 2,
+            to: "b".into(),
+            reason: Limit::Quota,
+            model: Some(String::new()),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
+        assert_eq!(
+            body,
+            "⤵ bot: 1단계 대신 2단계 · 「api key」(으)로 돎 — 까닭: 1단계에 지금 쓸 수 있는 연결이 없음(모델을 고르지 않은 연결이 있음)"
+        );
+        assert_eq!(meta["credRoute"]["reason"], "model");
+        assert!(meta["credRoute"].get("model").is_none());
+        let m = Route::PrefMiss {
+            miss: Miss::Model,
+            pref: pref_a(),
+            to: "b".into(),
+            harness: "claude-code".into(),
+            model: Some(String::new()),
+        };
+        let (body, meta) = route_line("agent-1", "bot", &m, &name).unwrap();
+        assert_eq!(
+            body,
+            "↪ bot: 선호(내 ＠풀) 대신 「api key」(으)로 돎 — 까닭: 선호한 연결의 모델을 아직 고르지 않음"
+        );
+        assert_eq!(meta["credRoute"]["miss"], "model");
+        assert!(meta["credRoute"].get("model").is_none());
         let gone = Route::Up {
             to_tier: 1,
             to: "zzz".into(),

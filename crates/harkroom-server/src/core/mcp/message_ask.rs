@@ -604,6 +604,33 @@ async fn neutral_mirror(read: &PgPool, root: &str, channel: &str) -> Option<Neut
     )
 }
 
+/// 같은 요청이 다른 스레드의 카드에서 기다릴 때 이 스레드에 세우는 거울의 (본문, meta) — `message.ask` 의 권한 거울과 같은 꼴에
+/// `permissionMirror.sameRequest`(와 청한 것 `target`)를 더하고, 본문은 상태 한 줄이다([`crate::core::ask_sync::same_request_line`]).
+pub(super) async fn same_request_mirror(
+    read: &PgPool,
+    root: &str,
+    channel: &str,
+    target: &str,
+) -> Option<(String, Map<String, Value>)> {
+    let mut r = neutral_mirror(read, root, channel).await?;
+    let mirror = r.mirror.as_object_mut()?;
+    mirror.insert("sameRequest".into(), Value::Bool(true));
+    mirror.insert("target".into(), Value::from(target));
+    let mut ask = Map::new();
+    ask.insert("to".into(), serde_json::json!({ "kind": "human" }));
+    ask.insert("options".into(), r.options);
+    if let Some(p) = r.prompt {
+        ask.insert("prompt".into(), p);
+    }
+    ask.insert("mirrorOf".into(), Value::from(root));
+    let mut meta = Map::new();
+    meta.insert("kind".into(), Value::from("ask"));
+    meta.insert("ask".into(), Value::Object(ask));
+    meta.insert("permissionMirror".into(), r.mirror);
+    let body = crate::core::ask_sync::same_request_line(root, target, None, None);
+    Some((body, meta))
+}
+
 /// 원본 요청의 위임장(`permissionRequest.mandate.id`). 없으면 `Some(None)`, 꼴이 어긋나면 `None`(→ TS).
 fn mirror_mandate_id(meta: &Value) -> Option<Option<&str>> {
     match meta.get("permissionRequest")?.get("mandate") {

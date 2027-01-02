@@ -74,6 +74,12 @@ pub fn db_assign_check(pool: sqlx::PgPool) -> AssignCheck {
             if !is_uuid(&op) || !is_uuid(&agent) {
                 return Ok(false);
             }
+            if let Some(runs) = super::run_device::gate(&agent, &op)
+                .await
+                .map_err(check_err)?
+            {
+                return Ok(runs);
+            }
             let assigned = sqlx::query_scalar::<_, i32>(
                 "select 1 from agent_assignment s join account a on a.id = s.agent_id and a.disabled_at is null \
                   where s.operator_id = $1::uuid and s.agent_id = $2::uuid",
@@ -216,6 +222,7 @@ type Key = (String, String);
 
 struct Worker {
     epoch: u64,
+    agent: String,
     tx: mpsc::UnboundedSender<Work>,
     /// 일꾼이 아직 꺼내지 않은 프레임 수(ⓕ 상한).
     pending: Arc<std::sync::atomic::AtomicUsize>,
@@ -227,6 +234,17 @@ struct LinkState {
     workers: HashMap<Key, Worker>,
     /// 에이전트별 가장 최근 등록의 「확인 끝남」(TS `settling`).
     settling: HashMap<String, watch::Receiver<bool>>,
+}
+
+static PROCESS_LINK: std::sync::OnceLock<RelayLink> = std::sync::OnceLock::new();
+
+/// 이 프로세스의 배선 — 도는 기기가 바뀐 쪽이 [`RelayLink::cut`] 을 부를 자리다. 처음 것만 남는다.
+pub fn set_process_link(link: RelayLink) {
+    let _ = PROCESS_LINK.set(link);
+}
+
+pub fn process_link() -> Option<RelayLink> {
+    PROCESS_LINK.get().cloned()
 }
 
 /// 배선 손잡이. 라우트가 `settled`·`all_settled` 로 등록이 끝나기를 기다린다.
@@ -368,6 +386,7 @@ impl RelayLink {
                 key.clone(),
                 Worker {
                     epoch,
+                    agent: agent.to_owned(),
                     tx,
                     pending: pending.clone(),
                 },
@@ -390,6 +409,20 @@ impl RelayLink {
             .remove(&(op.to_owned(), runner.to_owned()))
         {
             let _ = w.tx.send(Work::Gone);
+        }
+    }
+
+    /// 이 기기에서 도는 이 에이전트의 러너를 모두 잊는다 — 뒤에 오는 프레임은 버려지고, 다시 알려 오면 배정부터 확인한다.
+    pub fn cut(&self, op: &str, agent: &str) {
+        let runners: Vec<String> = self
+            .lock()
+            .workers
+            .iter()
+            .filter(|((o, _), w)| o == op && w.agent == agent)
+            .map(|((_, r), _)| r.clone())
+            .collect();
+        for r in runners {
+            self.unregister(op, &r);
         }
     }
 
@@ -509,6 +542,10 @@ impl RelayLink {
         }
     }
 
+    pub fn operators(&self) -> &OperatorHub {
+        &self.ops
+    }
+
     pub fn relay(&self) -> &RelayHub {
         &self.relay
     }
@@ -610,6 +647,26 @@ mod tests {
         settle().await;
         assert!(r.link.relay().get_session("s1").is_some());
         assert_eq!(r.seen.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cut_runner_is_forgotten_and_others_stay() {
+        let r = rig(check_with(0, true));
+        started(&r, "r1");
+        announce(&r, "r1");
+        settle().await;
+        let seen = r.seen.load(Ordering::SeqCst);
+        assert!(seen > 0);
+        r.link.cut(OP, "00000000-0000-0000-0000-0000000000b2");
+        settle().await;
+        assert_eq!(r.gone.load(Ordering::SeqCst), 0);
+        r.link.cut(OP, AG);
+        settle().await;
+        assert_eq!(r.gone.load(Ordering::SeqCst), 1);
+        // 끊긴 러너의 프레임은 버린다.
+        announce(&r, "r1");
+        settle().await;
+        assert_eq!(r.seen.load(Ordering::SeqCst), seen);
     }
 
     #[tokio::test]

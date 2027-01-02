@@ -1,5 +1,5 @@
 /**
- * 권한 어휘 — 스펙 `docs/specs/2026-09-20-operator-and-permissions-design.md` §6.
+ * 권한 어휘.
  *
  * 세 층으로 나뉜다: 역할(누가 권한을 줄 수 있나) · capability grant(무엇을 할 수 있나) ·
  * 소유(내가 만든 것은 grant 없이). 판정은 서버 `auth/permissions.ts::can()` 하나가 한다 —
@@ -40,7 +40,7 @@ export const CAPABILITIES = [
 export type Capability = typeof CAPABILITIES[number];
 
 /**
- * member 가 grant 없이 갖는 것. 스펙 §6 확정: `operator.register` 만 — 자기 에이전트를 자기
+ * member 가 grant 없이 갖는 것은 `operator.register` 뿐이다 — 자기 에이전트를 자기
  * 기기에서 돌리는 것은 에이전트를 가진 사람의 기본 행위다. `agent.create` 는 **아니다**
  * (요구 4 "권한 부여 받으면"; 에이전트 하나 = 러너 하나 = 호스트 비용).
  */
@@ -73,7 +73,18 @@ export interface GrantRow {
   principal?: { accountId: string | null };
   /** 보는 사람이 못 보는 채널의 줄 — 서버가 `id`·`expiresAt` 만 싣고 나머지 글자 칸은 빈 문자열로 준다. */
   hidden?: true;
+  /** `tool.allow` 전용: 이 줄이 묶인 저장소와 그 안의 위치. 저장소가 아닌 폴더면 `repo` 가 비고 `repoPath` 가 절대 경로다. 위치가 없는 줄은 둘 다 빈 문자열이고, 옛 서버는 싣지 않는다. */
+  repo?: string;
+  repoPath?: string;
+  /**
+   * 위치로만 본 상태 — 적힌 위치에 묶임 · 위치 제한 없음 · 통하지 않음 · 위치를 따지지 않음. 기한과 시킨 사람은 보지 않으므로
+   * `bound`·`anywhere` 를 「지금 통한다」고 읽지 않는다.
+   */
+  placeState?: 'bound' | 'anywhere' | 'closed' | 'none';
 }
+
+/** 7일 허락이 통하는 저장소와 위치. */
+export interface GrantPlace { repo: string; path: string }
 
 export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type ApiMethod = typeof API_METHODS[number];

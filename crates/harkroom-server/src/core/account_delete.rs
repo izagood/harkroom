@@ -227,6 +227,7 @@ pub async fn delete_human_account(pool: &PgPool, id: &str) -> Result<Outcome, sq
         tx.rollback().await?;
         return Ok(Outcome::OwnsAgents(owned));
     }
+    super::mcp_login_revoke::on_account_deleted(&mut tx, id).await?;
     let handle = super::agent_delete::free_deleted_handle(&mut tx, id).await?;
     sqlx::query(
         "update account \
@@ -364,6 +365,7 @@ pub async fn delete_me(State(st): State<Arc<AccountDeleteState>>, req: Request) 
     // 폐기한 오퍼레이터의 소켓을 끊는다 — 오퍼레이터 소켓은 붙을 때만 인증한다(`DELETE /operators/{id}` 와 같다).
     if !revoked.is_empty() {
         for operator_id in &revoked {
+            super::mcp_login_hand::stop_device(operator_id, "");
             st.op_hub.disconnect(operator_id, 4401, "operator revoked");
         }
         match st.write.acquire().await {

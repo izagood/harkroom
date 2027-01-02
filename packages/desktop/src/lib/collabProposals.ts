@@ -8,7 +8,7 @@ import { sessionNumber } from './sessionEnd';
 import { clean } from './systemText';
 
 /**
- * 「변경 제안」 화면이 볼 것을 서버에 물어 오는 자리(`GET /collab/proposals`, `docs/hub-seat.md` 0단계).
+ * 「변경 제안」 화면이 볼 것을 서버에 물어 오는 자리(`GET /collab/proposals`).
  *
  * `known` 은 물어서 받은 답이고 `unknown` 은 **물었지만 답을 못 받은** 것이다. 둘을 같은 모양으로 그리면
  * 「제안 없음」이 서고, 사람은 아무도 일하지 않는 줄 안다. `checking` 은 첫 답 전이다.

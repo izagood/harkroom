@@ -49,9 +49,25 @@ const OPEN_IN_THREAD: i64 = 3;
 /// 한 에이전트에서 한 사람이 시킨 일로 기다릴 수 있는 카드 — 스레드를 새로 열어도 센다.
 const OPEN_TOTAL: i64 = 10;
 
-/// 이 모듈의 카드 종류인가 — 다른 결정 길은 이 종류를 허락하지 않는다.
+/// 전용 길로만 허락하는 카드 종류인가(이 모듈의 둘·설정 변경·스위치 변경·하네스 통과 기록) — 다른 결정 길은 이 종류를 허락하지 않는다.
 pub fn is_kind(kind: &str) -> bool {
-    matches!(kind, "secret" | "api")
+    matches!(
+        kind,
+        "secret"
+            | "api"
+            | super::setting_card::KIND
+            | super::switch_card::KIND
+            | super::harness_pass::KIND
+    )
+}
+
+/// [`is_kind`] 의 종류를 SQL `in` 목록으로 적은 것 — 종류를 빼거나 고르는 SQL 은 모두 이것을 쓴다.
+/// 둘이 어긋나면 `tests/switch_card.rs` 의 `the_sql_list_matches_is_kind` 가 실패한다.
+#[macro_export]
+macro_rules! owner_card_kinds {
+    () => {
+        "('secret', 'api', 'setting', 'switch', 'harness')"
+    };
 }
 
 /// 글의 meta 가 이 종류의 카드인가.
@@ -222,11 +238,15 @@ pub async fn work_of(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Wo
 }
 
 /// [`work_of`] 의 몸통 — 스위치를 보지 않는다(시험이 직접 부른다).
-pub async fn read_work(pool: &PgPool, agent: &str, lease: &str) -> sqlx::Result<Work> {
+pub async fn read_work(
+    db: impl sqlx::PgExecutor<'_>,
+    agent: &str,
+    lease: &str,
+) -> sqlx::Result<Work> {
     let row: WorkRow = sqlx::query_as(work_sql())
         .bind(lease)
         .bind(agent)
-        .fetch_one(pool)
+        .fetch_one(db)
         .await?;
     let (principal, owner, channel, thread, cause, branch, traced, card, wrote, automation, others) =
         row;

@@ -232,29 +232,35 @@ pub async fn replace_route(
     let Some(value) = value_of(&raw) else {
         return fail(ComboError::Invalid("value"));
     };
-    let seal = |secret_id: &str, version: i32| seal_text(&st.keyring, &value, secret_id, version);
-    match replace(&st.write, &me, &auth, &agent_id, &credential_id, seal).await {
-        Ok(done) => {
-            let ip = crate::writes_settings::ip_of(&parts, &st.trust);
-            crate::write::record_audit(
-                &st.write,
-                crate::write::AuditEntry {
-                    action: "exec.key.replaced",
-                    actor_id: Some(&me.id),
-                    actor_handle: Some(&me.handle),
-                    target: Some(&agent_id),
-                    ip: ip.as_deref(),
-                    detail: serde_json::json!({
-                        "credentialId": credential_id,
-                        "version": done.version,
-                    }),
-                },
-            )
-            .await;
-            json_ok(StatusCode::OK, serde_json::json!({ "id": credential_id }))
+    // 바꾸기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
+    super::agent_disable::detached(async move {
+        let seal =
+            |secret_id: &str, version: i32| seal_text(&st.keyring, &value, secret_id, version);
+        match replace(&st.write, &me, &auth, &agent_id, &credential_id, seal).await {
+            Ok(done) => {
+                let ip = crate::writes_settings::ip_of(&parts, &st.trust);
+                crate::write::record_audit(
+                    &st.write,
+                    crate::write::AuditEntry {
+                        action: "exec.key.replaced",
+                        actor_id: Some(&me.id),
+                        actor_handle: Some(&me.handle),
+                        target: Some(&agent_id),
+                        ip: ip.as_deref(),
+                        detail: serde_json::json!({
+                            "credentialId": credential_id,
+                            "version": done.version,
+                        }),
+                    },
+                )
+                .await;
+                json_ok(StatusCode::OK, serde_json::json!({ "id": credential_id }))
+            }
+            Err(e) => fail(e),
         }
-        Err(e) => fail(e),
-    }
+    })
+    .await
+    .unwrap_or_else(|| fail(ComboError::Db(sqlx::Error::WorkerCrashed)))
 }
 
 pub fn routes(

@@ -25,6 +25,13 @@ async fn the_lease_says_whose_work_it_is() {
         return;
     };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     let human = async |h: &str| {
         one(
@@ -129,6 +136,13 @@ async fn a_local_line_answers_only_the_owners_turn() {
     // SAFETY: 시험마다 프로세스가 따로이고 아직 다른 스레드가 env 를 읽지 않는다.
     unsafe { std::env::set_var("HARKROOM_SECRET_KEYS_DIR", &dir) };
     let pool = PgPool::connect(&url).await.unwrap();
+    // 준비물의 줄은 335 앞부터 있던 줄로 둔다 — 새 줄이면 모델을 골라야 돈다.
+    sqlx::query(
+        "alter table agent_exec_credential disable trigger agent_exec_credential_model_fill",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let p = &pool;
     const HUMAN: &str = "insert into account(handle, display_name, kind, login_id) values ($1, $1, 'human', $1) returning id::text";
     let owner = one(p, HUMAN, &[Some("rl-owner")]).await;
@@ -264,8 +278,8 @@ async fn a_local_line_answers_only_the_owners_turn() {
     .await;
     one(
         p,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid) returning agent_id::text",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, true, 0, 1, $3::uuid, true) returning agent_id::text",
         &[Some(&bot), Some(&line), Some(&owner)],
     )
     .await;
@@ -303,8 +317,8 @@ async fn a_local_line_answers_only_the_owners_turn() {
     .await;
     one(
         p,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, false, 1, 1, $3::uuid) returning agent_id::text",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, false, 1, 1, $3::uuid, true) returning agent_id::text",
         &[Some(&bot), Some(&local), Some(&owner)],
     )
     .await;
@@ -361,8 +375,8 @@ async fn a_local_line_answers_only_the_owners_turn() {
     .await;
     one(
         p,
-        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by) \
-         values ($1::uuid, $2::uuid, false, 2, 1, $3::uuid) returning agent_id::text",
+        "insert into agent_exec_credential(agent_id, credential_id, is_default, position, tier, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, false, 2, 1, $3::uuid, true) returning agent_id::text",
         &[Some(&bot), Some(&key), Some(&owner)],
     )
     .await;

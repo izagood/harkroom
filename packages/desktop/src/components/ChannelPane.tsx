@@ -22,7 +22,7 @@ import { RunnerStatusLine } from './RunnerStatus';
 import { distanceFromBottom, isNearBottom, shouldPrefetchOlder } from '../lib/stickyBottom';
 import { appendedFromHere } from '../lib/ownSends';
 import { isResyncing, noteScrollWrite, watchScrollResync } from '../lib/scrollResync';
-import { anchorShiftedScrollTop, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
+import { anchorShiftedScrollTop, anchoredScrollTop, needsAnchorFix, pickAnchor, type ScrollAnchor } from '../lib/scrollAnchor';
 import { useLocale, useT } from '../i18n/useT';
 import { displayBody } from '../lib/mention';
 import { selectAccountNames, shownHandle } from '../lib/accountNames';
@@ -30,6 +30,7 @@ import { mentionedHandles, mentionedIds } from '@harkroom/shared';
 import { ActionButton } from './ui/ActionButton';
 import { ErrorState, Skeleton } from './ui/PaneState';
 import { SearchGlyph } from './ui/glyphs';
+import { viewOf } from '../lib/hostDocument';
 import type { SectionId } from './settings/sections';
 
 /**
@@ -49,6 +50,12 @@ import type { SectionId } from './settings/sections';
  * (`jumpToBottom.test.tsx`)이 이 창보다 위에 있다.
  */
 const OPEN_SETTLE_MS = 1200;
+
+/**
+ * 상자 폭이 바뀐 뒤, 줄 높이 재기가 멎고 이만큼 프레임이 지나면 읽던 줄을 놓아 준다. 시각이 아니라 프레임으로 세는
+ * 이유: 바쁜 기기에서는 한 프레임이 수백 ms 라 시각으로 끊으면 다시 재기도 전에 놓는다.
+ */
+const REFLOW_QUIET_FRAMES = 12;
 
 /**
  * 과거 받기가 이보다 오래 걸릴 때만 자리표시를 세운다(ms). 서버 왕복은 300~800ms 라 짧은 받기에서
@@ -407,6 +414,43 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    * 바닥에 붙어 있으면 아무것도 하지 않는다 — 그 규율은 이 보정보다 위에 있고, 둘 다 손을
    * 대면 새 줄이 올 때마다 바닥과 읽던 자리가 한 프레임씩 다툰다.
    */
+  /**
+   * **상자 폭이 바뀌는 중인가**(스레드를 여닫음·구분선·창 크기). 폭이 바뀌면 화면 밖 줄까지 높이가 모두 달라진다. 그때는
+   * 줄이 움직인 만큼 더하는 보정으로는 모자라, 다시 재기가 멎을 때까지 읽던 줄을 **원래 자리에 박아 둔다**(`restoreAnchor`).
+   */
+  const widthRef = useRef(0);
+  /** 놓아 줄 때까지 남은 프레임. 0 이면 박아 두지 않는다. */
+  const reflowFramesRef = useRef(0);
+  const reflowLoopRef = useRef(false);
+  const rowTopRef = useRef<((id: string) => number | null) | null>(null);
+  const reflowing = (): boolean => {
+    const el = listRef.current;
+    const width = el?.clientWidth ?? 0;
+    if (el && width > 0 && width !== widthRef.current) {
+      if (widthRef.current > 0 && !stickyRef.current && anchorRef.current) {
+        reflowFramesRef.current = REFLOW_QUIET_FRAMES;
+        // 이 목록이 선 창의 프레임을 센다 — 새 창이면 메인 창의 프레임은 멈춰 있을 수 있다.
+        const view = viewOf(el.ownerDocument);
+        const tick = () => {
+          reflowLoopRef.current = reflowFramesRef.current > 0 && el.isConnected;
+          if (!reflowLoopRef.current) return;
+          reflowFramesRef.current -= 1;
+          restoreAnchor();
+          view.requestAnimationFrame(tick);
+        };
+        if (!reflowLoopRef.current) { reflowLoopRef.current = true; view.requestAnimationFrame(tick); }
+      }
+      widthRef.current = width;
+    }
+    return reflowFramesRef.current > 0;
+  };
+  /** 줄 하나를 재기 직전 — 아직 재고 있으면 놓아 줄 때를 미룬다. */
+  const onMeasureRow = (): boolean => {
+    const held = reflowing();
+    if (held) reflowFramesRef.current = REFLOW_QUIET_FRAMES;
+    return held;
+  };
+
   const restoreAnchor = () => {
     const el = listRef.current;
     const held = anchorRef.current;
@@ -417,23 +461,32 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     // 지금 마운트된 줄 가운데서 찾는다. 없으면(삭제·창 밖) 건드리지 않는다 — 사라진 줄을 기준으로 삼으면
     // `offsetTop` 이 0 이라 맨 위로 튄다. 기준은 그대로 두어, 창이 그 줄을 다시 그리면 다시 듣는다.
     const node = anchorRows().find((r) => r.dataset.anchorId === held.id);
-    if (!node) return;
+    const pinning = reflowing();
+    // 폭이 바뀌는 중에는 창이 엉뚱한 자리를 그려 그 줄을 잠깐 내릴 수 있다 — 창이 아는 위치로 되찾아 온다.
+    const top = node ? node.offsetTop : pinning ? rowTopRef.current?.(held.id) ?? null : null;
+    if (top === null) return;
     // **그 줄이 움직인 만큼만** 옮긴다. 줄이 그대로면 쓰지 않는다 — 마지막 scroll 이벤트 뒤에
     // 바뀐 `scrollTop` 은 관성 스크롤(사람의 손)이고, 절대값으로 되쓰면 그것을 되감아 멈춘다(S2).
-    const next = anchorShiftedScrollTop(held.anchor, node.offsetTop, el.scrollTop);
-    if (next === null) return;
+    // 폭이 바뀌는 중에는 스크롤 위치를 믿을 수 없다(높이가 줄면 브라우저가 잘라 낸다) — 적어 둔 화면 자리로 되돌린다.
+    const pinned = pinning ? anchoredScrollTop(held.anchor, top) : null;
+    const next = pinned === null ? anchorShiftedScrollTop(held.anchor, top, el.scrollTop)
+      : needsAnchorFix(el.scrollTop, pinned) ? pinned : null;
+    if (next === null) {
+      if (pinned !== null) held.anchor = { top, offset: held.anchor.offset };
+      return;
+    }
     el.scrollTop = next;
     noteScrollWrite(el, 'restoreAnchor');
     // 방금 **우리가** 옮긴 자리다 — 적어 두지 않으면 다음 스크롤을 "사람이 올렸다"로 읽는다.
     lastScrollTopRef.current = el.scrollTop;
-    held.anchor = { top: node.offsetTop, offset: held.anchor.offset };
+    held.anchor = { top, offset: held.anchor.offset };
   };
 
   /**
    * 정착 창을 **닫는다.** 사람이 손을 댄 순간이 곧 이 창의 끝이다 — 여기서부터는 화면을
    * 건드리지 않고, 기존 판정(`atBottomRef`·`stickyRef`)만 남는다.
    */
-  const endSettle = () => { settleUntilRef.current = 0; };
+  const endSettle = () => { settleUntilRef.current = 0; reflowFramesRef.current = 0; };
 
   /**
    * 강조 점프(`MessageRows`)가 목록을 옮기기 **직전**에 부른다. 바닥 추종을 끄고 정착 창을
@@ -460,6 +513,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     endSettle();
     // 붙잡아 둔 줄은 **떠날 자리**다. 두면 옮긴 직후 높이 관찰자가 그 줄로 되돌려 놓는다.
     anchorRef.current = null;
+    reflowFramesRef.current = 0;
     atBottomRef.current = false;
     stickyRef.current = false;
     setJumpVisible(true);
@@ -563,6 +617,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
    */
   useLayoutEffect(() => {
     // 대기 중인 앵커는 **떠난 채널의 자리**다 — 들고 가면 새 채널에서 엉뚱한 곳을 잡는다.
+    reflowFramesRef.current = 0;
     anchorRef.current = null;
     // 떠난 채널의 받기와 자리표시는 들고 가지 않는다 — 세대를 올려 그 받기의 끝맺음이 여기를 건드리지 못하게 한다.
     olderGenRef.current += 1;
@@ -740,6 +795,12 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
     if (!el) return;
     // 맞추기가 민 1px 은 사람의 스크롤이 아니다 — 읽으면 바닥 추종이 꺼진다.
     if (isResyncing(el)) return;
+    // 폭이 바뀌는 중의 스크롤은 우리와 브라우저가 낸 것이다 — 여기서 새로 적으면 밀린 자리를 읽던 자리로 삼는다.
+    if (reflowing()) {
+      lastScrollTopRef.current = el.scrollTop;
+      lastScrollHeightRef.current = el.scrollHeight;
+      return;
+    }
     // **바닥 판정보다 먼저 본다.** 스크롤이 없는 짧은 상자에서는 위와 아래가 같은 자리라,
     // 바닥 분기의 이른 반환 뒤에 두면 그 채널에서는 영원히 돌지 않는다.
     maybeLoadOlder(el);
@@ -956,6 +1017,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         /* 휠·터치는 **의도 그 자체**다. 스크롤 이벤트로 사람의 뜻을 추론하는 것보다 정확하고,
            손을 대는 순간 정착 창이 닫히므로 여는 직후에 위로 올리는 사람과 다투지 않는다. */
         onWheel={endSettle}
+        // 스크롤 막대를 잡았다 — 박아 두면 끄는 손과 다툰다.
+        onPointerDown={() => { reflowFramesRef.current = 0; }}
         onTouchMove={endSettle}
         /* 회귀선(`jumpToBottom.test.tsx`)이 이 상자의 스크롤 수치를 가짜로 세워야 한다 —
            jsdom 은 레이아웃을 재지 않아 `scrollHeight` 가 늘 0 이다. 글자로는 잡을 수
@@ -1031,6 +1094,8 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
           hasMore={!!channelHasMore}
           skeleton={olderSkeleton ? OLDER_SKELETON_ROWS : 0}
           onJump={onJump}
+              reflowing={onMeasureRow}
+              rowTopRef={rowTopRef}
           onOpenProfile={onOpenProfile}
           onOpenSettings={onOpenSettings}
         />

@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type DevicePref, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -381,7 +381,7 @@ export class Controller {
     private store: AppStore = getActiveStore(),
     /**
      * 이 머신의 오퍼레이터에게 "무엇이 돌고 있나"를 묻는 표면(`#431` 2단계 A). 테스트가
-     * 장부를 만들 수 있게 주입한다. **앱은 러너를 띄우지 않는다**(스펙 2026-09-20 §2) —
+     * 장부를 만들 수 있게 주입한다. **앱은 러너를 띄우지 않는다** —
      * 앞 판본이 여기서 받던 키체인·spawner·로그인 PATH 는 전부 오퍼레이터의 것이 됐다.
      */
     daemonObserver: DaemonObserver = tauriDaemonObserver,
@@ -1122,7 +1122,7 @@ export class Controller {
     switch (e.type) {
       case 'message.created':
         store.upsertMessages(e.message.channelId, [e.message]);
-        this.bumpUnread(e.message.channelId, e.message.authorId);
+        this.bumpUnread(e.message);
         this.swallow(this.announceNewMessage(e.message));
         if (e.message.threadRootId) {
           store.bumpThreadCounts(
@@ -1235,7 +1235,7 @@ export class Controller {
       case 'presence.snapshot':
         store.set({ online: e.online });
         // 앞 판본은 여기서 러너 자동 기동을 시작했다(#250). 지금은 오퍼레이터가 서버의
-        // 배정을 받아 띄운다 — presence 는 화면이 읽을 뿐이다(스펙 2026-09-20 §2).
+        // 배정을 받아 띄운다 — presence 는 화면이 읽을 뿐이다.
         break;
       case 'agent.attention': {
         // 관문에 걸린 턴은 화면에 아무 신호도 남기지 않는다 — 답이 안 올 뿐이다. 사람은
@@ -1247,7 +1247,8 @@ export class Controller {
           && 지금.threadRootId === e.threadRootId;
         // 이미 보고 있으면 아무것도 안 한다. 같은 자리를 다시 세우면 xterm 이 다시 붙어
         // 화면이 깜빡이고, 사람이 치고 있던 입력이 끊긴다.
-        if (같은자리) break;
+        // 다른 화면이 그 터미널을 덮고 있으면 보고 있는 것이 아니다 — 아래에서 카드를 세운다.
+        if (같은자리 && !store.sideCovered) break;
         // 실패 토스트가 아니라 **관문 카드**로 세운다(2026-10-09 A안). 아래에서 터미널을
         // 자동으로 열면 `set({ terminalTarget })` 이 이 카드를 곧바로 내린다 — 이미 열린
         // 터미널 위에 "터미널에서 기다립니다"를 겹쳐 말하지 않는다.
@@ -1373,7 +1374,7 @@ export class Controller {
         this.swallow(this.refreshAccounts({ force: true }));
         break;
       case 'thread.turns.changed':
-        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 일하는 에이전트 수(`useWorkingAgents`)가 다시 읽는다.
+        // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 돌고 있는 일의 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
         notifyVisibleTurnsChanged(this);
         break;
@@ -1408,18 +1409,41 @@ export class Controller {
       case 'operator.changed':
         store.set({ operatorsRevision: store.operatorsRevision + 1 });
         break;
+      /** 내 기기의 사용량·「사용량 올리기」·안내 확인·새로고침이 바뀌었다. 무엇이 바뀌었는지 보지 않고 다시 읽게만 한다(기기 id 가 없을 수도 있다). */
+      case 'usage.changed':
+        store.set({ usageRevision: store.usageRevision + 1 });
+        break;
     }
   }
 
   /**
    * 배지를 올린다. 보고 있는 채널과 내가 쓴 것은 올리지 않는다 — 열려 있는 채널에 배지가
    * 뜨면 배지가 "가봐야 할 곳"이라는 뜻을 잃고, 자기 발화에 배지가 뜨면 더 무의미하다.
+   *
+   * 채널 칸이 접혀 있으면(`channelFolded`) 활성 채널도 보고 있는 것이 아니다 — 올린다. 열려서 **보이는** 그 스레드의 답글만 뺀다.
    */
-  private bumpUnread(channelId: string, authorId: string): void {
+  private bumpUnread({ channelId, authorId, threadRootId }: MessageRow): void {
     const store = this.store.getState();
-    if (channelId === store.activeChannelId || authorId === store.me?.id) return;
+    if (authorId === store.me?.id) return;
+    if (channelId === store.activeChannelId) {
+      if (!store.channelFolded || (threadRootId && threadRootId === store.threadRootId && !store.sideCovered)) return;
+      this.foldedUnread = { channelId, navGen: this.navGen };
+    }
     const cur = store.reads[channelId] ?? { lastReadSeq: 0, unread: 0 };
     store.set({ reads: { ...store.reads, [channelId]: { ...cur, unread: cur.unread + 1 } } });
+  }
+
+  /** 접힌 동안 활성 채널에 안 읽은 수를 올렸다 — 채널이 다시 보이면 읽음으로 한다. */
+  private foldedUnread: { channelId: string; navGen: number } | null = null;
+
+  /** 메인 창의 채널 칸이 접히거나 다시 보인다(`Workspace`). */
+  setChannelFolded(folded: boolean): void {
+    this.store.getState().set({ channelFolded: folded });
+    if (folded) return;
+    const held = this.foldedUnread;
+    this.foldedUnread = null;
+    // 그사이 채널을 열었으면(`navGen`) 그 열기가 구분선을 얼리고 읽음 처리한다 — 먼저 지우면 구분선이 사라진다.
+    if (held && held.navGen === this.navGen) this.markWindowRead(held.channelId);
   }
 
   /**
@@ -2067,7 +2091,7 @@ export class Controller {
     }
     this.store.getState().pushHistory({ channelId, threadRootId: rootId });
     this.rememberPlace(channelId, rootId);
-    this.store.getState().set({ threadRootId: rootId, threadFetch: null });
+    this.store.getState().set({ threadRootId: rootId, threadFetch: null, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
     let page;
     try {
       page = await pagePromise;
@@ -2187,8 +2211,10 @@ export class Controller {
    *  - 병합 순서는 응답이 오는 순서와 상관없이 늘 **첫 페이지 → 창**이다(창은 채널 열기를 기다린 뒤 넣는다).
    *  - 기다리는 사이 사람이 다른 채널로 갔으면(`navGen`) 창·스레드·강조를 버린다.
    *  - 뒤채움·자동 이어 받기는 강조 **뒤로** 미룬다(`afterJump`) — 대상 창과 경쟁하지 않게.
+   *
+   * `opts.thread` 는 「스레드에서 열기」다 — 대상이 스레드의 첫 글이어도 그 스레드까지 연다. 없으면 채널의 그 자리로만 간다.
    */
-  async openMessage(messageId: string, known?: MessageRow): Promise<void> {
+  async openMessage(messageId: string, known?: MessageRow, opts: { thread?: boolean } = {}): Promise<void> {
     let target: MessageRow;
     // 부르는 쪽이 그 행을 이미 들고 있으면(검색 결과) 선조회를 건너뛴다 — 왕복 하나가 준다. 쓰는
     // 것은 id·채널·seq·스레드 뿌리·alsoInChannel 뿐이고, 모두 메시지가 사는 동안 바뀌지 않는다.
@@ -2235,7 +2261,7 @@ export class Controller {
     earlyThread?.catch(() => undefined);
     const finishJump = this.beginJump(target.channelId);
     try {
-      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread);
+      await this.jumpInto(target, wantsChannelWindow, covered, earlyAround, earlyThread, opts.thread === true);
     } finally {
       finishJump();
     }
@@ -2248,6 +2274,7 @@ export class Controller {
     covered: () => boolean,
     earlyAround: Promise<MessagePage> | null,
     earlyThread: Promise<MessagePage> | null,
+    rootThread: boolean,
   ): Promise<void> {
     const opening = this.openChannel(target.channelId, { reveal: !target.threadRootId });
     // `openChannel` 은 동기 구간에서 `navGen` 을 올린다 — 그 값이 이 점프의 세대다.
@@ -2294,6 +2321,10 @@ export class Controller {
       await this.openThread(target.threadRootId, {
         channelId: target.channelId, aroundSeq: target.seq, prefetched: earlyThread ?? undefined,
       });
+      if (!stillHere()) return;
+    } else if (rootThread) {
+      // 스레드의 첫 글이다 — 채널의 그 자리로 간 뒤 그 글의 스레드도 연다.
+      await this.openThread(target.id, { channelId: target.channelId });
       if (!stillHere()) return;
     }
     // 강조는 openChannel 이 지운 **뒤에** 건다. 순서가 뒤바뀌면 방금 건 강조를 스스로 지운다.
@@ -2523,7 +2554,7 @@ export class Controller {
   }
 
   /**
-   * **조용한 실패로 끝난 집합 호출을 기록한다**(정본 문서: 집합 호출의 결과).
+   * **조용한 실패로 끝난 집합 호출을 기록한다.**
    *
    * 여기인 이유: 판정에 필요한 재료가 셋인데 그 셋이 모이는 자리가 여기뿐이다 —
    * 서버가 준 결과(`notified`), 내가 쓴 본문(무슨 집합을 불렀나), 스토어의 집합 목록
@@ -3643,9 +3674,11 @@ export class Controller {
    */
   async setThreadAgentModel(
     channelId: string, rootId: string, agentId: string, model: string | null, effort: string | null,
-    harness?: string | null,
+    harness?: string | null, credentialId?: string | null,
   ): Promise<void> {
-    const row = await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
+    const row = credentialId
+      ? await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, null, credentialId)
+      : await this.api.setThreadAgentModel(channelId, rootId, agentId, model, effort, harness);
     this.applyThreadAgentModel(rootId, agentId, row);
   }
 
@@ -4018,7 +4051,7 @@ export class Controller {
       // 뒤로·앞으로도 이동이다 — 목적지가 본문이면 본문을 되찾는다(`openChannel` 의 `reveal`).
       if (!entry.threadRootId) st.set({ channelRevealSeq: st.channelRevealSeq + 1 });
       await this.openChannelWithoutHistory(entry.channelId);
-      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId });
+      if (entry.threadRootId) this.store.getState().set({ threadRootId: entry.threadRootId, threadOpenSeq: this.store.getState().threadOpenSeq + 1 });
       return true;
     }
     return false;
@@ -4091,7 +4124,7 @@ export class Controller {
     return this.api.inviteMailStatus();
   }
 
-  // --- 오퍼레이터·배정(스펙 2026-09-20 §3). 화면은 컨트롤러를 거친다 — `ApiClient` 를 직접 잡지 않는다. ---
+  // --- 오퍼레이터·배정. 화면은 컨트롤러를 거친다 — `ApiClient` 를 직접 잡지 않는다. ---
 
   operators(): Promise<import('@harkroom/shared').OperatorView[]> {
     return this.api.operators();
@@ -4166,6 +4199,9 @@ export class Controller {
     return this.api.deleteGrant(accountId, capability, scope);
   }
   deleteGrantById(accountId: string, grantId: string): Promise<void> { return this.api.deleteGrantById(accountId, grantId); }
+  agentRole(agentId: string) { return this.api.agentRole(agentId); }
+  putAgentRole(agentId: string, body: Parameters<ApiClient['putAgentRole']>[1]) { return this.api.putAgentRole(agentId, body); }
+  revokeAgentRole(agentId: string) { return this.api.revokeAgentRole(agentId); }
   listUseGrants(agentId: string) { return this.api.listUseGrants(agentId); }
   previewUseGrant(agentId: string, body: Parameters<ApiClient['previewUseGrant']>[1]) { return this.api.previewUseGrant(agentId, body); }
   createUseGrant(agentId: string, body: Parameters<ApiClient['createUseGrant']>[1]) { return this.api.createUseGrant(agentId, body); }
@@ -4174,6 +4210,11 @@ export class Controller {
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
+  agentDevice(agentId: string, threadRootId?: string) { return this.api.agentDevice(agentId, threadRootId); }
+  setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string) { return this.api.setAgentDevice(agentId, pick, threadRootId); }
+  deviceLine(messageId: string) { return this.api.deviceLine(messageId); }
+  startDeviceLine(messageId: string, deviceId: string) { return this.api.startDeviceLine(messageId, deviceId); }
+  stopDeviceLine(messageId: string) { return this.api.stopDeviceLine(messageId); }
   addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
   ownerApproval(messageId: string) { return this.api.ownerApproval(messageId); }
@@ -4181,12 +4222,24 @@ export class Controller {
   approveOwnerApproval(messageId: string, channelId: string, digest: string) {
     return this.sendAskAnswer(messageId, channelId, () => this.api.approveOwnerApproval(messageId, digest));
   }
+  settingDelegates() { return this.api.settingDelegates(); }
+  giveSettingDelegate(agentId: string) { return this.api.giveSettingDelegate(agentId); }
+  revokeSettingDelegate(agentId: string) { return this.api.revokeSettingDelegate(agentId); }
+  settingChanges(q?: SettingChangeQuery) { return this.api.settingChanges(q); }
+  previewSettingRevert(id: string) { return this.api.previewSettingRevert(id); }
+  applySettingRevert(id: string, fields: string[], digest: string) { return this.api.applySettingRevert(id, fields, digest); }
+  withholdSettingValue(value: string, apply: boolean) { return this.api.withholdSettingValue(value, apply); }
+  settingApproval(messageId: string) { return this.api.settingApproval(messageId); }
+  /** 설정 변경의 승인 — 거절 까닭을 돌려준다(null 이면 적용됐다). */
+  approveSettingApproval(messageId: string, channelId: string, digest: string) {
+    return this.sendAskAnswer(messageId, channelId, () => this.api.approveSettingApproval(messageId, digest));
+  }
   approvePermissionOnce(agentId: string, requestId: string, body: { ghUser?: string; relaxChecks: boolean; number: number; headSha: string; failedChecks?: string[] }) {
     return this.api.approvePermissionOnce(agentId, requestId, body);
   }
   declineDelegation(grantId: string): Promise<void> { return this.api.declineDelegation(grantId); }
 
-  // 호출 범위(스펙 2026-09-20 §6) — 전부 서버가 판정한다. 화면은 응답을 그대로 앉힌다.
+  // 호출 범위 — 전부 서버가 판정한다. 화면은 응답을 그대로 앉힌다.
   addInvoker(agentId: string, accountId: string): Promise<import('@harkroom/shared').AgentView> {
     return this.api.addInvoker(agentId, accountId);
   }
@@ -4326,6 +4379,9 @@ export class Controller {
   approveSkill(slug: string, body: string): Promise<WorkspaceSkillView> {
     return this.api.approveSkill(slug, body);
   }
+
+  confirmSkill(slug: string, body: string) { return this.api.confirmSkill(slug, body); }
+  restoreSkill(slug: string, seen: string, body: string) { return this.api.restoreSkill(slug, seen, body); }
 
   /** 스킬 비활성화/거부(#311). admin 전용. */
   disableSkill(slug: string): Promise<WorkspaceSkillView> {

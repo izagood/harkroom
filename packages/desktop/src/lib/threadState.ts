@@ -1,4 +1,4 @@
-import { isAskOpen, isStoppedStatus, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
+import { isAskOpen, isServerLine, isStoppedStatus, readAskBundleMeta, readAskMeta, readFailureMeta, readReportMeta, type MessageRow } from '@harkroom/shared';
 import type { MessageKey, Translate } from '../i18n';
 
 /**
@@ -109,8 +109,10 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     }
   }
 
-  // 「마지막 말」은 시스템 줄을 건너뛴다(C안 c3 — 서버 `thread_last` 와 같은 기준). 다 시스템 줄이면 마지막 줄.
-  const last = [...messages].reverse().find((m) => m.kind !== 'system') ?? messages[messages.length - 1]!;
+  if (openBundleCard(messages)) myTurn = myTurn || myAccountId != null;
+
+  // 「마지막 말」은 시스템 줄과 서버가 세운 알림 줄을 건너뛴다(서버 `thread_last` 와 같은 기준). 다 그런 줄이면 마지막 줄.
+  const last = [...messages].reverse().find((m) => m.kind !== 'system' && !isServerLine(m)) ?? messages[messages.length - 1]!;
   return decide({
     myTurn: myTurn || gateMine,
     othersTurn: othersTurn || (failed && quiet),
@@ -120,6 +122,26 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
     lastAuthorId: last.authorId,
     live,
   });
+}
+
+/**
+ * 아직 고를 줄이 남은 묶음 카드. 없으면 `null`.
+ *
+ * 묶음 글에는 줄의 상태가 없다(정본은 다른 스레드의 원본이다). 그래서 서버가 머리 글에 실어 주는 상태를 읽는다 — 서버는 열린 줄이
+ * 남은 묶음을 「내 차례」로 세고, 그 상태의 주인은 물은 에이전트다. 그 에이전트의 열린 물음이나 관문이 이 스레드에 있으면 상태는 그것의
+ * 것일 수 있으니 묶음으로 세지 않는다(두 번 세지 않는다).
+ */
+export function openBundleCard(messages: readonly MessageRow[]): MessageRow | null {
+  const status = messages.find((m) => m.threadRootId === null)?.statusReaction;
+  if (status?.status !== 'my-turn' || !status.accountId) return null;
+  const byAsker = messages.filter((m) => m.authorId === status.accountId);
+  const explained = byAsker.some((m) => {
+    const ask = readAskMeta(m.meta);
+    if (ask) return isAskOpen(ask);
+    const code = readFailureMeta(m.meta)?.code;
+    return code === 'account_gate' || code === 'folder_trust';
+  });
+  return explained ? null : byAsker.findLast((m) => readAskBundleMeta(m.meta) !== null) ?? null;
 }
 
 /**
@@ -133,11 +155,15 @@ export function threadState(input: ThreadStateInput): ThreadState | null {
  * 사람이 "왜 안 돼?"라고 되묻는 것은 **풀지 않는다.** 그때는 정말로 막혀 있는 것이고,
  * 그것을 '끝남'으로 칠하는 것이 반대쪽 거짓말이다.
  *
+ * **서버가 에이전트 이름으로 세운 알림 줄(`isServerLine`)도 풀지 않는다.** 종류는 `progress` 이고 글쓴이도 그 에이전트지만
+ * 에이전트가 움직인 것이 아니다 — 두 조건에 다 걸리므로 맨 앞에서 뺀다.
+ *
  * 서버의 `unresolved_failure_count` 와 **같은 규칙이어야 한다**(services/messages.ts) —
  * 두 입구가 같은 답을 내는 것이 이 파일 전체의 요점이므로, 한쪽만 고치면 채널에서 본
  * 상태와 스레드를 열어 본 상태가 갈라진다.
  */
-function resolvesFailure(m: MessageRow, failedBy: string | null): boolean {
+export function resolvesFailure(m: MessageRow, failedBy: string | null): boolean {
+  if (isServerLine(m)) return false;
   if (m.kind === 'progress' || m.kind === 'wake') return true;
   if (readReportMeta(m.meta) != null) return true;
   return failedBy != null && m.authorId === failedBy;

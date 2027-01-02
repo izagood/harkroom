@@ -6,9 +6,10 @@
 //!   - `pushed`: 같은 사람이 같은 뿌리 스레드에서 시킨 일이 그 저장소·브랜치에 바로 이 head 를 올렸다(`work_push`, 299).
 //!   - `named`: 시킨 사람이 그 스레드에서 일을 시킨 글에 저장소와 PR 번호를 적었다([`names_pr`]).
 //! - 포크에서 온 PR 과, 어디서 왔는지 모르는 PR(옛 오퍼레이터는 싣지 않는다)은 닫는다.
+//! - 계획 단계 카드의 답으로 담당이 깬 턴은 둘 다 근거로 치지 않는다(`step_answer`). 그 턴이 올린 head 도 `pushed` 로 세지 않는다.
 //! - 닫혀도 `pushed`·`named` 는 읽은 만큼 적는다 — 위임장이 없어 닫힌 것 가운데 몇 건이 근거가 있었는지 센다.
 //! - 자동화가 시작한 턴에는 일이 없어 닫힌다. 따로 세도록 `automation` 을 적는다.
-//! - 기록에는 id 와 갈래만 싣는다 — 저장소·브랜치·글은 싣지 않는다. 읽는 법은 `docs/work-model.md`.
+//! - 기록에는 id 와 갈래만 싣는다 — 저장소·브랜치·글은 싣지 않는다.
 use super::auth_work_shadow::{LEASE_SQL, MergeFacts, Seen, reach, recorded};
 use super::merge_approval_peek::repo_scope;
 use serde_json::{Value, json};
@@ -40,13 +41,15 @@ pub struct AskedFacts {
 
 /// 뿌리 `$1` 의 스레드에서 그 뿌리를 시킨 사람이 시킨 일들이 `$2` 저장소의 `$3` 브랜치에 `$4` head 를 올렸나 / 다른 head 만 올렸나 /
 /// 그 묶음 밖의 일이 같은 head 를 올렸나 /
-/// 그 묶음 밖의 일이 그 브랜치에 무엇이든 올렸나.
+/// 그 묶음 밖의 일이 그 브랜치에 무엇이든 올렸나. 계획 단계 담당으로 깬 턴이 올린 것은 앞의 둘로 세지 않는다.
 const PUSHED_SQL: &str = "select \
-        coalesce(bool_or(p.ours and p.head_sha = $4), false), \
-        coalesce(bool_or(p.ours and p.head_sha <> $4), false), \
+        coalesce(bool_or(p.ours and not p.step and p.head_sha = $4), false), \
+        coalesce(bool_or(p.ours and not p.step and p.head_sha <> $4), false), \
         coalesce(bool_or(not p.ours and p.head_sha = $4), false), \
         coalesce(bool_or(not p.ours), false) \
-       from (select w.head_sha, coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) as ours \
+       from (select w.head_sha, coalesce(w.requester_account_id = r.requester_account_id and w.root_thread_id = r.thread_root_id, false) as ours, \
+                    exists (select 1 from secret_turn_lease l join wake k on k.account_id = l.agent_id and k.message_id = l.cause_message_id \
+                             where l.id = w.lease_id and k.origin = 'ask_step') as step \
                from auth_work r join work_push w on w.scope = $2 and w.branch = $3 where r.id = $1::uuid) p";
 
 /// 뿌리 `$1` 의 스레드에서 같은 사람이 시킨, 멈추지 않은 일들의 글 — 고치거나 지운 글은 뺀다.
@@ -100,6 +103,13 @@ fn source(f: &AskedFacts) -> &'static str {
         (_, Some(true)) => "fork",
         _ => "unknown",
     }
+}
+
+/// 남이 세운 카드의 답으로 계획 단계 담당이 깬 턴인가 — 답한 사람이 이 턴을 콕 집어 시킨 것은 아니라서 근거로 치지 않는다.
+fn step_turn(origins: &Option<String>) -> bool {
+    origins
+        .iter()
+        .any(|o| o.split(',').any(|o| o == "ask_step"))
 }
 
 /// 새 판정. 읽기만 한다.
@@ -168,6 +178,7 @@ pub async fn judge(pool: &PgPool, f: &AskedFacts) -> sqlx::Result<Asked> {
         a.closed = match source(f) {
             "fork" => Some("fork"),
             "unknown" => Some("source_unknown"),
+            _ if step_turn(&a.seen.origins) => Some("step_answer"),
             _ if ours || named => None,
             _ if other_head => Some("other_head"),
             _ => Some("not_ours"),

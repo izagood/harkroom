@@ -50,6 +50,14 @@ describe('threadWorkItems', () => {
     expect(detail([])).toEqual({ kind: 'wake' });
   });
 
+  it.each([{ quietLine: { minutes: 40, hidden: true } }, { stuckResolved: { cardId: 'k' } }])('서버가 세운 알림 줄은 실패 줄을 지우지 않는다 — %o', (meta) => {
+    const line = () => row({ kind: 'progress', meta });
+    const groups = (messages: MessageRow[]) => build({ messages }).map((i) => i.group);
+    expect(groups([failure(), line()])).toEqual(['blocked']);
+    expect(groups([failure({ code: 'account_gate', awaitingAccountId: 'me' }), line()])).toEqual(['myTurn']);
+    expect(groups([failure(), line(), row({})])).toEqual([]);
+  });
+
   it('카드 줄은 물음의 첫 줄을 제목으로 쓰고, 남에게 간 카드는 누구의 답을 기다리는지 든다', () => {
     const mine = ask({ kind: 'human' }, 'merge #1?\nmore');
     const theirs = ask({ kind: 'account', accountId: 'other' });
@@ -133,5 +141,14 @@ describe('threadWorkItems', () => {
       .reduce((sum, i) => sum + (i.detail.kind === 'planBlocked' ? i.detail.count : 1), 0);
     expect({ myTurn: n('myTurn'), blocked: n('blocked'), running: n('running'), waiting: n('waiting'), doneToday: n('doneToday') })
       .toEqual({ myTurn: p.myTurn, blocked: p.blocked, running: p.running, waiting: p.waiting, doneToday: p.doneToday });
+  });
+
+  it('줄이 남은 묶음 카드는 내 차례 한 줄이고 띠의 수와 같다', () => {
+    const root = row({ id: 'root', threadRootId: null, authorId: 'me', statusReaction: { status: 'my-turn', emoji: '', accountId: 'agent', reason: null, updatedAt: TODAY } });
+    const bundle = row({ meta: { kind: 'askBundle', askBundle: { items: [{ rootId: 'r1', prompt: 'P', options: [] }] } } });
+    const messages = [root, bundle];
+    const mine = build({ messages }).filter((i) => i.group === 'myTurn');
+    expect(mine.map((i) => i.messageId)).toEqual([bundle.id]);
+    expect(threadProgress({ messages, myAccountId: 'me', turns: { kind: 'known', turns: [] }, wakes: 0, plan: null, legacyRunning: false, now: NOW }).myTurn).toBe(1);
   });
 });

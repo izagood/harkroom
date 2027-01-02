@@ -37,7 +37,10 @@ async fn connect(base: &str, token: &str) -> Ws {
         .unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(req).await.unwrap().0
+    let (ws, answer) = tokio_tungstenite::connect_async(req).await.unwrap();
+    // 오퍼레이터는 이 표시로 서버가 풀 러너를 깨울 줄 아는지 안다.
+    assert_eq!(answer.headers()[harkroom_proto::POOL_WAKE_HEADER], "1");
+    ws
 }
 
 /// 닫기 코드가 올 때까지 읽는다(그 사이 오는 프레임은 버린다).
@@ -857,6 +860,25 @@ async fn fake_operator_against_real_schema() {
         "{}",
     )
     .await;
+    // 그 기기를 고른 API 키 줄 — 새 기기로 이어진다.
+    harkroom_server::core::exec_line_device::enable();
+    let key_line: String = sqlx::query_scalar(
+        "with k as (insert into exec_key_link(name, base_url, secret_name) values ('replaced-key', 'https://llm.example.com/v1', 'replaced-key') returning id), \
+              c as (insert into exec_credential(name, kind, harnesses, key_link_id) select 'replaced-key', 'key', array['claude-code'], id from k returning id), \
+              l as (insert into agent_exec_credential(agent_id, credential_id) select $1::uuid, id from c) \
+         select id::text from c",
+    )
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("insert into agent_exec_credential_device(agent_id, credential_id, operator_id) values ($1::uuid, $2::uuid, $3::uuid)")
+        .bind(&agent)
+        .bind(&key_line)
+        .bind(&op1)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (s, c2) = req(
         &base,
         Method::POST,
@@ -899,6 +921,14 @@ async fn fake_operator_against_real_schema() {
     .await
     .unwrap();
     assert_eq!(on, op2, "assignment moved");
+    let chosen: Vec<String> =
+        sqlx::query_scalar("select unnest(exec_key_devices($1::uuid, $2::uuid))::text")
+            .bind(&agent)
+            .bind(&key_line)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(chosen, [op2.as_str()], "the key's chosen device moved");
     let label2: Option<String> =
         sqlx::query_scalar("select label from operator where id = $1::uuid")
             .bind(&op2)
@@ -1132,7 +1162,20 @@ async fn revoke_event_disconnects_without_waiting() {
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(core.hub.is_online(&kept_id), "unrevoked operator stays");
-    kept.close(None).await.unwrap();
+    // 끊기 직전에 넣은 프레임(턴 멈춤이 이렇게 간다)은 닫기보다 먼저 모두 닿는다.
+    for n in 0..20 {
+        assert!(core.hub.send(&kept_id, &json!({ "type": "session.cancel", "runnerId": "r", "sessionId": n.to_string(), "byHandle": "o" })));
+    }
+    core.hub.disconnect(&kept_id, 4401, "operator revoked");
+    let mut got = 0;
+    let code = loop {
+        match kept.next().await.unwrap().unwrap() {
+            Message::Text(t) if t.contains("session.cancel") => got += 1,
+            Message::Close(f) => break f.map(|f| u16::from(f.code)),
+            _ => {}
+        }
+    };
+    assert_eq!((got, code), (20, Some(4401)));
 
     for (sql, id) in [
         (

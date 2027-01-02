@@ -60,7 +60,7 @@ const looksHttpsOrigin = (u: string): boolean => {
 };
 
 export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }: {
-  /** 키로 고를 수 있는 것 — 내 텍스트 비밀만(서버 규칙과 같다). */
+  /** 내가 보는 비밀 — 키로는 내 텍스트 비밀만 고르고, 「AI 연결」에서 넣은 키는 뺀다(서버 규칙과 같다). */
   secrets: SecretView[];
   enabled: boolean;
   onChanged(): Promise<void>;
@@ -92,6 +92,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
         case 'bad_header': return t('connectors.errHeader');
         case 'no_secret': return t('connectors.errSecret');
         case 'bad_secret': return t('connectors.errSecretKind');
+        case 'exec_entered': return t('connectors.errEnteredKey');
         case 'bad_token_url': return t('connectors.tokenUrlBad');
         case 'bad_token_form': return t('connectors.errTokenForm');
         default: break;
@@ -105,7 +106,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
     try { await fn(); await load(); await onChanged(); return true; } catch (e) { setError({ at, id, text: explain(e) }); return false; } finally { setBusy(false); }
   };
 
-  const keyOptions = secrets.filter((s) => s.kind === 'text' && s.ownerAccountId === me?.id);
+  const keyOptions = secrets.filter((s) => s.kind === 'text' && s.ownerAccountId === me?.id && s.execEntered !== true);
   const secretName = (id: string | null) => (id ? secrets.find((s) => s.id === id)?.name ?? null : null);
 
   const body = (d: Draft) => ({
@@ -125,7 +126,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
     }
     if (await run('form', id, async () => {
       const r = await getController().patchConnector(id, body(d));
-      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { n: String(r.suspendedGrants) }) });
+      if (r.suspendedGrants > 0) setNotice({ id, text: t('connectors.suspendedNotice', { count: r.suspendedGrants }) });
     })) setEditing(null);
   };
   /** 주소·인증·키·토큰 주소·보내는 값이 바뀌면 그 연결의 권한이 멈춘다(서버와 같은 판정) — 권한이 있는 연결이면 확인창을 먼저 띄운다. */
@@ -183,7 +184,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                         ? t('connectors.keyToken', { name: keyName, host: hostOf(tokenUrlOrigin(c.tokenUrl ?? '')!) })
                         : t('connectors.keyTokenNoHost', { name: keyName }))
                       : t(c.authKind === 'bearer' ? 'connectors.keyBearer' : 'connectors.keyHeader', { name: keyName, header: c.authHeader ?? '' })}`}
-                    {` · ${c.methods.join(' ')} ${t('connectors.grantCount', { n: String(c.grantCount) })}`}
+                    {` · ${c.methods.join(' ')} ${t('connectors.grantCount', { count: c.grantCount })}`}
                   </div>
                 </div>
                 {noKey && <Mark kind="attention">{t('connectors.noKey')}</Mark>}
@@ -203,7 +204,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
                     </>
                   )}>
                     <b>{t('connectors.deleteTitle', { name: c.name })}</b>{' '}
-                    {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { n: String(c.grantCount) })} `}{t('connectors.deleteDetail')}
+                    {c.grantCount > 0 && `${t('connectors.deleteDetailUsed', { count: c.grantCount })} `}{t('connectors.deleteDetail')}
                   </ConfirmBand>
                   {error?.at === 'remove' && error.id === c.id && errorLine}
                 </div>
@@ -223,7 +224,7 @@ export function ConnectorsSection({ secrets, enabled, onChanged, onOpenSecrets }
       {confirming && (
         <ConfirmDialog
           title={t('connectors.changeTitle')}
-          detail={t('connectors.changeDetail', { n: String(confirming.grants) })}
+          detail={t('connectors.changeDetail', { count: confirming.grants })}
           detailKind="note"
           confirmLabel={t('connectors.changeConfirm')}
           cancelLabel={t('secrets.cancel')}

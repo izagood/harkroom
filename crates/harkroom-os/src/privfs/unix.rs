@@ -165,6 +165,58 @@ pub fn check_owned_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// 폴더 `from` 을 `to` 로 옮긴다. `to` 에 무엇이든(빈 폴더·링크도) 있으면 덮지 않고 실패한다. 파일 시스템이 이 옮기기를
+/// 모르면(NFS) 자리를 먼저 만들고 옮긴다([`rename_claimed`]).
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    /// 파일 시스템이 덮지 않는 옮기기를 모를 때의 답.
+    const UNSUPPORTED: i32 = if cfg!(target_os = "macos") {
+        libc::ENOTSUP
+    } else {
+        libc::EINVAL
+    };
+    match rename_noreplace(from, to) {
+        Err(e) if e.raw_os_error() == Some(UNSUPPORTED) => rename_claimed(from, to, || ()),
+        r => r,
+    }
+}
+
+/// 빈 폴더를 `to` 에 새로 만들고(무엇이 있으면 실패한다) 그 위로 옮긴다. 그 사이 `to` 가 링크·파일·찬 폴더로 바뀌면 옮기기가
+/// 실패한다. 실패하면 만든 빈 폴더만 지운다. `between` 은 시험이 그 사이에 끼어드는 자리다.
+fn rename_claimed(from: &Path, to: &Path, between: impl FnOnce()) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(to)?;
+    between();
+    fs::rename(from, to).inspect_err(|_| {
+        let _ = fs::remove_dir(to);
+    })
+}
+
+/// 덮지 않는 옮기기 하나. 이것을 모르는 파일 시스템에서는 실패한다.
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: 둘 다 NUL 로 끝나는 살아 있는 경로다.
+    #[cfg(target_os = "linux")]
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: 위와 같다.
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +227,70 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// 자리를 먼저 만드는 옮기기도, 전부터 있던 것과 그 사이에 생긴 것을 덮지 않는다.
+    #[test]
+    fn claiming_the_place_never_replaces() {
+        let root = std::env::temp_dir().join(format!("hk-claim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        let (from, to, none) = (root.join("from"), root.join("to"), root.join("none"));
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("a"), "new").unwrap();
+
+        let put = |kind: &str| match kind {
+            "file" => fs::write(&to, "mine").unwrap(),
+            "empty" => fs::create_dir(&to).unwrap(),
+            "full" => {
+                fs::create_dir(&to).unwrap();
+                fs::write(to.join("b"), "mine").unwrap();
+            }
+            "link" => std::os::unix::fs::symlink(&from, &to).unwrap(),
+            _ => std::os::unix::fs::symlink(&none, &to).unwrap(),
+        };
+        let intact = |kind: &str| {
+            assert_eq!(fs::read_to_string(from.join("a")).unwrap(), "new", "{kind}");
+            assert!(!none.exists());
+            match kind {
+                "file" => assert_eq!(fs::read_to_string(&to).unwrap(), "mine"),
+                "empty" => assert_eq!(fs::read_dir(&to).unwrap().count(), 0),
+                "full" => assert_eq!(fs::read_to_string(to.join("b")).unwrap(), "mine"),
+                "link" => assert_eq!(fs::read_link(&to).unwrap(), from),
+                _ => assert_eq!(fs::read_link(&to).unwrap(), none),
+            }
+        };
+        let clear = || {
+            if fs::symlink_metadata(&to).unwrap().is_dir() {
+                fs::remove_dir_all(&to).unwrap();
+            } else {
+                fs::remove_file(&to).unwrap();
+            }
+        };
+        for kind in ["file", "empty", "full", "link", "dangling"] {
+            put(kind);
+            assert!(rename_claimed(&from, &to, || ()).is_err(), "{kind}");
+            intact(kind);
+            clear();
+        }
+        for kind in ["file", "full", "link", "dangling"] {
+            let swap = || {
+                fs::remove_dir(&to).unwrap();
+                put(kind);
+            };
+            assert!(rename_claimed(&from, &to, swap).is_err(), "{kind}");
+            intact(kind);
+            clear();
+        }
+
+        // 옮길 것이 없으면 만든 자리도 남기지 않는다.
+        assert!(rename_claimed(&none, &to, || ()).is_err());
+        assert!(!to.exists());
+
+        rename_claimed(&from, &to, || ()).unwrap();
+        assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "new");
+        assert!(!from.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

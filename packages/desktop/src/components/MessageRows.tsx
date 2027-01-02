@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
+import { elementScroll, measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useActiveStore } from '../state/communities';
 import { MessageItem } from './MessageItem';
 import { ProgressRow } from './ProgressRow';
@@ -87,6 +87,13 @@ interface RowsProps {
    * 안 끄면 정착 루프가 방금 옮긴 자리를 바닥으로 되끌어 간다.
    */
   onJump: () => void;
+  /**
+   * 상자 폭이 바뀌어 모든 줄의 높이가 다시 서는 중인가. 그동안 읽던 자리는 `ChannelPane` 혼자 붙잡는다 — 창도 줄마다
+   * 스크롤을 밀면 같은 변화를 두 번 세어 수십 줄을 건너뛴다.
+   */
+  reflowing?: () => boolean;
+  /** 마운트되지 않은 줄의 세로 위치(px)를 묻는 손잡이. 창이 채운다 — 그런 줄이 없으면 `null`. */
+  rowTopRef?: RefObject<((id: string) => number | null) | null>;
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
 }
@@ -128,7 +135,7 @@ function isNewDay(slots: ExchangeSlot[], i: number): boolean {
   return !prev || localDayKey(slotHead(prev).createdAt) !== localDayKey(slotHead(slots[i]!).createdAt);
 }
 
-function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skeleton = 0, onJump, onOpenProfile, onOpenSettings }: RowsProps) {
+function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skeleton = 0, onJump, reflowing, rowTopRef, onOpenProfile, onOpenSettings }: RowsProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   /**
    * 줄 상자가 스크롤 내용에서 시작하는 위치(px). 상자 위에 여백·`Load older` 버튼이 있어
@@ -184,6 +191,11 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
     // 잰 높이가 번호에 묶여 있으면 모든 줄이 남의 높이를 받는다.
     getItemKey: (i) => (i < skeleton ? `older-skeleton-${i}` : slotHead(slots[i - skeleton]!).id),
     scrollMargin: margin,
+    // 줄을 재기 **직전**에 보정을 끄고 켠다. 창의 관찰자가 `ChannelPane` 의 것보다 먼저 울려서, 거기서 끄면 늦다.
+    measureElement: (el, entry, instance) => {
+      instance.shouldAdjustScrollPositionOnItemSizeChange = reflowing?.() ? () => false : undefined;
+      return measureElement(el, entry, instance);
+    },
     // 첫 계산부터 바닥 쪽 줄을 고른다 — 위의 layout 효과와 같은 이유다.
     initialOffset: () => Number.MAX_SAFE_INTEGER,
     // 높이 보정·번호 점프는 창이 스스로 쓴다 — 굴리는 중이었으면 멈춘 뒤 맞춰야 하므로 적어 둔다(`lib/scrollResync.ts`).
@@ -264,6 +276,14 @@ function VirtualRows({ slots, scrollRef, dividerBeforeId, locale, hasMore, skele
       el.scrollTop = virtualizer.scrollOffset;
       noteScrollWrite(el, 'holdTopRow');
     }
+  });
+
+  useLayoutEffect(() => {
+    if (!rowTopRef) return;
+    rowTopRef.current = (id) => {
+      const i = slots.findIndex((s) => slotHead(s).id === id);
+      return i < 0 ? null : virtualizer.measurementsCache[i + skeleton]?.start ?? null;
+    };
   });
 
   const items = virtualizer.getVirtualItems();

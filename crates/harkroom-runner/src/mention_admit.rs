@@ -82,8 +82,14 @@ pub trait AdmitDeps {
         what: &str,
         reason: &str,
     ) -> Result<(), String>;
-    /// 턴 자리에서 실행 조합이 거절됐다(`message.fail`, `provider_lane` + 고정 목록의 코드만).
-    fn fail_refused(&mut self, channel_id: &str, anchor: &str, code: &str) -> Result<(), String>;
+    /// 턴 자리에서 실행 조합이 거절됐다(`message.fail`, `provider_lane` + 고정 목록의 코드만). `mention_id` 는 거절된 부름의 글이다.
+    fn fail_refused(
+        &mut self,
+        channel_id: &str,
+        anchor: &str,
+        mention_id: &str,
+        code: &str,
+    ) -> Result<(), String>;
     /// 스레드 임대를 잡는다. `cause` 는 P2a C 스위치가 켜졌을 때만 오는 그 턴을 띄운 글 — 서버가 그것으로 작업을 정해
     /// 손잡이의 [`ThreadClaimHandle::work`] 로 돌려준다. `None` 이면 옛 본문이다.
     fn hold_claim(&mut self, channel_id: &str, anchor: &str, cause: Option<&str>) -> ClaimHold;
@@ -190,8 +196,7 @@ pub(crate) fn slot_keep_free(entry: &Value, mention: &Value, ctx: &BatchContext)
     (!is_human_caused(entry, mention, ctx)).then_some(1)
 }
 
-/// 이 entry 의 턴을 사람이 직접 불렀는가. 서버 `key_budget::HUMAN_CAUSE_SQL`(사람 계정 · 사용자 글 · 자동화 글 아님)과
-/// 같은 꼴이고, 사람이 답한 카드(`ask_answered` · `meta.ask.answeredBy` 가 사람)를 더한다. 정리 회차는 언제나 아니다.
+/// 이 entry 의 턴을 사람이 직접 불렀는가. 사람 계정의 사용자 글이고 자동화 글이 아닐 때이며, 사람이 답한 카드(`ask_answered` · `meta.ask.answeredBy` 가 사람)를 더한다. 정리 회차는 언제나 아니다.
 /// 계정 명단을 못 받았으면(둘 다 비었으면) 모르는 것으로 보고 사람 턴으로 친다 — 명단 장애로 칸을 덜 쓰는 쪽이
 /// 사람 턴을 막는 쪽보다 낫다.
 pub(crate) fn is_human_caused(entry: &Value, mention: &Value, ctx: &BatchContext) -> bool {
@@ -392,7 +397,7 @@ pub fn admit(
                     "  {} 실행 조합 거절 — 띄우지 않고 실패로 알린다: {code}",
                     str_of(entry, "messageId")
                 );
-                if let Err(e) = deps.fail_refused(channel, &anchor, code) {
+                if let Err(e) = deps.fail_refused(channel, &anchor, str_of(mention, "id"), code) {
                     eprintln!(
                         "  {} 실행 조합 거절 통지 발화 실패(멘션은 닫는다): {e}",
                         str_of(entry, "messageId")

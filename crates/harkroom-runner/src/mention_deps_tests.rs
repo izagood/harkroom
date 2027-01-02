@@ -13,12 +13,15 @@ use crate::mention_settle::FailBody;
 struct Io {
     fails: Vec<(String, String, Option<String>, FailOpts)>,
     read: Vec<Vec<i64>>,
+    progress: Vec<(String, String, Option<String>)>,
     lease: Option<LeaseOutcome>,
     pool: Option<String>,
     limits: Vec<(String, i64, Option<String>)>,
     limit_fails: bool,
     built: Option<crate::adapter::AgentHarness>,
     built_model: Option<BuiltModel>,
+    expired: bool,
+    issued: u32,
 }
 impl MentionIo for &mut Io {
     fn built_harness(&self) -> Option<crate::adapter::AgentHarness> {
@@ -32,11 +35,20 @@ impl MentionIo for &mut Io {
             .push((c.into(), b.into(), a.map(str::to_string), o.clone()));
         Ok(())
     }
+    fn progress(&mut self, c: &str, b: &str, a: Option<&str>) -> Result<(), String> {
+        self.progress
+            .push((c.into(), b.into(), a.map(str::to_string)));
+        Ok(())
+    }
     fn mark_read(&mut self, ids: &[i64]) -> Result<(), String> {
         self.read.push(ids.to_vec());
         Ok(())
     }
+    fn lease_expired(&mut self, _cause: &str) -> bool {
+        self.expired
+    }
     fn issue_lease(&mut self, _cause: &str) -> LeaseOutcome {
+        self.issued += 1;
         self.lease.take().unwrap_or(LeaseOutcome::None)
     }
     fn server_pool(&mut self) -> Option<String> {
@@ -485,6 +497,41 @@ fn pool_exhausted_reports_the_earliest_reset_once_and_only_logs_a_failure() {
     assert_eq!(logs(&h), 0);
 }
 
+/// codex 한도 턴의 기록 한 장에서 서버에 보내는 알림까지 — 다 쓴 창이 없고 문장에만 때가 있는 2026-12-30 실측 꼴.
+#[test]
+fn codex_limit_sentence_in_the_rollout_reaches_the_server_notice() {
+    use crate::account_failover::AccountFailureClass;
+    use crate::adapter::AgentHarness;
+    let rollout = [
+        r#"{"type":"event_msg","timestamp":"2026-12-30T13:41:16.000Z","payload":{"type":"task_started"}}"#,
+        r#"{"type":"event_msg","timestamp":"2026-12-30T13:41:27.000Z","payload":{"type":"task_complete","last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:04 PM.","codex_error_info":"usage_limit_exceeded"}}}"#,
+    ]
+    .join("\n");
+    let e = crate::harness_records::codex_turn_error_in_zone(&rollout, 0, &|_| 9 * 3600).unwrap();
+    let err = crate::turn_policy::AttemptError {
+        marks: crate::turn_failure::FailureMarks {
+            harness_turn_error: Some(e.into_harness(AgentHarness::Codex)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let last = err.account_failure().unwrap();
+    assert_eq!(last.resets_at.as_deref(), Some("2026-12-30T14:05:00Z"));
+
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    io.pool = Some("team-a".into());
+    assert!(deps(&mut io, &mut h).pool_exhausted(&[], Some(&last), "m1"));
+    // 문장의 「11:04 PM」(KST)이 끝나는 때 — 14:05:00Z.
+    assert_eq!(
+        io.limits,
+        vec![(
+            "m1".to_string(),
+            1_798_639_500_000,
+            Some("team-a".to_string())
+        )]
+    );
+}
+
 fn lease_with(h: Option<crate::adapter::AgentHarness>) -> LeaseOutcome {
     LeaseOutcome::Lease(TurnLease {
         id: "L1".into(),
@@ -664,4 +711,114 @@ fn lease_answer_harness_is_parsed_or_none() {
     let (h, logs) = lease(r#"{"lease":{"id":"L","token":"t","expiresAt":"x","harness":"nope"}}"#);
     assert_eq!(h, None);
     assert!(logs.iter().any(|l| l.contains("임대 하네스를 모른다")));
+}
+
+/// 429 대기 알림은 진행 글로 나간다 — 실패 글이면 서버가 넘겨받은 일을 닫는다.
+#[test]
+fn waiting_posts_progress_not_a_failure() {
+    let (mut io, mut h) = (Io::default(), Hooks::default());
+    deps(&mut io, &mut h)
+        .waiting(&FailBody::Retry {
+            tried: 1,
+            reason: Some("429".into()),
+        })
+        .unwrap();
+    assert!(io.fails.is_empty());
+    let (channel, body, anchor) = &io.progress[0];
+    assert_eq!((channel.as_str(), anchor.as_deref()), ("c1", Some("root")));
+    assert!(body.contains("다시 시도합니다"), "{body}");
+}
+
+/// 받아 둔 임대가 만료된 재시도 — 다시 쓰지 않고 처음과 같은 발급 길로 새로 청한다. 살아 있으면 청하지 않는다.
+#[test]
+fn an_expired_booked_lease_is_asked_again_before_the_retry() {
+    #[derive(Default)]
+    struct Op {
+        ended: RefCell<Vec<String>>,
+    }
+    impl crate::mention_hooks::LeaseHandoff for Op {
+        fn lease(&self, _: &str, _: &str, _: &str, _: &str, _: bool) {}
+        fn lease_ended(&self, cause: &str) {
+            self.ended.borrow_mut().push(cause.into());
+        }
+        fn heartbeat(&self, _: &str) {}
+    }
+    struct Quiet;
+    impl crate::mention_hooks::SchedulerHooks for Quiet {
+        fn notice_fenced(&mut self, _: &str) {}
+        fn turn_outcome(&mut self, _: bool) {}
+        fn stop_requested(&mut self, _: &str) {}
+        fn executable_missing(&mut self) {}
+        fn release_slot(&mut self, _: &str) {}
+        fn turn_ended(&mut self, _: &str, _: &str) {}
+    }
+    let lease = |id: &str| TurnLease {
+        id: id.into(),
+        token: "t".into(),
+        expires_at: "x".into(),
+        bg_round: false,
+        workdir_mark: false,
+        harness: None,
+        model: None,
+        effort: None,
+    };
+    for (expired, answer, want, issued) in [
+        (false, None, LeaseState::Ready, 0),
+        (
+            true,
+            Some(LeaseOutcome::Lease(lease("l2"))),
+            LeaseState::Ready,
+            1,
+        ),
+        (
+            true,
+            Some(LeaseOutcome::LeaseUsed),
+            LeaseState::LeaseUsed,
+            1,
+        ),
+        (true, Some(LeaseOutcome::TooOld), LeaseState::Declined, 1),
+        (true, Some(LeaseOutcome::None), LeaseState::Declined, 1),
+        (
+            true,
+            Some(LeaseOutcome::Unreachable),
+            LeaseState::Unreachable,
+            1,
+        ),
+    ] {
+        let label = format!("{expired} {answer:?}");
+        let op = Op::default();
+        let book = crate::mention_hooks::LeaseBook::default();
+        let mut first = crate::mention_hooks::LinkHooks::new(&op, &book, Quiet, "k".into(), || 1);
+        first.lease_issued("m1", lease("l1"));
+        drop(first);
+        let mut io = Io {
+            lease: answer.clone(),
+            expired,
+            ..Io::default()
+        };
+        let hooks = crate::mention_hooks::LinkHooks::new(&op, &book, Quiet, "k".into(), || 1);
+        let mut d = MentionDeps::new(
+            &mut io,
+            hooks,
+            "c1".into(),
+            None,
+            "m1".into(),
+            Box::new(|_, _| vec![None]),
+        );
+        assert_eq!(d.acquire_lease("m1"), want, "{label}");
+        let why = d.hooks.no_lease_why("m1");
+        drop(d);
+        assert_eq!(io.issued, issued, "{label}");
+        // 끝을 알리면 서버가 그 부름을 끝난 것으로 보고 다시 주지 않는다.
+        assert!(op.ended.borrow().is_empty(), "{label}");
+        let now = book.lease_id("m1");
+        match (&answer, expired) {
+            (_, false) => assert_eq!(now.as_deref(), Some("l1")),
+            (Some(LeaseOutcome::Lease(_)), _) => assert_eq!(now.as_deref(), Some("l2")),
+            (Some(LeaseOutcome::TooOld), _) => {
+                assert_eq!((now, why), (None, NoLeaseWhy::CallTooOld))
+            }
+            _ => assert_eq!((now, why), (None, NoLeaseWhy::Expired), "{label}"),
+        }
+    }
 }

@@ -11,7 +11,7 @@
 //! - 1회 승인으로 지난 머지는 두 길을 견주지 않는다(`approval`) — 그 길은 일과 무관하게 남는다.
 //! - 판정 밖에서 돈다: [`merge_shadow`] 는 다른 연결에서 읽기만 하고, 실패는 `error` 한 줄과 로그(오류 종류만)로 삼킨다.
 //! - 기록에는 id 와 갈래만 싣는다 — 이름·저장소·글은 싣지 않는다.
-//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(읽는 법은 `docs/work-model.md`).
+//! - 못 적은 멈춤을 감사와 견주는 문장은 [`STOPS_SQL`] 이다(갈래의 뜻은 그 SQL 파일 머리에 있다).
 use super::mandate_line_match::{self, MergeAction};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -358,14 +358,23 @@ pub struct Reach {
     pub mandate: Option<String>,
 }
 
-/// 일 `work` 을 맡은 `agent` 가 어느 위임장에 닿나 — 닫히면 그 까닭. 머지 판정([`judge`])과 권한 카드([`super::card_work`])가
-/// 같은 함수를 쓴다: 카드가 「더할 수 있다」고 하면 판정도 그 위임장을 찾는다. 읽기만 한다.
-pub async fn reach(
+/// 일 하나의 뿌리와, 그 뿌리를 시킨 살아 있는 사람.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rooted {
+    pub root: String,
+    pub requester: String,
+    /// 사슬의 담당들의, 만들 때와 지금의 소유자. 모르면 빈 글자가 섞인다.
+    pub owners: Vec<String>,
+}
+
+/// 일 `work` 을 맡은 `agent` 의 뿌리 — 사슬이 끊겼거나, 담당이 아니거나, 멈췄거나, 시킨 사람이 없으면 그 까닭. 위임장은 보지 않는다.
+/// [`reach`] 와 설정 변경 판정([`super::setting_judge`])이 같이 쓴다. 읽기만 한다.
+pub async fn rooted(
     conn: &mut sqlx::PgConnection,
     work: &str,
     agent: &str,
     seen: &mut Seen,
-) -> sqlx::Result<Result<Reach, Closed>> {
+) -> sqlx::Result<Result<Rooted, Closed>> {
     let floor: Option<String> = sqlx::query_scalar(FLOOR_SQL).fetch_one(&mut *conn).await?;
     let chain = sqlx::query(CHAIN_SQL)
         .bind(work)
@@ -399,6 +408,30 @@ pub async fn reach(
     let (Some(requester), true) = (c.requester, c.requester_live) else {
         return Ok(Err(Closed::RequesterGone));
     };
+    let owners = c.then_owners.into_iter().chain(c.now_owners).collect();
+    Ok(Ok(Rooted {
+        root,
+        requester,
+        owners,
+    }))
+}
+
+/// 일 `work` 을 맡은 `agent` 가 어느 위임장에 닿나 — 닫히면 그 까닭. 머지 판정([`judge`])과 권한 카드([`super::card_work`])가
+/// 같은 함수를 쓴다: 카드가 「더할 수 있다」고 하면 판정도 그 위임장을 찾는다. 읽기만 한다.
+pub async fn reach(
+    conn: &mut sqlx::PgConnection,
+    work: &str,
+    agent: &str,
+    seen: &mut Seen,
+) -> sqlx::Result<Result<Reach, Closed>> {
+    let Rooted {
+        root,
+        requester,
+        owners,
+    } = match rooted(conn, work, agent, seen).await? {
+        Ok(r) => r,
+        Err(closed) => return Ok(Err(closed)),
+    };
     let m: Option<MandateFacts> = sqlx::query_as(MANDATE_SQL)
         .bind(&root)
         .fetch_optional(&mut *conn)
@@ -409,7 +442,7 @@ pub async fn reach(
         seen.end_reason = ended;
         return Ok(Err(Closed::EndedBefore));
     }
-    let mut owners = c.then_owners.iter().chain(&c.now_owners);
+    let mut owners = owners.iter();
     let (Some(mandate), Some(owner)) = (mandate, owner) else {
         let first = owners.next().filter(|o| !o.is_empty()).cloned();
         let owner = first.filter(|o| owners.all(|x| x == o));

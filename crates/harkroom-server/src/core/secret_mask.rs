@@ -126,6 +126,14 @@ pub fn mask_secret_shapes(text: &str) -> Cow<'_, str> {
     out
 }
 
+/// 글에서 알려진 비밀 꼴에 걸린 조각들.
+pub fn secret_shapes(text: &str) -> Vec<String> {
+    COMPILED
+        .iter()
+        .flat_map(|(re, _)| re.find_iter(text).map(|m| m.as_str().to_owned()))
+        .collect()
+}
+
 /// 글 전체에서 비밀 꼴이 걸리는 바이트 구간(겹치거나 맞닿으면 합친다)과 그 꼴의 가림 글자.
 fn secret_ranges(text: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
     let mut found: Vec<(std::ops::Range<usize>, &'static str)> = Vec::new();

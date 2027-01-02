@@ -89,7 +89,7 @@ fn command_hook_settings_matches_ts() {
     assert_eq!(
         command_hook_settings(OP).unwrap(),
         format!(
-            r#"{{"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool","timeout":15}}]}}]}}}}"#
+            r#"{{"disableAllHooks":false,"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool","timeout":15}}]}}]}}}}"#
         )
     );
 }
@@ -100,9 +100,33 @@ fn lane_hook_settings_matches_ts() {
     assert_eq!(
         lane_hook_settings(OP, &["Bash(git status)"]).unwrap(),
         format!(
-            r#"{{"hooks":{{"PreToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool --lane {enc} || exit 2","timeout":15}}]}}]}}}}"#
+            r#"{{"disableAllHooks":false,"hooks":{{"PreToolUse":[{{"matcher":"*","hooks":[{{"type":"command","command":"\"{OP}\" hook pretool --lane {enc} || exit 2","timeout":15,"onFailure":"block"}}]}}]}}}}"#
         )
     );
+}
+
+#[test]
+fn secret_hook_only_with_prefix_shell_rules() {
+    let none: Option<String> = None;
+    assert_eq!(
+        secret_hook_settings(OP, &["Bash(git status)", "WebFetch"], true).unwrap(),
+        none
+    );
+    let allows = ["Bash(git log:*)", "mcp__a", "Bash(git status)"];
+    let enc = encode_lane_hook_rules(&["Bash(git log:*)", "Bash(git status)"]);
+    for (exact, tail) in [(false, ""), (true, " --exact")] {
+        let v: serde_json::Value =
+            serde_json::from_str(&secret_hook_settings(OP, &allows, exact).unwrap().unwrap())
+                .unwrap();
+        let hook = &v["hooks"]["PreToolUse"][0];
+        assert_eq!(v["disableAllHooks"], false);
+        assert_eq!(hook["matcher"], "Bash|Monitor");
+        assert_eq!(hook["hooks"][0]["onFailure"], "block");
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            format!("\"{OP}\" hook pretool --secrets {enc}{tail} || exit 2")
+        );
+    }
 }
 
 #[test]
@@ -155,7 +179,7 @@ fn settings_args_cases() {
     assert_eq!(out[0], "--settings");
     assert_eq!(
         out[1],
-        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/op\" hook pretool","timeout":15}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/op\" hook posttool --since 7","timeout":15}]}]}}"#
+        r#"{"disableAllHooks":false,"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/op\" hook pretool","timeout":15}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/op\" hook posttool --since 7","timeout":15}]}]}}"#
     );
 
     // 물음 hook 만(앞 설정 없음).
@@ -215,14 +239,47 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
         }
     }
     assert!(with_look_hook(None, "/x/$SECRET", LookHook::Record).is_err());
+    let checked = crate::turn_guard::Checked {
+        skills: vec!["demo".into()],
+        agents: true,
+    };
     // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
-    let v: Value =
-        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(
+        &with_look_hook(
+            Some(r#"{"disableAllHooks":true}"#),
+            "/op",
+            LookHook::Guard(&checked),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let entry = &v["hooks"]["PreToolUse"][0];
-    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell");
+    assert_eq!(entry["matcher"], "Bash|Monitor|PowerShell|Skill");
     let hook = &entry["hooks"][0];
-    assert_eq!(hook["command"], "\"/op\" hook look --guard || exit 2");
+    assert_eq!(
+        hook["command"],
+        "\"/op\" hook look --guard --skills WyJkZW1vIl0 || exit 2"
+    );
     assert_eq!(hook["timeout"], 15);
+    assert_eq!(hook["onFailure"], "block");
+    assert_eq!(v["disableAllHooks"], false);
+    assert_eq!(v["disableSkillShellExecution"], true);
+    let change = &v["hooks"]["ConfigChange"][0];
+    assert_eq!(change["matcher"], "");
+    assert_eq!(change["hooks"][0]["command"], "exit 2");
+    let none = crate::turn_guard::Checked::default();
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard(&none)).unwrap())
+            .unwrap();
+    assert_eq!(
+        v["hooks"]["PreToolUse"][0]["matcher"],
+        "Bash|Monitor|PowerShell|Skill|Agent|Task"
+    );
+    // 적기만 하는 hook 은 설정을 건드리지 않는다.
+    let v: Value =
+        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Record).unwrap()).unwrap();
+    assert_eq!(v.as_object().unwrap().len(), 1);
+    assert_eq!(v["hooks"].as_object().unwrap().len(), 1);
 }
 
 #[test]

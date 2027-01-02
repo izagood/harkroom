@@ -200,13 +200,19 @@ pub const BG_CLAIM_PRIVILEGES: &[(&str, &str)] = &[
 /// TS `claimBgJob` 의 update — 자리표에 형만 붙였다(Rust 는 값을 글자로 넘긴다).
 ///
 /// `$3` = 옛 회차(증류·구조 정리)를 줄 수 있는가(전역 스위치 + 밤 창). 매일 정리 회차(`not_before`)는 그때부터 24시간 집힌다.
+/// 재시도 회차(마이그 320)는 `retry_at` 뒤에만, 먼저 실패한 기기(`$4` = 이 요청의 오퍼레이터)는 `avoid_until` 뒤에만 집는다.
 const CLAIM_SQL: &str = "update bg_job set status = 'running', claimed_at = now()
      where id = (
        select id from bg_job where account_id = $1::uuid and status = 'queued'
          and (($3 and not_before is null and day = $2::date)
            or (not_before <= now() and not_before > now() - interval '24 hours'))
+       and (retry_at is null or retry_at <= now())
+         and (avoid_operator is null or avoid_until <= now() or avoid_operator is distinct from $4::uuid)
        order by created_at limit 1 for update skip locked)
      returning id::text, kind, to_char(day, 'YYYY-MM-DD'), input::text";
+
+/// 집은 기기 — 이 트랜잭션 안에서 도는 트리거가 `bg_job.claimed_by` 에 적는다(쓰기 역할에 칸 GRANT 를 더하지 않으려고).
+const CLAIMER_SQL: &str = "select set_config('harkroom.bg_claim_operator', $1, true)";
 
 fn digest_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -318,9 +324,10 @@ pub async fn claim(
     me: &str,
     now_ms: i64,
     background: bool,
+    operator: Option<&str>,
 ) -> Option<String> {
     let owner_only = crate::core::owner_memory::on(me);
-    claim_with(read, write, me, now_ms, background, owner_only).await
+    claim_with(read, write, me, now_ms, background, operator, owner_only).await
 }
 
 /// [`claim`] 의 본체. `owner_only` 면 증류 입력에서 소유자 아닌 사람에게 불린 적이 있는 스레드를 빼고(넣은 뒤에 불렸을 수 있다)
@@ -331,15 +338,26 @@ pub async fn claim_with(
     me: &str,
     now_ms: i64,
     background: bool,
+    operator: Option<&str>,
     owner_only: bool,
 ) -> Option<String> {
     use super::respond::text_result;
+    // 정해 둔 기기가 따로 있으면 이 기기는 집지 않는다([`crate::core::device_pick`]) — 일감은 그 기기를 기다린다.
+    if !crate::core::device_pick::round_here(read, me, operator).await {
+        return Some(text_result("{\"job\":null,\"reason\":\"none\"}"));
+    }
     let windowed = background && in_window(now_ms);
     let mut tx = write.begin().await.ok()?;
+    sqlx::query(CLAIMER_SQL)
+        .bind(operator.unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .ok()?;
     let row: Option<(String, String, String, String)> = sqlx::query_as(CLAIM_SQL)
         .bind(me)
         .bind(kst_day(now_ms))
         .bind(windowed)
+        .bind(operator)
         .fetch_optional(&mut *tx)
         .await
         .ok()?;

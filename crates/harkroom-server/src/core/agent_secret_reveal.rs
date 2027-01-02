@@ -5,7 +5,7 @@
 //!   → 키링 없음·키 틀림은 TS 와 같은 409(`secret_store_disabled`·`secret_key_mismatch`)로 직접 답한다(
 //!   `agent_secret_create.rs` 와 같다) → 본문 `{leaseId: uuid, token: 1–200, name: NAME}` 아니면 400 `bad_request`
 //!   → `revealSecret`: 임대(id·토큰 해시) 읽기 → 이름으로 비밀 읽기 → 임대가 이 에이전트·오퍼레이터의 것이고 살아 있지 않으면
-//!   `lease_invalid` → 비밀 없음 `not_found`(로그 없음) → 속도 제한(에이전트마다 10분에 30회) `rate_limited` → 비밀 만료
+//!   `lease_invalid` → 비밀 없음 `not_found`(로그 없음) → 속도 제한(에이전트마다 10분에 30회, 이름 길만) `rate_limited` → 비밀 만료
 //!   (K3: 이름으로 고른 「키 넣기」 비밀이면 `exec_entered` — `exec_key_guard` 가 켜져 있을 때) →
 //!   `secret_expired` → 소유자 비활성 `owner_inactive` → grant 없음 `not_granted` → 남의 에이전트 `not_own_agent` →
 //!   채널 `wrong_channel` → 오퍼레이터 `wrong_operator` → 정지 `grant_suspended` → 지금 판 없음 `no_value` → 못 열면
@@ -181,7 +181,7 @@ impl RevealDenial {
     }
 }
 
-/// TS 기본 `new RevealLimiter()` — 에이전트마다 10분에 30회.
+/// TS 기본 `new RevealLimiter()` — 에이전트마다 10분에 30회. 이름으로 꺼내는 길만 센다(AI 키의 실행 자격 길은 세지 않는다).
 pub fn agent_reveal_limiter() -> RevealLimiter {
     RevealLimiter::new(30, 10 * 60_000)
 }
@@ -542,7 +542,8 @@ pub(crate) async fn reveal_with(
     let Some(s) = secret.as_ref() else {
         return Ok(Revealed::Denied(RevealDenial::NotFound));
     };
-    if !st.limiter.take(agent_id, now_ms) {
+    // 이름 길만 센다. 실행 자격 길의 비밀은 서버가 임대에서 고른 AI 키라 세지도 막지도 않는다 — 턴이 몰려도 키를 받는다.
+    if matches!(sel, Sel::Name(_)) && !st.limiter.take(agent_id, now_ms) {
         deny!(RevealDenial::RateLimited);
     }
     // K3 — 실행 줄의 키는 이름으로 못 꺼낸다(부여·정지 판정보다 먼저 — 부여가 살아 있어도 막는다).
@@ -554,6 +555,15 @@ pub(crate) async fn reveal_with(
         // 사이에 지워졌으면(None) 아래 사슬이 `not_granted`·`no_value` 로 닫는다.
         if entered == Some(true) {
             deny!(RevealDenial::ExecEntered);
+        }
+    }
+    // 키로 쓰는 비밀은 그 키를 쓸 기기로 고른 곳에서만 이름으로 열린다. 키가 아닌 비밀은 걸리지 않는다.
+    // 도는 기기를 줄에서 정하면 실행 자격 길도 본다 — 그 키는 기기를 안 고른 부여만으로 열리지 않는다.
+    if matches!(sel, Sel::Name(_)) || super::run_device::on() {
+        use super::exec_line_device as ld;
+        if ld::secret_denied(&st.write, agent_id, &s.id, operator_id, "name").await? {
+            log("denied", Some(ld::DENY_REASON), None).await?;
+            return Ok(Revealed::Denied(RevealDenial::WrongOperator));
         }
     }
     if s.expired == Some(true) {

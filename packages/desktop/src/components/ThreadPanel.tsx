@@ -79,7 +79,7 @@ const NO_WAKES: AgentWakeView[] = [];
 /** 답글을 이만큼 기다려도 안 오면 「읽는 중」을 접는다. */
 const THREAD_LOADING_MAX_MS = 10_000;
 
-export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH }: {
+export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_CHANNEL_WIDTH, solo = false, covered: paneCovered = false }: {
   /** 멘션 이동(#279). 스레드의 멘션도 대화의 멘션과 같게 동작해야 한다. */
   onOpenProfile?: (accountId: string) => void;
   onOpenSettings?: (section?: SectionId, targetId?: string) => void;
@@ -87,6 +87,13 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 패널 왼쪽에 **남겨 둘 폭**. 기본은 대화의 하한이다.
    */
   reserveLeft?: number;
+  /**
+   * 왼쪽 채널 칸이 접혔다(`lib/channelFold`) — 이 패널이 줄을 채운다. 사람이 고른 폭은 읽지도 고치지도 않으므로
+   * 창이 넓어지면 그 폭으로 돌아온다. 나란히 설 이웃이 없으니 구분선도 없다.
+   */
+  solo?: boolean;
+  /** 좁은 창에서 다른 화면이 이 패널을 덮었다(`lib/channelFold`) — 크기는 그대로 두고 감춰 쓰던 답글과 읽던 자리를 지킨다. */
+  covered?: boolean;
 } = {}) {
   const t = useT();
   // 스토어 전체(`useActiveStore()`)를 구독하면 입력 중 표시·접속 상태·**다른 채널**의 메시지마다
@@ -188,7 +195,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 스레드의 상태(Task 6). **스레드 패널에만 둔다** — 여기가 답글이 전부 로드된 유일한
    * 자리이기 때문이다(`controller.openThread` 가 열 때 받아 온다). 채널 요약 줄에도 같은
    * 줄을 달려면 서버가 스레드별 상태를 함께 실어 주어야 하고, 그것 없이 지금 데이터로
-   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다** — 계획서가 경계한 그 거짓말이다.
+   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다.**
    */
   /**
    * 생존 신호를 **한 번만 계산해** 상태 배지 · 사슬 · 참여자 줄이 같은 값을 쓰게 한다.
@@ -645,9 +652,11 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     elsewhere: elsewhereState });
   const awaitedHandle = chipState === 'waiting' && stripShown ? accounts[awaitedAccount(workItems) ?? '']?.handle : undefined;
   const chipFull = chipState ? (awaitedHandle ? t('thread.chip.awaiting', { handle: awaitedHandle }) : t(CHIP_LABEL[chipState])) : undefined;
+  const where = alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null;
   const place = [
-    alsoChannel ? `# ${alsoChannel.name}` : alsoDm ? t('thread.alsoDmTarget') : null,
-    unfetchedEmpty ? null : t('thread.head.count', { count: thread.length }),
+    where,
+    // 받아 둔 글을 세지 않는다 — 긴 스레드는 최신 쪽만 받아 채널의 「답글 N개」와 어긋난다. 채널과 같은 서버 값이다.
+    rootRow?.replyCount ? t('message.summary.replies', { count: rootRow.replyCount }) : null,
   ].filter(Boolean).join(' · ');
   const copyLink = async () => {
     const url = messagePermalink(threadRootId);
@@ -726,12 +735,14 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
          한 줄의 형제가 셋이 되었고, 그 순서를 재는 회귀선이 생겼다. */
       data-testid="thread-pane"
       ref={setPaneEl}
-      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : 'border-l border-border'}`}
+      inert={paneCovered}
+      aria-hidden={paneCovered || undefined}
+      className={`relative flex bg-surface-raised ${fill ? 'min-h-0 min-w-0 flex-1' : solo ? 'min-w-0 flex-1' : 'border-l border-border'} ${paneCovered ? 'invisible' : ''}`}
       /* 상한은 `paneMaxWidth` 가 적는다(그 함수의 주석) — 터미널과 **같은 결함**을 여기서도
          막는다: 넓은 창에서 고른 폭이 좁은 창에서 그대로 서면 대화가 폭 0 으로 밀린다. */
-      style={fill ? undefined : { width: paneWidth, minWidth: paneMin, maxWidth: paneMaxWidth(paneMin, paneReserve) }}
+      style={fill || solo ? undefined : { width: paneWidth, minWidth: paneMin, maxWidth: paneMaxWidth(paneMin, paneReserve) }}
     >
-      {!fill && <PaneResizer
+      {!fill && !solo && <PaneResizer
         label={t('thread.resizeHandle')}
         width={paneWidth}
         min={paneMin}
@@ -754,6 +765,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
           parts: awaitedHandle && !bareChip ? awaitingParts(t, awaitedHandle) : undefined,
         }}
         place={place}
+        under={solo ? where : null}
         faces={<ThreadParticipants messages={thread} live={live} onMore={() => { setDetailOpen(true); setAgentsPanelOpen(true); }} />}
         detail={{ open: detailOpen, onToggle: () => setDetailOpen((v) => !v) }}
         detailInMenu={narrowHead}
@@ -784,7 +796,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {detailOpen && (
         <section data-testid="thread-detail" aria-label={t('thread.detail.title')} className="border-b border-border bg-surface-sunken py-1 text-sub">
           {activeChannelId && (
-            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded
+            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded onOpenSettings={onOpenSettings}
               credentials={credentials.rows} onCredentialChanged={credentials.reload}
               panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
           )}

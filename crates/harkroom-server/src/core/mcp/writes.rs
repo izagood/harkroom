@@ -78,6 +78,18 @@ pub const SERVED: &[&str] = &[
     "thread.continue",
     // SW3 — 스위치 시험 열기. 쓰기는 [`McpWrites::switch_trial`] 이 있을 때만(장치가 꺼져 있으면 `trial_off`, 권한이 없으면 `unavailable`).
     "switch.trial",
+    // 소식 번호 붙이기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    "news.told",
+    // 설정 읽기·바꾸기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    "settings.get",
+    "settings.change",
+    // 자기 다음 턴의 연결 지정 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::turn_credential::NAME,
+    super::device_list::NAME,
+    // 스위치를 바꾸는 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::switch_change::NAME,
+    // 하네스 통과 기록 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::harness_pass_ask::NAME,
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).
@@ -105,6 +117,19 @@ pub const DELEGATION_CLOSE_PRIVILEGES: &[(&str, &str)] = &[
     ("team_delegation.thread_root_id", "SELECT"),
     ("team_delegation.notified_at", "SELECT"),
 ];
+
+/// 닫은 턴의 임대를 적는 데 더 드는 권한(322). 없으면 닫기는 그대로 되고 그 칸만 빈다 — 기동 때 빠진 것을 로그에만 남긴다.
+pub const CLOSED_LEASE_PRIVILEGES: &[(&str, &str)] =
+    &[("team_delegation_item.closed_lease_id", "UPDATE")];
+
+/// 방금 이 트랜잭션에서 [`CLOSE_ITEMS_SQL`] 이 닫은 의무(`$3`)에 닫은 턴의 임대를 적는다 — 위임자 `$1` 이 원인 글 `$2` 로 받은 **살아 있는
+/// 임대 하나**([`crate::core::wake_origin::TURN_WORK_SQL`] 과 같은 고르기). 담당의 글로 이미 보고된 의무에는 적지 않는다.
+pub const NOTE_CLOSED_LEASE_SQL: &str = "update team_delegation_item i set closed_lease_id = l.id \
+           from (select min(s.id::text)::uuid as id from secret_turn_lease s \
+                  where s.agent_id = $1::uuid and s.cause_message_id = $2::uuid and s.ended_at is null and s.expires_at > now() \
+                 having count(*) = 1) l \
+          where i.delegation_id = any($3::uuid[]) and i.outcome = 'closed' and i.closed_reason = 'delegator_close' \
+            and i.closed_at = now() and i.closed_by_message_id is null";
 
 /// 위임 줄 닫기. `closed_at` 은 **위임자가 닫은 때**다(N4-7) — 보고된 의무(`reported`)는 첫 보고 때 이미 `closed_at` 이 적혀 있어,
 /// 그것을 남기면 늦은 결과 글의 창([`crate::core::late_report`])이 닫은 때가 아니라 첫 보고 때부터 흘렀다.
@@ -247,6 +272,7 @@ fn emoji_arg(args: &Value) -> Option<&str> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     read: &PgPool,
     writes: &McpWrites,
@@ -254,6 +280,7 @@ pub async fn answer(
     tool: &str,
     args: &Value,
     runner: bool,
+    operator: Option<&str>,
     cause: Option<&str>,
 ) -> Option<Option<String>> {
     if tool == "inbox.poll" {
@@ -263,7 +290,8 @@ pub async fn answer(
             .is_some_and(|v| v.as_f64() != Some(0.0));
         let leasing = args.get("lease").is_some();
         // 접기·수령 풀이 있으면 빈 즉답 폴도 여기서 — `tools::answer` 는 쓰지 않는다.
-        if versioned || waiting || leasing || writes.inbox_poll_write.is_some() {
+        let by_device = crate::core::device_pick::mode(&me.id).is_some();
+        if versioned || waiting || leasing || by_device || writes.inbox_poll_write.is_some() {
             let write = match (versioned, writes.runner_version.as_ref()) {
                 (false, _) => None,
                 (true, Some(w)) => Some(w),
@@ -281,7 +309,8 @@ pub async fn answer(
             };
             let fold = writes.inbox_poll_write.as_ref();
             return Some(
-                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args).await,
+                super::inbox_poll::answer_full(read, write, hub, lease, fold, me, args, operator)
+                    .await,
             );
         }
     }
@@ -297,7 +326,7 @@ pub async fn answer(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis() as i64;
-        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true).await);
+        return Some(super::bg_claim::claim(read, write, &me.id, now_ms, true, operator).await);
     }
     if tool == "message.askBundle" {
         let Some(write) = writes.bundle.as_ref() else {
@@ -482,7 +511,7 @@ pub async fn answer(
         let Some(write) = writes.delegation.as_ref() else {
             return Some(None);
         };
-        return Some(delegation_close(write, me, args).await);
+        return Some(delegation_close(write, me, args, cause).await);
     }
     let Some(write) = writes.react.as_ref() else {
         return Some(None);
@@ -596,7 +625,13 @@ fn opt_str_arg(args: &Value, key: &str, max: usize) -> Option<Option<String>> {
 
 /// `delegation.close`(TS mcpPlugin 의 같은 도구 + `closeDelegationByDelegator`·`markSettledQuietly`) — 위임자가 이 스레드에서 낸 열린·보고된
 /// 의무를 닫는다. 아무도 깨우지 않고 이벤트·감사도 없다(TS 와 같다). 남의 위임은 `lead_account_id = 나` 조건에 걸려 닫히지 않는다(`closed: 0`).
-async fn delegation_close(write: &PgPool, me: &Account, args: &Value) -> Option<String> {
+/// `cause` 는 오퍼레이터를 거친 원인 글이다(`route::write_cause`) — 닫은 턴을 적는 데만 쓴다.
+pub async fn delegation_close(
+    write: &PgPool,
+    me: &Account,
+    args: &Value,
+    cause: Option<&str>,
+) -> Option<String> {
     args.as_object()?;
     let thread = uuid_arg(args, "threadRootId")?;
     let delegation = super::tools::opt_uuid(args, "delegationId")?;
@@ -627,6 +662,7 @@ async fn delegation_close(write: &PgPool, me: &Account, args: &Value) -> Option<
         thread,
         delegation.as_deref(),
         delegate_id.as_deref(),
+        cause,
     )
     .await
     {
@@ -641,6 +677,7 @@ async fn close_tx(
     thread: &str,
     delegation: Option<&str>,
     delegate: Option<&str>,
+    cause: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
     let mut tx = write.begin().await?;
     sqlx::query(HOLD_CLOSING_SQL)
@@ -662,6 +699,7 @@ async fn close_tx(
     // D1 그림자 — 닫힌 의무의 하위 작업을 접는다. 이 tx 밖(다른 연결)에서 돈다. 기록만.
     crate::core::work_shadow::delegation_closed(&ids, delegate, "closed", Some("delegator_close"));
     if !ids.is_empty() {
+        note_closed_lease(&mut tx, me, cause, &ids).await?;
         sqlx::query(NOTIFY_DELEGATIONS_SQL)
             .bind(&ids)
             .execute(&mut *tx)
@@ -673,6 +711,36 @@ async fn close_tx(
     }
     tx.commit().await?;
     Ok(ids.len() as u64)
+}
+
+/// 닫은 턴의 임대를 적는다([`NOTE_CLOSED_LEASE_SQL`]). 저장점 안이라 실패해도 닫기는 그대로이고 칸만 빈다.
+async fn note_closed_lease(
+    conn: &mut sqlx::PgConnection,
+    me: &str,
+    cause: Option<&str>,
+    ids: &[String],
+) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let Some(cause) = cause.filter(|c| crate::core::msg_read::is_uuid(c)) else {
+        return Ok(());
+    };
+    let mut sp = conn.begin().await?;
+    let done = sqlx::query(NOTE_CLOSED_LEASE_SQL)
+        .bind(me)
+        .bind(cause)
+        .bind(ids)
+        .execute(&mut *sp)
+        .await;
+    match done {
+        Ok(_) => sp.commit().await,
+        Err(e) => {
+            eprintln!(
+                "delegation.close: closing turn not noted ({})",
+                crate::db_trace::kind(&e)
+            );
+            sp.rollback().await
+        }
+    }
 }
 
 async fn react(
@@ -726,10 +794,10 @@ mod tests {
         for n in SERVED {
             let s = super::super::find(n).expect(n);
             // `thread.note`·`thread.plan` 은 인자에 따라 읽기·쓰기가 갈리는 도구(Access 표의 ReadSide)다.
-            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을 다시 쓰므로 이 목록에 있다.
+            // `turn.context` 는 읽기만 하지만 메모 풀(쓰기 묶음)을, `settings.get`·`device.list` 는 글 쓰기 풀을 쓰므로 이 목록에 있다.
             let want = if *n == "thread.note" || *n == "thread.plan" || *n == "thread.decision" {
                 super::super::Access::ReadSide
-            } else if *n == "turn.context" {
+            } else if matches!(*n, "turn.context" | "settings.get" | "device.list") {
                 super::super::Access::Read
             } else {
                 super::super::Access::Write

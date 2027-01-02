@@ -132,7 +132,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             .to_string(),
     };
     // 관리자(승격)로 뜨면 만드는 폴더·파일·pipe 의 소유자가 Administrators 가 되어 소유자 확인이 어긋난다 — 자리를
-    // 잡기 전에 거부한다(설계 §5.1). 못 재면 닫힌 쪽(거부)이다.
+    // 잡기 전에 거부한다. 못 재면 닫힌 쪽(거부)이다.
     #[cfg(windows)]
     if !matches!(harkroom_os::privfs::is_elevated(), Ok(false)) {
         return (
@@ -309,6 +309,15 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             }
             // H11c — 등록부의 나머지 하네스(opencode·kilo·pi·omp) 풀. 옛 꼴이 없으니 옮기기도 없다. 자리를 못 정하면 그 하네스만 뺀다.
             let extra_on = state.extra_harnesses();
+            state.set_grok_install(crate::grok_install::GrokInstall::new(
+                std::path::PathBuf::from(&home),
+                Box::new(|| {
+                    crate::hello::read_login_path(
+                        std::env::var("SHELL").ok().as_deref(),
+                        std::time::Duration::from_secs(5),
+                    )
+                }),
+            ));
             state.set_harness_pools(
                 harkroom_accounts::AccountHarness::ALL
                     .into_iter()
@@ -358,6 +367,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
             let meters = crate::usage_meter::UsageMeters::system();
             let poller = start_usage_poller(&meters, &home);
             let signed_in_poller = poller.clone();
+            let link_poller = poller.clone();
             state.set_usage_meters(
                 meters,
                 // TS `void usagePoller?.forget(dir)` — 한 회차(CLI 45초까지)를 로그인 스레드가 기다리지 않게 따로 돈다.
@@ -411,6 +421,7 @@ pub fn serve_main(args: &[String], env_home: Option<String>) -> (String, i32) {
                         socket_path.clone(),
                         app_launched,
                         update_channel.clone(),
+                        link_poller.clone(),
                     );
                 }
             };
@@ -600,7 +611,7 @@ fn start_usage_poller(
     meters: &crate::usage_meter::UsageMeters,
     home: &str,
 ) -> Option<crate::claude_usage_poller::ClaudeUsagePoller> {
-    use crate::claude_usage_poller::{ClaudeUsagePoller, PollerOpts, read_sign_in_key};
+    use crate::claude_usage_poller::{ClaudeUsagePoller, PollerOpts, read_sign_in};
     let env = |k: &str| std::env::var(k).ok();
     let root = crate::claude_accounts::claude_accounts_root(env, home);
     let pools_path = match crate::claude_accounts::pools_file_path(&root, env) {
@@ -614,8 +625,8 @@ fn start_usage_poller(
     let poller = ClaudeUsagePoller::new(PollerOpts {
         root,
         pools_path,
-        measure: Box::new(move |dir| m.poller_measure(dir)),
-        read_sign_in: Box::new(read_sign_in_key),
+        measure: Box::new(move |dir, fresh| m.poller_measure(dir, fresh)),
+        read_sign_in: Box::new(read_sign_in),
         now: Box::new(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -652,6 +663,7 @@ pub fn spawn_server_link(
     socket_path: String,
     app_launched: bool,
     update_channel: Option<String>,
+    usage_poller: Option<crate::claude_usage_poller::ClaudeUsagePoller>,
 ) -> Option<LinkHandle> {
     use crate::harnesses::detect_harnesses;
     use crate::hello::{announce_of, capabilities, read_login_path};
@@ -689,6 +701,10 @@ pub fn spawn_server_link(
     );
     eprintln!("{}", switches.log_line());
     let extra_on = switches.extra_harnesses.on;
+    let pool_default = crate::switches::PoolDefault::new(
+        switches.pool_default,
+        crate::switches::POOL_DEFAULT_BUILT_IN,
+    );
     // 머지·`pr.status` 가 쓸 몫(caps 클로저가 local·home 을 가져가기 전에 떼어 둔다).
     let merge_cfg = local.clone();
     // 배정 조정기가 쓸 몫(s21c-1b-2b) — 같은 이유로 먼저 떼어 둔다.
@@ -710,6 +726,8 @@ pub fn spawn_server_link(
     let cleanup_home = home.clone();
     // PR 감시 폴러가 쓸 몫 — 같은 이유로 먼저 떼어 둔다(에이전트 목록은 tick 마다 operator.json 에서 다시 읽는다).
     let watch_cfg = local.clone();
+    // 구독 사용량 올리기가 쓸 몫 — 이 기기의 스위치(`usageUpload`)를 매번 다시 읽는다.
+    let usage_cfg = local.clone();
     // 하네스가 받는 모델 목록(G5, TS communities.ts `models`) — 기동 뒤 한 번 재고 그 뒤로는 이 값을 싣는다.
     let models_login_path = login_path.clone();
     let models_home = home.clone();
@@ -924,6 +942,10 @@ pub fn spawn_server_link(
             },
             |m| m.oauth(),
         );
+        // 갱신이 돌기 전에 단다 — 서버로 옮긴 도구인지 듣기 전에는 갱신하지 않는다.
+        let login_gate = std::sync::Arc::new(crate::mcp_login_move::Gate::default());
+        login_gate.attach(&oauth);
+        let move_oauth = std::sync::Arc::clone(&oauth);
         crate::mcp_token_push::start(std::sync::Arc::clone(&oauth), operator_dir.join("mcp"));
         let reject_oauth = std::sync::Arc::clone(&oauth);
         let server_managed = std::sync::Arc::new(crate::turn_mcp_tokens::ServerManaged::load(
@@ -938,7 +960,7 @@ pub fn spawn_server_link(
             runners: std::sync::Arc::clone(&state.runners),
             link: std::sync::Arc::clone(&bridge.runner_link),
             local: assign_cfg.clone(),
-            pool_default: switches.pool_default.on,
+            pool_default: pool_default.clone(),
             wake_turn: switches.wake_turn.on,
             extra_harnesses: switches.extra_harnesses.on,
             mcp_registry: operator_dir.join("mcp-servers.json"),
@@ -995,15 +1017,21 @@ pub fn spawn_server_link(
             Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
         ));
         let names = std::sync::Arc::clone(&frames);
-        let _ = bridge.turn_mcp.set(std::sync::Arc::new(
-            crate::turn_mcp_tokens::TurnMcpTokens::new(
-                turn_managed,
-                Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
-                turn_oauth,
-                operator_dir.join("mcp-servers.json"),
-                turn_claude,
-                operator_dir.join("mcp"),
-            ),
+        let turn_mcp = std::sync::Arc::new(crate::turn_mcp_tokens::TurnMcpTokens::new(
+            turn_managed,
+            Box::new(move |agent_id: &str| names.mcp_names_of(agent_id)),
+            turn_oauth,
+            operator_dir.join("mcp-servers.json"),
+            turn_claude,
+            operator_dir.join("mcp"),
+        ));
+        let _ = bridge.turn_mcp.set(std::sync::Arc::clone(&turn_mcp));
+        crate::mcp_login_move::start(crate::mcp_login_move::Mover::new(
+            login_gate,
+            move_oauth,
+            turn_mcp,
+            crate::mcp_login_move::http(to_server.clone(), base_url.clone(), token.clone()),
+            Box::new(crate::mcp_oauth::revoke_login),
         ));
         frames
     };
@@ -1028,11 +1056,11 @@ pub fn spawn_server_link(
     .start();
     let local_of = {
         let cfg = assign_cfg;
-        // 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 이 값은 그대로다.
-        let pool_default = switches.pool_default.on;
+        // 적은 풀 기본값은 뜰 때 한 번 읽은 값이다 — 설정 변경 알림으로 로컬 칸을 다시 읽어도 그대로다. 안 적었으면 붙은 서버를 따른다.
+        let pool_default = pool_default.clone();
         std::sync::Arc::new(move |agent_id: &str| {
             cfg.agent_entry(agent_id)
-                .map(|e| crate::community::local_agent_of(&e, pool_default))
+                .map(|e| crate::community::local_agent_of(&e, pool_default.on()))
         })
     };
     {
@@ -1069,6 +1097,9 @@ pub fn spawn_server_link(
                     .agent_entry(agent_id)?
                     .get("providerLane")
                     .and_then(crate::local_agents::read_provider_lane_config)
+            }
+            fn model_reachable(&self, base_url: &str, env: &[(String, String)]) -> bool {
+                crate::model_reach::reachable(base_url, env)
             }
         }
         let _ = bridge.lane.set(std::sync::Arc::new(Lane {
@@ -1197,6 +1228,7 @@ pub fn spawn_server_link(
         let base_url = base_url.clone();
         Box::new(move || crate::mcp_status::collect(&frames.mcp_names(), &base_url, mcp.as_ref()?))
     };
+    crate::turn_mix::enable();
     crate::status_beat::spawn(
         link.clone(),
         crate::turn_slots::TurnSlots::process(),
@@ -1310,6 +1342,10 @@ pub fn spawn_server_link(
                 }
             });
     }
+    // 구독 사용량 올리기 — 서버가 켜짐을 알린 연결에서만 올린다(`usage_upload.rs`).
+    let can_report_usage = usage_poller.is_some();
+    let usage = crate::usage_upload::spawn(link.clone(), usage_cfg, usage_poller);
+    let (frame_usage, open_usage, close_usage) = (usage.clone(), usage.clone(), usage);
     let (hello_pools_sent, close_pools_sent) = (
         std::sync::Arc::clone(&pools_sent),
         std::sync::Arc::clone(&pools_sent),
@@ -1331,9 +1367,13 @@ pub fn spawn_server_link(
             account_pools_complete,
             account_pools_removed,
             pool_harnesses,
+            usage_report,
+            usage_refresh,
             ..
         } = &mut hello
         {
+            *usage_report = can_report_usage.then_some(true);
+            *usage_refresh = can_report_usage.then_some(true);
             *pool_harnesses = Some(
                 crate::hello::pool_turn_harnesses(extra_on)
                     .map(str::to_string)
@@ -1484,6 +1524,16 @@ pub fn spawn_server_link(
             }
             return;
         }
+        // 이 커뮤니티의 「사용량 올리기」 스위치. 꺼짐이면 이 줄을 지난 뒤로는 아무것도 올리지 않는다.
+        if let harkroom_proto::p2::ServerToOperatorFrame::UsageUpload { enabled } = &frame {
+            frame_usage.switched(*enabled);
+            return;
+        }
+        // 주인이 새로고침을 눌렀다. 번호만 온다 — 무엇을 재는지는 이 기기가 정한다.
+        if let harkroom_proto::p2::ServerToOperatorFrame::UsageRefresh { n } = &frame {
+            frame_usage.refresh(*n);
+            return;
+        }
         // X4b — 반납 알림: 그 에이전트의 자격 줄이 풀렸다. 풀 에이전트면 pull 주기를 기다리지 않고 곧 묻는다(잡을지는 서버가 다시 판정).
         if let harkroom_proto::p2::ServerToOperatorFrame::WorkNudge { agent_id } = &frame {
             let pool = frames.is_pool(agent_id);
@@ -1629,6 +1679,7 @@ pub fn spawn_server_link(
         eprintln!("서버 프레임(아직 처리 안 함): {ty}");
     });
     let self_url = base_url.clone();
+    let close_owner = std::sync::Arc::clone(&owner);
     let self_token = token.clone();
     let handle_token = token.clone();
     let handle_link = link.clone();
@@ -1660,18 +1711,27 @@ pub fn spawn_server_link(
         open_emit(open_ls.opened(SystemClock.now_ms()));
         open_frames.reset_synced();
         lock_claims(&open_claims).on_open();
+        open_usage.opened();
         // 소유자는 붙을 때마다 새로 읽는다(TS selfOwner) — 그 사이 온 personal assign 은 답을 기다린다.
-        owner.begin();
-        let (owner, u, t, tr) = (
+        // 못 읽으면 이 연결이 사는 동안 간격을 두고 다시 묻고, 읽으면 그 사이 거절한 배정을 다시 본다.
+        let turn = owner.begin();
+        let (owner, u, t, tr, frames) = (
             std::sync::Arc::clone(&owner),
             self_url.clone(),
-            self_token.get(),
+            self_token.clone(),
             to_server.clone(),
+            std::sync::Arc::clone(&open_frames),
         );
         let _ = std::thread::Builder::new()
             .name("operators-self".into())
             .spawn(move || {
-                owner.set(crate::community::read_self(tr.as_ref(), &u, &t));
+                crate::community::read_owner_until_known(
+                    &owner,
+                    turn,
+                    &|| crate::community::read_self(tr.as_ref(), &u, &t.get()),
+                    &std::thread::sleep,
+                    &|| frames.recheck(),
+                );
             });
         // 재접속 사이에 놓친 세션 목록을 다시 낸다(TS community.ts onOpen).
         mux.resync();
@@ -1681,6 +1741,8 @@ pub fn spawn_server_link(
     }));
     opts.on_close = Some(Box::new(move |reason: &str| {
         close_frames.reset_synced();
+        close_owner.stop();
+        close_usage.closed();
         // 다음 연결의 hello 가 다시 싣는다 — 그 전에는 다시 올리지 않는다.
         *close_pools_sent.lock().unwrap_or_else(|p| p.into_inner()) = None;
         eprintln!("서버와 끊겼다: {base_url} — {reason}");
@@ -1690,10 +1752,24 @@ pub fn spawn_server_link(
             close_emit(close_ls.failed(SystemClock.now_ms(), why, code));
         }
     }));
+    let dial_locals = std::sync::Arc::clone(&on_locals);
     let thread = std::thread::Builder::new()
         .name("server-link".into())
         .spawn(move || {
-            link.run(&opts, &mut WsDialer::default(), &SystemClock);
+            // hello 를 만들기 전에 불린다 — 바뀐 풀 기본값이 그 hello 의 풀 에이전트 목록부터 맞는다.
+            let mut dialer = WsDialer::new(Box::new(move |wakes| {
+                if pool_default.server_said(wakes) {
+                    eprintln!(
+                        "풀 기본값: 이 서버는 깨움으로 풀 러너를 띄울 줄 {} — 안 적은 에이전트는 {}",
+                        if wakes { "안다" } else { "모른다" },
+                        if wakes { "풀로 돈다" } else { "상주한다" }
+                    );
+                    if let Some(f) = dial_locals.get() {
+                        f();
+                    }
+                }
+            }));
+            link.run(&opts, &mut dialer, &SystemClock);
         })
         .ok()?;
     Some(LinkHandle {

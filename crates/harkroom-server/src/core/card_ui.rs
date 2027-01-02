@@ -74,6 +74,7 @@ fn ask_takes_text(meta: &Value) -> bool {
         "permissionMirror",
         "mergeDenial",
         "chainBackstop",
+        super::device_wait::CARD_KEY,
     ]
     .iter()
     .all(|k| meta.get(k).is_none())
@@ -223,6 +224,15 @@ fn grant_tree(meta: &Value) -> Option<Value> {
             .and_then(|r| r.get(super::grant_place::META_KEY))
             .is_some_and(Value::is_object)
     }) {
+        return None;
+    }
+    // 여러 스레드가 같이 기다리는 카드와 그 다른 스레드의 줄도 앱이 그린다 — 이 그림에는 허락이 미치는 스레드와 [카드 보기]를 적을 칸이 없다.
+    if meta.pointer("/permissionMirror/sameRequest") == Some(&Value::Bool(true))
+        || meta
+            .pointer("/permissionRequest/alsoThreads")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    {
         return None;
     }
     if let Some(pr) = meta.get("permissionRequest").filter(|v| v.is_object()) {

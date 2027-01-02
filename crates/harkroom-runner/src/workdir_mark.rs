@@ -42,12 +42,12 @@ pub struct Scope {
 pub struct Started {
     scope: Scope,
     dirs: Vec<PathBuf>,
-    /// `None` = 뜨지 못했다(실행 칸이 있는 저장소) — 끝에도 견주지 않는다.
+    /// `None` = 뜨지 못했다(실행 칸이 있거나 상태를 못 읽은 저장소) — 끝에도 견주지 않는다.
     mark: Option<String>,
 }
 
 /// 작업 폴더의 git 호출 앞에 붙이는 인자 — 오퍼레이터 청소기의 `SAFE_GIT_ARGS` 와 같은 줄이다(선택적 잠금을 잡지 않고,
-/// 저장소 설정의 fsmonitor·hooks 를 덮는다). 이 모듈의 git 호출은 모두 [`git_cmd`] 를 거친다.
+/// 저장소 설정의 fsmonitor·hooks 를 덮는다). 이 모듈과 `cleanup_report` 의 git 호출은 모두 [`git_cmd`] 를 거친다.
 pub const SAFE_GIT_ARGS: [&str; 7] = [
     "--no-optional-locks",
     "-c",
@@ -58,17 +58,24 @@ pub const SAFE_GIT_ARGS: [&str; 7] = [
     "log.showSignature=false",
 ];
 
-/// git 호출의 환경 — 시스템·전역 설정을 읽지 않는다(청소기의 `git_env` 와 같은 칸).
-pub fn git_env() -> [(&'static str, &'static str); 4] {
+/// git 호출의 환경 — 시스템·전역 설정을 읽지 않고, 이 기기에 있는 것만 읽는다(원격에 닿지 않는다). 청소기의 `git_env` 와 같은 칸.
+pub fn git_env() -> [(&'static str, &'static str); 6] {
     [
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_OPTIONAL_LOCKS", "0"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        // 앞의 것을 모르는 옛 git 은 뒤의 것이 막는다.
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", "none"),
     ]
 }
 
-fn git_cmd(dir: &Path, args: &[&str]) -> Command {
+/// 샌드박스를 쓰는 기기에서는 거기서 읽는다([`crate::box_git`]).
+pub(crate) fn git_cmd(dir: &Path, args: &[&str]) -> Command {
+    if let Some(c) = crate::box_git::command(dir, crate::box_git::LIMIT, args) {
+        return c;
+    }
     let mut c = Command::new("git");
     c.args(SAFE_GIT_ARGS)
         .arg("-C")
@@ -83,6 +90,17 @@ fn git_cmd(dir: &Path, args: &[&str]) -> Command {
 fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = git_cmd(dir, args).output().ok()?;
     out.status.success().then_some(out.stdout)
+}
+
+/// 샌드박스로 읽는 기기인데 읽지 못하는 폴더인가 — 저장소가 아닌 것과 다르다.
+fn unreadable(dir: &Path) -> bool {
+    let probe = ["rev-parse", "--show-toplevel"];
+    crate::box_git::command(dir, crate::box_git::LIMIT, probe).is_some_and(|mut c| {
+        !matches!(
+            c.stdout(Stdio::null()).status().map(|s| s.code()),
+            Ok(Some(c)) if c != crate::box_git::FAILED
+        )
+    })
 }
 
 /// 저장소 설정에 인자로 끌 수 없는 실행 칸(`filter.<드라이버>.*`)이 있는가. 있거나 못 읽으면 true — 그 폴더에서는 git 을 더
@@ -115,14 +133,15 @@ pub fn status_paths(z: &[u8]) -> Vec<String> {
     out
 }
 
-/// 폴더 하나의 지문 재료를 해시에 넣는다. git 저장소가 아니면 「없음」 한 줄. 저장소 설정에 실행 칸이 있으면 아무것도 넣지
-/// 않고 `false` — 부르는 쪽이 지문 전체를 버린다.
+/// 폴더 하나의 지문 재료를 해시에 넣는다. git 저장소가 아니면 「없음」 한 줄. 저장소 설정에 실행 칸이 있거나
+/// 상태를 읽지 못했으면(객체가 이 기기에 없음 등) `false` — 부르는 쪽이 지문 전체를 버린다.
 fn feed(h: &mut Sha256, dir: &Path) -> bool {
     h.update(dir.to_string_lossy().as_bytes());
     h.update([0]);
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) else {
         h.update(b"-\0");
-        return true;
+        // 없는 폴더도 「없음」이다.
+        return !dir.exists() || !unreadable(dir);
     };
     if has_runnable_git_config(dir) {
         return false;
@@ -132,11 +151,12 @@ fn feed(h: &mut Sha256, dir: &Path) -> bool {
     h.update(git(dir, &["rev-parse", "HEAD"]).unwrap_or_default());
     h.update([0]);
     // 하위 모듈 안은 보지 않는다 — 그 안의 git 은 그 모듈의 설정으로 돈다.
-    let status = git(
+    let Some(status) = git(
         dir,
         &["status", "--porcelain", "-z", "--ignore-submodules=all"],
-    )
-    .unwrap_or_default();
+    ) else {
+        return false;
+    };
     h.update(&status);
     h.update([0]);
     for p in status_paths(&status).into_iter().take(MAX_STAT_FILES) {
@@ -155,8 +175,8 @@ fn feed(h: &mut Sha256, dir: &Path) -> bool {
     true
 }
 
-/// 폴더들의 지문(16진수). 차례·중복은 호출 쪽이 정리한다([`dirs_of`]). 폴더 하나라도 저장소 설정에 실행 칸이 있으면
-/// `None`(모름) — 그 폴더의 상태를 읽지 않았으니 견줄 수 없다.
+/// 폴더들의 지문(16진수). 차례·중복은 호출 쪽이 정리한다([`dirs_of`]). 폴더 하나라도 저장소 설정에 실행 칸이 있거나
+/// 상태를 못 읽으면 `None`(모름) — 그 폴더의 상태를 읽지 않았으니 견줄 수 없다.
 pub fn mark(dirs: &[PathBuf]) -> Option<String> {
     let mut h = Sha256::new();
     for d in dirs {

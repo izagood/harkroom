@@ -11,9 +11,13 @@
 //!   것과 같아야 하고(크기·겹침·밖의 경로), 해시는 TS `canonicalDigests` 와 같은 꼴(경로 UTF-16 순, `{path, sha256}`)로 비교한다.
 //! - 감사는 grant 쓰기와 **같은 tx** 다. 승인을 쓴 임대(`leaseId`)도 적는다(넘겨받은 승인은 승인 줄의 임대와 다르다). TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
 //!   (`internal`) — 덜 여는 쪽이다.
+//! - 명령 판정 스위치([`super::switches::JUDGE`])가 `on` 이면 **찾기 → 판정 → 쓰기**다: 맞는 승인을 모두 읽고([`finding`]), 새 판정
+//!   ([`super::judge`])이 연 승인 하나만 쓴다([`only`]). 판정이 닫으면 아무것도 쓰지 않는다. 쓰는 문장은 찾을 때의 조건을 다시 다 본다. 청한 위치가 적힌 승인은 그 위치에서만 본다([`asked_here`]).
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
+use super::grant_place::{self, Place};
 use super::grant_reads::{ok_no_store, through_operator};
+use super::judge::{Act, Approval, Covers, Facts, Files, Lease, Term, Verdict, judge};
 use super::judge_shadow::{Hit, Seen};
 use super::msg_read::is_uuid;
 use crate::auth::{Account, Auth, RequireAccount};
@@ -24,7 +28,7 @@ use axum::response::Response;
 use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -54,25 +58,116 @@ struct Sql {
     update: String,
     /// [`super::approval_line`] 이 켜졌을 때 — 이번 실행 승인을 카드의 답으로 깨어난 턴에도 맞춘다.
     update_turn: String,
+    /// 위의 두 문장을 [`finding`]·[`only`] 로 나눈 것. 첫째는 `update`, 둘째는 `update_turn` 에서 왔다.
+    find: [String; 2],
+    take: [String; 2],
+}
+
+/// 승인을 쓰는 문장에서 찾는 부분만 — 같은 조건으로 읽기만 하고, 잠그지 않고, 모두 돌려준다.
+fn finding(update: &str) -> String {
+    let (_, s) = update
+        .split_once("where c.id = (")
+        .expect("승인 문장의 앞머리");
+    let (s, _) = s.split_once("limit 1").expect("승인 문장의 끝");
+    super::approval_line::swap(s, "select id from command_grant", FOUND_COLUMNS)
+}
+
+/// 승인을 쓰는 문장을 그 줄(`$10`) 하나로 좁힌 것. 나머지 조건은 그대로다.
+fn only(update: &str) -> String {
+    super::approval_line::swap(
+        update,
+        "where agent_id = $1::uuid",
+        "where id = $10::uuid and agent_id = $1::uuid",
+    )
+}
+
+/// [`Found`] 의 칸.
+pub(crate) const FOUND_COLUMNS: &str =
+    "select id::text, single_use, lease_id is not null from command_grant";
+
+/// 찾은 승인 줄 — id, 한 번만 쓰는가, 임대에 묶였는가.
+pub(crate) type Found = (String, bool, bool);
+
+/// 임대에 묶인 승인은 그 턴 동안만이다.
+pub(crate) fn term_of((_, single_use, held): &Found) -> Term {
+    match (single_use, held) {
+        (true, _) => Term::Once,
+        (_, true) => Term::Turn,
+        _ => Term::Hour,
+    }
+}
+
+/// 찾은 승인에서 다른 위치에서 청한 것을 뺀다. 위치 칸을 아직 확인하지 못했으면 그대로다.
+pub(crate) async fn asked_here(
+    read: &PgPool,
+    mut found: Vec<Found>,
+    place: Option<&Place>,
+) -> sqlx::Result<Vec<Found>> {
+    if grant_place::ready() {
+        let ids: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+        let away = grant_place::asked_elsewhere(read, &ids, place).await?;
+        found.retain(|f| !away.contains(&f.0));
+    }
+    Ok(found)
+}
+
+/// 찾은 승인들로 이 명령을 판정한다. 파일 지문은 찾는 문장이 이미 맞췄다. 기기의 OS 는 본문에 아직 없다.
+pub(crate) fn verdict<'a>(
+    lease: &Lease<'_>,
+    line: &str,
+    has_files: bool,
+    found: &'a [Found],
+) -> Option<(&'a str, Term)> {
+    let approvals: Vec<Approval<'a>> = found
+        .iter()
+        .map(|f| Approval {
+            id: f.0.as_str(),
+            term: term_of(f),
+            exact: true,
+            covers: Covers::Line,
+            files: if has_files {
+                Files::Same
+            } else {
+                Files::NotApplicable
+            },
+        })
+        .collect();
+    match judge(
+        Act::Command { line, os: None },
+        lease,
+        &Facts {
+            approvals: &approvals,
+        },
+    ) {
+        Verdict::Open { id, term, .. } => {
+            // `approvals` 가 아니라 `found` 의 것을 돌려준다.
+            found
+                .iter()
+                .find(|f| f.0 == id)
+                .map(|f| (f.0.as_str(), term))
+        }
+        Verdict::Closed { .. } => None,
+    }
 }
 
 fn sql() -> &'static Sql {
     static S: std::sync::OnceLock<Sql> = std::sync::OnceLock::new();
-    S.get_or_init(|| Sql {
+    S.get_or_init(|| {
+        let base = frag("grant_match_command");
+        let turn = super::approval_line::with_turn_grants(base);
+        let using = |s: &str| format!("with t as ({s}) select t.id::text, t.\"singleUse\" from t");
+        Sql {
         lease: format!(
             "select t.\"agentId\"::text, t.\"operatorId\"::text, t.\"channelId\"::text, t.\"threadRootId\"::text, \
              t.expired, t.ended from ({}) t",
             frag("grant_read_lease")
         ),
         // 데이터를 고치는 문장은 from 절·안쪽 CTE 에 못 둔다 — 맨 위 CTE 로 감싼다.
-        update: format!(
-            "with t as ({}) select t.id::text, t.\"singleUse\" from t",
-            frag("grant_match_command")
-        ),
-        update_turn: format!(
-            "with t as ({}) select t.id::text, t.\"singleUse\" from t",
-            super::approval_line::with_turn_grants(frag("grant_match_command"))
-        ),
+        update: using(base),
+        update_turn: using(&turn),
+        find: [finding(base), finding(&turn)],
+        take: [using(&only(base)), using(&only(&turn))],
+        }
     })
 }
 
@@ -219,6 +314,61 @@ pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     .await
 }
 
+/// 정확한 명령 승인을 찾고 쓰는 문장에 묶는 값들.
+pub(crate) struct Ask<'a> {
+    pub agent: &'a str,
+    pub channel: Option<&'a str>,
+    pub thread: Option<&'a str>,
+    pub command: &'a str,
+    pub now: &'a str,
+    /// [`canonical_digests`] 의 글자.
+    pub digests: &'a str,
+    pub cwd: Option<&'a str>,
+    pub lease_id: &'a str,
+    pub handed: &'a [String],
+}
+
+type Bound<'q, T> = sqlx::query::QueryAs<'q, sqlx::Postgres, T, sqlx::postgres::PgArguments>;
+
+impl<'a> Ask<'a> {
+    fn bind<T>(&self, s: &'static str) -> Bound<'a, T>
+    where
+        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
+    {
+        use super::decide_stage::{Use, pick};
+        sqlx::query_as(pick(self.agent, s, Use::Command))
+            .bind(self.agent)
+            .bind(self.channel)
+            .bind(self.thread)
+            .bind(self.command)
+            .bind(self.now)
+            .bind(self.digests)
+            .bind(self.cwd)
+            .bind(self.lease_id)
+            .bind(self.handed)
+    }
+
+    /// 맞는 승인 모두 — 읽기만 한다. `turn` 은 [`super::approval_line::turn_on`].
+    pub async fn find(&self, conn: &mut PgConnection, turn: bool) -> sqlx::Result<Vec<Found>> {
+        self.bind(sql().find[usize::from(turn)].as_str())
+            .fetch_all(conn)
+            .await
+    }
+
+    /// 그 승인 하나를 쓴다 — (id, 한 번만). 그사이 쓸 수 없게 됐으면 `None`.
+    pub async fn take(
+        &self,
+        conn: &mut PgConnection,
+        turn: bool,
+        id: &str,
+    ) -> sqlx::Result<Option<(String, bool)>> {
+        self.bind(sql().take[usize::from(turn)].as_str())
+            .bind(id.to_owned())
+            .fetch_optional(conn)
+            .await
+    }
+}
+
 /// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`. 둘째 값은 그 답이 본 것이다
 /// ([`super::judge_shadow`] 가 답을 정한 뒤 견주는 데만 쓴다).
 async fn match_grant(
@@ -227,6 +377,7 @@ async fn match_grant(
     channel: Option<&str>,
     thread: Option<&str>,
     b: &MatchBody,
+    place: Option<&Place>,
     now: &str,
 ) -> sqlx::Result<(Value, Seen)> {
     let ExactCommandVerdict::Ok { command, files, .. } = validate_exact_command(&b.command) else {
@@ -241,34 +392,66 @@ async fn match_grant(
     let cwd = bound_cwd(b.cwd.as_deref());
     // 기기를 넘겨받은 임대면 앞 기기의 임대에 묶인 1회 승인도 본다. 나머지 판정(기한·지문·준 사람)은 문장 그대로다.
     let handed = super::lease_handed::handed_from(&st.read, &b.lease_id).await;
+    let has_files = !want.is_empty();
+    let judged = super::approval_line::on(agent);
+    let turn = super::approval_line::turn_on(agent);
     let mut tx = st.write.begin().await?;
-    let hit: Option<(String, bool)> = sqlx::query_as(super::decide_stage::pick(
+    let ask = Ask {
         agent,
-        if super::approval_line::turn_on(agent) {
-            sql().update_turn.as_str()
-        } else {
-            sql().update.as_str()
-        },
-        super::decide_stage::Use::Command,
-    ))
-    .bind(agent)
-    .bind(channel)
-    .bind(thread)
-    .bind(&command)
-    .bind(now)
-    .bind(&digests)
-    .bind(cwd)
-    .bind(&b.lease_id)
-    .bind(&handed)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let took = started.elapsed();
-    let Some((grant_id, single_use)) = hit else {
-        let seen = Seen::Looked {
-            command,
-            hit: None,
-            took,
+        channel,
+        thread,
+        command: &command,
+        now,
+        digests: &digests,
+        cwd,
+        lease_id: &b.lease_id,
+        handed: &handed,
+    };
+    // 쓴 승인(id, 한 번만)과, 기록에 남길 찾은 승인의 종류.
+    let (hit, term, took): (Option<(String, bool)>, Option<Term>, _) = if judged {
+        let found = ask.find(&mut tx, turn).await?;
+        let mut found = asked_here(&st.read, found, place).await?;
+        let took = started.elapsed();
+        let lease = Lease {
+            agent,
+            channel,
+            thread,
+            live: true,
         };
+        let mut term = found.first().map(term_of);
+        let mut hit = None;
+        while let Some((id, t)) = verdict(&lease, &command, has_files, &found) {
+            let id = id.to_owned();
+            hit = ask.take(&mut tx, turn, &id).await?;
+            if hit.is_some() {
+                term = Some(t);
+                break;
+            }
+            // 찾은 뒤 다른 요청이 썼거나 거뒀다 — 그 줄을 빼고 다시 판정한다.
+            found.retain(|f| f.0 != id);
+            term = found.first().map(term_of);
+        }
+        (hit, term, took)
+    } else {
+        let hit: Option<(String, bool)> = ask
+            .bind(if turn {
+                sql().update_turn.as_str()
+            } else {
+                sql().update.as_str()
+            })
+            .fetch_optional(&mut *tx)
+            .await?;
+        let term = hit
+            .as_ref()
+            .map(|h| if h.1 { Term::Once } else { Term::Hour });
+        (hit, term, started.elapsed())
+    };
+    let seen = Seen::Looked {
+        command: command.clone(),
+        hit: term.map(|term| Hit { term, has_files }),
+        took,
+    };
+    let Some((grant_id, single_use)) = hit else {
         return Ok((json!({ "allow": false }), seen));
     };
     let detail = json!({
@@ -281,21 +464,19 @@ async fn match_grant(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let seen = Seen::Looked {
-        command,
-        hit: Some(Hit {
-            single_use,
-            has_files: !want.is_empty(),
-        }),
-        took,
-    };
     Ok((
         json!({ "allow": true, "grantId": grant_id, "singleUse": single_use }),
         seen,
     ))
 }
 
-async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx::Result<Value> {
+async fn run(
+    st: &MatchState,
+    me: &Account,
+    auth: &Auth,
+    b: &MatchBody,
+    place: Option<&Place>,
+) -> sqlx::Result<Value> {
     let operator = auth
         .operator
         .as_ref()
@@ -315,7 +496,7 @@ async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx:
     };
     // 채널·스레드가 빈 임대는 TS 처럼 null 을 그대로 묶는다 — 같음 비교가 어떤 줄에도 맞지 않아 `{ allow: false }` 다.
     let (channel, thread) = (channel.as_deref(), thread.as_deref());
-    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, &now).await?;
+    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, place, &now).await?;
     super::judge_shadow::note(&me.id, channel, thread, seen);
     Ok(answer)
 }
@@ -337,7 +518,8 @@ pub async fn match_route(
     let Some(b) = parse_body(parsed.as_ref()) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", BAD);
     };
-    match run(&st, &me, &auth, &b).await {
+    let place = grant_place::from_headers(true, &parts.headers);
+    match run(&st, &me, &auth, &b, place.as_ref()).await {
         Ok(v) => ok_no_store(&v),
         Err(e) => internal(e),
     }
@@ -421,6 +603,53 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn finding_reads_and_only_narrows() {
+        for base in [
+            frag("grant_match_command").to_owned(),
+            crate::core::approval_line::with_turn_grants(frag("grant_match_command")),
+        ] {
+            let find = finding(&base);
+            for gone in ["update ", "for update", "limit", "$10"] {
+                assert!(!find.contains(gone), "{gone}");
+            }
+            for kept in [
+                "file_digests = $6",
+                "used_at is null",
+                "expires_at > $5",
+                "order by",
+            ] {
+                assert!(find.contains(kept), "{kept}");
+            }
+            // 줄 하나로 좁히는 것 말고는 글자가 그대로다.
+            assert_eq!(only(&base).replacen("id = $10::uuid and ", "", 1), base);
+        }
+    }
+
+    #[test]
+    fn the_verdict_names_one_found_approval() {
+        let lease = Lease {
+            agent: "a",
+            channel: Some("c"),
+            thread: Some("t"),
+            live: true,
+        };
+        let row = |id: &str, single, held| (id.to_owned(), single, held);
+        let found = [
+            row("hour", false, false),
+            row("turn", false, true),
+            row("once", true, true),
+        ];
+        let ask = |line, found| verdict(&lease, line, false, found);
+        assert_eq!(ask("kubectl get pods", &found), Some(("hour", Term::Hour)));
+        // 한 시간은 못 두는 줄이라 그다음 것이 연다.
+        assert_eq!(ask("bash x.sh", &found), Some(("turn", Term::Turn)));
+        assert_eq!(ask("bash x.sh", &found[2..]), Some(("once", Term::Once)));
+        assert_eq!(ask("bash x.sh", &found[..1]), None);
+        assert_eq!(ask("git push origin x", &found), None);
+        assert_eq!(ask("kubectl get pods", &[]), None);
     }
 
     #[test]

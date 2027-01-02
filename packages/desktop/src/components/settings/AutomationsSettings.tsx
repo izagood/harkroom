@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AutomationGithubTrigger, AutomationIngressIssued, AutomationLastRun, AutomationRunView, AutomationTrigger, AutomationView } from '@harkroom/shared';
+import type { AutomationEditView, AutomationGithubTrigger, AutomationIngressIssued, AutomationLastRun, AutomationRunView, AutomationTrigger, AutomationView } from '@harkroom/shared';
 import { getController, type Controller } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { copyText } from '../../lib/clipboard';
@@ -117,6 +117,8 @@ export function AutomationsSettings({ onOpenMessage }: {
   const meId = useActiveStore((s) => s.me?.id ?? null);
 
   const [items, setItems] = useState<AutomationView[] | 'error' | null>(null);
+  /** 이미 있는 자동화의 수정 제안. 옛 서버에는 없다. */
+  const [edits, setEdits] = useState<AutomationEditView[]>([]);
   /** 서버가 받는다고 할 때만 새로 고를 수 있다. 이미 그 조건인 자동화는 고치는 동안 보인다. */
   const [failureOn, setFailureOn] = useState(false);
   /** 거짓이면 서버가 세기만 한다 — 「부른다」고만 적으면 거짓말이 된다. */
@@ -159,35 +161,49 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const reload = useCallback(() => {
     const { api } = getController();
-    void api.listAutomations().then((got) => { setItems(got); setFailureOn(api.failureTrigger === true); setFailureCalls(api.failureTriggerCalls === true); }).catch(() => setItems('error'));
+    void api.listAutomations().then((got) => { setItems(got); setEdits(api.automationEdits ?? []); setFailureOn(api.failureTrigger === true); setFailureCalls(api.failureTriggerCalls === true); }).catch(() => setItems('error'));
   }, []);
   useEffect(() => { reload(); }, [reload]);
 
+  /** 채널 이름. 비공개·보관은 글자로도 적는다 — 승인하는 사람이 어느 채널을 여는지 이름만 보고 알게. */
+  const channelText = useCallback((c: { id: string; name: string | null; visibility?: string; archivedAt?: string | null }) => {
+    const marks = [c.visibility === 'private' && t('automations.channel.private'), c.archivedAt && t('automations.channel.archived')].filter(Boolean);
+    return `${c.visibility === 'private' ? '🔒' : '#'}${c.name ?? c.id}${marks.length ? ` (${marks.join(', ')})` : ''}`;
+  }, [t]);
   /** 대상 후보: 보관되지 않은 채널 + DM. DM 은 상대 handle 로 부른다. */
   const targets = useMemo(() => {
     const ch = channels.filter((c) => c.kind !== 'dm' && !c.archivedAt)
-      .map((c) => ({ value: c.id, label: `#${c.name ?? c.id}` }));
+      .map((c) => ({ value: c.id, label: channelText(c) }));
     const dm = dms.map((d) => {
       const others = d.memberIds.filter((id) => id !== meId).map((id) => `@${accounts[id]?.handle ?? '…'}`);
       return { value: d.id, label: t('automations.form.dmLabel', { who: others.join(', ') || t('automations.form.dmSelf') }) };
     });
     return [...ch, ...dm];
-  }, [channels, dms, accounts, meId, t]);
+  }, [channels, dms, accounts, meId, t, channelText]);
   /** 실패를 셀 수 있는 채널 — DM 은 받지 않는다. 이미 고른 채널은 보관됐거나 못 보게 됐어도 뺄 수 있게 남긴다. */
   const watchable = useMemo(() => channels.filter((c) => c.kind !== 'dm' && !c.archivedAt)
-    .map((c) => ({ value: c.id, label: `#${c.name ?? c.id}` })), [channels]);
-  const watchLabel = (id: string) => watchable.find((c) => c.value === id)?.label ?? t('automations.row.unknownTarget');
+    .map((c) => ({ value: c.id, label: channelText(c) })), [channels, channelText]);
+  /** 보관된 채널도 이름을 안다. 목록에 아예 없는 채널만 「볼 수 없는 채널」이다. */
+  const watchLabel = (id: string) => {
+    const c = channels.find((x) => x.id === id && x.kind !== 'dm');
+    return c ? channelText(c) : t('automations.row.unknownTarget');
+  };
   /** 폼을 열 때 이미 고른 채널이 맨 앞이다. 누르는 동안에는 자리를 바꾸지 않는다 — 그래서 `draft` 가 아니라 `opened` 를 본다. */
   const pinned = opened?.watch ?? [];
   const watchOptions = [...pinned.map((id) => ({ value: id, label: watchLabel(id) })), ...watchable.filter((c) => !pinned.includes(c.value))];
   const agents = useMemo(() => Object.values(accounts).filter((a) => a.kind === 'agent' && !a.disabled)
     .map((a) => a.handle).sort((x, y) => x.localeCompare(y)), [accounts]);
-  const targetLabel = (id: string) => targets.find((x) => x.value === id)?.label ?? t('automations.row.unknownTarget');
+  const targetLabel = (id: string) => targets.find((x) => x.value === id)?.label ?? watchLabel(id);
 
   const act = async (id: string | null, fn: () => Promise<unknown>, fallback: string) => {
     setError(null);
     setBusy(true);
-    try { await fn(); reload(); return true; } catch (e) { setError({ id, text: errorText(e, t, fallback) }); return false; } finally { setBusy(false); }
+    try { await fn(); reload(); return true; } catch (e) {
+      setError({ id, text: errorText(e, t, fallback) });
+      // 본 제안이 이미 바뀌었다 — 새 내용을 보여야 다시 고를 수 있다.
+      if (e instanceof ApiError && e.code === 'edit_changed') reload();
+      return false;
+    } finally { setBusy(false); }
   };
 
   const save = async () => {
@@ -299,6 +315,7 @@ export function AutomationsSettings({ onOpenMessage }: {
     .sort((x, y) => (y.createdAt > x.createdAt ? 1 : y.createdAt < x.createdAt ? -1 : y.id.localeCompare(x.id))), [items]);
   const proposals = rows.filter((a) => !a.approvedAt);
   const mine = rows.filter((a) => a.approvedAt);
+  const editRows = edits.flatMap((e) => { const a = mine.find((x) => x.id === e.automationId); return a ? [{ e, a }] : []; });
   const hereTz = localTimeZone();
   const summary = (a: AutomationView) => `${describeTrigger(a.trigger, locale, t, hereTz)} → ${targetLabel(a.channelId)}`;
 
@@ -416,7 +433,9 @@ export function AutomationsSettings({ onOpenMessage }: {
     </ConfirmBand>
   ));
 
-  const rowError = (a: AutomationView) => error?.id === a.id && <RowNote testId="automation-row-error">{error.text}</RowNote>;
+  /** 수정 제안의 실패는 제안 줄에 선다. 제안이 사라졌으면 그 자동화의 줄에 선다 — 까닭 없이 줄만 없어지지 않게. */
+  const editErrorId = (a: AutomationView) => `edit:${a.id}`;
+  const rowError = (a: AutomationView) => (error?.id === a.id || (error?.id === editErrorId(a) && !editRows.some((x) => x.a.id === a.id))) && <RowNote testId="automation-row-error">{error.text}</RowNote>;
 
   const startNew = () => { setError(null); setEditingId(null); openForm({ ...emptyDraft(), channelId: targets[0]?.value ?? '' }); };
   /** 고치는 칸은 목록 **위**에 선다 — 아래쪽 줄에서 열면 화면 밖이라, 열 때마다 그리로 옮기고 이름 칸에 커서를 둔다. */
@@ -509,7 +528,16 @@ export function AutomationsSettings({ onOpenMessage }: {
 
   const bodyText = (a: AutomationView) => <pre className="whitespace-pre-wrap break-words rounded-row bg-surface-sunken p-2.5 text-body text-fg">{a.body}</pre>;
 
-  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 돌리기·고치기는 승인한 뒤의 일이다. */
+  /** 지켜볼 채널의 이름. 「세기만」은 켜져 있는 줄에만 적는다 — 제안 줄은 안내 문구가 대신 말한다. */
+  const watched = (a: AutomationView) => (a.trigger.kind !== 'failure' ? null : (
+    <div data-testid="automation-watched">
+      <div className={heading}>{t('automations.form.watch')}</div>
+      <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
+      {failureOn && a.enabled && !failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
+    </div>
+  ));
+
+  /** 제안 한 줄. 승인은 **한 번 누름**이고 본문은 승인 전에 펼쳐 볼 수 있다. 지켜볼 채널은 펼치지 않아도 보인다 — 수만 보고 승인하지 않게. 돌리기·고치기는 승인한 뒤의 일이다. */
   const proposalRow = (a: AutomationView) => {
     const open = expanded.has(a.id);
     const who = accounts[a.proposedBy ?? '']?.handle;
@@ -521,7 +549,10 @@ export function AutomationsSettings({ onOpenMessage }: {
             <div data-testid="automation-summary" className="text-meta text-fg-muted">
               {t('automations.proposal.by', { who: `@${who ?? '…'}` })} · {summary(a)}
             </div>
-            <div className="text-meta text-fg-muted">{t('automations.proposal.pending')}</div>
+            <div data-testid="automation-proposal-note" className="text-meta text-fg-muted">
+              {t(a.trigger.kind === 'failure' && failureOn && !failureCalls ? 'automations.proposal.pendingCountOnly' : 'automations.proposal.pending')}
+            </div>
+            {a.trigger.kind === 'failure' && <div className="mt-2.5">{watched(a)}</div>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={open} data-testid="automation-toggle-details"
@@ -539,6 +570,58 @@ export function AutomationsSettings({ onOpenMessage }: {
         {deleteConfirm(a)}
         {rowError(a)}
         {open && <div data-testid="automation-details">{bodyText(a)}</div>}
+      </li>
+    );
+  };
+
+  /** 수정 제안 한 줄. 바뀌는 칸마다 지금 값과 바꿀 값을 나란히 적는다 — 본문도 접지 않는다. 안 보고 승인할 수 있으면 안 된다. */
+  const editRow = ({ e, a }: { e: AutomationEditView; a: AutomationView }) => {
+    const kind = e.trigger?.kind;
+    const noKey = kind === 'schedule' || kind === 'failure';
+    const watch = (x: AutomationTrigger) => (x.kind === 'failure' ? x.channelIds.map(watchLabel).join(', ') : t('automations.edit.none'));
+    const window = (n: number | null) => (n ? String(n) : t('automations.edit.none'));
+    const changes: { key: string; label: string; now: string; next: string }[] = [
+      ...(e.name !== null ? [{ key: 'name', label: t('automations.form.name'), now: a.name, next: e.name }] : []),
+      ...(e.channelId !== null ? [{ key: 'target', label: t('automations.form.target'), now: targetLabel(a.channelId), next: targetLabel(e.channelId) }] : []),
+      ...(e.trigger ? [{ key: 'kind', label: t('automations.form.kind'), now: describeTrigger(a.trigger, locale, t, hereTz), next: describeTrigger(e.trigger, locale, t, hereTz) }] : []),
+      ...(e.trigger && (kind === 'failure' || a.trigger.kind === 'failure') ? [{ key: 'watch', label: t('automations.form.watch'), now: watch(a.trigger), next: watch(e.trigger) }] : []),
+      ...(e.debounceSec !== null && !noKey ? [{ key: 'debounce', label: t('automations.form.debounce'), now: window(a.debounceSec), next: window(e.debounceSec) }] : []),
+      ...(e.body !== null ? [{ key: 'body', label: t('automations.form.body'), now: a.body, next: e.body }] : []),
+    ];
+    return (
+      <li key={e.id} data-testid="automation-edit" className="space-y-2.5 px-3.5 py-3">
+        <div className="break-keep [overflow-wrap:anywhere]">
+          <div className="font-medium text-fg">{a.name}</div>
+          <div className="text-meta text-fg-muted">{t('automations.edit.by', { who: `@${accounts[e.proposedBy]?.handle ?? '…'}` })}</div>
+          <div className="text-meta text-fg-muted">{t('automations.edit.pending')}</div>
+          {!a.enabled && <div data-testid="automation-edit-off" className="text-meta font-semibold text-fg">{t('automations.edit.staysOff')}</div>}
+          {noKey && a.ingressEnabledAt && <div data-testid="automation-edit-key" className="text-meta font-semibold text-fg">{t('automations.edit.dropsKey')}</div>}
+          {kind === 'failure' && failureOn && !failureCalls && <div data-testid="automation-count-only" className="text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</div>}
+        </div>
+        <dl className="space-y-2.5">
+          {changes.map((c) => (
+            <div key={c.key} data-testid={`automation-change-${c.key}`}>
+              <dt className={heading}>{c.label}</dt>
+              <dd className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-body [overflow-wrap:anywhere]">
+                <span className="whitespace-nowrap text-fg-muted">{t('automations.edit.now')}</span>
+                <span className="whitespace-pre-wrap text-fg-muted">{c.now}</span>
+                <span className="whitespace-nowrap font-semibold text-fg">{t('automations.edit.next')}</span>
+                <span className="whitespace-pre-wrap font-medium text-fg">{c.next}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {error?.id === editErrorId(a) && <RowNote testId="automation-row-error">{error.text}</RowNote>}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button disabled={busy}
+            onClick={() => void act(editErrorId(a), () => getController().api.declineAutomationEdit(a.id, e.id), t('automations.edit.declineFailed'))}>
+            {t('automations.edit.decline')}
+          </Button>
+          <Button variant="solid" disabled={busy}
+            onClick={() => void act(editErrorId(a), () => getController().api.approveAutomationEdit(a.id, e.id), t('automations.proposal.approveFailed'))}>
+            {t('automations.proposal.approve')}
+          </Button>
+        </div>
       </li>
     );
   };
@@ -594,13 +677,7 @@ export function AutomationsSettings({ onOpenMessage }: {
         {runResult(a)}
         {open && (
           <div id={`automation-details-${a.id}`} data-testid="automation-details" className="space-y-3 pl-8">
-            {a.trigger.kind === 'failure' && (
-              <div data-testid="automation-watched">
-                <div className={heading}>{t('automations.form.watch')}</div>
-                <p className="text-body text-fg [overflow-wrap:anywhere]">{a.trigger.channelIds.map(watchLabel).join(', ')}</p>
-                {!failureCalls && <p data-testid="automation-count-only" className="break-keep text-meta font-semibold text-fg">{t('automations.form.failureCountOnly')}</p>}
-              </div>
-            )}
+            {watched(a)}
             <div><div className={heading}>{t('automations.form.body')}</div>{bodyText(a)}</div>
             {ingress(a)}
             {history(a)}
@@ -792,10 +869,10 @@ export function AutomationsSettings({ onOpenMessage }: {
       )}
 
       {/* 승인을 기다리는 제안은 내 자동화와 섞지 않는다 — 켜진 것처럼 읽히면 안 된다. */}
-      {proposals.length > 0 && (
+      {proposals.length + editRows.length > 0 && (
         <section data-testid="automation-proposals" className="mb-6">
-          <h3 className="mb-2 text-body font-semibold text-fg">{t('automations.proposal.heading')} <span className="font-normal text-fg-muted">{proposals.length}</span></h3>
-          <ul className={box}>{proposals.map(proposalRow)}</ul>
+          <h3 className="mb-2 text-body font-semibold text-fg">{t('automations.proposal.heading')} <span className="font-normal text-fg-muted">{proposals.length + editRows.length}</span></h3>
+          <ul className={box}>{editRows.map(editRow)}{proposals.map(proposalRow)}</ul>
         </section>
       )}
       {mine.length > 0 && (

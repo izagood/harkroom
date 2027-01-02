@@ -24,13 +24,16 @@ use serde_json::Value;
 use crate::pty::{
     AttentionKind, NotDeliveredKind, OUTPUT_COALESCE_MS, OutputCoalescer, PromptNotDelivered, Push,
     RingBuffer, SIGKILL_GRACE_MS, TAIL_CAP_BYTES, compose_spawn, decode_tail_text, looks_like_gate,
-    looks_ready_for_prompt, sanitize_paste_text, strip_ansi,
+    looks_like_login_screen, looks_ready_for_prompt, sanitize_paste_text, strip_ansi,
 };
 use crate::pty_proc::{
     ExecutableNotFound, PtyExit, PtyHandle, PtyProcess, SpawnError, SpawnSpec,
     read_until_closed_or_stopped, spawn_pty,
 };
 use crate::pty_record::PtyRecorder;
+
+/// 색까지 담은 화면 한 장이 들어가는 크기.
+pub const FULL_SCREEN_SCAN_BYTES: usize = 64 * 1024;
 
 /// bracketed paste 시작·끝 표식.
 const PASTE_START: &str = "\u{1b}[200~";
@@ -60,6 +63,9 @@ pub struct ConfirmDelivery {
 pub struct InjectPrompt {
     pub text: String,
     pub ready_pattern: Option<Regex>,
+    /// 준비 표시를 찾을 마지막 바이트 수. 표시가 화면 위쪽에 있는 하네스는 [`TAIL_CAP_BYTES`] 로는 모자란다 — 이어가기 때 그 아래에
+    /// 지난 대화가 한꺼번에 그려져 표시가 밀려난다. 준비를 처음 보는 데만 쓰고 다른 판정은 [`PromptInjector::tail_text`] 를 본다.
+    pub ready_scan_bytes: usize,
     pub gate_pattern: Option<Regex>,
     pub ready_timeout_ms: u64,
     pub ready_quiet_ms: u64,
@@ -89,6 +95,7 @@ impl Default for InjectPrompt {
         Self {
             text: String::new(),
             ready_pattern: None,
+            ready_scan_bytes: TAIL_CAP_BYTES,
             gate_pattern: None,
             ready_timeout_ms: 60_000,
             ready_quiet_ms: 300,
@@ -167,6 +174,7 @@ struct Pasted {
 pub struct PromptInjector {
     opts: InjectPrompt,
     tail: RingBuffer,
+    ready_scan: RingBuffer,
     settled: bool,
     injected: bool,
     wait_for_done: bool,
@@ -193,6 +201,7 @@ impl PromptInjector {
             ready_deadline: Some(opts.ready_timeout_ms),
             waiting_next: (!opts.attention).then_some(waiting_period),
             wait_for_done: opts.wait_for.is_none(),
+            ready_scan: RingBuffer::new(opts.ready_scan_bytes),
             opts,
             tail: RingBuffer::new(TAIL_CAP_BYTES),
             settled: false,
@@ -269,7 +278,9 @@ impl PromptInjector {
                 self.gate_blocked = true;
                 out.push(Action::Attention(screen.clone(), AttentionKind::Startup));
             }
-            if looks_ready_for_prompt(&screen, self.opts.ready_pattern.as_ref()) {
+            self.ready_scan.push(chunk);
+            let drawn = decode_tail_text(&self.ready_scan.snapshot());
+            if looks_ready_for_prompt(&drawn, self.opts.ready_pattern.as_ref()) {
                 let seen = *self.ready_seen_at.get_or_insert(now);
                 if now.saturating_sub(seen) >= self.opts.ready_quiet_max_ms {
                     self.inject(now, hooks, &mut out);
@@ -716,6 +727,8 @@ pub struct PtyTurnOptions {
     pub coalesce_ms: u64,
     pub record_dir: Option<PathBuf>,
     pub inject: Option<InjectPrompt>,
+    /// 로그인 전 화면이 뜨면 하네스에게 로그인이 있는지 묻는다([`login_missing`]) — claude 턴만.
+    pub login_probe: bool,
 }
 
 impl PtyTurnOptions {
@@ -731,8 +744,52 @@ impl PtyTurnOptions {
             coalesce_ms: OUTPUT_COALESCE_MS,
             record_dir: None,
             inject: None,
+            login_probe: false,
         }
     }
+}
+
+/// 로그인을 묻는 명령의 시한.
+const LOGIN_PROBE_MS: u64 = 10_000;
+
+/// 하네스가 **스스로** 로그인이 없다고 답하나 — 이 턴과 같은 명령·env·폴더로 `claude auth status --json` 을 돌린다. 파일을 보고
+/// 짐작하지 않는다(맥은 자격이 Keychain 에 있다). `loggedIn: false` 이고 `authMethod: "none"` 일 때만 참이고, 실패·시한·모르는
+/// 답은 거짓이다 — 잘못 참이면 로그인된 기기의 턴이 요금이 드는 키로 간다.
+pub fn login_missing(plan: &PtyPlan, cwd: &Path) -> bool {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(&plan.command)
+        .args(["auth", "status", "--json"])
+        .env_clear()
+        .envs(plan.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let Some(out) = child.stdout.take() else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = out.take(64 * 1024).read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    let text = rx.recv_timeout(Duration::from_millis(LOGIN_PROBE_MS));
+    let _ = child.kill();
+    let _ = child.wait();
+    text.is_ok_and(|t| says_no_login(&t))
+}
+
+fn says_no_login(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| {
+        v.get("loggedIn") == Some(&serde_json::Value::Bool(false))
+            && v.get("authMethod").and_then(serde_json::Value::as_str) == Some("none")
+    })
 }
 
 /// 정본 `TurnResult`.
@@ -919,6 +976,7 @@ pub fn run_pty_turn<S: PtyTurnSink>(
     let mut injector = opts.inject.map(|o| (PromptInjector::new(o), base));
     let timeout_at = (opts.timeout_ms > 0).then(|| base + opts.timeout_ms);
     let mut timed_out = false;
+    let mut login_probe = opts.login_probe;
     let mut exited: Option<(PtyExit, u64)> = None;
 
     let finish = |relay: &mut OutputCoalescer, sink: &mut S, recorder: &mut Option<PtyRecorder>| {
@@ -1042,6 +1100,23 @@ pub fn run_pty_turn<S: PtyTurnSink>(
             && let Some((m, b)) = injector.as_mut()
         {
             actions.extend(m.on_tick(now - *b, sink));
+        }
+        // 로그인 전 화면이면 한 번 묻는다 — 로그인이 없으면 사람을 부르지 않고 접는다(다음 자격으로 가거나 까닭을 알린다).
+        if login_probe && exited.is_none() && injector.as_ref().is_some_and(|(m, _)| !m.injected())
+        {
+            let screen = decode_tail_text(&tail.snapshot());
+            if looks_like_login_screen(&screen) {
+                login_probe = false;
+                if login_missing(plan, &opts.cwd) {
+                    handle.kill(true);
+                    finish(&mut relay, sink, &mut recorder);
+                    return Err(PtyTurnError::NotDelivered(PromptNotDelivered {
+                        waited_ms: now,
+                        tail: screen,
+                        kind: NotDeliveredKind::LoginMissing,
+                    }));
+                }
+            }
         }
         for a in actions {
             match a {

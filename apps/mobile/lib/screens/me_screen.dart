@@ -6,6 +6,7 @@ import '../state/app_scope.dart';
 import '../ui/parts.dart';
 import '../ui/tokens.dart';
 import 'community_screens.dart';
+import 'usage_screen.dart';
 import '../push/push_coordinator.dart';
 import '../push/push_platform.dart';
 
@@ -37,7 +38,7 @@ Future<void> openMeSheet(BuildContext opener) => showModalBottomSheet<void>(
       ),
     );
 
-/// 나 시트의 내용. 머리 → 커뮤니티 → 알림 → [모두 로그아웃].
+/// 나 시트의 내용. 머리 → AI 사용량 → 커뮤니티 → 알림 → [모두 로그아웃].
 ///
 /// **데스크탑 설정의 대부분이 여기 없다**(계획서 §6): 에이전트 등록, Claude 계정,
 /// 오퍼레이터, MCP, 스킬. 폰에서 **할 수 없는 일**이지 잠긴 일이 아니므로 회색으로도
@@ -148,6 +149,7 @@ class MeSheetBody extends StatelessWidget {
               ],
             ),
           ),
+        const UsageEntryTile(),
         SectionHeader(label: t.meCommunitiesSection),
         for (final c in app.communities)
           ListTile(

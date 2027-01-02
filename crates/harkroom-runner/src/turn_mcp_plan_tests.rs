@@ -514,6 +514,7 @@ fn turn_files_removed_at_turn_end_only_own_regular_files() {
         mcp_config_path: turn_cfg.clone(),
         opencode_turn_config: Some(oc.clone()),
         owned_turn_config: Some(oc.clone()),
+        lane_shell_env: None,
     };
     {
         let _files = TurnFiles::of(&plan, &root, "t1");
@@ -529,6 +530,7 @@ fn turn_files_removed_at_turn_end_only_own_regular_files() {
         mcp_config_path: base.clone(),
         opencode_turn_config: None,
         owned_turn_config: None,
+        lane_shell_env: None,
     };
     assert_eq!(TurnFiles::of(&plan, &root, "t1").remove_now(), 0);
     let plan = TurnMcpPlan {
@@ -605,4 +607,38 @@ fn omp_lane_turn_needs_turn_keys() {
     assert!(plan.turn_keys.is_some());
     assert!(plan.opencode_turn_config.is_none());
     assert!(!dir.path().join("turn-mcp").exists());
+}
+
+/// API 키 연결 claude 턴의 추가 env 는 턴 파일에 실리고, 그 파일은 턴 끝에 지워진다. 추가 env 가 없으면 파일도 없다.
+#[test]
+fn claude_lane_extra_env_gets_a_turn_file_removed_at_turn_end() {
+    let dir = TempDir::new("lane-shell-env");
+    let src = source(&dir);
+    let env = runner_env();
+    let mut lane = BTreeMap::from([("ANTHROPIC_AUTH_TOKEN".to_string(), "model-key".to_string())]);
+    let plan = turn_mcp_plan(&input(
+        AgentHarness::ClaudeCode,
+        true,
+        Some(&lane),
+        &dir,
+        &src,
+        &env,
+    ))
+    .unwrap();
+    assert_eq!(plan.lane_shell_env, None);
+    lane.insert("MY_TOKEN".into(), "v".into());
+    let i = input(
+        AgentHarness::ClaudeCode,
+        true,
+        Some(&lane),
+        &dir,
+        &src,
+        &env,
+    );
+    let plan = turn_mcp_plan(&i).unwrap();
+    let file = plan.lane_shell_env.clone().unwrap();
+    let body = fs::read_to_string(&file).unwrap();
+    assert!(body.contains("MY_TOKEN") && !body.contains("model-key"));
+    drop(TurnFiles::of(&plan, i.state_dir, i.turn_id));
+    assert!(!file.exists());
 }

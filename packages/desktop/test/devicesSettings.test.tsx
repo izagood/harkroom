@@ -32,6 +32,7 @@ function fakeController(operators: OperatorView[] = [], { agents = [], rows = []
     listAgents: vi.fn(async () => agents),
     api: {
       baseUrl: 'https://example.com',
+      operatorState: vi.fn(async (_id: string): Promise<'active' | 'revoked' | 'unknown' | null> => null),
       execCredentials: vi.fn(async () => lines),
       deleteExecCredential: vi.fn(async (id: string) => { lines = lines.filter((r) => r.id !== id); }),
     },
@@ -130,6 +131,24 @@ describe('기기 목록', () => {
     expect(screen.getByTestId('operator-hostname-op-1').textContent).toBe('host-1');
   });
 
+  it('지우기 창은 서버 로그인 상태를 못 읽어도 다시 로그인할 수 있다고 말하고, 그 기능이 없는 서버면 말하지 않는다', async () => {
+    const ask = async (mcpLogins: () => Promise<unknown>) => {
+      cleanup();
+      Object.assign(fakeController([op('op-1', 'mine')]).api, { mcpLogins });
+      render(<DevicesSettings />);
+      await menu('op-1', '지우기');
+      return screen.findByRole('dialog');
+    };
+    const view = { logins: [{ provider: 'slack', state: 'ok', connectedAt: '2026-09-21T00:00:00Z', refreshedAt: null, refreshExpiresAt: null }], uses: ['slack'], cleared: [], revokes: [] };
+    const known = await ask(async () => view);
+    expect(known.textContent).toContain('이 기기에 줬을 수 있는 slack 토큰도 취소를 요청한다');
+    expect(known.textContent).toContain('그 도구의 설정에서 직접 끊는다');
+    const unknown = await ask(async () => { throw new Error('down'); });
+    await waitFor(() => expect(unknown.textContent).toContain('slack·jira에 다시 로그인해야 할 수 있다'));
+    const none = await ask(async () => { throw new ApiError(404, 'unknown', 'HTTP 404'); });
+    expect(none.textContent).not.toContain('slack');
+  });
+
   it('지우기는 확인을 거쳐 닿고 목록을 다시 읽는다 — 그만두면 아무 일도 없다', async () => {
     const c = fakeController([op('op-1', 'old-host', { label: '옛 기기' })]);
     render(<DevicesSettings />);
@@ -216,6 +235,30 @@ describe('이 기기', () => {
     await menu('op-7', '다시 등록');
     fireEvent.click(screen.getByTestId('confirm-ok'));
     expect((await screen.findByTestId('device-kept')).textContent).toContain('앞의 등록은 아직 접속할 수 있고');
+  });
+
+  it.each([
+    ['revoked', 'device-gone', '이미 지워져 있었다'],
+    ['active', 'device-kept', '아직 접속할 수 있고'],
+    ['unknown', 'device-unsure', '확인하지 못했다'],
+    [null, 'device-unsure', '확인하지 못했다'],
+    ['실패', 'device-unsure', '확인하지 못했다'],
+  ] as const)('목록에 없는 기기를 다시 등록하면 앞 등록의 상태(%s)대로 말한다', async (state, testId, text) => {
+    tauri(true, { operatorId: 'op-8', name: 'this-mac', baseUrl: 'https://example.com', replaced: null });
+    const c = fakeController([]);
+    c.api.operatorState.mockImplementation(async () => { if (state === '실패') throw new Error('503'); return state; });
+    render(<DevicesSettings />);
+    fireEvent.click(await screen.findByTestId('device-register-again'));
+    // 앞의 등록이 보이지 않으면 옮겨진다고 약속하지 않는다.
+    expect(screen.getByRole('dialog').textContent).toContain('이미 지워졌으면 옮겨지지 않으니');
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    const note = (await screen.findByTestId(testId)).textContent;
+    expect(note).toContain(text);
+    if (state !== 'revoked') expect(note).toContain('「내 다른 기기」');
+    expect(note?.includes('관리자에게 확인')).toBe(testId === 'device-unsure');
+    expect(c.api.operatorState).toHaveBeenCalledWith('op-7');
+    if (state !== 'active') expect(document.body.textContent).not.toContain('아직 접속할 수 있');
+    expect(screen.queryByTestId('device-register-failed')).toBeNull();
   });
 
   it('로컬 설정을 못 읽으면 사유와 함께 알 수 없다고 말한다', async () => {

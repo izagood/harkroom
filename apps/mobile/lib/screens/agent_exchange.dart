@@ -61,6 +61,11 @@ List<FoldSlot> groupProgress(List<MessageRow> messages) {
   final slots = <FoldSlot>[];
   final open = <String, FoldProgress>{};
   for (final m in messages) {
+    // 서버가 세운 알림 줄은 글쓴이의 말도 진행도 아니다 — 묶음에 넣지 않고, 열린 묶음을 끝내지도 않는다.
+    if (m.isServerLine) {
+      slots.add(FoldMessage(m));
+      continue;
+    }
     if (m.kind != MessageKind.progress) {
       final prev = open.remove(m.authorId);
       if (prev != null) prev.endedAt = m.createdAt;
@@ -140,6 +145,12 @@ List<FoldSlot> groupAgentExchanges(
         turnOpen = true;
         answered.clear();
       }
+      out.add(slot);
+      continue;
+    }
+    // 서버가 세운 알림 줄은 사람이 읽을 소식이다 — 접지 않고, 누구의 답으로도 세지 않는다.
+    if (m.isServerLine) {
+      flush();
       out.add(slot);
       continue;
     }

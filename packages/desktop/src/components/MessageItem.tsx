@@ -3,9 +3,10 @@ import { SecretNoticeAction } from './SecretNoticeAction';
 import { MergeDenialPanel } from './MergeDenialPanel';
 import { PermissionOncePanel } from './PermissionOncePanel';
 import { OwnerAskCard, readOwnerAsk } from './OwnerAskCard';
+import { SettingAskCard, readSettingAsk } from './SettingAskCard';
 import { readCardSource } from './MandateLineBody';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
+import { UNKNOWN_ACCOUNT_LABEL, countsAsReply, isAskOpen, readDeviceWaitCard, readDeviceWaitEnded, isServerLine, messagePermalink, readAskMeta, readModelMeta, type MessageRow } from '@harkroom/shared';
 import { readAutomationMeta } from '../lib/automation';
 import { planTone } from '../lib/threadPlan';
 import { useActiveStore } from '../state/communities';
@@ -27,6 +28,7 @@ import { ReportCard } from './ReportCard';
 import { MessageBody } from './MessageBody';
 import { AutomationPill } from './AutomationPill';
 import { serverCardUi } from './CardUi';
+import { sameRequestOf } from './SameRequest';
 import { A2uiView } from './A2uiView';
 import { Reactions, statusForViewer, statusLabelKey, statusWithElsewhere } from './Reactions';
 import { useElsewhereState } from '../lib/elsewhereStates';
@@ -35,6 +37,7 @@ import { MessageToolbar } from './MessageToolbar';
 import { Identity, StatusMark } from './Identity';
 import { TerminalChip } from './TerminalChip';
 import { WakeRow } from './WakeRow';
+import { ServerLineRow } from './ServerLineRow';
 import { NotifiedGapRow } from './NotifiedGapRow';
 import { CallGapRow } from './CallGapRow';
 import { SavedIcon } from './RailIcons';
@@ -49,7 +52,10 @@ import { accountOpen } from '../lib/accountOpen';
 import { stampLabel, timeLabel, wrapBeforeClock } from '../lib/day';
 import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
-import { systemText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { credRouteBody, systemText, turnPickStopText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
+import { deviceWaitCardText, deviceWaitEndedText } from '../lib/deviceWait';
+import { DevicesUnread, PickedDevices, useDeviceLine } from './DeviceWaitRow';
+import { CardMessageLink } from './CardMessageLink';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
 
@@ -205,9 +211,11 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
 
   const isSystem = message.kind === 'system';
   /** 시스템 줄의 두 겹(C안) — `record` 는 이름줄 없는 한 줄, `response` 는 「Harkroom · 시스템」 + 대상 칩. */
-  const systemShape = systemLineShape(message);
+  /** 「꼭 이 연결로」 때문에 시작하지 않은 턴 — 실패 카드 대신 기록 줄 한 줄(경고색 ✕)로 그린다. */
+  const pickStop = turnPickStopText(message, accounts, t);
+  const systemShape = pickStop !== null ? 'record' : systemLineShape(message);
   /** 자격 길 줄의 색 — ⤵(단계 넘어감)만 경고색이고, ↪↩(선호)·⤴(돌아옴)은 다른 기록 줄처럼 흐린 글자다(designer s61). */
-  const recordTone = systemShape === 'record' ? systemRecordTone(message) : null;
+  const recordTone = pickStop !== null ? 'tier' : systemShape === 'record' ? systemRecordTone(message) : null;
   const recordToneText = recordTone === 'tier' ? 'text-warning' : null;
   /**
    * 그릴 본문(#329). 시스템 메시지는 본문에 이름이 없고 자리표시자만 있으므로,
@@ -220,15 +228,21 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 보이고, 한 줄 안에서 이름과 아바타가 서로 다른 사람을 가리킨다.
    */
   const ownerAsk = readOwnerAsk(message.meta);
+  const settingAsk = readSettingAsk(message.meta);
   // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 그리지 않는다.
   // 실패 카드가 같은 오류를 말하면 본문은 그리지 않는다(같은 글이 두 번 선다).
-  const shownBody = ownerAsk || bodyRepeatsHarnessError(message) ? '' : bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t);
+  const shownBody = ownerAsk || settingAsk || bodyRepeatsHarnessError(message) ? ''
+    : credRouteBody(message, bodyForLineCard(displayBody(message, accounts, groups, teams), message.meta, t));
   /**
    * 번역 표지가 있는 시스템 줄(i18n P5 ②)은 **글로만** 그린다 — 마크다운·링크·멘션 렌더(`MessageBody`)를
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
-  const systemLine = systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
-    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale);
+  const systemLine = pickStop ?? systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
+    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale) ?? deviceWaitEndedText(message, accounts, t) ?? deviceWaitCardText(message, t);
+  /** 기다리던 일의 줄과 카드가 가리키는 부른 글. */
+  const deviceCall = readDeviceWaitEnded(message)?.callId ?? readDeviceWaitCard(message.meta)?.callId ?? null;
+  const deviceAsk = readAskMeta(message.meta);
+  const deviceCard = deviceAsk && isAskOpen(deviceAsk) ? readDeviceWaitCard(message.meta)?.lineId ?? null : null;
   const planReady = planReadyTitles(message);
 
   /**
@@ -264,6 +278,9 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   // 자동화(064)가 쓴 글. 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다.
   const automation = readAutomationMeta(message.meta);
   const avcsType = typeof message.meta.avcsType === 'string' ? message.meta.avcsType : null;
+  /** 설정을 바꾸거나 되돌린 줄 — 「기록」이 그 묶음의 변경 기록을 연다. */
+  const settingChange = isSystem ? message.meta.settingChange as { batchId?: unknown } | null | undefined : null;
+  const settingBatch = typeof settingChange?.batchId === 'string' ? settingChange.batchId : null;
   /**
    * 스킬 제안 알림에서 승인 화면으로 가는 진입점(#311 요구 5).
    *
@@ -290,7 +307,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
     ? message.meta.mentionChainLimit
     : null;
   /**
-   * **호출 범위 밖이라 막힌 부름**(스펙 2026-09-20 §6, `meta.mentionDenied`). `chainCapped` 와
+   * **호출 범위 밖이라 막힌 부름**(`meta.mentionDenied`). `chainCapped` 와
    * 같은 규율 — 서버가 적은 것을 그대로 읽는다. 이 줄이 없으면 소유자 전용 에이전트를 남이
    * 부른 자리는 "아무 일도 없었다"로 보이고, 그 사람은 러너를 의심한다.
    */
@@ -338,7 +355,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * **`#396` 이 이 구분을 놓쳤다.** 두 자리를 `replyCount !== null` / `=== null` 로 갈라
    * 두어, 서버가 실제로 주는 `0` 이 **양쪽 어디에도 맞지 않았다** — 답글 요약이 `0 replies`
    * 를 그리고 툴바 진입점은 사라져, 문서가 위반 예시로 지목한 그 글자가 스레드로 가는
-   * **유일한** 길이 돼 있었다(`docs/desktop-design-directions.pdf` 5쪽,
+   * **유일한** 길이 돼 있었다(화면 규칙
    * *위생 — 자리를 비운다* · *"0은 그리지 않는다"*).
    *
    * 그래서 판정을 **여기 한 곳**에 두고 두 자리가 이것의 참/거짓으로만 갈린다.
@@ -370,7 +387,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
   /**
    * 채널 요약 줄의 상태(Task 6 Step 2). 서버가 실어 준 집계로 판정한다 — 답글은 스레드를
    * 열 때만 로드되므로 여기서 메시지 배열로 판정하면 **열어 보지 않은 스레드가 전부
-   * '끝남'** 이 된다(계획서가 경계한 거짓말).
+   * '끝남'** 이 된다(열어 보지 않은 것을 끝났다고 말하는 거짓말).
    *
    * 생존은 `connected` 가 false 면 '모른다'다 — `ThreadPanel` 과 같은 규약.
    */
@@ -582,6 +599,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * "에이전트끼리는 접는다"(규칙 04)가 이기고, 사람을 막는 말이 아니므로 그대로 둔다.
    */
   if (message.kind === 'wake') return <WakeRow message={message} />;
+  if (isServerLine(message)) return <ServerLineRow message={message} />;
 
   const menuItems = [
     // 링크 복사와 담기는 **툴바로 올라갔다**(2026-09-09) — 같은 일에 문을 둘 두면
@@ -689,7 +707,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
           className={systemShape === 'record'
             ? `flex w-8 shrink-0 justify-center text-meta ${recordToneText ?? 'text-fg-subtle'}`
             : 'flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-dashed border-border-strong bg-surface-sunken text-fg-muted'}
-        >{systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
+        >{pickStop !== null ? '✕' : systemShape === 'record' ? systemRecordIcon(message) : '⚙'}</div>
       ) : authorOpen ? (
         <button
           type="button"
@@ -804,7 +822,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
 
             아바타가 사람과 같아진 뒤(#465)로 🤖 는 같은 말을 두 번 하는 것이었고,
             종류·소유자·하네스는 프로필(#475)이 답한다 — 그 자리가 생기기 전까지
-            이 배지를 붙잡아 뒀던 이유가 그것이었다(계획서 Task 12 의 유예).
+            이 배지를 붙잡아 뒀던 이유가 그것이었다.
 
             덤으로 강조색도 하나 회수된다(#488 B2): 이 배지는 `bg-accent-surface
             text-accent` 라 **에이전트 이름마다 강조가 하나씩** 서 있었다.
@@ -866,7 +884,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             </span>
           )}
         </div>)}
-        {systemShape === 'response' && <SystemTargetChip message={message} accounts={accounts} />}
+        {systemShape === 'response' && !readDeviceWaitEnded(message) && <SystemTargetChip message={message} accounts={accounts} />}
 
         {draft === null ? (
           <>
@@ -903,7 +921,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 계획판 ready 줄(P6) — 제목이 있으면 「단계 n개:」 머리 + 제목만(id 는 제목이 없을 때만 대신, designer 2).
                        제목은 남이 쓴 글이라 meta 에만 온다. React 텍스트로만 그린다(멘션·링크·마크다운으로 풀지 않음). */
                     ? <>
-                        {t('plan.readyHead', { n: planReady.length })}{' '}
+                        {t('plan.readyHead', { count: planReady.length })}{' '}
                         {planReady.map(({ id, label }, i) => (
                           <span key={id} data-testid="plan-ready-title">{i > 0 && ' · '}{label}</span>
                         ))}
@@ -912,6 +930,8 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                     /* 에이전트 그림 누름 줄 — 누른 사람을 앞에 「누른 사람 · 「라벨」 · 시각」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다. */
                     ? <>{author?.displayName || author?.handle || t('message.system.srLabel')} · {systemLine ?? shownBody}</>
                     : systemLine ?? shownBody}
+                  {settingBatch && onOpenSettings && <>{' · '}<button type="button" data-testid="setting-change-open"
+                    className="text-link underline underline-offset-2" onClick={() => onOpenSettings('setting-changes', settingBatch)}>{t('settingChanges.open')}</button></>}
                   <span className="ml-1.5 text-fg-subtle">{isPressLine(message) ? '· ' : ''}{time}</span>
                   {foldKey !== undefined && foldCount !== undefined && foldCount > 1 && foldFirstAt && (
                     /* 같은 넘김 줄 묶음 — 이 줄이 마지막이고 앞의 것은 숨었다. 누르면 숨긴 줄이 제자리에 펼쳐진다. */
@@ -926,7 +946,12 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
                   )}
                 </p>
               : systemLine !== null
-              ? <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}</p>
+              ? <>
+                  <p className="whitespace-pre-wrap break-words" data-testid="system-i18n-line">{systemLine}
+                    {deviceCall && <>{' '}<CardMessageLink messageId={deviceCall} testId="device-wait-call" className="whitespace-nowrap text-link underline underline-offset-2">{t('deviceWait.openCall')}</CardMessageLink></>}
+                  </p>
+                  {deviceCard && <DeviceCardDevices lineId={deviceCard} agentId={message.authorId} />}
+                </>
               : automation && shownBody.trim()
               /* 자동화 글(시안 v2) — 본문을 「⚡ 이름 ›」 알약으로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
                  본문이 비면 알약을 그리지 않는다(펼쳐도 빈 상자뿐 — 모바일 body.isNotEmpty 와 같은 조건). */
@@ -946,11 +971,12 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             {/* 머지 거절에서 온 권한 카드의 [이번 한 번 머지](스레드 1b75d7a0) — 줄 없는 옛 카드만. 줄 카드는 AskCard 안에서 한 카드로 그린다(g5). */}
             {!serverCard && message.meta.permissionRequest !== undefined && !readCardSource(message.meta) && <PermissionOncePanel message={message} />}
             {ownerAsk && <OwnerAskCard message={message} ask={ownerAsk} />}
-            {!serverCard && !ownerAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
+            {settingAsk && <SettingAskCard message={message} ask={settingAsk} />}
+            {!serverCard && !ownerAsk && !settingAsk && <AskCard message={message} onOpenSettings={onOpenSettings} />}
             {/* 묶음 카드(선택 카드 P1) — 여러 에이전트의 사람 앞 카드를 줄로 모은 것. 형식을 못 알아보면 그리지 않는다. */}
             {!serverCard && <AskBundleCard message={message} />}
             {/* 실패도 본문 바로 아래다 — 고치는 경로가 말 옆에 있어야 한다(규칙 05). */}
-            <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />
+            {pickStop === null && <FailureCard message={message} inThread={inThread} onOpenSettings={onOpenSettings} />}
             {/* 완료 보고 — 읽히는 말이므로 강조를 받지 않는다(규칙 03). */}
             <ReportCard message={message} inThread={inThread} />
             {chainCapped.length > 0 && (
@@ -1012,7 +1038,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
             )}
             <Attachments attachments={message.attachments} from={inThread ? 'thread' : 'channel'} message={message} />
             {/*
-              **집합 호출의 결과**(정본 문서). 리액션·답글 요약보다 **앞**에 둔다: 이 줄은
+              **집합 호출의 결과**. 리액션·답글 요약보다 **앞**에 둔다: 이 줄은
               내가 방금 부른 것의 결과라 본문에 붙어 읽혀야 하고, 아래의 둘은 그 뒤에 남들이
               붙인 것이다. 덜 깼을 때만 스스로 렌더한다 — 조건을 여기 두지 않는 이유는
               `WakeRow` 와 같다: 종류로 갈리는 판정은 그것을 아는 한 곳에 둔다.
@@ -1304,7 +1330,8 @@ function AudienceBadge({ message }: { message: MessageRow }) {
   const myId = useActiveStore((s) => s.me?.id ?? null);
   const ask = readAskMeta(message.meta);
   const toHandle = useActiveStore((s) => (ask?.to.kind === 'account' ? s.accounts[ask.to.accountId]?.handle ?? null : null));
-  if (!ask || !isAskOpen(ask)) return null;
+  // 다른 스레드의 카드를 기다리는 줄은 여기서 정할 수 없다.
+  if (!ask || !isAskOpen(ask) || sameRequestOf(message.meta)) return null;
 
   const forMe = ask.to.kind === 'human' ? myId != null : ask.to.accountId === myId;
   // 화살표는 문구가 진다 — **방향을 말하는 기호**라 이름과 떨어지면 뜻을 잃는다.
@@ -1358,6 +1385,13 @@ const AuthorTerminal = memo(function AuthorTerminal({ id, message }: { id: strin
  * 응답 줄의 대상 칩(시스템 줄 C안) — 「↳ jaebin 의 글에 대해」. 이 줄을 일으킨 사람은 **말한 사람이 아니라 대상**이다.
  * 채팅 승인 결과는 그 글로 가는 링크다. 이름은 지금 handle 로, 모르면 「알 수 없음」.
  */
+/** 오래 기다린 일을 묻는 카드 — 주인에게만 기다리는 기기를 보인다. */
+function DeviceCardDevices({ lineId, agentId }: { lineId: string; agentId: string }) {
+  const { view, failed, reload } = useDeviceLine(lineId, agentId, '');
+  if (failed) return <div className="mt-1"><DevicesUnread onRetry={reload} /></div>;
+  return view && <div className="mt-1"><PickedDevices view={view} /></div>;
+}
+
 function SystemTargetChip({ message, accounts }: { message: MessageRow; accounts: Record<string, { handle: string }> }) {
   const t = useT();
   const target = systemLineTarget(message);

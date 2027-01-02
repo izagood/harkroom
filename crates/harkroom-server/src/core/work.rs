@@ -174,13 +174,13 @@ impl Cost {
         self.duration_ms = self.duration_ms.saturating_add(o.duration_ms);
     }
 
-    /// 답에 싣는 꼴. `weighted` 는 가중 토큰(`key_budget::WEIGHTS` 의 고정 비율 — 단가가 아니다).
+    /// 답에 싣는 꼴. `weighted` 는 가중 토큰(`token_weight::WEIGHTS` 의 고정 비율 — 단가가 아니다).
     pub fn to_json(&self) -> Value {
         json!({
             "turns": self.turns,
             "input": self.input, "output": self.output,
             "cacheRead": self.cache_read, "cacheWrite": self.cache_write,
-            "weighted": super::key_budget::weighted(self.input, self.output, self.cache_write, self.cache_read) / 100,
+            "weighted": super::token_weight::weighted(self.input, self.output, self.cache_write, self.cache_read) / 100,
             "durationMs": self.duration_ms,
         })
     }

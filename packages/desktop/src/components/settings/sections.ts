@@ -5,7 +5,7 @@ import { hasCapability } from '../../lib/capabilities';
  *  타입이 화면(SettingsScreen)이 아니라 여기 사는 이유는, Sidebar·App 이 섹션을 지목하면서
  *  화면 컴포넌트를 import 하게 되면 의존 방향이 거꾸로 서기 때문이다. */
 /**
- * **`teams` 가 이 유니온에서 사라졌다** (`docs/desktop-agent-cards.html` 4단계).
+ * **`teams` 가 이 유니온에서 사라졌다** (에이전트 카드 개편 4단계).
  *
  * 팀은 `Agents` 화면 안의 묶음이 됐다(`AgentsSettings` 의 `group` 상태). 근거는 문서의
  * 첫 문장이다: *"팀은 에이전트를 묶는 일이다. 묶을 대상이 옆 화면에 있으면 사람은 이름을
@@ -22,7 +22,7 @@ import { hasCapability } from '../../lib/capabilities';
  * `not_an_agent`). 이름 자리는 둘이 함께 쓰므로 두 화면이 서로를 가리킨다: `TeamDetail` 의 `team-mention-note` 와
  * 그룹 탭 머리의 한 줄.
  */
-export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'invite' | 'updates' | 'skills' | 'automations' | 'gallery' | 'secrets';
+export type SectionId = 'workspace' | 'profile' | 'notifications' | 'appearance' | 'communities' | 'agents' | 'shared-instructions' | 'agent-defaults' | 'operators' | 'integrations' | 'claude-accounts' | 'invite' | 'updates' | 'skills' | 'automations' | 'setting-changes' | 'gallery' | 'secrets';
 
 /** 「실행 기기」 안의 탭. */
 export type DevicesTab = 'devices' | 'cleanup';
@@ -70,6 +70,8 @@ export const SETTINGS_GROUPS: { id: 'me' | 'app' | 'agents' | 'runtime' | 'works
       { id: 'shared-instructions' },
       { id: 'skills' },
       { id: 'automations' },
+      // 기능이 켜졌거나 이미 맡긴 에이전트가 있는 서버에서만 줄이 보인다(`SettingsScreen`).
+      { id: 'setting-changes' },
       /**
        * 컴포넌트 갤러리(Task 11). **개발 빌드에서만** 목차에 선다(UX ⑥a, designer L1). 화면 자체는 지우지
        * 않는다: 숨긴 화면은 곧 깨지고 깨진 것을 아무도 모른다 — 그래서 `gallery.test.tsx` 가 계속 그린다.

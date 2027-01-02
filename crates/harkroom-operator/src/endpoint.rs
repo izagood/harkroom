@@ -11,7 +11,7 @@
 //! 지울 때는 격리 이름으로 rename 한 뒤 inode 가 증거를 세운 그 파일인지 보고, 아니면 되돌린다.
 //! 아직 옮기지 않은 것: 하드링크 미지원 파일시스템 폴백(macOS APFS 는 하드링크를 지원한다).
 //!
-//! Windows(W2a, 설계 internal#8 §2.1)는 흐름이 다르다: 단일 실행 판정은 보호 폴더 안 **lock 파일**(공유 없이 열어 쥔다)이
+//! Windows(W2a)는 흐름이 다르다: 단일 실행 판정은 보호 폴더 안 **lock 파일**(공유 없이 열어 쥔다)이
 //! 맡고, pipe 는 `harkroom-op-<SID해시8>-<커뮤니티해시8>-<무작위16hex>` 로 매번 새 이름을 만든 뒤 그 이름을 이름 파일
 //! (`operator-v1.pipe`)에 tmp→rename 으로 적는다. 오퍼레이터가 죽으면 lock 은 OS 가 풀고 pipe 는 사라지므로 잔해 판정
 //! (triple evidence·inode)은 유닉스 전용이다.
@@ -268,7 +268,7 @@ pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutc
 /// pid·토큰을 쓴 **뒤에** 이름 파일을 적는다 — 이름 파일이 보이면 토큰도 있다.
 ///
 /// pipe 생성 실패는 「이미 떠 있다」가 아니라 「내 이름을 남이 쥐었다」는 이상 신호다(이름은 매번 무작위다) — 경고하고
-/// 새 접미사로 한 번 더, 그래도 실패면 시작을 멈춘다(설계 §2.1).
+/// 새 접미사로 한 번 더, 그래도 실패면 시작을 멈춘다.
 #[cfg(windows)]
 pub fn claim(root: &str, identity: &DaemonIdentity) -> std::io::Result<ClaimOutcome> {
     use std::path::Path;

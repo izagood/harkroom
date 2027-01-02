@@ -52,12 +52,13 @@ const DELEGATABLE_SQL: &str = "select distinct c.name from account_grant g join 
 const THREAD_ROOT_SQL: &str =
     "select coalesce(thread_root_id, id)::text as root from message where id = $1::uuid";
 
+/// 연결을 모르는 지정만 본다 — 어느 연결용으로 고른 모델은 그 연결로 도는 임대에만 실린다([`super::lease_model`]).
 const EFFECTIVE_MODEL_SQL: &str = "select c.model as cm, c.effort as ce, t.model as tm, t.effort as te \
      from account a \
      left join agent_config c on c.account_id = a.id \
      left join thread_agent_model t \
        on t.agent_id = a.id and t.thread_root_id = $2::uuid \
-      and t.harness = coalesce(c.harness, 'claude-code') \
+      and t.harness = coalesce(c.harness, 'claude-code') and t.credential_id is null \
      where a.id = $1::uuid";
 
 type ModelRow = (

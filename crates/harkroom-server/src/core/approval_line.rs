@@ -341,6 +341,38 @@ pub fn approvable(command: &str) -> bool {
         && longest(command) != Longest::WrapperOnly
 }
 
+/// 명령 카드가 원문 그대로 받지 않는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotLine {
+    WrapperOnly,
+    NeedsKubeconfig,
+    BadChars,
+}
+
+impl NotLine {
+    pub fn code(self) -> &'static str {
+        match self {
+            NotLine::WrapperOnly => "wrapper_only",
+            NotLine::NeedsKubeconfig => "needs_kubeconfig",
+            NotLine::BadChars => "bad_chars",
+        }
+    }
+}
+
+/// kubectl·helm 정확 꼴이 아닌 줄을 카드가 적는 꼴로 다듬는다. 카드를 세울 때와 실행 직전에 같이 쓴다.
+pub fn raw_line(command: &str) -> Result<&str, NotLine> {
+    let line = command.trim();
+    if longest(line) == Longest::WrapperOnly {
+        Err(NotLine::WrapperOnly)
+    } else if picks_kubeconfig(line) {
+        Err(NotLine::NeedsKubeconfig)
+    } else if !approvable(line) {
+        Err(NotLine::BadChars)
+    } else {
+        Ok(line)
+    }
+}
+
 /// 도구 규칙으로 청할 수 있는가 — 앞부분 꼴은 7일을 어떤 꼴로든 둘 수 있는 명령에만, 정확 꼴은 [`week_rule`] 이 서는 명령에만.
 /// `Bash(…)` 가 아닌 규칙은 여기서 보지 않는다.
 pub fn tool_rule_ok(rule: &str) -> bool {
@@ -552,7 +584,7 @@ pub fn with_turn_grants(find: &str) -> String {
     )
 }
 
-fn swap(sql: &str, from: &str, to: &str) -> String {
+pub(crate) fn swap(sql: &str, from: &str, to: &str) -> String {
     let out = sql.replacen(from, to, 1);
     assert_ne!(out, sql, "승인 문장의 꼴이 바뀌었다: {from}");
     out

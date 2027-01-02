@@ -7,7 +7,9 @@ import { getController } from '../../state/controller';
 import { useActiveStore } from '../../state/communities';
 import { Button, SettingsPage } from './primitives';
 import { SkillBody } from './SkillBody';
-import { ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton } from './rows';
+import { WhoUses, needsConfirm, useSettingDelegates } from './SkillConfirm';
+import { LineDiff, diffCount, useAccountName } from './settingChangeParts';
+import { ConfirmBand, EmptyBox, LoadError, Mark, RowNote, Skeleton, Tag } from './rows';
 import { errorText } from '../../lib/errorText';
 import { useAgo, useLocale, useT } from '../../i18n/useT';
 import { ApiError } from '../../lib/api';
@@ -31,8 +33,12 @@ import type { MessageKey, Translate } from '../../i18n';
  * `AgentsSettings.tsx` 는 건드리지 않는다 — 레이아웃만 다른 별개의 절이다.
  */
 
-/** 세 묶음의 이름. 상수로 문구를 굳히지 않는다 — 언어를 바꾸면 함께 바뀌어야 한다. */
-const GROUPS: { id: SkillGroupId; title: MessageKey }[] = [
+/** 서버의 세 묶음에, 쓰는 중이지만 사람의 확인을 기다리는 것을 따로 세운다(관리자에게만). */
+type GroupId = SkillGroupId | 'confirm';
+
+/** 묶음의 이름. 상수로 문구를 굳히지 않는다 — 언어를 바꾸면 함께 바뀌어야 한다. */
+const GROUPS: { id: GroupId; title: MessageKey }[] = [
+  { id: 'confirm', title: 'skills.group.confirm' },
   { id: 'pending', title: 'skills.group.pending' },
   { id: 'approved', title: 'skills.group.approved' },
   { id: 'disabled', title: 'skills.group.disabled' },
@@ -57,7 +63,16 @@ export const approveConfirmText = (t: Translate) => t('skills.confirm.approve');
 export const rejectConfirmText = (t: Translate) => t('skills.confirm.reject');
 export const disableConfirmText = (t: Translate) => t('skills.confirm.disable');
 
-export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
+/** 이전 판으로 돌리지 못한 까닭 — 되돌리기 창과 같은 말로 적는다. */
+const RESTORE_REFUSED: Record<string, MessageKey> = {
+  secret_in_value: 'settingChanges.undo.secret', no_change: 'settingChanges.undo.noChange', skill_change_unavailable: 'settingChanges.undo.skillOff',
+};
+
+export function SkillsSettings({ targetId, onToConfirm }: {
+  targetId?: string;
+  /** 확인을 기다리는 스킬 수 — 목차의 숫자가 이 화면과 같은 값을 말하게 한다. */
+  onToConfirm?(n: number): void;
+} = {}) {
   const t = useT();
   const locale = useLocale();
   const ago = useAgo();
@@ -67,12 +82,18 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   const [expandedSlug, setExpandedSlug] = useState<string | null>(targetId ?? null);
   const [confirmingApprove, setConfirmingApprove] = useState<string | null>(null);
   const [confirmingDisable, setConfirmingDisable] = useState<string | null>(null);
-  const [only, setOnly] = useState<SkillGroupId | null>(null);
+  /** 이전 판으로 돌릴지 묻는 스킬. 그동안 바뀐 줄 대신 돌아갈 내용 전부를 보인다. */
+  const [restoring, setRestoring] = useState<string | null>(null);
+  /** 접힌 채, 또는 읽는 사이 바뀐 뒤 처음 [확인]을 누른 스킬 — 내용만 보이고, 읽은 뒤 다시 누르게 한다. */
+  const [readFirst, setReadFirst] = useState<string | null>(null);
+  const [picked, setOnly] = useState<GroupId | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   /** 실패는 누른 줄에 선다. */
   const [error, setError] = useState<{ slug: string; text: string } | null>(null);
   const isAdmin = useActiveStore((s) => s.me?.isAdmin === true);
   const accounts = useActiveStore((s) => s.accounts);
+  const nameOf = useAccountName();
+  const delegates = useSettingDelegates(isAdmin);
   // `skill.*` 이벤트가 올 때마다 올라가는 세는 수(#311 요구 6). 목록을 다시 읽는 신호다.
   const skillsRevision = useActiveStore((s) => s.skillsRevision);
 
@@ -100,6 +121,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
     const close = (open: string | null) => (open !== null && slugs.includes(open) ? null : open);
     setConfirmingApprove(close);
     setConfirmingDisable(close);
+    setRestoring(close);
+    setReadFirst(close);
   }, []);
   const clearChanged = (slug: string) => {
     setChanged((prev) => new Set([...prev].filter((s) => s !== slug)));
@@ -127,7 +150,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   }, [markChanged]);
 
   // 승인 확인을 열면 본문도 펼친다 — 서버에 보내는 본문은 화면에 보인 그 본문이어야 한다.
-  const isOpen = (slug: string) => expandedSlug === slug || confirmingApprove === slug || changed.has(slug);
+  const isOpen = (slug: string) => expandedSlug === slug || confirmingApprove === slug || restoring === slug || changed.has(slug);
   useLayoutEffect(() => {
     if (!Array.isArray(skills)) return;
     for (const s of skills) if (isOpen(s.slug)) shownBody.current.set(s.slug, s.body);
@@ -140,6 +163,11 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
   // 반영되지 않으면, 이미 승인된 것을 또 승인하려다 409 를 보게 된다.
   useEffect(() => { reload(); }, [reload, skillsRevision]);
 
+  const toConfirm = isAdmin && Array.isArray(skills) ? skills.filter(needsConfirm).length : null;
+  const tellCount = useRef(onToConfirm);
+  tellCount.current = onToConfirm;
+  useEffect(() => { if (toConfirm !== null) tellCount.current?.(toConfirm); }, [toConfirm]);
+
   const run = async (slug: string, action: () => Promise<unknown>, fallback: string) => {
     setError(null);
     setBusy(slug);
@@ -147,6 +175,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
       await action();
       setConfirmingApprove(null);
       setConfirmingDisable(null);
+      setRestoring(null);
+      setReadFirst(null);
       clearChanged(slug);
       reload();
     } catch (e) {
@@ -156,7 +186,13 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
         reload();
         return;
       }
-      setError({ slug, text: errorText(e, t, fallback) });
+      // 다른 관리자가 먼저 확인했다 — 할 일이 끝난 것이라 새 목록만 보인다.
+      if (e instanceof ApiError && e.code === 'already_confirmed') {
+        reload();
+        return;
+      }
+      const known = e instanceof ApiError && Object.hasOwn(RESTORE_REFUSED, e.code) ? RESTORE_REFUSED[e.code] : undefined;
+      setError({ slug, text: known ? t(known) : errorText(e, t, fallback) });
     } finally {
       setBusy(null);
     }
@@ -168,11 +204,17 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
     const handle = handleOf(accountId);
     return handle ? t('skills.proposedBy', { handle }) : t('skills.proposedByGone');
   };
-  const byGroup = (id: SkillGroupId) => rows.filter((s) => skillGroupOf(s) === id);
-  const shown = GROUPS.filter((g) => (only === null ? byGroup(g.id).length > 0 : g.id === only));
+  const groupOf = (s: SkillRow): GroupId => (isAdmin && needsConfirm(s) ? 'confirm' : skillGroupOf(s));
+  const byGroup = (id: GroupId) => rows.filter((s) => groupOf(s) === id);
+  // 이 기능이 꺼져 있고 확인할 것도 없는 서버에는 거르기 칸을 내지 않는다.
+  const groups = GROUPS.filter((g) => g.id !== 'confirm' || byGroup('confirm').length > 0 || (isAdmin && delegates?.enabled === true));
+  const only = groups.some((g) => g.id === picked) ? picked : null;
+  const shown = groups.filter((g) => (only === null ? byGroup(g.id).length > 0 : g.id === only));
 
-  const row = (skill: SkillRow, group: SkillGroupId) => {
+  const row = (skill: SkillRow, group: GroupId) => {
     const open = isOpen(skill.slug);
+    const confirming = group === 'confirm';
+    const last = typeof skill.confirmedBody === 'string' ? skill.confirmedBody : null;
     const waiting = busy === skill.slug;
     return (
       <div key={skill.slug} ref={follow?.slug === skill.slug ? followRow : undefined} data-testid={`skill-row-${skill.slug}`} className="space-y-2.5 px-3.5 py-3">
@@ -180,6 +222,7 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           <div className="min-w-0 flex-[1_1_320px] break-keep [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono font-medium text-fg">{skill.slug}</span>
+              {confirming && <Tag>{t(last === null ? 'skills.toConfirm.new' : 'skills.toConfirm.edited')}</Tag>}
               {group === 'approved' && skill.staleCandidate && (
                 <span data-testid={`skill-stale-${skill.slug}`} title={t('skills.usage.staleHint')}
                   className="whitespace-nowrap rounded-sm bg-warning-surface px-1.5 text-meta font-semibold text-warning">
@@ -188,7 +231,9 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
               )}
             </div>
             <div className="text-meta text-fg-muted">
-              <span>{proposer(skill.proposedBy)}</span>
+              <span>{confirming
+                ? t(last === null ? 'skills.toConfirm.madeBy' : 'skills.toConfirm.editedBy', { who: nameOf(skill.proposedBy) })
+                : proposer(skill.proposedBy)}</span>
               {/* 상대 시각으로(UX ④c). 전체 시각은 올려 두면 보인다. */}
               <span title={dateTimeText(skill.proposedAt, locale)}> · {ago(new Date(skill.proposedAt).getTime())}</span>
               {/* 사용 기록(서버 081, D3). 승인된 것만 — 깔려야 쓰인다. 옛 서버는 필드가 없다. */}
@@ -198,17 +243,17 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
                   : t('skills.usage.never')}</span>
               )}
             </div>
-            {group === 'pending' && changed.has(skill.slug) && (
+            {(group === 'pending' || confirming) && changed.has(skill.slug) && (
               <div data-testid={`skill-changed-${skill.slug}`} role="alert" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
                 <Mark kind="attention">{t('skills.changed.label')}</Mark>
-                <span>{t(isAdmin ? 'skills.changed' : 'skills.changed.reader')}</span>
+                <span>{t(confirming ? 'skills.toConfirm.changed' : isAdmin ? 'skills.changed' : 'skills.changed.reader')}</span>
               </div>
             )}
             {/* 쓰기 검사(서버 080)에 걸린 제안 — 승인 전에 본문을 보라고 남긴 표시. */}
             {skill.flaggedAt && (
               <div data-testid={`skill-flagged-${skill.slug}`} role="note" className="mt-1 flex flex-wrap items-center gap-x-2 text-meta text-fg">
                 <Mark kind="attention">{t('skills.flagged.label')}</Mark>
-                <span>{t('skills.flagged', { reason: skill.flagReason ?? '' })}</span>
+                <span>{t(confirming ? 'skills.toConfirm.flagged' : 'skills.flagged', { reason: skill.flagReason ?? '' })}</span>
               </div>
             )}
           </div>
@@ -221,6 +266,8 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
                 clearChanged(skill.slug);
                 // 본문을 접은 채로는 승인하지 않는다.
                 if (confirmingApprove === skill.slug) setConfirmingApprove(null);
+                if (restoring === skill.slug) setRestoring(null);
+                if (readFirst === skill.slug) setReadFirst(null);
               }}>
               {open ? t('skills.row.fold') : t('skills.row.unfold')}
             </button>
@@ -230,9 +277,15 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
               목록 자체는 `GET /skills` 가 `requireAccount` 라 로그인한 사람 모두가 본다.
               두 확인이 동시에 열리면 어느 쪽을 취소하는지 알 수 없어 하나만 열어 둔다.
             */}
+            {confirming && last !== null && (
+              <Button testId={`skill-restore-${skill.slug}`} disabled={waiting || reading || restoring === skill.slug}
+                onClick={() => { setConfirmingDisable(null); setReadFirst(null); setRestoring(skill.slug); }}>
+                {t('skills.toConfirm.restore')}
+              </Button>
+            )}
             {isAdmin && group !== 'disabled' && (
-              <Button variant={group === 'approved' ? 'danger' : 'secondary'} disabled={waiting || confirmingDisable === skill.slug}
-                onClick={() => { setConfirmingApprove(null); setConfirmingDisable(skill.slug); }}>
+              <Button variant={group === 'pending' ? 'secondary' : 'danger'} disabled={waiting || confirmingDisable === skill.slug}
+                onClick={() => { setConfirmingApprove(null); setRestoring(null); setReadFirst(null); setConfirmingDisable(skill.slug); }}>
                 {group === 'pending' ? t('skills.row.reject') : t('skills.row.disable')}
               </Button>
             )}
@@ -242,9 +295,35 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
                 {t('skills.row.approve')}
               </Button>
             )}
+            {confirming && restoring !== skill.slug && (
+              <Button variant="solid" testId={`skill-confirm-${skill.slug}`} disabled={waiting || reading || confirmingDisable === skill.slug}
+                onClick={(e) => {
+                  // 더블클릭의 둘째는 읽고 누른 것이 아니다.
+                  if (e.detail > 1) return;
+                  // 본문을 접은 채로는, 그리고 읽는 사이 바뀐 새 내용은 한 번에 확인하지 않는다.
+                  if (!open || (changed.has(skill.slug) && readFirst !== skill.slug)) { setExpandedSlug(skill.slug); setReadFirst(skill.slug); return; }
+                  void run(skill.slug, () => getController().confirmSkill(skill.slug, skill.body), t('skills.toConfirm.failed'));
+                }}>
+                <span aria-hidden="true">✓ </span>{t('skills.toConfirm.confirm')}
+              </Button>
+            )}
             {!isAdmin && group === 'pending' && <span className="text-meta text-fg-muted">{t('skills.row.waiting')}</span>}
           </div>
         </div>
+
+        {confirming && <WhoUses skill={skill} delegates={delegates} />}
+        {confirming && readFirst === skill.slug && <RowNote ok testId={`skill-read-first-${skill.slug}`}>{t('skills.toConfirm.readFirst')}</RowNote>}
+        {confirming && last !== null && restoring === skill.slug && (
+          <ConfirmBand actions={<>
+            <Button disabled={waiting} onClick={() => setRestoring(null)}>{t('skills.confirm.cancel')}</Button>
+            <Button variant="solid" testId={`skill-restore-start-${skill.slug}`} disabled={waiting || reading}
+              onClick={() => void run(skill.slug, () => getController().restoreSkill(skill.slug, skill.body, last), t('skills.toConfirm.restoreFailed'))}>
+              {t('skills.toConfirm.restoreStart')}
+            </Button>
+          </>}>
+            <p>{t('skills.toConfirm.restoreNote')}</p>
+          </ConfirmBand>
+        )}
 
         {isAdmin && confirmingApprove === skill.slug && (
           <ConfirmBand actions={<>
@@ -278,18 +357,27 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
           사라져, 승인하는 사람이 보는 것과 에이전트가 읽는 것이 달라진다. `<pre>` 안에 원문 그대로,
           텍스트 노드로만 둔다.
         */}
-        {open && (
-          <SkillBody slug={skill.slug} body={skill.body} before={changed.has(skill.slug) ? before.get(skill.slug) : undefined} />
+        {open && (confirming && last !== null
+          ? restoring === skill.slug
+            ? <SkillBody slug={`${skill.slug}-previous`} body={last} />
+            : (
+              <div data-testid={`skill-lines-${skill.slug}`}>
+                <p className="mb-1.5 text-meta text-fg-muted">{t('skills.toConfirm.diff', { lines: diffCount(last, skill.body, t) })}</p>
+                <LineDiff before={last} after={skill.body} label={t('skills.toConfirm.diffLabel', { name: skill.slug })} />
+              </div>
+            )
+          : <SkillBody slug={skill.slug} body={skill.body} before={changed.has(skill.slug) ? before.get(skill.slug) : undefined} />
         )}
       </div>
     );
   };
 
-  const chip = (id: SkillGroupId | null, text: string) => (
+  const chip = (id: GroupId | null, text: string) => (
     <button key={id ?? 'all'} type="button" aria-pressed={only === id} data-testid={`skill-filter-${id ?? 'all'}`}
       className={`rounded-row border px-3 py-1.5 ${only === id ? 'border-state-active bg-state-active-surface font-semibold text-fg' : 'border-border bg-surface-raised text-fg hover:bg-surface-hover'}`}
       onClick={() => setOnly(id)}>
-      {only === id && <span aria-hidden="true" className="text-state-active">✓ </span>}{text}
+      {only === id && <span aria-hidden="true" className="text-state-active">✓ </span>}
+      {id === 'confirm' && only !== id && byGroup(id).length > 0 && <span aria-hidden="true">! </span>}{text}
     </button>
   );
 
@@ -311,13 +399,14 @@ export function SkillsSettings({ targetId }: { targetId?: string } = {}) {
         <>
           <div className="mb-5 flex flex-wrap gap-2">
             {chip(null, `${t('skills.filter.all')} ${rows.length}`)}
-            {GROUPS.map((g) => chip(g.id, `${t(g.title)} ${byGroup(g.id).length}`))}
+            {groups.map((g) => chip(g.id, `${t(g.title)} ${byGroup(g.id).length}`))}
           </div>
           {shown.map((g) => {
             const items = byGroup(g.id);
             return (
               <section key={g.id} data-testid={`skills-group-${g.id}`} className="mb-6">
                 <h3 className="mb-2 text-body font-semibold text-fg">{t(g.title)} <span className="font-normal text-fg-muted">{items.length}</span></h3>
+                {g.id === 'confirm' && items.length > 0 && <p className="-mt-1 mb-2 break-keep text-meta text-fg-muted">{t(delegates?.delegates.length === 0 ? 'skills.toConfirm.aboutNone' : 'skills.toConfirm.about')}</p>}
                 {items.length === 0
                   ? <p className="text-fg-muted">{t('skills.group.none')}</p>
                   : <div className="divide-y divide-border rounded-card border border-border bg-surface-raised">{items.map((s) => row(s, g.id))}</div>}

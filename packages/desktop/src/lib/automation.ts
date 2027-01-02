@@ -137,6 +137,9 @@ export function runErrorText(code: string | null | undefined, t: Translate): str
     case 'channel_archived': return t('automations.err.channelArchived');
     case 'forbidden': return t('automations.err.forbidden');
     case 'rejected': return t('automations.err.rejected');
+    case 'speaker_off': return t('automations.err.speakerOff');
+    case 'speaker_not_yours': return t('automations.err.speakerNotYours');
+    case 'speaker_forbidden': return t('automations.err.speakerForbidden');
     case 'bad_thread': return t('automations.err.badThread');
     case 'replaced_by_builtin': return t('automations.err.replacedByBuiltin');
     case 'rate_limited': return t('automations.err.rateLimited');

@@ -57,8 +57,8 @@ async fn allow(
     .await;
     run(
         pool,
-        "insert into agent_exec_credential(agent_id, credential_id, position, is_default, added_by) \
-         values ($1::uuid, $2::uuid, $3::int, $4::boolean, $5::uuid)",
+        "insert into agent_exec_credential(agent_id, credential_id, position, is_default, added_by, devices_open) \
+         values ($1::uuid, $2::uuid, $3::int, $4::boolean, $5::uuid, true)",
         &[agent, credential, position, if default { "true" } else { "false" }, by],
     )
     .await;
@@ -410,14 +410,18 @@ async fn line_status_reads_the_real_schema_and_judges_like_the_turn_does() {
          select v.id, case when v.reason = 'key_cap' then null else c.operator_id end, v.reason, v.until, v.noted \
            from (values \
              ($1::uuid, 'quota', now() + interval '2 hours', now()), \
-             ($2::uuid, 'key_cap', now() - interval '1 minute', now() - interval '1 hour'), \
+             ($2::uuid, 'key_cap', now() + interval '2 hours', now()), \
              ($3::uuid, 'quota', now() + interval '2 hours', now())) v(id, reason, until, noted) \
            join exec_credential c on c.id = v.id",
         &[&pool_line, &key_line, &stray],
     )
     .await;
     let marks = ls::limits(&pool, &bot).await.unwrap();
-    assert_eq!(marks.len(), 1, "지난 표지·목록 밖 줄의 표지는 안 읽는다");
+    assert_eq!(
+        marks.len(),
+        1,
+        "옛 서버의 key_cap 표지·목록 밖 줄의 표지는 안 읽는다"
+    );
     assert_eq!(marks[0].credential_id, pool_line);
     assert_eq!(marks[0].reason, "quota");
     let plain = read(true).await;
@@ -509,7 +513,9 @@ async fn presence_status_judges_pool_by_reporting_devices() {
     let first = operator(&pool, &owner, "lp-op-first").await;
     let second = operator(&pool, &owner, "lp-op-second").await;
     let third = operator(&pool, &owner, "lp-op-third").await;
-    for d in [&first, &second, &third] {
+    // 보고했다가 다음 보고에서 풀이 빠진 기기.
+    let away = operator(&pool, &owner, "lp-op-away").await;
+    for d in [&first, &second, &third, &away] {
         run(
             &pool,
             "insert into agent_operator_allow (agent_id, operator_id) values ($1::uuid, $2::uuid)",
@@ -532,6 +538,20 @@ async fn presence_status_judges_pool_by_reporting_devices() {
         &[&pool_line, &first, &second],
     )
     .await;
+    run(
+        &pool,
+        "insert into credential_presence (credential_id, operator_id, usable, capacity) values ($1::uuid, $2::uuid, 2, 2)",
+        &[&pool_line, &away],
+    )
+    .await;
+    let still_there: Vec<String> = vec![];
+    sqlx::query(harkroom_server::core::operator_pools::PRESENCE_ABSENT_SQL)
+        .bind(&away)
+        .bind("claude-code")
+        .bind(&still_there)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let text = one(
         &pool,
@@ -560,6 +580,9 @@ async fn presence_status_judges_pool_by_reporting_devices() {
     assert_eq!(on(&v, &pool_line, &second), "ok");
     assert_eq!(state(&third), "absent");
     assert_eq!(on(&v, &pool_line, &third), "no_pool");
+    // 보고에서 빠진 풀은 로그아웃이 아니라 없음이다.
+    assert_eq!(state(&away), "absent");
+    assert_eq!(on(&v, &pool_line, &away), "no_pool");
 
     // 줄 주인이 아닌 사람이 넣은 줄은 있음 보고가 있어도 못 쓴다(고르기 `cred_tier` 의 `allowed` 와 같다).
     let other = human(&pool, "lp-other").await;

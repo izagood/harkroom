@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askClosable, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -22,6 +22,7 @@ import { askHoldable } from '../lib/askHold';
 import { HoldLine } from './HoldLine';
 import { isSendEnter } from '../lib/enterSend';
 import type { SectionId } from './settings/sections';
+import { SameRequestLine, sameRequestOf } from './SameRequest';
 
 /**
  * 선택 요청 카드 — 이 디자인 언어에서 **대화 안의 유일한 "상자"**다(상자 예산 1개).
@@ -43,6 +44,11 @@ import type { SectionId } from './settings/sections';
  * 평문으로 읽는다. **빈 상자는 "여기 뭔가 있다"는 거짓 신호다.**
  */
 export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
+  const same = sameRequestOf(message.meta);
+  return same ? <SameRequestLine message={message} mirror={same} /> : <ChoiceCard message={message} {...(onOpenSettings ? { onOpenSettings } : {})} />;
+}
+
+function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSettings?: (section?: SectionId, targetId?: string) => void }) {
   const t = useT();
   // 백스톱 카드(147)는 서버가 세운다 — 머리·선택지를 서버의 한국어 고정 문구 대신 앱 언어로 그린다. 모르는 선택지는 그대로.
   const backstop = message.meta?.chainBackstop !== undefined;
@@ -263,7 +269,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       </div>
       {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
       {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
-      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
+      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : message.meta?.deviceWaitCard !== undefined ? t('deviceWait.card.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
       <LoopStallGoal message={message} className="px-3 pt-0.5" />
       <StuckCardThread message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
@@ -346,7 +352,7 @@ export function AskCard({ message, onOpenSettings }: { message: MessageRow; onOp
       {canHold && !lined && (
         <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="mt-1 px-3 pb-2 pt-1.5" />
       )}
-      {canChoose && !canHold && !lined && (
+      {canChoose && !canHold && !lined && askClosable(message.meta) && (
         <div className="px-2 pb-2">
           <button
             type="button"
@@ -458,7 +464,7 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
   if (!src?.mirror?.neutral || !root) return src;
   const from = readCardSource(root.meta);
   if (!from?.line || !from.request) return src;
-  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[]; askerAccountId?: string | null; approval?: Record<string, unknown> };
+  const pr = from.request as { kind?: PermissionMirrorMeta['kind']; ownerAccountId?: unknown; once?: PermissionMirrorMeta['once']; warnings?: string[]; askerAccountId?: string | null; approval?: Record<string, unknown>; place?: PermissionMirrorMeta['place']; noWeek?: string };
   return {
     line: from.line, mandate: from.mandate, request: null,
     mirror: {
@@ -470,6 +476,8 @@ function revealNeutralMirror(src: CardSource | null, root: MessageRow | null): C
       ...(pr.warnings ? { warnings: pr.warnings } : {}),
       ...(pr.askerAccountId !== undefined ? { askerAccountId: pr.askerAccountId } : {}),
       ...(pr.approval ? { approval: pr.approval } : {}),
+      ...(pr.place ? { place: pr.place } : {}),
+      ...(pr.noWeek ? { noWeek: pr.noWeek } : {}),
     },
   };
 }

@@ -63,7 +63,7 @@ pub(super) fn uuid_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| crate::core::channels::is_uuid(s))
 }
 
-pub(super) fn err(code: &str, message: &str) -> String {
+pub(crate) fn err(code: &str, message: &str) -> String {
     text_result(&format!(
         "{{\"error\":{{\"code\":{},\"message\":{}}}}}",
         Value::from(code),

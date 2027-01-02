@@ -2,7 +2,8 @@
 //!
 //! 「시험 요청으로 재고 저절로 켬」 장치(안 A: 실행 중 스위치 표 + 서버 판정기)의 앞 두 조각이다. 값의 출처는 둘이고 차례는
 //! **스위치 표(`switch_value`) → env → 기본값**이다. 표가 비어 있으면 동작은 env 만 읽던 때와 같다. 표에 쓰는 길은 시험 장치
-//! ([`super::switch_trial`]) 하나다.
+//! ([`super::switch_trial`])와 사람 카드([`super::switch_card`]) 둘이고, 둘은 같은 잠금([`lock_writes`])을 잡는다.
+//! 예행 줄(`switch_canary`)은 카드 장치가 켜졌을 때만 읽는다 — 정한 계정에만 만료까지 전체 값보다 먼저 통한다.
 //!
 //! - 등록부([`REGISTRY`]): 이 길로 읽는 스위치의 키·받는 값·기본값·등급. 등록부에 없는 키는 이 길로 읽지 못한다([`find`]) —
 //!   표에 그런 키의 줄이 있어도 사본에 싣지 않는다.
@@ -21,7 +22,8 @@
 //! `workdir_note::parse_switch`). 여기는 「어느 글자가 지금 값인가」만 답한다.
 use sqlx::PgPool;
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 /// 시험을 통과했을 때 켜는 길.
@@ -31,6 +33,9 @@ pub enum Grade {
     Auto,
     /// 시험을 통과해도 사람 카드가 필요하다.
     Card,
+    /// 사람 카드([`super::switch_card`])로만 켠다 — env 를 읽지 않고(예행 줄 → 전체 줄 → 기본값) 시험도 열 수 없다.
+    /// [`super::switch_order::ROWS`] 에 줄이 있어야 하고, 값을 모르거나 순서가 어긋나면 그 줄의 `when_unknown` 이다.
+    CardOnly,
 }
 
 /// 등록부 한 줄.
@@ -163,7 +168,7 @@ pub const STALL_LADDER: Switch = Switch {
     grade: Grade::Auto,
 };
 
-/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(키 하루 상한·풀리는 때를 실은 한도)이 위임 의무를
+/// s245 W-B — 한도 대기 길(`quota_wait`). `on` 이면 기다리면 풀리는 실패 글(풀리는 때를 실은 한도)이 위임 의무를
 /// 닫지 않고 풀리는 때에 대기 줄 + 예약을 세운다. `shadow` 는 그 판정을 적기만 한다.
 /// 서는 것은 그 에이전트가 `turn.wake` 로 스스로 걸 수 있는 예약과 같은 꼴이다(하한 1분은 같고, 상한은 `turn.wake` 의 6시간보다 긴 하루 — 키 상한이 다음 자정에 풀려서다) — 권한·비밀·머지 범위를 넓히지 않고,
 /// 끄면 새 실패 글은 다시 의무를 닫는다(이미 걸린 예약은 한 번 깨우고 끝난다).
@@ -187,7 +192,7 @@ pub const QUOTA_WAIT_LINE_ONLY: Switch = Switch {
 
 /// 한도 대기의 지난 시각 물러서기(`quota_wait::stale_wait_ms`). `on` 이면 풀리는 때가 **이미 지난** 한도 실패의 대기 줄을
 /// 늘 1분 뒤가 아니라, 그 스레드에서 같은 에이전트가 최근에 세운 그런 줄 수만큼 벌려(1분 → 2분 → 4분 … 최대 1시간) 세운다.
-/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패·키 하루 상한은 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
+/// **[`QUOTA_WAIT`] 가 `on` 일 때만 뜻이 있다.** 풀리는 때가 앞날인 실패는 닿지 않는다. 깨우는 간격이 벌어질 뿐이다 —
 /// 권한·비밀·머지 범위를 넓히지 않고 지우는 데이터가 없으며, 끄면 다음 실패부터 다시 1분 뒤다.
 pub const QUOTA_WAIT_BACKOFF: Switch = Switch {
     key: "HARKROOM_QUOTA_WAIT_BACKOFF",
@@ -382,19 +387,54 @@ pub const REGISTRY: &[Switch] = &[
     DECIDE_STAGE,
     OWNER_ASK,
     RELAY_OTHERS,
+    KEY_DEVICES,
     COMMAND_LOOK,
     REPORT_LEDGER,
     PR_LINK,
     REPORT_FIELDS,
     PR_USABLE,
     DELEGATION_STUCK,
+    STALLED_WORK,
     STUCK_CARD,
+    END_NOTE,
+    QUIET_LINE,
     THREAD_PROGRESS,
     FAILURE_REPEAT,
+    SETTING_CHANGE,
+    RUN_PICK,
+    DEVICE_PICK,
 ];
 
+/// `on` 이면 턴이 돌 기기를 부름에 적은 기기 → 스레드의 기기 → 에이전트의 기본 기기 → 먼저 잡는 기기로 고른다(`device_pick`).
+/// `shadow` 는 판정만 하고 측정 줄을 남긴다. **`HARKROOM_RUN_DEVICE` 가 켜져 있고 새 표 둘의 권한이 있을 때만 돈다.**
+/// 도는 기기가 바뀌므로 등급은 카드다. 주체는 불린 에이전트다.
+pub const DEVICE_PICK: Switch = Switch {
+    key: "HARKROOM_DEVICE_PICK",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 턴이 쓸 연결을 에이전트의 다음 턴 지정 → 사람이 정한 선호 종류 → 쓰는 차례(같은 단계면 구독 먼저)로 고른다(`run_pick`).
+/// **`HARKROOM_CRED_TIER` 가 `on` 이고 새 표 둘의 권한이 있을 때만 돈다.** 에이전트가 허용된 유료 키를 스스로 고를 수 있게 되므로 등급은 카드다.
+/// 주체는 턴을 도는 에이전트다.
+pub const RUN_PICK: Switch = Switch {
+    key: "HARKROOM_RUN_PICK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 사람이 지정한 에이전트가 하크룸 설정을 바꾸는 판정이 열린다(`setting_judge`). 권한을 넓히는 스위치라 등급은 카드다.
+pub const SETTING_CHANGE: Switch = Switch {
+    key: "HARKROOM_SETTING_CHANGE",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 같은 원인의 실패가 되풀이되면 자동화가 에이전트를 부르는 장치. `off` 면 그 시작 조건을 새로 저장하지 못한다(`automation_failure`).
-/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다 — 부르는 코드는 뒤 PR 이 더한다. 에이전트를 저절로 부르게 되므로 등급은 카드다.
+/// `shadow` 는 세기만([`super::failure_repeat`]), `on` 은 부르기까지다([`super::failure_call`]). 에이전트를 저절로 부르게 되므로 등급은 카드다.
 pub const FAILURE_REPEAT: Switch = Switch {
     key: "HARKROOM_FAILURE_REPEAT",
     values: &["off", "shadow", "on"],
@@ -429,9 +469,37 @@ pub const DELEGATION_STUCK: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// `on` 이면 안 끝난 일(작업과 계획 단계) 가운데 다음에 움직일 것이 없는 것을 적는다(`stalled_work`). 적기만 하므로 깨움·카드·화면은 그대로다. 켠 뒤
+/// 하루 몇 건인지 재는 것이 목적이라 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+pub const STALLED_WORK: Switch = Switch {
+    key: "HARKROOM_STALLED_WORK",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// `on` 이면 맡긴 일이 30분 막혔을 때 서버가 요청한 사람에게 카드를 세운다(`stuck_card`). 사람에게 알림이 가므로 등급은 카드다.
 pub const STUCK_CARD: Switch = Switch {
     key: "HARKROOM_STUCK_CARD",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// 넘긴 에이전트가 10분 안에 알리지 않은 끝 소식을 서버가 그 에이전트를 한 번 깨우고, 그래도 알리지 않으면 처음 요청한
+/// 스레드에 쓴다(`report_post`). 깨우기는 [`REPORT_FIELDS`] 도 켜져야 한다. `shadow` 는 쓸 글을 세기만 하고 깨우지 않는다.
+/// 사람에게 알림이 가므로 등급은 카드다.
+pub const END_NOTE: Switch = Switch {
+    key: "HARKROOM_END_NOTE",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
+/// `on` 이면 도는 일이 있는데 처음 요청한 스레드가 30분 넘게 조용할 때 지금 하는 일을 한 줄 쓴다(`report_post`). 알림은 없지만 사람이 읽는
+/// 스레드에 글이 늘므로 등급은 카드다.
+pub const QUIET_LINE: Switch = Switch {
+    key: "HARKROOM_QUIET_LINE",
     values: &["off", "on"],
     default: "off",
     grade: Grade::Card,
@@ -446,8 +514,8 @@ pub const PR_LINK: Switch = Switch {
     grade: Grade::Card,
 };
 
-/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적는다(`report_fields`). 읽는 곳이 없어 깨움·글은 그대로지만
-/// 모든 에이전트의 도구 목록이 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
+/// `on` 이면 완료 보고가 「확인하지 못한 것」·「원인과 과정」·소식 번호 칸을 받아 적고, 넘긴 에이전트에게 아직 안 알린 소식을 건넨다(`report_fields`·`untold_news`).
+/// 깨움·글은 그대로지만 모든 에이전트의 도구 목록과 프롬프트가 바뀌므로 시험으로 저절로 켜지 않는다 — 등급은 카드다.
 pub const REPORT_FIELDS: Switch = Switch {
     key: "HARKROOM_REPORT_FIELDS",
     values: &["off", "on"],
@@ -504,8 +572,17 @@ pub const RELAY_OTHERS: Switch = Switch {
     grade: Grade::Card,
 };
 
+/// API 키 줄을 사람이 고른 기기에서만 쓴다(`exec_line_device`). `shadow` 이면 막았을 것만 적고 그대로 두며, `on` 이면 고르기·꺼내기에서
+/// 막는다. 고르지 않은 기기의 턴이 멈출 수 있으므로 등급은 카드다. 서버 전체에 하나로 읽는다.
+pub const KEY_DEVICES: Switch = Switch {
+    key: "HARKROOM_KEY_DEVICES",
+    values: &["off", "shadow", "on"],
+    default: "off",
+    grade: Grade::Card,
+};
+
 /// 실행 판정기 입구(`judge`). `shadow` 이면 명령 승인을 찾는 길이 답한 뒤 새 판정을 옆에서 내고 다른 수와 걸린 시간만 적는다
-/// (`judge_shadow`) — 답은 그대로다. `on` 이면 그 기록에 더해 명령 승인 카드가 어떤 줄이든 받고 이번 실행·7일 단추를 두며, 파일의
+/// (`judge_shadow`) — 답은 그대로다. `on` 이면 그 기록에 더해 새 판정이 연 승인만 쓰고(닫으면 쓰지 않는다), 명령 승인 카드가 어떤 줄이든 받고 이번 실행·7일 단추를 두며, 파일의
 /// 코드를 실행하는 명령의 앞부분 꼴은 도구 카드로도 청하지 못한다(`approval_line`). 권한을 넓힐 수 있어 등급은 카드다.
 /// 주체는 턴을 도는 에이전트다.
 pub const JUDGE: Switch = Switch {
@@ -621,6 +698,27 @@ pub const SWITCH_READ_PRIVILEGES: &[(&str, &str)] = &[("switch_value", "SELECT")
 /// 사본이 읽는 줄 — 전체 범위와 시험 범위. 전체 줄은 등록부 크기를, 시험 줄은 열린 시험 수(스위치마다 하나)를 넘을 일이 없지만
 /// 상한을 둔다.
 const LOAD_SQL: &str = "select key, scope, value from switch_value order by key, scope limit 2000";
+/// 예행 줄까지 한 문장으로 읽는다 — 전체 값과 예행이 같은 순간의 것이어야 한다. 지워진 계정과 끝난 줄은 싣지 않는다.
+const LOAD_WITH_CANARY_SQL: &str = "(select key, scope, value, null::int8 from switch_value order by key, scope limit 2000) \
+     union all \
+     (select c.key, 'canary:' || c.account_id::text, c.value, (extract(epoch from c.expires_at) * 1000)::int8 \
+        from switch_canary c join account a on a.id = c.account_id and a.deleted_at is null \
+       where c.expires_at > now() order by c.key, c.account_id limit 2000)";
+/// 예행 줄의 범위 글자 앞머리([`LOAD_WITH_CANARY_SQL`] 이 붙인다).
+const CANARY_SCOPE_PREFIX: &str = "canary:";
+/// 예행 줄을 읽는 권한(읽기 역할). 없으면 예행 없이 전처럼 읽는다.
+pub const CANARY_READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("switch_canary", "SELECT"),
+    ("account.id", "SELECT"),
+    ("account.deleted_at", "SELECT"),
+];
+/// 마지막 읽기가 예행 줄까지 읽었는가.
+static CANARY_READ: AtomicBool = AtomicBool::new(false);
+
+/// 예행 줄을 읽고 있는가 — 카드 장치가 준비됐는지의 한 조건이다.
+pub fn canary_read() -> bool {
+    CANARY_READ.load(Ordering::Acquire)
+}
 /// 시험 범위 줄의 `scope` 앞머리 — 뒤는 계정 id(소문자 uuid)다.
 pub const ACCOUNT_SCOPE_PREFIX: &str = "account:";
 
@@ -639,11 +737,27 @@ pub struct TableCopy {
     pub all: HashMap<&'static str, &'static str>,
     /// 시험 범위 줄 — (키, 계정 id 소문자) → 값.
     pub scoped: HashMap<(&'static str, String), &'static str>,
+    /// 예행 줄 — (키, 계정 id 소문자) → (값, 끝나는 시각 유닉스 ms).
+    pub canary: HashMap<(&'static str, String), (&'static str, i64)>,
+    /// 표를 한 번이라도 읽었는가.
+    pub loaded: bool,
 }
 
-fn copy() -> &'static RwLock<TableCopy> {
-    static COPY: OnceLock<RwLock<TableCopy>> = OnceLock::new();
+fn copy() -> &'static RwLock<Arc<TableCopy>> {
+    static COPY: OnceLock<RwLock<Arc<TableCopy>>> = OnceLock::new();
     COPY.get_or_init(RwLock::default)
+}
+
+fn snapshot() -> Arc<TableCopy> {
+    copy().read().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// 스위치 표에 쓰는 길이 모두 먼저 잡는 잠금(트랜잭션이 끝나면 풀린다).
+pub async fn lock_writes(conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    sqlx::query("select pg_advisory_xact_lock(hashtext('harkroom_switch'), 0)")
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// 표에서 읽은 줄들(키·범위·값) → 사본(순수). 등록부에 없는 키, 받는 값이 아닌 글자, 모르는 범위는 버린다.
@@ -673,12 +787,60 @@ pub fn accepted_rows(rows: &[(String, String)]) -> HashMap<&'static str, &'stati
         .collect()
 }
 
+type WideRow = (String, String, String, Option<i64>);
+
+/// 전체·시험 범위·예행 줄이 섞인 답 → 사본(순수).
+pub fn accepted_wide(rows: Vec<WideRow>) -> TableCopy {
+    let (canary, plain): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.3.is_some());
+    let plain: Vec<_> = plain.into_iter().map(|r| (r.0, r.1, r.2)).collect();
+    let mut out = accepted_copy(&plain);
+    for (k, scope, v, until) in canary {
+        let Some(sw) = find(&k) else { continue };
+        if let Some(val) = accept(sw, &v)
+            && let Some(acc) = scope.strip_prefix(CANARY_SCOPE_PREFIX)
+            && let Some(until) = until
+        {
+            out.canary
+                .insert((sw.key, acc.to_ascii_lowercase()), (val, until));
+        }
+    }
+    out
+}
+
+/// 카드 장치가 켜져 있으면 예행 줄까지, 아니면 예전 문장 그대로. 새 표만 못 읽으면 예전 문장으로 물러난다 —
+/// 새 표의 권한 때문에 이미 켜 둔 스위치가 env 로 돌아가면 안 된다.
+async fn load(pool: &PgPool) -> Result<(TableCopy, bool), sqlx::Error> {
+    if super::switch_card::device_on() {
+        match sqlx::query_as::<_, WideRow>(LOAD_WITH_CANARY_SQL)
+            .fetch_all(pool)
+            .await
+        {
+            Ok(rows) => return Ok((accepted_wide(rows), true)),
+            // 권한이 없거나 표·칸이 없을 때만 물러난다. 그 밖의 실패는 쥔 사본을 그대로 둔다.
+            Err(e)
+                if matches!(
+                    e.as_database_error().and_then(|d| d.code()).as_deref(),
+                    Some("42501" | "42P01" | "42703")
+                ) =>
+            {
+                if canary_read() {
+                    eprintln!("front: switch canary off ({})", crate::db_trace::kind(&e));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let rows: Vec<(String, String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
+    Ok((accepted_copy(&rows), false))
+}
+
 /// 표를 다시 읽어 사본을 갈아 끼운다. 실패하면 쥐고 있던 사본을 그대로 둔다. 돌려주는 값은 사본에 실린 **전체 범위** 줄 수다.
 pub async fn reload(pool: &PgPool) -> Result<usize, sqlx::Error> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(LOAD_SQL).fetch_all(pool).await?;
-    let next = accepted_copy(&rows);
+    let (mut next, canary) = load(pool).await?;
+    next.loaded = true;
     let n = next.all.len();
-    *copy().write().unwrap_or_else(|p| p.into_inner()) = next;
+    *copy().write().unwrap_or_else(|p| p.into_inner()) = Arc::new(next);
+    CANARY_READ.store(canary, Ordering::Release);
     Ok(n)
 }
 
@@ -719,19 +881,109 @@ pub async fn spawn_refresh(pool: PgPool) {
 
 /// 지금 유효한 값 — 표의 사본 → env → 기본값. 등록부에 없는 줄은 기본값이다.
 pub fn read(sw: &Switch) -> &'static str {
-    let Some(i) = REGISTRY.iter().position(|s| s.key == sw.key) else {
-        return sw.default;
-    };
-    let from_table = copy()
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .all
-        .get(sw.key)
-        .copied();
-    if let Some(v) = from_table {
-        return v;
+    view(None).traced(sw).value
+}
+
+fn env_of(sw: &Switch) -> Option<&'static str> {
+    let i = REGISTRY.iter().position(|s| s.key == sw.key)?;
+    Some(from_env()[i])
+}
+
+/// 전체 값과 온 곳 — DB 에서 방금 읽은 전체 줄의 글자로 고른다. 카드를 세우고 누를 때 쓴다.
+pub fn all_value(sw: &Switch, table: Option<&str>) -> (&'static str, super::switch_order::Source) {
+    use super::switch_order::Source;
+    if let Some(v) = table.and_then(|t| accept(sw, t)) {
+        return (v, Source::Table);
     }
-    from_env()[i]
+    let env = std::env::var(sw.key).ok();
+    match env.as_deref().and_then(|v| accept(sw, v)) {
+        Some(v) if sw.grade != Grade::CardOnly => (v, Source::Env),
+        _ => (sw.default, Source::Default),
+    }
+}
+
+/// 한 계정이 한 순간에 보는 스위치들 — 사본을 한 번 잡아 여러 스위치를 그 사본으로만 답한다.
+#[derive(Debug, Clone)]
+pub struct View {
+    copy: Arc<TableCopy>,
+    account: Option<String>,
+    now_ms: i64,
+    trial_on: bool,
+    card_on: bool,
+}
+
+/// 지금 사본으로 그 계정의 [`View`] 를 잡는다. 계정은 [`read_traced`] 와 같이 서버가 아는 주체에서만 준다.
+pub fn view(account_id: Option<&str>) -> View {
+    View {
+        copy: snapshot(),
+        account: account_id.map(|a| a.trim().to_ascii_lowercase()),
+        now_ms: super::msg_post::now_ms(),
+        trial_on: super::switch_trial::device().on,
+        card_on: super::switch_card::device_on(),
+    }
+}
+
+impl View {
+    pub fn read(&self, sw: &Switch) -> &'static str {
+        self.traced(sw).value
+    }
+
+    pub fn traced(&self, sw: &Switch) -> Traced {
+        self.pick(sw, super::switch_order::row_of, env_of)
+    }
+
+    /// 몸통 — 순서 표와 env 를 받아 시험이 제 것을 준다.
+    fn pick(
+        &self,
+        sw: &Switch,
+        row_of: fn(&str) -> Option<&'static super::switch_order::Row>,
+        env_of: fn(&Switch) -> Option<&'static str>,
+    ) -> Traced {
+        let plain = |value| Traced {
+            value,
+            trial: false,
+        };
+        let only = sw.grade == Grade::CardOnly;
+        if !only
+            && let Some(value) = scoped_in(&self.copy, sw, self.account.as_deref(), self.trial_on)
+        {
+            return Traced { value, trial: true };
+        }
+        let env = if only { None } else { env_of(sw) };
+        if !only && env.is_none() {
+            // 등록부에 없는 줄.
+            return plain(sw.default);
+        }
+        let all = self.copy.all.get(sw.key).copied();
+        let all = all.or(env).unwrap_or(sw.default);
+        let value = self.canary(sw, all).unwrap_or(all);
+        if !only {
+            return plain(value);
+        }
+        let Some(row) = row_of(sw.key) else {
+            return plain(sw.default);
+        };
+        let unknown = row.when_unknown.unwrap_or(sw.default);
+        let stands = value == sw.default
+            || row.needs.iter().all(|(need, values)| {
+                find(need).is_some_and(|n| values.contains(&self.pick(n, row_of, env_of).value))
+            });
+        plain(if self.copy.loaded && stands {
+            value
+        } else {
+            unknown
+        })
+    }
+
+    /// 이 계정의 살아 있는 예행 값. 전체 값보다 약하면 없는 것으로 본다.
+    fn canary(&self, sw: &Switch, all: &str) -> Option<&'static str> {
+        if !self.card_on {
+            return None;
+        }
+        let key = (sw.key, self.account.clone()?);
+        let (value, until) = self.copy.canary.get(&key).copied()?;
+        (until > self.now_ms && !super::switch_order::weaker(sw.key, value, all)).then_some(value)
+    }
 }
 
 /// 읽은 값과 그 출처.
@@ -758,22 +1010,10 @@ pub fn scoped_in(
     copy.scoped.get(&(key, acc)).copied()
 }
 
-/// 그 계정이 한 일에 유효한 값과 출처 — 그 계정의 시험 범위 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
+/// 그 계정이 한 일에 유효한 값과 출처 — 그 계정의 시험 범위 줄 → 예행 줄 → 전체([`read`]). 계정을 모르면 [`read`] 와 같다.
 /// **`account_id` 는 서버가 아는 주체(인증된 계정·임대의 에이전트)에서만 준다** — 요청 인자나 본문에서 꺼낸 id 를 주지 않는다.
 pub fn read_traced(sw: &Switch, account_id: Option<&str>) -> Traced {
-    let scoped = scoped_in(
-        &copy().read().unwrap_or_else(|p| p.into_inner()),
-        sw,
-        account_id,
-        super::switch_trial::device().on,
-    );
-    match scoped {
-        Some(value) => Traced { value, trial: true },
-        None => Traced {
-            value: read(sw),
-            trial: false,
-        },
-    }
+    view(account_id).traced(sw)
 }
 
 /// [`read_traced`] 의 값만. 시험 범위 줄은 시험이 열린 동안만 있으므로, 시험이 없으면 어느 계정에게나 [`read`] 와 같은 답이다.
@@ -818,7 +1058,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 46);
+        assert_eq!(REGISTRY.len(), 53);
+        assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
+        assert_eq!(SETTING_CHANGE.default, "off");
+        assert_eq!(SETTING_CHANGE.grade, Grade::Card);
         assert_eq!(FAILURE_REPEAT.key, "HARKROOM_FAILURE_REPEAT");
         assert_eq!(FAILURE_REPEAT.default, "off");
         assert_eq!(FAILURE_REPEAT.grade, Grade::Card);
@@ -831,9 +1074,24 @@ mod tests {
         assert_eq!(DELEGATION_STUCK.key, "HARKROOM_DELEGATION_STUCK");
         assert_eq!(DELEGATION_STUCK.default, "off");
         assert_eq!(DELEGATION_STUCK.grade, Grade::Card);
+        assert_eq!(STALLED_WORK.key, "HARKROOM_STALLED_WORK");
+        assert_eq!(STALLED_WORK.default, "off");
+        assert_eq!(STALLED_WORK.grade, Grade::Card);
         assert_eq!(STUCK_CARD.key, "HARKROOM_STUCK_CARD");
         assert_eq!(STUCK_CARD.default, "off");
         assert_eq!(STUCK_CARD.grade, Grade::Card);
+        assert_eq!(END_NOTE.key, "HARKROOM_END_NOTE");
+        assert_eq!(END_NOTE.default, "off");
+        assert_eq!(END_NOTE.grade, Grade::Card);
+        assert_eq!(RUN_PICK.key, "HARKROOM_RUN_PICK");
+        assert_eq!(RUN_PICK.default, "off");
+        assert_eq!(RUN_PICK.grade, Grade::Card);
+        assert_eq!(DEVICE_PICK.key, "HARKROOM_DEVICE_PICK");
+        assert_eq!(DEVICE_PICK.default, "off");
+        assert_eq!(DEVICE_PICK.grade, Grade::Card);
+        assert_eq!(QUIET_LINE.key, "HARKROOM_QUIET_LINE");
+        assert_eq!(QUIET_LINE.default, "off");
+        assert_eq!(QUIET_LINE.grade, Grade::Card);
         assert_eq!(PR_LINK.key, "HARKROOM_PR_LINK");
         assert_eq!(PR_LINK.default, "off");
         assert_eq!(PR_LINK.grade, Grade::Card);
@@ -865,6 +1123,10 @@ mod tests {
         assert_eq!(RELAY_OTHERS.key, "HARKROOM_RELAY_OTHERS");
         assert_eq!(RELAY_OTHERS.default, "off");
         assert_eq!(RELAY_OTHERS.grade, Grade::Card);
+        assert_eq!(KEY_DEVICES.key, "HARKROOM_KEY_DEVICES");
+        assert_eq!(KEY_DEVICES.values, ["off", "shadow", "on"]);
+        assert_eq!(KEY_DEVICES.default, "off");
+        assert_eq!(KEY_DEVICES.grade, Grade::Card);
         assert_eq!(OWNER_MEMORY.key, "HARKROOM_OWNER_MEMORY");
         assert_eq!(OWNER_MEMORY.default, "off");
         assert_eq!(OWNER_MEMORY.grade, Grade::Card);
@@ -1106,5 +1368,122 @@ mod tests {
         assert_eq!(scoped_in(&c, &WAIT_BASIS, Some(other), true), None);
         assert_eq!(scoped_in(&c, &WAIT_BASIS, None, true), None);
         assert_eq!(scoped_in(&c, &PROGRESS_SCOPE, Some(acc), true), None);
+    }
+
+    const ACC: &str = "11111111-1111-4111-8111-111111111111";
+    const NARROW: Switch = Switch {
+        key: "HARKROOM_TEST_NARROW",
+        values: &["off", "on"],
+        default: "off",
+        grade: Grade::CardOnly,
+    };
+
+    fn test_row(key: &str) -> Option<&'static super::super::switch_order::Row> {
+        static ROW: super::super::switch_order::Row = super::super::switch_order::Row {
+            key: "HARKROOM_TEST_NARROW",
+            needs: &[("HARKROOM_PRINCIPAL_ASK", &["on"])],
+            strength: &["off", "on"],
+            canary: true,
+            when_unknown: Some("on"),
+        };
+        (key == ROW.key).then_some(&ROW)
+    }
+
+    fn view_of(copy: TableCopy, now_ms: i64, card_on: bool) -> View {
+        View {
+            copy: Arc::new(copy),
+            account: Some(ACC.into()),
+            now_ms,
+            trial_on: true,
+            card_on,
+        }
+    }
+
+    fn rows(r: &[(&str, &str, &str, Option<i64>)]) -> TableCopy {
+        let rows = r
+            .iter()
+            .map(|r| (r.0.into(), r.1.into(), r.2.into(), r.3))
+            .collect();
+        TableCopy {
+            loaded: true,
+            ..accepted_wide(rows)
+        }
+    }
+
+    /// 있던 스위치는 전부 env 만으로 켜진다 — 등급이 카드여도 그대로다.
+    #[test]
+    fn every_switch_in_use_still_follows_its_env_value() {
+        for sw in REGISTRY {
+            assert_ne!(sw.grade, Grade::CardOnly, "{}", sw.key);
+            for v in sw.values {
+                assert_eq!(effective(sw, None, Some(v)), *v, "{}", sw.key);
+            }
+        }
+        let on = |_: &Switch| Some("on");
+        for sw in [&PRINCIPAL_ASK, &PRINCIPAL_WAKE] {
+            for loaded in [false, true] {
+                let copy = TableCopy {
+                    loaded,
+                    ..TableCopy::default()
+                };
+                for card_on in [false, true] {
+                    let v = view_of(copy.clone(), 0, card_on);
+                    assert_eq!(v.pick(sw, test_row, on).value, "on", "{}", sw.key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_canary_counts_only_while_the_device_is_on_and_the_time_is_left() {
+        let scope = format!("canary:{ACC}");
+        let c = rows(&[("HARKROOM_OWNER_ASK", &scope, "on", Some(100))]);
+        let off = |_: &Switch| Some("off");
+        let at = |now, on| view_of(c.clone(), now, on).pick(&OWNER_ASK, test_row, off);
+        assert_eq!(at(99, true).value, "on");
+        assert!(!at(99, true).trial, "a canary is not a trial");
+        assert_eq!(at(100, true).value, "off");
+        assert_eq!(at(99, false).value, "off");
+        let mut other = view_of(c.clone(), 1, true);
+        other.account = None;
+        assert_eq!(other.pick(&OWNER_ASK, test_row, off).value, "off");
+    }
+
+    #[test]
+    fn a_card_only_switch_ignores_env_and_trials() {
+        let on = |_: &Switch| Some("on");
+        let c = rows(&[]);
+        assert_eq!(view_of(c, 0, true).pick(&NARROW, test_row, on).value, "off");
+        let mut c = rows(&[("HARKROOM_PRINCIPAL_ASK", "all", "on", None)]);
+        c.scoped.insert((NARROW.key, ACC.into()), "on");
+        assert_eq!(view_of(c, 0, true).pick(&NARROW, test_row, on).value, "off");
+    }
+
+    #[test]
+    fn a_card_only_switch_falls_to_its_unknown_value() {
+        let off = |_: &Switch| Some("off");
+        let on = |_: &Switch| Some("on");
+        let never_read = TableCopy::default();
+        let v = view_of(never_read, 0, true);
+        assert_eq!(v.pick(&NARROW, test_row, off).value, "on");
+        // 앞이 켜져 있으면 표의 값 그대로, 앞이 꺼졌으면 「모를 때의 값」이다. 장치가 꺼져 있어도 같다.
+        let quiet: fn(&str) -> Option<&'static super::super::switch_order::Row> = |k| {
+            static ROW: super::super::switch_order::Row = super::super::switch_order::Row {
+                key: "HARKROOM_TEST_NARROW",
+                needs: &[("HARKROOM_PRINCIPAL_ASK", &["on"])],
+                strength: &["off", "on"],
+                canary: true,
+                when_unknown: Some("off"),
+            };
+            (k == ROW.key).then_some(&ROW)
+        };
+        let mut c = rows(&[]);
+        c.all.insert(NARROW.key, "on");
+        for card_on in [false, true] {
+            let v = view_of(c.clone(), 0, card_on);
+            assert_eq!(v.pick(&NARROW, quiet, on).value, "on");
+            assert_eq!(v.pick(&NARROW, quiet, off).value, "off");
+            assert_eq!(v.pick(&NARROW, test_row, off).value, "on");
+        }
     }
 }

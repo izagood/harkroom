@@ -3,6 +3,7 @@
 //! - 집은 지 [`BG_STALE_RUNNING`] 넘게 `running` 인 회차 → `failed`(`timeout`). 러너의 하드 타임아웃(10분)보다 길다.
 //! - 지난 KST 날의 집히지 않은(`queued`) 일감 → `skipped`(`expired`). 회차는 그날 창(03~07 KST)에서만 집힌다.
 //! - 매일 기억 정리 회차(`not_before` 있음)는 그때부터 24시간 뒤에 닫는다. 이 회차는 전역 스위치와 상관없이 돌아 이 sweep 은 늘 돈다.
+//! - 집은 기기가 꺼진 `timeout` 처럼 다시 하면 달라질 수 있는 실패는 DB 트리거(마이그 320)가 새 줄로 한 번 더 넣는다. 만료는 다시 넣지 않는다.
 //! - 생산자(distill·cleanup·organize)는 아직 TS 다 — 문지기 이름을 `bg.produce` 로 따로 두어 이 루프(`bg`)의 주인과 상관없이 TS 가 돈다.
 //! - 이중 실행: 평소에는 문지기(이름 `bg`)가 한쪽만 돌린다. 이 sweep 은 `skip locked` 가 아니라 조건부 `update … where status = …` 다 —
 //!   두 쪽이 같은 줄을 동시에 고치면 늦은 쪽은 줄 잠금을 기다린 뒤 조건을 다시 보고(이미 `failed`·`skipped`) 건너뛴다. 한 줄은 한 번만 닫힌다.

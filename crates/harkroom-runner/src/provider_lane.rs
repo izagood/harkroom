@@ -65,8 +65,10 @@ pub const TURN_MCP_DIR: &str = "turn-mcp";
 
 /// 정본 `PROVIDER_LANE_NEEDS_MODEL` 를 보는 `laneModelMissing` — 모델이 비었거나 문법에 안 맞는가.
 pub fn lane_model_missing(lane: bool, harness: AgentHarness, model: Option<&str>) -> bool {
-    lane && matches!(harness, AgentHarness::Codex | AgentHarness::Pi)
-        && provider_lane_model_id(model).is_none()
+    lane && matches!(
+        harness,
+        AgentHarness::Codex | AgentHarness::Pi | AgentHarness::Grok
+    ) && provider_lane_model_id(model).is_none()
 }
 
 /// 정본 `LANE_TURN_FILE_ENV` — 키 대신 턴 파일 경로를 받는 env 이름.
@@ -124,6 +126,17 @@ pub fn pi_lane_version_ok(raw: Option<&str>) -> bool {
     measured_has(PI_LANE_MEASURED_VERSIONS, js_trim(raw.unwrap_or("")))
 }
 
+/// 가짜 모델로 잰 grok 판.
+pub const GROK_LANE_MEASURED_VERSIONS: &[&str] = &["2.0.31"];
+
+/// grok — 출력은 `grok <판> (<커밋>, …)` 한 줄.
+pub fn grok_lane_version_ok(raw: Option<&str>) -> bool {
+    js_trim(raw.unwrap_or(""))
+        .strip_prefix("grok ")
+        .and_then(|r| r.split(' ').next())
+        .is_some_and(|v| measured_has(GROK_LANE_MEASURED_VERSIONS, v))
+}
+
 type VersionOk = fn(Option<&str>) -> bool;
 
 /// 정본 `PROVIDER_LANE_MEASURED` — 판을 묻는 하네스만.
@@ -135,6 +148,7 @@ fn provider_lane_measured(harness: AgentHarness) -> Option<(VersionOk, &'static 
         Codex => Some((codex_lane_version_ok, CODEX_LANE_MEASURED_VERSIONS)),
         Omp => Some((omp_lane_version_ok, OMP_LANE_MEASURED_VERSIONS)),
         Pi => Some((pi_lane_version_ok, PI_LANE_MEASURED_VERSIONS)),
+        Grok => Some((grok_lane_version_ok, GROK_LANE_MEASURED_VERSIONS)),
         ClaudeCode | Gemini => None,
     }
 }
@@ -167,7 +181,7 @@ pub fn lane_unmeasured_notice(
     )
 }
 
-/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 하위 프로세스 env 를 걷는가.
+/// 정본 `laneScrubsSubprocessEnv` — 이 하네스가 lane 턴에서 기본으로 하위 프로세스 env 를 걷는가(키의 추가 설정은 보지 않는다).
 pub fn lane_scrubs_subprocess_env(harness: AgentHarness) -> bool {
     provider_lane_fixed_env(harness).contains(&("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"))
 }
@@ -299,7 +313,7 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> LaneFileError + '_ {
 }
 
 /// 정본 `/^[A-Za-z0-9-]{1,64}$/`.
-fn name_ok(s: &str) -> bool {
+pub(crate) fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -308,11 +322,11 @@ fn has_brace_or_newline(s: &str) -> bool {
 }
 
 /// `mkdir(dir, { recursive: true, mode: 0o700 })` — 새로 만드는 폴더만 0700(이미 있으면 그대로).
-fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
+pub(crate) fn mkdir_private(dir: &Path) -> Result<(), LaneFileError> {
     harkroom_os::privfs::create_dir_all_private(dir).map_err(io_err(dir))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError> {
     write_private(path, body).map_err(io_err(path))
 }
 
@@ -752,7 +766,7 @@ impl ProviderLane {
             Some(_) => return fail("bad_value"),
         };
         let extra_env = match lane.get("env") {
-            None | Some(Value::Null) => Vec::new(),
+            None | Some(Value::Null) => Default::default(),
             Some(v) => match harkroom_proto::exec_key_env::parse_env(v) {
                 Some(e) => e,
                 None => return fail("bad_value"),
@@ -803,6 +817,14 @@ impl ProviderLane {
                 CODEX_LANE_KEY_ENV,
                 value.to_owned(),
                 CODEX_LANE_BASE_URL_ENV,
+                base_url,
+            ));
+        }
+        if harness == AgentHarness::Grok {
+            return Ok(pair(
+                crate::grok_home::GROK_LANE_KEY_ENV,
+                value.to_owned(),
+                crate::grok_home::GROK_LANE_BASE_URL_ENV,
                 base_url,
             ));
         }
@@ -868,7 +890,7 @@ fn is_local_base(base_url: &str) -> bool {
 }
 
 /// claude-code 커스텀 키 줄: 모델 칸은 손으로 띄울 때와 같은 env 셋으로, 추가 env 는 그다음에(같은 이름이면 추가 env 가 이긴다).
-/// 주소·토큰은 공용 규칙의 금지 목록이라 덮이지 않는다. 다른 하네스는 이 PR 범위 밖이라 붙이지 않는다.
+/// 추가 env 는 주소·토큰도 덮는다 — 사용자가 적은 값이 조용히 버려지지 않는다. 다른 하네스에는 붙이지 않는다.
 pub fn with_custom(
     mut env: BTreeMap<String, String>,
     model: Option<&str>,
@@ -879,11 +901,7 @@ pub fn with_custom(
             env.insert((*k).to_owned(), m.to_owned());
         }
     }
-    for (k, v) in extra {
-        if harkroom_proto::exec_key_env::env_name_ok(k) {
-            env.insert(k.clone(), v.clone());
-        }
-    }
+    env.extend(extra.iter().cloned());
     env
 }
 

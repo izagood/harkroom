@@ -96,6 +96,7 @@ async fn enter(
         secret_id: &secret_id,
         sealed: "kg-sealed-marker",
         size_bytes: 6,
+        env: None,
     };
     ke::enter(pool, who, &session(), agent_id, &body, s)
         .await
@@ -136,7 +137,7 @@ async fn entered_keys_are_listed_only_by_their_owner() {
     assert_eq!(count(&pool, LISTED, &[&theirs, &a.credential_id]).await, 0);
     run(
         &pool,
-        "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)",
+        "insert into agent_exec_credential(agent_id, credential_id, position, devices_open) values ($1::uuid, $2::uuid, 0, true)",
         &[&theirs, &a.credential_id],
     )
     .await;

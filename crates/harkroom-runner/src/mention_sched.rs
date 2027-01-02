@@ -54,6 +54,11 @@ impl<S: SchedulerHooks> SchedulerHooks for OnceRelease<S> {
             self.inner.turn_ended(thread_key, mention_id);
         }
     }
+    /// 다음 호출이 같은 `Launch` 로 새 가드를 짓는다 — 이 가드가 떨어지며 자리를 놓거나 턴 끝을 알리지 않게 비운다.
+    fn carry_on(&mut self) {
+        self.slot = None;
+        self.end = None;
+    }
 }
 
 impl<S: SchedulerHooks> Drop for OnceRelease<S> {

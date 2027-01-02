@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../api/agent_meta.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
 import '../i18n/i18n.dart';
 import '../state/app_scope.dart';
@@ -20,7 +21,9 @@ import '../markdown/markdown_view.dart';
 import 'ask_card.dart' show permissionCardBody;
 import '../a2ui/a2ui_view.dart';
 import '../a2ui/card_ui_view.dart';
+import '../api/ask.dart' show AskMeta;
 import 'attachments.dart';
+import 'device_wait.dart';
 import 'message_link.dart';
 import 'message_ref_chip.dart';
 import 'message_ref_sheet.dart';
@@ -83,7 +86,7 @@ class MessageTile extends StatelessWidget {
     final k = context.tokens;
     final author = app.accounts[message.authorId];
     // 소유자 확인 카드는 카드가 다 말한다 — 서버가 옛 앱과 알림에 쓴 본문은 카드를 못 그릴 때만 보인다.
-    final body = card != null && OwnerAsk.read(message.meta) != null ? '' : permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
+    final body = card != null && (OwnerAsk.read(message.meta) != null || SettingAsk.read(message.meta) != null) ? '' : permissionCardBody(displayBody(message, app.accounts, unknownMention: t.mentionUnknown, unknownAccount: t.systemAccountUnknown, t: t), message.meta, t: t).trim();
     final denied = _deniedHandles(message.meta);
     // 본문 없는 글은 첨부가 곧 말이라 강조 안에 넣는다. 카드가 있으면 넣지 않는다 — 넣으면
     // 카드 → 첨부 순서가 뒤집힌다(security n2).
@@ -93,18 +96,20 @@ class MessageTile extends StatelessWidget {
     // 에 서니 훑을 때 잡히고, 이어 말한 줄(머리 없음)에도 같은 규칙이 선다. 띠는 DecoratedBox 의
     // 선이라 자식을 밀지 않는다(데스크톱의 안쪽 그림자와 같다) — 담고 풀 때 아바타·본문이 그대로다.
     final saved = app.isSaved(message.id);
-    final shape = systemLineShape(message);
+    // 「꼭 이 연결로」 때문에 시작하지 않은 턴 — 실패 카드 대신 기록 줄 한 줄(경고색 ✕)로 그린다.
+    final pickStop = turnPickStopText(message, app.accounts, t);
+    final shape = pickStop != null ? SystemLineShape.record : systemLineShape(message);
     // 기록 줄(시스템 줄 C안) — 이름줄·얼굴 없이 아이콘 + 작은 한 줄. 화면 읽기에는 「시스템 알림」 이 먼저 간다(c2).
     if (shape == SystemLineShape.record) {
       // 에이전트 그림 누름 줄은 누른 사람을 앞에 — 「✓ 누른 사람 · 「라벨」 · 방금」(선택지 A안 #6). 일으킨 계정이 곧 누른 사람이다.
       // 자격 길 줄 중 단계 넘어감(⤵)만 아이콘과 글자에 경고색을 입힌다. ↪↩⤴ 는 흐린 글자(아이콘으로 가른다).
-      final recordColor = switch (systemRecordTone(message)) {
+      final recordColor = switch (pickStop != null ? SystemRecordTone.tier : systemRecordTone(message)) {
         SystemRecordTone.tier => k.warning,
         null => k.fgMuted,
       };
-      final recordBody = message.meta['uiAction'] is Map
+      final recordBody = pickStop ?? (message.meta['uiAction'] is Map
           ? '${app.accounts.containsKey(message.authorId) ? app.displayNameOf(message.authorId) : t.systemAccountUnknown} · $body'
-          : body;
+          : body);
       return Padding(
         key: Key('message-${message.id}'),
         padding: const EdgeInsets.fromLTRB(HarkroomSize.gutter, 6, HarkroomSize.gutter, 6),
@@ -116,7 +121,7 @@ class MessageTile extends StatelessWidget {
             children: [
               SizedBox(
                 width: HarkroomSize.avatar,
-                child: Text(systemRecordIcon(message), key: Key('system-icon-${message.id}'),
+                child: Text(pickStop != null ? '✕' : systemRecordIcon(message), key: Key('system-icon-${message.id}'),
                     textAlign: TextAlign.center, style: TextStyle(fontSize: HarkroomType.meta, color: recordColor)),
               ),
               const SizedBox(width: 10),
@@ -136,6 +141,7 @@ class MessageTile extends StatelessWidget {
         ),
       );
     }
+    final endedLine = deviceEndedLine(message, app.displayNameOf, t);
     final row = Padding(
       key: Key('message-${message.id}'),
       padding: EdgeInsets.fromLTRB(
@@ -167,13 +173,15 @@ class MessageTile extends StatelessWidget {
                       // 세로 위치가 앞 글 길이를 따라 흔들린다. 이어 말한 줄은 머리가 없으니 띠만 말한다.
                       if (shape == SystemLineShape.response) ...[
                         _SystemHeader(message: message),
-                        _SystemChip(message: message),
+                        if (endedLine == null) _SystemChip(message: message),
                       ] else if (!continued)
                         _Header(message: message, isAgent: author?.isAgent == true, saved: saved),
                       // 작은 마크다운(코드·목록·인용·굵게·링크). 모르는 것은 글자 그대로 둔다.
                       // 번역된 시스템 줄은 **글로만** 그린다 — 인자에 바깥 글자(경로·저장소 이름)가 들어가므로
                       // 마크다운·링크를 지나지 않는다(security C4, i18n P5 ③).
-                      if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null || stuckCardText(message, t) != null))
+                      if (endedLine != null)
+                        DeviceEndedBody(text: endedLine.text, callId: endedLine.callId)
+                      else if (body.isNotEmpty && (systemText(message, app.accounts, t) != null || LoopStall.read(message.meta) != null || stuckCardText(message, t) != null))
                         Text(body, key: Key('system-i18n-${message.id}'))
                       else if (body.isNotEmpty && automationName(message.meta) != null)
                         // 자동화 글(시안 v2) — 「⚡ 이름 ›」 알약 한 줄로 접는다. 누르면 같은 본문이 그 자리에 펼쳐진다.
@@ -190,6 +198,8 @@ class MessageTile extends StatelessWidget {
                   ),
                 ),
                 if (card != null) Padding(padding: const EdgeInsets.only(top: 6), child: card),
+                if (message.meta['deviceWaitCard'] case {'lineId': final String line} when AskMeta.read(message.meta)?.isOpen == true)
+                  DeviceCardOwner(lineId: line),
                 // 그림(`ui`)은 본문 다음, 첨부·반응 앞(디자인 1). 그릴 수 없으면 점선 한 줄이 된다.
                 // 시스템 줄에는 그리지 않는다(데스크톱 `!isSystem` 과 같다 — R5 security 조건 10).
                 if (showsMessageUi(message))
@@ -1153,7 +1163,9 @@ String threadStatusSentence(ThreadStatusMark s, Strings t, String? Function(Stri
   final parts = [label, who];
   final reason = s.reason;
   if (reason != null && reason.isNotEmpty) {
-    if (s.status == 'waiting') {
+    if (s.status == 'waiting' && reason == 'device_wait') {
+      parts.add(t.deviceWaitShort);
+    } else if (s.status == 'waiting') {
       final other = nameOf(reason);
       final at = DateTime.tryParse(reason);
       if (other != null) {

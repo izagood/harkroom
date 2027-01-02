@@ -60,7 +60,15 @@ pub const EXEC_CREDENTIAL_LOOKUP_PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// 키 자격을 쓸 수 있는 하네스 — 에이전트를 만들 때 받는 목록과 같다.
-pub const KEY_HARNESSES: &[&str] = &["claude-code", "codex", "opencode", "kilo", "pi", "omp"];
+pub const KEY_HARNESSES: &[&str] = &[
+    "claude-code",
+    "codex",
+    "opencode",
+    "kilo",
+    "pi",
+    "omp",
+    "grok",
+];
 
 /// 풀 줄을 만들 수 있는 하네스 — 서버가 풀 답을 줄 수 있는 하네스와 **같은 목록**이다. 답하지 못하는 하네스의 줄은 고를 수는
 /// 있는데 턴마다 막히는 줄이 되므로 만들지 않는다(오퍼레이터가 올린 이름도 같은 목록으로 거른다 — `operator_pools`).
@@ -197,21 +205,32 @@ impl CredentialInput {
 // SQL
 // ---------------------------------------------------------------------------------------------
 
+/// 보는 사람(`$1`)이 키 줄(`k`)이 가리키는 비밀의 주인인가.
+macro_rules! owns_key {
+    () => {
+        "exists (select 1 from secret ks where ks.id = k.secret_id and ks.owner_account_id = $1::uuid)"
+    };
+}
+
 /// 자격 줄 JSON. `$1` = 보는 사람, `$2` = 관리자인가. 풀 이름·오퍼레이터 id 는 그 오퍼레이터의 소유자·관리자에게만 싣는다.
+/// `accountSide`(회사/개인 표시, [`super::account_side`])는 그 줄의 주인·관리자에게만 싣는다.
 /// `usable` — 키 줄은 연결의 비밀이 살아 있을 때, 풀 줄은 오퍼레이터가 폐기되지 않았고 줄의 하네스가 풀 답을 받는 하네스
 /// ([`POOL_HARNESSES`], 아래 글자와 같아야 한다 — 시험이 본다)일 때, 로컬은 언제나.
 macro_rules! credential_json {
     () => {
-        "json_build_object(\
+        concat!("json_build_object(\
        'id', c.id, 'name', c.name, 'kind', c.kind, 'harnesses', c.harnesses, \
        'keyLinkId', c.key_link_id, \
        'operatorId', case when $2::boolean or o.owner_account_id = $1::uuid then c.operator_id end, \
        'poolName', case when $2::boolean or o.owner_account_id = $1::uuid then c.pool_name end, \
+       'accountSide', case when $2::boolean or o.owner_account_id = $1::uuid or ",
+        owns_key!(),
+        " then c.account_side end, \
        'usable', case c.kind \
            when 'key' then k.secret_id is not null \
            when 'pool' then o.id is not null and o.revoked_at is null \
-                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
-           else true end)"
+                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi', 'grok'), false) \
+           else true end)")
     };
 }
 
@@ -227,11 +246,14 @@ macro_rules! credential_json {
 /// 꺼짐·그림자는 [`credential_json`] 그대로다(`owner_account_id` 읽기 권한은 [`super::cred_tier::CRED_TIER_PRIVILEGES`] 에만 있다).
 macro_rules! credential_json_tier {
     () => {
-        "json_build_object(\
+        concat!("json_build_object(\
        'id', c.id, 'name', c.name, 'kind', c.kind, 'harnesses', c.harnesses, \
        'keyLinkId', c.key_link_id, \
        'operatorId', case when $2::boolean or c.owner_account_id = $1::uuid then c.operator_id end, \
        'poolName', case when $2::boolean or c.owner_account_id = $1::uuid then c.pool_name end, \
+       'accountSide', case when $2::boolean or c.owner_account_id = $1::uuid or ",
+        owns_key!(),
+        " then c.account_side end, \
        'mine', coalesce(c.owner_account_id = $1::uuid, false), \
        'presenceDevices', case when c.kind = 'pool' and ($2::boolean or c.owner_account_id = $1::uuid) \
             then (select count(*) from credential_presence pp \
@@ -244,8 +266,8 @@ macro_rules! credential_json_tier {
            when 'key' then k.secret_id is not null \
            when 'pool' then exists (select 1 from credential_presence pp \
                 join operator po on po.id = pp.operator_id and po.revoked_at is null where pp.credential_id = c.id) \
-                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi'), false) \
-           else true end)"
+                and coalesce(c.pool_harness in ('claude-code', 'codex', 'opencode', 'kilo', 'pi', 'grok'), false) \
+           else true end)")
     };
 }
 
@@ -397,12 +419,25 @@ macro_rules! pool_on_run_device_tier {
     };
 }
 
+/// 도는 기기를 줄에서 정할 때([`super::run_device::on`])의 넣기 조건: 폐기되지 않은 **줄 주인의** 기기 가운데 하나에 있는가. 넣으면
+/// 그 기기에서 돌게 되므로 배정·허용은 묻지 않는다. 이름이 `default` 인 codex 풀은 기기마다 계정이 다를 수 있어 배정 기기에 있을 때만이다.
+macro_rules! pool_on_owner_device {
+    ($agent:literal) => {
+        concat!(
+            "(case when c.pool_harness = 'codex' and c.pool_name = 'default' then ",
+            pool_on_assigned_device_tier!($agent),
+            " else exists (select 1 from credential_presence pq join operator po on po.id = pq.operator_id \
+              where pq.credential_id = c.id and po.revoked_at is null and po.owner_account_id = c.owner_account_id) end)"
+        )
+    };
+}
+
 /// 풀 줄의 기기를 「배정 ∪ 더한 기기」로 볼까 — 기기 더하기·빼기가 켜져 있을 때만(`HARKROOM_MULTI_DEVICE`, 허용 표 읽기 권한 포함).
 pub fn wide_devices() -> bool {
     super::device_allow::manage_on()
 }
 
-/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞). `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
+/// 한 에이전트의 허용 목록 — 자격 줄 내용과 `isDefault`·`position`(0 이 맨 앞)·연결의 모델. `$3` = 에이전트. 배정 안 된 기기의 풀 줄은
 /// `usable: false` 다. 줄은 목록 순서로 나온다([`ALLOW_ORDER`]).
 macro_rules! allow_list {
     ($device:expr) => {
@@ -412,7 +447,8 @@ macro_rules! allow_list {
         concat!(
             "select coalesce(json_agg((",
             $json,
-            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position) \
+            ")::jsonb || jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'model', a.model, 'effort', a.effort, 'modelSetBy', a.model_set_by, \
+              'needsModel', a.needs_model and a.model is null) \
               || case when c.kind = 'pool' and not ",
             $device,
             " then jsonb_build_object('usable', false) else '{}'::jsonb end \
@@ -440,8 +476,21 @@ pub const ALLOW_LIST_TIER_WIDE_SQL: &str = allow_list!(
     credential_json_tier!()
 );
 
-/// 지금 쓸 목록 문장 — `tier` = 단계 고르기 `on`([`tier_on`]).
+/// 도는 기기를 줄에서 정할 때의 목록 — 풀 줄은 그 줄로 돌 근거가 있는 기기가 하나도 없을 때만 `usable: false` 다. 바인드 같음.
+pub const ALLOW_LIST_LINES_SQL: &str = allow_list!(
+    concat!(
+        "exists (",
+        super::run_device::run_device_ctes!("a.id = $3::uuid"),
+        " select 1 from basis b where b.cred_id = c.id)"
+    ),
+    credential_json_tier!()
+);
+
+/// 지금 쓸 목록 문장 — `tier` = 단계 고르기 `on`([`tier_on`]). 도는 기기를 줄에서 정하면 둘 다 보지 않는다.
 pub fn allow_list_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return ALLOW_LIST_LINES_SQL;
+    }
     match (tier, wide) {
         (true, true) => ALLOW_LIST_TIER_WIDE_SQL,
         (true, false) => ALLOW_LIST_TIER_SQL,
@@ -461,11 +510,11 @@ pub fn line_harness_on() -> bool {
 
 /// H7 — 허용 목록 문장에 줄 하네스(`agent_exec_credential.harness`)를 더한 판. 바인드 같음.
 fn with_line_harness(base: &str) -> String {
-    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position)";
+    let at = "jsonb_build_object('isDefault', a.is_default, 'position', a.position,";
     assert!(base.contains(at), "allow_list isDefault");
     base.replacen(
         at,
-        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness)",
+        "jsonb_build_object('isDefault', a.is_default, 'position', a.position, 'harness', a.harness,",
         1,
     )
 }
@@ -474,7 +523,10 @@ fn with_line_harness(base: &str) -> String {
 pub fn allow_list_line_sql(wide: bool) -> &'static str {
     static W: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static N: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if wide {
+    static L: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if super::run_device::on() {
+        L.get_or_init(|| with_line_harness(ALLOW_LIST_LINES_SQL))
+    } else if wide {
         W.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_WIDE_SQL))
     } else {
         N.get_or_init(|| with_line_harness(ALLOW_LIST_TIER_SQL))
@@ -572,8 +624,25 @@ pub const ALLOW_ADD_TIER_GUARDED_WIDE_SQL: &str = allow_add!(
     tier_pool_owner!()
 );
 
-/// 지금 쓸 넣기 문장 — 바인드 순서는 여덟이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다 · `tier` = 단계 고르기 `on`.
+/// 도는 기기를 줄에서 정할 때의 넣기 — 풀의 기기 조건만 [`pool_on_owner_device`] 이고, 에이전트 주인·줄 주인 조건은 그대로다.
+pub const ALLOW_ADD_LINES_SQL: &str =
+    allow_add!(pool_on_owner_device!("$2::uuid"), "", tier_pool_owner!());
+pub const ALLOW_ADD_LINES_GUARDED_SQL: &str = allow_add!(
+    pool_on_owner_device!("$2::uuid"),
+    concat!(super::exec_key_guard::add_owner_only!(), " and "),
+    tier_pool_owner!()
+);
+
+/// 지금 쓸 넣기 문장 — 바인드 순서는 열이 같다. `wide` = 풀 줄의 기기를 「배정 ∪ 더한 기기」로 본다 · `tier` = 단계 고르기 `on`.
+/// 도는 기기를 줄에서 정하면 둘 다 보지 않는다(그 스위치는 둘이 켜져 있어야 켜진다).
 pub fn allow_add_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return if super::exec_key_guard::enabled() {
+            ALLOW_ADD_LINES_GUARDED_SQL
+        } else {
+            ALLOW_ADD_LINES_SQL
+        };
+    }
     if tier {
         return match (super::exec_key_guard::enabled(), wide) {
             (true, true) => ALLOW_ADD_TIER_GUARDED_WIDE_SQL,
@@ -612,6 +681,9 @@ macro_rules! allow_add_refusal {
 
 /// 거절 까닭 문장 — [`allow_add_sql`] 과 같은 `wide`·`tier` 를 준다.
 pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
+    if super::run_device::on() {
+        return allow_add_refusal!(pool_on_owner_device!("$2::uuid"), tier_pool_owner!());
+    }
     match (tier, wide) {
         (true, true) => {
             allow_add_refusal!(pool_on_run_device_tier!("$2::uuid"), tier_pool_owner!())
@@ -633,7 +705,7 @@ pub fn allow_add_refusal_sql(wide: bool, tier: bool) -> &'static str {
 
 /// 거절된 넣기의 까닭을 읽어 서버 로그에 남기고 답할 오류를 고른다. 로그에는 까닭과 id 셋만 싣는다(이름·풀 이름·기기 없음).
 /// 까닭을 못 읽으면 `Forbidden` 이다. 거절된 tx 안에서 부른다 — 부른 쪽이 그 tx 를 버린다.
-async fn allow_add_refused(
+pub(super) async fn allow_add_refused(
     tx: &mut sqlx::PgConnection,
     actor: &str,
     agent_id: &str,
@@ -1080,7 +1152,11 @@ async fn allow_add_wide_harness(
     allow_ids(agent_id, credential_id)?;
     let mut tx = pool.begin().await?;
     let grant = super::exec_key_central::key_grant(account, auth);
-    match allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide, grant).await? {
+    let by = (
+        actor,
+        super::shared_instructions::human_session(account, auth),
+    );
+    match allow_add_in_harness(&mut tx, actor, agent_id, credential_id, wide, grant, by).await? {
         Ok(added) => {
             tx.commit().await?;
             Ok(added)
@@ -1101,6 +1177,8 @@ pub struct Added {
     pub new_harness: Option<String>,
     /// 「키 넣기」 줄이 새로 들어 그 비밀의 부여도 세웠다.
     pub key_granted: bool,
+    /// 기기를 더하며 그 기기를 키 줄의 쓸 기기에도 새로 적었다([`super::device_allow`] 만 채운다).
+    pub key_device_added: bool,
     /// 새 하네스가 들어 트리거가 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
     pub stopped: Vec<String>,
 }
@@ -1119,16 +1197,17 @@ pub enum AddRefused {
 }
 
 /// H1 — 넣으려는 줄의 하네스가 집합에 없으면 그 이름(migration 247 `agent_exec_line_new_harness`). 세이브포인트 안에서 묻는다 —
-/// 함수가 없거나(247 앞) 실행 권한이 없으면 `None` 으로 보고 넣기는 그대로 간다(감사만 빠진다. 집합 맞춤·정지는 트리거가 한다).
+/// 함수가 없거나(247 앞) 실행 권한이 없어 답을 못 들어도 넣기는 그대로 갈 수 있다(집합 맞춤·정지는 트리거가 한다). 그때는 `Err` 다 —
+/// 「새 하네스 아님」과 가려, 멈춤을 정하는 쪽이 새 하네스로 볼 수 있게 한다.
 pub const LINE_NEW_HARNESS_SQL: &str = "select agent_exec_line_new_harness($1::uuid, $2::uuid)";
 
 pub(crate) async fn line_new_harness(
     tx: &mut sqlx::PgConnection,
     agent_id: &str,
     credential_id: &str,
-) -> Option<String> {
+) -> sqlx::Result<Option<String>> {
     use sqlx::Connection;
-    let mut sp = tx.begin().await.ok()?;
+    let mut sp = tx.begin().await?;
     match sqlx::query_scalar::<_, Option<String>>(LINE_NEW_HARNESS_SQL)
         .bind(agent_id)
         .bind(credential_id)
@@ -1136,12 +1215,13 @@ pub(crate) async fn line_new_harness(
         .await
     {
         Ok(v) => {
-            sp.commit().await.ok()?;
-            v
+            sp.commit().await?;
+            Ok(v)
         }
-        Err(_) => {
+        Err(e) => {
             let _ = sp.rollback().await;
-            None
+            eprintln!("new harness check: {}", crate::db_trace::kind(&e));
+            Err(e)
         }
     }
 }
@@ -1157,16 +1237,25 @@ pub async fn allow_add_in(
     wide: bool,
 ) -> Result<bool, sqlx::Error> {
     let grant = super::exec_key_central::KeyGrant::Denied;
-    Ok(
-        allow_add_in_harness(tx, actor, agent_id, credential_id, wide, grant)
-            .await?
-            .is_ok(),
+    Ok(allow_add_in_harness(
+        tx,
+        actor,
+        agent_id,
+        credential_id,
+        wide,
+        grant,
+        (actor, false),
     )
+    .await?
+    .is_ok())
 }
 
 /// [`allow_add_in`] 과 같고, 「키 넣기」로 만든 줄이 **새로** 들면 그 비밀의 부여를 같은 tx 에서 세운다. 부여를 세울 수 없으면
 /// (`grant`, 비밀 주인이 아님, 멈춰 있던 부여) 줄도 거절한다 — 부여 없는 줄은 목록에만 있고 쓰이지 못한다. 이미 목록에 있던 줄은 부여를 건드리지
 /// 않는다(거두었거나 멈춘 부여를 되살리지 않는다).
+///
+/// 새 하네스가 들면 정의가 바뀐 것과 같다 — 켠 MCP 도구를 [`halt`](super::mcp_login_hand::halt) 에 맡긴다. 새 하네스인지 모르면 든 것으로 본다. `by` 는 바꾸는 이와
+/// 그 요청이 사람의 로그인 세션인지다.
 pub async fn allow_add_in_harness(
     tx: &mut sqlx::PgConnection,
     actor: &str,
@@ -1174,6 +1263,7 @@ pub async fn allow_add_in_harness(
     credential_id: &str,
     wide: bool,
     grant: super::exec_key_central::KeyGrant,
+    by: (&str, bool),
 ) -> Result<Result<Added, AddRefused>, sqlx::Error> {
     use super::exec_key_central::{ENTERED_LINE_SQL, KeyGrant, grant_in};
     use super::grant_keep;
@@ -1206,7 +1296,9 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let new_harness = line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let asked = line_new_harness(&mut *tx, agent_id, credential_id).await;
+    let halts = !matches!(asked, Ok(None));
+    let new_harness = asked.ok().flatten();
     let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
         .bind(agent_id)
@@ -1238,11 +1330,15 @@ pub async fn allow_add_in_harness(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    if halts {
+        super::mcp_login_hand::halt(&mut *tx, agent_id, by.0, by.1).await?;
+    }
     let reason = super::agent_harness::SUSPEND_REASON;
     let stopped = super::grant_pause::stopped_in(&mut *tx, agent_id, reason).await;
     Ok(Ok(Added {
         new_harness,
         key_granted: key.is_some(),
+        key_device_added: false,
         stopped,
     }))
 }

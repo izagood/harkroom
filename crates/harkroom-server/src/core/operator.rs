@@ -95,6 +95,10 @@ pub struct OperatorCore {
     pub events: Hub,
     pub hub: OperatorHub,
     pub timing: OpTiming,
+    /// 구독 사용량의 서버 키(`HARKROOM_MACHINE_ID_KEY`). 비어 있으면 계정 이름과 비교용 값을 저장하지 않는다.
+    pub usage_key: std::sync::OnceLock<[u8; 32]>,
+    /// 지금 도는 사용량 새로고침(메모리에만).
+    pub usage_refresh: super::provider_usage::refresh::Refreshes,
     workers: Arc<AtomicUsize>,
 }
 
@@ -117,6 +121,8 @@ impl OperatorCore {
             events,
             hub,
             timing,
+            usage_key: std::sync::OnceLock::new(),
+            usage_refresh: Default::default(),
             workers: Arc::new(AtomicUsize::new(0)),
         });
         spawn_version_writer(core.clone());
@@ -137,19 +143,23 @@ impl OperatorCore {
         super::wake_deliver::spawn(
             core.write.clone(),
             core.hub.clone(),
+            core.events.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
         // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
         super::release_nudge::spawn(core.write.clone(), core.hub.clone());
         // I2b — 잡기 프레임. 스위치가 꺼져 있으면 `work_claim_disabled` 로만 답한다.
         super::work_claim_frames::spawn(core.write.clone(), core.hub.clone());
-        super::operator_frames::spawn(
-            core.clone(),
-            super::operator_frames::machine_id_key_from_env(
-                std::env::var("HARKROOM_MACHINE_ID_KEY").ok().as_deref(),
-            ),
-            timing.status_min,
+        // 서버 키 하나를 둘이 쓴다 — 섞는 글의 머리(용도 이름)가 달라 값이 서로 맞지 않고, 이름을 봉하는 키는 따로 만들어 쓴다.
+        let key = super::operator_frames::machine_id_key_from_env(
+            std::env::var("HARKROOM_MACHINE_ID_KEY").ok().as_deref(),
         );
+        super::operator_frames::spawn(core.clone(), key, timing.status_min);
+        // 구독 사용량 받기. 권한이 없으면 조용히 꺼진다.
+        if let Some(k) = key {
+            let _ = core.usage_key.set(k);
+        }
+        super::provider_usage::spawn(core.clone());
         core
     }
 
@@ -221,6 +231,8 @@ fn spawn_revoke_watch(core: Arc<OperatorCore>) {
             };
             for id in ids {
                 if revoked(&core.pool, &id).await == Some(true) {
+                    // 누가 거뒀는지는 이벤트에 없다 — 이름은 멈춤 줄에 적힐 뿐이라 비운다.
+                    super::mcp_login_hand::stop_device(&id, "");
                     core.hub.disconnect(&id, 4401, "operator revoked");
                 }
             }
@@ -303,9 +315,17 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let hash = auth.credential_hash.unwrap_or_default();
-    ws.on_upgrade(crate::direct::carry_socket(move |socket| {
+    let mut r = ws.on_upgrade(crate::direct::carry_socket(move |socket| {
         run(core, socket, op.id, hash)
-    }))
+    }));
+    // 오퍼레이터는 이 표시가 있을 때만, 사람이 정하지 않은 에이전트를 풀로 돌린다 — 깨움을 보내지 못하는 서버는 밝히지 않는다.
+    if !super::wake_deliver::known_off() {
+        r.headers_mut().insert(
+            harkroom_proto::POOL_WAKE_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    r
 }
 
 async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, token_hash: String) {
@@ -329,7 +349,7 @@ async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, to
         tokio::select! {
             out = out_rx.recv() => match out {
                 Some(OpOut::Text(t)) => { if !sink.push(Message::Text(t.into())) { break; } }
-                Some(OpOut::Close(code, reason)) => { sink.close(code, reason); break; }
+                Some(OpOut::Close(code, reason)) => { sink.finish(code, reason); break; }
                 None => break,
             },
             _ = ping.tick() => {
@@ -421,6 +441,19 @@ pub fn routes(
         .patch("/operators/{id}", rest::rename)
         .delete("/operators/{id}", rest::revoke)
         .put(
+            "/operators/{id}/usage-upload",
+            super::provider_usage::set_upload,
+        )
+        .get("/accounts/me/provider-usage", super::provider_usage::mine)
+        .post(
+            "/accounts/me/provider-usage/refresh",
+            super::provider_usage::refresh::start,
+        )
+        .put(
+            "/accounts/me/provider-usage/notice",
+            super::provider_usage::confirm_notice,
+        )
+        .put(
             "/accounts/agents/{id}/assignment",
             super::operator_assign::put_assignment,
         )
@@ -429,6 +462,7 @@ pub fn routes(
             super::operator_assign::delete_assignment,
         )
         .get("/accounts/agents", super::operator_stop::list_agents)
+        .get("/accounts/me/key-usage", super::key_usage::mine)
         .get("/accounts/agent-states", super::agent_activity::states)
         .get(
             "/accounts/agents/{id}/activity",

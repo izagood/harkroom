@@ -322,13 +322,15 @@ pub struct ServerState {
     harness_pools: OnceLock<Vec<(harkroom_accounts::AccountHarness, ClaudeAccounts)>>,
     /// 지금 안 쓰는 하네스(opencode·kilo·pi·omp)를 여는 플래그. 꺼져 있으면 `accountsHarnesses` 가 그 줄을 내지 않는다.
     extra_harnesses: std::sync::atomic::AtomicBool,
+    /// grok 설치(전용 폴더). 없으면 `harnessInstall*` 요청은 배선 안 됨으로 답하고 grok 로그인은 판을 못 재서 거절된다.
+    grok_install: OnceLock<Arc<crate::grok_install::GrokInstall>>,
     /// 공급자 사용률 측정기(s21c3d-3). 없으면 `*ProviderUsage` 요청은 거절된다. 폴러와 캐시를 함께 쓴다.
     usage_meters: OnceLock<crate::usage_meter::UsageMeters>,
     /// 지금 도는 사용률 요청(종류+payload) → 그 결과를 기다리는 (요청 id, 접속 writer)들. 같은 요청이 이미 돌면 스레드를 새로 띄우지 않고
     /// 그 결과를 함께 받는다 — force 연타로 기다리는 스레드가 쌓이지 않게(security #1916 낮음).
     usage_inflight: Arc<Mutex<UsageWaiters>>,
     /// 로컬 에이전트 설정이 바뀌었다(TS `localAgents.ts` 의 `onChanged`) — 서버 링크가 능력을 다시 낸다. 링크가 없으면 비어 있다.
-    on_agents_changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_agents_changed: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
     /// 러너 링크(s21b-1). 첫 줄이 `hello{role:'runner'}` 인 접속을 넘겨받는다. 없으면 그 hello 는 앱 hello 로 검사돼 거절된다.
     runner_link: OnceLock<Arc<RunnerLinkServer>>,
     /// 러너가 끝났다 — 서버 링크가 배정 조정기와 서버에 알린다(s21c-1b-2b). 링크가 없으면 비어 있다.
@@ -398,7 +400,8 @@ impl ServerState {
                 codex_pools: OnceLock::new(),
                 harness_pools: OnceLock::new(),
                 extra_harnesses: std::sync::atomic::AtomicBool::new(false),
-                on_agents_changed: OnceLock::new(),
+                on_agents_changed: Arc::default(),
+                grok_install: OnceLock::new(),
                 runner_link: OnceLock::new(),
                 workspace_cleanup: OnceLock::new(),
                 on_runner_exit: OnceLock::new(),
@@ -449,7 +452,7 @@ impl ServerState {
     }
 
     /// `operatorShutdown` 요청의 끝을 배선한다(한 번만). `serve` 가 건다 — 부르면 accept 를 멈추고 오퍼레이터를 내린다.
-    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다(설계 §7 #7). 유닉스에서도 같은 요청이
+    /// Windows 에는 SIGTERM 이 없어 앱이 오퍼레이터를 내리는 길이 이 요청이다. 유닉스에서도 같은 요청이
     /// 되지만 지금 앱은 그대로 SIGTERM 을 쓴다.
     pub fn set_shutdown_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
         let _ = self.shutdown_hook.set(hook);
@@ -594,6 +597,11 @@ impl ServerState {
                     meters.codex_snapshot(&sys, &layout, &req)
                 }))
             }
+            // 첫 물음은 로그인 셸 PATH 를 읽고 `--version` 을 띄운다 — 접속을 막지 않게 사용률과 같은 길로 돈다.
+            "harnessInstallStatus" => {
+                let g = Arc::clone(self.grok_install()?);
+                Ok(Box::new(move || g.status()))
+            }
             other => Err(err(
                 DaemonErrorCode::Internal,
                 format!("사용률 요청이 아니다: {other}"),
@@ -656,6 +664,23 @@ impl ServerState {
     /// 지금 안 쓰는 하네스가 열려 있는가.
     pub fn extra_harnesses(&self) -> bool {
         self.extra_harnesses.load(Ordering::Relaxed)
+    }
+
+    /// grok 설치를 배선한다(한 번만).
+    pub fn set_grok_install(&self, g: Arc<crate::grok_install::GrokInstall>) {
+        let _ = self.grok_install.set(g);
+    }
+
+    fn grok_install(&self) -> Result<&Arc<crate::grok_install::GrokInstall>, DaemonError> {
+        self.grok_install
+            .get()
+            .filter(|_| self.extra_harnesses())
+            .ok_or_else(|| {
+                err(
+                    DaemonErrorCode::NoSuchRunner,
+                    "이 daemon 에는 grok 설치가 배선되지 않았다",
+                )
+            })
     }
 
     /// 등록부의 나머지 하네스 풀을 배선한다(한 번만, H11c).
@@ -1295,14 +1320,44 @@ impl ServerState {
                 eprintln!("{} 계정 설정 갱신", h.as_str());
                 Ok(json!({}))
             }
+            // 전용 폴더에 받는다 — 진행·결과는 `harnessInstallStatus` 로 본다. 설치되면 이 기기의 능력을 다시 낸다.
+            "harnessInstall" => {
+                let g = self.grok_install()?;
+                let changed = Arc::clone(&self.on_agents_changed);
+                g.start(Box::new(move |ok| {
+                    if let (true, Some(f)) = (ok, changed.get()) {
+                        f();
+                    }
+                }));
+                Ok(json!({}))
+            }
             "harnessPoolLoginStart" => {
                 let (h, port) = self.harness_pools(payload)?;
+                // 다른 판으로 로그인하면 러너가 못 쓰는 자리에 로그인이 남을 수 있다 — 쓸 수 있는 판이 있을 때만 창을 연다.
+                let tool_dir = if h == harkroom_accounts::AccountHarness::Grok {
+                    if !crate::claude_terminal::CAN_OPEN_TERMINAL {
+                        return Err(bad(
+                            "이 기기에서는 아직 Grok 구독으로 로그인할 수 없다. 대신 API 키를 넣어 쓸 수 있다.".into(),
+                        ));
+                    }
+                    let g = self.grok_install()?;
+                    if !g.ready() {
+                        return Err(bad(format!(
+                            "grok {} 이 이 기기에 없다 — 설정 › AI 연결 › 연결 추가 › 구독 계정으로 로그인에서 Grok을 고르고 설치한다. 새 연결은 만들지 않아도 된다.",
+                            harkroom_accounts::GROK_VERSION
+                        )));
+                    }
+                    Some(g.bin_dir())
+                } else {
+                    None
+                };
                 let (pool, account) = claude_accounts::read_account_ref(payload).map_err(bad)?;
                 crate::claude_terminal::open_login_terminal(
                     port.root(),
                     &pool,
                     &account,
                     h,
+                    tool_dir.as_deref(),
                     &crate::claude_terminal::os_open_in_terminal,
                 )
                 .map_err(bad)?;
@@ -1533,8 +1588,19 @@ fn serve_connection_in(state: &ServerState, mut stream: Stream, slot: Option<Slo
                             }
                         }
                     }
+                    // 등록 중인 키로 모델 목록 받기 — 밖을 부른다(10초까지). 사용률처럼 같은 요청을 묶지 않는다: 묶는 열쇠에
+                    // payload 가 들어가 키가 표에 남는다. `dispatch` 에는 이 요청이 없다.
+                    Ok((id, ty, payload)) if ty == crate::key_models::REGISTER_REQUEST => {
+                        match crate::key_models::Register::read(payload.as_ref()) {
+                            Err(m) => error_response(Some(id), &bad(m.into())),
+                            Ok(ask) => {
+                                spawn_key_models(ask, id, Arc::clone(&writer));
+                                continue;
+                            }
+                        }
+                    }
                     // `operatorShutdown` — 앱(app role, 토큰 인증)만 여기까지 온다. 러너 role 접속은 hello 에서 링크로 넘어가
-                    // 이 분기를 지나지 않는다(설계 §2.3: 러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
+                    // 이 분기를 지나지 않는다(러너·남이 오퍼레이터를 내리지 못하게). 답을 **먼저** 쓰고 나서
                     // 내린다 — 내리는 쪽이 프로세스를 끝내므로 거꾸로면 앱이 답을 못 받는다.
                     Ok((id, ty, _)) if ty == "operatorShutdown" => {
                         match state.shutdown_hook.get() {
@@ -1697,6 +1763,20 @@ fn spawn_cleanup(
     });
 }
 
+/// 모델 목록을 접속 스레드 밖에서 받아 같은 writer 로 답한다. 패닉해도 답은 한다. 로그는 남기지 않는다.
+fn spawn_key_models(ask: crate::key_models::Register, id: String, writer: Writer) {
+    std::thread::spawn(move || {
+        let reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask.run())) {
+            Ok(p) => json!({ "id": id, "ok": true, "payload": p }),
+            Err(_) => error_response(
+                Some(id),
+                &err(DaemonErrorCode::Internal, "모델 목록을 받다 멈췄다"),
+            ),
+        };
+        let _ = write_value(&writer, &reply);
+    });
+}
+
 /// H11a 하네스 공통 계정 요청 동사(`accounts<동사>` + payload `harness`).
 const ACCOUNT_VERBS: &[&str] = &[
     "List",
@@ -1708,6 +1788,8 @@ const ACCOUNT_VERBS: &[&str] = &[
     "Remove",
     "PoolRemove",
     "Usage",
+    "Install",
+    "InstallStatus",
 ];
 
 fn account_request_alias_any(ty: &str) -> bool {
@@ -1719,7 +1801,7 @@ fn account_request_alias_any(ty: &str) -> bool {
 /// 옮긴다. 하네스별 `claude*`·`codexPool*` 요청이 몸통이고(옛 `codexAccount*` 화면 요청은 H11d 에서 걷었다),
 /// 그 하네스에 없는 동사·등록부에 없는 하네스는 `None` 이다.
 pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'static str> {
-    use harkroom_accounts::AccountHarness::{Claude, Codex, Kilo, Omp, Opencode, Pi};
+    use harkroom_accounts::AccountHarness::{Claude, Codex, Grok, Kilo, Omp, Opencode, Pi};
     let verb = ty.strip_prefix("accounts")?;
     let harness = payload?.get("harness")?.as_str()?;
     let harness = harkroom_accounts::AccountHarness::parse(harness)?;
@@ -1743,13 +1825,15 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Codex, "PoolRemove") => "codexPoolRemove",
         (Codex, "Usage") => "codexAccountsProviderUsage",
         // H11c — 등록부의 나머지(터미널 로그인·사용량 모름). 사용량(`Usage`)·코드 붙여넣기는 없다.
-        (Opencode | Kilo | Pi | Omp, "List") => "harnessPoolsList",
-        (Opencode | Kilo | Pi | Omp, "Configure") => "harnessPoolsConfigure",
-        (Opencode | Kilo | Pi | Omp, "LoginStart") => "harnessPoolLoginStart",
-        (Opencode | Kilo | Pi | Omp, "LoginCancel") => "harnessPoolLoginCancel",
-        (Opencode | Kilo | Pi | Omp, "Move") => "harnessPoolMove",
-        (Opencode | Kilo | Pi | Omp, "Remove") => "harnessPoolAccountRemove",
-        (Opencode | Kilo | Pi | Omp, "PoolRemove") => "harnessPoolRemove",
+        (Opencode | Kilo | Pi | Omp | Grok, "List") => "harnessPoolsList",
+        (Opencode | Kilo | Pi | Omp | Grok, "Configure") => "harnessPoolsConfigure",
+        (Opencode | Kilo | Pi | Omp | Grok, "LoginStart") => "harnessPoolLoginStart",
+        (Opencode | Kilo | Pi | Omp | Grok, "LoginCancel") => "harnessPoolLoginCancel",
+        (Opencode | Kilo | Pi | Omp | Grok, "Move") => "harnessPoolMove",
+        (Opencode | Kilo | Pi | Omp | Grok, "Remove") => "harnessPoolAccountRemove",
+        (Opencode | Kilo | Pi | Omp | Grok, "PoolRemove") => "harnessPoolRemove",
+        (Grok, "Install") => "harnessInstall",
+        (Grok, "InstallStatus") => "harnessInstallStatus",
         _ => return None,
     })
 }
@@ -1758,7 +1842,7 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
 fn is_slow_request(ty: &str) -> bool {
     matches!(
         ty,
-        "claudeAccountsProviderUsage" | "codexAccountsProviderUsage"
+        "claudeAccountsProviderUsage" | "codexAccountsProviderUsage" | "harnessInstallStatus"
     )
 }
 

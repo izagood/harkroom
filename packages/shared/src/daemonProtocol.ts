@@ -118,6 +118,9 @@ export const REQUEST_TYPES = [
   'harnessPoolMove',
   'harnessPoolAccountRemove',
   'harnessPoolRemove',
+  // 하네스 실행 파일 받기(grok 만). 주소·판·자리는 오퍼레이터가 정한다 — payload 는 하네스 이름뿐이다.
+  'harnessInstall',
+  'harnessInstallStatus',
   // 하네스 공통 계정 요청(H11a·H11b). payload `harness`(등록부 저장 이름)를 보고 오퍼레이터가 위 하네스별 요청으로
   // 옮긴다(`socket.rs` `account_request_alias`). 소켓 입구(`parse_request`)는 옮기기 **전** 이름으로 재므로 여기 있어야 한다.
   'accountsHarnesses',
@@ -130,7 +133,9 @@ export const REQUEST_TYPES = [
   'accountsRemove',
   'accountsPoolRemove',
   'accountsUsage',
-  // ── 오퍼레이터 로컬 설정(스펙 2026-09-20 §3 능력) ─────────────────────────────
+  'accountsInstall',
+  'accountsInstallStatus',
+  // ── 오퍼레이터 로컬 설정 ─────────────────────────────
   //
   // "이 머신이 어떤 에이전트를 돌릴 수 있나"는 `operator.json` 에 있고 그 파일은 오퍼레이터의
   // 것이다. 앱은 여기로 넣고 뺀다 — 계정 풀과 같은 이유로 웹뷰가 파일을 직접 만지지 않는다.
@@ -139,10 +144,10 @@ export const REQUEST_TYPES = [
   'operatorAgentRemove',
   // 전용 제공사 경로(provider lane, `providerLane.ts`). base URL·비밀 **이름**만 오간다 — 값은 보관소에 있다. 사람이 앱에서만 정한다.
   'operatorAgentProviderLaneSet',
-  // 등록(스펙 §3). 앱이 발급한 코드를 이 머신의 오퍼레이터에 넘기면 오퍼레이터가 claim 을 대신
+  // 등록. 앱이 발급한 코드를 이 머신의 오퍼레이터에 넘기면 오퍼레이터가 claim 을 대신
   // 하고 곧바로 그 커뮤니티에 붙는다 — 사람이 터미널을 열거나 오퍼레이터를 다시 띄울 일이 없다.
   'operatorRegister',
-  // 이 머신의 MCP 정의(스펙 2026-09-20 §6). 서버 레지스트리에는 이름만 있고 정의·토큰은
+  // 이 머신의 MCP 정의. 서버 레지스트리에는 이름만 있고 정의·토큰은
   // `operator/mcp-servers.json` 에 있다 — 그 파일의 writer 도 오퍼레이터 하나다. 목록은
   // env·headers 의 **값을 싣지 않는다**(키만) — 웹뷰가 토큰을 되읽을 길을 만들지 않는다.
   'operatorMcpList',
@@ -155,6 +160,9 @@ export const REQUEST_TYPES = [
   'operatorMcpAuthStart',
   'operatorMcpAuthStatus',
   'operatorMcpAuthForget',
+  // 직접 정한 주소의 API 키를 등록할 때 그 주소가 주는 모델 이름 목록(`key_models.rs`). **사람이 눌렀을 때만** 보낸다 — 입력 도중에
+  // 부르면 덜 친 주소로 키가 간다. 키는 이 payload 로만 가고 저장되지 않으며, 답은 이름 목록이나 정해진 코드뿐이다.
+  'operatorKeyModelsFetch',
   // 에이전트 머지 래퍼가 쓸 gh 계정(`operator.json` 의 `merge.ghUser`, 스레드 febe9ff8 P2). 목록은 `gh auth status`
   // 의 로그인 이름뿐이고 **토큰은 오가지 않는다**. set 은 그 순간 목록에 있는 이름만 받는다(security C7).
   'operatorMergeGet',
@@ -820,6 +828,10 @@ export type OperatorMcpAuthState =
    */
   | { state: 'rejected'; at: number; agentId?: string }
   | { state: 'error'; reason: string };
+/** `operatorKeyModelsFetch` 의 답. `failed` 는 `crates/harkroom-proto/src/exec_key_models.rs` 의 `FAIL_CODES` 중 하나다. */
+export type OperatorKeyModelsResult =
+  | { models: string[] }
+  | { failed: 'unauthorized' | 'no_route' | 'timeout' | 'too_large' | 'redirect' | 'bad_shape' | 'unreachable' };
 export interface OperatorMcpAuthStartResult { authUrl: string }
 
 export function readOperatorMcpAuthPayload(payload: unknown, method: string): { name: string } | DaemonError {

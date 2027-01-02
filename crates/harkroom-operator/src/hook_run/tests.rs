@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook_cli::LOOK_GUARD_ASK_REASON;
+use crate::hook_cli::{LOOK_GUARD_ASK_REASON, LOOK_GUARD_SKILL_REASON};
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -219,6 +219,43 @@ fn pretool_allows_only_via_operator_and_is_quiet_otherwise() {
     );
     // 모르는 event 는 아무것도 안 한다.
     assert_eq!(run(&["weird"], &bash(K), &env, allow, &asked), quiet());
+}
+
+#[test]
+fn secrets_hook_blocks_unless_owner_approved_the_exact_command() {
+    let env = Env {
+        vars: vec![],
+        tmp: tmpdir("secrets"),
+    };
+    let asked = RefCell::new(vec![]);
+    let head = "kubectl --kubeconfig /x --context rc get";
+    let rules = enc(&[&format!("Bash({head}:*)")]);
+    let secret = bash(&format!("{head} secret one"));
+    let allow = Some(ToolReply {
+        ok: true,
+        text: json!({ "allow": true, "grantId": "g".repeat(12) }).to_string(),
+    });
+    // `--exact` 가 없으면 승인을 묻지 않고, 허락도 내지 않는다.
+    let plain = ["pretool", "--secrets", &rules];
+    assert_eq!(run(&plain, &secret, &env, allow.clone(), &asked).exit, 2);
+    assert_eq!(run(&plain, &bash(K), &env, allow.clone(), &asked), quiet());
+    assert!(asked.borrow().is_empty());
+    let exact = ["pretool", "--secrets", &rules, "--exact"];
+    assert_eq!(run(&exact, &secret, &env, None, &asked).exit, 2);
+    let o = run(&exact, &secret, &env, allow, &asked);
+    assert_eq!(o.exit, 0);
+    assert!(o.stdout.unwrap().contains("\"allow\""));
+    assert_eq!(run(&exact, &bash(K), &env, None, &asked), quiet());
+    // 못 읽는 규칙·너무 큰 입력·시간 초과는 막는다.
+    let bad = ["pretool", "--secrets", "@@"];
+    assert_eq!(run(&bad, &bash("ls"), &env, None, &asked).exit, 2);
+    let big = bash(&"x".repeat(HOOK_STDIN_MAX));
+    assert_eq!(run(&plain, &big, &env, None, &asked).exit, 2);
+    let args = parse_hook_args(&plain.map(str::to_string));
+    assert_eq!(
+        hook_fallback(&args, &|_| None, Path::new("/nonexistent"), 0, "timeout").exit,
+        2
+    );
 }
 
 #[test]
@@ -823,6 +860,34 @@ fn the_guarding_look_hook_blocks_whatever_goes_wrong() {
         let fine = reply(true, r#"{"pass":"none"}"#);
         blocked(go(input, fine), LOOK_GUARD_FAILED_REASON);
     }
+    // 스킬은 러너가 적은 이름만 지나가고, 하위 에이전트는 막는다. 오퍼레이터에는 묻지 않는다.
+    let tool = |name: &str, input: Value| {
+        json!({ "tool_name": name, "cwd": "/w", "tool_input": input }).to_string()
+    };
+    // `["demo"]`
+    let named = ["look", "--guard", "--skills", "WyJkZW1vIl0"];
+    let demo = tool("Skill", json!({ "skill": "demo" }));
+    let asked = RefCell::new(vec![]);
+    assert_eq!(run(&named, &demo, &env, None, &asked), quiet());
+    let fine = || reply(true, r#"{"pass":"none"}"#);
+    for (argv, input) in [
+        (&guard[..], &demo),
+        (&["look", "--guard", "--skills", "?"][..], &demo),
+        (&["look", "--guard", "--skills"][..], &demo),
+        (&named[..], &tool("Skill", json!({ "skill": "sub:demo" }))),
+        (&named[..], &tool("Skill", json!({}))),
+        (
+            &named[..],
+            &tool("Agent", json!({ "subagent_type": "demo" })),
+        ),
+        (&named[..], &tool("Task", json!({}))),
+    ] {
+        blocked(
+            run(argv, input, &env, fine(), &asked),
+            LOOK_GUARD_SKILL_REASON,
+        );
+    }
+    assert!(asked.borrow().is_empty());
     // 시한·패닉도 막는다. 모르는 옵션도 막는 쪽이다.
     for argv in [&["look", "--guard"][..], &["look", "--gaurd"][..]] {
         let args = parse_hook_args(&a(argv));

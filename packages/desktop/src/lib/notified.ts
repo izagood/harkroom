@@ -3,7 +3,7 @@ import type { AgentTeamRow, HandleGroupRow } from '@harkroom/shared';
 import type { BodyRecipient } from './mention';
 
 /**
- * **집합 호출의 결과** — 정본 문서 `docs/desktop-design-directions.html`.
+ * **집합 호출의 결과** — 몇 명을 불렀고 누가 깼는지.
  *
  * 진단: *"집합 호출의 결과가 안 보인다. 셋을 불러 둘만 깨어나도 화면은 아무 말도 하지
  * 않는다."* 처방: *"보내기 전엔 몇 명인지, 보낸 뒤엔 누가 깼는지. 셋을 불렀는데 둘만 깨어난

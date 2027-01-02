@@ -8,7 +8,7 @@ import type { ApiClient } from '../../src/lib/api';
 // 기본값은 서버의 기본값과 같은 'available' 이고, 상태를 보는 테스트가 덮어쓴다.
 // #181: ownerAccountId 도 필수다 — 에이전트는 null 이 정상이고, 사람 계정에도 null 이다.
 // #159: 아바타도 필수 필드다. 기본은 null(사진 없음)이고, 아바타를 보는 테스트가 extra 로 덮어쓴다.
-// 스펙 2026-09-20 §6: `/auth/me` 는 capability 목록까지 준다(MeView). 이 헬퍼가 그 모양을 내면
+// `/auth/me` 는 capability 목록까지 준다(MeView). 이 헬퍼가 그 모양을 내면
 // `me` 목과 계정 목록 목이 같은 값을 쓸 수 있다 — MeView 는 AccountView 에 대입 가능하다.
 export const acc = (id: string, handle: string, kind: 'human' | 'agent' = 'human', isAdmin = false,
   extra: Partial<MeView> = {}): MeView =>
@@ -90,7 +90,7 @@ export const pin = (messageId: string, channelId: string, pinnedBy = 'u1', messa
 
 /**
  * 진행 중인 에이전트 PTY 세션(#141). 기본값은 러너가 announce 한 모양 그대로다 —
- * 옵셔널 필드가 없으므로(스펙 §5) fixture 도 전부 적는다.
+ * 옵셔널 필드가 없으므로 fixture 도 전부 적는다.
  */
 export const sess = (overrides: Partial<AgentSessionView> = {}): AgentSessionView =>
   ({ sessionId: 'sess-1', agentAccountId: 'a1', channelId: 'c1', threadRootId: null,
@@ -127,13 +127,17 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     execKeyImpactOfKey: vi.fn(async () => []),
     enterExecKey: vi.fn(async () => ({ id: 'new-key', agents: [] })),
     giveExecKey: vi.fn(async (_id: string, agentId: string) => ({ agentId, already: false, newHarness: null, grantsSuspended: 0 })),
+    setExecKeyDevices: vi.fn(async (_id: string, agentId: string, operatorIds: string[]) => ({ agentId, operatorIds })),
     replaceExecKey: vi.fn(async () => ({ id: 'k1' })),
+    execKeySettings: vi.fn(async () => null),
+    editExecKey: vi.fn(async () => ({ id: 'k1' })),
     deleteExecKey: vi.fn(async () => undefined),
     agentExecCredentials: vi.fn(async () => { throw new Error('no exec credentials'); }),
     // 줄 상태(AG1) — 기본은 「길이 없는 서버」다.
     agentExecLines: vi.fn(async () => null),
     // 단계(X7) — 기본은 「단계 고르기가 꺼진 서버」다(단계 칸 없음).
     agentExecCredentialTierGroups: vi.fn(async () => null),
+    agentCredentialPreference: vi.fn(async () => null),
     setAgentExecCredentialTierGroups: vi.fn(async () => undefined),
     allowAgentExecCredential: vi.fn(async () => undefined),
     disallowAgentExecCredential: vi.fn(async () => undefined),
@@ -261,7 +265,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // #250: 러너 실행기가 부르는 표면. 베이스가 덮어야 `Controller.start` 뒤의 자동 기동이
     // 조용히 던지지 않고, "발급을 부르지 않았다" 도 단언할 수 있다.
     listAgents: vi.fn(async () => []),
-    // 스펙 2026-09-20 §3: 오퍼레이터·배정 표면. 기본은 "등록된 것이 없다"다.
+    // 오퍼레이터·배정 표면. 기본은 "등록된 것이 없다"다.
     operators: vi.fn(async () => []),
     operatorRegisterCode: vi.fn(async () => ({ code: 'hkreg_base', expiresAt: new Date(0).toISOString() })),
     operatorCapabilities: vi.fn(async () => ({ agentIds: [], harnesses: {} })),
@@ -276,7 +280,7 @@ export function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
     // 기본은 **진행 중인 턴이 없는** 상태다 — 세션이 있는 화면은 각 테스트가 덮어쓴다.
     agentSessions: vi.fn(async (): Promise<AgentSessionView[]> => []),
     visibleTurns: vi.fn(async (): Promise<AgentActivityView[]> => []),
-    // 쓰기 차례는 응답이 아니라 attach 뒤 `writer` 프레임이 알린다(스펙 §5-2 결정 2) —
+    // 쓰기 차례는 응답이 아니라 attach 뒤 `writer` 프레임이 알린다 —
     // 베이스에서는 아무 프레임도 안 오므로 읽기 전용이다. 쓰기를 열려면 테스트가 가짜
     // 소켓으로 `{type:'writer', writer:true}` 를 직접 흘려야 한다.
     attachAgentSession: vi.fn(async (sessionId: string) => ({ ticket: 'murt_base', session: sess({ sessionId }) })),

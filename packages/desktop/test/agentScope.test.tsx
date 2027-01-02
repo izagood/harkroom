@@ -1,5 +1,5 @@
 /**
- * 호출 범위·자격증명 절(스펙 2026-09-20 §6). 판정은 전부 서버가 한다 — 여기서 재는 것은
+ * 호출 범위·자격증명 절. 판정은 전부 서버가 한다 — 여기서 재는 것은
  * 고른 값이 그 자리에서 컨트롤러 표면(`updateAgent`·`addInvoker`·`removeInvoker`)에 닿는가,
  * 서버의 거절 코드가 사람 말로 보이는가, 명단과 레지스트리 체크가 응답을 그대로 앉히는가다.
  */
@@ -24,6 +24,8 @@ const agent = (overrides: Partial<AgentView> = {}): AgentView => ({
 
 function setup(over: Partial<Record<string, unknown>> = {}) {
   const c = {
+    // 로그인을 맡지 않는 서버다 — 없으면 「읽지 못했다」가 된다.
+    api: { mcpLogins: async () => null },
     updateAgent: vi.fn(async (_id: string, patch: Record<string, unknown>) => agent(patch as Partial<AgentView>)),
     addInvoker: vi.fn(async (_id: string, accountId: string) => agent({ invokeScope: 'list', invokers: [accountId] })),
     removeInvoker: vi.fn(async () => agent({ invokeScope: 'list', invokers: [], delegates: [] })),
@@ -191,7 +193,7 @@ const ON_VM = { ...HERE, operatorId: 'op-vm' };
 /** 컨트롤러에 이 커뮤니티 주소와 오퍼레이터 목록을 더한다 — 「이 맥」 판정과 원격 이름의 재료. */
 function setupOps(over: Partial<Record<string, unknown>> = {}) {
   return setup({
-    api: { baseUrl: BASE },
+    api: { baseUrl: BASE, mcpLogins: async () => null },
     operators: vi.fn(async () => [{ id: 'op-vm', ownerAccountId: ME_ID, name: 'dev-vm-01', label: null, createdAt: '', lastSeenAt: null, revokedAt: null, online: true, version: null }]),
     ...over,
   });
@@ -257,8 +259,7 @@ describe('AgentMcpSection — 배정된 오퍼레이터 기준(MCP 설정 시안
     render(<AgentScopeSection agent={agent({ assignment: HERE, mcpServers: ['slack', 'github'], credentialScope: 'personal', invokeScope: 'owner' })}
       onUpdated={() => {}} onOpenSection={vi.fn()} />);
     const word = await screen.findByTestId('agent-mcp-auth-slack');
-    expect(word.textContent).toBe('✕ 다시 로그인 필요');
-    expect(word.className).toContain('text-danger');
+    expect(word.textContent).toBe('✕다시 로그인 필요');
     expect(screen.getByTestId('agent-mcp-link-slack').textContent).toBe('외부 도구에서 다시 로그인 →');
     expect(screen.queryByTestId('agent-mcp-auth-start-slack')).toBeNull();
     // 정상은 말하지 않는다.

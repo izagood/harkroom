@@ -54,6 +54,8 @@ fn deps(f: impl Fn(&[String]) -> ExecResult + Send + Sync + 'static) -> (ScanDep
             assert_eq!(&a[..SAFE_GIT_ARGS.len()], &SAFE_GIT_ARGS[..], "{a:?}");
             assert!(env.contains(&("GIT_CONFIG_NOSYSTEM".into(), "1".into())));
             assert!(env.contains(&("GIT_CONFIG_GLOBAL".into(), "/dev/null".into())));
+            assert!(env.contains(&("GIT_NO_LAZY_FETCH".into(), "1".into())));
+            assert!(env.contains(&("GIT_ALLOW_PROTOCOL".into(), "none".into())));
             &a[SAFE_GIT_ARGS.len()..]
         } else {
             a
@@ -73,6 +75,7 @@ fn deps(f: impl Fn(&[String]) -> ExecResult + Send + Sync + 'static) -> (ScanDep
             gh_env: vec![],
             home: "/h".into(),
             protected: vec![],
+            boxed: || false,
         },
         calls,
     )

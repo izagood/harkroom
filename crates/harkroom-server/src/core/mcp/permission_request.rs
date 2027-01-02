@@ -11,6 +11,7 @@
 //! - **TS 로 넘기는 것**(`None`): zod 가 받지 않을 인자 · 받아들여지는 규칙·저장소·명령
 //!   (이미 있는 grant·기다리는 요청·요청 줄·카드 글은 TS) · 머리가 `gh`·`git` 인 Bash 규칙(`checkGh`·`checkGitPush`) ·
 //!   ASCII 밖 글자가 든 규칙·저장소(JS `trim`·`toLowerCase` 와 맞추지 않는다) · DB 오류.
+use super::one_card;
 use super::tools::err;
 use crate::auth::Account;
 use crate::core::cause_link::MODEL_ID_MAX;
@@ -491,6 +492,15 @@ fn pending_of_place_sql(by_principal: bool) -> &'static str {
     &v[usize::from(by_principal)]
 }
 
+/// 이 스레드에서 이미 기다리는 요청 — 시킨 사람·위치를 가르면 그 칸까지 같은 것만.
+pub(super) fn pending_sql(by_principal: bool, by_place: bool) -> &'static str {
+    match (by_principal, by_place) {
+        (true, false) => pending_of_principal_sql(),
+        (false, false) => PENDING_SQL,
+        (p, true) => pending_of_place_sql(p),
+    }
+}
+
 /// TS `closeSupersededCards` 의 옛 요청 읽기.
 pub(crate) const SUPERSEDED_OLD_SQL: &str = "select id::text, status, card_message_id::text from permission_request \
      where superseded_by = $1::uuid and card_message_id is not null";
@@ -755,12 +765,43 @@ fn command_live_sql() -> &'static str {
     })
 }
 
+/// [`command_live_sql`] 을 판정에 넘길 꼴로 — 조건은 같고, 맞는 승인을 모두 읽는다.
+fn command_live_all_sql() -> &'static str {
+    use crate::core::approval_line::swap;
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let s = swap(
+            command_live_sql(),
+            "select (extract",
+            "select id::text, single_use, lease_id is not null, (extract",
+        );
+        swap(&s, " limit 1", "")
+    })
+}
+
+/// 찾은 승인(id · 한 번만 · 임대에 묶임 · 기한) 가운데 실행 직전의 판정이 열 것의 기한. 그것이 없으면 「이미 허가됨」이 아니다.
+async fn command_live_judged(
+    read: &PgPool,
+    lease: &crate::core::judge::Lease<'_>,
+    line: &str,
+    has_files: bool,
+    rows: Vec<(String, bool, bool, i64)>,
+    place: Option<&crate::core::grant_place::Place>,
+) -> sqlx::Result<Option<i64>> {
+    use crate::core::command_match::{asked_here, verdict};
+    let found = rows.iter().map(|r| (r.0.clone(), r.1, r.2)).collect();
+    let found = asked_here(read, found, place).await?;
+    Ok(verdict(lease, line, has_files, &found)
+        .and_then(|(id, _)| rows.iter().find(|r| r.0 == id))
+        .map(|r| r.3))
+}
+
 /// TS `openCommandRequest` 의 `file_digests` 적기.
 const COMMAND_DIGESTS_SQL: &str =
     "update permission_request set file_digests = $2::jsonb where id = $1::uuid";
 
 /// 기다리는 요청(`$1`)이 같은 파일(`$2`)로 세운 것인가.
-const SAME_DIGESTS_SQL: &str =
+pub(super) const SAME_DIGESTS_SQL: &str =
     "select file_digests = $2::jsonb from permission_request where id = $1::uuid";
 
 /// 같은 명령을 다른 파일로 청해 기다리는 옛 요청을 새 요청(`$1`)이 대체한다. 승인이 먼저 커밋됐으면 `pending` 이 아니라 잡히지 않는다.
@@ -850,26 +891,21 @@ fn accepted_command(
     let (cmd, warnings, want) = match validate_exact_command(command) {
         // 켜져 있으면 셸 문자가 든 줄·kubectl 밖의 명령도 원문 그대로 받는다. 래퍼로만 하는 일은 카드 없이 닫힌다.
         ExactCommandVerdict::Refused(c) if any_line && c != "dangerous_flag" => {
-            use harkroom_proto::command_line::Longest;
-            let line = command.trim();
-            if crate::core::approval_line::longest(line) == Longest::WrapperOnly {
-                return Err(err(
-                    "wrapper_only",
-                    "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest",
-                ));
-            }
-            if crate::core::approval_line::picks_kubeconfig(line) {
-                return Err(err(
-                    "needs_kubeconfig",
-                    "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix",
-                ));
-            }
-            if !crate::core::approval_line::approvable(line) {
-                return Err(err(
-                    "bad_chars",
-                    "command must be one line without control characters",
-                ));
-            }
+            use crate::core::approval_line::{NotLine, raw_line};
+            let line = raw_line(command).map_err(|e| {
+                err(
+                    e.code(),
+                    match e {
+                        NotLine::WrapperOnly => {
+                            "merging and pushing go through the harkroom-operator wrapper — no approval card opens them. If the line does other things too, take the push or merge out, run it with the wrapper, and request the rest"
+                        }
+                        NotLine::NeedsKubeconfig => {
+                            "a kubectl/helm command that picks a kubeconfig is approved only on its own, as kubectl --kubeconfig <absolute path> --context <name> … (helm: --kube-context) — no pipe, no KUBECONFIG= prefix"
+                        }
+                        NotLine::BadChars => "command must be one line without control characters",
+                    },
+                )
+            })?;
             return Ok(Some((line.to_owned(), Vec::new(), Vec::new())));
         }
         ExactCommandVerdict::Refused(c) => {
@@ -982,7 +1018,36 @@ fn refusal(code: &'static str) -> String {
 /// **카드 글과 같은 tx** 로, 커밋 뒤 대체된 옛 카드 닫기(P6-2b). 위임 있는 턴이면 요청 줄에 `mandate_id`, 카드에 위임장 칩·[이 위임장 동안]
 /// 선택지(P6-2b). 대체한 옛 카드가 묶음에 담겨 있으면 새 카드를 그 묶음의 줄로 옮긴다(0-1 ④). `None`(→ TS): kind=command · ASCII 밖 · 쓰기/읽기 칸 없음 ·
 /// 글 올리기 풀 없음 · DB 오류.
+///
+/// 같은 요청을 나란히 세우거나 그 사이 답이 오면 아무것도 남기지 않고 처음부터 다시 본다([`one_card::Raced`]).
 pub async fn accept(
+    read: &PgPool,
+    st: Option<&crate::core::msg_post::PostState>,
+    me: &Account,
+    args: &Value,
+    by: (Option<&str>, Option<&str>, Option<&str>),
+    command_files: &crate::core::permission_command::Header,
+    place: Option<&crate::core::grant_place::Place>,
+) -> Option<String> {
+    for n in 1..=ACCEPT_TRIES {
+        let raced = one_card::Raced::default();
+        let out = accept_once(read, st, me, args, by, command_files, place, &raced).await;
+        if !raced.get() {
+            return out;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40 * n)).await;
+    }
+    Some(err(
+        "busy",
+        "the same request is being opened or decided right now — call again in a moment",
+    ))
+}
+
+/// [`accept`] 가 다시 보는 횟수.
+const ACCEPT_TRIES: u64 = 5;
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_once(
     read: &PgPool,
     st: Option<&crate::core::msg_post::PostState>,
     me: &Account,
@@ -990,6 +1055,7 @@ pub async fn accept(
     (cause, turn, operator_id): (Option<&str>, Option<&str>, Option<&str>),
     command_files: &crate::core::permission_command::Header,
     place: Option<&crate::core::grant_place::Place>,
+    raced: &one_card::Raced,
 ) -> Option<String> {
     use crate::core::decide_stage::{Use, gate as gate_of_stage, pick, pick_in};
     use crate::core::msg_post::{iso_ms, now_ms};
@@ -1047,6 +1113,12 @@ pub async fn accept(
     });
     let by_place = placed.is_some() && place_ready;
     let at = placed.as_ref().and_then(|p| p.as_ref().ok()?.as_ref());
+    // 요청 줄에 적을 위치 — 명령과, 7일을 둘 수 없는 도구 규칙은 7일을 묶지 않아도 청한 위치를 적는다. 1회·이번 실행이 그 위치에서만 통한다.
+    let asked_at = if by_place && (a.kind == Kind::Command || matches!(placed, Some(Err(_)))) {
+        place
+    } else {
+        at
+    };
     let mut read_privs = ACCEPT_READ_PRIVILEGES.to_vec();
     if by_place {
         read_privs.extend([
@@ -1160,28 +1232,50 @@ pub async fn accept(
         None
     } else if files.is_some() {
         let stage = gate_of_stage(&me.id);
-        let sql = pick_in(stage, command_live_sql(), Use::CommandAsker);
-        let mut q = sqlx::query_scalar(sql)
-            .bind(&me.id)
-            .bind(a.channel_id)
-            .bind(thread)
-            .bind(&target)
-            .bind(&now_iso)
-            .bind(digests.as_deref());
-        if stage == Gate::Open {
-            // 승인을 쓸 때([`Use::Command`])와 같은 칸으로 찾는다 — 다르면 「이미 허가됨」이라 답한 명령이 막힌다.
-            q = q.bind(
-                crate::core::grant_key::command_asker(
-                    read,
-                    &me.id,
-                    cause.filter(|_| operator),
-                    operator_id,
-                )
-                .await
-                .ok()?,
-            );
+        // 승인을 쓸 때([`Use::Command`])와 같은 칸으로 찾는다 — 다르면 「이미 허가됨」이라 답한 명령이 막힌다.
+        let asker = if stage == Gate::Open {
+            let c = cause.filter(|_| operator);
+            let who = crate::core::grant_key::command_asker(read, &me.id, c, operator_id);
+            Some(who.await.ok()?)
+        } else {
+            None
+        };
+        macro_rules! bound {
+            ($q:expr) => {{
+                let q = $q
+                    .bind(&me.id)
+                    .bind(a.channel_id)
+                    .bind(thread)
+                    .bind(&target)
+                    .bind(&now_iso)
+                    .bind(digests.as_deref());
+                match asker {
+                    Some(who) => q.bind(who),
+                    None => q,
+                }
+            }};
         }
-        q.fetch_optional(read).await.ok()?
+        if crate::core::approval_line::on(&me.id) {
+            let sql = pick_in(stage, command_live_all_sql(), Use::CommandAsker);
+            let rows = bound!(sqlx::query_as(sql)).fetch_all(read).await.ok()?;
+            let lease = crate::core::judge::Lease {
+                agent: &me.id,
+                channel: Some(a.channel_id),
+                thread: Some(thread),
+                live: true,
+            };
+            let has_files = files.as_ref().is_some_and(|f| !f.is_empty());
+            command_live_judged(read, &lease, &target, has_files, rows, place)
+                .await
+                .ok()?
+                .map(Some)
+        } else {
+            let sql = pick_in(stage, command_live_sql(), Use::CommandAsker);
+            bound!(sqlx::query_scalar(sql))
+                .fetch_optional(read)
+                .await
+                .ok()?
+        }
     } else if waiting {
         None
     } else {
@@ -1237,6 +1331,7 @@ pub async fn accept(
             &target,
             &now_iso,
             d,
+            by_place.then_some(place),
         )
         .await
     };
@@ -1288,24 +1383,18 @@ pub async fn accept(
         Kind::Command => "command",
         Kind::Scope => "scope",
     };
-    let mut q = sqlx::query_as(match (by_principal, by_place) {
-        (true, false) => pending_of_principal_sql(),
-        (false, false) => PENDING_SQL,
-        (p, true) => pending_of_place_sql(p),
-    })
-    .bind(&me.id)
-    .bind(kind)
-    .bind(&target)
-    .bind(thread)
-    .bind(a.channel_id)
-    .bind(&now_iso);
-    if by_principal {
-        q = q.bind(principal.as_deref());
-    }
-    if by_place {
-        q = q.bind(at.map(|p| p.repo())).bind(at.map(|p| p.path()));
-    }
-    let pending: Option<(String, Option<String>)> = q.fetch_optional(read).await.ok()?;
+    let same = one_card::Same {
+        agent: &me.id,
+        kind,
+        target: &target,
+        channel: a.channel_id,
+        thread,
+        now: &now_iso,
+        principal: by_principal.then_some(principal.as_deref()),
+        place: by_place.then_some(asked_at),
+        digests: digests.as_deref(),
+    };
+    let pending = same.waiting_here(read).await.ok()?;
     // 기다리는 카드의 파일이 지금 잰 것과 다르면 그 카드를 가리키지 않고 새로 묻는다(옛 카드는 새 카드가 대체한다). 견주지 못하면 있던
     // 카드를 가리킨다 — 승인을 쓸 때 다시 견준다.
     let pending = match (pending, digests.as_deref()) {
@@ -1366,6 +1455,21 @@ pub async fn accept(
                 ASK_EXACT_COMMAND
             },
         ));
+    }
+    // 7일 도구 허가는 채널의 것이라 다른 스레드의 카드가 정해지면 이 스레드에도 통한다 — 카드를 또 세우지 않고 그 카드를 가리키는 줄만 세운다.
+    let shares = a.kind == Kind::Tool && !turn_only;
+    if shares && let Some(root) = same.waiting_elsewhere(&st.write).await.ok()? {
+        return one_card::point_at(
+            read,
+            st,
+            me,
+            &same,
+            &root,
+            args.get("model"),
+            (cause, turn, operator),
+            raced,
+        )
+        .await;
     }
     let reason = args.get("reason")?.as_str()?;
     let chip = match mandate.as_deref() {
@@ -1546,9 +1650,12 @@ pub async fn accept(
         principal_of: cause
             .filter(|_| by_principal && operator)
             .map(|c| (key, me.id.as_str(), c, operator_id)),
-        place: at,
+        place: asked_at,
         request_id: std::sync::OnceLock::new(),
         closes_old: std::sync::OnceLock::new(),
+        same,
+        shares,
+        raced,
     };
     let posted = super::msg_post::post_card(
         st,
@@ -1595,11 +1702,15 @@ struct RequestHook<'a> {
         &'a str,
         Option<&'a str>,
     )>,
-    /// 7일을 묶을 저장소와 위치([`crate::core::grant_place::STAMP_SQL`]).
+    /// 7일을 묶거나 명령을 청한 저장소와 위치([`crate::core::grant_place::STAMP_SQL`]).
     place: Option<&'a crate::core::grant_place::Place>,
     request_id: std::sync::OnceLock<String>,
     /// 이 tx 에서 대체한 옛 요청에 카드가 붙어 있었나 — 커밋 뒤 [`close_superseded_cards`] 를 부를지.
     closes_old: std::sync::OnceLock<bool>,
+    same: one_card::Same<'a>,
+    /// 다른 스레드의 같은 요청과 카드를 나눠 쓰는 요청인가.
+    shares: bool,
+    raced: &'a one_card::Raced,
 }
 
 impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
@@ -1612,6 +1723,11 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
         use super::message_ask::{DENIAL_CARD_PATCH_SQL, denial_needs_push};
         use crate::core::permission_card as pc;
         Box::pin(async move {
+            // 읽은 뒤에 같은 요청의 카드가 먼저 섰으면 이 글까지 되돌리고 다시 본다.
+            self.same.lock(tx).await?;
+            if self.same.already_waits(tx, self.shares).await? {
+                return Ok(Some(self.raced.reject()));
+            }
             let request_id = pc::open_request(tx, &self.req).await?;
             if let Some(d) = &self.file_digests {
                 sqlx::query(COMMAND_DIGESTS_SQL)

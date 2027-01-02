@@ -51,35 +51,81 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+type Pairs = BTreeSet<(String, String)>;
+
+/// 목록 파일. 보통은 맡은 것의 배열이다. 못 읽은 적이 있으면 아는 것만 담긴 목록이라는 표지와 함께 객체로 쓴다 —
+/// 이 꼴을 모르는 옛 판은 못 읽은 것으로 보아 모두 맡은 것으로 둔다.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    All(Pairs),
+    Partial { managed: Pairs, released: Pairs },
+}
+
 /// 서버가 맡은 (에이전트, 도구). 서버에 못 닿은 턴과 다시 띄운 오퍼레이터가 기기 로그인으로 넘어가지 않게 파일에 남긴다. 값은 없다.
 pub struct ServerManaged {
     path: PathBuf,
-    set: Mutex<BTreeSet<(String, String)>>,
+    set: Mutex<Pairs>,
+    /// 파일을 못 읽었거나, 못 읽은 뒤에 아는 것만 적은 파일이다 — 서버가 맡지 않는다고 답한 것(`released`)만 빼고 모두 맡은 것으로 본다.
+    unread: bool,
+    released: Mutex<Pairs>,
 }
 
 impl ServerManaged {
     pub fn load(path: PathBuf) -> Self {
-        let set = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let read = match std::fs::read_to_string(&path) {
+            Ok(t) => serde_json::from_str(&t).map_err(|_| "깨졌다".to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::All(Pairs::new())),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = &read {
+            eprintln!(
+                "turn-mcp: 서버가 맡은 도구 목록을 읽지 못했다 — {e}. 서버가 답할 때까지 맡은 것으로 본다"
+            );
+        }
+        let (set, unread, released) = match read {
+            Ok(Saved::All(set)) => (set, false, Pairs::new()),
+            Ok(Saved::Partial { managed, released }) => (managed, true, released),
+            Err(_) => (Pairs::new(), true, Pairs::new()),
+        };
         Self {
             path,
             set: Mutex::new(set),
+            unread,
+            released: Mutex::new(released),
         }
     }
 
     pub fn has(&self, agent_id: &str, name: &str) -> bool {
-        lock(&self.set).contains(&(agent_id.to_string(), name.to_string()))
+        let k = (agent_id.to_string(), name.to_string());
+        lock(&self.set).contains(&k)
+            || self.unread
+                && SERVER_LOGIN_NAMES.contains(&name)
+                && !lock(&self.released).contains(&k)
     }
 
     /// 바뀌었으면 참. 파일에 못 써도 이 프로세스에서는 지킨다.
-    fn put(&self, agent_id: &str, name: &str, on: bool) -> bool {
+    pub(crate) fn put(&self, agent_id: &str, name: &str, on: bool) -> bool {
         let mut set = lock(&self.set);
         let k = (agent_id.to_string(), name.to_string());
-        let changed = if on { set.insert(k) } else { set.remove(&k) };
+        let mut released = lock(&self.released);
+        let freed = self.unread
+            && if on {
+                released.remove(&k)
+            } else {
+                released.insert(k.clone())
+            };
+        let changed = if on { set.insert(k) } else { set.remove(&k) } || freed;
         if changed {
-            let text = serde_json::to_string(&*set).unwrap_or_default();
+            let saved = if self.unread {
+                Saved::Partial {
+                    managed: set.clone(),
+                    released: released.clone(),
+                }
+            } else {
+                Saved::All(set.clone())
+            };
+            let text = serde_json::to_string(&saved).unwrap_or_default();
             let tmp = self
                 .path
                 .with_extension(format!("tmp-{}", std::process::id()));
@@ -326,6 +372,22 @@ impl TurnMcpTokens {
         }
     }
 
+    /// 이 기기의 모든 에이전트에서 뺀다 — 기기의 로그인을 지운 뒤에 부른다. 서버가 맡지 않는 에이전트는 다음 턴의 답에 되돌아온다.
+    pub fn take_everywhere(&self, name: &str) {
+        for e in std::fs::read_dir(&self.mcp_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "json")
+                && let Some(agent) = p.file_stem().and_then(|s| s.to_str())
+            {
+                self.take(agent, name);
+            }
+        }
+    }
+
     /// 서버가 더는 맡지 않는다 — 기기의 정의와 토큰을 공용 설정에 돌려 둔다.
     fn give_back(&self, agent_id: &str, name: &str) {
         if !self.managed.has(agent_id, name) {
@@ -340,7 +402,10 @@ impl TurnMcpTokens {
             .unwrap_or_default();
         let _g = config_lock();
         self.managed.put(agent_id, name, false);
-        let mut built = build_mcp_config("", &names, &defs, &auth.tokens, &auth.expired);
+        // 기다리는 사이 다시 인증했거나 지웠으면 들고 있는 것은 옛 토큰이다 — 새 토큰은 밀어 넣기가 넣는다.
+        let mut tokens = auth.tokens;
+        tokens.retain(|n, t| self.oauth.is_current(n, t));
+        let mut built = build_mcp_config("", &names, &defs, &tokens, &auth.expired);
         let Some(entry) = built.mcp_servers.shift_remove(name) else {
             return;
         };

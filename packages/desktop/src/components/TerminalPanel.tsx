@@ -16,7 +16,7 @@ import { resyncOperatorRelay } from '../lib/operatorLink';
 import type { GateItem } from '../state/appStore';
 
 /**
- * 진행 중인 에이전트 터미널 패널(#141 Phase 2, 스펙 §5).
+ * 진행 중인 에이전트 터미널 패널(#141 Phase 2).
  *
  * **채널 레이아웃에 심지 않았다.** `#189`(앱 안 터미널 패널이 어디서 도는가)가 아직 열려
  * 있어서, 지금 채널 안에 터미널을 넣으면 그 결정이 코드로 먼저 굳는다. 오른쪽에서 열리는
@@ -32,7 +32,7 @@ import type { GateItem } from '../state/appStore';
  * 바이트를 넣을 수 있는 주체뿐이다. 이 패널이 그 값을 읽기 시작하면 그때부터 화면이
  * 모드에 관여할 길이 생긴다.
  *
- * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(스펙 §5-2 결정 2 — 마지막 attach 가
+ * **쓰기 차례는 서버가 `writer` 프레임으로 알린다**(마지막 attach 가
  * writer). 이 패널은 그 통지를 그대로 들고만 있는다: writer 가 아니면 입력을 보내지 않고
  * 그 사실을 글로 적는다 — 눌러도 아무 일이 없는 입력창이 최악이다. 프레임이 한 번도
  * 안 오는 구 서버에서는 자연스럽게 읽기 전용으로 남는다.
@@ -77,13 +77,15 @@ function sameSpot(g: GateItem, t: { agentAccountId: string; channelId: string; t
  */
 const shownTargets = new WeakSet<object>();
 
-export function TerminalPanel({ fill = false, embedded = false }: {
+export function TerminalPanel({ fill = false, embedded = false, covered = false }: {
   /**
    * 창을 채운다 — 스레드 창(420)처럼 곁에 둘 폭이 없을 때. 폭 손잡이를 그리지 않고 사람이 고른 폭을 쓰지 않는다.
    */
   fill?: boolean;
   /** 스레드의 옆 칸 안 — 닫기는 옆 칸 머리의 ✕ 하나다. */
   embedded?: boolean;
+  /** 좁은 창에서 다른 화면이 이 칸을 덮었다(`lib/channelFold`) — 크기는 그대로 두고 감춘다. */
+  covered?: boolean;
 } = {}) {
   // **이 창의** 터미널 자리(`useWindowTerminal`) — 새 창에서 연 터미널은 그 창에 선다. 메인은 스토어 그대로다.
   const terminal = useWindowTerminal();
@@ -131,7 +133,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
   const [state, setState] = useState<AgentSessionState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /**
-   * 지금 이 창이 **writer 인가**(스펙 §5-2 결정 2). 서버가 `writer` 프레임으로 알려 준
+   * 지금 이 창이 **writer 인가**. 서버가 `writer` 프레임으로 알려 준
    * 값을 그대로 들고 있는다 — 화면이 차례 판정을 다시 하지 않는다. `null` 은 "아직 통지가
    * 없다"이고(구 서버에서는 영원히 null = 읽기 전용), `false` 는 "다른 창이 차례다"다.
    */
@@ -327,7 +329,7 @@ export function TerminalPanel({ fill = false, embedded = false }: {
           // 폭의 주인이면 자기 패널로, 아니면 서버가 알려 준 PTY 크기로 그린다(터미널 T2).
           // 크기를 아직 모르면(구 서버) 지금처럼 자기 패널로 둔다.
           sink?.follow?.(turn.resize ? null : ptySizeRef.current);
-          // 폭 주인이 된 직후 자기 크기를 한 번 보고한다(스펙 §5 "attach 시 writer 의
+          // 폭 주인이 된 직후 자기 크기를 한 번 보고한다("attach 시 writer 의
           // 크기로 resize"). 그 전의 fit 은 위 가드가 버렸으므로, 여기서 다시 재지 않으면
           // PTY 가 이전 주인(또는 spawn 기본값)의 크기로 남는다. **`writer` 가 아니라
           // `resize` 를 본다**(#369) — 관찰 전용 창도 폭의 주인이다.
@@ -511,9 +513,11 @@ export function TerminalPanel({ fill = false, embedded = false }: {
          — 스레드처럼 창 사정에 맞춰 양보할 대상이 아니다. 폭은 사람이 고른 값 그대로다.
          xterm 은 `terminalSink` 의 `ResizeObserver` 가 스스로 다시 맞추고 새 크기를
          PTY 에 알리므로, 여기서 refit 을 따로 부르지 않는다. */
-      className={fill
+      inert={covered}
+      aria-hidden={covered || undefined}
+      className={`${fill
         ? 'relative flex min-w-0 flex-1 flex-col bg-surface-sunken'
-        : 'relative flex shrink-0 flex-col border-l border-border bg-surface-sunken'}
+        : 'relative flex shrink-0 flex-col border-l border-border bg-surface-sunken'}${covered ? ' invisible' : ''}`}
       style={fill ? undefined : { width: terminalWidth, maxWidth: paneMaxWidth(MIN_TERMINAL_WIDTH, roomLeftReserve) }}
       aria-label={t('terminal.header.panel')}
       data-testid="terminal-panel"
