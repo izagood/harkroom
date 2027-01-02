@@ -243,12 +243,13 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
         skills: vec!["demo".into()],
         agents: true,
     };
+    let closed = close_judged_tools(&mut Vec::new());
     // 막는 hook 은 뜨지 못해도 차단 종료 2 이고, 하네스의 시한이 hook 의 것보다 길다.
     let v: Value = serde_json::from_str(
         &with_look_hook(
             Some(r#"{"disableAllHooks":true}"#),
             "/op",
-            LookHook::Guard(&checked),
+            LookHook::Guard(&checked, &closed),
         )
         .unwrap(),
     )
@@ -268,9 +269,10 @@ fn the_look_hook_is_added_after_the_hooks_already_there() {
     assert_eq!(change["matcher"], "");
     assert_eq!(change["hooks"][0]["command"], "exit 2");
     let none = crate::turn_guard::Checked::default();
-    let v: Value =
-        serde_json::from_str(&with_look_hook(None, "/op", LookHook::Guard(&none)).unwrap())
-            .unwrap();
+    let v: Value = serde_json::from_str(
+        &with_look_hook(None, "/op", LookHook::Guard(&none, &closed)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         v["hooks"]["PreToolUse"][0]["matcher"],
         "Bash|Monitor|PowerShell|Skill|Agent|Task"

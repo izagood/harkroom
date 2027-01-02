@@ -26,7 +26,7 @@ use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
     claude, codex, grok, omp, opencode, pi, preset_of,
 };
-use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env};
+use crate::turn_rules::{LaneJudge, turn_off_plan_plugin, with_lane_shell_env};
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -388,6 +388,7 @@ pub fn build_turn_command(
         claude_config_dir,
         command_hook: o.command_hook,
         provider_lane,
+        lane_judge: LaneJudge::Off,
         post_tool_since_seq: o.post_tool_since_seq,
     };
     // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(argv 는 같은 기기의 다른 프로세스가 볼 수 있다).

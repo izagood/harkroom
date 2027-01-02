@@ -59,6 +59,7 @@ pub struct RuleArgs<'a> {
     pub claude_config_dir: Option<&'a str>,
     pub command_hook: bool,
     pub provider_lane: bool,
+    pub lane_judge: turn_rules::LaneJudge,
     pub post_tool_since_seq: Option<i64>,
 }
 
@@ -165,6 +166,9 @@ pub mod claude {
         out.extend(MENTION_DENY_TOOLS.iter().map(|s| s.to_string()));
         if a.provider_lane {
             out.extend(LANE_DENY.iter().map(|s| s.to_string()));
+        }
+        if a.lane_judge != turn_rules::LaneJudge::Off {
+            turn_rules::close_judged_tools(&mut out);
         }
         // allow 는 머지 래퍼가 늘 있어 비지 않는다.
         out.push("--allowedTools".into());
@@ -1157,6 +1161,46 @@ mod tests {
             let i = r.iter().position(|x| x == b).unwrap();
             assert!(i > allow_at);
         }
+    }
+
+    /// 판정기를 쓰면 정도와 상관없이 거부 목록이 늘고, 끄면 argv 가 그대로다.
+    #[test]
+    fn claude_rules_judged_lane_denies_more_tools() {
+        use crate::turn_rules::{LaneJudge, close_judged_tools};
+        let mut closed = Vec::new();
+        close_judged_tools(&mut closed);
+        assert!(!closed.is_empty());
+        let approved = closed.clone();
+        let rules = |lane_judge, tool_allows| {
+            let a = RuleArgs {
+                operator_bin: "/op",
+                provider_lane: true,
+                lane_judge,
+                tool_allows,
+                ..Default::default()
+            };
+            claude::permission_rules(TurnMode::Mention, MentionPermission::Auto, &a).unwrap()
+        };
+        let denied = |r: &[String]| {
+            let allow_at = r.iter().position(|x| x == "--allowedTools").unwrap();
+            r[1..allow_at].to_vec()
+        };
+        let off = rules(LaneJudge::default(), &[]);
+        assert_eq!(off, rules(LaneJudge::Off, &[]));
+        assert!(closed.iter().all(|t| !off.contains(t)));
+        for judge in [LaneJudge::PromptsOnly, LaneJudge::Full] {
+            // 승인된 규칙이 있어도 거부가 남는다.
+            for allows in [&[][..], &approved[..]] {
+                let on = denied(&rules(judge, allows));
+                assert!(closed.iter().all(|t| on.contains(t)), "{judge:?}");
+                // 더하기만 한다.
+                let rest: Vec<String> = on.into_iter().filter(|t| !closed.contains(t)).collect();
+                assert_eq!(rest, denied(&off), "{judge:?}");
+            }
+        }
+        // 하네스가 부르는 이름 그대로다.
+        assert_eq!(closed, ["mcp__avcs__avcs_validate_run"]);
+        assert!(READONLY_RULES.iter().all(|r| !r.contains("mcp__avcs")));
     }
 
     #[test]
