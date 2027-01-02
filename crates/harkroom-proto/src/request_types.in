@@ -28,6 +28,7 @@
 "harnessPoolMove",
 "harnessPoolAccountRemove",
 "harnessPoolRemove",
+"harnessPoolsProviderUsage",
 "harnessInstall",
 "harnessInstallStatus",
 "accountsHarnesses",

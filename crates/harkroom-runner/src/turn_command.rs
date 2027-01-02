@@ -24,7 +24,7 @@ use crate::turn_files::{
 };
 use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
-    claude, codex, grok, omp, opencode, pi, preset_of,
+    claude, codex, grok, lane_shell_allows, omp, opencode, pi, preset_of,
 };
 use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
 
@@ -425,6 +425,25 @@ pub fn build_turn_command(
     };
     input.pi_home = if uses_pi_home(h) { o.pi_home } else { None };
     input.grok_home = if uses_grok_home(h) { o.grok_home } else { None };
+    // API 키 턴의 판정 재료. 읽기 전용 턴에는 승인된 명령이 없다.
+    let grok_hook_spec = match input.grok_home.filter(|_| provider_lane) {
+        None => None,
+        Some(gh) => {
+            let ws = o.workspace_dir.ok_or(missing("workspaceDir"))?;
+            let rules = if mention && is_auto {
+                lane_shell_allows(&rule_args)
+            } else {
+                Vec::new()
+            };
+            Some(crate::grok_home::encode_hook_spec(
+                &rules,
+                ws,
+                gh,
+                o.operator_bin,
+            ))
+        }
+    };
+    input.grok_hook_spec = grok_hook_spec.as_deref();
     input.omp_home = omp_parts.map(|(oh, _, _)| oh);
     input.omp_agent_dir = omp_parts.map(|(_, t, _)| t.agent_dir);
     input.claude_config_dir = if h == AgentHarness::ClaudeCode {
@@ -596,7 +615,11 @@ pub fn build_turn_command(
             rules: Vec::new(),
             chrome: Vec::new(),
             mcp: Vec::new(),
-            lane: Vec::new(),
+            lane: if provider_lane {
+                grok::lane_args()
+            } else {
+                Vec::new()
+            },
             model: grok::model(o.model),
             effort: grok::effort(o.effort),
             prompt: Vec::new(),

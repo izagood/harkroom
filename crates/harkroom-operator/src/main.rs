@@ -144,6 +144,11 @@ fn main() {
             std::process::exit(harkroom_operator::sandbox::git::here_main(rest));
         }
         #[cfg(target_os = "linux")]
+        Some("box-git-build") => {
+            let rest = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::sandbox::git::build_main(rest));
+        }
+        #[cfg(target_os = "linux")]
         Some("box-run") => {
             use harkroom_operator::sandbox::client;
             let socket = std::env::var(client::SOCKET_ENV).ok();

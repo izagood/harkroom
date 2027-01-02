@@ -26,6 +26,7 @@ impl Dir {
             login_dir: self.0.join("login"),
             base_path: Some(self.0.join("bin").to_string_lossy().into_owned()),
             user_home: self.0.join("home"),
+            operator_bin: "/op dir/op".into(),
         }
     }
 }
@@ -96,6 +97,7 @@ fn account_home_links_only_that_login_and_keeps_other_trusted_folders() {
     assert_eq!(trust.matches("trusted = true").count(), 2);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn key_home_refuses_a_login_and_pool_accounts() {
     let d = Dir::new("lane");
@@ -225,4 +227,87 @@ fn trust_covers_the_git_root_and_the_main_checkout() {
     for f in [ws.clone(), d.0.join("repo"), d.0.join("main")] {
         assert!(trust.contains(&format!("[folders.{}]\n", q(f.to_str().unwrap()))));
     }
+}
+
+/// 판정을 이루는 자리는 턴마다 러너가 쓴 것만 남는다. 구독 연결의 홈은 그대로다.
+#[cfg(not(windows))]
+#[test]
+fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
+    let d = Dir::new("judge");
+    let lane = GrokLane {
+        base_url: "https://api.x.ai",
+        model: "grok-4.6",
+    };
+    for key in [true, false] {
+        let p = d.prep(key);
+        let home = d.0.join(format!("state/h-{key}"));
+        for name in STEERING_NAMES {
+            let at = home.join(name);
+            if name.contains('.') || name.starts_with("hooks-") || name.starts_with("disabled") {
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(at, "planted").unwrap();
+            } else {
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join("planted.json"), "planted").unwrap();
+            }
+        }
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        p.ensure(&home, &d.0.join("ws"), key.then_some(&lane))
+            .unwrap();
+        let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        assert_eq!(config.contains("[sandbox]\nprofile = \"workspace\"\n"), key);
+        assert_eq!(config.contains("\"Edit(/op dir/op)\""), key);
+        assert!(home.join("sessions").is_dir());
+        if !key {
+            assert!(home.join("hooks/planted.json").exists());
+            assert!(!home.join("hooks").join(HOOK_FILE).exists());
+            continue;
+        }
+        for name in STEERING_NAMES
+            .iter()
+            .filter(|n| !["hooks", "trusted_folders.toml"].contains(n))
+        {
+            assert!(!home.join(name).exists(), "{name}");
+        }
+        let hooks: Vec<_> = std::fs::read_dir(home.join("hooks")).unwrap().collect();
+        assert_eq!(hooks.len(), 1);
+        let trusted = std::fs::read_to_string(home.join("trusted_folders.toml")).unwrap();
+        assert!(!trusted.contains("planted"));
+        let hook: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join("hooks").join(HOOK_FILE)).unwrap(),
+        )
+        .unwrap();
+        let entry = &hook["hooks"]["PreToolUse"][0];
+        // 골라 거는 칸(matcher)이 없어야 모든 도구에 걸린다.
+        assert!(entry.get("matcher").is_none());
+        assert_eq!(entry["hooks"][0]["failClosed"], true);
+        assert_eq!(
+            entry["hooks"][0]["command"],
+            "\"/op dir/op\" hook pretool --grok || exit 2"
+        );
+    }
+    let mut bad = d.prep(true);
+    bad.operator_bin = "/op$(x)".into();
+    assert!(
+        bad.ensure(&d.0.join("state/bad"), &d.0.join("ws"), Some(&lane))
+            .is_err()
+    );
+}
+
+/// Windows 에서는 샌드박스가 걸리지 않으므로 API 키 턴을 띄우지 않는다.
+#[cfg(windows)]
+#[test]
+fn key_home_is_refused_where_the_sandbox_is_not_enforced() {
+    let d = Dir::new("nosandbox");
+    let p = d.prep(true);
+    let home = p.turn_home("t1");
+    let lane = GrokLane {
+        base_url: "https://api.x.ai",
+        model: "grok-4.6",
+    };
+    assert_eq!(
+        p.ensure(&home, &d.0.join("ws"), Some(&lane)).unwrap_err(),
+        "grok_sandbox_unsupported"
+    );
+    assert!(!home.join("config.toml").exists());
 }
