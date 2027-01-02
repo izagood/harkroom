@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { AttachmentRow, ThreadPlanProgress } from '@harkroom/shared';
 import { useWindowPreview, useWindowTerminal, useWindowView } from '../state/windowView';
 import { openWindow } from '../lib/windowActions';
 import { useThreadPlanPanel, type ThreadPlanPanel } from '../lib/useThreadPlanPanel';
+import { MAX_SIDE_WIDTH, MIN_SIDE_WIDTH, MIN_THREAD_WIDTH, paneMaxWidth, paneStorage } from '../lib/prefs';
 import { useT } from '../i18n/useT';
 import { ArtifactPanel } from './ArtifactPreview';
+import { PaneResizer } from './PaneResizer';
 import { PlanBody } from './PlanBody';
 import { TerminalPanel } from './TerminalPanel';
 import { IconButton } from './ui/ActionButton';
@@ -12,13 +14,15 @@ import { CrossGlyph } from './ui/glyphs';
 
 /** 스레드 칸이 이보다 넓으면 대화 곁에 서고, 좁으면 대화를 덮는다(시안 6판: 대화 580 + 옆 칸 380). */
 export const SIDE_DOCK_MIN = 960;
-export const SIDE_WIDTH = 380;
 
 export type SideTab = 'plan' | 'terminal' | 'preview';
 export interface SideTerminal { id: string; handle: string; blocked: boolean; current: boolean; open: () => void }
 
 export interface ThreadSideState {
   docked: boolean;
+  /** 곁에 설 때 실제로 서는 폭 — 사람이 끈 값을 대화에 남길 폭까지만 쓴다. */
+  width: number;
+  setWidth: (next: number) => void;
   /** 보이는 탭. 아무것도 안 열렸으면 `null` — 칸이 서지 않는다. */
   active: SideTab | null;
   plan: ThreadPlanPanel;
@@ -44,6 +48,11 @@ export function useThreadSide({ rootId, progress, paneWidth, terminals, latestPr
   latestPreview: AttachmentRow | null;
 }): ThreadSideState {
   const docked = paneWidth === null || paneWidth >= SIDE_DOCK_MIN;
+  const [chosen, setChosen] = useState(() => paneStorage.loadSideWidth());
+  // 참조가 바뀌면 `PaneResizer` 가 끌기를 끝낸 것으로 본다 — 고정해 둔다.
+  const setWidth = useCallback((next: number) => { setChosen(next); paneStorage.saveSideWidth(next); }, []);
+  // 저장한 폭이 지금 자리보다 넓으면 서는 폭은 줄어든다. 끌기의 원점도 이 값이어야 선이 손을 바로 따라온다.
+  const width = paneWidth === null ? chosen : Math.min(chosen, Math.max(MIN_SIDE_WIDTH, paneWidth - MIN_THREAD_WIDTH));
   const plan = useThreadPlanPanel(rootId, progress, docked);
   const terminal = useWindowTerminal();
   const preview = useWindowPreview();
@@ -64,6 +73,8 @@ export function useThreadSide({ rootId, progress, paneWidth, terminals, latestPr
   const usable = terminals.filter((x) => !x.blocked);
   return {
     docked,
+    width,
+    setWidth,
     active,
     plan,
     togglePlan: () => { if (active === 'plan') plan.close(); else plan.open(); },
@@ -172,10 +183,20 @@ export function ThreadSide({ side }: { side: ThreadSideState }) {
       aria-label={t('thread.side.label')}
       hidden={active === null}
       // 덮을 때도 z 를 주지 않는다 — 쌓임 칸이 생기면 미리보기의 ⤢(창 전체)가 이 칸 안에 갇힌다. 뒤의 대화는 부모가 감춘다.
-      className={active === null ? 'hidden' : `flex min-h-0 flex-col bg-surface-raised ${docked ? 'shrink-0 border-l border-border' : 'absolute inset-0'}`}
+      className={active === null ? 'hidden' : `flex min-h-0 flex-col bg-surface-raised ${docked ? 'relative shrink-0 border-l border-border' : 'absolute inset-0'}`}
       // 칸 자체가 받는 포커스에는 테두리를 그리지 않는다 — 마우스로 열어도 화면 전체에 선이 선다. 안의 버튼은 그대로 그린다.
-      style={{ outline: 'none', ...(docked ? { width: SIDE_WIDTH } : {}) }}
+      style={{ outline: 'none', ...(docked ? { width: side.width, maxWidth: paneMaxWidth(MIN_SIDE_WIDTH, MIN_THREAD_WIDTH) } : {}) }}
     >
+      {docked && active !== null && (
+        <PaneResizer
+          label={t('thread.side.resize')}
+          width={side.width}
+          min={MIN_SIDE_WIDTH}
+          max={MAX_SIDE_WIDTH}
+          minRoomLeft={MIN_THREAD_WIDTH}
+          onWidth={side.setWidth}
+        />
+      )}
       <div className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border pl-3 pr-3.5">
         <div role="tablist" aria-label={t('thread.side.label')} className="flex shrink-0 rounded-row bg-surface-sunken p-0.5 text-sub">
           {TABS.map(({ tab, label, none }) => (
