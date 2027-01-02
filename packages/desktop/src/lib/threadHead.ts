@@ -36,7 +36,8 @@ export function headChip(input: {
     return elsewhere ?? done;
   }
   if (state === null) return null;
-  if ((state === 'done' || state === 'stopped') && unsure) return 'unknown';
+  // 끊긴 동안에도 조금 전에 읽은 다른 스레드의 일은 말한다 — 머리 글의 칩과 같은 말이다.
+  if ((state === 'done' || state === 'stopped') && unsure) return elsewhere ?? 'unknown';
   if (state === 'done') return done;
   return state === 'running' ? 'working' : state;
 }

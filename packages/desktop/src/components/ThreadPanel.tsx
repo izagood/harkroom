@@ -63,6 +63,7 @@ import { stampLabel } from '../lib/day';
 import { isIdle, threadProgress, type ThreadTurn } from '../lib/threadProgress';
 import { useThreadRead, useThreadTurns } from '../lib/threadTurns';
 import { threadTitle, useAgentWakes } from '../lib/agentTurns';
+import { THREAD_ELSEWHERE_GAP_MS, useElsewhereRead } from '../lib/elsewhereRead';
 import { ELSEWHERE_FACT, ElsewhereStatesContext } from '../lib/elsewhereStates';
 import { elsewhereState as stateOfElsewhere, readElsewhereWork } from '../lib/elsewhereWork';
 import { flattenWork, threadWorkItems, type WorkRow } from '../lib/threadWork';
@@ -271,13 +272,12 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     async (root: string): Promise<WorkRow[]> => flattenWork(await getCommunityController(communityId).api.threadWork(root)),
     [communityId],
   );
-  // 이 스레드에서 시작해 다른 스레드에서 도는 일. 바뀌었다는 신호가 없어 느린 폴로 맞춘다. 꺼진 서버(404)는 다시 묻지 않는다.
+  // 이 스레드에서 시작해 다른 스레드에서 도는 일. 신호와 느린 폴로 맞추고, 잠깐 못 읽거나 끊기면 앞 것을 둔다. 꺼진 서버(404)는 다시 묻지 않는다.
   const askElsewhere = useCallback(
     async (root: string) => readElsewhereWork(await getCommunityController(communityId).api.threadElsewhere(root)),
     [communityId],
   );
-  const elsewhereRead = useThreadRead(canAsk ? askElsewhere : null, threadRootId ?? '');
-  const elsewhere = elsewhereRead.kind === 'known' ? elsewhereRead.value : null;
+  const elsewhere = useElsewhereRead(canAsk ? askElsewhere : null, `${communityId}/${threadRootId}`, threadRootId ?? '', THREAD_ELSEWHERE_GAP_MS);
   const elsewhereState = elsewhere === null ? null : stateOfElsewhere(elsewhere);
   // 머리 글의 상태 칩도 머리와 같은 말을 한다.
   const elsewhereStates = useMemo(() => (threadRootId && elsewhereState ? { [threadRootId]: elsewhereState } : {}), [threadRootId, elsewhereState]);

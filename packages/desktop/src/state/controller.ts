@@ -35,6 +35,7 @@ import { communityLabel, getActiveController, getActiveStore, useCommunityRegist
 import { usePrefsStore } from './prefsStore';
 import { detectLocale, isLocale, translator, type MessageKey, type Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
+import { notifyElsewhereChanged } from '../lib/elsewhereRead';
 import { notifyThreadTurnsChanged } from '../lib/threadTurns';
 import { keepUiState, readUiCheckEvent } from '../lib/uiChecklist';
 import { noteThreadRoot, notifyVisibleTurnsChanged, refreshThreadRoots } from '../lib/agentTurns';
@@ -1377,6 +1378,12 @@ export class Controller {
         // R1 — 값 없는 신호다. 그 스레드를 보고 있는 띠(`useThreadTurns`)와 돌고 있는 일의 수(`useWorkingAgents`)가 다시 읽는다.
         notifyThreadTurnsChanged(e.rootId);
         notifyVisibleTurnsChanged(this);
+        // 여기서 돌던 턴이 일을 맡기고 끝났을 수 있다.
+        notifyElsewhereChanged(e.rootId);
+        break;
+      case 'thread.progress.changed':
+        // 이 스레드가 맡긴 일의 턴이 다른 스레드에서 시작했거나 끝났다. 값 없는 신호다 — 그 스레드와 그 채널의 목록이 다시 읽는다.
+        notifyElsewhereChanged(e.rootId, e.channelId);
         break;
       case 'thread.agent_model.changed':
         this.applyThreadAgentModel(e.threadRootId, e.agentId, e.row);
