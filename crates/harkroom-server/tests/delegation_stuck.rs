@@ -384,7 +384,7 @@ impl T {
         let mut doc = format!(
             r#"{{"goal":"g","steps":[{{"id":"s2","state":"active"}},{{"id":"s1",{step}}}]}}"#
         );
-        for m in [-90, -5, 60] {
+        for m in [-90, -45, -5, 60] {
             let at: String = sqlx::query_scalar("select to_char((now() + make_interval(mins => $1)) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')")
                 .bind(m)
                 .fetch_one(&self.pool)
@@ -448,6 +448,26 @@ async fn failed_work_is_over_when_someone_else_took_it() {
     assert_eq!(t.state(&d).await, "blocked.agent", "다른 단계");
     t.on_step(&n, "s1").await;
     assert_eq!(t.state(&d).await, "");
+
+    // 다시 넘긴 기록은 없지만 실패한 뒤에 그 단계가 끝났다. 실패하기 전에 적힌 끝과 다른 단계의 끝은 근거가 아니다.
+    let (root, d, _) = t.failed_call().await;
+    t.on_step(&d, "s1").await;
+    for (step, want) in [
+        (r#""state":"active""#, "blocked.agent"),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-45m>"}"#,
+            "blocked.agent",
+        ),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-5m>"}"#,
+            "waiting.held",
+        ),
+    ] {
+        t.plan(&root, step).await;
+        assert_eq!(t.state(&d).await, want, "{step}");
+    }
+    t.on_step(&d, "s2").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
 }
 
 /// 관계없는 글·보고·다른 일의 끝으로는 풀리지 않는다.
