@@ -1,8 +1,8 @@
-//! 소유자 아닌 사람이 시킨 턴의 API 키 줄을 모델 중계로만 보내거나(`on`) 아예 내주지 않기(`refuse`) — 스위치 `HARKROOM_RELAY_OTHERS`
+//! API 키 줄을 모델 중계로만 보내거나(`on` 은 소유자 아닌 사람이 시킨 턴, `all` 은 모든 턴) 소유자 아닌 사람이 시킨 턴에는 아예 내주지 않기(`refuse`) — 스위치 `HARKROOM_RELAY_OTHERS`
 //! ([`super::switches::RELAY_OTHERS`], 기본 꺼짐).
 //!
 //! 턴 답(`POST /agent/exec-combo/credential`)은 API 키 연결로 뜬 턴이 값을 받기 전에 늘 지나는 길이다. `off` 가 아니면 여기서 임대의
-//! 시킨 사람을 본다. 소유자가 시킨 턴이면 두 값 모두 아무것도 달라지지 않는다.
+//! 시킨 사람을 본다. 소유자가 시킨 턴이면 `on`·`refuse` 는 아무것도 달라지지 않는다.
 //!
 //! `on` — 그 밖(시킨 사람을 모르는 턴 포함)의 턴:
 //!
@@ -10,6 +10,9 @@
 //!   물음에 [`READY_FIELD`] 가 없는 오퍼레이터는 그렇게 못 하므로 자격을 고르기 전에 [`CODE`] 로 거절한다.
 //! - 고른 줄이 로컬이면 [`DEVICE_KEY_CODE`] 로 거절한다([`device_key_refused`]) — 기기 로컬 설정의 키는 소유자가
 //!   시킨 턴만 쓴다. 풀·서버 키 줄의 답은 그대로다.
+//!
+//! `all` — 그 밖의 턴은 `on` 과 같다. 소유자가 시킨 턴도 답에 [`ASK_FIELD`] 를 싣고 따르지 못하는 오퍼레이터는 [`CODE`] 로 거절한다.
+//! 소유자가 시킨 턴의 로컬 줄은 거절하지 않는다 — 오퍼레이터가 기기 로컬 설정의 키도 임시 열쇠로 바꾼다.
 //!
 //! `refuse` — 그 밖의 턴에서 고른 줄이 키(서버 키 줄·기기 로컬 설정의 키)면 [`KEY_CODE`] 로 거절한다. 서버 키 줄은 하루 상한 판정과
 //! 값 사슬에 들어가기 전에 막으므로 다음 키 줄로도 넘어가지 않는다. 풀 줄의 답은 그대로이고 중계 칸은 싣지 않는다.
@@ -32,12 +35,14 @@ pub const DEVICE_KEY_CODE: &str = "device_key_owner_only";
 /// 거절 코드 — 소유자가 시키지 않은 턴에는 이 에이전트의 API 키 줄을 내주지 않는다(스위치 `refuse`).
 pub const KEY_CODE: &str = "key_owner_only";
 
-/// 켜졌을 때 소유자가 시키지 않은 턴의 키 줄을 어떻게 하는가.
+/// 켜졌을 때 키 줄을 어떻게 하는가.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// 중계로만(`on`).
+    /// 소유자가 시키지 않은 턴은 중계로만(`on`).
     Relay,
-    /// 내주지 않는다(`refuse`).
+    /// 모든 턴을 중계로만(`all`).
+    All,
+    /// 소유자가 시키지 않은 턴에는 내주지 않는다(`refuse`).
     Refuse,
 }
 
@@ -45,6 +50,7 @@ pub enum Mode {
 pub fn parse_mode(raw: &str) -> Option<Mode> {
     match raw {
         "on" => Some(Mode::Relay),
+        "all" => Some(Mode::All),
         "refuse" => Some(Mode::Refuse),
         _ => None,
     }
@@ -58,13 +64,13 @@ pub fn mode(agent: &str) -> Option<Mode> {
     ))
 }
 
-/// 누가 시킨 턴인가 — 키 줄을 내주는 길([`super::agent_combo_credential::turn_credential_for`])이 받는다.
+/// 이 턴의 키를 어떻게 내주는가 — 키 줄을 내주는 길([`super::agent_combo_credential::turn_credential_for`])이 받는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asker {
-    /// 소유자가 시켰다(또는 스위치가 꺼져 있어 보지 않았다).
+    /// 소유자가 시켰다(또는 스위치가 꺼져 있어 보지 않았다) — 그대로 내준다.
     Owner,
-    /// 소유자가 시키지 않았다 — 키는 중계로만 쓴다.
-    Others,
+    /// 키는 중계로만 쓴다 — 소유자가 시키지 않았거나 모든 턴을 중계로 보낸다.
+    Relayed,
     /// 소유자가 시키지 않았다 — 키 줄을 내주지 않는다.
     OthersNoKey,
 }
@@ -76,6 +82,8 @@ pub enum Gate {
     Plain,
     /// 중계로만 — 답에 시킨 사람을 싣는다(모르면 `None`).
     Ask(Option<String>),
+    /// 소유자가 시킨 턴도 중계로만 — 로컬 줄을 거절하지 않는 것만 [`Gate::Ask`] 와 다르다.
+    AskOwner(String),
     /// 이 오퍼레이터에게는 자격을 주지 않는다.
     Refuse,
     /// 키 줄을 내주지 않는다 — 풀 줄의 답은 그대로다.
@@ -86,7 +94,7 @@ impl Gate {
     pub fn asker(&self) -> Asker {
         match self {
             Gate::Plain => Asker::Owner,
-            Gate::Ask(_) | Gate::Refuse => Asker::Others,
+            Gate::Ask(_) | Gate::AskOwner(_) | Gate::Refuse => Asker::Relayed,
             Gate::NoKey => Asker::OthersNoKey,
         }
     }
@@ -95,7 +103,11 @@ impl Gate {
 /// 판정(순수).
 pub fn judge(mode: Mode, principal: Option<&str>, owner: Option<&str>, ready: bool) -> Gate {
     match principal {
-        Some(p) if Some(p) == owner => Gate::Plain,
+        Some(p) if Some(p) == owner => match (mode, ready) {
+            (Mode::All, true) => Gate::AskOwner(p.to_owned()),
+            (Mode::All, false) => Gate::Refuse,
+            (Mode::Relay | Mode::Refuse, _) => Gate::Plain,
+        },
         _ if mode == Mode::Refuse => Gate::NoKey,
         _ if !ready => Gate::Refuse,
         p => Gate::Ask(p.map(str::to_owned)),
@@ -139,10 +151,12 @@ pub async fn gate(
 
 /// 자격 답(객체 글) 맨 앞에 [`ASK_FIELD`] 를 끼운다. 청하지 않으면 그대로다.
 pub fn mark(gate: &Gate, body: String) -> String {
-    let Gate::Ask(who) = gate else { return body };
-    let who = who
-        .as_ref()
-        .map_or(Value::Null, |w| Value::String(w.clone()));
+    let who = match gate {
+        Gate::Ask(who) => who.as_ref(),
+        Gate::AskOwner(who) => Some(who),
+        Gate::Plain | Gate::Refuse | Gate::NoKey => return body,
+    };
+    let who = who.map_or(Value::Null, |w| Value::String(w.clone()));
     format!("{{\"{ASK_FIELD}\":{{\"who\":{who}}},{}", &body[1..])
 }
 
@@ -180,6 +194,27 @@ mod tests {
     }
 
     #[test]
+    fn all_sends_every_turn_through_the_relay() {
+        let own = judge(Mode::All, Some("a"), Some("a"), true);
+        assert_eq!(own, Gate::AskOwner("a".into()));
+        assert_eq!(own.asker(), Asker::Relayed);
+        assert_eq!(judge(Mode::All, Some("a"), Some("a"), false), Gate::Refuse);
+        // 소유자가 시키지 않은 턴은 `on` 과 같다.
+        for ready in [true, false] {
+            for (p, o) in [
+                (Some("b"), Some("a")),
+                (None, Some("a")),
+                (None, None),
+                (Some("b"), None),
+            ] {
+                let all = judge(Mode::All, p, o, ready);
+                assert_eq!(all, judge(Mode::Relay, p, o, ready));
+                assert_ne!(all, Gate::Plain);
+            }
+        }
+    }
+
+    #[test]
     fn only_a_local_line_is_refused_and_only_for_others() {
         let local = [
             Chosen::Local { id: None },
@@ -203,6 +238,7 @@ mod tests {
         }
         for c in &local {
             assert_eq!(device_key_refused(&Gate::Plain, c), None);
+            assert_eq!(device_key_refused(&Gate::AskOwner("a".into()), c), None);
         }
     }
 
@@ -218,7 +254,8 @@ mod tests {
             [
                 ("off", None),
                 ("refuse", Some(Mode::Refuse)),
-                ("on", Some(Mode::Relay))
+                ("on", Some(Mode::Relay)),
+                ("all", Some(Mode::All))
             ]
         );
     }
@@ -234,8 +271,12 @@ mod tests {
             r#"{"relay":{"who":null},"comboId":null,"kind":"none"}"#
         );
         assert_eq!(
-            mark(&Gate::Ask(Some("b".into())), body),
+            mark(&Gate::Ask(Some("b".into())), body.clone()),
             r#"{"relay":{"who":"b"},"comboId":null,"kind":"none"}"#
+        );
+        assert_eq!(
+            mark(&Gate::AskOwner("a".into()), body),
+            r#"{"relay":{"who":"a"},"comboId":null,"kind":"none"}"#
         );
     }
 }

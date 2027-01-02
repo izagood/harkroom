@@ -564,11 +564,11 @@ pub const OWNER_MEMORY: Switch = Switch {
 };
 
 /// `on` 이면 소유자 아닌 사람이 시킨 턴(시킨 사람을 모르는 턴 포함)의 API 키 줄은 오퍼레이터의 모델 중계로만 간다(`relay_others`).
-/// `refuse` 이면 그런 턴에는 키 줄을 내주지 않는다(구독 줄은 그대로다).
-/// 두 값 모두 그 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
+/// `all` 이면 소유자가 시킨 턴까지 모든 턴의 API 키 줄이 중계로만 간다. `refuse` 이면 소유자가 시키지 않은 턴에 키 줄을 내주지 않는다(구독 줄은 그대로다).
+/// 세 값 모두 그 턴이 실패할 수 있으므로 등급은 카드다. 주체는 에이전트다.
 pub const RELAY_OTHERS: Switch = Switch {
     key: "HARKROOM_RELAY_OTHERS",
-    values: &["off", "refuse", "on"],
+    values: &["off", "refuse", "on", "all"],
     default: "off",
     grade: Grade::Card,
 };
@@ -1396,6 +1396,7 @@ mod tests {
             key: "HARKROOM_TEST_NARROW",
             needs: &[("HARKROOM_PRINCIPAL_ASK", &["on"])],
             strength: &["off", "on"],
+            apart: &[],
             canary: true,
             when_unknown: Some("on"),
         };
@@ -1485,6 +1486,7 @@ mod tests {
                 key: "HARKROOM_TEST_NARROW",
                 needs: &[("HARKROOM_PRINCIPAL_ASK", &["on"])],
                 strength: &["off", "on"],
+                apart: &[],
                 canary: true,
                 when_unknown: Some("off"),
             };

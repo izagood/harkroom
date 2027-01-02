@@ -631,6 +631,7 @@ fn argv_system() -> SystemInputs {
         }),
         secret_create: false,
         lane_model: None,
+        mcp_left_out: Vec::new(),
     }
 }
 

@@ -21,6 +21,10 @@ pub fn install(operator: PathBuf) {
     let _ = OPERATOR.set(operator);
 }
 
+pub(crate) fn operator_path() -> Option<PathBuf> {
+    OPERATOR.get().cloned()
+}
+
 #[cfg(test)]
 thread_local! {
     /// 시험에서 이 스레드의 호출을 이 프로그램으로 보낸다.

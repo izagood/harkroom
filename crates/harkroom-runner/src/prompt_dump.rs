@@ -184,6 +184,7 @@ pub fn dump(b: &DumpBundle, harness: AgentHarness) -> Dumped {
         api: None,
         secret_create: false,
         lane_model: None,
+        mcp_left_out: &[],
         read_only: b.read_only,
     });
     let harness_input = prefix_system_prompt(harness, &system, &turn);

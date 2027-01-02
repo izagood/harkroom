@@ -330,7 +330,7 @@ pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), LaneFileError>
     write_private(path, body).map_err(io_err(path))
 }
 
-fn read_json(path: &Path) -> Result<Value, LaneFileError> {
+pub(crate) fn read_json(path: &Path) -> Result<Value, LaneFileError> {
     let text = fs::read_to_string(path).map_err(|e| LaneFileError::Unreadable {
         path: path.to_path_buf(),
         detail: e.to_string(),
@@ -341,7 +341,7 @@ fn read_json(path: &Path) -> Result<Value, LaneFileError> {
     })
 }
 
-fn to_json(v: &Value) -> String {
+pub(crate) fn to_json(v: &Value) -> String {
     serde_json::to_string(v).expect("JSON 값 직렬화는 실패하지 않는다")
 }
 
@@ -469,11 +469,11 @@ pub fn write_turn_mcp_config(
     );
     harkroom.insert("env".into(), Value::Object(bridge_env));
     let mut out = with_harkroom_in_place(doc, harkroom);
-    if let (Some(m), Some(servers)) = (
-        server_mcp,
-        out.get_mut("mcpServers").and_then(Value::as_object_mut),
-    ) {
-        m.apply(servers);
+    if let Some(servers) = out.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        if let Some(m) = server_mcp {
+            m.apply(servers);
+        }
+        crate::mcp_away::apply(servers);
     }
     let dir = state_dir.join(TURN_MCP_DIR);
     mkdir_private(&dir)?;

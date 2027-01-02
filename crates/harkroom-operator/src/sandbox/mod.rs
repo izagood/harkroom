@@ -19,11 +19,14 @@
 //! | `git.rs` | 에이전트가 쓰는 저장소를 읽는 git. 네트워크 없이, 읽기로만 |
 //! | `git_remove.rs` | 그 저장소의 worktree 와 브랜치를 지우는 git. 지울 것에만 쓴다 |
 //! | `limits.rs` | 상자 하나와 상자 전체가 쓰는 메모리·작업 수의 상한(systemd scope) |
+//! | `gate.rs` | 문지기. 목적지마다 판정을 물어 네트워크를 열고, 보낸 양을 센다 |
+//! | `inlet.rs` | 문지기가 듣는 소켓을 상자의 네트워크 안에 연다 |
+//! | `routes.rs` | 이름을 푼 주소 가운데 이어도 되는 것을 고른다 |
 //! | `filter.rs` | 시스템 콜 거르기(유닉스 소켓, 커널 열쇠 묶음 등) |
 //!
 //! ## 지키는 것
 //! - 도우미가 없거나 상자가 안 뜨면 명령은 **실패**한다. 상자 없이 대신 돌리지 않는다.
-//! - 상자에 보이는 것은 적은 것뿐이다. 홈은 통째로 안 보이고, 네트워크는 없다.
+//! - 상자에 보이는 것은 적은 것뿐이다. 홈은 통째로 안 보이고, 네트워크는 없다. 러너가 켠 턴에서만 문지기 하나로 나간다.
 //! - 상한을 걸지 못하는 기기에서는 상자를 띄우지 않는다.
 //! - 셸이 정할 수 있는 것은 표 번호 하나뿐이다. 폴더·도구·환경은 도우미를 띄운 쪽이 정한다.
 
@@ -34,17 +37,23 @@ pub mod client;
 #[cfg(target_os = "linux")]
 mod filter;
 #[cfg(target_os = "linux")]
+mod gate;
+#[cfg(target_os = "linux")]
 pub mod git;
 #[cfg(target_os = "linux")]
 mod guard;
 #[cfg(target_os = "linux")]
 pub mod helper;
 #[cfg(target_os = "linux")]
+mod inlet;
+#[cfg(target_os = "linux")]
 pub mod limits;
 #[cfg(target_os = "linux")]
 mod place;
 #[cfg(target_os = "linux")]
 pub mod plan;
+#[cfg(target_os = "linux")]
+mod routes;
 #[cfg(target_os = "linux")]
 pub mod run;
 
@@ -57,6 +66,8 @@ pub fn home_and_books() -> Option<crate::turn_mix::Homes> {
     Some(crate::turn_mix::Homes { home, books, sure })
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod gate_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod git_remove_tests;
 #[cfg(all(test, target_os = "linux"))]

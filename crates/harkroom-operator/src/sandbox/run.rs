@@ -3,6 +3,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
+use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -13,7 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::filter;
+use super::gate::{self, Gate};
 use super::guard::{self, Guard, GuardError, Pin};
+use super::inlet;
 use super::limits::{self, Meter, Over};
 use super::place::Place;
 use super::plan::{HOME, Plan, PlanError};
@@ -37,6 +40,8 @@ pub enum BoxError {
     NotStarted,
     /// 이 기기에서 메모리와 작업 수의 상한을 걸 수 없다.
     NoLimits,
+    /// 상자 안에 문지기의 자리를 열지 못했다.
+    NoGate,
     /// 상한을 넘어 끝냈다.
     Over(Over),
     Io(io::Error),
@@ -52,9 +57,11 @@ impl BoxError {
             Self::Unpinnable(_) => "protected_name_not_plain",
             Self::NotStarted => "box_not_started",
             Self::NoLimits => "no_limits",
+            Self::NoGate => "no_gate",
             Self::Over(Over::Memory) => "over_memory",
             Self::Over(Over::Tasks) => "over_tasks",
             Self::Over(Over::Machine) => "machine_memory",
+            Self::Over(Over::Sent) => "over_sent",
             Self::Io(_) => "box_io",
         }
     }
@@ -102,6 +109,7 @@ pub struct Running {
     said: Vec<u8>,
     guard: Option<Guard>,
     meter: Option<Meter>,
+    gate: Option<Gate>,
     /// 놓으면 [`LAUNCH`] 의 지킴이가 끝나고 scope 가 사라진다.
     hold: Option<io::PipeWriter>,
 }
@@ -220,6 +228,8 @@ fn begin(
         let (g, p, h) = guard::prepare(place, release)?;
         (Some(g), p, h)
     };
+    // 하크룸이 스스로 띄우는 명령에는 네트워크를 열지 않는다.
+    let net = plan.net.as_ref().filter(|_| matches!(what, What::Shell(_)));
     let started = launch(plan, cwd, what, &bwrap, seccomp, &pins, &hidden, stdin);
     match started {
         Ok(Started {
@@ -234,6 +244,7 @@ fn begin(
                 said: Vec::new(),
                 guard,
                 meter: None,
+                gate: None,
                 hold: Some(hold),
             };
             if !is_ready(&mut gate) {
@@ -247,6 +258,16 @@ fn begin(
                 r.kill();
                 let _ = r.wait();
                 return Err(BoxError::NoLimits);
+            }
+            if let Some(turn) = net {
+                match r.open_inside() {
+                    Ok(l) => r.gate = Some(Gate::open(l, turn.clone())),
+                    Err(_) => {
+                        r.kill();
+                        let _ = r.wait();
+                        return Err(BoxError::NoGate);
+                    }
+                }
             }
             if gate.write_all(b"go\n").is_err() {
                 r.kill();
@@ -314,6 +335,11 @@ fn launch(
             "[core]\n\texcludesFile = /etc/box-gitignore\n".into(),
         ),
     ];
+    if plan.net.is_some() && matches!(what, What::Shell(_)) {
+        for (k, v) in gate::env() {
+            add(&[&"--setenv", &k, &v]);
+        }
+    }
     let mut keep: Vec<OwnedFd> = Vec::new();
     for (dest, content) in &data {
         let fd = sealed(content.as_bytes())?;
@@ -440,6 +466,16 @@ fn open_fds() -> io::Result<Vec<RawFd>> {
     Ok(all)
 }
 
+fn is_child_of(parent: u32, pid: libc::pid_t) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        // 이름에 괄호와 빈칸이 들 수 있어 마지막 `)` 뒤에서 센다: 상태, 부모.
+        s.rsplit(')')
+            .next()
+            .and_then(|t| t.split_whitespace().nth(1))
+            == Some(&*parent.to_string())
+    })
+}
+
 /// `pid` 가 아직 `parent` 의 자식이면 죽인다. 번호가 다시 쓰였어도 남의 프로세스는 건드리지 않는다.
 fn kill_child_of(parent: u32, pid: libc::pid_t) {
     // SAFETY: 숫자 인자뿐이다.
@@ -449,14 +485,7 @@ fn kill_child_of(parent: u32, pid: libc::pid_t) {
     }
     // SAFETY: 방금 받은 fd 이고 다른 주인이 없다.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-    let mine = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
-        // 이름에 괄호와 빈칸이 들 수 있어 마지막 `)` 뒤에서 센다: 상태, 부모.
-        s.rsplit(')')
-            .next()
-            .and_then(|t| t.split_whitespace().nth(1))
-            == Some(&*parent.to_string())
-    });
-    if mine {
+    if is_child_of(parent, pid) {
         // SAFETY: 살아 있는 fd 이고, 세 번째 인자는 비울 수 있다.
         unsafe {
             libc::syscall(
@@ -478,13 +507,30 @@ impl Running {
 
     /// 상한을 넘었으면 그 까닭.
     pub fn over(&self) -> Option<Over> {
-        self.meter.as_ref().and_then(Meter::over)
+        let sent = self.gate.as_ref().is_some_and(Gate::over);
+        let sent = sent.then_some(Over::Sent);
+        sent.or_else(|| self.meter.as_ref().and_then(Meter::over))
     }
 
     /// 상자를 죽인다. 거두기([`Running::wait`]) 전에만 부른다.
     ///
     /// 막 뜨는 `bwrap` 은 자신만 죽이면 안쪽 프로세스가 살아남을 수 있다. 안쪽의 번호를 받아 함께 죽인다.
     pub fn kill(&mut self) {
+        if let Some(inner) = self.inner() {
+            kill_child_of(self.child.id(), inner);
+        }
+        let _ = self.child.kill();
+    }
+
+    /// 상자의 네트워크 안에 문지기가 들을 자리를 연다. 명령을 시작하기 전에 부른다.
+    fn open_inside(&mut self) -> io::Result<TcpListener> {
+        let inner = self.inner().ok_or(io::ErrorKind::NotFound)?;
+        let parent = self.child.id();
+        inlet::listen(inner, gate::PORT, || is_child_of(parent, inner))
+    }
+
+    /// 상자의 첫 프로세스 번호. `bwrap` 이 말할 때까지 잠깐 기다린다.
+    fn inner(&mut self) -> Option<libc::pid_t> {
         let end = Instant::now() + KILL_WAIT;
         while !self.said.contains(&b'\n') && Instant::now() < end {
             let mut p = libc::pollfd {
@@ -504,13 +550,8 @@ impl Running {
             }
         }
         let first = self.said.split(|b| *b == b'\n').next().unwrap_or_default();
-        if let Some(inner) = serde_json::from_slice::<serde_json::Value>(first)
-            .ok()
-            .and_then(|v| v["child-pid"].as_i64())
-        {
-            kill_child_of(self.child.id(), inner as libc::pid_t);
-        }
-        let _ = self.child.kill();
+        let v: serde_json::Value = serde_json::from_slice(first).ok()?;
+        v["child-pid"].as_i64()?.try_into().ok()
     }
 
     /// 끝난 코드. 상자를 정리한 뒤 돌아온다. 명령이 시작도 못 했으면 [`BoxError::NotStarted`], 상한을 넘었으면 [`BoxError::Over`].
@@ -520,7 +561,7 @@ impl Running {
         let _ = self.status.read_to_end(&mut self.said);
         let text = String::from_utf8_lossy(&self.said).into_owned();
         let over = self.over();
-        drop(self.hold.take());
+        drop((self.hold.take(), self.gate.take()));
         if let Some(g) = self.guard.take() {
             g.finish()?;
         }
