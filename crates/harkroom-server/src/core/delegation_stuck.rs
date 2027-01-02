@@ -12,7 +12,7 @@
 //! - 사람 앞 카드가 열려 있으면 기다림이고 새 자리를 열지 않는다. 이미 열린 자리의 시계는 그대로 간다.
 //! - 목적 루프가 스스로 건 예약(`meta.wake.loop`)과 한도 대기(`quotaWait`)는 기다릴 근거로 보지 않는다 — 둘 다 담당이 멈춘 것이다.
 //! - 배포와 앱 릴리스는 보지 않는다. 실패는 로그 한 줄(오류 종류만)로 삼킨다.
-use super::pr_watch_status::{Status, mergeable};
+use super::pr_watch_status::Status;
 use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,12 +154,14 @@ const OPEN_SQL: &str = "with again as ( \
 /// 자리를 닫는다 — `$1` 자리, `$2` 풀린 길.
 const CLEAR_SQL: &str = "update delegation_block set cleared_at = now(), cleared_how = $2 where place = $1 and cleared_at is null";
 
-/// 앞에 본 큐 값을 돌려주며 지금 값을 적는다. 충돌 값은 모르면(계산 중) 앞 값을 둔다.
-const LOOK_SQL: &str = "with was as (select in_queue from pr_look where scope = $1 and number = $2) \
+/// 지금 값을 적고 (앞에 본 큐 값, 체크 값을 미뤘나)를 돌려준다. 충돌 값은 모르면(계산 중) 앞 값을 둔다. `$6` 이 참이면(머지 상태를 몰라 체크
+/// 실패가 막힘인지 모른다) 체크도 앞 값을 둔다 — 머지 상태를 한 번도 못 본 PR 은 기다려도 알 수 없으니 그대로 적는다.
+const LOOK_SQL: &str = "with was as (select in_queue, merge_state from pr_look where scope = $1 and number = $2) \
      insert into pr_look (scope, number, checks, merge_state, in_queue) values ($1, $2, $3, $4, $5) \
-     on conflict (scope, number) do update set checks = excluded.checks, seen_at = now(), \
+     on conflict (scope, number) do update set seen_at = now(), \
+        checks = case when $6 and pr_look.merge_state is not null then pr_look.checks else excluded.checks end, \
         merge_state = coalesce(excluded.merge_state, pr_look.merge_state), in_queue = coalesce(excluded.in_queue, pr_look.in_queue) \
-     returning (select in_queue from was)";
+     returning (select in_queue from was), $6 and coalesce((select merge_state is not null from was), false)";
 
 /// 새 자리를 열 수 있는 PR 의 주인 위임. 사람 앞 카드가 열려 있으면 없다.
 const OPENER_SQL: &str = concat!(
@@ -283,9 +285,15 @@ fn place_of(scope: &str, number: i32, stage: &str) -> String {
     format!("pr:{repo}#{number}:{stage}")
 }
 
-/// 체크의 지금 값. GitHub 이 머지할 수 있다고 하면 통과다.
+/// 체크의 지금 값. 실패한 체크가 있어도 필수 체크가 모두 통과했으면 통과다. `UNSTABLE` 만으로는 통과가 아니다 — 필수 체크를 정하지 않은
+/// 저장소에서는 어느 체크가 실패해도 `UNSTABLE` 이다.
 fn checks_now(s: &Status) -> &'static str {
-    if s.merge_state.as_deref().is_some_and(mergeable) {
+    let fine = match s.merge_state.as_deref() {
+        Some("CLEAN" | "HAS_HOOKS") => true,
+        Some("UNSTABLE") => s.required_passed == Some(true),
+        _ => false,
+    };
+    if fine {
         "passed"
     } else {
         super::pr_watch_status::checks_state(s)
@@ -337,18 +345,21 @@ async fn seen_in(pool: &PgPool, scope: &str, number: i32, s: &Status) -> sqlx::R
         return ended(pool, scope, number, s.state == "MERGED").await;
     }
     let checks = checks_now(s);
-    let was_queued: Option<bool> = sqlx::query_scalar(LOOK_SQL)
+    // main 이 움직이면 GitHub 은 머지 상태를 잠시 `UNKNOWN` 으로 준다. 그때의 실패는 필수 체크의 것인지 몰라 다음 읽기로 미룬다.
+    let unsure = checks == "failed" && s.merge_state.is_none();
+    let (was_queued, held): (Option<bool>, bool) = sqlx::query_as(LOOK_SQL)
         .bind(scope)
         .bind(number)
         .bind(checks)
         .bind(s.merge_state.as_deref())
         .bind(s.in_queue)
+        .bind(unsure)
         .fetch_one(pool)
         .await?;
     // (단계, 막혔나, 됐나) — 둘 다 아니면 시계를 건드리지 않는다.
     let queued = s.in_queue == Some(true);
     let found = [
-        ("checks", checks == "failed", checks == "passed"),
+        ("checks", checks == "failed" && !held, checks == "passed"),
         (
             "conflict",
             s.merge_state.as_deref() == Some("DIRTY"),
@@ -798,7 +809,13 @@ mod tests {
         assert_eq!(checks_now(&status(None, &[("a", "CANCELLED")])), "failed");
         let optional = [("a", "SUCCESS"), ("b", "FAILURE")];
         assert_eq!(checks_now(&status(Some("BLOCKED"), &optional)), "failed");
-        assert_eq!(checks_now(&status(Some("UNSTABLE"), &optional)), "passed");
+        assert_eq!(checks_now(&status(Some("UNSTABLE"), &optional)), "failed");
+        let mut required = status(Some("UNSTABLE"), &optional);
+        required.required_passed = Some(true);
+        assert_eq!(checks_now(&required), "passed");
+        required.required_passed = Some(false);
+        assert_eq!(checks_now(&required), "failed");
+        assert_eq!(checks_now(&status(Some("CLEAN"), &optional)), "passed");
         assert_eq!(checks_now(&status(None, &[])), "unknown");
     }
 

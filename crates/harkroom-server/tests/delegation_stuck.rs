@@ -260,6 +260,78 @@ async fn only_success_stops_the_clock_of_a_failed_check() {
     assert_eq!(t.state(&d).await, "", "끝난 일은 더 보지 않는다");
 }
 
+/// 필수 체크를 정하지 않은 저장소에서 체크 하나가 취소된 채 main 이 여러 번 움직인다 — 머지 상태가 `UNSTABLE` 과 모름(계산 중)을 오가도
+/// 막힘은 하나다. 다시 돌려 통과하면 풀리고, 그 뒤의 실패와 새 커밋의 실패는 새 막힘이다.
+#[tokio::test]
+async fn one_failed_check_stays_one_block_while_the_base_moves() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d) = t.call().await;
+    t.turn(&root, &d, Some(("feat/x", 'a'))).await;
+    let with = |head: char, check: &str, merge: Option<&str>, required: Option<bool>| Status {
+        merge_state: merge.map(str::to_owned),
+        required_passed: required,
+        ..status("OPEN", head, check)
+    };
+    for _ in 0..3 {
+        t.see(with('a', "CANCELLED", Some("UNSTABLE"), Some(false)))
+            .await;
+        t.pass(31).await;
+        t.see(with('a', "CANCELLED", None, None)).await;
+        t.pass(10).await;
+        // 칸을 보내지 않는 옛 오퍼레이터의 읽기가 섞여도 같다.
+        t.see(with('a', "CANCELLED", Some("UNSTABLE"), None)).await;
+    }
+    assert_eq!(t.blocks().await, vec![block("checks", 123, None)]);
+    assert_eq!(t.cards().await, vec![("checks".into(), 1)]);
+    t.see(with('a', "IN_PROGRESS", Some("UNSTABLE"), Some(false)))
+        .await;
+    assert_eq!(t.blocks().await, vec![block("checks", 123, None)]);
+    t.see(with('a', "SUCCESS", Some("CLEAN"), None)).await;
+    let first = block("checks", 123, Some("passed"));
+    assert_eq!(t.blocks().await, vec![first.clone()]);
+
+    t.pass(31).await;
+    t.see(with('a', "FAILURE", Some("UNSTABLE"), Some(false)))
+        .await;
+    t.pass(5).await;
+    t.see(with('a', "SUCCESS", Some("CLEAN"), None)).await;
+    let second = block("checks", 5, Some("passed"));
+    assert_eq!(t.blocks().await, vec![first.clone(), second.clone()]);
+
+    t.pass(31).await;
+    t.turn(&root, &d, Some(("feat/x", 'b'))).await;
+    t.see(with('b', "FAILURE", None, None)).await;
+    assert_eq!(t.blocks().await.len(), 2, "머지 상태를 알 때까지 미룬다");
+    t.see(with('b', "FAILURE", Some("UNSTABLE"), Some(false)))
+        .await;
+    assert_eq!(
+        t.blocks().await,
+        vec![first, second, block("checks", 0, None)]
+    );
+}
+
+/// 필수가 아닌 체크만 실패한 PR 은 막힌 것이 아니다. 머지 상태를 모르는 읽기가 끼어도 막힘을 열지 않는다.
+#[tokio::test]
+async fn an_optional_failure_is_not_a_block_while_the_base_moves() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d) = t.call().await;
+    t.turn(&root, &d, Some(("feat/x", 'a'))).await;
+    let with = |merge: Option<&str>, required: Option<bool>| Status {
+        merge_state: merge.map(str::to_owned),
+        required_passed: required,
+        ..status("OPEN", 'a', "FAILURE")
+    };
+    t.see(with(Some("UNSTABLE"), Some(true))).await;
+    t.see(with(None, None)).await;
+    assert_eq!(t.blocks().await, vec![]);
+    let look = "select checks from pr_look where scope = 'repo:o/r'";
+    assert_eq!(t.one(look, &[]).await, "passed");
+    t.see(with(Some("BLOCKED"), None)).await;
+    assert_eq!(t.blocks().await, vec![block("checks", 0, None)]);
+    t.see(with(None, None)).await;
+    assert_eq!(t.blocks().await, vec![block("checks", 0, None)]);
+}
+
 /// 실패 없이 40분 도는 CI 는 막힘이 아니라 오래 걸림이다. 충돌과 큐는 따로 잰다.
 #[tokio::test]
 async fn a_long_run_without_failure_is_not_a_block() {

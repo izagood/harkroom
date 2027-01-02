@@ -344,8 +344,10 @@ impl PrWatchPoller {
                 return;
             }
         };
-        let (pr, queue) = match self.pr.gate.inspect(repo, number, &env, None, false) {
-            PrInspection::Ok { pr, queue, .. } => (pr, queue),
+        let (pr, queue, verdict) = match self.pr.gate.inspect(repo, number, &env, None, false) {
+            PrInspection::Ok {
+                pr, queue, verdict, ..
+            } => (pr, queue, verdict),
             PrInspection::ViewFailed(_) => {
                 (self.log)(&format!("pr.watch: {repo}#{number} gh pr view 실패"));
                 return;
@@ -358,6 +360,12 @@ impl PrWatchPoller {
         // 머지 상태 — 필수 체크가 다 통과한 때·충돌이 난 때를 서버가 이것으로 안다. 모르는 값은 서버가 버린다.
         if let Some(m) = picked["mergeStateStatus"].as_str() {
             body["mergeState"] = json!(m);
+            // `UNSTABLE` 만으로는 필수 체크가 통과했는지 모른다 — 필수 체크를 읽어 본 머지 관문의 답을 같이 싣는다.
+            if m == "UNSTABLE"
+                && let Some(v) = &verdict
+            {
+                body["requiredPassed"] = json!(v.why.is_none());
+            }
         }
         // 큐 칸 — 큐 정보를 읽었을 때만 싣는다(열린 PR 에서만 읽힌다. 못 읽으면 칸이 없고 서버는 큐 판정을 하지 않는다).
         // 큐를 쓰는 브랜치인데 큐 밖이면 마지막으로 빠진 까닭도 읽어 싣는다 — 빠졌다고 판정하고 줄을 세우는 것은 서버다.
@@ -534,6 +542,17 @@ mod tests {
         view_fails: bool,
         queue: Option<(bool, bool, Option<&'static str>)>,
     ) -> T {
+        setup_with(due, view_fails, queue, "CLEAN", None)
+    }
+
+    /// `merge`: GitHub 의 머지 상태. `required`: 실패한 체크 하나 말고 통과한 필수 체크가 있나 — None 이면 필수 체크를 못 읽는다.
+    fn setup_with(
+        due: Value,
+        view_fails: bool,
+        queue: Option<(bool, bool, Option<&'static str>)>,
+        merge: &'static str,
+        required: Option<bool>,
+    ) -> T {
         let execs: Seen = Arc::default();
         let logs: Seen = Arc::default();
         let forwards: Forwards = Arc::default();
@@ -544,13 +563,28 @@ mod tests {
                 (Some("pr"), Some("view")) => res(
                     0,
                     &json!({"state": "OPEN", "isDraft": false, "headRefOid": SHA, "baseRefName": "main",
-                        "mergeStateStatus": "CLEAN",
+                        "mergeStateStatus": merge,
                         "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]})
                     .to_string(),
                     "",
                 ),
                 (Some("api"), Some("graphql")) => {
                     let joined = args.join(" ");
+                    if let Some(required) = required
+                        && joined.contains("isRequired")
+                    {
+                        let node = |name: &str, conclusion: &str, required: bool| {
+                            json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion, "isRequired": required})
+                        };
+                        let nodes = [node("test", "SUCCESS", required), node("mac", "CANCELLED", false)];
+                        return res(
+                            0,
+                            &json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"oid": SHA,
+                                "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": nodes}}}}]}}}}})
+                            .to_string(),
+                            "",
+                        );
+                    }
                     match queue {
                         Some((enabled, inside, _)) if joined.contains("isMergeQueueEnabled") => res(
                             0,
@@ -766,6 +800,23 @@ mod tests {
             .iter()
             .filter(|c| c.starts_with("api graphql") && c.contains(needle))
             .count()
+    }
+
+    /// `UNSTABLE` 이면 필수 체크가 통과했는지를 싣는다 — 필수 체크가 없거나 못 읽으면 통과가 아니다. 다른 상태에는 칸이 없다.
+    #[test]
+    fn unstable_says_whether_the_required_checks_passed() {
+        for (required, passed) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let t = setup_with(one_watch(), false, None, "UNSTABLE", required);
+            t.poller.tick();
+            let body = posted(&t);
+            assert_eq!(body["mergeState"], "UNSTABLE");
+            assert_eq!(body["requiredPassed"], passed, "{required:?}");
+        }
+        for merge in ["CLEAN", "UNKNOWN", "BLOCKED"] {
+            let t = setup_with(one_watch(), false, None, merge, Some(true));
+            t.poller.tick();
+            assert!(posted(&t).get("requiredPassed").is_none(), "{merge}");
+        }
     }
 
     /// 큐 정보를 읽었으면 `inQueue` 를 싣는다. 큐 안이면 까닭은 묻지 않는다.
