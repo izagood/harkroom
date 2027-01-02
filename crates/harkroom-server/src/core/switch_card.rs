@@ -75,14 +75,19 @@ const PRIVILEGES: &[(&str, &str)] = &[
 ];
 
 /// (표나 시퀀스, 권한)들.
-type Needs = Vec<(&'static str, &'static str)>;
+pub(super) type Needs = Vec<(&'static str, &'static str)>;
 
 /// 카드를 세우고 누르는 데 쓰기 역할이 가져야 하는 것 전부 — (표, 시퀀스). 하나라도 없으면 [`enable`] 을 부르지 않는다.
 /// 함께 쓰는 길이 읽는 표는 적지 않는다 — 쓰기 역할의 읽기는 `pg_read_all_data` 다([`crate::write::REQUIRED_PRIVILEGES`]).
 pub fn needed() -> (Needs, Needs) {
+    needed_with(PRIVILEGES)
+}
+
+/// 카드를 세우고 누르는 길이 함께 쓰는 권한에 `own` 을 더한 것.
+pub(super) fn needed_with(own: &[(&'static str, &'static str)]) -> (Needs, Needs) {
     use super::{ask, wake_only, wake_write};
     let tables = [
-        PRIVILEGES,
+        own,
         pc::REQUEST_WRITE_PRIVILEGES,
         pc::LINK_PUSH_PRIVILEGES,
         da::APPROVE_PRIVILEGES,
@@ -273,7 +278,7 @@ impl From<No> for Stop {
 }
 
 /// 이 에이전트의 카드를 누를 사람 — 소유자이고 역할이 `owner` 이고 살아 있는 계정일 때만.
-async fn presser(conn: &mut PgConnection, agent: &str) -> sqlx::Result<Option<String>> {
+pub(super) async fn presser(conn: &mut PgConnection, agent: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "select o.id::text from agent_config c join account a on a.id = c.account_id \
            join account o on o.id = c.owner_account_id \
@@ -462,10 +467,13 @@ const CARD_DIGEST_SQL: &str = "select encode(sha256(convert_to(jsonb_build_array
        from message where id = $1::uuid and deleted_at is null and edited_at is null";
 
 /// 카드에 답이나 닫힘이 없는가 — 결정 길의 답 쓰기는 닫힌 카드도 받으므로 여기서 본다.
-const CARD_OPEN_SQL: &str = "select exists (select 1 from message where id = $1::uuid and deleted_at is null \
+pub(super) const CARD_OPEN_SQL: &str = "select exists (select 1 from message where id = $1::uuid and deleted_at is null \
        and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null)";
 
-async fn card_digest(conn: &mut PgConnection, card: &str) -> sqlx::Result<Option<String>> {
+pub(super) async fn card_digest(
+    conn: &mut PgConnection,
+    card: &str,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(CARD_DIGEST_SQL)
         .bind(card)
         .fetch_optional(conn)
@@ -516,7 +524,7 @@ impl std::fmt::Debug for Hook<'_> {
     }
 }
 
-fn turn<'a>(who: &Caller<'a>) -> Turn<'a> {
+pub(super) fn turn<'a>(who: &Caller<'a>) -> Turn<'a> {
     Turn {
         agent: who.agent,
         operator: who.operator,

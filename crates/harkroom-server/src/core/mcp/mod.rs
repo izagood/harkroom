@@ -22,6 +22,7 @@ pub mod device_list;
 pub mod disposal;
 pub mod grant_delegate;
 pub mod grant_writes;
+pub mod harness_pass_ask;
 pub mod image_downscale;
 pub mod inbox_poll;
 pub mod lifecycle;
@@ -192,6 +193,8 @@ pub const TOOLS: &[ToolSpec] = &[
     t(device_list::NAME, R, false),
     // 스위치를 바꾸는 사람 카드 청하기. 장치 `HARKROOM_SWITCH_CARD` 가 켜졌을 때만 목록에 실린다([`switch_change`]).
     t(switch_change::NAME, W, false),
+    // 하네스 통과 기록을 적는 사람 카드 청하기. 장치 `HARKROOM_HARNESS_PASS` 가 켜졌을 때만 목록에 실린다([`harness_pass_ask`]).
+    t(harness_pass_ask::NAME, W, false),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {

@@ -161,6 +161,8 @@ pub mod grant_pause_read;
 pub mod grant_place;
 pub mod grant_reads;
 pub mod hard_to_undo;
+pub mod harness_pass;
+pub mod harness_pass_rule;
 pub mod implicit_delegation;
 pub mod inbox_board;
 pub mod inbox_list;

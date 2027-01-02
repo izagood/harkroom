@@ -88,6 +88,8 @@ pub const SERVED: &[&str] = &[
     super::device_list::NAME,
     // 스위치를 바꾸는 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
     super::switch_change::NAME,
+    // 하네스 통과 기록 카드 청하기 — 글 쓰기 풀([`McpWrites::post`])이 있을 때만.
+    super::harness_pass_ask::NAME,
 ];
 
 /// TS 가 조건부로 싣는 도구 — `/mcp/admit` 이 `registered: true` 라고 답했을 때만 Rust 가 답한다([`super::route::serve`]).

@@ -321,6 +321,7 @@ mod tests {
                 "POST /agents/{id}/permission-requests/{requestId}/deny",
                 "POST /agents/{id}/permission-requests/{requestId}/{decision}",
                 "POST /grants/{id}/approve",
+                "DELETE /harness-passes/{id}",
                 "POST /grants/{id}/decline",
                 "POST /mandates/{id}/end",
                 "DELETE /mandates/{id}/lines/{lineId}",
