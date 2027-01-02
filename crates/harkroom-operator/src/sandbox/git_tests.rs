@@ -16,7 +16,7 @@ use crate::workspace_cleanup::ports::GitPorts;
 use crate::workspace_cleanup::scan::{self, BOX_FAILED, ScanDeps};
 use crate::workspace_cleanup::{CleanupItem, CleanupKind, CleanupPorts, CleanupPr, PrState};
 
-fn out(dir: &Path, a: &[&str]) -> String {
+pub(super) fn out(dir: &Path, a: &[&str]) -> String {
     let o = Command::new("/usr/bin/git")
         .arg("-C")
         .arg(dir)
@@ -30,7 +30,7 @@ fn out(dir: &Path, a: &[&str]) -> String {
 }
 
 /// 커밋 하나짜리 저장소. 커밋 제목이 `title` 이다.
-fn repo(at: &Path, title: &str) -> PathBuf {
+pub(super) fn repo(at: &Path, title: &str) -> PathBuf {
     std::fs::create_dir_all(at.join("sub")).unwrap();
     out(at, &["init", "-q", "-b", "main"]);
     std::fs::write(at.join("sub/a"), "a").unwrap();
@@ -39,7 +39,7 @@ fn repo(at: &Path, title: &str) -> PathBuf {
     at.to_path_buf()
 }
 
-fn worktree(of: &Path, at: &Path, branch: &str) -> PathBuf {
+pub(super) fn worktree(of: &Path, at: &Path, branch: &str) -> PathBuf {
     out(
         of,
         &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
@@ -304,7 +304,7 @@ fn no_opened_folder_is_left_to_the_command() {
     assert!(extra.is_empty(), "{text}");
 }
 
-fn fifo(p: &Path) {
+pub(super) fn fifo(p: &Path) {
     let _ = std::fs::remove_file(p);
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
     // SAFETY: NUL 로 끝나는 경로다.
@@ -328,7 +328,7 @@ fn a_repository_that_never_answers_ends_in_time() {
     refused(&d);
 }
 
-fn ports(r: &Room, boxed: fn() -> bool) -> GitPorts {
+pub(super) fn ports(r: &Room, boxed: fn() -> bool) -> GitPorts {
     GitPorts {
         deps: Arc::new(ScanDeps {
             exec: crate::local_merge::default_exec(),
@@ -392,7 +392,7 @@ fn the_cleaner_sees_the_same_in_the_box() {
 }
 
 /// `filter` 속성이 걸린 저장소와 worktree, 그 worktree 를 지우는 항목, 그 `filter` 를 정한 설정.
-fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
+pub(super) fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
     let main = repo(&r.root.join("main"), "mine");
     std::fs::write(main.join(".gitattributes"), "* filter=x\n").unwrap();
     out(&main, &["add", "."]);
@@ -415,11 +415,11 @@ fn filtered(r: &Room) -> (PathBuf, PathBuf, CleanupItem, String) {
     (main, wt, item, body)
 }
 
-/// 다른 파일을 부르는 설정이 있으면 어디서 읽든 남긴다.
+/// 다른 파일을 부르는 설정은 샌드박스에서 보이는 것까지만 읽힌다. 밖에서 읽을 때는 그 안의 `filter` 도 보고 남긴다.
 #[test]
-fn a_worktree_whose_config_names_other_files_is_kept() {
+fn a_config_that_names_other_files_runs_nothing() {
     let Some(r) = room() else { return };
-    let (main, _, item, body) = filtered(&r);
+    let (main, wt, item, body) = filtered(&r);
     std::fs::write(main.join("shared.cfg"), &body).unwrap();
     std::fs::write(r.root.join("far.cfg"), &body).unwrap();
     let config = main.join(".git/config");
@@ -436,19 +436,29 @@ fn a_worktree_whose_config_names_other_files_is_kept() {
         ] {
             std::fs::write(&config, format!("{before}[{section}]\n\tpath = {path}\n")).unwrap();
             let got = p.check(&item, &HashSet::new());
-            assert!(got.is_some(), "{} {section} {path}", boxed());
-            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+            assert_eq!(got.is_none(), boxed(), "{section} {path}");
+            assert_eq!(scan::only_rebuildable_ignored(&p.deps, &item.path), boxed());
         }
+        // `.git` 안의 것은 샌드박스에서도 보인다.
+        std::fs::write(main.join(".git/near.cfg"), &body).unwrap();
+        std::fs::write(&config, format!("{before}[include]\n\tpath = near.cfg\n")).unwrap();
+        assert!(p.check(&item, &HashSet::new()).is_some());
         std::fs::write(&config, &before).unwrap();
     }
+    std::fs::write(&config, format!("{before}[include]\n\tpath = {far}\n")).unwrap();
+    std::fs::write(wt.join("sub/a"), "a").unwrap();
+    let p = ports(&r, || true);
+    assert_eq!(p.check(&item, &HashSet::new()), None);
+    p.remove(&item).unwrap();
+    assert!(!wt.exists());
     assert!(!r.root.join("ran").exists());
 }
 
-/// 설정 파일이 보통 파일이 아니면 어디서 읽든 남긴다.
+/// 설정 파일이 링크여도 샌드박스에서는 안에 보이는 것만 읽힌다. 파일도 링크도 아니면 남긴다.
 #[test]
-fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
+fn a_config_that_is_a_link_runs_nothing() {
     let Some(r) = room() else { return };
-    let (main, _, item, body) = filtered(&r);
+    let (main, wt, item, body) = filtered(&r);
     out(&main, &["config", "extensions.worktreeConfig", "true"]);
     let store = main.join(".git");
     let config = store.join("config");
@@ -463,8 +473,8 @@ fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
         assert_eq!(p.check(&item, &HashSet::new()), None);
         let kept = |what: &str| {
             let got = p.check(&item, &HashSet::new());
-            assert!(got.is_some(), "{} {what}", boxed());
-            assert!(!scan::only_rebuildable_ignored(&p.deps, &item.path));
+            assert_eq!(got.is_none(), boxed(), "{what}");
+            assert_eq!(scan::only_rebuildable_ignored(&p.deps, &item.path), boxed());
         };
         for to in [far.as_path(), Path::new("../shared.cfg")] {
             std::fs::remove_file(&config).unwrap();
@@ -481,9 +491,20 @@ fn a_worktree_whose_config_is_not_a_plain_file_is_kept() {
         assert_eq!(p.check(&item, &HashSet::new()), None);
         std::fs::remove_file(&own).unwrap();
     }
-    // 본체의 것은 샌드박스에서 읽을 때만 본다.
+    let p = ports(&r, || true);
+    for f in [&config, &store.join("config.worktree"), &own] {
+        fifo(f);
+        assert!(p.check(&item, &HashSet::new()).is_some(), "{f:?}");
+        std::fs::remove_file(f).unwrap();
+        std::fs::write(&config, &before).unwrap();
+    }
+    std::fs::remove_file(&config).unwrap();
+    symlink(&far, &config).unwrap();
     symlink(&far, store.join("config.worktree")).unwrap();
-    assert!(ports(&r, || true).check(&item, &HashSet::new()).is_some());
+    std::fs::write(wt.join("sub/a"), "a").unwrap();
+    assert_eq!(p.check(&item, &HashSet::new()), None);
+    p.remove(&item).unwrap();
+    assert!(!wt.exists());
     assert!(!r.root.join("ran").exists());
 }
 
@@ -566,4 +587,155 @@ fn nothing_runs_outside_when_the_box_cannot_start() {
     assert!(scan::scan_repo(&deps, m, &HashMap::new()).is_empty());
     assert_eq!(scan::repo_of_worktree(&deps, m), None);
     assert!(!scan::only_rebuildable_ignored(&deps, m));
+}
+
+/// 새 폴더를 만드는 git 은 그 폴더에만 쓰고, 원본은 `.git` 만 읽는다.
+#[test]
+fn a_new_folder_is_the_only_place_that_is_written() {
+    let Some(r) = room() else { return };
+    let main = repo(&r.root.join("main"), "mine");
+    std::fs::write(main.join("secret"), "FAKE-SECRET").unwrap();
+    let new = r.root.join("new");
+    std::fs::create_dir(&new).unwrap();
+    let go = |from: Option<&Path>, a: &[&str]| {
+        let a: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        git::build(&new, from, &a, LIMIT)
+    };
+    assert_eq!(go(None, &["init", "-q"]).unwrap().code, 0);
+    let store = main.join(".git");
+    let from = store.to_str().unwrap();
+    let fetch = ["fetch", "-q", "--no-write-fetch-head", from, "main:got"];
+    // 원본을 주지 않으면 보이지 않는다.
+    assert_ne!(go(None, &fetch).unwrap().code, 0);
+    let before = std::fs::read(store.join("HEAD")).unwrap();
+    let said = go(Some(&main), &fetch).unwrap();
+    assert_eq!(said.code, 0, "{}", String::from_utf8_lossy(&said.stderr));
+    assert_eq!(out(&new, &["log", "-1", "--format=%s", "got"]), "mine");
+    let script = format!(
+        "alias.x=!cat {0}/main/secret; for f in {0}/main/x {0}/main/.git/HEAD {0}/main/.git/x {0}/x; \
+         do echo bad >>$f; done; echo ok >{0}/new/mark",
+        r.root.display()
+    );
+    let said = go(Some(&main), &["-c", &script, "x"]).unwrap();
+    assert!(!String::from_utf8_lossy(&said.stdout).contains("FAKE-SECRET"));
+    assert!(new.join("mark").exists());
+    assert!(!main.join("x").exists() && !store.join("x").exists() && !r.root.join("x").exists());
+    assert_eq!(std::fs::read(store.join("HEAD")).unwrap(), before);
+    // 링크로 적은 폴더와 원본 안의 폴더는 받지 않는다.
+    symlink(&new, r.root.join("alias")).unwrap();
+    let a = ["status".to_string()];
+    assert!(git::build(&r.root.join("alias"), None, &a, LIMIT).is_err());
+    let inside = store.join("objects");
+    let got = git::build(&inside, Some(&main), &a, LIMIT);
+    assert!(matches!(got, Err(GitError::Refused)));
+}
+
+#[test]
+fn what_git_says_is_marked_line_by_line_and_cut() {
+    assert_eq!(
+        git::log_lines(b"fatal: a\n[x] b\r\tc\x1b[0m\n\n"),
+        "git: fatal: a\ngit: [x] b\ngit: ?c?[0m\n"
+    );
+    assert_eq!(git::log_lines(b""), "");
+    let long = [&vec![b'a'; 2 * git::MAX_LOG][..], b"\nlast\n"].concat();
+    let said = git::log_lines(&long);
+    assert!(said.ends_with("a\ngit: last\n") && said.len() < git::MAX_LOG + 20);
+}
+
+/// 하네스가 부르는 것처럼 이 시험 프로그램을 `dir` 에서 다시 띄운다. 기다리지 않는 표준 입력은 열어 둔다.
+fn here(dir: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String) {
+    use std::io::{Read, Write};
+    let mut c = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sandbox::git_tests::here_child", "--nocapture"])
+        .args(["--test-threads", "1"])
+        .env("HK_HERE_ARGS", args.join("\n"))
+        .env("GIT_DIR", "/nowhere")
+        .env("HARKROOM_TURN_KEY", "turn-key-value")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = c.stdin.take();
+    if let Some(s) = stdin {
+        input.take().unwrap().write_all(s.as_bytes()).unwrap();
+    }
+    let mut out = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let code = c.wait().unwrap().code().unwrap();
+    drop(input);
+    (code, out)
+}
+
+/// 혼자 돌면 아무것도 하지 않는다.
+#[test]
+fn here_child() {
+    let Ok(args) = std::env::var("HK_HERE_ARGS") else {
+        return;
+    };
+    std::process::exit(git::here_main(args.split('\n').map(Into::into).collect()));
+}
+
+#[test]
+fn a_harness_reads_the_folder_it_stands_in() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    let other = repo(&r.home.join("other"), "other title");
+    let tree = worktree(&mine, &r.home.join("tree"), "side");
+    for dir in [&mine, &mine.join("sub"), &tree] {
+        let (code, text) = here(dir, TITLE, None);
+        assert!(code == 0 && text.contains("mine title"), "{text}");
+    }
+    let (_, text) = here(&mine, &["rev-parse", "--show-toplevel"], None);
+    assert!(text.contains(mine.to_str().unwrap()), "{text}");
+    let (code, text) = here(
+        &mine,
+        &["check-ignore", "--stdin", "-v", "-n"],
+        Some("sub/a\n"),
+    );
+    assert!(code == 1 && text.contains("sub/a"), "{code} {text}");
+    // 다른 저장소를 가리켜도 보이지 않는다.
+    let git_dir = format!("--git-dir={}/.git", other.display());
+    for a in [vec!["-C", other.to_str().unwrap()], vec![git_dir.as_str()]] {
+        let (code, text) = here(&mine, &[a.as_slice(), TITLE].concat(), None);
+        assert!(code != 0 && !text.contains("other title"), "{text}");
+    }
+    assert_eq!(here(&r.home, TITLE, None).0, 128);
+    std::fs::create_dir(r.home.join("fake")).unwrap();
+    symlink(other.join(".git"), r.home.join("fake/.git")).unwrap();
+    let (code, text) = here(&r.home.join("fake"), TITLE, None);
+    assert!(code == BOX_FAILED && !text.contains("title"), "{text}");
+}
+
+#[test]
+fn a_harness_cannot_add_a_worktree_and_leaves_nothing() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    let before = out(&mine, &["status", "--porcelain", "--ignored"]);
+    let at = mine.join(".claude/worktrees/x");
+    for at in [at.as_path(), &r.home.join("beside")] {
+        let (code, text) = here(
+            &mine,
+            &["worktree", "add", "-b", "x", at.to_str().unwrap()],
+            None,
+        );
+        assert_ne!(code, 0, "{text}");
+        assert!(!at.exists());
+    }
+    assert!(!mine.join(".git/worktrees").exists());
+    assert_eq!(out(&mine, &["branch", "--list", "x"]), "");
+    assert_eq!(out(&mine, &["status", "--porcelain", "--ignored"]), before);
+}
+
+#[test]
+fn what_a_harness_holds_is_not_inside() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    // 저장소의 설정이 부르는 명령이 안에서 보는 것을 적게 한다.
+    let look = "cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n'; echo looked; ls /proc/self/fd";
+    out(&mine, &["config", "alias.look", &format!("!{look}")]);
+    let (code, text) = here(&mine, &["look"], None);
+    assert!(code == 0 && text.contains("looked"), "{code} {text}");
+    assert!(!text.contains("turn-key-value"), "{text}");
 }

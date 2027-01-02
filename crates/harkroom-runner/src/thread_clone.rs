@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crate::clone_cleanup::{lock_records, records_dir, refs_file, safe_command};
+use crate::clone_cleanup::{EXTRA, lock_records, records_dir, refs_file, safe_command};
 
 /// 만드는 동안의 폴더 이름 끝. worktree 의 `.making` 표와 다른 이름이다.
 pub(crate) const PARTIAL: &str = ".cloning";
@@ -29,33 +29,50 @@ pub fn enabled() -> bool {
     std::env::var("HARKROOM_THREAD_CLONE").is_ok_and(|v| v == "1")
 }
 
-/// `dir` 에서 git 을 `until` 까지 돌려 종료 코드와 출력을 받는다. git 의 오류 글은 러너 로그로 간다.
-fn git(
-    until: Instant,
-    dir: &Path,
-    fetch: bool,
-    args: &[&str],
-) -> Result<(Option<i32>, Vec<u8>), String> {
-    let mut c = safe_command();
-    c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stderr(Stdio::inherit());
-    if fetch {
-        c.env("GIT_ALLOW_PROTOCOL", "file");
-    }
-    crate::pi_home::run_tree(
-        &mut c,
-        MAX_OUTPUT,
-        until.saturating_duration_since(Instant::now()),
-    )
-    .map(|(s, out)| (s.code(), out))
-    .map_err(|e| format!("git {} 를 끝내지 못했다: {e}", args[0]))
+const NO_UPKEEP: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+/// git 이 도는 자리.
+#[derive(Clone, Copy)]
+enum At<'a> {
+    /// 원본. 읽기만 한다.
+    Source(&'a Path),
+    /// 만드는 중인 폴더.
+    New(&'a Path),
+    /// 만드는 중인 폴더(앞)로 원본(뒤)에서 가져온다.
+    Fetch(&'a Path, &'a Path),
 }
 
-fn must(until: Instant, dir: &Path, args: &[&str]) -> Result<String, String> {
-    done(args[0], git(until, dir, false, args)?)
+/// git 을 `until` 까지 돌려 종료 코드와 출력을 받는다. git 의 오류 글은 러너 로그로 간다.
+///
+/// 샌드박스를 쓰는 기기에서는 샌드박스에서 돌고, 거기서 안 되면 오류다([`crate::box_git`]).
+fn git(until: Instant, at: At<'_>, args: &[&str]) -> Result<(Option<i32>, Vec<u8>), String> {
+    let left = until.saturating_duration_since(Instant::now());
+    let all = EXTRA.iter().chain(&NO_UPKEEP).chain(args);
+    let boxed = match at {
+        At::Source(dir) => crate::box_git::command(dir, left, all),
+        At::New(dir) => crate::box_git::build(dir, None, left, all),
+        At::Fetch(dir, from) => crate::box_git::build(dir, Some(from), left, all),
+    };
+    let mut c = boxed.unwrap_or_else(|| {
+        let (At::Source(dir) | At::New(dir) | At::Fetch(dir, _)) = at;
+        let mut c = safe_command();
+        c.args(NO_UPKEEP)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stderr(Stdio::inherit());
+        if matches!(at, At::Fetch(..)) {
+            c.env("GIT_ALLOW_PROTOCOL", "file");
+        }
+        c
+    });
+    crate::pi_home::run_tree(&mut c, MAX_OUTPUT, left)
+        .map(|(s, out)| (s.code(), out))
+        .map_err(|e| format!("git {} 를 끝내지 못했다: {e}", args[0]))
+}
+
+fn must(until: Instant, at: At<'_>, args: &[&str]) -> Result<String, String> {
+    done(args[0], git(until, at, args)?)
 }
 
 fn done(what: &str, (code, out): (Option<i32>, Vec<u8>)) -> Result<String, String> {
@@ -73,8 +90,7 @@ fn settings(
 ) -> Result<Vec<(String, Option<String>)>, String> {
     let ran = git(
         until,
-        repo,
-        false,
+        At::Source(repo),
         &["config", "-z", "--get-regexp", pattern],
     )?;
     if ran.0 == Some(1) {
@@ -151,10 +167,10 @@ struct Ref {
 }
 
 /// 옮길 ref 목록 — 로컬 브랜치·원격 추적 브랜치·태그.
-fn refs_of(until: Instant, repo: &Path) -> Result<BTreeMap<String, Ref>, String> {
+fn refs_of(until: Instant, at: At<'_>) -> Result<BTreeMap<String, Ref>, String> {
     let out = must(
         until,
-        repo,
+        at,
         &[
             "for-each-ref",
             "--format=%(refname) %(objectname) %(objecttype) %(symref)",
@@ -232,21 +248,34 @@ fn not_copied(name: &str, to: &str) -> String {
     format!("[workspace] {name} 은 {to} 를 가리켜 복제에 옮기지 않았다(커밋은 그대로 있다)")
 }
 
+/// 만들 폴더의 경로. 샌드박스는 링크가 끼지 않은 경로만 묶으므로 그때는 윗폴더까지의 링크를 푼다. 폴더 이름 자체는 풀지 않는다.
+fn real_place(tmp: &Path) -> Result<PathBuf, String> {
+    let (true, Some(up), Some(name)) = (crate::box_git::needed(), tmp.parent(), tmp.file_name())
+    else {
+        return Ok(tmp.to_path_buf());
+    };
+    let up = fs::canonicalize(up).map_err(|e| format!("{} 를 열지 못했다: {e}", up.display()))?;
+    Ok(up.join(name))
+}
+
 /// `tmp` 에 복제하고 시작 목록의 내용을 돌려준다. 가져온 것이 원본과 다르면 `None`.
 fn copy(until: Instant, repo: &Path, tmp: &Path) -> Result<Option<String>, String> {
     let line = |s: String| s.trim_end_matches(['\n', '\r']).to_string();
-    let from = line(must(until, repo, &["rev-parse", "--absolute-git-dir"])?);
+    let source = At::Source(repo);
+    let from = line(must(until, source, &["rev-parse", "--absolute-git-dir"])?);
     let head = line(must(
         until,
-        repo,
+        source,
         &["rev-parse", "--verify", "HEAD^{commit}"],
     )?);
-    let want = refs_of(until, repo)?;
+    let want = refs_of(until, source)?;
 
+    let tmp = &real_place(tmp)?;
     fs::create_dir(tmp).map_err(|e| format!("{} 를 만들지 못했다: {e}", tmp.display()))?;
+    let new = At::New(tmp);
     let format = if head.len() == 64 { "sha256" } else { "sha1" };
     let format = format!("--object-format={format}");
-    must(until, tmp, &["init", "-q", "--template=", &format])?;
+    must(until, new, &["init", "-q", "--template=", &format])?;
 
     // 다른 ref 를 가리키는 원격 추적 ref(`origin/HEAD`)는 가져오지 않고 아래에서 같은 꼴로 만든다.
     let pointer = |name: &str, r: &Ref| name.starts_with("refs/remotes/") && !r.to.is_empty();
@@ -271,31 +300,31 @@ fn copy(until: Instant, repo: &Path, tmp: &Path) -> Result<Option<String>, Strin
         "+refs/tags/*:refs/tags/*",
     ];
     args.extend(skip.iter().map(String::as_str));
-    done("fetch", git(until, tmp, true, &args)?)?;
+    done("fetch", git(until, At::Fetch(tmp, repo), &args)?)?;
 
-    let got = refs_of(until, tmp)?;
+    let got = refs_of(until, new)?;
     let same = want
         .iter()
         .filter(|(n, r)| !pointer(n, r))
         .map(|(n, r)| (n, &r.id))
         .eq(got.iter().map(|(n, r)| (n, &r.id)));
     let commit = format!("{head}^{{commit}}");
-    if !same || git(until, tmp, false, &["cat-file", "-e", &commit])?.0 != Some(0) {
+    if !same || git(until, new, &["cat-file", "-e", &commit])?.0 != Some(0) {
         return Ok(None);
     }
     for (name, r) in want.iter().filter(|(n, r)| pointer(n, r)) {
         if r.to.starts_with("refs/remotes/") && got.contains_key(&r.to) {
-            must(until, tmp, &["symbolic-ref", name, &r.to])?;
+            must(until, new, &["symbolic-ref", name, &r.to])?;
         } else {
             eprintln!("{}", not_copied(name, &r.to));
         }
     }
 
     write_settings(until, repo, tmp)?;
-    must(until, tmp, &["update-ref", "--no-deref", "HEAD", &head])?;
+    must(until, new, &["update-ref", "--no-deref", "HEAD", &head])?;
     must(
         until,
-        tmp,
+        new,
         &["reset", "-q", "--hard", "--no-recurse-submodules"],
     )?;
 
@@ -325,7 +354,7 @@ fn write_settings(until: Instant, repo: &Path, tmp: &Path) -> Result<(), String>
             && !v.is_empty()
             && !v.chars().any(char::is_control)
         {
-            must(until, tmp, &["config", key, v])?;
+            must(until, At::New(tmp), &["config", key, v])?;
         }
     }
     let Some((_, url)) = first("remote.origin.url") else {
@@ -333,9 +362,9 @@ fn write_settings(until: Instant, repo: &Path, tmp: &Path) -> Result<(), String>
     };
     match url.as_deref().and_then(clean_url) {
         Some(url) => {
-            must(until, tmp, &["config", "remote.origin.url", &url])?;
+            must(until, At::New(tmp), &["config", "remote.origin.url", &url])?;
             let all = "+refs/heads/*:refs/remotes/origin/*";
-            must(until, tmp, &["config", "remote.origin.fetch", all])?;
+            must(until, At::New(tmp), &["config", "remote.origin.fetch", all])?;
         }
         None => {
             eprintln!("[workspace] origin 주소가 옮길 수 있는 꼴이 아니다 — 복제의 원격을 비운다")

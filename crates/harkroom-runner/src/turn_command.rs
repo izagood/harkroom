@@ -28,7 +28,7 @@ use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
     claude, codex, grok, omp, opencode, pi, preset_of,
 };
-use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env};
+use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
 use harkroom_proto::exec_key_command;
 
 /// omp 스레드 자리(TS `ompThread`).
@@ -94,6 +94,8 @@ pub struct TurnCommandOptions<'a> {
     /// 이 턴의 채널·스레드 id(`HARKROOM_TURN_CHANNEL`·`HARKROOM_TURN_THREAD`) — codex 턴에만 싣는다.
     pub turn_channel: Option<&'a str>,
     pub turn_thread: Option<&'a str>,
+    /// 셸 명령이 샌드박스에서 도는 턴이면 읽기용 `git` 이 든 폴더([`crate::turn_git::prepare`]). **아직 어느 턴도 주지 않는다.**
+    pub boxed_git: Option<&'a str>,
 }
 
 impl<'a> TurnCommandOptions<'a> {
@@ -149,6 +151,7 @@ impl<'a> TurnCommandOptions<'a> {
             codex_sandbox: CodexSandbox::default(),
             turn_channel: None,
             turn_thread: None,
+            boxed_git: None,
         }
     }
 }
@@ -225,6 +228,8 @@ pub enum TurnCommandError {
     LaneCommand,
     /// 계정 설정 폴더 경로가 UTF-8 이 아니다 — 그대로 두면 설정 자기 수정 금지 규칙이 계정 폴더가 아니라 `~/.claude` 를 가리킨다(security #1944 낮음).
     ClaudeConfigDirNotUtf8,
+    /// 샌드박스 턴을 띄울 줄 모르는 하네스다.
+    NoBox(AgentHarness),
     Preset(TurnPresetError),
     Env(ChildEnvError),
 }
@@ -269,6 +274,11 @@ impl fmt::Display for TurnCommandError {
             Self::CodexLaneNoBaseUrl => {
                 f.write_str("buildTurnCommand: codex API 키 연결 턴에 주소가 없다")
             }
+            Self::NoBox(h) => write!(
+                f,
+                "buildTurnCommand: {} 는 샌드박스 턴으로 띄우지 못한다",
+                h.as_str()
+            ),
             Self::Preset(e) => write!(f, "{e}"),
             Self::Env(e) => write!(f, "{e}"),
         }
@@ -319,6 +329,9 @@ pub fn build_turn_command(
     assert_valid_session(h, o.mode, o.session_id, o.is_first_turn)?;
     if o.operator_bin.is_empty() {
         return Err(TurnCommandError::EmptyOperatorBin);
+    }
+    if o.boxed_git.is_some() && h != AgentHarness::ClaudeCode {
+        return Err(TurnCommandError::NoBox(h));
     }
     let missing = |field| TurnCommandError::MissingHome { harness: h, field };
     if uses_xdg_home(h) && o.opencode_home.is_none() {
@@ -416,6 +429,7 @@ pub fn build_turn_command(
         command_hook: o.command_hook,
         provider_lane,
         lane_auto,
+        boxed: o.boxed_git.is_some(),
         post_tool_since_seq: o.post_tool_since_seq,
     };
     // PAT·턴 열쇠는 argv 에 올리지 않는다 — 자식 env 로만(argv 는 같은 기기의 다른 프로세스가 볼 수 있다).
@@ -451,6 +465,7 @@ pub fn build_turn_command(
     input.provider_env = o.provider_env;
     input.gh_config_dir = gh.as_deref();
     input.git_credential_bin = Some(o.operator_bin);
+    input.git_dir = o.boxed_git;
     input.turn_keys = o.turn_keys;
     input.opencode_turn_config = o.opencode_turn_config;
     input.gate_file = o.gate_file;
@@ -492,6 +507,7 @@ pub fn build_turn_command(
                     .and_then(|e| e.get(LANE_SHELL_ENV_FILE))
                     .map(String::as_str),
             )
+            .and_then(|a| with_path(a, o.boxed_git.and(env.get("PATH")).map(String::as_str)))
             .map_err(TurnPresetError::from)?,
             chrome: claude::chrome(o.chrome),
             mcp: claude::mcp(o.mcp_config_path),
