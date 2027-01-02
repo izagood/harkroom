@@ -154,6 +154,17 @@ describe('thread device', () => {
     fireEvent.click(screen.getByTestId('thread-device-save'));
     await waitFor(() => expect(setAgentDevice).toHaveBeenCalledWith('ag', { deviceId: 'd-work', only: false }, 't1'));
   });
+  it('names the agent in the chip row, and leaves the name out in the table', async () => {
+    mount(VIEW);
+    expect((await screen.findByTestId('thread-device-chip')).textContent).toContain('@builder기기기본');
+    cleanup();
+    mount({ ...VIEW, agentDevice: { deviceId: 'd-home', only: true } });
+    expect((await screen.findByTestId('thread-device-fixed')).textContent).toContain('@builder기기home-mac');
+    cleanup();
+    ctl({ agentDevice: async () => VIEW });
+    render(<ThreadDeviceChip rootId="t1" agentId="ag" handle="builder" inPanel />);
+    expect((await screen.findByTestId('thread-device-chip')).textContent).not.toContain('@builder');
+  });
   it('locks when the agent runs only on one device, and points to its settings', async () => {
     const { open } = mount({ ...VIEW, agentDevice: { deviceId: 'd-home', only: true } });
     expect((await screen.findByTestId('thread-device-fixed')).textContent).toContain('home-mac');
@@ -205,6 +216,41 @@ describe('wait row', () => {
     expect(screen.queryByTestId('device-wait-move')).toBeNull();
     await waitFor(() => expect(stopDeviceLine).toHaveBeenCalledWith('w1'));
   });
+  for (const [name, canMove, devices, text] of [
+    ['another device is on but this runs only here', false, LINE.devices, '이 기기에서만 하는 일이다'],
+    ['only this device can run it', false, [LINE.devices[0]!, SPARE], '지금 옮길 수 있는 다른 기기가 없다'],
+    ['every other device is off', true, [LINE.devices[0]!, { ...WORK, live: false }], '지금 옮길 수 있는 다른 기기가 없다'],
+  ] as const) {
+    it(`says why it cannot move: ${name}`, async () => {
+      ctl({ deviceLine: async () => ({ ...LINE, canMove, devices: [...devices] }) });
+      render(<WakeRow message={waiting()} />);
+      expect((await screen.findByTestId('device-wait-cannot')).textContent).toBe(text);
+      expect(screen.queryByTestId('device-wait-move')).toBeNull();
+    });
+  }
+  it('says it waits for an answer once the question is due', () => {
+    ctl({ deviceLine: async () => LINE });
+    render(<WakeRow message={wake({ wakeAt: '2026-01-01T00:00:00Z', deviceWait: { callId: 'm0', rootWorkId: null } })} />);
+    const text = screen.getByTestId('device-wait-row').textContent;
+    expect(text).toContain('답할 때까지 시작하지 않는다');
+    expect(text).not.toContain('켜지면 바로 시작한다');
+  });
+  it('tells the owner when the devices could not be read, and reads again', async () => {
+    const deviceLine = vi.fn(async () => LINE).mockRejectedValueOnce(new ApiError(500, 'x', 'x'));
+    ctl({ deviceLine });
+    render(<WakeRow message={waiting()} />);
+    expect((await screen.findByTestId('device-wait-unread')).textContent).toContain('기기를 확인하지 못함');
+    fireEvent.click(screen.getByTestId('device-wait-retry'));
+    expect((await screen.findByTestId('device-wait-picked')).textContent).toContain('home-mac');
+    expect(screen.queryByTestId('device-wait-unread')).toBeNull();
+  });
+  it('stays quiet when the owner may not read the line', async () => {
+    const deviceLine = vi.fn(async () => null);
+    ctl({ deviceLine });
+    render(<WakeRow message={waiting()} />);
+    await waitFor(() => expect(deviceLine).toHaveBeenCalled());
+    expect(screen.queryByTestId('device-wait-unread')).toBeNull();
+  });
   for (const [code, text, over] of [
     ['already_started', '이미 시작했다', true], ['wait_over', '이미 닫힌 일이다', true],
     ['device_off', '그새 꺼졌다', false], ['device_fixed', '옮길 수 없다', false],
@@ -232,7 +278,7 @@ describe('wait row', () => {
     ctl({ deviceLine: async () => null });
     render(<WakeRow message={wake({ deviceMove: {}, notLinked: { reason: 'check CI' } }, 'server prefix check CI')} />);
     const text = screen.getByTestId('device-move-row').textContent;
-    expect(text).toContain('잇지 못했다');
+    expect(text).toContain('맡은 일의 연결은 넘어가지 않는다 — 권한을 다시 물을 수 있다');
     expect(text).toContain('check CI');
     expect(text).not.toContain('server prefix');
   });

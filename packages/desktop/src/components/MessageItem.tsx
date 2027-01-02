@@ -54,7 +54,7 @@ import type { SectionId } from './settings/sections';
 import { useT, useLocale } from '../i18n/useT';
 import { credRouteBody, systemText, turnPickStopText, chainBackstopText, loopStallText, planStallText, stuckCardText } from '../lib/systemText';
 import { deviceWaitCardText, deviceWaitEndedText } from '../lib/deviceWait';
-import { PickedDevices, useDeviceLine } from './DeviceWaitRow';
+import { DevicesUnread, PickedDevices, useDeviceLine } from './DeviceWaitRow';
 import { CardMessageLink } from './CardMessageLink';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
@@ -1387,7 +1387,8 @@ const AuthorTerminal = memo(function AuthorTerminal({ id, message }: { id: strin
  */
 /** 오래 기다린 일을 묻는 카드 — 주인에게만 기다리는 기기를 보인다. */
 function DeviceCardDevices({ lineId, agentId }: { lineId: string; agentId: string }) {
-  const { view } = useDeviceLine(lineId, agentId, '');
+  const { view, failed, reload } = useDeviceLine(lineId, agentId, '');
+  if (failed) return <div className="mt-1"><DevicesUnread onRetry={reload} /></div>;
   return view && <div className="mt-1"><PickedDevices view={view} /></div>;
 }
 

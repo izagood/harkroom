@@ -118,7 +118,7 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
   const summaryText = [t('threadHead.summary.model', { value: modelSummary(t, agentIds, rows) }),
     credText === null ? null : t('threadHead.summary.cred', { value: credText })].filter(Boolean).join(' · ');
 
-  const deviceChip = (id: string) => <ThreadDeviceChip key={`device:${id}`} rootId={rootId} agentId={id} handle={accounts[id]?.handle ?? id.slice(0, 8)}
+  const deviceChip = (id: string, inPanel: boolean) => <ThreadDeviceChip inPanel={inPanel} key={`device:${id}`} rootId={rootId} agentId={id} handle={accounts[id]?.handle ?? id.slice(0, 8)}
     onOpenSettings={onOpenSettings && (() => onOpenSettings('agents', id))} />;
 
   return (
@@ -168,12 +168,12 @@ export function ThreadModelRow({ channelId, rootId, thread, expanded, credential
           rows={credentials}
           onChanged={onCredentialChanged}
         />
-        {agentIds.map((id) => deviceChip(id))}
+        {agentIds.map((id) => deviceChip(id, false))}
       </div>
       )}
       {summary && panelOpen && (
         <AgentTablePanel channelId={channelId} rootId={rootId} agentIds={agentIds} rows={rows}
-          deviceChip={deviceChip} credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={(refocus) => { onPanelOpenChange(false); if (refocus) summaryRef.current?.focus(); }} />
+          deviceChip={(id) => deviceChip(id, true)} credentials={credentials} onCredentialChanged={onCredentialChanged} onClose={(refocus) => { onPanelOpenChange(false); if (refocus) summaryRef.current?.focus(); }} />
       )}
       {/* 무효는 실패가 아니다 — 경고 색으로, 왜(하네스가 무엇으로 바뀌었나)와 할 일([다시 고르기])을
           함께 둔다(designer 검토 3). 다시 고르기는 그 에이전트의 칩을 연다 — 고르개는 지금 하네스의

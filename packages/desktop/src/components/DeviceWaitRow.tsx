@@ -14,20 +14,33 @@ import { ActionButton } from './ui/ActionButton';
 
 /**
  * 이 줄이 기다리는 기기 — 그 에이전트의 주인에게만 온다. 주인이 아니면 묻지도 않는다.
- * 못 읽었거나 읽을 수 없으면 `null` 이고, 그때 화면에는 기기 이름이 없다.
+ * 읽을 수 없으면(403·404·409) `view` 가 `null` 이고, 못 읽었으면 `failed` 다. 그때 화면에는 기기 이름이 없다.
  */
-export function useDeviceLine(lineId: string | null, agentId: string, stamp: string): { view: DeviceLineView | null; mine: boolean; reload: () => void } {
+export function useDeviceLine(lineId: string | null, agentId: string, stamp: string): { view: DeviceLineView | null; failed: boolean; mine: boolean; reload: () => void } {
   const mine = useActiveStore((s) => s.me?.kind === 'human' && s.accounts[agentId]?.ownerAccountId === s.me.id);
   const [view, setView] = useState<DeviceLineView | null>(null);
+  const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((n) => n + 1), []);
   useEffect(() => {
-    if (!mine || !lineId) { setView(null); return; }
+    if (!mine || !lineId) { setView(null); setFailed(false); return; }
     let live = true;
-    getController().deviceLine(lineId).then((v) => { if (live) setView(v); }, () => { if (live) setView(null); });
+    const got = (v: DeviceLineView | null, bad: boolean) => { if (live) { setView(v); setFailed(bad); } };
+    getController().deviceLine(lineId).then((v) => got(v, false), () => got(null, true));
     return () => { live = false; };
   }, [mine, lineId, stamp, tick]);
-  return { view, mine, reload };
+  return { view, failed, mine, reload };
+}
+
+/** 주인인데 기기를 읽지 못했을 때 — 칸이 말없이 사라지지 않게 한다. */
+export function DevicesUnread({ onRetry }: { onRetry: () => void }) {
+  const t = useT();
+  return (
+    <p data-testid="device-wait-unread" className="flex flex-wrap items-baseline gap-x-2 text-meta text-fg">
+      <span><span aria-hidden="true">? </span>{t('deviceWait.unread')}</span>
+      <button type="button" data-testid="device-wait-retry" className="font-medium text-link hover:underline" onClick={onRetry}>{t('devicePick.retry')}</button>
+    </p>
+  );
 }
 
 /** 「나에게만」 칸 — 기다리는 기기와 켜짐. */
@@ -52,14 +65,15 @@ const DONE: Record<Exclude<DeviceWaitPhase, 'waiting'>, { mark: string; key: 'de
   ended: { mark: '–', key: 'deviceWait.ended' },
 };
 
-/** 고른 기기가 켜지기를 기다리는 줄. 끝난 뒤에는 한 줄만 남는다. 줄의 `wakeAt` 은 주인에게 묻는 날이라 적지 않는다. */
+/** 고른 기기가 켜지기를 기다리는 줄. 끝난 뒤에는 한 줄만 남는다.
+ * 줄의 `wakeAt` 은 주인에게 묻는 날이라 적지 않는다. 그날이 지났으면 답하기 전에는 켜져도 시작하지 않는다. */
 export function DeviceWaitRow({ message, wake }: { message: MessageRow; wake: WakeMeta['wake'] }) {
   const t = useT();
   const locale = useLocale();
   const author = useActiveStore((s) => s.accounts[message.authorId]);
   const wait = readDeviceWait(wake);
   const waiting = wait?.phase === 'waiting';
-  const { view, mine, reload } = useDeviceLine(waiting ? message.id : null, message.authorId, `${wake.wakeAt}`);
+  const { view, failed, mine, reload } = useDeviceLine(waiting ? message.id : null, message.authorId, `${wake.wakeAt}`);
   const [open, setOpen] = useState(false);
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -87,6 +101,8 @@ export function DeviceWaitRow({ message, wake }: { message: MessageRow; wake: Wa
   const targets = (view?.devices ?? []).filter((d) => !(d.picked && !d.live));
   const can = view?.canMove === true && targets.some((d) => usable(d) && d.live);
   const chosen = targets.find((d) => d.id === pick && usable(d) && d.live) ?? targets.find((d) => usable(d) && d.live);
+  const elsewhere = (view?.devices ?? []).some((d) => !d.picked && usable(d) && d.live);
+  const asked = Date.parse(wake.wakeAt) <= Date.now();
   const act = async (run: () => Promise<void>, ok: string) => {
     setBusy(true); setNote(null);
     try {
@@ -103,11 +119,12 @@ export function DeviceWaitRow({ message, wake }: { message: MessageRow; wake: Wa
     <div data-testid="device-wait-row" data-phase="waiting" className="px-4 py-1">
       <div className="max-w-[560px] rounded-row border border-warning-border bg-warning-surface px-3 py-2">
         <p className="text-body font-semibold text-fg"><span aria-hidden="true">⏳ </span>{t('deviceWait.waiting', { name: shownHandle(author, t) })}</p>
-        <p className="text-meta text-fg">{t('deviceWait.starts')} · {t('deviceWait.waited', { duration: durationLabel(Math.max(0, Date.now() - Date.parse(message.createdAt)), locale, 'coarse') })}</p>
+        <p className="text-meta text-fg">{t(asked ? 'deviceWait.asked' : 'deviceWait.starts')} · {t('deviceWait.waited', { duration: durationLabel(Math.max(0, Date.now() - Date.parse(message.createdAt)), locale, 'coarse') })}</p>
+        {mine && failed && <div className="mt-2 border-t border-warning-border pt-2"><DevicesUnread onRetry={reload} /></div>}
         {mine ? view && (
           <div className="mt-2 flex flex-col gap-2 border-t border-warning-border pt-2">
             <PickedDevices view={view} />
-            {!view.canMove && <p className="text-meta text-fg-muted">{t('deviceWait.onlyHere')}</p>}
+            {!can && <p data-testid="device-wait-cannot" className="text-meta text-fg-muted">{t(!view.canMove && elsewhere ? 'deviceWait.onlyHere' : 'deviceWait.noOther')}</p>}
             {!note?.over && (
               <div className="flex flex-wrap gap-2">
                 {can && <ActionButton size="sm" variant="normal" data-testid="device-wait-move" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>{t('deviceWait.move')} <span aria-hidden="true">{open ? '▴' : '▾'}</span></ActionButton>}

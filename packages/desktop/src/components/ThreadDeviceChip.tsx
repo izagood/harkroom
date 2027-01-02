@@ -12,8 +12,10 @@ import { Switch } from './settings/primitives';
  * 이 스레드에서 에이전트가 도는 기기 — 「상세」 안에만, 그 에이전트의 주인에게만 선다. 기능이 꺼진 서버면 아무것도 그리지 않는다.
  * 에이전트가 「여기서만」이면 스레드에서는 바꿀 수 없어 에이전트 설정으로 가는 길을 보인다.
  */
-export function ThreadDeviceChip({ rootId, agentId, handle, onOpenSettings }: {
+export function ThreadDeviceChip({ rootId, agentId, handle, inPanel = false, onOpenSettings }: {
   rootId: string; agentId: string; handle: string; onOpenSettings?: () => void;
+  /** 에이전트 표 안 — 줄에 이름이 이미 있어 칩에는 적지 않는다. */
+  inPanel?: boolean;
 }) {
   const t = useT();
   const group = useId();
@@ -36,10 +38,11 @@ export function ThreadDeviceChip({ rootId, agentId, handle, onOpenSettings }: {
   }, [read]);
   if (!mine || view === null) return null;
   const chip = 'inline-flex min-w-0 max-w-full items-center gap-1 rounded-row border px-1.5 py-0.5 text-left text-meta';
+  const who = !inPanel && <span data-testid="thread-device-who" className="min-w-0 max-w-[12rem] truncate font-medium" title={`@${handle}`}>@{handle}</span>;
   if (view === 'failed') {
     return (
       <button type="button" data-testid="thread-device-chip" className={`${chip} border-warning-border bg-warning-surface text-fg`} onClick={() => void read().then(setView)}>
-        {t('threadDevice.label')} <span aria-hidden="true">?</span> {t('devicePick.unread')} · {t('devicePick.retry')}
+        {who} {t('threadDevice.label')} <span aria-hidden="true">?</span> {t('devicePick.unread')} · {t('devicePick.retry')}
       </button>
     );
   }
@@ -50,7 +53,7 @@ export function ThreadDeviceChip({ rootId, agentId, handle, onOpenSettings }: {
   if (fixed) {
     return (
       <span data-testid="thread-device-fixed" className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-meta">
-        <span className={`${chip} border-state-active bg-state-active-surface text-fg`}><span className="shrink-0 text-fg-muted">{t('threadDevice.label')}</span><span className="min-w-0 truncate" title={nameOf(fixed.deviceId)}>{nameOf(fixed.deviceId)}</span><span className="shrink-0">· {t('devicePick.only')}</span></span>
+        <span className={`${chip} border-state-active bg-state-active-surface text-fg`}>{who}<span className="shrink-0 text-fg-muted">{t('threadDevice.label')}</span><span className="min-w-0 truncate" title={nameOf(fixed.deviceId)}>{nameOf(fixed.deviceId)}</span><span className="shrink-0">· {t('devicePick.only')}</span></span>
         <span className="text-fg-muted">{t('threadDevice.fixed')}</span>
         {onOpenSettings && <button type="button" data-testid="thread-device-settings" className="font-medium text-link hover:underline" onClick={onOpenSettings}>{t('threadDevice.openSettings')}</button>}
       </span>
@@ -72,7 +75,7 @@ export function ThreadDeviceChip({ rootId, agentId, handle, onOpenSettings }: {
         aria-label={t('threadDevice.chip', { handle, value: own?.only ? `${label} · ${t('devicePick.only')}` : label })}
         className={`${chip} ${own ? 'border-state-active bg-state-active-surface' : 'border-border bg-surface-raised'} text-fg hover:bg-surface-hover`}
         onClick={() => { setDraft(own); setFailed(null); setOpen(!open); }}>
-        <span className="shrink-0 text-fg-muted">{t('threadDevice.label')}</span>
+        {who}<span className="shrink-0 text-fg-muted">{t('threadDevice.label')}</span>
         <span className="min-w-0 truncate">{label}</span>
         {own?.only && <span className="shrink-0">· {t('devicePick.only')}</span>}
         <span aria-hidden="true" className="shrink-0 text-fg-subtle">{open ? '▴' : '▾'}</span>
