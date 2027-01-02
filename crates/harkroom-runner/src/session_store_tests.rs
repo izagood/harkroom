@@ -20,6 +20,7 @@ fn rec() -> SessionRecord {
         canceled_by: None,
         parked: Default::default(),
         asker: None,
+        sandboxed: false,
     }
 }
 

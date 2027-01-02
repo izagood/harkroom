@@ -57,6 +57,7 @@ pub fn fresh_record(
         canceled_by: None,
         parked: Default::default(),
         asker: None,
+        sandboxed: crate::adapter::session_pins_sandbox(harness),
     }
 }
 
@@ -99,6 +100,10 @@ pub fn reconcile_record(
     // 매 턴 서버가 싣는 층(S0, `turn.context`)과 최신 글 페이지가 준다 — 세션은 버려도 되는 캐시다. parked 칸은 비운다
     // (이을 일이 없으니 낡은 세션 id 를 들고 다니지 않는다). 작업 폴더는 재사용한다. 같은 하네스 연속 턴의 resume 은 그대로.
     if rec.harness != harness {
+        return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
+    }
+    // 샌드박스 없이 시작한 세션은 켜고 이어 열면 하네스가 거절한다 — 그대로 두면 그 스레드는 매 턴 실패한다.
+    if crate::adapter::session_pins_sandbox(harness) && !rec.sandboxed {
         return RecordChoice::Use(fresh_record(rec.workspace_dir, harness, axis, new_id));
     }
     let pool_axis = pooled(harness);

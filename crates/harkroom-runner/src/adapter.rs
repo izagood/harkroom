@@ -674,6 +674,11 @@ pub fn sessions_per_account(h: AgentHarness) -> bool {
     )
 }
 
+/// 세션이 시작할 때의 샌드박스에 묶이는 하네스인가 — grok 은 다른 샌드박스로 이어 열면 거절한다(2.0.31 실측).
+pub fn session_pins_sandbox(h: AgentHarness) -> bool {
+    h == AgentHarness::Grok
+}
+
 /// 이 하네스의 턴이 어느 계정 축으로 도는가(H11c-2 B2) — [`crate::call_maker::CallMaker::hub_for`]·기록 고르기·실패 표식이
 /// 같은 판정을 쓴다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

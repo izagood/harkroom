@@ -22,6 +22,7 @@ fn rec(harness: AgentHarness) -> SessionRecord {
         canceled_by: None,
         parked: Default::default(),
         asker: None,
+        sandboxed: false,
     }
 }
 
@@ -465,4 +466,35 @@ fn another_asker_starts_a_new_session() {
         sep(&unmarked, Some("owner")).session_id,
         unmarked.session_id
     );
+}
+
+/// 샌드박스 없이 시작한 grok 세션은 이어 열 수 없다 — 새 세션으로 열고, 그 뒤로는 잇는다. 다른 하네스는 그대로 잇는다.
+#[test]
+fn a_grok_session_started_without_the_sandbox_starts_over_once() {
+    let mut old = fresh_record("/w".into(), AgentHarness::Grok, AX, &mut ids());
+    assert!(old.sandboxed);
+    old.session_id = Some("old".into());
+    (old.turns_run, old.last_fed_seq) = (3, 40);
+    let kept = |r: SessionRecord| {
+        let h = r.harness;
+        used(reconcile_record(Some(r), h, AX, &mut ids()))
+    };
+    assert_eq!(kept(old.clone()), old);
+
+    // 옛 기록에는 칸이 없다.
+    let mut text = serde_json::to_value(&old).unwrap();
+    text.as_object_mut().unwrap().remove("sandboxed");
+    let before = crate::session_store::parse_record(&text).unwrap();
+    let mut new = kept(before);
+    assert_ne!(new.session_id, old.session_id);
+    assert_eq!((new.turns_run, new.last_fed_seq), (0, 0));
+    assert_eq!(new.workspace_dir, "/w");
+    assert!(choose_turn_session(new.clone(), false, &mut ids()).is_first_turn);
+    new.turns_run = 1;
+    let again = crate::session_store::parse_record(&serde_json::to_value(&new).unwrap()).unwrap();
+    assert_eq!(kept(again), new);
+
+    let claude = rec(AgentHarness::ClaudeCode);
+    assert!(!claude.sandboxed);
+    assert_eq!(kept(claude.clone()).session_id, claude.session_id);
 }

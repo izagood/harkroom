@@ -359,6 +359,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                     canceled_by: None,
                     parked: Default::default(),
                     asker: None,
+                    sandboxed: false,
                 }
             }
         };
