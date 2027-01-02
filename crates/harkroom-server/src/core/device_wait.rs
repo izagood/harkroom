@@ -568,6 +568,27 @@ const END_SQL: &str = "update device_wait set ended_at = now(), ended_how = $2 \
 struct End<'a> {
     row: &'a Row,
     why: Why,
+    /// 그만두기를 고른 주인 — 열린 물음의 답도 끝과 같은 tx 에서 적는다.
+    by: Option<&'a str>,
+}
+
+impl End<'_> {
+    /// 끝을 적는다. 그 사이 시작했거나 닫혔으면 아무것도 적지 않고 `false` 다.
+    async fn write(&self, tx: &mut PgConnection) -> sqlx::Result<bool> {
+        let n = sqlx::query(END_SQL)
+            .bind(&self.row.id)
+            .bind(self.why.code())
+            .execute(&mut *tx)
+            .await?;
+        if n.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if let Some(who) = self.by {
+            settle_by(tx, self.row, who, OPTION_STOP, true).await?;
+        }
+        close_line(tx, self.row, self.why).await?;
+        Ok(true)
+    }
 }
 
 impl BeforeCommit for End<'_> {
@@ -578,23 +599,19 @@ impl BeforeCommit for End<'_> {
         _notified: &'a HashSet<String>,
     ) -> BeforeCommitFuture<'a> {
         Box::pin(async move {
-            let n = sqlx::query(END_SQL)
-                .bind(&self.row.id)
-                .bind(self.why.code())
-                .execute(&mut **tx)
-                .await?;
-            if n.rows_affected() == 0 {
-                return Ok(lost("device_wait_over"));
-            }
-            close_line(tx, self.row, self.why).await?;
-            Ok(None)
+            Ok(if self.write(tx).await? {
+                None
+            } else {
+                lost("device_wait_over")
+            })
         })
     }
 }
 
 /// 시작하지 않기로 하고 스레드에 알린다 — 알림과 끝이 같은 tx 다. 알릴 수 없는 곳(지워진 스레드)이면 끝만 적는다.
-async fn end(pool: &PgPool, row: &Row, why: Why) -> sqlx::Result<()> {
-    let hook = End { row, why };
+/// 여기서 닫았으면 `true`, 그 사이 시작했거나 이미 닫혔으면 `false` 다.
+async fn end(pool: &PgPool, row: &Row, why: Why, by: Option<&str>) -> sqlx::Result<bool> {
+    let hook = End { row, why, by };
     let body = format!(
         "기다리던 일을 시작하지 않습니다 — {}: harkroom://message/{}",
         why.text(),
@@ -611,18 +628,12 @@ async fn end(pool: &PgPool, row: &Row, why: Why) -> sqlx::Result<()> {
         agent: &row.agent,
     };
     if let Ok(Some(_)) = post(pool, at, body, meta, Line::Notice, &hook).await {
-        return Ok(());
+        return Ok(true);
     }
     let mut tx = pool.begin().await?;
-    let n = sqlx::query(END_SQL)
-        .bind(&row.id)
-        .bind(why.code())
-        .execute(&mut *tx)
-        .await?;
-    if n.rows_affected() > 0 {
-        close_line(&mut tx, row, why).await?;
-    }
-    tx.commit().await
+    let closed = hook.write(&mut tx).await?;
+    tx.commit().await?;
+    Ok(closed)
 }
 
 /// 기다리는 줄 하나를 본다.
@@ -644,7 +655,7 @@ async fn step(pool: &PgPool, id: &str) -> sqlx::Result<()> {
     }
     tx.rollback().await?;
     match verdict {
-        Verdict::End(why) => end(pool, &row, why).await,
+        Verdict::End(why) => end(pool, &row, why, None).await.map(|_| ()),
         _ if row.card.is_none() && row.ask_due && dp::mode(&row.agent) == Some(Mode::On) => {
             ask(pool, &row).await
         }
@@ -840,6 +851,21 @@ async fn ask(pool: &PgPool, r: &Row) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// 답이 없는 물음을 닫는다. 이미 답했거나 닫혔으면 그대로 둔다.
+async fn expire(tx: &mut PgConnection, card: &str) -> sqlx::Result<()> {
+    let n = sqlx::query(
+        "update message set meta = jsonb_set(jsonb_set(meta, '{ask,closedAt}', to_jsonb(now())), '{ask,closedReason}', '\"expired\"') \
+          where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null",
+    )
+    .bind(card)
+    .execute(&mut *tx)
+    .await?;
+    if n.rows_affected() > 0 {
+        announce_updated(tx, card).await?;
+    }
+    Ok(())
+}
+
 /// 물음이 필요 없어졌거나(끝남·깨움) 답 없이 닫히거나 지워진 카드를 맞춘다. 뒤의 것은 하루 뒤에 다시 묻고, 그동안 시작하지 않는다.
 async fn settle_cards(pool: &PgPool) -> sqlx::Result<()> {
     let over: Vec<(String, String)> = sqlx::query_as(
@@ -849,20 +875,11 @@ async fn settle_cards(pool: &PgPool) -> sqlx::Result<()> {
     .await?;
     for (id, card) in &over {
         let mut tx = pool.begin().await?;
-        let n = sqlx::query(
-            "update message set meta = jsonb_set(jsonb_set(meta, '{ask,closedAt}', to_jsonb(now())), '{ask,closedReason}', '\"expired\"') \
-              where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null and meta->'ask'->>'closedAt' is null",
-        )
-        .bind(card)
-        .execute(&mut *tx)
-        .await?;
         sqlx::query("update device_wait set card_id = null where id = $1::uuid")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        if n.rows_affected() > 0 {
-            announce_updated(&mut tx, card).await?;
-        }
+        expire(&mut tx, card).await?;
         tx.commit().await?;
     }
     let dropped: Vec<(String, String, String)> = sqlx::query_as(
@@ -952,6 +969,15 @@ pub async fn decide(
     if wrote.is_none() {
         return Ok(Answered::Over);
     }
+    if option == OPTION_STOP {
+        // 답과 끝은 `end` 의 한 tx 에서 적는다 — 그 사이 시작했으면 답도 남지 않는다.
+        tx.rollback().await?;
+        return Ok(if end(pool, &row, Why::Stopped, Some(who)).await? {
+            Answered::Done
+        } else {
+            Answered::Over
+        });
+    }
     if option == OPTION_RELEASE {
         sqlx::query(
             "delete from turn_device_pick where agent_id = $1::uuid and message_id = $2::uuid",
@@ -961,17 +987,13 @@ pub async fn decide(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("update device_wait set asked = $2, card_id = null where id = $1::uuid")
+    sqlx::query("update device_wait set asked = false, card_id = null where id = $1::uuid")
         .bind(&row.id)
-        .bind(option == OPTION_STOP)
         .execute(&mut *tx)
         .await?;
     ask_later(&mut tx, &row.id, &row.line, 7).await?;
     announce_updated(&mut tx, card).await?;
     tx.commit().await?;
-    if option == OPTION_STOP {
-        end(pool, &row, Why::Stopped).await?;
-    }
     Ok(Answered::Done)
 }
 
@@ -991,7 +1013,14 @@ pub(super) async fn start_on(
     if dp::mode(&row.agent) != Some(Mode::On) {
         return Ok(Did::PickOff);
     }
-    if !can_release(&mut tx, &row).await? {
+    // 「여기서만」 인 기기가 막 켜졌어도 다른 기기로는 옮기지 않는다.
+    let prefs = dp::prefs(&mut tx, &row.agent, Some(&row.thread)).await?;
+    if [&prefs.agent, &prefs.thread]
+        .into_iter()
+        .flatten()
+        .any(|p| p.only)
+        || !can_release(&mut tx, &row).await?
+    {
         return Ok(Did::Fixed);
     }
     match dp::devices(&mut tx, &row.agent)
@@ -1037,7 +1066,7 @@ pub(super) async fn start_on(
         }
         (Verdict::End(why), _) => {
             tx.rollback().await?;
-            end(pool, &row, why).await?;
+            end(pool, &row, why, None).await?;
             Ok(Did::Over)
         }
         _ => Ok(Did::DeviceOff),
@@ -1051,11 +1080,16 @@ pub(super) async fn stop(pool: &PgPool, who: &str, line: &str) -> sqlx::Result<D
         Ok(r) => r,
         Err(no) => return Ok(no),
     };
-    // 끝이 적히기 전에 기기가 켜져도 시작하지 않게 먼저 묶어 둔다.
-    settle_by(&mut tx, &row, who, OPTION_STOP, true).await?;
-    tx.commit().await?;
-    end(pool, &row, Why::Stopped).await?;
-    Ok(Did::Done)
+    tx.rollback().await?;
+    if end(pool, &row, Why::Stopped, Some(who)).await? {
+        return Ok(Did::Done);
+    }
+    // 그 사이 시작했거나 닫혔다 — 멈춘 것으로 답하지 않는다.
+    let mut c = pool.acquire().await?;
+    Ok(match open_line(&mut c, who, line).await? {
+        Err(no) => no,
+        Ok(_) => Did::Over,
+    })
 }
 
 /// 그 줄을 잠그고 주인의 것이며 아직 기다리는지 본다.
@@ -1088,6 +1122,7 @@ async fn open_line(tx: &mut PgConnection, who: &str, line: &str) -> sqlx::Result
 }
 
 /// 열린 물음이 있으면 누른 것과 같은 답으로 닫는다 — 같은 일을 두 번 묻지 않는다.
+/// 물음에 그 선택지가 없었으면 답 없이 닫는다. 열린 채 두면 아무도 답하거나 닫지 못한다.
 async fn settle_by(
     tx: &mut PgConnection,
     row: &Row,
@@ -1096,13 +1131,17 @@ async fn settle_by(
     asked: bool,
 ) -> sqlx::Result<()> {
     if let Some(card) = &row.card {
-        sqlx::query(ANSWER_SQL)
+        let wrote: Option<String> = sqlx::query_scalar(ANSWER_SQL)
             .bind(card)
             .bind(option)
             .bind(who)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-        announce_updated(tx, card).await?;
+        if wrote.is_some() {
+            announce_updated(tx, card).await?;
+        } else {
+            expire(tx, card).await?;
+        }
     }
     sqlx::query("update device_wait set asked = $2, card_id = null where id = $1::uuid")
         .bind(&row.id)

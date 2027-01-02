@@ -1911,6 +1911,63 @@ async fn moving_checks_the_call_again_and_settles_the_open_question() {
 }
 
 #[tokio::test]
+async fn stopping_while_it_starts_tells_the_truth() {
+    let Some(x) = waiting().await else { return };
+    x.prefer(None, None).await;
+    for n in 0..12 {
+        let (call, line) = x.parked(&x.b).await;
+        let (started, stopped) = tokio::join!(
+            x.start(OWNER, &line, &x.a),
+            x.on_line(OWNER, &line, "stop", json!({}))
+        );
+        let end = x.wait_of(&call).await;
+        let want = if end == "fired" {
+            (204, 409)
+        } else {
+            (409, 204)
+        };
+        assert_eq!((started.0, stopped.0), want, "{n} {end}");
+        assert!(end == "fired" || end == "stopped", "{end}");
+        let stops = one(&x.pool, "select count(*)::text from audit_log where action = 'device.wait_stop' and target = $1", &[&line]).await;
+        assert_eq!(stops, if end == "fired" { "0" } else { "1" }, "{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_question_without_that_choice_closes_when_the_work_moves() {
+    let Some(x) = waiting().await else { return };
+    // 「여기서만」 일 때 선 물음에는 「다른 기기에서 시작」 이 없다.
+    let call = x.post(OTHER, None).await;
+    x.sweep().await;
+    run(
+        &x.pool,
+        "update device_wait set ask_at = now() where call_id = $1::uuid",
+        &[&call],
+    )
+    .await;
+    x.sweep().await;
+    let card = one(
+        &x.pool,
+        "select card_id::text from device_wait where call_id = $1::uuid",
+        &[&call],
+    )
+    .await;
+    let line = x.line_of(&call).await;
+    // 그 기기가 막 켜졌어도 다른 기기로는 못 옮기고, 일도 닫히지 않는다.
+    x.live(&x.b, true).await;
+    assert_eq!(
+        x.start(OWNER, &line, &x.a).await,
+        (409, json!("device_fixed"))
+    );
+    assert_eq!(x.wait_of(&call).await, "open");
+    x.live(&x.b, false).await;
+    x.prefer(None, None).await;
+    assert_eq!(x.start(OWNER, &line, &x.a).await.0, 204);
+    let ask = "select concat_ws(',', coalesce(meta->'ask'->>'answeredWith', '-'), meta->'ask'->>'closedReason') from message where id = $1::uuid";
+    assert_eq!(one(&x.pool, ask, &[&card]).await, "-,expired");
+}
+
+#[tokio::test]
 async fn a_waiting_thread_reads_as_waiting() {
     let Some(x) = waiting().await else { return };
     let call = x.post(OWNER, None).await;
