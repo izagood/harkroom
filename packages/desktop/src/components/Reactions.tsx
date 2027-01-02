@@ -352,7 +352,8 @@ export function statusSentence(
       // 이유는 기다리는 상대의 id 이거나 깨움 시각(ISO)이다 — 서버가 그 둘만 싣는다.
       const other = nameOf(s.reason);
       const at = s.reason ? Date.parse(s.reason) : NaN;
-      if (other) parts.push(t('threadStatus.tip.waitingOn', { other }));
+      if (s.reason === 'device_wait') parts.push(who, t('deviceWait.tip'));
+      else if (other) parts.push(t('threadStatus.tip.waitingOn', { other }));
       else if (!Number.isNaN(at)) {
         const time = new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
         parts.push(t('threadStatus.tip.waitingWake', { time }));

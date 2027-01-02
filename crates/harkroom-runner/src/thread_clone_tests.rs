@@ -404,6 +404,39 @@ fn unfinished_clones_are_swept_unless_someone_is_making_them() {
     assert_eq!(f.left(), [name(&f.dir), "mine.cloning".into()]);
 }
 
+/// 폴더 없이 남은 시작 목록은 치운다. 폴더가 있는 것, 만드는 중인 것, 같은 자리를 쓰는 다른 뿌리의 것은 둔다.
+#[test]
+fn a_start_list_without_its_folder_is_swept() {
+    let f = fx("lists");
+    f.folder(&f.src, true).unwrap();
+    let base = f.dir.parent().unwrap();
+    let list = |name: &str| {
+        let root = base.join(name);
+        let at = refs_file(&root).unwrap();
+        fs::write(&at, "").unwrap();
+        (root, at)
+    };
+    let (_, lone) = list("harkroom-a-11111111-git");
+    let (making, busy) = list("harkroom-a-22222222-git");
+    let (_, beside) = list("harkroom-a-33333333-git");
+    let other = base.with_file_name("other-base");
+    fs::create_dir_all(other.join("harkroom-a-33333333-git")).unwrap();
+    // 목록을 적고 제 이름을 얻기 전에 멈춘 것은 폴더와 함께 치워진다.
+    let (half, cut) = list("harkroom-a-44444444-git");
+    let mut tmp = half.into_os_string();
+    tmp.push(PARTIAL);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let one = lock_records(&making).unwrap();
+    crate::clone_cleanup::sweep(base);
+    assert!(!lone.exists() && !cut.exists() && !Path::new(&tmp).exists());
+    assert!(busy.exists() && beside.exists());
+    assert!(refs_file(&f.dir).unwrap().exists());
+    drop(one);
+    crate::clone_cleanup::sweep(base);
+    assert!(!busy.exists() && beside.exists());
+}
+
 /// 시한은 폴더 하나를 만드는 일 전체의 것이다. 넘으면 남는 것이 없다.
 #[test]
 fn the_time_limit_covers_the_whole_clone() {

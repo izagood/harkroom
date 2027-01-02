@@ -21,7 +21,7 @@ pub enum Seen {
     /// 승인을 찾아 봤다.
     Looked {
         command: String,
-        /// 찾은(그리고 쓴) 승인. 없으면 `None`.
+        /// 찾은 승인. 없으면 `None`. 스위치가 `on` 이면 판정이 닫아 쓰지 않은 것일 수 있다.
         hit: Option<Hit>,
         took: Duration,
     },
@@ -29,7 +29,7 @@ pub enum Seen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit {
-    pub single_use: bool,
+    pub term: Term,
     /// 견준 파일이 있었는가(있었으면 찾는 문장이 지문까지 맞춘 것이다).
     pub has_files: bool,
 }
@@ -73,7 +73,9 @@ pub fn events(agent: &str, channel: Option<&str>, thread: Option<&str>, seen: &S
         Seen::Looked { command, hit, took } => (command, hit, took),
     };
     let approval = hit.map(|h| Approval {
-        term: if h.single_use { Term::Once } else { Term::Hour },
+        // 기록에는 어느 줄인지 남기지 않는다.
+        id: "",
+        term: h.term,
         exact: true,
         covers: Covers::Line,
         files: if h.has_files {
@@ -159,7 +161,7 @@ mod tests {
     }
 
     const ONCE: Hit = Hit {
-        single_use: true,
+        term: Term::Once,
         has_files: true,
     };
 
@@ -174,7 +176,7 @@ mod tests {
     #[test]
     fn 찾은_결과를_그대로_판정에_넘긴다() {
         let hour = Hit {
-            single_use: false,
+            term: Term::Hour,
             ..ONCE
         };
         for (line, hit, want) in [

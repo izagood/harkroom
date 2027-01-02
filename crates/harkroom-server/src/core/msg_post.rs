@@ -475,7 +475,7 @@ pub(crate) struct Origin<'a> {
     /// ([`super::wake_origin::open_roots`]). 서버 안쪽에서 사람 이름으로 세우는 글은 켜지 않는다.
     pub(crate) human_session: bool,
     /// 부르는 권한의 주인 — 에이전트 이름으로 나가는 자동화 글만 채운다(자동화의 주인). 멘션을 이 사람이 쓴 것처럼 풀고 이 사람의 권한으로
-    /// 잰다. 글쓴이 자신도 불린다. 회신권과 암묵 위임은 열지 않는다. 라우트·MCP 입력에서는 켜지 않는다.
+    /// 잰다. 글쓴이 자신도 불린다. 회신권과 암묵 위임은 열지 않고, 글쓴이가 맡은 위임을 닫거나 그 소식이 되지 않는다. 라우트·MCP 입력에서는 켜지 않는다.
     pub(crate) calls_as: Option<&'a str>,
 }
 
@@ -1389,7 +1389,9 @@ pub(crate) async fn post_tx(
     // 닫은 항목이 하나라도 있었으면 대기 중 update 를 적지 않는다.
     let mut deleg = wake_preempt::Preempted::default();
     let mut deleg_woke: Vec<String> = Vec::new();
-    if let (false, Some(r), on) = (origin.server_notice, root, v2) {
+    // 자동화 글도 그렇다 — 에이전트의 이름으로 서도 그 에이전트가 맡은 일에 답한 것이 아니다.
+    let not_an_answer = origin.server_notice || origin.calls_as.is_some();
+    if let (false, Some(r), on) = (not_an_answer, root, v2) {
         let closing = origin.closes_delegation && is_result;
         let mut had_open = false;
         if closing {

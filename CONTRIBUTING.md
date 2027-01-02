@@ -96,7 +96,11 @@ in the commit messages yourself.
 
 **Issues and pull requests are welcome in Korean or English**, including titles and descriptions.
 
-**Code comments and commit messages are in Korean**, the primary language of this repository. Do not use CJK characters (Chinese, Japanese, Korean) other than Korean in any text content. To verify:
+**In outside contributions, code comments and commit messages can be in Korean or English.** Maintainers and
+their agents write them in Korean, the primary language of this repository, so most existing comments are in
+Korean. You do not need to translate them.
+
+Do not use CJK characters (Chinese, Japanese, Korean) other than Korean in any text content. To verify:
 
 ```sh
 # Check for non-Korean CJK in recent commits

@@ -104,7 +104,8 @@ macro_rules! secret_connections {
         ", 'connections', (select coalesce(json_agg(json_build_object(\
            'credentialId', xc.id, 'name', coalesce(xc.name, xk.name), 'baseUrl', xk.base_url, \
            'provider', case xk.base_url when 'https://api.anthropic.com' then 'anthropic' \
-             when 'https://api.openai.com' then 'openai' else 'custom' end) \
+             when 'https://api.openai.com' then 'openai' \
+             when 'https://api.x.ai' then 'xai' else 'custom' end) \
            order by xk.created_at, xk.id, xc.name), '[]'::json) \
            from exec_key_link xk left join exec_credential xc on xc.key_link_id = xk.id where xk.secret_id = s.id)"
     };

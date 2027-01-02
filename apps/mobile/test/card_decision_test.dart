@@ -206,11 +206,12 @@ void main() {
     expect(_options(t), ['approve_once', 'approve_turn', 'deny']);
   });
 
-  Future<void> press(WidgetTester t, Object after, [Map<String, Object?>? meta]) async {
+  Future<AppState> press(WidgetTester t, Object after, [Map<String, Object?>? meta]) async {
     _answers = [_reply(_week), after];
-    await _show(t, meta ?? _command());
+    final app = await _show(t, meta ?? _command());
     await t.tap(find.byKey(const Key('ask-option-m1-approve_exact_7d')));
     await _settle(t);
+    return app;
   }
 
   testWidgets('거절됨, 2단계로 — 까닭이 카드에 남고 단추는 잠깐 잠긴다', (t) async {
@@ -274,6 +275,17 @@ void main() {
     expect(_options(t), isEmpty);
     _answers = [_reply(_once)];
     await t.tap(find.byKey(const Key('card-decide-recheck')));
+    await _settle(t);
+    expect(_options(t), ['approve_once', 'approve_turn', 'deny']);
+    expect(find.byKey(const Key('card-decide-refused')), findsNothing);
+    await t.pump(refusedLock);
+  });
+
+  testWidgets('다시 읽지 못했다고 적은 뒤, 뒤에서 새 답을 받으면 단추가 돌아오고 그 줄은 지운다', (t) async {
+    final app = await press(t, 502);
+    expect(find.byKey(const Key('card-decide-recheck')), findsOneWidget);
+    _answers = [_reply(_once)];
+    await app.recheckDecide('ag1', 'c1', requestId: 'r1');
     await _settle(t);
     expect(_options(t), ['approve_once', 'approve_turn', 'deny']);
     expect(find.byKey(const Key('card-decide-refused')), findsNothing);
@@ -351,6 +363,27 @@ void main() {
       expect([has('approve'), has('approve_once'), has('decline')], [true, true, true]);
       expect(caption(t), contains('책임자'));
       expect(find.byKey(const Key('card-grant-hint-chatOnce')), findsOneWidget);
+    });
+    testWidgets('계정은 책임자만 고른다 — 다른 사람에게는 누가 고르는지만 적는다', (t) async {
+      final withAccount = [tree[0], {'version': '1.0', 'updateComponents': {'surfaceId': 's1', 'components': [
+        {'id': 'root', 'component': 'Column', 'children': ['acc', 'o']},
+        {'id': 'acc', 'component': 'AccountSelect'},
+        {'id': 'o', 'component': 'GrantButton', 'grant': 'approve_once'},
+      ]}}];
+      Future<void> draw(String me) async {
+        final app = (await t.runAsync(() => _open(me: me)))!;
+        await t.pumpWidget(_host(app, CardUiView(message: MessageRow.fromJson(_row(meta, cardUi: withAccount)), origin: 'server_grant', tree: withAccount)));
+        await _settle(t);
+      }
+
+      await draw('me-1');
+      expect(t.widget<Text>(find.byKey(const Key('card-account-operator-acc'))).data, '계정은 실행 기기가 고름');
+      expect(find.byKey(const Key('card-account-acc')), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      _answers = [{..._reply(), 'asOwner': true}];
+      await draw('owner-9');
+      expect(find.byKey(const Key('card-account-acc')), findsOneWidget);
+      expect(find.byKey(const Key('card-account-operator-acc')), findsNothing);
     });
     testWidgets('거절됨 — 단추와 까닭을 같이 바꾼다', (t) async {
       _answers = [_reply(_week), _reply(_once)];

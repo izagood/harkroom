@@ -127,7 +127,7 @@ export function parseAllUsage(raw: unknown): AllUsage | null {
 /** 겹치면 앞선 것 하나만 적는다: 로그인 풀림 → 다 씀 → 옛 값 → 곧 참 → 여유. */
 export type UsageStatus = 'available' | 'near' | 'full' | 'stale' | 'unknown' | 'signedOut';
 /** 화면에 적는 상태. 「확인 필요」는 이 기기에서 사용량 조회만 거절된 계정이다 — 로그인이 풀렸다고 단정하지 않는다. */
-export type ShownStatus = UsageStatus | 'check';
+export type ShownStatus = UsageStatus | 'check' | 'needsLogin';
 export interface Verdict { status: UsageStatus; /** 곧 참·다 씀이 풀리는 때. 하나라도 모르면 null. */ until: number | null }
 
 /** 초기화 시각이 **지났을 때만** 참이다. 시각을 모르는 것은 지난 것이 아니다. */

@@ -5,7 +5,9 @@
 //!   턴을 마저 끝내도록 되어 있지만, 그 교체를 도는 턴 위에서 하지 않는다. 읽지 못했거나 낡은 값은 **돌고 있는 것으로** 본다.
 //! - **설치**: 내려받은 뒤, 바꾸기 직전에 한 번 더 본다. 관리자 암호를 물어야 하는 자리면 하지 않는다 — 아무도 없는 화면에 암호 창을
 //!   띄우지 않는다.
-//! - **조용한 재시작**: 표지를 남겨 새 앱이 앞으로 나오지 않게 하고, 숨겨 둔 창은 숨긴 채로 둔다.
+//! - **조용한 재시작**: 표지를 남겨 새 앱이 앞으로 나오지 않게 하고, 숨겨 둔 창은 숨긴 채로 둔다. 다시 여는 창도 뒤에서 연다.
+//! - **기록**: 판정이 바뀔 때마다 앱 데이터 폴더의 `idle-update.log` 에 한 줄(JSON). 웹뷰가 준 낱말은 모양을 가려 받는다 —
+//!   글 내용이 섞여 들 수 없게.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,6 +26,11 @@ const TICK: Duration = Duration::from_secs(60);
 const ROW_FRESH_MS: u64 = 60_000;
 const QUIET_FILE: &str = "restart-quiet";
 const QUIET_FRESH_S: u64 = 120;
+const LOG_FILE: &str = "idle-update.log";
+/// 넘으면 앞 것을 `.1` 로 밀어 둔다 — 두 벌을 합쳐 이 값의 두 배를 넘지 않는다.
+const LOG_MAX: u64 = 256 * 1024;
+/// 한 줄에 적는 까닭의 수. 창이 아주 많아도 줄이 끝없이 길어지지 않는다.
+const LOG_ITEMS: usize = 200;
 
 /// 내려받아 서명까지 확인한 판. 바꾸기 전에 다시 볼 것이 있어 내려받기와 설치를 나눈다.
 #[derive(Default)]
@@ -43,6 +50,8 @@ pub enum Agents {
 pub struct IdleUpdateState {
     supported: bool,
     agents: Agents,
+    /// 떠 있는 창의 라벨 전부 — 화면의 장부에 없는 창이 있으면 상태를 모르는 것이다.
+    windows: Vec<String>,
 }
 
 fn now_ms() -> u64 {
@@ -165,7 +174,59 @@ pub fn spawn_tick(app: &AppHandle) {
 
 #[tauri::command(async)]
 pub fn idle_update_state(app: AppHandle) -> IdleUpdateState {
-    IdleUpdateState { supported: replaceable(), agents: agents(&app) }
+    IdleUpdateState {
+        supported: replaceable(),
+        agents: agents(&app),
+        windows: app.webview_windows().into_keys().collect(),
+    }
+}
+
+/// 판정 한 줄을 남긴다. `result`·`blockers` 는 정해진 낱말(`main:dialog`)이고 `found` 는 찾은 판이다.
+#[tauri::command(async)]
+pub fn idle_update_note(app: AppHandle, result: String, found: Option<String>, blockers: Vec<String>) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let running = app.package_info().version.to_string();
+    let line = note_line(&local_time(), &running, &result, found.as_deref(), &blockers).ok_or("not a verdict")?;
+    append_log(&dir, &line, LOG_MAX).map_err(|e| e.to_string())
+}
+
+/// 글이 섞여 들 수 없는 모양만 받는다 — 짧은 소문자 낱말과 판 번호.
+fn note_line(at: &str, running: &str, result: &str, found: Option<&str>, blockers: &[String]) -> Option<String> {
+    let word = |s: &str| {
+        !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b':')
+    };
+    let version = |s: &str| s.len() <= 48 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b));
+    if !word(result) || !found.is_none_or(version) || blockers.len() > LOG_ITEMS || !blockers.iter().all(|b| word(b)) {
+        return None;
+    }
+    Some(serde_json::json!({ "at": at, "running": running, "found": found, "result": result, "blockers": blockers }).to_string())
+}
+
+fn append_log(dir: &Path, line: &str, max: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = dir.join(LOG_FILE);
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() + line.len() as u64 >= max) {
+        std::fs::rename(&file, dir.join(format!("{LOG_FILE}.1")))?;
+    }
+    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(&file)?, "{line}")
+}
+
+/// 이 기기의 시각, 시간대까지(`2027-01-02T13:14:32+0900`).
+#[cfg(unix)]
+fn local_time() -> String {
+    let now = (now_ms() / 1000) as libc::time_t;
+    let mut buf = [0u8; 40];
+    // SAFETY: 모두 이 함수의 지역 값이고, 길이를 넘겨 그 안에만 쓴다. 형식 글은 널로 끝난다.
+    let n = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y-%m-%dT%H:%M:%S%z".as_ptr(), &tm)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+#[cfg(not(unix))]
+fn local_time() -> String {
+    now_ms().to_string()
 }
 
 /// 화면이 본 `(channel, version)` 을 내려받아 쥔다. 설치하지 않는다.
@@ -211,7 +272,7 @@ pub fn idle_update_discard(held: State<'_, Downloaded>) {
 
 /// 이 앱이 지금 맨 앞 앱인가.
 #[cfg(target_os = "macos")]
-fn app_is_active() -> bool {
+pub fn app_is_active() -> bool {
     use objc2::{class, msg_send, runtime::AnyObject};
     // SAFETY: NSRunningApplication 은 어느 스레드에서나 읽을 수 있다. 널이면 읽지 않는다.
     unsafe {
@@ -220,7 +281,7 @@ fn app_is_active() -> bool {
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn app_is_active() -> bool {
+pub fn app_is_active() -> bool {
     false
 }
 
@@ -400,6 +461,40 @@ mod tests {
         assert_eq!(s.judge(), Agents::Unknown, "등록 전 오퍼레이터");
         s.write("a/operator/runners-v1.json", runner(900));
         assert_eq!(s.judge(), Agents::Idle);
+    }
+
+    #[test]
+    fn 기록은_정해진_낱말만_받는다() {
+        let b = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let line = note_line("t", "1.0.0", "unsafe", Some("1.0.1-rc.1"), &b(&["in-use", "main:dialog", "thread-0b7e2c1a:unsaved-text"])).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["blockers"], json!(["in-use", "main:dialog", "thread-0b7e2c1a:unsaved-text"]));
+        assert_eq!((&v["running"], &v["found"]), (&json!("1.0.0"), &json!("1.0.1-rc.1")));
+        for bad in ["쓰던 글", "a b", "a\nb", "", "A", &"a".repeat(49)] {
+            assert_eq!(note_line("t", "1", "unsafe", None, &b(&[bad])), None, "{bad:?}");
+            assert_eq!(note_line("t", "1", bad, None, &[]), None, "{bad:?}");
+        }
+        assert_eq!(note_line("t", "1", "off", Some("1.0 글"), &[]), None);
+        assert_eq!(note_line("t", "1", "unsafe", None, &vec!["a".to_string(); LOG_ITEMS + 1]), None);
+    }
+
+    #[test]
+    fn 기록은_정한_크기의_두_배를_넘지_않는다() {
+        let s = Site::new("log");
+        for i in 0..200 {
+            append_log(&s.dir, &format!("line-{i:04}"), 100).unwrap();
+        }
+        let read = |n: &str| std::fs::read_to_string(s.dir.join(n)).unwrap();
+        let (now, before) = (read("idle-update.log"), read("idle-update.log.1"));
+        assert!(now.len() <= 100 && before.len() <= 100, "{} {}", now.len(), before.len());
+        assert!(now.ends_with("line-0199\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 시각에_시간대가_붙는다() {
+        let t = local_time();
+        assert!(t.len() == 24 && t.as_bytes()[10] == b'T' && matches!(t.as_bytes()[19], b'+' | b'-'), "{t}");
     }
 
     #[test]

@@ -166,8 +166,12 @@ async fn choose_line(
         Some(StartupGuide::WaitOffDevice { .. }) if wait_off_device => {
             return Ok((Ok(wait_off_device_answer()), None, true));
         }
-        Some(StartupGuide::Refused(_)) => return Ok((Err(xc::Denial::TurnPick), None, false)),
-        Some(StartupGuide::Exhausted(rows, multi, ch)) => exhausted = Some((rows, multi, ch)),
+        Some(StartupGuide::Refused(_) | StartupGuide::Held) => {
+            return Ok((Err(xc::Denial::TurnPick), None, false));
+        }
+        Some(StartupGuide::Exhausted(rows, pref, multi, ch)) => {
+            exhausted = Some((rows, pref, multi, ch));
+        }
         _ => {}
     }
     let judged =
@@ -188,11 +192,16 @@ async fn choose_line(
         }
     }
     // 어느 단계도 못 쓴 스레드 턴의 마무리는 임대 발급과 같다(한도 줄로 기다리기·모델과 안 맞으면 거절).
-    let Some((rows, multi, channel)) = exhausted else {
+    let Some((rows, pref, multi, channel)) = exhausted else {
         return Ok((judged.verdict, None, false));
     };
-    let (verdict, h) =
-        super::cred_tier::settle_exhausted(&rows, operator_id, Some(&channel), judged.verdict);
+    let (verdict, h) = super::cred_tier::settle_exhausted(
+        &rows,
+        &pref,
+        operator_id,
+        Some(&channel),
+        judged.verdict,
+    );
     Ok((verdict, h.filter(|_| multi), false))
 }
 

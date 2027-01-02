@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askClosable, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -269,7 +269,7 @@ function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSe
       </div>
       {/* V7 — 멈춘 까닭 한 줄. 고르기 전에 읽히게 물음 위에 둔다. 회차 상한 카드는 머리가 이미 까닭이라 싣지 않는다. */}
       {!superseded && <LoopStallWhy message={message} className="mx-3 mt-1" />}
-      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
+      {ask.prompt && !superseded && !lineHead && <p className="px-3 pt-1 text-body text-fg-muted">{backstop ? t('ask.chainBackstop.prompt') : loopStall ? t('ask.loopStall.prompt') : message.meta?.deviceWaitCard !== undefined ? t('deviceWait.card.prompt') : isMergeCard(message.meta) ? mergePromptText(ask.prompt, t) : ask.prompt}</p>}
       <LoopStallGoal message={message} className="px-3 pt-0.5" />
       <StuckCardThread message={message} className="px-3 pt-0.5" />
       {replied && replyBody && (
@@ -352,7 +352,7 @@ function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSe
       {canHold && !lined && (
         <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="mt-1 px-3 pb-2 pt-1.5" />
       )}
-      {canChoose && !canHold && !lined && (
+      {canChoose && !canHold && !lined && askClosable(message.meta) && (
         <div className="px-2 pb-2">
           <button
             type="button"

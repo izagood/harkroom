@@ -1110,3 +1110,105 @@ async fn devices_from_the_lines_close_every_path() {
         assert_eq!(e.both(who, "kd-b", &e.b).await, two(OK, OK));
     }
 }
+
+/// 쓸 기기로 고르지 않은 기기에서 키 줄을 턴에 지정하면 — 표시가 없으면 다른 줄로 넘기고, 「꼭 이 연결로」면 고른 기기가 켜져 있을 때는
+/// 기다리고 꺼져 있으면 거절한다.
+#[tokio::test]
+async fn a_turn_pick_of_a_key_stays_on_its_devices() {
+    use harkroom_server::core::agent_combo_credential::{Answer, turn_credential_as_owner};
+    use harkroom_server::core::msg_post::PostState;
+    use harkroom_server::core::turn_lease::{Issue, issue};
+    use harkroom_server::core::{cred_line, lease_pick as lp, run_pick};
+    let Some(e) = setup().await else { return };
+    let p = &e.pool;
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    run_pick::enable();
+    cred_line::enable_line(PostState {
+        read: p.clone(),
+        write: p.clone(),
+        implicit_ok: true,
+    });
+    run(
+        p,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_RUN_PICK', 'all', 'on')",
+        &[],
+    )
+    .await;
+    switches::reload(p).await.unwrap();
+    e.choose(&[&e.a]).await.unwrap();
+    // 구독을 첫 단계이자 기본 줄로 둔다 — 키가 첫 단계면 지정이 없는 턴도 그 키를 쓸 기기를 기다린다.
+    run(p, "update agent_exec_credential set is_default = false, tier = 2 where credential_id = $1::uuid", &[&e.key]).await;
+    run(p, "update agent_exec_credential set is_default = true, tier = 1 where credential_id = $1::uuid", &[&e.sub]).await;
+    let st = agent_secret_reveal::load_state(p.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    // `root` 스레드에 키를 지정하고 새로 부른다.
+    let call = async |required: bool| {
+        run(p, "update wake set state = 'done'", &[]).await;
+        run(
+            p,
+            "update secret_turn_lease set ended_at = now() where ended_at is null",
+            &[],
+        )
+        .await;
+        run_pick::set_turn(p, &e.bot, &e.root, &e.key, required, None, true)
+            .await
+            .unwrap();
+        let m = one(p, "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'hi', 'user', $3::uuid) returning id::text", &[&e.channel, &e.owner, &e.root]).await;
+        run(
+            p,
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+             values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+            &[&e.bot, &m],
+        )
+        .await;
+        m
+    };
+
+    let m = call(false).await;
+    let i = match issue(p, &e.bot, &e.b, &m, None).await.unwrap() {
+        Issue::Ok(i) => i,
+        other => panic!("표시가 없으면 다른 줄로 돈다: {other:?}"),
+    };
+    let turn = lp::Turn {
+        lease_id: &i.lease_id,
+        agent_id: &e.bot,
+        operator_id: &e.b,
+        channel_id: &i.channel_id,
+        thread_root_id: &i.thread_root_id,
+    };
+    let pick = *i.pick.clone().unwrap();
+    assert!(
+        matches!(&pick, lp::LeasePick::Noted { id, route: Some(r), .. } if *id == e.sub && r.tag() == "turn_miss"),
+        "{pick:?}"
+    );
+    lp::after_commit(&turn, pick).await;
+    let body = one(
+        p,
+        "select max(body) from message where meta->'credRoute'->>'route' = 'turn_miss'",
+        &[],
+    )
+    .await;
+    assert!(body.ends_with("API 키에서 구독으로 넘어감"), "{body}");
+
+    let m = call(true).await;
+    let got = issue(p, &e.bot, &e.b, &m, None).await.unwrap();
+    assert!(matches!(got, Issue::TierWait { .. }), "{got:?}");
+
+    e.seen(&e.a, "1 hour").await;
+    let i = match issue(p, &e.bot, &e.b, &m, None).await.unwrap() {
+        Issue::Ok(i) => i,
+        other => panic!("고른 기기가 꺼져 있으면 기다리지 않는다: {other:?}"),
+    };
+    assert!(matches!(i.pick.as_deref(), Some(lp::LeasePick::Gap { .. })));
+    let refused = async || {
+        let a = turn_credential_as_owner(&st, &e.bot, &e.b, &i.lease_id, &i.token).await;
+        assert!(matches!(a.unwrap(), Answer::Refused(d) if d.reason() == "turn_pick"));
+    };
+    refused().await;
+    // 임대가 나간 뒤 고른 기기가 켜져도 이 기기의 턴은 기본 줄로 가지 않는다.
+    e.seen(&e.a, "0 seconds").await;
+    refused().await;
+}

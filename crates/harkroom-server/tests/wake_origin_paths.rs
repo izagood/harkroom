@@ -146,6 +146,8 @@ fn every_path_that_leads_to_a_wake_is_listed() {
         ("src/core/ui_action.rs", 1, 0, &[UiAction]),
         // 울리는 예약 — 출처는 `wake_origin::reservation` 이 줄의 표지로 가른다.
         ("src/loops/wake.rs", 1, 0, &[]),
+        // 기기가 켜져 시작하는 부름 — 출처는 `wake_origin::waited` 가 정한다.
+        ("src/core/device_wait.rs", 1, 0, &[]),
         (
             "src/loops/delegation_deadline.rs",
             1,
@@ -280,22 +282,24 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/switch_trial.rs", 3, 0, 2),
         // 머지 판정의 그림자 — 임대의 일을 읽기만 한다.
         ("src/core/auth_work_shadow.rs", 2, 0, 0),
+        // 도는 턴의 일에서 위쪽 스레드를 찾을 때 읽기만 한다(+ 권한 목록).
+        ("src/core/thread_progress.rs", 3, 0, 0),
         // 일이 비었거나 담당이 다른 임대의 까닭 기록 — 읽기만 한다.
         ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
         ("src/core/card_work.rs", 1, 0, 0),
         // 읽기만 한다 — 일이 안 적힌 머지 카드의 허락에서, 카드를 세운 턴부터 거슬러 올라가 원래 일을 찾는다.
         ("src/core/card_resume.rs", 8, 0, 0),
-        // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
-        ("src/core/decide_stage.rs", 1, 0, 0),
+        // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정 · 권한 목록.
+        ("src/core/decide_stage.rs", 2, 0, 0),
         // 임대의 일을 읽기만 한다 — 설정 변경이 지정한 사람의 요청에서 이어졌는지 판정할 때.
         ("src/core/setting_judge.rs", 1, 0, 0),
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
         ("src/core/others_spoke.rs", 2, 0, 0),
-        // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
-        ("src/core/grant_key.rs", 5, 0, 0),
+        // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가와 1회 승인(임대 id 로), 권한 목록.
+        ("src/core/grant_key.rs", 6, 0, 0),
         // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
-        ("src/core/requester_wakes.rs", 5, 0, 0),
+        ("src/core/requester_wakes.rs", 6, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
         ("src/core/tool_work_judge.rs", 4, 0, 0),
         // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
@@ -304,7 +308,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/wake_only.rs", 2, 1, 0),
         // 뿌리 일을 깨움에 적기(`OPEN_ROOTS_SQL`) 하나, 카드의 일(`NOTE_CARD_SQL`) 하나, 감시의 갈래(`ARM_WATCH_SQL`) 넣기·바꾸기, 한도 대기의 일 비우기
         // (`CLEAR_WAIT_SQL`) 하나. 감시로 깨우기 직전에 몫이 남았는지 보는 읽기(`WATCH_SHARE_SQL`) 넷. 나머지는 읽기(깨움에 적힌 일의 시킨 사람 견주기 둘을 넣어)·권한 목록.
-        ("src/core/wake_origin.rs", 40, 3, 2),
+        ("src/core/wake_origin.rs", 43, 3, 2),
         // 계획 단계 담당의 빈 턴을 채운다 — 임대(`FILL_LEASE_SQL`) 하나, 깨움(`FILL_WAKE_SQL`) 하나. 나머지는 읽기와 권한 목록.
         ("src/core/step_work.rs", 8, 2, 0),
         // 같이 넣기·단독 넣기, 사유 바꾸기.
@@ -315,6 +319,12 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/work_push.rs", 1, 0, 0),
         // 새 판정기의 답 기록 — 임대의 일이 비었는지 읽기만 한다.
         ("src/core/command_look.rs", 1, 0, 0),
+        // 읽기만 한다 — 턴에 지정한 연결을 이어 갈 한도 대기 줄을 고를 때 같은 일의 것을 먼저 본다.
+        ("src/core/run_pick.rs", 2, 0, 0),
+        // 읽기만 한다 — 기기 목록이 다른 부름이 걸려 있는 한도 대기 줄에 기댈 수 있는지, 같은 일의 것인지 견준다.
+        ("src/core/device_pick.rs", 1, 0, 0),
+        // 처음 부름의 깨움에 적힌 일을 기다림(`device_wait`)에 옮겨 적는다(넣기 하나). 나머지는 읽기.
+        ("src/core/device_wait.rs", 3, 0, 1),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()

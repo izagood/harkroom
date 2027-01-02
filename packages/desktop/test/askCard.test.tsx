@@ -391,6 +391,17 @@ describe('AskCard — 직접 쓴 답', () => {
     expect(screen.queryByTestId('ask-write-input')).toBeNull();
   });
 
+  it('꺼진 기기를 기다리는 일의 물음에는 입력칸도 「답하지 않기」도 없다 — 서버가 둘 다 받지 않는다', () => {
+    const to = { kind: 'account' as const, accountId: ME };
+    const { unmount } = render(<MessageItem message={askMessage(askMeta({ to }))} />);
+    expect(screen.getByTestId('ask-decline')).toBeTruthy();
+    unmount();
+    render(<MessageItem message={askMessage({ ...askMeta({ to }), deviceWaitCard: {} })} />);
+    expect(screen.getByTestId('ask-card')).toBeTruthy();
+    expect(screen.queryByTestId('ask-write-input')).toBeNull();
+    expect(screen.queryByTestId('ask-decline')).toBeNull();
+  });
+
   it('목적 확인 멈춤 카드(표지 loopStall)는 선택지 id 로 사전 문구를 쓰고, 모르는 id 는 서버 글자 그대로다', () => {
     const options = [{ id: 'continue', label: '계속' }, { id: 'close', label: '목적 닫기' }, { id: 'later', label: '서버 글자' }];
     render(<MessageItem message={askMessage({ ...askMeta({ options, prompt: '서버 물음' }), loopStall: { workId: 'w', round: 7, idle: 3 } })} />);

@@ -56,6 +56,8 @@ pub mod disk_full;
 pub mod error_mask;
 pub mod exit_flush;
 pub mod fail_text;
+pub mod grok_home;
+pub mod harness_contract;
 pub mod harness_errors;
 pub mod harness_memory;
 pub mod harness_records;

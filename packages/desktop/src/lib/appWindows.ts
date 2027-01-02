@@ -54,6 +54,8 @@ export function appWindowLabel(key: string): string {
   return `win-${key}`;
 }
 
+export type WindowInside = 'terminal' | 'side-panel' | 'open-thread';
+
 /** 열린 창 하나. `win` 은 포털이 그릴 문서를 쥔 같은 출처 `Window` 다. */
 export interface AppWindowEntry {
   key: string;
@@ -72,6 +74,11 @@ export interface AppWindowEntry {
   paneWidth?: number;
   /** 미리보기 창이 그릴 첨부(판 하나). `target.kind === 'artifact'` 일 때만 있다. */
   attachment?: AttachmentRow;
+  /**
+   * 이 창 안에만 있고 복원되지 않는 것(터미널·미리보기·채널 창에서 연 스레드). 창이 그려지면 스스로 적는다 —
+   * 없으면 아직 모르는 것이다(`lib/idleUpdate.ts` 가 기다린다).
+   */
+  inside?: readonly WindowInside[];
   /** 재시작 복원이 연 창이다 — 여럿이 한꺼번에 뜨므로 첫 읽기가 줄을 선다(`lib/windowLoad.ts`). */
   restored?: boolean;
 }
@@ -169,6 +176,14 @@ function closeAppWindowEntry(key: string): void {
   useAppWindows.setState({ entries: entries.filter((e) => e.key !== key) });
 }
 
+/**
+ * 재시작하면 이 창이 다시 열리는가. 창 종류가 아니라 **복원이 실제로 읽는 목록**을 본다 — 계획판·미리보기·볼 수 없는 스레드·
+ * 저장이 막힌 기기의 창은 거기 없다.
+ */
+export function reopensAfterRestart(entry: AppWindowEntry): boolean {
+  return loadSavedAppWindows().some((w) => w.communityId === entry.communityId && appWindowKey(w.target) === entry.key);
+}
+
 /** 창을 닫는다(「메인 창으로 되돌리기」·옮기기). 장부에서도 뺀다. */
 export function closeAppWindow(target: AppWindowTarget): void {
   const found = findAppWindow(target);
@@ -238,6 +253,12 @@ export function forgetSavedAppWindows(communityId: string | null | undefined): v
     if (rest.length) localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
     else localStorage.removeItem(STORAGE_KEY);
   } catch { /* 저장소 막힘 */ }
+}
+
+/** 창 안에만 있는 것을 창이 적는다(`AppWindowEntry.inside`). 저장하지 않는다. */
+export function noteAppWindowInside(key: string, inside: readonly WindowInside[]): void {
+  const { entries } = useAppWindows.getState();
+  useAppWindows.setState({ entries: entries.map((e) => (e.key === key ? { ...e, inside } : e)) });
 }
 
 /** 열 수 없는 스레드로 판명 — 복원 목록에서 뺀다(창은 빈 상태로 남는다). */

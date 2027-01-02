@@ -99,6 +99,11 @@ impl Route {
             Route::KindMiss { .. } => "kind_miss",
         }
     }
+
+    /// 턴이 일을 시작하기 전에 서야 하는 줄인가 — 지정한 연결·선호 종류를 비켜 갔다.
+    pub fn before_start(&self) -> bool {
+        matches!(self, Route::TurnMiss { .. } | Route::KindMiss { .. })
+    }
 }
 
 /// 고른 결과 → [`Now`](순수). 고른 줄이 없으면(기다림·다 못 씀) `None`.
@@ -303,6 +308,25 @@ fn put_model(detail: &mut serde_json::Value, model: Option<&str>) {
     }
 }
 
+/// 구독과 API 키 사이를 넘었으면 (앞, 뒤) 종류(순수). 한쪽을 모르면(지워진 연결) `None`.
+fn crossed(from: Option<Kind>, to_line: &str) -> Option<(Kind, Kind)> {
+    let to = Kind::of_line(Some(to_line))?;
+    from.filter(|f| *f != to).map(|f| (f, to))
+}
+
+/// 종류를 넘었다는 말 — 본문 끝에 붙인다. 앱이 제 언어로 그릴 재료는 `crossed` 칸이다.
+fn put_crossed(detail: &mut serde_json::Value, crossed: Option<(Kind, Kind)>) -> String {
+    let Some((from, to)) = crossed else {
+        return String::new();
+    };
+    detail["crossed"] = serde_json::json!({ "from": from.tag(), "to": to.tag() });
+    match to {
+        Kind::ApiKey => " · 구독에서 API 키로 넘어감",
+        Kind::Subscription => " · API 키에서 구독으로 넘어감",
+    }
+    .to_owned()
+}
+
 /// 줄의 본문과 meta(순수). `name` 은 자격 줄 id → (이름, 종류).
 pub fn route_line(
     agent: &str,
@@ -412,16 +436,18 @@ pub fn route_line(
             model,
         } => {
             let (to_name, to_kind) = label(to)?;
-            let from_name = from.as_deref().and_then(label).map(|(n, _)| n);
+            let (from_name, from_kind) = from.as_deref().and_then(label).unzip();
             let why = passed_why(*miss, model.as_deref());
             let mut detail = json!({ "miss": miss.tag(), "from": { "name": from_name },
                         "to": { "name": to_name, "kind": to_kind } });
             put_model(&mut detail, model.as_deref());
+            let from_kind = Kind::of_line(from_kind.as_deref());
+            let over = put_crossed(&mut detail, crossed(from_kind, &to_kind));
             let from_txt =
                 from_name.map_or_else(|| "지정한 연결".to_owned(), |n| format!("「{n}」"));
             (
                 format!(
-                    "↪ {who}: 이 턴에 지정한 {from_txt} 대신 「{to_name}」(으)로 돎 — 까닭: {why}"
+                    "↪ {who}: 이 턴에 지정한 {from_txt} 대신 「{to_name}」(으)로 돎 — 까닭: {why}{over}"
                 ),
                 detail,
                 "system.credRoute.turnMiss",
@@ -438,9 +464,10 @@ pub fn route_line(
             let mut detail = json!({ "miss": miss.tag(), "prefKind": kind.tag(),
                         "to": { "name": to_name, "kind": to_kind } });
             put_model(&mut detail, model.as_deref());
+            let over = put_crossed(&mut detail, crossed(Some(*kind), &to_kind));
             (
                 format!(
-                    "↪ {who}: 선호하는 {} 대신 「{to_name}」(으)로 돎 — 까닭: {why}",
+                    "↪ {who}: 선호하는 {} 대신 「{to_name}」(으)로 돎 — 까닭: {why}{over}",
                     kind.label()
                 ),
                 detail,
@@ -579,6 +606,7 @@ mod tests {
             turn: Some(crate::core::run_pick::TurnPick {
                 credential_id: Some("a".into()),
                 required: false,
+                by_owner: false,
             }),
             ..Pref::default()
         };
@@ -602,6 +630,55 @@ mod tests {
         back.of_kind = vec!["k".into()];
         assert_eq!(tag(Some(prev("b", 1)), &back), Some("pref_back"));
         assert_eq!(tag(Some(prev("k", 1)), &back), None);
+    }
+
+    #[test]
+    fn a_missed_pick_says_when_it_crossed_between_subscription_and_key() {
+        let name = |id: &str| match id {
+            "sub" | "sub2" => Some((id.to_owned(), "pool".to_owned())),
+            "key" => Some((id.to_owned(), "key".to_owned())),
+            _ => None,
+        };
+        let turn = |from: &str, to: &str| {
+            let r = Route::TurnMiss {
+                miss: Miss::Limited,
+                from: Some(from.into()),
+                to: to.into(),
+                model: None,
+            };
+            assert!(r.before_start());
+            route_line("a", "bot", &r, &name).unwrap()
+        };
+        let (body, meta) = turn("sub", "key");
+        assert!(body.ends_with(" · 구독에서 API 키로 넘어감"), "{body}");
+        assert_eq!(
+            meta["credRoute"]["crossed"],
+            serde_json::json!({ "from": "subscription", "to": "api_key" })
+        );
+        assert!(
+            turn("key", "sub")
+                .0
+                .ends_with(" · API 키에서 구독으로 넘어감")
+        );
+        // 같은 종류이거나 지정한 연결이 지워져 종류를 모르면 적지 않는다.
+        for from in ["sub2", "gone"] {
+            let (body, meta) = turn(from, "sub");
+            assert!(!body.contains("넘어감"), "{body}");
+            assert!(meta["credRoute"].get("crossed").is_none());
+        }
+        let r = Route::KindMiss {
+            miss: Miss::NotListed,
+            kind: Kind::ApiKey,
+            to: "sub".into(),
+            model: None,
+        };
+        assert!(r.before_start());
+        assert!(
+            route_line("a", "bot", &r, &name)
+                .unwrap()
+                .0
+                .ends_with(" · API 키에서 구독으로 넘어감")
+        );
     }
 
     fn prev(cred: &str, tier: i16) -> Prev {

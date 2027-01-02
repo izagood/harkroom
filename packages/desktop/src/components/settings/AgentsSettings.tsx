@@ -62,11 +62,11 @@ import { assumedState, lastActivityAt, withDisabled, type AgentFix, type AgentSt
 import { AgentMoreActions } from './AgentMoreActions';
 import { AgentFixBand, AgentHaltBand, AgentRecentThreads, AgentStateText, useDisableStopsWork, usePolled, useAgentStates } from './AgentStateView';
 import { canSeeAgentConfig } from '../../lib/agentConfigGate';
-// 팀 묶음(`docs/desktop-agent-cards.html` 4단계).
+// 팀 묶음(에이전트 카드 개편 4단계).
 import { TeamGrid } from './TeamGrid';
 import { TeamDetail } from './TeamDetail';
 // 띄울 권한 판정은 `lib/` 하나가 낸다 — 레일의 에이전트 칸이 같은 판정을 쓴다
-// (`docs/desktop-rail.html` 3단계). 사본을 두면 두 화면이 같은 사람에게 다르게 답한다.
+// (레일 개편 3단계). 사본을 두면 두 화면이 같은 사람에게 다르게 답한다.
 import { AVATAR_ACCEPT, AVATAR_FORMATS } from '../../lib/avatar';
 import { Identity } from '../Identity';
 import { Button, SettingsColumns, SettingsWrap } from './primitives';
@@ -289,7 +289,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 상세의 탭(`agentDetailTabs.ts`). 새 에이전트 만들기에는 탭이 없다 — 칸이 셋뿐이다. */
   const [detailTab, setDetailTab] = useState<AgentDetailTab>('profile');
   /**
-   * **묶음 둘 — 에이전트 / 팀** (`docs/desktop-agent-cards.html` 4단계).
+   * **묶음 둘 — 에이전트 / 팀** (에이전트 카드 개편 4단계).
    *
    * 그 단계가 팀을 이 화면으로 옮기면서 설정 목차의 `Teams` 를 없앴다(`sections.ts`).
    * 근거는 문서의 첫 문장이다: *"팀은 에이전트를 묶는 일이다. 묶을 대상이 옆 화면에 있으면
@@ -472,7 +472,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   // (docs/design.md 4절). 러너 쪽 MemoryContext 가 같은 이유로 세 상태다.
   const [memories, setMemories] = useState<MemoryEntry[] | 'error' | null>(null);
   /**
-   * 배정 고르개의 후보(스펙 2026-09-20 §3). 상세를 열 때 한 번 읽는다 — 목록은 짧고
+   * 배정 고르개의 후보. 상세를 열 때 한 번 읽는다 — 목록은 짧고
    * 화면을 여는 동안 바뀔 일이 드물다. `'error'` 는 "못 읽었다"이고 빈 배열은 "없다"다 —
    * 둘을 같게 그리면 등록된 오퍼레이터가 있는데도 "먼저 등록하라"고 말한다.
    */
@@ -481,7 +481,11 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   /** 기본 기기를 비울지 묻는 중인 에이전트 — 다른 에이전트로 옮기면 묻던 것이 남지 않게 id 로 둔다. */
   const [clearingBase, setClearingBase] = useState<{ agentId: string; error: string | null } | null>(null);
   /** 「도는 기기」 목록이 기본 기기까지 보이는 동안은 같은 기기를 두 칸에서 말하지 않는다. */
-  const [devicesListed, setDevicesListed] = useState(false);
+  const [extraListed, setDevicesListed] = useState(false);
+  /** 「도는 기기」 한 줄이 서 있다 — 또는 기기를 연결이 정하는 서버다. 어느 쪽이든 「돌릴 기기」 고르개는 필요 없다. */
+  const [devicePicked, setDevicePicked] = useState(false);
+  const [runDevice, setRunDevice] = useState(false);
+  const devicesListed = extraListed || devicePicked || runDevice;
   /**
    * **이 기기의 오퍼레이터** — 만들기 화면의 기본 배정처(#856).
    *
@@ -1989,7 +1993,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   );
 
   /**
-   * ## 팀 묶음 (`docs/desktop-agent-cards.html` 4단계)
+   * ## 팀 묶음 (에이전트 카드 개편 4단계)
    *
    * **에이전트 묶음과 같은 세 상태**다 — 격자 · 상세 · 만들기. `view` 를 공유하지 않는
    * 이유는 `group` 상태의 주석에 있다(두 축이다).
@@ -2676,7 +2680,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                           .finally(() => setPoolGateBusy(false));
                       }}
                       onGoToAssignment={() => {
-                        document.querySelector(`[data-testid="${devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
+                        document.querySelector(`[data-testid="${devicePicked ? 'agent-device' : devicesListed ? 'agent-extra-devices' : 'agent-assignment-section'}"]`)
                           ?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                         setAssignmentFlash(true);
                         window.setTimeout(() => setAssignmentFlash(false), 1600);
@@ -2771,6 +2775,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       others: otherDevices,
                       agentName: selected.displayName || selected.handle,
                       onListed: setDevicesListed,
+                      onPicked: setDevicePicked,
+                      onRunDevice: setRunDevice,
                       onMakeBase: assignTo,
                       onUnassign: unassign,
                       flash: devicesListed && assignmentFlash,
@@ -2862,7 +2868,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
 
               {selected && (isAdmin || isOwner) && (<>
               {(providerLane.lane || providerLane.pending) && <ModelConnectionStatus lane={providerLane} harness={selected.harness} onRestart={() => void restartRunner()} />}
-              {/* 스펙 2026-09-20 §3: **어디서 돌리나.** 앱은 러너를 띄우지 않는다 — 이 고르개가
+              {/* **어디서 돌리나.** 앱은 러너를 띄우지 않는다 — 이 고르개가
                   서버에 배정을 쓰면 그 오퍼레이터가 러너를 띄운다. 러너 실행·중지 절 바로 뒤에
                   두는 이유: 그 절의 '실행'이 실제로 무엇을 켜는지가 이 배정으로 정해진다. */}
               {selected && (isAdmin || isOwner) && (
@@ -2886,7 +2892,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                       {t('agents.assignment.alsoOn', { devices: otherDevices.join(' · ') })}
                     </p>
                   )}
-                  {/* 오퍼레이터가 배정을 거절한 사유(스펙 §7·§6). 서버 메모리의 사실이라 러너가 뜨면 사라진다 —
+                  {/* 오퍼레이터가 배정을 거절한 사유(자격증명 범위·MCP 정의 부재 등). 서버 메모리의 사실이라 러너가 뜨면 사라진다 —
                       이것이 없으면 사람은 "배정했는데 왜 안 뜨나"를 오퍼레이터 로그에서 찾아야 한다. */}
                   {selected.runnerRefusal && (
                     <p className="mt-1 text-meta text-warning" data-testid="agent-assignment-refused">
@@ -2952,7 +2958,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                   <p className="mt-2 max-w-[68ch] text-meta text-fg-subtle">{t('agents.assignment.note')}</p>
                   </>)}
                   {/* 「추가로 돌릴 기기」(MO6)는 실행 탭의 실행 줄 목록 안으로 옮겼다(RT6) — 기기를 더할 때 그 기기에서 쓸 줄을 함께 고른다. */}
-                  {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정(스펙 §3 능력). */}
+                  {/* 양쪽 동의의 둘째 절반 — 이 머신의 오퍼레이터 로컬 설정. */}
                   <LocalOperatorRow agentId={selected.id} disabled={busy} listed={devicesListed} />
                 </div>
               )}
@@ -3003,7 +3009,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
                 <RoleSection key={selected.id} agent={selected} state={role.state} reload={role.reload} onAnswer={role.take} onDirty={setRoleDirty} disabled={busy} />
               );
               const use = (<>
-              {/* 스펙 2026-09-20 §6: 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
+              {/* 누가 깨울 수 있고 무슨 자격증명을 쥐나. 배정 뒤에 두는 이유는
                   personal 자격증명이 배정을 제한하기 때문이다(소유자 자신의 오퍼레이터에만). */}
               {selected && (isAdmin || isOwner) && (() => {
                 const scope = (part?: 'agents') => (
