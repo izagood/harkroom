@@ -138,7 +138,7 @@ describe('AgentExecCredentials', () => {
     const card = (id: string) => within(screen.getByTestId(`exec-credential-${id}`));
     const names = (id: string) => card(id).getAllByTestId('device-chip').map((c) => c.textContent);
     expect(card('team key').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('key');
-    expect(names('team key')).toEqual(['✓mac-a· 에이전트 일하는 중']);
+    expect(names('team key')).toEqual(['✓mac-a· 에이전트 켜짐']);
     // 빠진 MCP 는 그 기기가 처음 나오는 줄에만 적는다.
     expect(card('team key').getByTestId('device-chip-missing-mcp').textContent).toContain('jira');
     expect(card('work').queryByTestId('device-chip-missing-mcp')).toBeNull();
@@ -153,8 +153,8 @@ describe('AgentExecCredentials', () => {
     await screen.findAllByTestId('pool-card');
     expect(names('login a')).toEqual(['○mac-a이 기기', '●linux-b']);
     expect(card('login a').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['mac-a: 다른 기기의 연결이다']);
-    expect(names('team key')).toEqual(['✓mac-a· 에이전트 일하는 중이 기기']);
-    // 기기가 꺼지면 끊기기 전에 받은 「일하는 중」을 그대로 두지 않는다.
+    expect(names('team key')).toEqual(['✓mac-a· 에이전트 켜짐이 기기']);
+    // 기기가 꺼지면 끊기기 전에 받은 「에이전트 켜짐」을 그대로 두지 않는다.
     cleanup();
     api.operators = vi.fn(async () => [
       { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: false, lastSeenAt: null },

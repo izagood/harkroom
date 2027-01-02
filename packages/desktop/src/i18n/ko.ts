@@ -6965,7 +6965,7 @@ export const ko = {
   'deviceChip.state.loggedOut': "로그아웃",
   'deviceChip.state.error': "쓸 수 없음",
   'deviceChip.run.refused': '시작 거절',
-  'deviceChip.run.running': '에이전트 일하는 중',
+  'deviceChip.run.running': '에이전트 켜짐',
   'deviceChip.run.ready': '부르면 뜸',
   'deviceChip.run.offline': '연결 끊김',
   'deviceChip.run.unknown': '상태 모름',

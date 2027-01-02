@@ -174,7 +174,7 @@ describe('DeviceChipRow — 그 기기의 러너 상태', () => {
 
   it('도는 기기는 ✓, 빠진 MCP 는 이름을 한 줄로 보인다', () => {
     render(<DeviceChipRow devices={on({ state: 'running', missingMcp: ['jira', 'slack'] })} />);
-    expect(screen.getByTestId('device-chip').textContent).toBe('✓mac-a· Agent working');
+    expect(screen.getByTestId('device-chip').textContent).toBe('✓mac-a· Agent on');
     expect(screen.getByTestId('device-chip-missing-mcp').textContent).toContain('jira, slack');
     expect(screen.queryByTestId('device-chip-refused')).toBeNull();
   });

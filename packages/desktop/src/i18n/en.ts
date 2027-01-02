@@ -8775,7 +8775,7 @@ export const en = {
   'deviceChip.state.loggedOut': "Logged out",
   'deviceChip.state.error': "Unavailable",
   'deviceChip.run.refused': 'Refused to start',
-  'deviceChip.run.running': 'Agent working',
+  'deviceChip.run.running': 'Agent on',
   'deviceChip.run.ready': 'Starts when called',
   'deviceChip.run.offline': 'Disconnected',
   'deviceChip.run.unknown': 'Status unknown',
