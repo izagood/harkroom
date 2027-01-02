@@ -20,6 +20,7 @@ fn bot_state(p: &PgPool, https: HttpsCheck, trust: TrustProxy) -> Arc<BotState> 
         trust: Arc::new(trust),
         https,
         limiter: Default::default(),
+        reads: Default::default(),
     })
 }
 
@@ -52,7 +53,7 @@ async fn the_entry_takes_only_live_bot_tokens() {
     let list = async |t: &str| rpc(&base, t, &[], "tools/list", Value::Null).await;
     let (s, v) = list(&token).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 0);
+    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 2);
     let (_, v) = rpc(
         &base,
         &token,

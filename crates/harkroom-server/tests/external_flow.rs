@@ -1,15 +1,17 @@
-//! 외부 실행 에이전트의 웹훅 보내기 — 관리 API 로 봇을 세우고, 사람이 부르고, 워커가 보낸다.
-//! 운영 전송기의 주소 검사·TLS 는 `core/external_webhook.rs` 의 단위 시험이 본다.
-// HARKROOM_TEST_DATABASE_URL 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 시험마다 새 DB 를 넘긴다).
+//! 외부 실행 에이전트의 전 과정을 실제 스키마와 로컬 HTTP 로 본다: 관리 API → 멘션 → 웹훅 → `/bot/mcp` 로 읽기 → 답.
+//! 웹훅은 이 시험이 띄운 로컬 서버가 받는다(운영 전송기의 주소 검사·TLS 는 `core/external_webhook.rs` 의 단위 시험이 본다).
+//! `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다(CI 는 `scripts/db-tests.sh` 가 시험마다 새 DB 를 넘긴다).
 mod common;
 #[path = "common/external.rs"]
 mod external;
 
 use axum::http::{Method, StatusCode};
 use bytes::Bytes;
-use external::{channel, one, person, pool, run, switch};
+use external::{channel, one, person, pool, rpc, run, switch, wakes};
 use harkroom_server::auth::AuthPools;
+use harkroom_server::core::agent_delete::remove_agent;
 use harkroom_server::core::external_admin::{self, AdminState};
+use harkroom_server::core::external_bot::{self, BotState, HttpsCheck};
 use harkroom_server::core::external_seal::WebhookBox;
 use harkroom_server::core::external_webhook::Outcome;
 use harkroom_server::core::msg_post::{self, PostState, RestState};
@@ -53,6 +55,32 @@ impl Send1 for Script {
         Box::pin(async move {
             tokio::task::yield_now().await;
             out.unwrap_or(Outcome::Status(200))
+        })
+    }
+}
+
+/// 실제 HTTP 로 로컬 서버에 보낸다.
+struct Local(String);
+
+impl Send1 for Local {
+    fn send<'a>(
+        &'a self,
+        _url: &'a str,
+        key: &'a str,
+        body: Bytes,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + 'a>> {
+        Box::pin(async move {
+            let auth = format!("Bearer {key}");
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            let (s, _, _) = common::send(
+                &self.0,
+                Method::POST,
+                "/hook",
+                &[("authorization", auth.as_str())],
+                &body,
+            )
+            .await;
+            Outcome::Status(s.as_u16())
         })
     }
 }
@@ -112,7 +140,8 @@ async fn world() -> Option<X> {
             cors,
         )
         .router,
-    );
+    )
+    .merge(external_bot::routes(bot_state(&p)).router);
     let base = format!("http://{}", common::serve(app).await);
     let owner = person(&p, "ef-owner", "owner").await;
     let channel = channel(&p, "ef-lab").await;
@@ -126,6 +155,16 @@ async fn world() -> Option<X> {
         worker,
         owner,
         channel,
+    })
+}
+
+fn bot_state(p: &PgPool) -> Arc<BotState> {
+    Arc::new(BotState {
+        pool: p.clone(),
+        trust: Arc::new(TrustProxy::None),
+        https: HttpsCheck::Off,
+        limiter: Default::default(),
+        reads: Default::default(),
     })
 }
 
@@ -215,6 +254,41 @@ impl X {
         v
     }
 
+    async fn rpc(&self, token: &str, method: &str, params: Value) -> (StatusCode, Value) {
+        rpc(&self.base, token, &[], method, params).await
+    }
+
+    /// 도구를 부르고 답(JSON)만.
+    async fn tool(&self, token: &str, name: &str, args: Value) -> Value {
+        let (s, v) = self
+            .rpc(
+                token,
+                "tools/call",
+                json!({ "name": name, "arguments": args }),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    async fn code(&self, token: &str, name: &str, args: Value) -> String {
+        let v = self.tool(token, name, args).await;
+        v["error"]["code"]
+            .as_str()
+            .map_or_else(|| "ok".to_owned(), str::to_owned)
+    }
+
+    async fn events(&self, bot: &str) -> i64 {
+        one(
+            &self.p,
+            "select count(*)::text from external_delivery where agent_id = $1::uuid",
+            &[bot],
+        )
+        .await
+        .parse()
+        .unwrap()
+    }
+
     /// 가장 새 이벤트의 `(event_id, 상태, 까닭)`.
     async fn last(&self, bot: &str) -> (String, String, String) {
         sqlx::query_as(
@@ -244,6 +318,272 @@ impl X {
 
     async fn sweep(&self) -> usize {
         self.worker.sweep().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_mention_goes_out_is_read_and_answered_once() {
+    let Some(x) = world().await else { return };
+    // 웹훅을 받는 로컬 서버.
+    let got: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let sink = got.clone();
+    let hook = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |h: axum::http::HeaderMap, b: String| {
+            let sink = sink.clone();
+            async move {
+                let a = h["authorization"].to_str().unwrap().to_owned();
+                sink.lock().unwrap().push((a, b));
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let local = Local(format!("http://{}", common::serve(hook).await));
+    let worker = Worker::new(x.p.clone(), x.seal.clone(), Arc::new(local));
+    let event = |i: usize| {
+        let (a, b) = got.lock().unwrap()[i].clone();
+        assert_eq!(a, format!("Bearer {KEY}"));
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 1, "{b}");
+        v["event_id"].as_str().unwrap().to_owned()
+    };
+
+    let (bot, token) = x.bot("ef-bot", None).await;
+    // 연결 확인 — 봇이 꺼져 있어도 된다. 채널에는 아무 글도 남지 않는다.
+    run(
+        &x.p,
+        "insert into external_delivery(event_id, agent_id, kind, caller_id) \
+         values ('evt_' || md5(random()::text), $1::uuid, 'test', $2::uuid)",
+        &[&bot, &x.owner],
+    )
+    .await;
+    assert_eq!(worker.sweep().await.unwrap(), 1);
+    let e = event(0);
+    let v = x.tool(&token, "get_event", json!({ "event_id": e })).await;
+    assert_eq!(v["question"], "m1");
+    let r = x
+        .tool(&token, "reply", json!({ "event_id": e, "body": "연결됨" }))
+        .await;
+    assert_eq!(r["status"], "recorded");
+    let v = x
+        .ok(Method::GET, format!("/external-agents/{bot}"), Value::Null)
+        .await;
+    assert_eq!(v["test"]["status"], "answered");
+    assert_eq!(v["state"], "off");
+    assert_eq!(
+        one(&x.p, "select count(*)::text from message", &[]).await,
+        "0"
+    );
+
+    // 초대 전 글 → 허용 → 부르기.
+    let root = x
+        .say("ef-owner", &x.channel, "초대 전 비밀 이야기", None)
+        .await;
+    let root = root["id"].as_str().unwrap().to_owned();
+    x.ok(
+        Method::PUT,
+        format!("/external-agents/{bot}/channel"),
+        json!({ "channelId": x.channel, "confirmName": "ef-lab" }),
+    )
+    .await;
+    x.ok(
+        Method::POST,
+        format!("/external-agents/{bot}/on"),
+        Value::Null,
+    )
+    .await;
+    let mate = one(
+        &x.p,
+        "insert into account(handle, display_name, kind) values ('ef-mate', 'ef-mate', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    run(
+        &x.p,
+        "insert into agent_config(account_id, owner_account_id, invoke_scope) values ($1::uuid, $2::uuid, 'community')",
+        &[&mate, &x.owner],
+    )
+    .await;
+    x.say(
+        "ef-owner",
+        &x.channel,
+        "키는 ghp_0123456789abcdefghijklmnopqrstuvwxyz 야",
+        Some(&root),
+    )
+    .await;
+    // 카드·부름 표지·처음 보는 종류·지운 글은 나가지 않는다.
+    for (meta, body) in [
+        (r#"{"callExpect":"none"}"#, "숨김1"),
+        (r#"{"ask":{"x":1}}"#, "숨김2"),
+        (r#"{"kind":"someday"}"#, "숨김3"),
+        (r#"{"kind":"failure"}"#, "숨김4"),
+        (r#"{"kind":"report"}"#, "보고 글"),
+    ] {
+        run(
+            &x.p,
+            "insert into message(channel_id, thread_root_id, author_id, body, kind, meta) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4, 'user', $5::jsonb)",
+            &[&x.channel, &root, &mate, body, meta],
+        )
+        .await;
+    }
+    let asked = x
+        .say("ef-owner", &x.channel, "@ef-bot 요약해 줘", Some(&root))
+        .await;
+    assert!(asked["meta"]["mentionDenied"].is_null(), "{asked}");
+    x.say("ef-owner", &x.channel, "부른 뒤의 글", Some(&root))
+        .await;
+    assert_eq!(x.events(&bot).await, 2);
+    assert_eq!(worker.sweep().await.unwrap(), 1);
+    let e = event(1);
+    let v = x.tool(&token, "get_event", json!({ "event_id": e })).await;
+    let all = v.to_string();
+    for gone in [
+        "초대 전",
+        "숨김",
+        "부른 뒤의 글",
+        "ghp_0123456789",
+        "meta",
+        &root,
+    ] {
+        assert!(!all.contains(gone), "{gone}: {all}");
+    }
+    let m = v["messages"].as_array().unwrap();
+    assert_eq!(m.len(), 3, "{all}");
+    assert_eq!(m[1]["text"], "보고 글");
+    assert_eq!(m[2]["text"], "@ef-bot 요약해 줘");
+    assert_eq!(
+        (&v["question"], &v["asked_by"]),
+        (&json!("m3"), &json!("ef-owner"))
+    );
+    let keys: Vec<&String> = m[0].as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 5, "{keys:?}");
+
+    let before = wakes(&x.p, &mate).await;
+    let body = format!("요약이다 @ef-mate @channel <@{mate}>");
+    let r = x
+        .tool(&token, "reply", json!({ "event_id": e, "body": body }))
+        .await;
+    assert_eq!(r["status"], "recorded");
+    assert_eq!(wakes(&x.p, &mate).await, before);
+    assert_eq!(wakes(&x.p, &x.owner).await, "1");
+    let (text, external, lane): (String, String, String) = sqlx::query_as(
+        "select body, meta->>'external', lane from message where author_id = $1::uuid",
+    )
+    .bind(&bot)
+    .fetch_one(&x.p)
+    .await
+    .unwrap();
+    assert!(
+        text.ends_with("＠ef-mate") && !text.contains("<@"),
+        "{text}"
+    );
+    assert_eq!((external.as_str(), lane.as_str()), ("true", "human"));
+    // 답하면 바로 닫힌다.
+    assert_eq!(
+        x.code(&token, "reply", json!({ "event_id": e, "body": "또" }))
+            .await,
+        "already_replied"
+    );
+    assert_eq!(
+        x.code(&token, "get_event", json!({ "event_id": e })).await,
+        "event_closed"
+    );
+    let lines = one(
+        &x.p,
+        "select string_agg(body, '|') from message where kind = 'system' and meta ? 'externalCall'",
+        &[],
+    )
+    .await;
+    assert!(
+        lines.starts_with("ef-bot이 답함 · ") && !lines.contains('|'),
+        "{lines}"
+    );
+}
+
+/// 봇의 답은 에이전트를 깨우지 않는다 — 스레드를 연 에이전트, 거기서 말하던 에이전트, 이름·id·채널 전체로 부른 에이전트 모두.
+#[tokio::test]
+async fn a_bot_answer_wakes_no_agent() {
+    let Some(x) = world().await else { return };
+    let (bot, token) = x.bot("ef-quiet", Some(&x.channel)).await;
+    let mut agents = Vec::new();
+    for handle in ["ef-opener", "ef-talker"] {
+        let id: String = sqlx::query_scalar(
+            "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        )
+        .bind(handle)
+        .fetch_one(&x.p)
+        .await
+        .unwrap();
+        run(
+            &x.p,
+            "insert into agent_config(account_id, owner_account_id, invoke_scope) values ($1::uuid, $2::uuid, 'community')",
+            &[&id, &x.owner],
+        )
+        .await;
+        run(
+            &x.p,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid) on conflict do nothing",
+            &[&x.channel, &id],
+        )
+        .await;
+        agents.push(id);
+    }
+    let root = one(
+        &x.p,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '연 글', 'user') returning id::text",
+        &[&x.channel, &agents[0]],
+    )
+    .await;
+    run(
+        &x.p,
+        "insert into message(channel_id, thread_root_id, author_id, body, kind) values ($1::uuid, $2::uuid, $3::uuid, '말', 'user')",
+        &[&x.channel, &root, &agents[1]],
+    )
+    .await;
+    let calls = format!(
+        "@ef-opener @ef-talker @channel <@{}> <@{}>",
+        agents[0], agents[1]
+    );
+    let all = async || {
+        let mut n = Vec::new();
+        for a in &agents {
+            // 에이전트의 깨움은 `wake` 줄이다. 알림 칸도 같이 본다.
+            n.push(
+                one(
+                    &x.p,
+                    "select concat_ws('/', (select count(*) from wake where account_id = $1::uuid), (select count(*) from inbox where account_id = $1::uuid))",
+                    &[a],
+                )
+                .await,
+            );
+        }
+        // 예약·깨움·위임 줄도 생기지 않는다.
+        n.push(
+            one(
+                &x.p,
+                "select concat_ws('/', (select count(*) from agent_wake), (select count(*) from wake), (select count(*) from team_delegation))",
+                &[],
+            )
+            .await,
+        );
+        n
+    };
+    x.say("ef-owner", &x.channel, "@ef-quiet 봐 줘", Some(&root))
+        .await;
+    assert_eq!(x.sweep().await, 1);
+    let (event, ..) = x.last(&bot).await;
+    let before = all().await;
+    let r = x
+        .tool(&token, "reply", json!({ "event_id": event, "body": calls }))
+        .await;
+    assert_eq!(r["status"], "recorded", "{r}");
+    assert_eq!(all().await, before);
+    // 같은 글을 사람이 쓰면 둘 다 깨어난다 — 위 단언이 빈 것이 아님을 본다.
+    x.say("ef-owner", &x.channel, &calls, Some(&root)).await;
+    let after = all().await;
+    for (b, a) in before.iter().zip(&after).take(agents.len()) {
+        assert_ne!(b, a, "{before:?} {after:?}");
     }
 }
 
@@ -406,4 +746,135 @@ async fn retries_follow_the_table_and_stale_events_never_leave() {
     x.sweep().await;
     assert_eq!(x.script.count(), sent + 8);
     assert_eq!(x.last(&bot).await.1, "uncertain");
+}
+
+#[tokio::test]
+async fn replies_and_withdrawals_never_cross() {
+    let Some(x) = world().await else { return };
+    let (bot, token) = x.bot("ef-bot", Some(&x.channel)).await;
+    let c = x.channel.clone();
+    let ask = || async {
+        x.say("ef-owner", &c, "@ef-bot 해 줘", None).await;
+        x.sweep().await;
+        x.last(&bot).await.0
+    };
+    // 답 둘이 겹치면 글 하나. 읽기 10개를 겹쳐도 성공은 5번.
+    let e = ask().await;
+    let args = json!({ "event_id": e, "body": "답" });
+    let read = json!({ "event_id": e });
+    let reads =
+        futures_util::future::join_all((0..10).map(|_| x.code(&token, "get_event", read.clone())))
+            .await;
+    assert_eq!(reads.iter().filter(|c| *c == "ok").count(), 5, "{reads:?}");
+    let (a, b) = tokio::join!(
+        x.code(&token, "reply", args.clone()),
+        x.code(&token, "reply", args.clone())
+    );
+    let mut two = [a, b];
+    two.sort();
+    assert_eq!(two, ["already_replied", "ok"]);
+
+    // 답과 끄기·허용 거두기를 겹친다. 거둔 일이 끝난 뒤에 저장된 답이 없어야 하고, 교착(40P01)이 없어야 한다.
+    let replies = || async {
+        one(
+            &x.p,
+            "select count(*)::text from message m join account a on a.id = m.author_id where a.handle like 'ef-%' and m.meta->>'external' = 'true'",
+            &[],
+        )
+        .await
+    };
+    for round in 0..12 {
+        let e = ask().await;
+        let args = json!({ "event_id": e, "body": "답" });
+        let path = if round % 2 == 0 { "off" } else { "channel" };
+        let (m, url) = match path {
+            "off" => (Method::POST, format!("/external-agents/{bot}/off")),
+            _ => (Method::DELETE, format!("/external-agents/{bot}/channel")),
+        };
+        let (got, _, after) = tokio::join!(
+            x.code(&token, "reply", args.clone()),
+            tokio::time::sleep(std::time::Duration::from_millis(1)),
+            async {
+                x.ok(m, url, Value::Null).await;
+                replies().await
+            }
+        );
+        assert!(got == "ok" || got == "not_allowed", "{round} {got}");
+        assert_eq!(
+            replies().await,
+            after,
+            "{round}: a reply landed after the withdrawal"
+        );
+        assert_ne!(x.code(&token, "reply", args).await, "ok");
+        if path == "channel" {
+            x.ok(
+                Method::PUT,
+                format!("/external-agents/{bot}/channel"),
+                json!({ "channelId": c, "confirmName": "ef-lab" }),
+            )
+            .await;
+        }
+        x.ok(
+            Method::POST,
+            format!("/external-agents/{bot}/on"),
+            Value::Null,
+        )
+        .await;
+        run(
+            &x.p,
+            "update external_delivery set created_at = created_at - interval '2 hours'",
+            &[],
+        )
+        .await;
+    }
+
+    // 답과 봇 지우기를 겹친다.
+    for round in 0..8 {
+        let handle = format!("ef-gone{round}");
+        let room = channel(&x.p, &format!("ef-room{round}")).await;
+        let (bot, token) = x.bot(&handle, Some(&room)).await;
+        x.say("ef-owner", &room, &format!("@{handle} 해 줘"), None)
+            .await;
+        x.sweep().await;
+        let e = x.last(&bot).await.0;
+        let args = json!({ "name": "reply", "arguments": { "event_id": e, "body": "답" } });
+        let (got, after) = tokio::join!(x.rpc(&token, "tools/call", args), async {
+            if round % 2 == 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            }
+            remove_agent(&x.p, &bot, "ef-owner", Some(&x.owner))
+                .await
+                .expect("delete does not deadlock")
+                .expect("deleted");
+            replies_of(&x.p, &bot).await
+        });
+        assert!(
+            got.0 == StatusCode::OK || got.0 == StatusCode::UNAUTHORIZED,
+            "{got:?}"
+        );
+        assert_eq!(replies_of(&x.p, &bot).await, after, "{round}");
+        let left = one(
+            &x.p,
+            "select (select count(*) from external_agent_token where agent_id = $1::uuid and revoked_at is null)::text \
+                 || (select count(*) from external_agent_channel where agent_id = $1::uuid and ended_at is null)::text \
+                 || (select count(*) from external_agent where account_id = $1::uuid and (state <> 'off' or webhook_url_sealed is not null \
+                       or webhook_key_sealed is not null or webhook_host is not null))::text",
+            &[&bot],
+        )
+        .await;
+        assert_eq!(left, "000");
+        assert_eq!(
+            x.rpc(&token, "tools/list", Value::Null).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+async fn replies_of(p: &PgPool, bot: &str) -> String {
+    one(
+        p,
+        "select count(*)::text from message where author_id = $1::uuid",
+        &[bot],
+    )
+    .await
 }
