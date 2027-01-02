@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:harkroom/a2ui/a2ui_check.dart';
+import 'package:harkroom/a2ui/card_ui_view.dart' show showsServerCardUi;
 import 'package:harkroom/api/api_client.dart';
 import 'package:harkroom/api/api_error.dart';
 import 'package:harkroom/api/ask.dart';
@@ -203,6 +204,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.answered, ['ct/m-bundle/r1/approve_new_mandate']);
     expect(app.httpCalls, isEmpty);
+  });
+
+  test('서버가 그림을 실어 준 묶음: 허락 줄이 있으면 앱 카드로, 선택 줄만 있으면 서버 그림으로 그린다', () {
+    MessageRow bundle({required bool link}) => MessageRow.fromJson({
+          'id': 'm-bundle', 'seq': 1, 'channelId': 'ct', 'threadRootId': null, 'authorId': 'pm', 'kind': 'user', 'body': '모음',
+          'createdAt': _t0.toIso8601String(),
+          'meta': {'kind': 'askBundle', 'askBundle': {'items': [
+            {'rootId': 'r1', 'askerId': 'sec', 'prompt': '물음', 'options': _opts},
+            {'rootId': 'r2', 'askerId': 'sec', 'prompt': '권한을 줄까?', 'options': _opts, if (link) 'link': true},
+          ]}},
+          'uiOrigin': 'server_choice',
+          'cardUi': [
+            {'version': '1.0', 'createSurface': {'surfaceId': 'card', 'catalogId': harkroomA2uiCatalogId}},
+            {'version': '1.0', 'updateComponents': {'surfaceId': 'card', 'components': [
+              {'id': 'root', 'component': 'Column', 'children': ['item-0', 'item-1']},
+              {'id': 'item-0', 'component': 'BundleRow', 'item': 0},
+              {'id': 'item-1', 'component': 'BundleRow', 'item': 1},
+            ]}},
+          ],
+        });
+    expect(showsServerCardUi(bundle(link: false)), isTrue);
+    expect(showsServerCardUi(bundle(link: true)), isFalse);
   });
 
   testWidgets('권한 줄: 결정권이 없으면 버튼 없이 기다리는 줄만 선다', (tester) async {
