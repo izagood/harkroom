@@ -799,7 +799,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   email={a.status.loggedIn ? signedInAs(a.status) || null : null} localRead readers={readers} sharedWith={sharedPools(board, group, poolId)}
                   failure={localFailure(pu?.error)}
                   why={signedOut ? <span data-testid={`${tid}-account-signed-out`}>{signedOutWhy}</span> : status === 'needsLogin' ? null : out ? t('allUsage.signInHere') : v.limits.length > 0 ? null : usageKind === null ? t('poolCard.usageUnknown') : usageLoading ? <ProviderUsageSkeleton />
-                    : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} /> : t('allUsage.noReading')}
+                    : pu?.error ? <ProviderUsageBars usage={pu} nowMs={board.now} kind={usageKind} /> : t('allUsage.noReading')}
                   menu={menu}
                   extra={(
                     <>
@@ -842,7 +842,7 @@ export function HarnessAccountsSection({ spec, page }: {
                   aria-busy={usageRefreshing.has('*') || usageRefreshing.has(refreshKey({ pool: pool.name, account: a.name }))}
                   data-testid={`${tid}-provider-usage-${pool.name}-${a.name}`}
                 >
-                  <ProviderUsageBars usage={pu} nowMs={providerSnap!.measuredAtMs} />
+                  <ProviderUsageBars usage={pu} nowMs={providerSnap!.measuredAtMs} kind={usageKind} />
                 </div>
               ) : usageLoading ? (
                 <div className="px-3.5 pb-3"><ProviderUsageSkeleton /></div>

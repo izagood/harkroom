@@ -310,4 +310,12 @@ describe('Grok 사용량', () => {
     await waitFor(() => expect(screen.getByTestId('provider-grok').textContent).toContain('사용량을'));
     expect(screen.getByTestId('provider-grok').textContent).not.toMatch(/\d%|여유/);
   });
+
+  it.each(['cli-unparsed', 'cli-error'])('값을 안 주면(%s) 업데이트·재로그인을 시키지 않는다', async (error) => {
+    pools = [{ name: 'home-grok', accounts: [signedIn] }];
+    usage = [{ account: 'a1', pool: 'home-grok', error }];
+    await line();
+    await waitFor(() => expect(screen.getByTestId('provider-grok').textContent).toContain('Grok CLI가 사용량을 알려 주지 않았습니다.'));
+    expect(screen.getByTestId('provider-grok').textContent).not.toMatch(/업데이트하세요|다시 로그인하거나/);
+  });
 });
