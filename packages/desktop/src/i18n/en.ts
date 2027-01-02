@@ -6140,8 +6140,8 @@ export const en = {
   // 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereLines`).
   'elsewhere.label': "Work in other threads",
   'elsewhere.working': "Working in another thread",
-  'elsewhere.waiting': "Waiting on work in another thread",
-  'elsewhere.stuck': "Work in another thread is blocked",
+  'elsewhere.waiting': "Waiting on delegated work",
+  'elsewhere.stuck': "Delegated work is blocked",
   'elsewhere.for': "for {duration}",
   'elsewhere.blocked': "Blocked:",
   'elsewhere.hidden': "There is unfinished work in a channel you can’t see",

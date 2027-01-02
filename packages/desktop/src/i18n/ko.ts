@@ -4477,8 +4477,8 @@ export const ko = {
   // 이 스레드에서 시작해 다른 스레드에서 도는 일과 기다리는 것(`ElsewhereLines`).
   'elsewhere.label': "다른 스레드에서 하는 일",
   'elsewhere.working': "다른 스레드에서 일하는 중",
-  'elsewhere.waiting': "다른 스레드의 일을 기다리는 중",
-  'elsewhere.stuck': "다른 스레드의 일이 막힘",
+  'elsewhere.waiting': "맡긴 일을 기다리는 중",
+  'elsewhere.stuck': "맡긴 일이 막힘",
   'elsewhere.for': "{duration}째",
   'elsewhere.blocked': "막힘:",
   'elsewhere.hidden': "볼 수 없는 채널에 끝나지 않은 일이 있음",

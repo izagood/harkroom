@@ -98,9 +98,9 @@ void main() {
 
   testWidgets('다른 스레드의 상태가 이모지와 길게 누른 문장을 함께 바꾼다', (tester) async {
     for (final (state, emoji, words) in [
-      ('stuck', '🚨', '막힘 · 다른 스레드의 일이 막힘'),
+      ('stuck', '🚨', '막힘 · 맡긴 일이 막힘'),
       ('working', '💬', '일하는 중 · 다른 스레드에서 일하는 중'),
-      ('waiting', '⏳', '기다림 · 다른 스레드의 일을 기다리는 중'),
+      ('waiting', '⏳', '기다림 · 맡긴 일을 기다리는 중'),
     ]) {
       await open(tester, _Server()..threads = {'m1': state});
       expect(said(tester, emoji), words);
@@ -159,10 +159,10 @@ void main() {
   testWidgets('스레드를 열어도 첫 글이 목록과 같은 상태를 말한다 — 채널을 거치지 않고 바로 열어도', (tester) async {
     for (final channel in [true, false]) {
       for (final (progress, emoji, words) in [
-        ({'turns': [turn], 'waits': [wait(blocked: {'stage': 'merge'})]}, '🚨', '막힘 · 다른 스레드의 일이 막힘'),
+        ({'turns': [turn], 'waits': [wait(blocked: {'stage': 'merge'})]}, '🚨', '막힘 · 맡긴 일이 막힘'),
         ({'turns': [turn], 'waits': [wait()]}, '💬', '일하는 중 · 다른 스레드에서 일하는 중'),
-        ({'waits': [wait()]}, '⏳', '기다림 · 다른 스레드의 일을 기다리는 중'),
-        ({'elsewhere': true}, '⏳', '기다림 · 다른 스레드의 일을 기다리는 중'),
+        ({'waits': [wait()]}, '⏳', '기다림 · 맡긴 일을 기다리는 중'),
+        ({'elsewhere': true}, '⏳', '기다림 · 맡긴 일을 기다리는 중'),
         (<String, Object?>{}, '✅', '끝남 · builder'),
       ]) {
         await open(tester, _Server()..thread = progress, home: thread, channel: channel);
@@ -229,6 +229,6 @@ void main() {
     }
     // 사람이 멈춘 스레드도 「멈춤」 대신 남은 일을 말한다.
     final stopped = mark('done', 'stopped').withElsewhere(ElsewhereState.waiting)!;
-    expect(threadStatusSentence(stopped, stringsFor('en'), (_) => null), 'Waiting · Waiting on work in another thread');
+    expect(threadStatusSentence(stopped, stringsFor('en'), (_) => null), 'Waiting · Waiting on delegated work');
   });
 }

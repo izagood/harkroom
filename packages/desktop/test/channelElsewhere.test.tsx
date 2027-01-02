@@ -81,7 +81,7 @@ describe('상태를 얹는 규칙', () => {
 
   it('말풍선은 주인·옛 이유 대신 다른 스레드의 일을 말한다', () => {
     const shown = statusWithElsewhere(st('waiting', '⏳', 'u1'), 'stuck')!;
-    expect(statusSentence(shown, { [BOT]: { handle: 'builder', displayName: 'builder' } } as never, translator('ko'), 'ko')).toBe('막힘 · 다른 스레드의 일이 막힘');
+    expect(statusSentence(shown, { [BOT]: { handle: 'builder', displayName: 'builder' } } as never, translator('ko'), 'ko')).toBe('막힘 · 맡긴 일이 막힘');
     expect(statusWithElsewhere(st('my-turn', '🙋'), 'stuck')).toBeNull();
     expect(statusWithElsewhere(st('done', '✅'), undefined)).toBeNull();
   });

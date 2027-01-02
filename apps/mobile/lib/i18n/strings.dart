@@ -1213,7 +1213,7 @@ abstract class Strings {
   String elsewhereOpenAria(String name);
   String elsewhereMore(String n);
   String get elsewhereLess;
-  /// 채널 목록의 상태 칸 문장 — 다른 스레드에 남은 일(데스크톱 `elsewhere.stuck`·`elsewhere.waiting`).
+  /// 채널 목록의 상태 칸 문장 — 맡긴 일에 남은 것. 작업 스레드가 이 스레드 자신일 때도 있다(데스크톱 `elsewhere.stuck`·`elsewhere.waiting`).
   String get elsewhereStuck;
   String get elsewhereWaiting;
   String get elsewhereWaitAgent;

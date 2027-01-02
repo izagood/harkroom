@@ -352,6 +352,197 @@ async fn a_silent_agent_is_a_block_and_a_card_is_a_wait() {
     assert_eq!(t.blocks().await, vec![block("agent", 35, Some("over"))]);
 }
 
+impl T {
+    /// 위임 `d` 를 낳은 맡긴 쪽의 일과, 그 아래 담당의 일(운영에서 `work_shadow` 가 세우는 꼴). 맡긴 쪽의 일 id 를 돌려준다.
+    async fn work(&self, root: &str, d: &str) -> String {
+        let p = self
+            .one(
+                "insert into work (id, root_id, channel_id, thread_root_id, assignee_account_id) \
+             select x, x, $1::uuid, $2::uuid, $3::uuid from gen_random_uuid() x returning id::text",
+                &[&self.channel, root, &self.lead],
+            )
+            .await;
+        self.run("insert into work (parent_id, root_id, channel_id, thread_root_id, assignee_account_id, delegation_id, state) \
+             values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 'running')", &[&p, &self.channel, root, &self.bot, d]).await;
+        p
+    }
+
+    async fn close_work(&self, w: &str, state: &str, ago: &str) {
+        self.run("update work set state = $2, closed_at = now() - $3::text::interval where id = $1::uuid", &[w, state, ago]).await;
+    }
+
+    async fn on_step(&self, d: &str, step: &str) {
+        self.run(
+            "update team_delegation set plan_step_id = $2 where id = $1::uuid",
+            &[d, step],
+        )
+        .await;
+    }
+
+    /// 계획 한 장 — 단계 s1 하나. `step` 의 `<-5m>` 같은 자리는 지금에서 그만큼 옮긴 때가 된다.
+    async fn plan(&self, root: &str, step: &str) {
+        let mut doc = format!(
+            r#"{{"goal":"g","steps":[{{"id":"s2","state":"active"}},{{"id":"s1",{step}}}]}}"#
+        );
+        for m in [-90, -45, -5, 60] {
+            let at: String = sqlx::query_scalar("select to_char((now() + make_interval(mins => $1)) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')")
+                .bind(m)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            doc = doc.replace(&format!("<{m}m>"), &at);
+        }
+        self.run("insert into thread_plan (root_id, channel_id, doc) values ($1::uuid, $2::uuid, $3::text::jsonb) \
+             on conflict (root_id) do update set doc = excluded.doc", &[root, &self.channel, &doc]).await;
+    }
+
+    /// 한 시간 전에 넘긴 일.
+    async fn old_call(&self) -> (String, String) {
+        let (root, d) = self.call().await;
+        self.run(
+            "update team_delegation set created_at = now() - interval '1 hour' where id = $1::uuid",
+            &[&d],
+        )
+        .await;
+        (root, d)
+    }
+
+    /// 한 시간 전에 넘겼고 30분 전에 못 했다고 끝난 일.
+    async fn failed_call(&self) -> (String, String, String) {
+        let (root, d) = self.old_call().await;
+        let w = self.work(&root, &d).await;
+        self.run("update team_delegation_item set outcome = 'failed', closed_at = now() - interval '30 minutes' where delegation_id = $1::uuid", &[&d]).await;
+        (root, d, w)
+    }
+
+    /// 같은 스레드에서 다른 담당에게 넘긴 일.
+    async fn call_other(&self, root: &str) -> String {
+        let d = self.call_in(root).await;
+        self.run("update team_delegation_item set delegate_account_id = $2::uuid where delegation_id = $1::uuid", &[&d, &self.human]).await;
+        d
+    }
+}
+
+/// 못 했다고 끝난 일은 이어받은 기록이 있을 때만 놓는다 — 맡긴 쪽이 그 일을 낳은 목적을 끝냈거나, 같은 계획 단계를 다시 넘겼거나.
+#[tokio::test]
+async fn failed_work_is_over_when_someone_else_took_it() {
+    let Some(t) = T::new("on").await else { return };
+    // 맡긴 쪽이 직접 끝냈다.
+    let (_, d, w) = t.failed_call().await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+    t.close_work(&w, "done", "0").await;
+    assert_eq!(t.state(&d).await, "");
+    assert_eq!(t.blocks().await, vec![block("agent", 0, Some("over"))]);
+
+    // 다른 담당이 같은 단계를 받았다. 그 담당이 일하는 동안에도 앞 실패는 막힘이 아니다.
+    let (root, d, _) = t.failed_call().await;
+    t.on_step(&d, "s1").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+    let n = t.call_other(&root).await;
+    assert_eq!(
+        t.state(&d).await,
+        "blocked.agent",
+        "단계를 안 적은 위임은 다른 일일 수 있다"
+    );
+    t.on_step(&n, "s2").await;
+    assert_eq!(t.state(&d).await, "blocked.agent", "다른 단계");
+    t.on_step(&n, "s1").await;
+    assert_eq!(t.state(&d).await, "");
+
+    // 다시 넘긴 기록은 없지만 실패한 뒤에 그 단계가 끝났다. 실패하기 전에 적힌 끝과 다른 단계의 끝은 근거가 아니다.
+    let (root, d, _) = t.failed_call().await;
+    t.on_step(&d, "s1").await;
+    for (step, want) in [
+        (r#""state":"active""#, "blocked.agent"),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-45m>"}"#,
+            "blocked.agent",
+        ),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-5m>"}"#,
+            "waiting.held",
+        ),
+    ] {
+        t.plan(&root, step).await;
+        assert_eq!(t.state(&d).await, want, "{step}");
+    }
+    t.on_step(&d, "s2").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+}
+
+/// 관계없는 글·보고·다른 일의 끝으로는 풀리지 않는다.
+#[tokio::test]
+async fn failed_work_stays_blocked_without_a_record_of_a_takeover() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d, w) = t.failed_call().await;
+    for (who, meta) in [
+        (&t.lead, "{}"),
+        (&t.lead, r#"{"objective":"waiting"}"#),
+        (&t.lead, r#"{"kind":"report"}"#),
+        (&t.human, r#"{"kind":"report"}"#),
+        (&t.human, "{}"),
+    ] {
+        t.post(Some(&root), who, meta).await;
+        assert_eq!(t.state(&d).await, "blocked.agent", "{meta}");
+    }
+    // 같은 스레드의 다른 일이 맡기고 끝났고, 그 일을 낳은 목적도 끝났다.
+    let n = t.call_other(&root).await;
+    let other = t.work(&root, &n).await;
+    t.finish(&n, "reported").await;
+    t.close_work(&other, "done", "0").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+    // 목적이 멈춰서 닫혔거나, 실패하기 전에 닫혔다.
+    t.close_work(&w, "canceled", "0").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+    t.close_work(&w, "done", "40 minutes").await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+}
+
+/// 한도에 걸린 담당의 일은 그 계획 단계를 보류했거나 끝냈을 때만 막힘이 아니다.
+#[tokio::test]
+async fn a_quota_wait_is_not_a_block_while_its_step_is_set_aside() {
+    let Some(t) = T::new("on").await else { return };
+    let (root, d) = t.old_call().await;
+    let m = t
+        .post(Some(&root), &t.bot, r#"{"wake":{"quotaWait":"quota"}}"#)
+        .await;
+    t.run("insert into agent_wake (account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 day')", &[&t.bot, &t.channel, &m]).await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+    // 맡긴 쪽이 제 예약을 걸거나 「내가 이어서 한다」고 글로만 적은 것은 근거가 아니다.
+    let m = t.post(Some(&root), &t.lead, r#"{"wake":{}}"#).await;
+    t.run("insert into agent_wake (account_id, channel_id, message_id, wake_at) values ($1::uuid, $2::uuid, $3::uuid, now() + interval '1 hour')", &[&t.lead, &t.channel, &m]).await;
+    assert_eq!(t.state(&d).await, "blocked.agent");
+
+    let held = r#""state":"active","hold":"h","heldAt":"<-5m>","reviewAt":"<60m>""#;
+    t.plan(&root, held).await;
+    assert_eq!(t.state(&d).await, "blocked.agent", "위임에 단계가 없다");
+    t.on_step(&d, "s1").await;
+    assert_eq!(t.state(&d).await, "waiting.held");
+    assert_eq!(t.blocks().await, vec![block("agent", 0, Some("moving"))]);
+    for (step, want) in [
+        (r#""state":"active""#, "blocked.agent"),
+        (
+            r#""state":"active","hold":"h","heldAt":"<-90m>","reviewAt":"<60m>""#,
+            "blocked.agent",
+        ),
+        (
+            r#""state":"active","hold":"h","heldAt":"<-5m>","reviewAt":"<-5m>""#,
+            "blocked.agent",
+        ),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-90m>"}"#,
+            "blocked.agent",
+        ),
+        (
+            r#""state":"done","result":{"kind":"done","at":"<-5m>"}"#,
+            "waiting.held",
+        ),
+    ] {
+        t.plan(&root, step).await;
+        assert_eq!(t.state(&d).await, want, "{step}");
+    }
+}
+
 /// 검토의 막음은 고치는 사람이 있으면 일이고 없으면 막힘이다. 새 커밋을 올리면 그 막음은 지난 것이다. 머지 거절은 머지돼야 풀린다.
 #[tokio::test]
 async fn a_review_block_waits_for_nobody() {

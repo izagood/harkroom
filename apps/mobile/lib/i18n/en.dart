@@ -1012,9 +1012,9 @@ class StringsEn implements Strings {
   @override
   String get elsewhereLess => 'Show less';
   @override
-  String get elsewhereStuck => 'Work in another thread is blocked';
+  String get elsewhereStuck => 'Delegated work is blocked';
   @override
-  String get elsewhereWaiting => 'Waiting on work in another thread';
+  String get elsewhereWaiting => 'Waiting on delegated work';
   @override
   String get elsewhereWaitAgent => 'Idle, with assigned work left';
   @override
