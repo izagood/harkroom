@@ -2963,6 +2963,9 @@ class StringsKo implements Strings {
         'system.runner.fenced': '{agentId}의 다른 실행이 이 스레드를 넘겨받아 이 턴을 접었다 — 이쪽이 서버와 끊긴 사이 스레드를 맡은 시간이 지났다. 남은 일은 넘겨받은 쪽이 잇는다.',
         'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
         'system.runner.controlledByOwner': '지금 책임자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
+        'system.runner.boxNetwork': '{agentId}의 명령이 밖으로 연결하려다 같은 까닭으로 두 번 막혔다 — 샌드박스가 열어 두지 않은 곳이다. 결과가 일부 빠졌을 수 있다.',
+        'system.runner.boxFiles': '{agentId}의 명령이 작업 폴더 밖이나 보호된 파일에 닿으려다 같은 까닭으로 두 번 막힌 것으로 보인다. 결과가 일부 빠졌을 수 있다.',
+        'system.runner.boxTools': '{agentId}의 명령이 docker나 유닉스 소켓처럼 샌드박스에서 쓸 수 없는 것을 쓰려다 같은 까닭으로 두 번 막힌 것으로 보인다. 결과가 일부 빠졌을 수 있다.',
       };
 
   @override
