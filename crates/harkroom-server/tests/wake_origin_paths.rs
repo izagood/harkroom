@@ -319,6 +319,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/command_look.rs", 1, 0, 0),
         // 읽기만 한다 — 턴에 지정한 연결을 이어 갈 한도 대기 줄을 고를 때 같은 일의 것을 먼저 본다.
         ("src/core/run_pick.rs", 2, 0, 0),
+        // 읽기만 한다 — 기기 목록이 다른 부름이 걸려 있는 한도 대기 줄에 기댈 수 있는지, 같은 일의 것인지 견준다.
+        ("src/core/device_pick.rs", 1, 0, 0),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()
