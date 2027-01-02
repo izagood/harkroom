@@ -551,17 +551,20 @@ pub async fn answer(
     } else {
         None
     };
-    // 데스크톱은 본문을, 폰은 `meta.wake.reason` 을 그린다 — 둘에 같은 글이 간다.
+    // 데스크톱은 본문을, 폰은 `meta.wake.reason` 을 그린다 — 둘에 같은 글이 간다. 표지를 아는 앱은 표지로 그린다.
+    let mut not_linked = None;
     if moving.is_some() {
         let mut c = st.write.acquire().await.ok()?;
         if crate::core::wake_origin::handed_work(&mut c, &me.id, chain_cause)
             .await
             .is_none()
         {
-            a.reason = format!("{NOT_LINKED} · {}", a.reason);
+            let plain = a.reason.clone();
+            a.reason = format!("{NOT_LINKED} · {plain}");
+            not_linked = Some(plain);
         }
     }
-    let meta = wake_meta(
+    let mut meta = wake_meta(
         &wake_at,
         &a.reason,
         report.as_ref(),
@@ -569,6 +572,15 @@ pub async fn answer(
         origin_id.as_deref(),
         a.delegation.as_deref(),
     );
+    // 어느 기기인지는 싣지 않는다 — 이 글은 채널의 모두가 본다.
+    if moving.is_some()
+        && let Some(w) = meta.get_mut("wake")
+    {
+        w["deviceMove"] = json!({});
+        if let Some(plain) = not_linked {
+            w["notLinked"] = json!({ "reason": plain });
+        }
+    }
     let is_dm = msg_post::channel_is_dm(&st.read, &a.channel).await.ok()?;
     let audience = audience_for(&st.read, &a.channel).await.ok()?.to_json();
     let origin = Origin {
