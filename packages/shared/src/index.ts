@@ -38,6 +38,8 @@ export interface AccountView {
    * 사람 계정에서는 항상 null 이다.
    */
   ownerAccountId: string | null;
+  /** 하크룸 밖의 서비스가 돌리는 에이전트인가. 옛 서버는 이 칸을 주지 않는다 — 없으면 아니라고 읽는다. */
+  external?: boolean;
   /**
    * 보는 사람이 이 에이전트의 「사용 허용」 목록을 열 수 있나. 열 수 있는 소유자와 관리자에게만 `true` 로 온다 — 그 밖의 사람,
    * 사람 계정, 기능이 꺼진 서버, 옛 서버는 칸 자체가 없다.

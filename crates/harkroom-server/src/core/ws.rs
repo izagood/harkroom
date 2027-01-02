@@ -235,7 +235,8 @@ pub async fn valid_credentials(
           where s.token_hash = any($1) and s.expires_at > now() and a.deleted_at is null \
          union all \
          select p.token_hash from pat p join account a on a.id = p.account_id \
-          where p.token_hash = any($1) and p.revoked_at is null and a.deleted_at is null and a.kind = 'agent'",
+          where p.token_hash = any($1) and p.revoked_at is null and a.deleted_at is null and a.kind = 'agent' \
+            and not is_external_agent(a.id)",
     )
     .bind(hashes)
     .fetch_all(pool)

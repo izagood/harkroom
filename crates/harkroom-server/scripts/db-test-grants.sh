@@ -391,6 +391,7 @@ TESTS=(
   collab_scope
   inbox_today_open
   agent_reply_wake
+  external_agent
   auth
   perm
   operator

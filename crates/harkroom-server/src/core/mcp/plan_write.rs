@@ -235,7 +235,8 @@ fn manager_sql() -> &'static str {
     S.get_or_init(|| {
         format!(
             "select 1 from account a join channel c on c.id = $2::uuid \
-              where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and {}",
+              where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null \
+                and not is_external_agent(a.id) and {}",
             golden("channel_visible_c_p1uuid")
         )
     })
@@ -244,7 +245,8 @@ fn manager_sql() -> &'static str {
 /// 새로 건 담당 중 쓸 수 있는 것 — 지워지지 않은 에이전트 계정. `$1` 담당들. 채널 가시성은 보지 않는다(담당을 먼저 적고
 /// 채널에 나중에 넣는 흐름을 막지 않는다 — 부르는 길이 따로 본다).
 const AGENT_ASSIGNEES_SQL: &str = "select a.id::text from account a \
-     where a.id = any($1::uuid[]) and a.kind = 'agent' and a.deleted_at is null";
+     where a.id = any($1::uuid[]) and a.kind = 'agent' and a.deleted_at is null \
+       and not is_external_agent(a.id)";
 
 /// 이 쓰기가 **새로** 건 단계 담당(N9d) — 앞 판의 같은 단계와 담당이 같으면 옛 값이라 다시 따지지 않는다.
 /// 계획판은 에이전트들의 계획이라 담당은 에이전트만 받는다. 이미 저장된 옛 사람 담당 단계는 다른 칸을 고칠 때 막지 않는다.

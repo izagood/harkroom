@@ -152,6 +152,7 @@ pub mod exec_key_remove;
 pub mod exec_key_replace;
 pub mod exec_line_device;
 pub mod exec_line_status;
+pub mod external_agent;
 pub mod extra_harness;
 pub mod failure_call;
 pub mod failure_repeat;

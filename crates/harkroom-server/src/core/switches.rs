@@ -403,6 +403,7 @@ pub const REGISTRY: &[Switch] = &[
     SETTING_CHANGE,
     RUN_PICK,
     DEVICE_PICK,
+    EXTERNAL_AGENTS,
 ];
 
 /// `on` 이면 턴이 돌 기기를 부름에 적은 기기 → 스레드의 기기 → 에이전트의 기본 기기 → 먼저 잡는 기기로 고른다(`device_pick`).
@@ -643,6 +644,15 @@ pub const DELEGATION_CLOSE_BY_ID: Switch = Switch {
     values: &["off", "on"],
     default: "off",
     grade: Grade::Auto,
+};
+
+/// 외부 실행 에이전트([`super::external_agent`]) — `on` 이면 바깥 서비스가 돌리는 에이전트의 입구와 전달이 열린다. 지금은 읽는 곳이
+/// 없어 켜도 달라지는 것이 없다. 켜면 글이 바깥으로 나가므로 등급은 카드다. 기본 막음은 이 스위치와 상관없이 선다.
+pub const EXTERNAL_AGENTS: Switch = Switch {
+    key: "HARKROOM_EXTERNAL_AGENTS",
+    values: &["off", "on"],
+    default: "off",
+    grade: Grade::Card,
 };
 
 /// 키로 등록부 줄을 찾는다.
@@ -1058,7 +1068,10 @@ mod tests {
         assert_eq!(CRED_NO_BUSY.default, "off");
         assert_eq!(CRED_NO_BUSY.grade, Grade::Card);
         assert_eq!(REPORT_ACK.grade, Grade::Card);
-        assert_eq!(REGISTRY.len(), 53);
+        assert_eq!(REGISTRY.len(), 54);
+        assert_eq!(EXTERNAL_AGENTS.key, "HARKROOM_EXTERNAL_AGENTS");
+        assert_eq!(EXTERNAL_AGENTS.default, "off");
+        assert_eq!(EXTERNAL_AGENTS.grade, Grade::Card);
         assert_eq!(SETTING_CHANGE.key, "HARKROOM_SETTING_CHANGE");
         assert_eq!(SETTING_CHANGE.default, "off");
         assert_eq!(SETTING_CHANGE.grade, Grade::Card);
