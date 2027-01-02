@@ -506,6 +506,18 @@ fn a_clone_made_in_the_box_is_the_same() {
             let made = thread_folder(&d, &f.dir, true).unwrap();
             assert_eq!(made, Made::NotIsolable, "{d:?}");
         }
+        // 지금 브랜치를 읽지 못하면 오류다.
+        let f = fx("branch");
+        sh(&f.src, &["checkout", "-q", "-B", "main"]);
+        let branch = f.src.join(".git/refs/heads/main");
+        for broken in ["zzz\n", ""] {
+            fs::write(&branch, broken).unwrap();
+            let why = thread_folder(&f.src, &f.dir, true).unwrap_err();
+            assert!(why.contains("지금 커밋을"), "{why}");
+        }
+        fs::remove_file(&branch).unwrap();
+        assert!(thread_folder(&f.src, &f.dir, true).is_err());
+        assert!(!f.dir.exists() && !f.beside(PARTIAL).exists());
     });
 }
 

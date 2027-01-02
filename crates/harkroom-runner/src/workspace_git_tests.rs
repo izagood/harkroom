@@ -158,6 +158,66 @@ fn a_folder_git_cannot_split_is_used_as_is_and_its_settings_are_kept() {
     assert_eq!(resolve(&r, "c/t3", &new).unwrap(), new);
 }
 
+/// 커밋이 아직 없는 저장소만 그대로 쓴다. 지금 브랜치를 읽지 못하는 저장소는 오류다.
+#[cfg(unix)]
+#[test]
+fn only_a_branch_without_a_commit_is_used_as_is() {
+    use crate::box_git::FORCED;
+    use std::os::unix::fs::PermissionsExt;
+    let r = root("branch");
+    // 묻는 것을 git 에 그대로 넘기는 시험용 오퍼레이터.
+    let op = r.0.join("operator");
+    let script =
+        "#!/bin/sh\n[ \"$1\" = box-git ] || exit 125\ncd \"$3\" && shift 3 && exec git \"$@\"\n";
+    std::fs::write(&op, script).unwrap();
+    std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = r.0.join("made/one");
+    let check = |p: &Path, absent: bool, what: &str| {
+        for (clone, boxed) in [(false, false), (true, false), (true, true)] {
+            FORCED.set(boxed.then(|| op.clone()));
+            let made = thread_folder(p, &dir, clone);
+            FORCED.set(None);
+            if absent {
+                assert_eq!(made, Ok(Made::NotIsolable), "{what} {clone} {boxed}");
+            } else {
+                let why = made.expect_err(what);
+                assert!(why.contains("지금 커밋을"), "{what}: {why}");
+            }
+            assert!(!dir.exists(), "{what}");
+        }
+    };
+    let p = repo(&r);
+    sh(&p, &["checkout", "-q", "-B", "main"]);
+    let branch = p.join(".git/refs/heads/main");
+    let good = std::fs::read(&branch).unwrap();
+    let missing = format!("{}\n", "12".repeat(20));
+    let cases: [(&str, &[u8]); 5] = [
+        ("글자", b"zzz\n"),
+        ("빈 파일", b""),
+        ("0 바이트들", &[0; 41]),
+        ("없는 객체", missing.as_bytes()),
+        ("자기를 가리킴", b"ref: refs/heads/main\n"),
+    ];
+    for (what, bytes) in cases {
+        std::fs::write(&branch, bytes).unwrap();
+        check(&p, false, what);
+        check(&p.join("sub"), false, what);
+    }
+    std::fs::remove_file(&branch).unwrap();
+    check(&p, false, "브랜치만 없고 기록은 있음");
+    std::fs::write(&branch, good).unwrap();
+
+    sh(&p, &["checkout", "-q", "--orphan", "new"]);
+    check(&p, true, "새 브랜치에 커밋이 없음");
+    sh(&p, &["checkout", "-q", "-f", "main"]);
+    sh(&p, &["update-ref", "-d", "HEAD"]);
+    check(&p, true, "첫 커밋을 되돌림");
+    let empty = r.0.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    sh(&empty, &["init", "-q"]);
+    check(&empty, true, "새 저장소");
+}
+
 #[test]
 fn a_missing_folder_is_an_error_that_names_it() {
     let r = root("gone");
