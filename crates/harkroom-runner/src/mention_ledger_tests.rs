@@ -166,10 +166,27 @@ fn lease_wait_retries_quietly_until_cap() {
     assert!(l.lease_wait(1, tried, 0));
     let a = l.attempt(1).unwrap();
     assert_eq!((a.tried, a.not_before), (0, LEASE_RETRY_MS));
-    assert!(l.lease_wait(1, 1, LEASE_WAIT_MAX_MS - 1));
+    let mut now = LEASE_RETRY_MS;
+    while now < LEASE_WAIT_MAX_MS {
+        assert!(l.lease_wait(1, 1, now), "{now}");
+        now += LEASE_RETRY_MS;
+    }
     assert!(!l.lease_wait(1, 1, LEASE_WAIT_MAX_MS));
-    // 상한 뒤엔 새로 센다.
+    // 정해지면 새로 센다.
+    l.lease_settled(1);
     assert!(l.lease_wait(1, 1, LEASE_WAIT_MAX_MS + 1));
+}
+
+/// 같은 스레드의 다른 턴이 도는 동안은 묻지 못한다 — 그 시간은 상한에서 뺀다.
+#[test]
+fn lease_wait_does_not_count_the_time_another_turn_held_the_thread() {
+    let mut l = Ledger::default();
+    let tried = l.start(&[1], "k");
+    assert!(l.lease_wait(1, tried, 0));
+    // 30분짜리 턴 세 개가 사이사이 돌았다.
+    for n in 1..=3 {
+        assert!(l.lease_wait(1, 1, n * 30 * 60_000), "{n}");
+    }
 }
 
 #[test]

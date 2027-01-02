@@ -685,7 +685,9 @@ impl RunnerLinkHandler for LinkHandler {
             "secret.leaseEnded" => {
                 // N2 — 러너가 실은 「작업 폴더가 달라졌는가」(참·거짓 글자 그대로일 때만)를 끝내기 본문에 옮긴다.
                 let workdir = notice.get("workdirChanged").and_then(Value::as_bool);
-                let c = lock(&self.leases).ended_marked(runner_id, &cause, workdir);
+                // 되돌리기는 정확히 `true` 일 때만 — 모르는 값은 보통 끝이다.
+                let back = notice.get("handedBack") == Some(&Value::Bool(true));
+                let c = lock(&self.leases).ended_marked(runner_id, &cause, workdir, back);
                 // 값부터 지운다 — 끝내기 응답이 실패해도 임대는 서버에서 35분에 스스로 만료된다(TS `drop`).
                 if let Some(c) = &c {
                     self.drop_secret_dirs(std::slice::from_ref(&c.lease_id));

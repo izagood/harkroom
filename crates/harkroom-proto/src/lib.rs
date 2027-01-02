@@ -198,6 +198,9 @@ pub mod p1 {
             /// N2 — 그 턴 동안 작업 폴더(커밋 head·고친 파일 목록)가 달라졌는가. 옛 러너·모름이면 싣지 않는다.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             workdir_changed: Option<bool>,
+            /// 물러나는 러너가 재시도를 기다리던 부름을 되돌렸다. 옛 러너는 싣지 않는다 — 없으면 거짓(보통 끝).
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            handed_back: bool,
         },
         #[serde(rename = "secret.leaseHeartbeat")]
         SecretLeaseHeartbeat { cause: String },

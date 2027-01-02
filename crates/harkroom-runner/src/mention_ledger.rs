@@ -10,9 +10,9 @@ use serde_json::Value;
 
 use crate::mention_scheduler::{
     BLOCKED_NOTICED_MAX, BUNDLE_MAX_ENTRIES, BUNDLE_MAX_FAILURES, DONE_UNREAD_MAX_MS,
-    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, HELD_ELSEWHERE_RETRY_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS,
-    ORPHAN_WAIT_MS, RECENTLY_DONE_MS, TIER_WAIT_MAX_MS, TIER_WAIT_RETRY_MS, backoff_for,
-    is_plain_mention,
+    GATE_REQUEUE_MAX, GATE_WAIT_MAX_MS, HELD_ELSEWHERE_RETRY_MS, LEASE_LONG_RETRY_MS,
+    LEASE_LONG_WAIT_MAX_MS, LEASE_RETRY_MS, LEASE_WAIT_MAX_MS, ORPHAN_WAIT_MS, RECENTLY_DONE_MS,
+    TIER_WAIT_MAX_MS, TIER_WAIT_RETRY_MS, backoff_for, is_plain_mention,
 };
 use crate::poll_loop::BatchContext;
 
@@ -132,13 +132,38 @@ pub enum GateRequeueOutcome {
     GiveUp { count: u32 },
 }
 
+/// 임대가 정해지기를 기다린 기록(항목별).
+#[derive(Clone, Copy, Debug)]
+struct LeaseWaiting {
+    /// 첫 거절.
+    since: u64,
+    /// 마지막으로 물은 때.
+    last: u64,
+    /// 그때 정한 다음 물음까지의 간격.
+    every: u64,
+    /// 실제로 기다린 시간의 합 — 물음 사이가 간격보다 길었던 몫(같은 스레드의 다른 턴이 돈 시간)은 세지 않는다.
+    waited: u64,
+}
+
+/// [`Ledger::lease_wait_long`] 의 답.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongWait {
+    /// 조용히 다시 묻는다.
+    Quiet,
+    /// 다시 묻되, 기다린다고 한 번 알린다.
+    Tell,
+    GiveUp,
+}
+
 /// 정본 `createMentionScheduler` 의 인메모리 표들.
 #[derive(Debug, Default)]
 pub struct Ledger {
     attempts: HashMap<i64, Attempt>,
     gate_waits: HashMap<i64, GateWait>,
     gate_requeues: HashMap<i64, GateRequeue>,
-    lease_waits: HashMap<i64, u64>,
+    lease_waits: HashMap<i64, LeaseWaiting>,
+    /// 오래 기다린다고 이미 알린 항목 — 기다림이 새로 시작돼도 다시 알리지 않는다. 결말([`Self::settle`])에서 지운다.
+    lease_long_told: HashSet<i64>,
     /// 자격 단계 기다림이 시작된 때(항목별) — `lease_waits` 와 따로 센다(상한이 다르다).
     tier_waits: HashMap<i64, u64>,
     /// H6 — 임대와 맞추려 바로 다시 지은 횟수(항목별). 상한을 넘으면 `lease_wait` 의 느린 길로 간다.
@@ -483,6 +508,7 @@ impl Ledger {
         self.rate_limit_told.remove(&lead);
         self.began.remove(&lead);
         self.model_rejects.remove(&lead);
+        self.lease_long_told.remove(&lead);
     }
 
     /// 모델 거절이 하나 더 이어졌다 — 이어진 횟수. `server` 는 서버가 센 수(앞 러너·다른 기기의 몫까지)이고 큰 쪽을 쓴다.
@@ -554,24 +580,67 @@ impl Ledger {
         *n
     }
 
+    /// 지금까지의 기다림 — 앞 물음 뒤로 흐른 시간을 간격 + 여유([`LEASE_RETRY_MS`])까지만 더한다. 그보다 길게 못 물은 것은 같은
+    /// 스레드의 다른 턴이 돌아 이 부름을 띄우지 못한 시간이다.
+    fn lease_waiting(&self, lead: i64, now: u64) -> LeaseWaiting {
+        let Some(w) = self.lease_waits.get(&lead).copied() else {
+            return LeaseWaiting {
+                since: now,
+                last: now,
+                every: LEASE_RETRY_MS,
+                waited: 0,
+            };
+        };
+        let step = now.saturating_sub(w.last).min(w.every + LEASE_RETRY_MS);
+        LeaseWaiting {
+            last: now,
+            waited: w.waited + step,
+            ..w
+        }
+    }
+
+    /// 시도로 세지 않고 `w.every` 뒤에 다시 묻는다.
+    fn lease_defer(&mut self, lead: i64, tried: u32, w: LeaseWaiting) {
+        self.lease_waits.insert(lead, w);
+        let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
+        self.attempts.insert(
+            lead,
+            Attempt {
+                tried: tried.saturating_sub(1),
+                not_before: w.last + w.every,
+                noticed,
+            },
+        );
+    }
+
     /// 턴 임대가 아직 정해지지 않았다(409 `lease_used`·무응답). 상한 안이면 `true` — 조용히 미뤘다 다시 묻는다(시도로 세지 않는다).
+    /// 상한은 실제로 기다린 시간으로 센다([`LeaseWaiting::waited`]). `false` 면 기록을 남겨 둔다 — [`Self::lease_wait_long`] 이 잇거나
+    /// 호출자가 [`Self::lease_settled`] 로 지운다.
     pub fn lease_wait(&mut self, lead: i64, tried: u32, now: u64) -> bool {
-        let since = self.lease_waits.get(&lead).copied().unwrap_or(now);
-        if now.saturating_sub(since) < LEASE_WAIT_MAX_MS {
-            self.lease_waits.insert(lead, since);
-            let noticed = self.attempts.get(&lead).is_some_and(|a| a.noticed);
-            self.attempts.insert(
-                lead,
-                Attempt {
-                    tried: tried.saturating_sub(1),
-                    not_before: now + LEASE_RETRY_MS,
-                    noticed,
-                },
-            );
+        let w = self.lease_waiting(lead, now);
+        if w.waited < LEASE_WAIT_MAX_MS {
+            self.lease_defer(lead, tried, w);
             return true;
         }
-        self.lease_waits.remove(&lead);
+        self.lease_waits.insert(lead, w);
         false
+    }
+
+    /// [`Self::lease_wait`] 상한 뒤 — 부름을 닫지 않고 [`LEASE_LONG_RETRY_MS`] 마다 계속 묻는다. 기다린 합이
+    /// [`LEASE_LONG_WAIT_MAX_MS`] 를 넘으면 그만둔다. 같은 `now` 로 `lease_wait` 바로 뒤에 부른다.
+    pub fn lease_wait_long(&mut self, lead: i64, tried: u32, now: u64) -> LongWait {
+        let mut w = self.lease_waiting(lead, now);
+        if w.waited >= LEASE_LONG_WAIT_MAX_MS {
+            self.lease_waits.remove(&lead);
+            return LongWait::GiveUp;
+        }
+        w.every = LEASE_LONG_RETRY_MS;
+        self.lease_defer(lead, tried, w);
+        if self.lease_long_told.insert(lead) {
+            LongWait::Tell
+        } else {
+            LongWait::Quiet
+        }
     }
 
     /// 다른 기기가 지금 이 부름을 돌리고 있다(V10c) — 시도로 세지 않고 [`HELD_ELSEWHERE_RETRY_MS`] 뒤에 다시 묻는다. 상한 시계
@@ -619,8 +688,8 @@ impl Ledger {
     /// 이 부름을 「도는 턴」으로 보지 않고 임대를 놓는다. 그 뒤로는 [`Self::lease_wait`] 처럼 미룬다.
     /// 시간 상한(`LEASE_WAIT_MAX_MS`)은 첫 어긋남부터 같이 센다.
     pub fn rebuild_wait(&mut self, lead: i64, tried: u32, now: u64) -> RebuildWait {
-        let since = self.lease_waits.get(&lead).copied().unwrap_or(now);
-        if now.saturating_sub(since) >= LEASE_WAIT_MAX_MS {
+        let w = self.lease_waiting(lead, now);
+        if now.saturating_sub(w.since) >= LEASE_WAIT_MAX_MS {
             self.lease_waits.remove(&lead);
             self.rebuilds.remove(&lead);
             return RebuildWait::GiveUp;
@@ -634,7 +703,7 @@ impl Ledger {
             };
         }
         *n += 1;
-        self.lease_waits.insert(lead, since);
+        self.lease_waits.insert(lead, w);
         RebuildWait::Now
     }
 
