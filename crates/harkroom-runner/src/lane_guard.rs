@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use harkroom_proto::protected_names::PROTECTED_NAMES;
+use harkroom_proto::protected_names::{is_protected, same_name};
 
 /// 러너가 스스로 까는 자리(`sync_skills`): `<이름>/skills/<slug>` 링크만 들어 있으면 우리 것이다. 이름은 글자 그대로 맞춘다.
 const RUNNER_SKILL_DIRS: &[&str] = &[".claude", ".agents"];
@@ -79,10 +79,6 @@ fn names_of(dir: &Path) -> Option<Vec<String>> {
         out.push(e.ok()?.file_name().to_string_lossy().into_owned());
     }
     Some(out)
-}
-
-fn is_protected(lower: &str) -> bool {
-    PROTECTED_NAMES.contains(&lower)
 }
 
 /// 링크가 아닌 폴더이고 안이 비었다(못 읽으면 아니다).
@@ -220,7 +216,7 @@ pub fn lane_workspace_violations(workspace_dir: &Path, skills_dir: &Path) -> Vec
     };
     let mut out: Vec<String> = names
         .into_iter()
-        .filter(|name| is_protected(&name.to_lowercase()))
+        .filter(|name| is_protected(name))
         .filter(|name| {
             !(name == SANDBOX_EMPTY_FILE && is_empty_file_or_gone(&workspace_dir.join(name)))
         })
@@ -273,14 +269,14 @@ pub fn lane_parent_violations(workspace_dir: &Path, home: &Path) -> Vec<String> 
             break;
         };
         for name in &names {
-            let lower = name.to_lowercase();
+            let form = same_name(name);
             if !at_home {
-                if is_protected(&lower) && !is_sandbox_placeholder_in_parent(&d, name) {
+                if is_protected(name) && !is_sandbox_placeholder_in_parent(&d, name) {
                     out.push(label_join(&label, &[name]));
                 }
-            } else if HOME_PROJECT_NAMES.contains(&lower.as_str()) {
+            } else if HOME_PROJECT_NAMES.contains(&form.as_str()) {
                 out.push(label_join(&label, &[name]));
-            } else if HOME_INSTALL_DIRS.contains(&lower.as_str()) {
+            } else if HOME_INSTALL_DIRS.contains(&form.as_str()) {
                 // 홈의 하네스 설치 폴더는 설치 파일만 허용한다.
                 match names_of(&d.join(name)) {
                     None => out.push(label_join(&label, &[name])),

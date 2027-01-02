@@ -175,7 +175,7 @@ impl OperatorCore {
     }
 
     fn touch_last_seen(&self, operator_id: &str) {
-        let pool = self.write.clone();
+        let pool = crate::lossy::pool_or(&self.write).clone();
         let id = operator_id.to_owned();
         // 실패해도 흐름을 막지 않는다(TS 와 같음) — 기다리지 않는다.
         tokio::spawn(async move {
