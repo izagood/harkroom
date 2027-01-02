@@ -290,6 +290,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_work.rs", 1, 0, 0),
         // 읽기만 한다 — 일이 안 적힌 머지 카드의 허락에서, 카드를 세운 턴부터 거슬러 올라가 원래 일을 찾는다.
         ("src/core/card_resume.rs", 8, 0, 0),
+        // 읽기만 한다 — 이을 일이 없는 카드의 답에서 새 일을 세워도 되는지 본다. 세우는 문장은 `wake_origin.rs` 에 있다.
+        ("src/core/card_root.rs", 6, 0, 0),
         // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정 · 권한 목록.
         ("src/core/decide_stage.rs", 2, 0, 0),
         // 임대의 일을 읽기만 한다 — 설정 변경이 지정한 사람의 요청에서 이어졌는지 판정할 때.
@@ -319,8 +321,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/work_push.rs", 1, 0, 0),
         // 시킨 일의 머지 — 임대의 일이 카드 답에서 이어졌는지 읽기만 한다.
         ("src/core/merge_asked_judge.rs", 1, 0, 0),
-        // 새 판정기의 답 기록 — 임대의 일이 비었는지 읽기만 한다.
-        ("src/core/command_look.rs", 1, 0, 0),
+        // 명령 판정 기록 — 임대의 일이 비었는지와 그 뿌리가 글에서 섰는지 카드의 답에서 섰는지 읽기만 한다.
+        ("src/core/command_look.rs", 2, 0, 0),
         // 읽기만 한다 — 턴에 지정한 연결을 이어 갈 한도 대기 줄을 고를 때 같은 일의 것을 먼저 본다.
         ("src/core/run_pick.rs", 2, 0, 0),
         // 읽기만 한다 — 기기 목록이 다른 부름이 걸려 있는 한도 대기 줄에 기댈 수 있는지, 같은 일의 것인지 견준다.
@@ -383,7 +385,8 @@ fn a_standing_lease_takes_a_work_in_one_place() {
 #[test]
 fn only_wake_origin_writes_the_work_ledger() {
     const HOME: &str = "src/core/wake_origin.rs";
-    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 2)]));
+    // 사람 글의 뿌리·카드 답의 뿌리(`OPEN_CARD_ROOT_SQL`)·하위 일.
+    assert_eq!(in_src("insert into", "auth_work"), table(&[(HOME, 3)]));
     assert_eq!(in_src("insert into", "auth_work_card"), table(&[(HOME, 1)]));
     // 고치기는 취소 적기 하나다(`CANCEL_WORK_SQL`) — 취소 칸 셋만 채우고, 적힌 취소는 바꾸거나 지우지 않는다.
     assert_eq!(in_src("update", "auth_work"), table(&[(HOME, 1)]));
@@ -446,6 +449,28 @@ fn only_the_post_and_edit_routes_open_roots() {
         "w.origin = 'message_edit' and w.account_id = any(string_to_array($3, ',')::uuid[])"
     ));
     assert!(!roots.contains("human_post"));
+}
+
+/// 카드의 답이 뿌리를 세우는 길은 카드를 세운 에이전트를 깨우는 자리 하나이고, 「원본에서 눌렀다」는 표지는 답하기 라우트의 로그인 세션만 얻는다.
+#[test]
+fn only_an_answer_on_the_original_opens_a_card_root() {
+    let src = src_flat();
+    let places = |needle: &str| -> BTreeMap<String, usize> {
+        src.iter()
+            .map(|(n, t)| (n.clone(), t.matches(needle).count()))
+            .filter(|(_, c)| *c > 0)
+            .collect()
+    };
+    let home = "src/core/wake_origin.rs";
+    assert_eq!(places("card_root::opened("), table(&[(home, 1)]));
+    // 이름을 정하는 자리, 라우트, 시험이 쓰는 길.
+    assert_eq!(
+        places("answeredon::original"),
+        table(&[("src/core/ask.rs", 3)])
+    );
+    assert!(src["src/core/ask.rs"].contains(
+        "let on = match super::decide_routes::human_session(&me, &auth) { true => answeredon::original, false => answeredon::token, };"
+    ));
 }
 
 /// 위임 사슬의 일은 정해진 자리에서만 얻는다 — 하위 일은 의무를 세우는 곳 하나, 위임자의 일로 돌아가는 것은 결말·소식·재촉 하나씩.

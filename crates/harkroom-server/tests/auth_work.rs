@@ -7442,14 +7442,15 @@ async fn a_command_look_is_placed_by_its_live_lease() {
         place(&x.pool, &who.id, &x.operator, &look).await.unwrap()
     };
     let on = async || seen(&x.bot, TOKEN).await.map(|p| (p.1, p.2));
-    assert_eq!(on().await, Some((head.clone(), true)));
+    let person = Some("person".to_owned());
+    assert_eq!(on().await, Some((head.clone(), person)));
     // 일이 안 적힌 임대는 누가 시켰는지 모르는 턴이다.
     x.run(
         "update secret_turn_lease set auth_work_id = null where id = $1::uuid",
         &[&l],
     )
     .await;
-    assert_eq!(on().await, Some((head, false)));
+    assert_eq!(on().await, Some((head, None)));
     assert_eq!(seen(&x.bot, "wrong").await, None);
     assert_eq!(seen(&second, TOKEN).await, None);
     x.run(
@@ -16044,4 +16045,455 @@ async fn deleting_the_card_wakes_the_threads_that_wait_on_it() {
     for m in &mirrors {
         assert_eq!(x.woke(m).await, ["ask_closed"], "{m}");
     }
+}
+
+/// 이을 일이 없는 카드에 사람이 한 답(`core/card_root.rs`)을 보는 도우미.
+impl World {
+    /// A 가 부른 bot 이 일이 빈 턴에서 세운 카드 — (스레드, 카드). 턴은 끝났다.
+    async fn bare_card(&self) -> (String, String) {
+        let head = self.bare_head().await;
+        let card = self.blank_card(&head, &head).await;
+        (head, card)
+    }
+
+    /// A 가 부른 bot 의 일이 빈 스레드 — 카드는 아직 없다.
+    async fn bare_head(&self) -> String {
+        harkroom_server::core::card_root::enable();
+        harkroom_server::core::measure::enable(self.pool.clone());
+        let head = self.say(&self.a, None, "@aw-bot go").await;
+        self.cut(&head, &self.bot).await;
+        head
+    }
+
+    async fn blank_card(&self, head: &str, cause: &str) -> String {
+        let l = self.lease(cause).await;
+        let card = self.ask(head, cause).await;
+        self.end(&l).await;
+        let from = "select cause_message_id::text from message where id = $1::uuid";
+        let from: Option<String> = sqlx::query_scalar(from)
+            .bind(&card)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(from.as_deref(), Some(cause), "a new card");
+        card
+    }
+
+    /// 앱이 카드에 답하는 그 라우트 — `to` 는 카드나 묶음, `tail` 은 그 뒤 길.
+    async fn press_card(&self, who: &str, to: &str, tail: &str, body: Value) {
+        let base = self.ask_base().await;
+        let (s, _, b) = common::send(
+            &base,
+            axum::http::Method::POST,
+            &format!("/channels/{}/messages/{to}/{tail}", self.ch),
+            &[("authorization", who), ("content-type", "application/json")],
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(s.as_u16(), 200, "{b}");
+    }
+
+    /// A 가 원본에서 첫 선택지를 누른다 — bot 이 깨어 이을 일.
+    async fn picked(&self, card: &str) -> Option<String> {
+        self.press_card(&self.a.1, card, "ask-answer", json!({ "optionId": "a" }))
+            .await;
+        self.stamped(card, &self.bot, "ask_answered").await
+    }
+
+    /// 카드의 답이 새 일을 세우지 않은 까닭. 세웠으면 빈 글자다.
+    async fn no_root_why(&self, card: &str) -> String {
+        for _ in 0..100 {
+            let got: Option<Option<String>> = sqlx::query_scalar(
+                "select detail->>'why' from measure_event where kind = 'auth_work.card_root' and ref_id = $1",
+            )
+            .bind(card)
+            .fetch_optional(&self.pool)
+            .await
+            .unwrap();
+            if let Some(why) = got {
+                return why.unwrap_or_default();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        panic!("no card root measurement");
+    }
+
+    /// second 가 쓴 글로 bot 이 깨어 일이 빈 턴에서 세운 카드 — (스레드, 부른 글, 카드).
+    async fn called_card(&self, second: &Account) -> (String, String, String) {
+        let head = self.bare_head().await;
+        let call = self
+            .call(second, None, &self.ch, &head, "aw-bot", "none")
+            .await;
+        self.cut(&call, &self.bot).await;
+        let card = self.blank_card(&head, &call).await;
+        (head, call, card)
+    }
+}
+
+/// 소유자가 원본에서 누르면 새 뿌리 일이 서고, 그 턴이 세운 다음 카드의 답은 같은 일을 잇는다. 위임장은 생기지 않고, 명령 기록은 이 일과 그 하위
+/// 일을 `card` 로 가른다.
+#[tokio::test]
+async fn an_owners_answer_to_a_card_without_work_opens_a_root() {
+    use harkroom_server::core::command_look::{parse_body, place};
+    let Some(x) = world().await else { return };
+    let (head, card) = x.bare_card().await;
+    let mandates = x.count("select count(*) from mandate").await;
+    let work = x.picked(&card).await.expect("a new root");
+    assert_eq!(x.no_root_why(&card).await, "");
+    let (id, who, source, root) = x.work(&card, &x.bot.id).await.unwrap();
+    assert_eq!(
+        (&id, &who, &source, root),
+        (&work, &x.a.0.id, &card, true),
+        "{head}"
+    );
+    let row = x.child(&work).await;
+    assert_eq!(row[4..], [Some(x.bot.id.clone()), Some(x.a.0.id.clone())]);
+    assert_eq!(x.count("select count(*) from mandate").await, mandates);
+
+    let l = x.lease(&card).await;
+    assert_eq!(x.lease_work_of(&l).await, Some(work.clone()));
+    let next = x.ask(&head, &card).await;
+    let second = x.agent_named("aw-second").await;
+    let piece = x
+        .call(&x.bot, Some(&card), &x.ch, &head, "aw-second", "report")
+        .await;
+    assert!(
+        x.stamped(&piece, &second, "team_delegated").await.is_some(),
+        "a child under the new root"
+    );
+    let l2 = x.lease_of(&second, &piece).await;
+    for (who, lease) in [(&x.bot, &l), (&second, &l2)] {
+        x.run(
+            "update secret_turn_lease set token_hash = $2 where id = $1::uuid",
+            &[lease, &harkroom_server::auth::hash_token("aw-card-token")],
+        )
+        .await;
+        let look = parse_body(Some(&json!({
+            "leaseId": lease, "token": "aw-card-token", "answer": "clear", "why": null, "rules": [], "spared": false, "micros": 1,
+        })));
+        let at = place(&x.pool, &who.id, &x.operator, &look.unwrap()).await;
+        assert_eq!(at.unwrap().unwrap().2.as_deref(), Some("card"));
+    }
+    assert_eq!(x.picked(&next).await, Some(work));
+}
+
+/// 직접 쓴 답도, 다른 에이전트의 일로 돌던 턴이 세운 카드도, 기록이 끊긴 카드도 세운다.
+#[tokio::test]
+async fn a_written_answer_and_a_broken_record_open_a_root_too() {
+    let Some(x) = world().await else { return };
+    let (_, card) = x.bare_card().await;
+    let said = json!({ "text": "이렇게 해 줘" });
+    x.press_card(&x.a.1, &card, "ask-answer", said).await;
+    assert!(x.stamped(&card, &x.bot, "ask_answered").await.is_some());
+
+    let second = x.agent_named("aw-second").await;
+    let head = x.bare_head().await;
+    let other = x.say(&x.a, Some(&head), "@aw-second go").await;
+    let theirs = x.work(&other, &second.id).await.unwrap().0;
+    let m = x.say(&x.a, Some(&head), "@aw-bot go").await;
+    x.run(
+        "update wake set auth_work_id = $3::uuid where message_id = $1::uuid and account_id = $2::uuid",
+        &[&m, &x.bot.id, &theirs],
+    )
+    .await;
+    let card = x.blank_card(&head, &m).await;
+    let got = x.picked(&card).await;
+    assert!(got.is_some() && got != Some(theirs), "{got:?}");
+
+    let (_, card) = x.bare_card().await;
+    x.run(
+        "update message set cause_message_id = null where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    assert!(x.picked(&card).await.is_some());
+
+    let (_, _, card) = x.called_card(&second).await;
+    assert!(
+        x.picked(&card).await.is_some(),
+        "the caller's turn is unknown"
+    );
+}
+
+/// 원본에서 로그인 세션으로 누른 답이 아니거나, 소유자가 아니거나, 고친 카드면 비운다.
+#[tokio::test]
+async fn an_answer_from_elsewhere_opens_nothing() {
+    use harkroom_server::core::ask_sync::{AskWake, wake_asker};
+    let Some(x) = world().await else { return };
+    for (case, want) in [
+        ("mirror", "place"),
+        ("bundle", "place"),
+        ("bulk", "place"),
+        ("by_text", "place"),
+        ("unmarked", "place"),
+        ("not_owner", "not_owner"),
+        ("owner_changed", "not_owner"),
+        ("edited", "changed"),
+        ("has_work", "has_work"),
+    ] {
+        let (head, mut card) = x.bare_card().await;
+        let pick = json!({ "optionId": "a" });
+        match case {
+            "mirror" => {
+                let other = x.say(&x.a, None, "elsewhere").await;
+                let mirror: String = sqlx::query_scalar(
+                    "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) \
+                     select channel_id, author_id, $2::uuid, 'copy', 'user', jsonb_set(meta, '{ask,mirrorOf}', to_jsonb($1::text)) \
+                       from message where id = $1::uuid returning id::text",
+                )
+                .bind(&card)
+                .bind(&other)
+                .fetch_one(&x.pool)
+                .await
+                .unwrap();
+                x.press_card(&x.a.1, &mirror, "ask-answer", pick).await;
+            }
+            "bundle" | "bulk" => {
+                x.run(
+                    "update message set meta = jsonb_set(meta, '{ask,options,0,recommended}', 'true') where id = $1::uuid",
+                    &[&card],
+                )
+                .await;
+                let bundle: String = sqlx::query_scalar(
+                    "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) values ($1::uuid, $2::uuid, $3::uuid, 'b', 'user', \
+                       jsonb_build_object('kind', 'askBundle', 'askBundle', jsonb_build_object('items', \
+                         jsonb_build_array(jsonb_build_object('rootId', $4::text, 'options', '[]'::jsonb))))) returning id::text",
+                )
+                .bind(&x.ch)
+                .bind(&x.bot.id)
+                .bind(&head)
+                .bind(&card)
+                .fetch_one(&x.pool)
+                .await
+                .unwrap();
+                let (tail, body) = match case {
+                    "bundle" => (
+                        "ask-bundle/answer",
+                        json!({ "rootId": card, "optionId": "a" }),
+                    ),
+                    _ => ("ask-bundle/accept-recommended", json!({})),
+                };
+                x.press_card(&x.a.1, &bundle, tail, body).await;
+            }
+            "by_text" | "unmarked" => {
+                x.answer_raw(&card, &x.a.0.id, case).await;
+                let mut c = x.pool.acquire().await.unwrap();
+                let (bot, by) = (x.bot.id.as_str(), x.a.0.id.as_str());
+                wake_asker(&mut c, "test", Some(bot), by, &card, AskWake::Answered).await;
+            }
+            "not_owner" => x.press_card(&x.b.1, &card, "ask-answer", pick).await,
+            "owner_changed" => {
+                let own = "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid";
+                x.run(own, &[&x.bot.id, &x.b.0.id]).await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
+                x.run(own, &[&x.bot.id, &x.a.0.id]).await;
+            }
+            "edited" => {
+                x.run(
+                    "update message set edited_at = now() where id = $1::uuid",
+                    &[&card],
+                )
+                .await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
+            }
+            _ => {
+                let (head, _, l) = x.started(&x.b, None).await;
+                card = x.ask(&head, &head).await;
+                x.end(&l).await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
+            }
+        }
+        let got = x.stamped(&card, &x.bot, "ask_answered").await;
+        assert_eq!(got, None, "{case}");
+        assert_eq!(x.no_root_why(&card).await, want, "{case}");
+    }
+}
+
+/// 보통 선택 카드가 아니면 비운다.
+#[tokio::test]
+async fn a_special_card_opens_nothing() {
+    use harkroom_server::core::ask_sync::{AskWake, wake_asker};
+    let Some(x) = world().await else { return };
+    for key in [
+        "permissionRequest",
+        "permissionMirror",
+        "mergeDenial",
+        "chainBackstop",
+        "loopStall",
+        "stuckCard",
+        "deviceWaitCard",
+    ] {
+        let (_, card) = x.bare_card().await;
+        x.run(
+            "update message set meta = jsonb_set(jsonb_set(meta, '{ask}', meta->'ask' || jsonb_build_object('answeredWith', 'a', \
+                'answeredBy', $2::text, 'answeredOn', 'original')), array[$3], '{}') where id = $1::uuid",
+            &[&card, &x.a.0.id, key],
+        )
+        .await;
+        let mut c = x.pool.acquire().await.unwrap();
+        let (bot, by) = (x.bot.id.as_str(), x.a.0.id.as_str());
+        wake_asker(&mut c, "test", Some(bot), by, &card, AskWake::Answered).await;
+        let got = x.stamped(&card, &x.bot, "ask_answered").await;
+        assert_eq!(got, None, "{key}");
+        assert_eq!(x.no_root_why(&card).await, "kind", "{key}");
+    }
+}
+
+/// 멈췄거나, 다른 사람이나 자동화가 끼었거나, 거슬러 올라가다 그런 것에 닿으면 비운다.
+#[tokio::test]
+async fn a_stop_or_someone_else_opens_nothing() {
+    let Some(x) = world().await else { return };
+    let second = x.agent_named("aw-second").await;
+    let automation = "update message set meta = coalesce(meta, '{}') || '{\"automation\": {}}' where id = $1::uuid";
+    for (case, want) in [
+        ("stopped_by_person", "person_stopped"),
+        ("stopped_by_delegator", "person_stopped"),
+        ("stopped_neighbour", "person_stopped"),
+        ("work_stopped", "work_stopped"),
+        ("work_gone", "work_unknown"),
+        ("others_here", "others"),
+        ("automation_here", "automation"),
+        ("others_above", "others"),
+        ("others_work_above", "others"),
+        ("automation_above", "automation"),
+        ("cycle", "cycle"),
+        ("too_far", "too_far"),
+    ] {
+        let head = x.bare_head().await;
+        // 위의 턴이 부르는 꼴은 카드를 그 부름으로 돈 턴이 세운다.
+        let above = case.ends_with("above") || ["cycle", "too_far"].contains(&case);
+        let mut card = String::new();
+        if !above {
+            card = x.blank_card(&head, &head).await;
+        }
+        let at = json!({ "channelId": x.ch, "threadRootId": head });
+        match case {
+            "stopped_by_person" => x.person_stop_line(&x.bot, at, "0 seconds").await,
+            "stopped_neighbour" => x.person_stop_line(&second, at, "0 seconds").await,
+            "stopped_by_delegator" => {
+                let mut at = at;
+                at["via"] = json!("delegator");
+                x.person_stop_line(&x.bot, at, "0 seconds").await;
+            }
+            "work_stopped" | "work_gone" => {
+                let other = x.say(&x.a, Some(&head), "@aw-second go").await;
+                let w = x.work(&other, &second.id).await.unwrap().0;
+                x.run(
+                    "update secret_turn_lease set auth_work_id = $2::uuid where cause_message_id = $1::uuid",
+                    &[&head, &w],
+                )
+                .await;
+                if case == "work_stopped" {
+                    x.run(
+                        "update auth_work set canceled_at = now(), canceled_by_account_id = $2::uuid, canceled_via = 'turn_stop' where id = $1::uuid",
+                        &[&w, &x.a.0.id],
+                    )
+                    .await;
+                } else {
+                    x.run("delete from auth_work where id = $1::uuid", &[&w])
+                        .await;
+                }
+            }
+            "others_here" => {
+                x.say(&x.b, Some(&head), "@aw-bot me too").await;
+            }
+            "automation_here" => {
+                let m = x.say(&x.a, Some(&head), "round").await;
+                x.run(automation, &[&m]).await;
+            }
+            _ => {
+                // 다른 스레드에서 시작한 second 의 턴이 이 스레드의 bot 을 불렀다.
+                let who = if case.starts_with("others") {
+                    &x.b
+                } else {
+                    &x.a
+                };
+                let far = x.say(who, None, "@aw-second go").await;
+                if case != "others_work_above" {
+                    x.cut(&far, &second).await;
+                }
+                if case == "automation_above" {
+                    x.run(automation, &[&far]).await;
+                }
+                let l = x.lease_of(&second, &far).await;
+                let call = x
+                    .call(&second, Some(&far), &x.ch, &head, "aw-bot", "none")
+                    .await;
+                x.end(&l).await;
+                x.cut(&call, &x.bot).await;
+                if ["cycle", "too_far"].contains(&case) {
+                    // 있을 수 없는 사슬을 짓느라 원인 칸 지킴이를 끈다 — 시험마다 제 DB 다.
+                    x.run(
+                        "alter table message disable trigger message_cause_insert_only",
+                        &[],
+                    )
+                    .await;
+                }
+                if case == "cycle" {
+                    x.run(
+                        "update message set cause_message_id = id where id = $1::uuid",
+                        &[&call],
+                    )
+                    .await;
+                }
+                if case == "too_far" {
+                    for _ in 0..70 {
+                        x.run(
+                            "with n as (insert into message(channel_id, author_id, body, kind, cause_message_id) \
+                                 select channel_id, author_id, 'step', 'user', cause_message_id from message where id = $1::uuid returning id) \
+                             update message m set cause_message_id = n.id from n where m.id = $1::uuid",
+                            &[&call],
+                        )
+                        .await;
+                    }
+                }
+                card = x.blank_card(&head, &call).await;
+            }
+        }
+        assert_eq!(x.picked(&card).await, None, "{case}");
+        assert_eq!(x.no_root_why(&card).await, want, "{case}");
+    }
+}
+
+/// 읽지 못하면 비우고 답은 그대로 남는다. 카드가 세운 뿌리가 이미 있으면 또 세우지 않는다.
+#[tokio::test]
+async fn a_failed_read_or_a_second_root_opens_nothing() {
+    let Some(x) = world().await else { return };
+    let (_, card) = x.bare_card().await;
+    x.run(
+        "insert into auth_work (id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, assignee_account_id) \
+         select n.id, n.id, $2::uuid, $1::uuid, $3::uuid, $1::uuid, $4::uuid from (select gen_random_uuid() as id) n",
+        &[&card, &x.a.0.id, &x.ch, &x.bot.id],
+    )
+    .await;
+    assert_eq!(x.picked(&card).await, None);
+    assert_eq!(x.no_root_why(&card).await, "taken");
+
+    let (_, card) = x.bare_card().await;
+    x.run("alter table device_wait rename to device_wait_gone", &[])
+        .await;
+    assert_eq!(x.picked(&card).await, None);
+    assert_eq!(x.no_root_why(&card).await, "unread");
+}
+
+/// 권한 카드는 카드에서 선 일을 「카드에 답함」으로 부르고, 에이전트가 쓴 카드의 글은 이름으로 쓰지 않는다.
+#[tokio::test]
+async fn a_permission_card_names_work_from_a_card_by_the_answer() {
+    let Some(x) = world().await else { return };
+    for (body, said) in [
+        (json!({ "optionId": "a" }), "A"),
+        (json!({ "text": "이렇게 해 줘" }), "이렇게 해 줘"),
+    ] {
+        let (head, card) = x.bare_card().await;
+        x.press_card(&x.a.1, &card, "ask-answer", body).await;
+        let (_, request) = x.stuck_merge(&head, &card).await;
+        let v = x.seen_by(&x.bot, &request, &x.a.0.id).await;
+        assert_eq!(v["answer"], said, "{v}");
+        assert_eq!(v["name"], format!("카드에 답함: {said}"));
+        assert_eq!(v["messageId"], card);
+    }
+    let (head, _, l) = x.started(&x.a, None).await;
+    let (_, request) = x.refused_card(&x.bot, &x.ch, &head, &head, &l).await;
+    let v = x.seen_by(&x.bot, &request, &x.a.0.id).await;
+    assert_eq!((&v["answer"], &v["name"]), (&Value::Null, &json!("go")));
 }

@@ -8572,6 +8572,8 @@ export const en = {
   'mandateCard.work.add': "Add to this work's thread",
   'mandateCard.work.addUpTo': "Add to this work's thread, up to {span}",
   'mandateCard.work.unnamed': "Unnamed work",
+  'mandateCard.work.answered': "Answered a card: {answer}",
+  'mandateCard.work.answeredCard': "Answered a card",
   'mandateCard.work.hidden': "This work is in a channel you can't see, so you can't add to it",
   'mandateCard.work.closed': "This work ended or was stopped, so nothing can be added. If the person who asked for it asks again in a new message, a new card can add to it",
   'mandateCard.work.notMine': "Only the person who asked for this work can add to it",

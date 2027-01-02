@@ -82,6 +82,7 @@ pub mod call_report_to;
 pub mod cancel_down;
 pub mod cancel_requester;
 pub mod card_resume;
+pub mod card_root;
 pub mod card_state;
 pub mod card_ui;
 pub mod card_work;

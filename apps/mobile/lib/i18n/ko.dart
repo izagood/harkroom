@@ -696,6 +696,10 @@ class StringsKo implements Strings {
 
   @override
   String get permWorkUnnamed => '이름 없는 일';
+  @override
+  String get permWorkAnsweredCard => '카드에 답함';
+  @override
+  String permWorkAnswered(String answer) => '카드에 답함: $answer';
 
   @override
   String get permWorkHidden => '볼 수 없는 채널의 일이라 더할 수 없다';

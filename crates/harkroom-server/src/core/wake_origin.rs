@@ -11,7 +11,8 @@
 //!   서버가 쓴 글·예약 글·자동화 글은 뿌리를 세우지 않는다(일은 빈다).
 //! - 카드 답([`card_answer`]): 답한 사람이 그 카드를 세운 턴의 뿌리를 시킨 사람일 때만 그 일을 잇는다. 아니면 비우고, 그 턴의 임대가
 //!   비므로 거기서 나간 부름·예약도 빈다. 일이 안 적힌 머지 권한 카드를 직접 허락한 것만은 그 턴이 원래 하던 일을 찾아 잇는다
-//!   ([`super::card_resume`]). 답 없이 닫힌 카드는 잇지 않는다.
+//!   ([`super::card_resume`]). 이을 일이 없는 보통 카드에 에이전트의 소유자가 직접 답했으면 새 뿌리 일을 세운다([`super::card_root`] —
+//!   사람 글 말고 뿌리를 세우는 길은 이것 하나다). 답 없이 닫힌 카드는 잇지 않는다.
 //! - 계획 단계 담당([`step_answer`]): 카드의 일이 아니라, 카드를 세운 에이전트가 그 단계로 맡긴 담당 자신의 일을 잇는다. 답 뒤에 맡기면 이미 깬
 //!   빈 턴의 임대와 깨움에 그 일을 적는다([`super::step_work::fill`]).
 //! - 에이전트가 쓴 글·카드·예약·감시·한도 대기·목적 다시 알림·스위치 시험은 그 턴의 에이전트가 그 일의 담당일 때만 일을 넘긴다([`handed_work`]).
@@ -421,6 +422,18 @@ pub const CARD_ANSWER_SQL: &str = "select k.id::text \
        join auth_work r on r.id = k.root_id and r.parent_id is null \
        join account h on h.id = r.requester_account_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
       where c.message_id = $1::uuid and r.requester_account_id = $3::uuid";
+
+/// 카드 `$1` 을 세운 에이전트 `$2` 의 새 뿌리 일 — 시킨 사람은 답한 `$3`, 근거 글은 그 카드다. 다른 조건은 [`super::card_root`] 가 먼저 보고,
+/// 여기서는 답한 사람이 지금 소유자인지와 원본에서 직접 답한 고치지 않은 카드인지만 다시 본다. 그 카드가 세운 뿌리가 이미 있으면 줄이 없다.
+pub const OPEN_CARD_ROOT_SQL: &str = "insert into auth_work (id, root_id, requester_account_id, source_message_id, channel_id, thread_root_id, \
+                            assignee_account_id, assignee_owner_id) \
+     select x.id, x.id, h.id, m.id, m.channel_id, coalesce(m.thread_root_id, m.id), m.author_id, g.owner_account_id \
+       from (select gen_random_uuid() as id) x cross join message m \
+       join agent_config g on g.account_id = m.author_id \
+       join account h on h.id = g.owner_account_id and h.kind = 'human' and h.disabled_at is null and h.deleted_at is null \
+      where m.id = $1::uuid and m.author_id = $2::uuid and h.id = $3::uuid and m.deleted_at is null and m.edited_at is null \
+        and m.meta->'ask'->>'answeredBy' = h.id::text and m.meta->'ask'->>'answeredOn' = 'original' \
+     on conflict do nothing returning id::text";
 
 /// 위임 `$1` 이 담당 `$2` 에게 세우는 하위 일 — 부모 `$3` 은 위임을 건 턴의 일이다. 부모의 담당이 그 위임을 넘긴 에이전트이고 뿌리 행이
 /// 있을 때만 한 줄. 뿌리·시킨 사람은 뿌리에서, 채널·스레드는 위임 글이 선 곳에서 온다.
@@ -1308,7 +1321,8 @@ pub async fn note_card(
 }
 
 /// 카드에 답이 와 카드를 세운 `asker` 를 깨울 때([`CARD_ANSWER_SQL`]). 일이 안 적힌 머지 카드의 직접 허락이면 원래 하던 일을 찾는다
-/// ([`super::card_resume`]). `actor` 는 서버가 확인한, 답한 계정이다.
+/// ([`super::card_resume`]). 이을 일이 없는 보통 카드에 소유자가 원본에서 직접 답했으면 새 뿌리 일을 세운다([`super::card_root`]).
+/// `actor` 는 서버가 확인한, 답한 계정이다.
 pub async fn card_answer(
     conn: &mut PgConnection,
     message_id: &str,
@@ -1322,7 +1336,10 @@ pub async fn card_answer(
         let binds = [message_id, asker, actor];
         match read(conn, "card answer", CARD_ANSWER_SQL, &binds).await {
             Some(w) => Some(w),
-            None => super::card_resume::resumed(conn, message_id, asker, actor).await,
+            None => match super::card_resume::resumed(conn, message_id, asker, actor).await {
+                Some(w) => Some(w),
+                None => super::card_root::opened(conn, message_id, asker, actor).await,
+            },
         }
     } else {
         None

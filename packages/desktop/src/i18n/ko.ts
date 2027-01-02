@@ -6762,6 +6762,8 @@ export const ko = {
   'mandateCard.work.add': "이 일의 스레드에 더하기",
   'mandateCard.work.addUpTo': "이 일의 스레드에 더하기 · 최대 {span}",
   'mandateCard.work.unnamed': "이름 없는 일",
+  'mandateCard.work.answered': "카드에 답함: {answer}",
+  'mandateCard.work.answeredCard': "카드에 답함",
   'mandateCard.work.hidden': "볼 수 없는 채널의 일이라 더할 수 없다",
   'mandateCard.work.closed': "이 일은 끝났거나 멈춰서 더할 수 없다. 시킨 사람이 새 글로 다시 시키면 새 카드에서 더할 수 있다",
   'mandateCard.work.notMine': "이 일을 시킨 사람만 더할 수 있다",

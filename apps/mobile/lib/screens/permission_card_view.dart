@@ -91,7 +91,10 @@ class CardWorkBox extends StatelessWidget {
     final body = theme.textTheme.bodySmall?.copyWith(color: tok.fg);
     final muted = theme.textTheme.bodySmall?.copyWith(color: tok.fgMuted);
     final w = work;
-    final name = w?.name == null || w!.name!.isEmpty ? t.permWorkUnnamed : w.name!;
+    final answer = w?.answer;
+    final name = answer != null
+        ? (answer.isEmpty ? t.permWorkAnsweredCard : t.permWorkAnswered(answer))
+        : w?.name == null || w!.name!.isEmpty ? t.permWorkUnnamed : w.name!;
     final Widget what = switch (load) {
       CardWorkLoad.loading => Text(t.permWorkLoading, style: muted),
       CardWorkLoad.failed => Column(

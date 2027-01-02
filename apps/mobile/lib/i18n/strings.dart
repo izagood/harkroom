@@ -847,6 +847,8 @@ abstract class Strings {
   String get permWorkLoading;
   String get permWorkFailed;
   String get permWorkUnnamed;
+  String get permWorkAnsweredCard;
+  String permWorkAnswered(String answer);
   String get permWorkHidden;
   String get permWorkHiddenEnded;
   String get permWorkAdd;
@@ -2624,6 +2626,8 @@ Map<String, String> stringsToMap(Strings s) => {
       'permWorkLoading': s.permWorkLoading,
       'permWorkFailed': s.permWorkFailed,
       'permWorkUnnamed': s.permWorkUnnamed,
+      'permWorkAnsweredCard': s.permWorkAnsweredCard,
+      'permWorkAnswered': s.permWorkAnswered('{answer}'),
       'permWorkHidden': s.permWorkHidden,
       'permWorkHiddenEnded': s.permWorkHiddenEnded,
       'permWorkAdd': s.permWorkAdd,

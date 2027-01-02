@@ -94,7 +94,15 @@ const MARKED_SQL: &str =
     "select coalesce(meta->'permissionRequest' ? 'work', false) from message where id = $1::uuid";
 const REQUEST_SQL: &str = "select p.card_message_id::text, p.channel_id::text, p.status = 'pending' and p.expires_at > now() \
      from permission_request p where p.id = $1::uuid and p.agent_id = $2::uuid and p.kind = 'merge'";
-const SOURCE_SQL: &str = "select body from message where id = $1::uuid and deleted_at is null";
+/// 시킨 글의 본문과, 그것이 카드면 사람이 한 답(고른 선택지의 글이나 직접 쓴 글). 카드의 본문은 에이전트가 쓴 것이라 시킨 말로 보이지 않는다.
+const SOURCE_SQL: &str = "select case when s.card then null else s.body end, s.card, \
+            case when s.card then coalesce(nullif(s.ask->>'answeredText', ''), \
+              (select o->>'label' from jsonb_array_elements(case when jsonb_typeof(s.ask->'options') = 'array' then s.ask->'options' else '[]'::jsonb end) o \
+                where o->>'id' = s.ask->>'answeredWith' limit 1), '') end \
+       from (select m.body, m.meta->'ask' as ask, coalesce(m.meta->>'kind' = 'ask', false) as card \
+               from message m where m.id = $1::uuid and m.deleted_at is null) s";
+/// 카드에서 선 일의 이름 앞머리 — `answer` 칸을 모르는 앱이 그대로 보인다.
+const ANSWERED: &str = "카드에 답함";
 
 /// 더할 수 있는 뿌리.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,7 +534,7 @@ pub async fn write(
 
 /// 뿌리를 못 보거나, 요청·카드가 없거나, 꺼져 있을 때의 답 — 셋을 가르지 않는다.
 pub fn hidden() -> Value {
-    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "messageId": null, "open": null, "everyone": null, "canRevoke": false })
+    json!({ "visible": false, "canAdd": false, "why": null, "name": null, "answer": null, "messageId": null, "open": null, "everyone": null, "canRevoke": false })
 }
 
 /// 보는 사람 `viewer` 에게 이 카드가 말할 것. `session` 은 사람 세션인가 — 아니면 버튼이 없다.
@@ -599,19 +607,41 @@ pub async fn view(
     } else {
         None
     };
-    let body: Option<String> = match source.as_deref() {
+    let seen: Option<(Option<String>, bool, Option<String>)> = match source.as_deref() {
         Some(s) => {
-            sqlx::query_scalar(SOURCE_SQL)
+            sqlx::query_as(SOURCE_SQL)
                 .bind(s)
                 .fetch_optional(&mut *conn)
                 .await?
         }
         None => None,
     };
+    let found = seen.is_some();
+    let (body, card, answer) = seen.unwrap_or_default();
+    let named = super::mcp::permission_request::chip_name(
+        None,
+        if card {
+            answer.as_deref()
+        } else {
+            body.as_deref()
+        },
+    );
+    // 화면은 `answer` 로 제 언어의 앞머리를 붙이고, `name` 은 옛 앱이 그대로 쓴다.
+    let (name, answer) = match card {
+        true => {
+            let a = named.unwrap_or_default();
+            let n = match a.is_empty() {
+                true => ANSWERED.to_owned(),
+                false => format!("{ANSWERED}: {a}"),
+            };
+            (Some(n), Some(a))
+        }
+        false => (named, None),
+    };
     Ok(json!({
         "visible": true, "canAdd": why.is_none(), "why": why, "open": open, "everyone": everyone, "canRevoke": false,
-        "name": super::mcp::permission_request::chip_name(None, body.as_deref()),
-        "messageId": body.is_some().then_some(source).flatten().unwrap_or(thread),
+        "name": name, "answer": answer,
+        "messageId": found.then_some(source).flatten().unwrap_or(thread),
     }))
 }
 
