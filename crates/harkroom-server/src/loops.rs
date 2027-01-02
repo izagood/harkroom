@@ -12,6 +12,7 @@ pub mod bg;
 pub mod bg_produce;
 pub mod delegation_deadline;
 pub mod delegation_stuck;
+pub mod external_delivery;
 pub mod failure_repeat;
 pub mod key_usage;
 pub mod mandate_idle;
@@ -42,7 +43,7 @@ use std::future::Future;
 pub const LOOP_LOCK_CLASS: i32 = 0x4c4f_4f50;
 
 /// 루프 이름 — advisory lock 의 키(`hashtext(name)`).
-pub const LOOP_NAMES: [&str; 20] = [
+pub const LOOP_NAMES: [&str; 21] = [
     "wake",
     "delegation.deadline",
     "automation",
@@ -70,6 +71,8 @@ pub const LOOP_NAMES: [&str; 20] = [
     "key.usage",
     // 구독 사용량의 7일 보관(`loops::provider_usage`).
     "provider.usage",
+    // 외부 실행 에이전트 전달 줄의 7일 보관(`loops::external_delivery`).
+    "external.prune",
 ];
 
 #[derive(Debug)]

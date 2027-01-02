@@ -103,7 +103,8 @@ pub const HUMAN_CARD_KEYS: [&str; 7] = [
 ///
 /// 머지 결과 줄(`merge`)·PR 감시(`prWatch`)·자격 넘김·모델/자격 설정·누름 기록 같은 알림 줄은 누를 것이 없어 `work` 다.
 /// 머지 **거절**은 카드(`mergeDenial`·`ask`)라 카드 규칙으로 `human` 이다.
-pub const ACTIONABLE_SYSTEM_KEYS: [&str; 9] = [
+/// - `externalCall`: 외부 실행 에이전트를 부른 결과(답이 없거나 전달하지 못했으면 사람이 살핀다 — `core/external_line.rs`).
+pub const ACTIONABLE_SYSTEM_KEYS: [&str; 10] = [
     "secretNotice",
     "planStall",
     "skillSlug",
@@ -113,6 +114,7 @@ pub const ACTIONABLE_SYSTEM_KEYS: [&str; 9] = [
     "runDevice",
     "failureAlert",
     "deviceWaitEnded",
+    "externalCall",
 ];
 
 fn present(meta: &Map<String, Value>, key: &str) -> bool {

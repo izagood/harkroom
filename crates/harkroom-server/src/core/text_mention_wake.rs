@@ -190,6 +190,7 @@ mod tests {
             call_meta: serde_json::Map::new(),
             missed: Vec::new(),
             missed_handles: vec![("blocked".into(), "gate_denied")],
+            external: vec![],
         }
     }
 
