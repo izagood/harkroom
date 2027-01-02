@@ -1132,3 +1132,40 @@ async fn preference(x: &X) {
     assert_eq!(get("rp-owner").await.0, 409);
     assert_eq!(put("rp-owner", json!("api_key")).await, 409);
 }
+
+/// 스레드에 연결을 고른 사람과 턴에 지정한 쪽이 에이전트 주인인지 읽는다.
+#[tokio::test]
+async fn reads_whether_the_owner_made_the_pick() {
+    let Some(x) = setup().await else { return };
+    let line = x.pool_line("rp-first", "1", "0").await;
+    let root = x.call(None, &x.owner).await;
+    let mut c = x.pool.acquire().await.unwrap();
+    for (by, owner) in [(&x.other, false), (&x.owner, true)] {
+        run(
+            &x.pool,
+            "insert into thread_agent_credential(thread_root_id, agent_id, credential_id, set_by, set_by_kind) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'human') \
+             on conflict (thread_root_id, agent_id) do update set set_by = excluded.set_by",
+            &[&root, &x.bot, &line, by],
+        )
+        .await;
+        let p = ct::load_pref(&mut c, &x.bot, &root, true).await.unwrap();
+        assert_eq!(
+            (p.credential_id.as_deref(), p.by_owner),
+            (Some(line.as_str()), owner)
+        );
+        run_pick::set_turn(&x.pool, &x.bot, &root, &line, false, None, owner)
+            .await
+            .unwrap();
+        let t = run_pick::load_live(&mut c, &x.bot, &root).await.unwrap();
+        assert_eq!(t.unwrap().by_owner, owner);
+    }
+    run(
+        &x.pool,
+        "update thread_agent_credential set set_by = null where thread_root_id = $1::uuid",
+        &[&root],
+    )
+    .await;
+    let p = ct::load_pref(&mut c, &x.bot, &root, true).await.unwrap();
+    assert!(!p.by_owner, "누가 골랐는지 모르면 주인으로 보지 않는다");
+}

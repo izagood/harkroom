@@ -384,7 +384,9 @@ fn binding_turn<'a>(rows: &[TierRow], pref: &'a Pref) -> Option<&'a TurnPick> {
 }
 
 /// 칩·턴 지정이 빗나간 뒤 선호 종류와 단계 규칙이 볼 줄의 자리(`None` 이면 전부). 고르기와 기다림 안내가 같이 쓴다.
-/// 칩이 고른 줄이 전환에서 뺀 하네스면 그 줄 하나다. 칩이나 턴이 고른 줄이 한도면 그런 줄을 모두 뺀다. 그 밖에는 [`switchable`] 이다 —
+/// 칩이 고른 줄이 전환에서 뺀 하네스면 그 줄 하나다. 칩이나 턴이 고른 줄이 한도면 그런 줄을 모두 뺀다 — 이때 1단계에 쓸 수 있는 그런
+/// 줄이 있었고 에이전트 주인이 고른 것이 아니면 1단계 줄만 남긴다. 1단계 밖은 주인만 고를 수 있어서(X3b), 한도에 닿은 줄을 고르는
+/// 것으로도 뒤 단계에 가지 못한다. 그 밖에는 [`switchable`] 이다 —
 /// 선호 종류로 거르기 **전의** 목록으로 정하므로, 종류를 거르고 남은 첫 줄이 그런 줄이 되어 넘어가는 일이 없다.
 fn lanes(
     rows: &[TierRow],
@@ -403,10 +405,46 @@ fn lanes(
         p.credential_id.is_some()
             && prefer(rows, p, operator_id, lease_channel) == Err(Miss::Limited)
     };
-    if limited(pref) || turn.as_ref().is_some_and(limited) {
-        return Some(without_no_switch(rows));
+    let chip = limited(pref);
+    let asked = turn.as_ref().is_some_and(limited);
+    if chip || asked {
+        let by_owner =
+            (!chip || pref.by_owner) && (!asked || pref.turn.as_ref().is_some_and(|t| t.by_owner));
+        let mut keep = without_no_switch(rows);
+        if !by_owner && let Some(first) = held_first_tier(rows, operator_id, lease_channel) {
+            keep.retain(|&i| rows[i].tier == first);
+        }
+        return Some(keep);
     }
     switchable(rows, pref.harness.as_deref())
+}
+
+/// 전환에서 뺀 하네스의 줄이 첫 단계를 살려 두고 있으면 그 단계(순수) — 그 줄을 빼면 단계 규칙이 첫 단계를 다 못 쓰는 것으로 본다.
+fn held_first_tier(
+    rows: &[TierRow],
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Option<i16> {
+    let first = rows.iter().map(|r| r.tier).min()?;
+    let lines: Vec<TierRow> = rows
+        .iter()
+        .filter(|r| r.tier == first && no_switch(r))
+        .cloned()
+        .collect();
+    t_star_of(&lines, operator_id, lease_channel).map(|_| first)
+}
+
+/// [`lanes`] 가 남긴 줄만.
+fn seen_rows(
+    rows: &[TierRow],
+    pref: &Pref,
+    operator_id: &str,
+    lease_channel: Option<&str>,
+) -> Vec<TierRow> {
+    match lanes(rows, pref, operator_id, lease_channel) {
+        Some(keep) => keep.into_iter().map(|i| rows[i].clone()).collect(),
+        None => rows.to_vec(),
+    }
 }
 
 /// 두 줄 가운데 먼저 쓸 것(순수) — `sub_first` 면 구독이 API 키보다 먼저고, 그다음은 점수다.
@@ -1174,13 +1212,15 @@ pub fn guide_with_harness(
 /// 이 기기에 있지만 한도 표지가 선 **구독 줄**(풀·로컬) 중 목록의 첫 줄과 그 하네스(순수). 어느 단계도 못 쓰고 정한 줄이 다른
 /// 기기의 것([`super::agent_exec_credential::Denial::WrongOperator`])일 때만 부르는 쪽이 쓴다: 풀 하나를 여러 기기가 같이 쓰면
 /// 줄에는 한 기기만 적혀 있어, 한도에 닿은 다른 기기의 턴이 한도 대기가 아니라 「쓸 수 없는 줄」로 끝난다. 허용·하네스·있음은
-/// 고를 때와 같은 판정([`fits`]·`here`)이다. 키 줄은 내지 않는다.
+/// 고를 때와 같은 판정([`fits`]·`here`)이고, 고르기가 보지 않은 줄([`lanes`])은 내지 않는다. 키 줄은 내지 않는다.
 pub fn limited_line(
     rows: &[TierRow],
+    pref: &Pref,
     operator_id: &str,
     lease_channel: Option<&str>,
 ) -> Option<(Chosen, String)> {
-    rows.iter()
+    seen_rows(rows, pref, operator_id, lease_channel)
+        .iter()
         .filter(|r| r.here && r.limited_here.is_some() && r.row.kind.as_deref() != Some("key"))
         .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
 }
@@ -1192,20 +1232,26 @@ pub fn limited_line(
 ///   그 줄로 한도를 기다리고, 없으면 [`Denial::ModelMismatch`] 다 — 돌 수 없는 턴을 띄우지 않는다.
 /// - 주인이 아닌 사람의 스레드 모델이 단계를 붙들었으면([`t_star_of`] 의 `Err`) 정한 줄과 상관없이 그 단계까지의 한도 줄만 보고,
 ///   없으면 [`Denial::ModelMismatch`] 다. 뒤 단계 줄은 고르지 않는다.
+/// - 정한 줄이 고르기가 보지 않은 줄([`lanes`])이면 쓰지 않는다: 본 줄 가운데 이 기기의 한도 줄로 기다리고, 없으면
+///   [`Denial::WrongOperator`] 다. 사람이 스레드에 고른 줄은 그대로 둔다.
 /// - 그 밖에는 판정 그대로다.
+///
+/// 대신 고르는 줄은 고르기가 본 줄([`lanes`]) 안에서만 찾는다 — 전환에서 뺀 하네스의 줄로 넘어가 기다리지 않는다.
 pub fn settle_exhausted(
     rows: &[TierRow],
+    pref: &Pref,
     operator_id: &str,
     lease_channel: Option<&str>,
     verdict: Result<Chosen, Denial>,
 ) -> (Result<Chosen, Denial>, Option<String>) {
-    let held = match t_star_of(rows, operator_id, lease_channel) {
+    let seen = seen_rows(rows, pref, operator_id, lease_channel);
+    let held = match t_star_of(&seen, operator_id, lease_channel) {
         Some(Err(t)) => Some(t),
         _ => None,
     };
     if held.is_none()
         && verdict.as_ref().is_err_and(|d| d.off_device())
-        && let Some((c, h)) = limited_line(rows, operator_id, lease_channel)
+        && let Some((c, h)) = limited_line(rows, pref, operator_id, lease_channel)
     {
         return (Ok(c), Some(h));
     }
@@ -1213,17 +1259,27 @@ pub fn settle_exhausted(
         Ok(c) => rows
             .iter()
             .any(|r| r.misfit.is_some() && r.row.id.as_deref() == c.id()),
-        Err(_) => rows.iter().any(|r| r.misfit.is_some() && r.anywhere),
+        Err(_) => seen.iter().any(|r| r.misfit.is_some() && r.anywhere),
     };
-    if held.is_none() && !mismatch {
+    let unseen = rows.iter().any(no_switch)
+        && verdict.as_ref().is_ok_and(|c| {
+            pref.credential_id
+                .as_deref()
+                .is_none_or(|id| c.id() != Some(id))
+                && !seen.iter().any(|r| r.row.id.as_deref() == c.id())
+        });
+    if held.is_none() && !mismatch && !unseen {
         return (verdict, None);
     }
-    rows.iter()
+    let none = if held.is_some() || mismatch {
+        Denial::ModelMismatch
+    } else {
+        Denial::WrongOperator
+    };
+    seen.iter()
         .filter(|r| r.here && r.limited_here.is_some() && held.is_none_or(|t| r.tier <= t))
         .find_map(|r| fits(r, operator_id, lease_channel).map(|c| (c, r.row.harness.clone())))
-        .map_or((Err(Denial::ModelMismatch), None), |(c, h)| {
-            (Ok(c), Some(h))
-        })
+        .map_or((Err(none), None), |(c, h)| (Ok(c), Some(h)))
 }
 
 /// 실패 글에 적을 안 맞는 짝 — 목록의 첫 줄 id 와 그 모델. 고르기가 갈 단계에 모델과 맞는 줄이 있으면 그 실패는 짝 때문이
@@ -1581,8 +1637,8 @@ pub enum StartupGuide {
     Line(Chosen, Option<String>),
     /// 기다림인데 `T*` 의 줄이 이 기기에 없다([`waits_off_device`]).
     WaitOffDevice { t_star: i16 },
-    /// 어느 단계도 못 쓴다 — 부르는 쪽이 정한 줄을 판정한 뒤 이 재료로 마무리한다([`settle_exhausted`]). 둘째 값은 줄 하네스 판인가.
-    Exhausted(Vec<TierRow>, bool, String),
+    /// 어느 단계도 못 쓴다 — 부르는 쪽이 정한 줄을 판정한 뒤 이 재료로 마무리한다([`settle_exhausted`]). 셋째 값은 줄 하네스 판인가.
+    Exhausted(Vec<TierRow>, Pref, bool, String),
     /// 「꼭 이 연결로」 지정한 줄을 쓸 수 없다 — 다른 줄을 판정하지 않는다.
     Refused(Miss),
     /// 턴 답인데 지정 때문에 기다려야 한다(다른 줄로 넘기지 않는 지정([`stays`])의 줄이 다른 기기에만 있음 · 지정을 못 읽음). 임대가 이미 나가 기다릴 수
@@ -1649,7 +1705,7 @@ pub async fn startup_guide(
     if let Some(t_star) = waits_off_device(&rows, &pref, operator_id, Some(&channel)) {
         return Ok(Some(StartupGuide::WaitOffDevice { t_star }));
     }
-    Ok(Some(StartupGuide::Exhausted(rows, multi, channel)))
+    Ok(Some(StartupGuide::Exhausted(rows, pref, multi, channel)))
 }
 
 /// 에이전트의 기본 하네스 — [`TIER_SQL`] 의 `a.harness` 와 같은 값.
@@ -1701,7 +1757,7 @@ pub async fn threadless_guide(
     Ok(
         guide_with_harness(&rows, &Pref::default(), operator_id, None)
             .map(|l| (l, false))
-            .or_else(|| limited_line(&rows, operator_id, None).map(|l| (l, true)))
+            .or_else(|| limited_line(&rows, &Pref::default(), operator_id, None).map(|l| (l, true)))
             .map(|((c, h), limited)| ((c, multi.then_some(h)), limited)),
     )
 }
@@ -1714,6 +1770,8 @@ pub async fn threadless_guide(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pref {
     pub credential_id: Option<String>,
+    /// 그 줄을 에이전트 주인이 골랐나. 모르면 거짓이다.
+    pub by_owner: bool,
     pub harness: Option<String>,
     /// 에이전트가 이 턴에 지정한 줄([`super::run_pick`]).
     pub turn: Option<TurnPick>,
@@ -2074,7 +2132,9 @@ fn wait_lines(
 
 /// 선호를 읽는다. `turn` 고정은 선호가 아니다(D3). 하네스 선호는 하네스 집합 판(`multi`)에서만 본다 — 첫 하네스 하나로
 /// 고르는 판에서는 고를 하네스가 하나뿐이라 선호가 고르기를 바꾸지 못하므로 읽지 않는다.
-pub const PREF_SQL: &str = "select p.credential_id::text from thread_agent_credential p \
+pub const PREF_SQL: &str = "select p.credential_id::text, coalesce(p.set_by = \
+       (select g.owner_account_id from agent_config g where g.account_id = p.agent_id), false) \
+     from thread_agent_credential p \
      where p.agent_id = $1::uuid and p.thread_root_id = $2::uuid and p.set_by_kind in ('human', 'agent')";
 
 /// 연결까지 고른 스레드 모델(`credential_id`)은 뺀다 — 그 하네스는 그 연결의 것이고, 뒤에 다른 연결을 고르면 그 연결을 막는다.
@@ -2087,11 +2147,12 @@ pub async fn load_pref(
     thread_root_id: &str,
     multi: bool,
 ) -> sqlx::Result<Pref> {
-    let credential_id: Option<String> = sqlx::query_scalar(PREF_SQL)
+    let chip: Option<(Option<String>, bool)> = sqlx::query_as(PREF_SQL)
         .bind(agent_id)
         .bind(thread_root_id)
         .fetch_optional(&mut *conn)
         .await?;
+    let (credential_id, by_owner) = chip.unwrap_or_default();
     let harness: Option<String> = if multi {
         sqlx::query_scalar(PREF_HARNESS_SQL)
             .bind(agent_id)
@@ -2106,6 +2167,7 @@ pub async fn load_pref(
     let sub_first = run_pick::on(agent_id);
     let mut pref = Pref {
         credential_id,
+        by_owner,
         harness,
         sub_first,
         ..Pref::default()
@@ -2267,6 +2329,7 @@ mod tests {
             turn: Some(TurnPick {
                 credential_id: Some(id.into()),
                 required,
+                by_owner: false,
             }),
             sub_first: true,
             ..Pref::default()
@@ -2593,15 +2656,164 @@ mod tests {
             limited(api("k", 2)),
             row("l", "local", 3),
         ];
+        let mut by_owner = turn("k", false);
+        by_owner.turn.as_mut().unwrap().by_owner = true;
         assert_eq!(
-            go(&rows, &turn("k", false)),
+            go(&rows, &by_owner),
             (some("l"), PrefOut::TurnMiss(Miss::Limited))
+        );
+        // 주인이 시킨 턴이 아니면 쓸 수 있는 1단계를 두고 뒤 단계로 가지 않는다.
+        assert_eq!(
+            pick_with(&rows, &turn("k", false), OP, None).0,
+            Tier::Refused(Miss::Limited)
         );
         // 남은 것이 grok 뿐이면 거절한다 — `Exhausted` 로 답하면 부르는 쪽이 첫 줄(grok)로 돈다.
         assert_eq!(
             pick_with(&rows[..2], &turn("k", false), OP, None).0,
             Tier::Refused(Miss::Limited)
         );
+    }
+
+    /// 1단계에 쓸 수 있는 grok 이 있을 때, 한도에 닿은 1단계 줄을 고르는 것으로 뒤 단계에 가는 것은 주인만 된다.
+    #[test]
+    fn picking_a_limited_line_next_to_grok_leaves_the_tier_only_for_the_owner() {
+        let chip = |by_owner| Pref {
+            credential_id: Some("a".into()),
+            by_owner,
+            ..Pref::default()
+        };
+        let asked = |by_owner| {
+            let mut p = turn("a", false);
+            p.turn.as_mut().unwrap().by_owner = by_owner;
+            p
+        };
+        let g = || grok(row("g", "pool", 1));
+        let a = || limited(row("a", "pool", 1));
+        for lines in [[g(), a()], [a(), g()]] {
+            let mut rows = lines.to_vec();
+            rows.push(key_row("k", 2));
+            for p in [chip(true), asked(true)] {
+                assert_eq!(go(&rows, &p).0, some("k"), "{p:?}");
+            }
+            for p in [chip(false), asked(false)] {
+                let t = pick_with(&rows, &p, OP, None).0;
+                assert!(
+                    matches!(t, Tier::Exhausted | Tier::Refused(Miss::Limited)),
+                    "{p:?} {t:?}"
+                );
+                assert_eq!(guide_with(&rows, &p, OP, None), None);
+            }
+            // 둘 다 한도에 닿은 줄을 골랐으면 둘 다 주인의 것이어야 한다.
+            for (c, t) in [(true, false), (false, true)] {
+                let mut p = asked(t);
+                p.credential_id = Some("a".into());
+                p.by_owner = c;
+                assert_eq!(go(&rows, &p).0, None);
+            }
+            // 1단계에 남은 다른 줄로는 누구나 간다.
+            rows.push(row("b", "pool", 1));
+            for p in [chip(false), asked(false)] {
+                assert_eq!(go(&rows, &p).0, some("b"));
+            }
+        }
+        // grok 도 못 쓰면 1단계가 정말 다 막힌 것이라 전처럼 넘어간다. grok 이 없을 때도 같다.
+        for rows in [
+            vec![limited(g()), a(), key_row("k", 2)],
+            vec![a(), key_row("k", 2)],
+        ] {
+            assert_eq!(go(&rows, &chip(false)).0, some("k"));
+            assert_eq!(go(&rows, &asked(false)).0, some("k"));
+        }
+    }
+
+    /// 어느 단계도 못 써서 한도 줄을 대신 고를 때도 grok 으로 넘어가지 않는다.
+    #[test]
+    fn a_stand_in_limited_line_is_never_another_harness_across_grok() {
+        let none = Pref::default();
+        let g = |t| limited(grok(row("g", "pool", t)));
+        let settle = |rows: &[TierRow], p: &Pref, v| {
+            settle_exhausted(rows, p, OP, None, v)
+                .0
+                .map(|c| c.id().map(str::to_owned))
+        };
+        let off = || Err(Denial::WrongOperator);
+        let refused = || Err(Denial::WrongOperator);
+        // 첫 줄이 다른 기기의 것.
+        let mut away = limited(row("p", "pool", 1));
+        away.here = false;
+        assert_eq!(settle(&[away.clone(), g(2)], &none, off()), refused());
+        let rows = [away.clone(), g(2), limited(row("q", "pool", 3))];
+        assert_eq!(settle(&rows, &none, off()), Ok(some("q")));
+        assert_eq!(
+            limited_line(&rows, &none, OP, None).unwrap().0.id(),
+            Some("q")
+        );
+        // 첫 줄이 모델과 안 맞음.
+        let misfit = || unfit(row("p", "pool", 1));
+        let p = || Ok(fits(&row("p", "pool", 1), OP, None).unwrap());
+        assert_eq!(
+            settle(&[misfit(), g(2)], &none, p()),
+            Err(Denial::ModelMismatch)
+        );
+        let rows = [misfit(), g(2), limited(key_row("k", 3))];
+        assert_eq!(settle(&rows, &none, p()), Ok(some("k")));
+        // 첫 줄이 grok 이면 그 줄만 기다리고 다른 줄로 가지 않는다.
+        let rows = [g(1), limited(row("q", "pool", 2))];
+        assert_eq!(settle(&rows, &none, off()), Ok(some("g")));
+        let mut far = g(1);
+        far.here = false;
+        let rows = [far, limited(row("q", "pool", 2))];
+        assert_eq!(settle(&rows, &none, off()), refused());
+        // 주인이 아닌 사람이 고른 한도 줄이 이 기기의 것이 아니어도 뒤 단계의 한도 줄로 기다리지 않는다.
+        let chip = |by_owner| Pref {
+            credential_id: Some("p".into()),
+            by_owner,
+            ..Pref::default()
+        };
+        let rows = [
+            away,
+            grok(row("g", "pool", 1)),
+            limited(row("q", "pool", 2)),
+        ];
+        assert_eq!(settle(&rows, &chip(false), off()), refused());
+        assert_eq!(settle(&rows, &chip(true), off()), Ok(some("q")));
+    }
+
+    /// 스레드 모델로 고른 grok 이 한도면 기본 줄로 돌지 않고 grok 을 기다린다. 스레드에 고른 연결은 그대로 둔다.
+    #[test]
+    fn a_limited_grok_model_does_not_run_on_the_default_line() {
+        let g = || limited(grok(row("g", "pool", 1)));
+        let ok = |id: &str| Ok(fits(&row(id, "pool", 1), OP, None).unwrap());
+        let settle = |rows: &[TierRow], p: &Pref, v| {
+            let (v, h) = settle_exhausted(rows, p, OP, None, v);
+            (v.map(|c| c.id().map(str::to_owned)), h)
+        };
+        let model = pref(None, Some("grok"));
+        let waits = || (Ok(some("g")), Some("grok".to_owned()));
+        // 기본 줄이 한도든 아니든 같다.
+        for base in [row("p", "pool", 1), limited(row("p", "pool", 1))] {
+            let rows = [base.clone(), g()];
+            assert_eq!(pick_with(&rows, &model, OP, None).0, Tier::Exhausted);
+            assert_eq!(settle(&rows, &model, ok("p")), waits());
+            // 그 grok 이 이 기기에 없으면 거절한다.
+            let mut far = g();
+            far.here = false;
+            assert_eq!(
+                settle(&[base, far], &model, ok("p")),
+                (Err(Denial::WrongOperator), None)
+            );
+        }
+        // 한도에 닿은 연결을 스레드에 직접 골랐으면 모델이 grok 이어도 그 연결을 기다린다.
+        let rows = [limited(row("p", "pool", 1)), g()];
+        let chip = pref(Some("p"), Some("grok"));
+        assert_eq!(pick_with(&rows, &chip, OP, None).0, Tier::Exhausted);
+        assert_eq!(settle(&rows, &chip, ok("p")), (Ok(some("p")), None));
+        // 기본 줄이 아닌 연결을 골랐을 때도 같다.
+        let rows = [row("o", "pool", 1), limited(row("p", "pool", 1)), g()];
+        assert_eq!(settle(&rows, &chip, ok("p")), (Ok(some("p")), None));
+        // grok 이 없으면 판정 그대로다.
+        let rows = [limited(row("p", "pool", 1))];
+        assert_eq!(settle(&rows, &model, ok("x")), (Ok(some("x")), None));
     }
 
     #[test]
@@ -3264,7 +3476,7 @@ mod tests {
     #[test]
     fn a_thread_model_picked_by_someone_else_does_not_leave_the_tier() {
         const CH: &str = "00000000-0000-4000-8000-0000000000dd";
-        let settle = |rows: &[TierRow], v| settle_exhausted(rows, OP, None, v).0;
+        let settle = |rows: &[TierRow], v| settle_exhausted(rows, &Pref::default(), OP, None, v).0;
         // 줄은 모두 그 채널의 것이다.
         let in_ch = |mut r: TierRow| {
             r.row.channel = Some(CH.into());
@@ -3367,7 +3579,7 @@ mod tests {
             id: "p".into(),
             name: "default".into(),
         };
-        let settle = |rows: &[TierRow], v| settle_exhausted(rows, OP, None, v).0;
+        let settle = |rows: &[TierRow], v| settle_exhausted(rows, &Pref::default(), OP, None, v).0;
         let rows = vec![unfit(row("p", "pool", 1))];
         assert_eq!(pick(&rows, OP, None), Tier::Exhausted);
         assert_eq!(settle(&rows, Ok(pool())), Err(Denial::ModelMismatch));

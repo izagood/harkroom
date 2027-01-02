@@ -170,7 +170,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                     ));
                     let on = mode == super::cred_tier::Mode::On;
                     if on && tier == super::cred_tier::Tier::Exhausted {
-                        exhausted_rows = Some(rows);
+                        exhausted_rows = Some((rows, pref));
                     }
                     on.then_some(tier)
                 }
@@ -225,9 +225,10 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             )
             .await
             .map(|j| match exhausted_rows {
-                Some(rows) => {
+                Some((rows, pref)) => {
                     let (v, h) = super::cred_tier::settle_exhausted(
                         &rows,
+                        &pref,
                         t.operator_id,
                         Some(t.channel_id),
                         j.verdict,
