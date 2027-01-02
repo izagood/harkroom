@@ -1,5 +1,5 @@
 import { isAskOpen, readAskMeta, readFailureMeta, readReportMeta, type MessageRow, type PlanProgress } from '@harkroom/shared';
-import { resolvesFailure } from './threadState';
+import { openBundleCard, resolvesFailure } from './threadState';
 
 /**
  * 스레드 진행 띠(R2)의 재료 — 「무엇이 돌고 · 막혔고 · 끝났는지」를 상태별 **수**로 센다.
@@ -104,6 +104,7 @@ export function threadProgress(input: ThreadProgressInput): ThreadProgress {
     if (ask.to.kind === 'human' ? myAccountId != null : ask.to.accountId === myAccountId) myAsks += 1;
     else otherAsks += 1;
   }
+  if (myAccountId != null && openBundleCard(messages)) myAsks += 1;
 
   return {
     myTurn: myAsks + (failed && gateMine ? 1 : 0),

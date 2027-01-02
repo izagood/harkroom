@@ -4,7 +4,7 @@
 // 그리고 그 반대편의 거짓말 — 소켓이 끊겼다고 도는 스레드를 전부 붉게 칠하는 것 — 도 함께 막는다.
 import { describe, it, expect } from 'vitest';
 import type { AskMeta, FailureMeta, MessageRow } from '@harkroom/shared';
-import { threadState, threadStateFromFacts, isBlocking, threadStateLabel, type Liveness, type ThreadState } from '../src/lib/threadState';
+import { openBundleCard, threadState, threadStateFromFacts, isBlocking, threadStateLabel, type Liveness, type ThreadState } from '../src/lib/threadState';
 import { LOCALES, translator } from '../src/i18n';
 import { msg } from './helpers/fakeApi';
 
@@ -353,4 +353,28 @@ describe('계정 관문 — 차례 주인에게는 내 차례', () => {
     expect(threadStateFromFacts({ row: { ...row, openGateAccountIds: [ME] }, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('my-turn');
     expect(threadStateFromFacts({ row, myAccountId: ME, isAgent, live: new Set([FORGE]) })).toBe('stuck');
   });
+
+describe('묶음 카드 — 열린 줄은 머리 글의 서버 상태로 안다', () => {
+  const head = (status: string, accountId: string | null = FORGE): MessageRow => msg('root', 'c1', 1, '해 줘', ME, {
+    statusReaction: { status, emoji: '', accountId, reason: null, updatedAt: '2027-01-01T00:00:00Z' },
+  } as unknown as Partial<MessageRow>);
+  const bundle = msg('b1', 'c1', 2, '모아서 골라 줘', FORGE, {
+    threadRootId: 'root', meta: { kind: 'askBundle', askBundle: { items: [{ rootId: 'r1', prompt: 'P', options: [], link: true }] } },
+  } as unknown as Partial<MessageRow>);
+  const at = (messages: MessageRow[], me: string | null = ME) => threadState({ messages, myAccountId: me, isAgent, live: new Set() });
+  const closedAsk = { ...ask('a1', { kind: 'human' }, true), threadRootId: 'root' };
+  const openAsk = { ...ask('a2', { kind: 'human' }), threadRootId: 'root' };
+
+  it('줄이 남았으면 끝남이 아니라 내 차례다. 다 고르면 끝남이다', () => {
+    expect(at([head('my-turn'), bundle])).toBe('my-turn');
+    expect(at([head('my-turn'), closedAsk, bundle])).toBe('my-turn');
+    expect(at([head('done'), bundle])).toBe('done');
+  });
+  it('그 상태가 다른 것의 것이면 묶음으로 세지 않는다', () => {
+    expect(openBundleCard([head('my-turn', CODEX), bundle])).toBeNull();
+    expect(openBundleCard([head('my-turn'), openAsk, bundle])).toBeNull();
+    expect(openBundleCard([head('my-turn')])).toBeNull();
+    expect(openBundleCard([bundle])).toBeNull();
+  });
+});
 });
