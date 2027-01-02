@@ -1,4 +1,4 @@
-//! 외부 실행 에이전트 관리 — 만들기·봇 토큰·웹훅 주소와 키·채널 허용·켜고 끄기.
+//! 외부 실행 에이전트 관리 — 만들기·봇 토큰·웹훅 주소와 키·채널 허용·켜고 끄기·연결 확인.
 //!
 //! - 로그인한 사람(owner·admin)만. 에이전트·오퍼레이터·토큰으로 온 요청은 403 이다. 만든 사람이 소유자다.
 //! - 남의 봇에는 끄기·토큰 폐기·채널 거두기만 된다.
@@ -8,6 +8,7 @@
 use super::agent_create::check_body;
 use super::channel_members::{tell_added, tell_dropped};
 use super::external_agent::{BOT_PATH, can, lock_bot, new_token, on};
+use super::external_live::{QUEUED, new_event_id};
 use super::external_seal::WebhookBox;
 use super::external_write::lock_channel;
 use super::msg_post::PostState;
@@ -55,6 +56,7 @@ pub const ADMIN_PRIVILEGES: &[(&str, &str)] = &[
     ("external_agent_channel", "INSERT"),
     ("external_agent_channel.ended_at", "UPDATE"),
     ("external_delivery", "SELECT"),
+    ("external_delivery", "INSERT"),
     ("audit_log", "INSERT"),
     ("event_outbox", "INSERT"),
 ];
@@ -701,6 +703,61 @@ async fn turn_off(State(st): St, Path(id): Path<String>, req: Request) -> Respon
     )
 }
 
+/// 연결 확인 — 실제 글을 가리키지 않는 가짜 이벤트 하나. 봇이 꺼져 있거나 멈춰 있어도 된다.
+async fn test(State(st): St, Path(id): Path<String>, req: Request) -> Response {
+    done(
+        async {
+            let c = open(&st, req).await?;
+            st.check(&c, &id, true).await?;
+            let mut tx = st.pool().begin().await.map_err(db)?;
+            lock_bot(&mut tx, &id, true)
+                .await
+                .map_err(db)?
+                .ok_or_else(missing)?;
+            let (ready, recent): (bool, i64) = sqlx::query_as(
+                "select e.webhook_url_sealed is not null \
+                        and exists (select 1 from external_agent_token t where t.agent_id = e.account_id and t.revoked_at is null and t.expires_at > now()), \
+                        (select count(*) from external_delivery d where d.agent_id = e.account_id and d.created_at > now() - interval '1 hour') \
+                   from external_agent e where e.account_id = $1::uuid",
+            )
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !ready {
+                return Err(no(
+                    StatusCode::CONFLICT,
+                    "not_ready",
+                    "a token and a webhook are needed first",
+                ));
+            }
+            if recent >= super::external_live::BOT_PER_HOUR {
+                return Err(no(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    "too many events in the last hour",
+                ));
+            }
+            let event = new_event_id();
+            sqlx::query(
+                "insert into external_delivery (event_id, agent_id, kind, caller_id) values ($1, $2::uuid, 'test', $3::uuid)",
+            )
+            .bind(&event)
+            .bind(&id)
+            .bind(&c.me.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            QUEUED.notify_one();
+            st.audit(&c, "external_agent.tested", &id, json!({ "eventId": event }))
+                .await;
+            Ok(reply(StatusCode::ACCEPTED, &json!({ "eventId": event })))
+        }
+        .await,
+    )
+}
+
 /// 봇을 지울 때 계정 줄보다 **먼저** 부른다 — 봇·허용 줄을 잠그고 끄고, 토큰·웹훅 값·허용을 거둔다. 외부 봇이 아니면 아무것도 하지 않는다.
 pub(crate) async fn close_on_delete(c: &mut PgConnection, id: &str) -> sqlx::Result<()> {
     if !super::external_agent::is_external(&mut *c, id).await? {
@@ -774,6 +831,7 @@ pub fn routes(
         .delete("/external-agents/{id}/channel", drop_channel)
         .post("/external-agents/{id}/on", turn_on)
         .post("/external-agents/{id}/off", turn_off)
+        .post("/external-agents/{id}/test", test)
         .map(|r| {
             r.route_layer(axum::middleware::from_fn_with_state(
                 auth,
