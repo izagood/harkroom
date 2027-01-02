@@ -15,7 +15,7 @@ use harkroom_server::core::external_bot::{self, BotState, HttpsCheck};
 use harkroom_server::core::external_seal::WebhookBox;
 use harkroom_server::core::external_webhook::Outcome;
 use harkroom_server::core::msg_post::{self, PostState, RestState};
-use harkroom_server::loops::external_delivery::{Send1, Worker};
+use harkroom_server::loops::external_delivery::{Send1, Worker, prune};
 use harkroom_server::trust_proxy::TrustProxy;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -350,11 +350,10 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
 
     let (bot, token) = x.bot("ef-bot", None).await;
     // 연결 확인 — 봇이 꺼져 있어도 된다. 채널에는 아무 글도 남지 않는다.
-    run(
-        &x.p,
-        "insert into external_delivery(event_id, agent_id, kind, caller_id) \
-         values ('evt_' || md5(random()::text), $1::uuid, 'test', $2::uuid)",
-        &[&bot, &x.owner],
+    x.ok(
+        Method::POST,
+        format!("/external-agents/{bot}/test"),
+        Value::Null,
     )
     .await;
     assert_eq!(worker.sweep().await.unwrap(), 1);
@@ -704,11 +703,10 @@ async fn retries_follow_the_table_and_stale_events_never_leave() {
 
     // 전체 스위치를 끄고 11분 뒤 켜기 — 멘션과 연결 확인 모두 0건.
     x.say("ef-owner", &c, "@ef-bot 꺼지기 전", None).await;
-    run(
-        &x.p,
-        "insert into external_delivery(event_id, agent_id, kind, caller_id) \
-         values ('evt_' || md5(random()::text), $1::uuid, 'test', $2::uuid)",
-        &[&bot, &x.owner],
+    x.ok(
+        Method::POST,
+        format!("/external-agents/{bot}/test"),
+        Value::Null,
     )
     .await;
     switch(&x.p, "off").await;
@@ -869,4 +867,110 @@ async fn replies_of(p: &PgPool, bot: &str) -> String {
         &[bot],
     )
     .await
+}
+
+#[tokio::test]
+async fn silence_is_told_once_and_old_rows_are_removed() {
+    let Some(x) = world().await else { return };
+    let (bot, token) = x.bot("ef-bot", Some(&x.channel)).await;
+    let c = x.channel.clone();
+    let ask = || async {
+        x.say("ef-owner", &c, "@ef-bot 해 줘", None).await;
+        x.sweep().await;
+        x.last(&bot).await.0
+    };
+    let e = ask().await;
+    x.sweep().await;
+    assert_eq!(wakes(&x.p, &x.owner).await, "0");
+    x.age(4).await;
+    for _ in 0..3 {
+        x.sweep().await;
+    }
+    assert_eq!(x.last(&bot).await.1, "no_answer");
+    assert_eq!(wakes(&x.p, &x.owner).await, "1");
+    // 늦은 답이 같은 줄을 고친다. 읽기는 10분, 답은 40분까지.
+    x.age(8).await;
+    assert_eq!(
+        x.code(&token, "get_event", json!({ "event_id": e })).await,
+        "event_closed"
+    );
+    assert_eq!(
+        x.code(&token, "reply", json!({ "event_id": e, "body": "늦은 답" }))
+            .await,
+        "ok"
+    );
+    let lines = one(
+        &x.p,
+        "select string_agg(meta->'externalCall'->>'state', ',') from message where kind = 'system' and meta ? 'externalCall'",
+        &[],
+    )
+    .await;
+    assert_eq!(lines, "answered");
+    let e = ask().await;
+    x.age(41).await;
+    assert_eq!(
+        x.code(
+            &token,
+            "reply",
+            json!({ "event_id": e, "body": "너무 늦음" })
+        )
+        .await,
+        "event_closed"
+    );
+    // 답과 기한이 겹치면 한쪽만 이긴다.
+    for _ in 0..6 {
+        let e = ask().await;
+        run(
+            &x.p,
+            "update external_delivery set answer_due_at = now() where status = 'accepted'",
+            &[],
+        )
+        .await;
+        let before: i64 = wakes(&x.p, &x.owner).await.parse().unwrap();
+        let (got, _) = tokio::join!(
+            x.code(&token, "reply", json!({ "event_id": e, "body": "답" })),
+            x.worker.expire()
+        );
+        assert_eq!(got, "ok");
+        assert_eq!(x.last(&bot).await.1, "answered");
+        let after: i64 = wakes(&x.p, &x.owner).await.parse().unwrap();
+        assert!((1..=2).contains(&(after - before)), "{before} {after}");
+        run(
+            &x.p,
+            "update external_delivery set created_at = created_at - interval '2 hours'",
+            &[],
+        )
+        .await;
+    }
+    // 꺼진 봇의 실제 이벤트는 거절, 모르는 이벤트와 남의 이벤트는 같은 답.
+    let e = ask().await;
+    x.ok(
+        Method::POST,
+        format!("/external-agents/{bot}/off"),
+        Value::Null,
+    )
+    .await;
+    for tool in ["get_event", "reply"] {
+        assert_eq!(
+            x.code(&token, tool, json!({ "event_id": e, "body": "답" }))
+                .await,
+            "not_allowed"
+        );
+    }
+    let (_, other) = x.bot("ef-two", None).await;
+    for (t, e) in [
+        (&other, e.as_str()),
+        (&token, "evt_00000000000000000000000000000000"),
+    ] {
+        assert_eq!(
+            x.code(t, "get_event", json!({ "event_id": e })).await,
+            "unknown_event"
+        );
+    }
+    // 7일 정리는 전체 스위치가 꺼져 있어도 돈다.
+    switch(&x.p, "off").await;
+    let all = x.events(&bot).await;
+    assert_eq!(prune(&x.p).await.unwrap(), 0);
+    x.age(8 * 24 * 60).await;
+    assert_eq!(prune(&x.p).await.unwrap() as i64, all);
 }

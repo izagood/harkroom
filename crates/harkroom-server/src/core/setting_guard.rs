@@ -112,6 +112,7 @@ mod tests {
         "PUT /external-agents/{id}/channel",
         "POST /external-agents/{id}/off",
         "POST /external-agents/{id}/on",
+        "POST /external-agents/{id}/test",
         "POST /external-agents/{id}/tokens",
         "DELETE /external-agents/{id}/tokens/{tokenId}",
         "PUT /external-agents/{id}/webhook",
