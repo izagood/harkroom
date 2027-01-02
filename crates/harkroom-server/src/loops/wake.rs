@@ -188,6 +188,10 @@ pub async fn sweep(pool: &PgPool) -> Result<usize, sqlx::Error> {
     {
         eprintln!("loop wake: device move not dropped: {e}");
     }
+    // 꺼진 기기를 기다리는 부름 — 세우기와 깨우기가 여기 하나다.
+    if let Err(e) = crate::core::device_wait::sweep(pool).await {
+        eprintln!("loop wake: device waits not swept: {e}");
+    }
     for _ in 0..WAKE_SWEEP_BATCH_SIZE {
         if !fire_one_due(pool, &mut skip).await? {
             break;

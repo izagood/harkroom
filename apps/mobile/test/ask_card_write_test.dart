@@ -76,6 +76,8 @@ void main() {
   testWidgets('서버가 세운 백스톱 카드·남에게 간 카드에는 입력칸이 없다', (tester) async {
     await pump(tester, _ask(const {}, const {'chainBackstop': <String, Object?>{}}));
     expect(find.byKey(const Key('ask-write-m1')), findsNothing);
+    await pump(tester, _ask(const {}, const {'deviceWaitCard': <String, Object?>{}}));
+    expect(find.byKey(const Key('ask-write-m1')), findsNothing);
     await pump(tester, _ask(const {'to': {'kind': 'account', 'accountId': 'someone'}}));
     expect(find.byKey(const Key('ask-write-m1')), findsNothing);
   });

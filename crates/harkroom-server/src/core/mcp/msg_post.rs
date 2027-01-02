@@ -2818,6 +2818,20 @@ pub async fn answer_call(
             let hub = crate::core::operator_hub::process_hub();
             online.extend(super::delegate_gate::pool_wakeable(hub.as_ref(), rows));
         }
+        // 기기를 고른 부름은 그 기기가 꺼져 있어도 세운다 — 켜질 때까지 기다린다. 고를 수 있는지는 아래에서 본다.
+        for (id, _) in &targets.agents {
+            if !online.contains(id)
+                && crate::core::device_wait::waits_for(
+                    &st.write,
+                    id,
+                    root.as_deref(),
+                    args.get("devices").is_some(),
+                )
+                .await
+            {
+                online.push(id.clone());
+            }
+        }
         let (on, off): (Vec<_>, Vec<_>) = std::mem::take(&mut targets.agents)
             .into_iter()
             .partition(|(id, _)| online.contains(id));

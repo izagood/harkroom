@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
+import { ASK_TEXT_MAX_CHARS, ASK_TEXT_OPTION_ID, askClosable, askTakesText, isPermissionCardMeta, readAskMeta, readLoopStall, readStuckCard, type AskAudience, type MessageRow, type PermissionMirrorMeta } from '@harkroom/shared';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames } from '../lib/accountNames';
 import { getController } from '../state/controller';
@@ -352,7 +352,7 @@ function ChoiceCard({ message, onOpenSettings }: { message: MessageRow; onOpenSe
       {canHold && !lined && (
         <HoldLine messageId={message.id} channelId={message.channelId} onBusy={setHolding} className="mt-1 px-3 pb-2 pt-1.5" />
       )}
-      {canChoose && !canHold && !lined && (
+      {canChoose && !canHold && !lined && askClosable(message.meta) && (
         <div className="px-2 pb-2">
           <button
             type="button"

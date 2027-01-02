@@ -286,6 +286,24 @@ async fn facts(
         .collect())
 }
 
+/// 이 부름이 지금 갈 곳 — `message` 가 없으면 정해 둔 기기만 본다. 스위치는 보지 않는다.
+pub async fn target_of(
+    c: &mut sqlx::PgConnection,
+    agent: &str,
+    thread: &str,
+    message: Option<&str>,
+) -> Result<Target, sqlx::Error> {
+    let f = match message {
+        Some(m) => facts(c, agent, thread, Call::Message(m)).await?.pop(),
+        None => {
+            let base = prefs(c, agent, Some(thread)).await?;
+            let ready = ready(c, agent).await?;
+            Some(Facts { ready, ..base })
+        }
+    };
+    Ok(f.as_ref().map_or(Target::Nowhere(Nowhere::Off), target))
+}
+
 async fn ready(c: &mut sqlx::PgConnection, agent: &str) -> Result<HashSet<String>, sqlx::Error> {
     let all = devices(c, agent).await?;
     Ok(all.into_iter().filter(|d| d.live).map(|d| d.id).collect())
@@ -738,6 +756,8 @@ pub async fn check(
         ..prefs(&mut c, agent, thread).await?
     };
     Ok(match target(&f) {
+        // 모두 꺼져 있으면 켜질 때까지 기다린다.
+        Target::Nowhere(Nowhere::Off) if super::device_wait::ready() => Ok(out),
         Target::Nowhere(n) => Err(Refusal::Nowhere(n)),
         _ => Ok(out),
     })

@@ -146,6 +146,8 @@ fn every_path_that_leads_to_a_wake_is_listed() {
         ("src/core/ui_action.rs", 1, 0, &[UiAction]),
         // 울리는 예약 — 출처는 `wake_origin::reservation` 이 줄의 표지로 가른다.
         ("src/loops/wake.rs", 1, 0, &[]),
+        // 기기가 켜져 시작하는 부름 — 출처는 `wake_origin::waited` 가 정한다.
+        ("src/core/device_wait.rs", 1, 0, &[]),
         (
             "src/loops/delegation_deadline.rs",
             1,
@@ -297,7 +299,7 @@ fn every_place_that_touches_the_work_column_is_counted() {
         // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
         ("src/core/grant_key.rs", 5, 0, 0),
         // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
-        ("src/core/requester_wakes.rs", 5, 0, 0),
+        ("src/core/requester_wakes.rs", 6, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
         ("src/core/tool_work_judge.rs", 4, 0, 0),
         // 읽기만 한다 — 같은 감시의 앞 깨움을 닫을 때 같은 일의 것인지 견주기 하나, 감시를 시킨 사람 찾기 하나.
@@ -321,6 +323,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/run_pick.rs", 2, 0, 0),
         // 읽기만 한다 — 기기 목록이 다른 부름이 걸려 있는 한도 대기 줄에 기댈 수 있는지, 같은 일의 것인지 견준다.
         ("src/core/device_pick.rs", 1, 0, 0),
+        // 처음 부름의 깨움에 적힌 일을 기다림(`device_wait`)에 옮겨 적는다(넣기 하나). 나머지는 읽기.
+        ("src/core/device_wait.rs", 3, 0, 1),
     ];
     let got: BTreeMap<String, (usize, usize, usize)> = src_flat()
         .into_iter()
