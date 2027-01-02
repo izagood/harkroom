@@ -56,12 +56,28 @@ pub fn provider_lane_recallable(code: &str) -> bool {
     PROVIDER_LANE_RECALLABLE_CODES.contains(&code)
 }
 
-pub fn quota_notice(resets_at: Option<&str>) -> String {
+/// `subscription` 은 한도에 걸린 구독의 이름이다. 모르면 이름 없이 쓴다. 계정 풀의 이름은 사람 이름일 수 있어 싣지 않는다(#1039).
+pub fn quota_notice(subscription: Option<&str>, resets_at: Option<&str>) -> String {
+    let whose = subscription
+        .map(|s| format!("{s} 구독의 "))
+        .unwrap_or_default();
     match resets_at {
-        None => "(사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)".into(),
+        None => format!("({whose}사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"),
         Some(at) => {
-            format!("(사용량 한도에 걸렸습니다 — {at} 에 풀립니다. 그 뒤에 다시 불러 주세요)")
+            format!(
+                "({whose}사용량 한도에 걸렸습니다 — {at} 에 풀립니다. 그 뒤에 다시 불러 주세요)"
+            )
         }
+    }
+}
+
+/// 한도 실패의 까닭 한 줄(실패 카드·「내 차례」). `subscription` 은 [`quota_notice`] 와 같다.
+pub fn quota_reason(subscription: Option<&str>, resets_at: Option<&str>) -> String {
+    match (subscription, resets_at) {
+        (None, None) => "한도가 풀리는 시각을 읽지 못했다".into(),
+        (None, Some(at)) => format!("{at} 에 풀린다"),
+        (Some(s), None) => format!("{s} 구독의 한도가 풀리는 시각을 읽지 못했다"),
+        (Some(s), Some(at)) => format!("{s} 구독의 한도가 {at} 에 풀린다"),
     }
 }
 
@@ -292,7 +308,11 @@ pub fn fail_body_text(body: &FailBody) -> String {
         FailBody::LeaseLost => LEASE_LOST_NOTICE.into(),
         FailBody::LeaseExpired => LEASE_EXPIRED_NOTICE.into(),
         FailBody::TierWaitCap => TIER_WAIT_CAP_NOTICE.into(),
-        FailBody::Quota { resets_at, .. } => quota_notice(resets_at.as_deref()),
+        FailBody::Quota {
+            subscription,
+            resets_at,
+            ..
+        } => quota_notice(*subscription, resets_at.as_deref()),
         FailBody::SessionConflict => session_conflict_notice(),
         FailBody::ProviderLane { code } => provider_lane_notice(code),
         FailBody::NoLease { why } => no_lease_notice(*why),

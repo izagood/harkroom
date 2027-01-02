@@ -32,6 +32,7 @@ fn fixed_notices_match_canon() {
 fn quota_with_and_without_reset() {
     assert_eq!(
         fail_body_text(&FailBody::Quota {
+            subscription: None,
             resets_at: None,
             wait_until: None,
         }),
@@ -39,11 +40,42 @@ fn quota_with_and_without_reset() {
     );
     assert_eq!(
         fail_body_text(&FailBody::Quota {
+            subscription: None,
             resets_at: Some("11pm".into()),
             wait_until: None,
         }),
         "(사용량 한도에 걸렸습니다 — 11pm 에 풀립니다. 그 뒤에 다시 불러 주세요)"
     );
+}
+
+/// 구독을 알면 본문과 까닭이 그 이름을 말한다. 모르는 쪽은 `quota_with_and_without_reset` 이 전 문구 그대로인지 본다.
+#[test]
+fn quota_says_whose_subscription_hit_the_limit() {
+    let body = |subscription, at: Option<&str>| {
+        fail_body_text(&FailBody::Quota {
+            subscription: Some(subscription),
+            resets_at: at.map(str::to_string),
+            wait_until: None,
+        })
+    };
+    assert_eq!(
+        body("GPT(Codex)", None),
+        "(GPT(Codex) 구독의 사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"
+    );
+    assert_eq!(
+        body("Claude", Some("11pm")),
+        "(Claude 구독의 사용량 한도에 걸렸습니다 — 11pm 에 풀립니다. 그 뒤에 다시 불러 주세요)"
+    );
+    assert_eq!(
+        quota_reason(Some("GPT(Codex)"), None),
+        "GPT(Codex) 구독의 한도가 풀리는 시각을 읽지 못했다"
+    );
+    assert_eq!(
+        quota_reason(Some("Claude"), Some("11pm")),
+        "Claude 구독의 한도가 11pm 에 풀린다"
+    );
+    assert_eq!(quota_reason(None, None), "한도가 풀리는 시각을 읽지 못했다");
+    assert_eq!(quota_reason(None, Some("11pm")), "11pm 에 풀린다");
 }
 
 #[test]

@@ -230,7 +230,8 @@ where
         Some(target.thread_root_id.clone()),
         target.mention_id.clone(),
         i.lane,
-    );
+    )
+    .with_subscription(i.base.harness, i.base.lane.is_some());
     let CallInputs {
         watch,
         mut after,
