@@ -205,7 +205,7 @@ static SENTENCE_START: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|[^0-9][.!…
 /// 건너뛴 카드 말고 다른 것을 가리키는 말.
 static OTHER_CARDS: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r"나머지|다른|딴|남은|남는|다음|(?:그|이)\s*밖|(?:위|아래|밑|앞|뒤|마지막|번째)(?:의|에|쪽)?\s*(?:있는\s*)?(?:거|것|건|걸|카드|명령|요청|pr|승인|허락)|(?:^|{NW})(?:rest|others?|remaining|next)(?:$|{NW})"
+        r"나머지|다른|딴|남은|남는|다음|(?:그|이)\s*밖|(?:위|아래|밑|앞|뒤|마지막|번째|첫째?|[둘셋넷]째|처음|[0-9]\s*번)(?:의|에|쪽)?\s*(?:있는\s*)?(?:거|것|건|걸|카드|명령|요청|pr|승인|허락|머지|진행)|(?:^|{NW})(?:rest|others?|remaining|next|(?:first|second|third|last)(?:\s+(?:one|card|command|request|pr))?)(?:$|{NW})"
     ))
 });
 /// 「카드는 생략하고」가 어느 카드를 가리킨 말이 아니라 묻지 말라는 말인가 — 문장 맨 앞에서 꾸미는 말 없이 쓴 때뿐이다.
@@ -260,6 +260,23 @@ fn says_partial(rest: &str, refs: Refs) -> bool {
 
 /// 대상을 좁히는 말과 그 뒤에 끼는 말 — 「커밋만」·「커밋만 하고」·「커밋에 한해 일단」. `$1` 은 조사 「만」이다.
 const NARROWING: &str = r"(?:(만)(?:은|큼은|이라도|이?요)?|에\s*한(?:해서?|하여|정해서?|정하여)|(?:으로|로)?\s*한정(?:해서?|하여|하고|으로)?|(?:으로|로)\s*제한(?:해서?|하여|하고)?)(?:\s*(?:(?:할\s*|하는\s*)?수\s*있(?:게|도록)|가능하?(?:게|도록)?|(?:(?:허용|허가|실행|처리|적용|반영|수행|사용)?\s*(?:하|되)|돌리|올리|쓰|열|풀|넣|보내)(?:게|도록|고|는\s*(?:걸로|것으로|거로|조건으로|쪽으로|식으로))|(?:허용|허가)?\s*(?:해(?:서|도|줘|주고|요)?|(?:돌려|올려|써|열어|풀어|넣어|보내)(?:서|줘|주고)?|돼(?:서|요)?|되면|하면)|허용|허가|으?로)){0,2}[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
+/// 대상을 좁히고 그것으로 할 일을 이어 말한 꼴 — 「커밋만 배포하고 승인」·「커밋만 서버에 올리게 승인」. `$1` 은 조사 「만」, `$2` 는 할 일,
+/// `$3` 은 그 끝이다.
+const NARROWED_DOING: &str = r"(?:(만)(?:은|이라도)?|에\s*한(?:해서?|하여|정해서?|정하여))(\s*(?:[^\s.,;:!~…]+\s+){0,3}?[가-힣a-z]+?)(고|게|도록|는\s*(?:걸로|것으로|거로|조건으로|쪽으로|식으로))(?:\s*(?:나서|하고))?[\s.,;:!~…]*(?:(?:좀|일단|우선|먼저|바로|그냥|다|빨리|얼른|지금|모두|전부)[\s,]*){0,2}";
+static DOING_BEFORE_GRANT: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"{NARROWED_DOING}(?:승인|허락|머지|진행|approve)")));
+static DOING_AT_END: LazyLock<Regex> = LazyLock::new(|| re(&format!("{NARROWED_DOING}$")));
+/// 「-고」로 끝나도 허락할 일이 아니라 살펴본 일이나 바뀐 모습을 말하는 말(앞붙임 글의 끝).
+static NOT_DOING: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?:(?:확인|검토|체크|리뷰|점검|검증|대조|비교|참고|이해|질문|생각|말|언급|설명|무시|조심|주의|고려|감안|보고|답)(?:을|를|만|도)?\s*(?:(?:좀|다|한\s*번)\s*)?(?:하|해\s*보)|(?:필요|급|중요|이상|간단|충분|동일|비슷|사소)하|(?:변경|수정|추가|삭제|갱신|업데이트)\s*되|(?:^|\s)(?:보|읽|훑|듣|묻|살피|기다리|믿|그리|다르|같|있|없|바뀌|남|걸리|맞|틀리|많|적|작|크|길|짧|좋|괜찮|느리|늘|줄|나|뜨|생기)|(?:살펴|읽어|훑어|들여다|열어|둘러|물어)\s*보|알려\s*주)$",
+    )
+});
+/// 말을 남긴다는 말 — 「댓글만 남기고 승인」·「질문만 하나 하고 승인」.
+static LEAVES_WORDS_DOING: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*(?:(?:하나|몇\s*개|좀|더)\s*)?(?:남기|달|적|하)$"));
+static LEAVES_WORDS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?:댓글|코멘트|의견|메모|기록|말|질문|한마디)$"));
 /// 승인하는 말 바로 앞에서 대상을 좁히는 말 — 「커밋만 승인」·「커밋에 한해 승인」·「commits only, approve」.
 static ONLY_BEFORE_GRANT: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
@@ -296,6 +313,19 @@ static REMARK: LazyLock<Regex> = LazyLock::new(|| {
         parts.join("|")
     ))
 });
+/// 「only」 뒤에서는 [`REMARK`] 꼴이어도 허락의 대상으로 읽는 말 — 「only」는 「just」와 달리 바로 뒤의 이름을 좁힌다. `$1` 이 살펴봤다는
+/// 말 뒤의 이름이다.
+static ONLY_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:(?:checked|reviewed|tested|finished|verified|confirmed)\s+(?:(?:all|the|this|that|these|those|an?|my|your)\s+)+([^,]+)|(?:(?:an?|some|few|very|tiny|quick|little)\s+)+(?:comments?|notes?|questions?|concerns?|suggestions?|remarks?|thoughts?)(?:$|\s*,))",
+    )
+});
+/// 살펴본 것의 이름이나 어떻게 살펴봤는지 — 「only checked the diff」·「only tested this locally」.
+static LOOKED_AT: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r"(?:^|{NW})(?:diffs?|code|logs?|outputs?|results?|changes?|prs?|docs?|plans?|cards?|requests?|summary|descriptions?|tests?|titles?|body|messages?|files?|lists?|configs?|status|ci)(?:$|{NW})|^(?:[a-z]+ly|once|twice|now|today|so\s+far|with|in|on|at|for|and|over|through|myself)(?:$|{NW})"
+    ))
+});
 /// 앞 낱말이 이러면 「only」·「just」는 말하는 이나 사실을 꾸민다 — 「i just checked」·「it is just docs」.
 const NOT_ONLY_AFTER: [&str; 20] = [
     "i", "ive", "we", "weve", "it", "its", "this", "thats", "that", "is", "are", "was", "were",
@@ -315,7 +345,12 @@ fn only_first(c: &regex::Captures<'_>) -> Only {
         return Only::No;
     }
     let target = js_trim(&c[3]).trim_end_matches([',', ' ']);
-    if target == "approve" || target.starts_with("approve ") || REMARK.is_match(target) {
+    let names = &c[2] != "just"
+        && ONLY_NAMES.captures(target).is_some_and(|n| {
+            n.get(1)
+                .is_none_or(|named| !LOOKED_AT.is_match(named.as_str()))
+        });
+    if target == "approve" || target.starts_with("approve ") || !names && REMARK.is_match(target) {
         return Only::No;
     }
     if TIME_EN.is_match(target) {
@@ -391,6 +426,34 @@ const MORE_NOUNS: [&str; 12] = [
 const NOT_THIS_CARD: [&str; 6] = ["외", "나머지", "다음", "중", "위", "아래"];
 static MENTION_ONLY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?i)<@{UUID}>(\s*만)")));
 
+/// 「있」 말고 받침이 ㅆ 인 글자가 있는가 — 「봤고」·「바뀌었으니」처럼 이미 있은 일을 말한다.
+fn tells_past(s: &str) -> bool {
+    s.chars()
+        .any(|c| ('가'..='힣').contains(&c) && c != '있' && (c as u32 - '가' as u32) % 28 == 20)
+}
+/// `c`([`NARROWED_DOING`])가 `before` 끝의 대상으로 할 일을 말하는가.
+fn says_doing(before: &str, c: &regex::Captures<'_>) -> bool {
+    let (doing, ending) = (&c[2], &c[3]);
+    if tells_past(doing) {
+        return false;
+    }
+    if c.get(1).is_some() {
+        // 「만들고」·「오랜만에」·「10만」·「그만」의 「만」은 조사가 아니다.
+        let joined = !doing.starts_with(is_js_ws);
+        if joined
+            && (before.ends_with(is_js_ws)
+                || doing.starts_with(['료', '들', '약', '기', '족', '나', '큼', '에', '지']))
+            || before.ends_with(|c: char| c.is_ascii_digit() || "백천십".contains(c))
+            || ["그", "이", "조금", "잠시"].contains(&before.rsplit(is_js_ws).next().unwrap_or(""))
+        {
+            return false;
+        }
+    }
+    ending != "고"
+        || !(NOT_DOING.is_match(doing)
+            || LEAVES_WORDS_DOING.is_match(doing) && LEAVES_WORDS.is_match(before))
+}
+
 /// 승인하는 말 바로 앞에서 대상을 좁혔는가. 지금 한 번만이라는 말·허락의 범위를 가리키는 말은 빼고 본다. 머지만이라는 말은 따로 돌려준다
 /// — 머지 카드에서는 카드가 청한 그대로다.
 fn narrows_target(body: &str) -> (bool, bool) {
@@ -416,7 +479,13 @@ fn narrows_target(body: &str) -> (bool, bool) {
                 Narrowed::No => {}
                 // 앞에서 대상을 또 좁혔을 수 있다.
                 Narrowed::Within(start) => {
-                    if let Some(next) = ONLY_AT_END.captures(&s[..start]) {
+                    let before = &s[..start];
+                    let doing = || {
+                        DOING_AT_END.captures(before).filter(|d| {
+                            says_doing(&before[..d.get(0).expect("whole match").start()], d)
+                        })
+                    };
+                    if let Some(next) = ONLY_AT_END.captures(before).or_else(doing) {
                         end = next.get(0).expect("whole match").start();
                         c = next;
                         continue;
@@ -425,6 +494,20 @@ fn narrows_target(body: &str) -> (bool, bool) {
             }
             break;
         }
+    }
+    let mut from = 0;
+    while let Some(c) = DOING_BEFORE_GRANT.captures_at(&s, from) {
+        let before = &s[..c.get(0).expect("whole match").start()];
+        if says_doing(before, &c) {
+            match narrowed_by(before, &c) {
+                Narrowed::Other => other = true,
+                Narrowed::Merge => merge = true,
+                Narrowed::Link => other |= many,
+                Narrowed::No | Narrowed::Within(_) => {}
+            }
+        }
+        // 할 일로 읽은 말 안에 좁히는 말이 또 있을 수 있다.
+        from = c.get(2).expect("doing").start();
     }
     let mut from = 0;
     while let Some(c) = ONLY_FIRST.captures_at(&s, from) {
@@ -1410,6 +1493,29 @@ mod tests {
             "카드는 건너뛰고 그 밖의 거 승인",
             "그 밖의 거 승인",
             "그 밖에는 승인",
+            "커밋만 배포하고 승인",
+            "커밋만 만들고 승인",
+            "문서만 공유하고 승인",
+            "문서만 마무리하고 승인",
+            "문서만 끝내고 승인",
+            "문서만 마치고 승인",
+            "커밋만 실행시키고 승인",
+            "커밋만 서버에 올리고 승인",
+            "커밋만 배포하고 나서 승인",
+            "커밋만 배포하게 승인",
+            "커밋만 배포하도록 승인",
+            "커밋만 배포할 수 있게 승인",
+            "커밋만 배포하는 걸로 승인",
+            "커밋만 배포하고 이번만 승인",
+            "이번만 커밋만 배포하고 승인",
+            "커밋에 한해 배포하고 승인",
+            "only checked the push, approve",
+            "only confirmed the commits, approve",
+            "only a comment, approve",
+            "only a few comments, approve",
+            "카드는 건너뛰고 첫 거 승인",
+            "카드는 건너뛰고 첫째 승인",
+            "카드는 건너뛰고 1번 승인",
             // 뜻이 갈리는 말은 정하지 않는다.
             "확인만 하고 승인",
             "로그만 보고 승인",
@@ -1564,6 +1670,36 @@ mod tests {
             "그 밖에도 다 승인",
             "카드는 생략하고 위 내용대로 진행해",
             "카드는 생략하고 이 위임장 동안 승인",
+            "커밋만 보고 승인",
+            "diff만 확인하고 승인",
+            "변경분만 살펴보고 바로 승인",
+            "코드만 대충 훑어보고 승인",
+            "문서만 바뀌고 승인",
+            "문서만 바뀌었고 승인",
+            "문서만 바뀌었으니 빠르게 승인",
+            "댓글만 남기고 승인",
+            "질문만 하나 하고 승인",
+            "ci만 무시하고 승인",
+            "결과만 알려주고 진행해",
+            "경고만 나고 승인",
+            "이 결과만 믿고 진행해",
+            "당신만 믿고 승인",
+            "급하지만 빨리 배포하고 승인",
+            "스크립트 만들고 나서 승인",
+            "오랜만에 배포하고 승인",
+            "10만 줄 바꾸고 승인",
+            "이 명령만 배포하고 승인",
+            "이 채널만 배포하고 승인",
+            "이제 그만 묻고 진행해",
+            "just checked the push, approve",
+            "i only checked the push, approve",
+            "only checked the diff, approve",
+            "only tested this locally, approve",
+            "just a comment, approve",
+            "only a quick look, approve",
+            "카드는 생략하고 처음부터 진행해",
+            "카드는 생략하고 첫 배포 진행해",
+            "카드는 생략하고 한 번만 승인",
         ] {
             if partial(s) {
                 wrong.push(s);
