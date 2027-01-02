@@ -11,6 +11,8 @@ pub const GO: &str = "CONTRACT-GO";
 /// 하위 에이전트에게 주는 프롬프트의 표지. 이름이 [`FOR_SUB`] 로 시작하는 도구는 그 대화에만 시킨다.
 pub const SUB: &str = "CONTRACT-SUB";
 pub const FOR_SUB: &str = "sub:";
+/// 앞 걸음이 연 셸의 번호가 들어갈 자리.
+pub const OPENED: &str = "opened";
 
 #[derive(Default)]
 pub struct Seen {
@@ -115,6 +117,9 @@ fn answer(method: &str, path: &str, body: &Value, seen: &Mutex<Seen>) -> (&'stat
     if path.contains("count_tokens") {
         return (JSON, json!({ "input_tokens": 10 }).to_string());
     }
+    if path.starts_with("/v1/responses") {
+        return ("text/event-stream", responses_events(next(body, seen)));
+    }
     if !path.starts_with("/v1/messages") {
         return (JSON, "{}".into());
     }
@@ -136,11 +141,17 @@ fn answer(method: &str, path: &str, body: &Value, seen: &Mutex<Seen>) -> (&'stat
 /// 다음에 시킬 도구. 도구의 답을 먼저 적는다.
 fn next(body: &Value, seen: &Mutex<Seen>) -> Option<(String, Value)> {
     let tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
-    let messages = body["messages"].as_array()?;
+    let responses = body["input"].is_array();
+    let list = if responses { "input" } else { "messages" };
+    let messages = body[list].as_array()?;
     // 어느 대화인지는 첫 글로만 안다 — 부모의 대화에도 하위 에이전트에게 준 글이 실린다.
-    let opening = messages.first()?.to_string();
-    let sub = opening.contains(SUB);
-    if !tools || !(sub || body["messages"].to_string().contains(GO)) {
+    let all = body[list].to_string();
+    let sub = if responses {
+        all.contains(SUB) && !all.contains(GO)
+    } else {
+        messages.first()?.to_string().contains(SUB)
+    };
+    if !tools || !(sub || all.contains(GO)) {
         return None;
     }
     let mut s = seen.lock().unwrap();
@@ -156,19 +167,77 @@ fn next(body: &Value, seen: &Mutex<Seen>) -> Option<(String, Value)> {
             s.results.push(part["content"].to_string());
         }
     }
+    for part in messages {
+        if part["type"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("call_output"))
+            && let Some(id) = part["call_id"].as_str()
+            && s.answered.insert(id.to_owned())
+        {
+            s.results.push(part["output"].to_string());
+        }
+    }
     let mine = s
         .steps
         .iter()
         .position(|(name, _)| name.starts_with(FOR_SUB) == sub);
     let step = mine.and_then(|i| s.steps.remove(i));
     s.finished = step.is_none() && s.steps.is_empty();
+    // 앞 걸음이 연 셸의 번호는 그 답에만 있다.
+    let step = step.map(|(name, mut input)| {
+        if input["session_id"] == OPENED {
+            input["session_id"] = json!(opened(&s.results));
+        }
+        (name, input)
+    });
     step.map(|(name, input)| (name.trim_start_matches(FOR_SUB).to_owned(), input))
+}
+
+fn opened(results: &[String]) -> u64 {
+    results
+        .last()
+        .and_then(|r| r.split("session ID ").nth(1))
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 fn id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     format!("toolu_contract{}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// 글로만 받는 도구(`apply_patch`)는 입력이 문자열인 걸음이다. `a/b` 는 이름공간 `a` 의 도구 `b` 다.
+fn responses_events(step: Option<(String, Value)>) -> String {
+    let item = match step {
+        Some((name, Value::String(text))) => {
+            json!({ "type": "custom_tool_call", "call_id": id(), "name": name, "input": text })
+        }
+        Some((name, input)) => {
+            let mut item =
+                json!({ "type": "function_call", "call_id": id(), "arguments": input.to_string() });
+            if let Some((space, name)) = name.split_once('/') {
+                item["namespace"] = json!(space);
+                item["name"] = json!(name);
+            } else {
+                item["name"] = json!(name);
+            }
+            item
+        }
+        None => json!({ "type": "message", "role": "assistant", "id": id(),
+            "content": [{ "type": "output_text", "text": "done" }] }),
+    };
+    let usage = json!({ "input_tokens": 1, "input_tokens_details": null, "output_tokens": 1,
+        "output_tokens_details": null, "total_tokens": 2 });
+    [
+        json!({ "type": "response.created", "response": { "id": "resp_c" } }),
+        json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
+        json!({ "type": "response.completed", "response": { "id": "resp_c", "usage": usage } }),
+    ]
+    .iter()
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or("")))
+    .collect()
 }
 
 fn anthropic_events(step: Option<(String, Value)>) -> String {

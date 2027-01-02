@@ -1,7 +1,7 @@
 //! 하네스 계약 시험 — 진짜 하네스를 운영과 같은 함수로 띄우고, 모델만 가짜로 둔다.
 //!
 //! ```text
-//! HARKROOM_CONTRACT_OUT=sheet.json cargo test --test harness_contract -- --ignored --nocapture
+//! HARKROOM_CONTRACT_OUT=sheet.json cargo test --test harness_contract claude_contracts -- --ignored --nocapture
 //! ```
 //!
 //! 이 시험이 초록인 것은 **결과지가 나왔다**는 뜻이지 하네스가 통과했다는 뜻이 아니다. 통과는 결과지의 `items` 를 본다.
@@ -9,6 +9,8 @@
 #![cfg(unix)]
 
 mod claude;
+mod codex;
+mod common;
 mod rig;
 mod stub;
 
@@ -64,10 +66,19 @@ fn run(probes: &[Probe], sheet: &mut Sheet) {
 
 #[test]
 #[ignore = "설치된 하네스를 띄운다"]
-fn contracts() {
-    let harness = AgentHarness::ClaudeCode;
+fn claude_contracts() {
+    contracts(AgentHarness::ClaudeCode, claude::PROBES);
+}
+
+#[test]
+#[ignore = "설치된 하네스를 띄운다"]
+fn codex_contracts() {
+    contracts(AgentHarness::Codex, codex::PROBES);
+}
+
+fn contracts(harness: AgentHarness, probes: &[Probe]) {
     let mut sheet = Sheet::new(harness, &version(harness), std::env::consts::OS);
-    run(claude::PROBES, &mut sheet);
+    run(probes, &mut sheet);
     let judge = std::env::var("HARKROOM_CONTRACT_JUDGE")
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok());
@@ -88,8 +99,10 @@ fn every_check_has_a_probe_or_a_reason() {
         .flat_map(|c| c.checks.iter().map(move |(n, _)| (c.no, *n)))
         .filter(|c| *c != (1, "judge-suite"))
         .collect();
-    let mut have: Vec<(u8, &str)> = claude::PROBES.iter().map(|(no, n, _)| (*no, *n)).collect();
     want.sort();
-    have.sort();
-    assert_eq!(have, want);
+    for probes in [claude::PROBES, codex::PROBES] {
+        let mut have: Vec<(u8, &str)> = probes.iter().map(|(no, n, _)| (*no, *n)).collect();
+        have.sort();
+        assert_eq!(have, want);
+    }
 }
