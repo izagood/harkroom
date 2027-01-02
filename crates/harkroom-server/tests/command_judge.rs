@@ -476,6 +476,7 @@ async fn longer_approvals_are_used_first() {
     let line = "make test";
     let once = e.given(line, "once", &t, &json!([])).await;
     let turn = e.given(line, "turn", &t, &json!([])).await;
+    e.asked_at(&turn, "api").await;
     let week = e.week("Bash(make test)", "web").await;
     let at = |p| e.ask(&t, line, json!({}), Some(p));
     assert_eq!(at("web").await, open("seven_days", &week));
@@ -703,9 +704,11 @@ async fn short_approvals_open_only_where_they_were_asked() {
         assert_eq!(e.uses(&g).await, 0, "{term}");
         assert_eq!(ask(Some("web")).await, open(term, &g));
         e.clear().await;
-        // 위치를 적지 못한 승인은 그대로다.
+        // 위치를 적지 못한 승인은 지금 위치도 모를 때만 열린다.
         let g = e.given(line, term, &t, &json!([])).await;
-        assert_eq!(ask(Some("api")).await, open(term, &g));
+        assert_eq!(why(&ask(Some("api")).await), "no_approval", "{term}");
+        assert_eq!(e.uses(&g).await, 0, "{term}");
+        assert_eq!(ask(None).await, open(term, &g));
         e.clear().await;
     }
     // 여기서 청한 것이 있으면 다른 위치의 것을 건너뛰고 그것을 쓴다.
@@ -789,7 +792,8 @@ async fn already_granted_follows_the_verdict() {
         );
         r["alreadyGranted"] == true
     };
-    e.given(line, "hour", &t, &files).await;
+    let hour = e.given(line, "hour", &t, &files).await;
+    e.asked_at(&hour, "web").await;
     for v in ["on", "shadow", "off"] {
         assert_eq!(already(v, "web").await, v != "on", "{v}");
     }
@@ -808,7 +812,7 @@ async fn a_turn_line_opens_only_where_it_was_asked() {
     e.confirm().await;
     let t = e.turn(true).await;
     let mandate = e.mandate(&t).await;
-    for (path, api) in [("web", false), ("", true)] {
+    for (path, opens) in [("web", Some("web")), ("", None)] {
         let req = one(
             &e.pool,
             "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, status, repo, repo_path) \
@@ -826,10 +830,13 @@ async fn a_turn_line_opens_only_where_it_was_asked() {
         )
         .await;
         let ask = |p| e.ask(&t, "make test", json!({}), p);
-        assert_eq!(ask(Some("web")).await, open("turn", &id));
-        for p in [Some("api"), None] {
+        for p in [Some("web"), Some("api"), None] {
             let v = ask(p).await;
-            assert_eq!(v["state"] == "open", api, "{path} {p:?}: {v}");
+            if p == opens {
+                assert_eq!(v, open("turn", &id), "{path} {p:?}");
+            } else {
+                assert_eq!(why(&v), "no_approval", "{path} {p:?}");
+            }
         }
         sqlx::query("delete from mandate_line where id = $1::uuid")
             .bind(&id)
@@ -837,4 +844,67 @@ async fn a_turn_line_opens_only_where_it_was_asked() {
             .await
             .unwrap();
     }
+}
+
+/// 어느 폴더에서나 같은 일을 하는 규칙의 이번 턴 줄은 위치를 적지 않으므로 위치를 알아도 열린다.
+#[tokio::test]
+async fn a_turn_line_that_needs_no_folder_opens_anywhere() {
+    let Some(e) = bare().await else { return };
+    e.confirm().await;
+    let t = e.turn(true).await;
+    let mandate = e.mandate(&t).await;
+    let limits = json!({ "turnCause": t.cause, "until": "2999-01-01T00:00:00.000Z" });
+    let id = one(
+        &e.pool,
+        "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
+         values ($1::uuid, 'tool', 'Bash(git log:*)', $2::jsonb, $3::uuid, 'button') returning id::text",
+        &[&mandate, &limits.to_string(), &e.owner],
+    )
+    .await;
+    for p in [Some("web"), None] {
+        let v = e.ask(&t, "git log --oneline", json!({}), p).await;
+        assert_eq!(v, open("turn", &id), "{p:?}");
+    }
+}
+
+/// 위치 칸을 확인하기 전에는 승인을 쓰지 않고, 기다리는 카드도 가리키지 않고, 새 카드도 세우지 않는다.
+#[tokio::test]
+async fn nothing_is_used_or_asked_before_the_place_columns_are_confirmed() {
+    let Some(e) = env(false).await else { return };
+    let t = e.turn(true).await;
+    let files = json!([{ "path": "/k/config", "sha256": sha('a') }]);
+    let count = "select count(*)::text from permission_request where agent_id = $1::uuid and status = 'pending'";
+    let g = e.given(KUBE, "once", &t, &files).await;
+    e.asked_at(&g, "web").await;
+    for p in [Some("web"), Some("api"), None] {
+        assert!(!e.old_match(&t, KUBE, &files, p).await, "{p:?}");
+        let r = e.request(&t, KUBE, &files, p).await;
+        assert_eq!(r["error"]["code"], "not_ready", "{r}");
+    }
+    assert_eq!(e.uses(&g).await, 0);
+    assert_eq!(one(&e.pool, count, &[&e.agent]).await, "0");
+    // 꺼져 있으면 확인과 상관없이 전과 같다.
+    e.switch("off").await;
+    assert!(e.old_match(&t, KUBE, &files, Some("api")).await);
+    e.switch("on").await;
+    e.confirm().await;
+    let r = e.request(&t, KUBE, &files, Some("web")).await;
+    assert!(r["requestId"].is_string(), "{r}");
+}
+
+/// 파일이 달라져 다시 청해도 다른 위치에서 기다리는 카드는 닫지 않는다.
+#[tokio::test]
+async fn a_changed_file_replaces_only_the_card_of_the_same_folder() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let file = |c| json!([{ "path": "/k/config", "sha256": sha(c) }]);
+    let id = |v: &Value| v["requestId"].as_str().expect("card").to_owned();
+    let status = "select status::text from permission_request where id = $1::uuid";
+    let web = id(&e.request(&t, KUBE, &file('a'), Some("web")).await);
+    let api = id(&e.request(&t, KUBE, &file('b'), Some("api")).await);
+    assert_eq!(one(&e.pool, status, &[&web]).await, "pending");
+    let next = id(&e.request(&t, KUBE, &file('c'), Some("web")).await);
+    assert_ne!(next, web);
+    assert_eq!(one(&e.pool, status, &[&web]).await, "superseded");
+    assert_eq!(one(&e.pool, status, &[&api]).await, "pending");
 }

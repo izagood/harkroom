@@ -8597,27 +8597,24 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     harkroom_server::core::switches::reload(&x.pool)
         .await
         .unwrap();
-    // 켰는데 아직 확인하지 못했다 — 위치에 묶는 명령만 7일이 없다.
+    // 켰는데 아직 확인하지 못했다 — 위치를 적어야 하는 카드는 세우지 않는다.
     assert!(!grant_place::ready());
-    for (what, place, week) in [
-        ("make a", None, false),
-        ("make b", root.as_ref(), false),
-        ("make -C x c", None, false),
-        ("git log", root.as_ref(), true),
+    let n = x.count(requests).await;
+    for (kind, what, place) in [
+        ("command", "make a", None),
+        ("command", "make b", root.as_ref()),
+        ("command", "make -C x c", None),
+        ("command", "git log", root.as_ref()),
+        ("tool", "Bash(make k)", root.as_ref()),
     ] {
-        ask(&head, "command", what, place).await;
-        let (card, repo, path) = last().await;
-        let m = x.meta(&card).await;
-        assert_eq!(has_week(&m), week, "{what}: {m}");
-        assert!(options(&m).starts_with(&["approve_once", "approve_turn"]));
-        assert_eq!(m["permissionRequest"].get("place"), None, "{what}");
-        assert_eq!((repo, path), (None, None), "{what}");
+        let out = ask(&head, kind, what, place).await;
+        assert!(out.contains("not_ready"), "{what}: {out}");
     }
-    ask(&head, "tool", "Bash(make k)", root.as_ref()).await;
+    assert_eq!(x.count(requests).await, n);
+    // 어디서나 같은 도구 규칙은 그대로다.
+    ask(&head, "tool", "Bash(git diff)", root.as_ref()).await;
     let (card, _, _) = last().await;
-    let m = x.meta(&card).await;
-    assert_eq!(options(&m), ["approve_turn", "deny"]);
-    assert_eq!(m["permissionRequest"]["noWeek"], "place_unknown");
+    assert_eq!(options(&x.meta(&card).await), plain);
 
     assert!(
         grant_place::prepare(&x.pool, &x.pool)
@@ -8740,8 +8737,8 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
     assert_eq!(x.count(requests).await, n);
 }
 
-/// 위치 칸의 권한이 없는 역할로 도는 서버: 켜면 위치에 묶는 명령에도 1회 카드가 서고 승인되며 7일만 빠진다. 권한이 생기면 다시 띄우지 않아도
-/// 7일이 위치와 함께 선다.
+/// 위치 칸의 권한이 없는 역할로 도는 서버: 켜면 명령 카드를 세우지 않고 나중에 다시 부르라고 답한다. 권한이 생기면 다시 띄우지 않아도 카드가
+/// 서고 7일이 위치와 함께 선다.
 #[tokio::test]
 async fn place_checks_go_on_until_they_pass() {
     use harkroom_server::core::decide_approve::{ApproveArgs, ApproveOutcome, decide_approve};
@@ -8800,9 +8797,9 @@ async fn place_checks_go_on_until_they_pass() {
 
     let root = Place::new("acme/app", ".");
     let (head, _, _) = x.started(&x.a, None).await;
-    let ask = async |command: &str| -> (Value, String) {
+    let call = async |command: &str| -> String {
         let args = json!({ "channelId": x.ch, "threadRootId": head, "kind": "command", "reason": "r", "command": command });
-        let out = accept(
+        accept(
             &narrow,
             Some(&st),
             &x.bot,
@@ -8812,7 +8809,10 @@ async fn place_checks_go_on_until_they_pass() {
             root.as_ref(),
         )
         .await
-        .expect("no answer");
+        .expect("no answer")
+    };
+    let ask = async |command: &str| -> (Value, String) {
+        let out = call(command).await;
         let (card, req): (String, String) = sqlx::query_as(
             "select card_message_id::text, id::text from permission_request order by created_at desc limit 1",
         )
@@ -8836,23 +8836,12 @@ async fn place_checks_go_on_until_they_pass() {
         };
         decide_approve(&narrow, args).await.unwrap()
     };
-    let short = ["approve_once", "approve_turn", "deny"];
     let week = "approve_exact_7d";
-    let (m, req) = ask("make a").await;
-    assert_eq!(options(&m), short);
-    assert_eq!(m["permissionRequest"].get("place"), None);
-    // 다시 청하면 그 카드를 가리킨다.
-    assert_eq!(ask("make a").await.1, req);
-    let out = press(&req, week).await;
-    assert!(!matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
-    assert_eq!(x.count("select count(*) from account_grant").await, 0);
-    let out = press(&req, "approve_once").await;
-    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
-    // 어디서나 같은 명령의 7일은 그대로다.
-    let (m, req) = ask("git status").await;
-    assert!(options(&m).contains(&week), "{m}");
-    let out = press(&req, week).await;
-    assert!(matches!(out, ApproveOutcome::Granted { .. }), "{out:?}");
+    for command in ["make a", "git status"] {
+        let out = call(command).await;
+        assert!(out.contains("not_ready"), "{command}: {out}");
+    }
+    assert_eq!(x.count("select count(*) from permission_request").await, 0);
 
     run(format!(
         "grant select (repo, repo_path), update (repo, repo_path) on permission_request to {role}"
@@ -10510,6 +10499,12 @@ async fn approvals_wait_for_the_principal_and_stage_checks() {
     assert!(y.granted(&x.bot, &head).await && y.granted(&x.bot, &cause).await);
     assert!(watches(&head, &head, 1).await);
 
+    assert!(
+        harkroom_server::core::grant_place::prepare(&x.pool, &x.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     x.set("HARKROOM_JUDGE", "on").await;
     x.set("HARKROOM_GRANT_PRINCIPAL", "on").await;
     x.set("HARKROOM_DECIDE_STAGE", "on").await;
