@@ -701,7 +701,10 @@ jobs:
 
   # ## Linux 데스크톱 앱 (Ubuntu 24.04 x86_64) — AppImage·deb 와 AppImage 의 updater 서명
   #
-  # **macOS 길에 걸리지 않는다.** 이 잡이 실패해도 `finalize` 는 `.dmg` 를 그대로 공개하고,
+  # 잡 셋이다 — 굽기·묶기(`linux-desktop`) → 서명(`linux-desktop-sign`) → 올리기(`linux-desktop-publish`).
+  # 서명 키는 서명 잡의 서명 단계 하나만 받고, 릴리즈 쓰기 권한은 올리는 잡만 가진다. **합치지 마라.**
+  #
+  # **macOS 길에 걸리지 않는다.** 셋 중 하나가 실패해도 `finalize` 는 `.dmg` 를 그대로 공개하고,
   # `latest.json` 에서 `linux-x86_64` 항목만 빠진다(이미 깔린 Linux 앱은 이 판을 못 볼 뿐 고장 나지 않는다).
   # 런은 빨갛게 남는다.
   #
@@ -718,6 +721,8 @@ jobs:
     name: Linux 데스크톱 앱을 만든다 (x86_64)
     needs: prepare
     if: needs.prepare.outputs.tag != ''
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -725,6 +730,7 @@ jobs:
         with:
           # `build` 와 같은 이유로 태그를 받는다.
           ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
 
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6
         with:
@@ -768,18 +774,15 @@ jobs:
       - name: 묶기 도구를 정해 둔 판으로 받아 둔다
         run: packages/desktop/scripts/linux-bundle-tools.sh
 
-      # `createUpdaterArtifacts: true`(tauri.conf.json) 라 번들러가 AppImage 를 만든 자리에서 바로 서명한다 —
-      # 개인키가 없으면 여기서 죽는다(`build` 의 「앱을 빌드한다」 주석과 같은 사정).
+      # `--no-sign`: `createUpdaterArtifacts: true`(tauri.conf.json) 라 번들러가 그 자리에서 서명하려 든다.
+      # 이 잡에는 키가 없다 — 서명은 `linux-desktop-sign` 이 한다.
       - name: deb·AppImage 로 묶는다
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: >
           packages/desktop/scripts/linux-bundle.sh
-          packages/desktop/src-tauri/target/release/harkroom-desktop
-          pnpm --filter @harkroom/desktop tauri bundle
+          packages/desktop/src-tauri/target/release/bundle
+          pnpm --filter @harkroom/desktop tauri bundle --no-sign
 
-      - name: 산출물을 찾고 판·서명을 확인한다
+      - name: 산출물을 찾고 판을 확인한다
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
@@ -788,7 +791,7 @@ jobs:
           b=packages/desktop/src-tauri/target/release/bundle
           appimage="$b/appimage/Harkroom_${VERSION}_amd64.AppImage"
           deb="$b/deb/Harkroom_${VERSION}_amd64.deb"
-          for f in "$appimage" "$deb" "$appimage.sig"; do
+          for f in "$appimage" "$deb"; do
             if [ ! -s "$f" ]; then
               echo "::error::산출물이 없다: $f"
               find "$b" -maxdepth 2 -type f
@@ -806,7 +809,7 @@ jobs:
             echo "BUNDLE_DIR=$b"
           } >> "$GITHUB_ENV"
 
-      # PR 의 `linux-desktop-build` 와 같은 확인을 서명된 산출물에 한 번 더 한다 — deb 을 푼 실행 파일 기동,
+      # PR 의 `linux-desktop-build` 와 같은 확인을 이 판의 산출물에 한 번 더 한다 — deb 을 푼 실행 파일 기동,
       # 빈 24.04 컨테이너에 deb 설치·AppImage 기동(스크립트 머리 주석).
       - name: 앱을 띄워 기동을 확인한다
         run: |
@@ -820,18 +823,112 @@ jobs:
           "$BUNDLE_DIR"
           packages/desktop/scripts/launch-smoke.sh
 
+      - name: 서명·올리기 잡에 넘길 두 파일을 모은다
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$APPIMAGE" "$DEB" "$RUNNER_TEMP/out/"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-bundle
+          path: ${{ runner.temp }}/out/
+          compression-level: 0 # 둘 다 이미 압축된 파일이다
+          if-no-files-found: error
+          retention-days: 3
+
+  # AppImage 에 updater 서명을 만든다.
+  #
+  # **서명 키(`TAURI_SIGNING_PRIVATE_KEY`)는 이 잡의 서명 단계 하나만 받는다.** 이 잡은 굽지도 묶지도 않고 릴리즈에
+  # 쓰지도 못한다. 키를 보는 코드는 `pnpm-lock.yaml` 의 sha512 로 확인한 Tauri CLI 뿐이다 — `pnpm install` 이나 다른
+  # 도구를 이 잡에 더하지 마라.
+  linux-desktop-sign:
+    name: Linux 데스크톱 앱에 updater 서명을 한다
+    needs: [prepare, linux-desktop]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: | # 루트의 파일(`pnpm-lock.yaml`)은 늘 함께 온다
+            packages/desktop/scripts
+            packages/desktop/src-tauri
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-desktop-bundle
+          path: ${{ runner.temp }}/out
+
+      - name: 서명 도구를 받는다
+        run: packages/desktop/scripts/updater-signer.sh "$RUNNER_TEMP/signer"
+
+      - name: AppImage 에 서명한다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >
+          node "$RUNNER_TEMP/signer/node_modules/@tauri-apps/cli/tauri.js" signer sign
+          "$RUNNER_TEMP/out/Harkroom_${TAG#v}_amd64.AppImage"
+
+      # 키 없이, 앱에 박힌 공개키만으로 다시 본다(`tauri.conf.json` 의 `plugins.updater.pubkey`).
+      - name: 공개키로 서명을 검증한다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: node packages/desktop/scripts/verify-updater-sig.mjs "$RUNNER_TEMP/out/Harkroom_${TAG#v}_amd64.AppImage"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux-desktop-sig
+          path: ${{ runner.temp }}/out/*.sig
+          if-no-files-found: error
+          retention-days: 3
+
+  # 릴리즈 쓰기 권한은 이 잡만 가진다. 서명 키는 받지 않는다. `finalize` 와 `linux-operator-publish` 는 이 잡의 결과로
+  # 「이 판에 Linux 앱이 있는가」를 가른다 — 앞의 두 잡이 실패하면 이 잡은 건너뛰어져 `success` 가 아니다.
+  linux-desktop-publish:
+    name: Linux 데스크톱 앱을 릴리즈에 올린다
+    needs: [prepare, linux-desktop, linux-desktop-sign]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: |
+            packages/desktop/scripts
+            packages/desktop/src-tauri
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-desktop-*
+          path: ${{ runner.temp }}/out
+          merge-multiple: true
+
       - name: draft 릴리즈에 올린다
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+          APPIMAGE="$RUNNER_TEMP/out/Harkroom_${TAG#v}_amd64.AppImage"
+          DEB="$RUNNER_TEMP/out/Harkroom_${TAG#v}_amd64.deb"
+          # 올릴 바로 그 파일과 서명이 짝인지 올리기 직전에 한 번 더 본다.
+          node packages/desktop/scripts/verify-updater-sig.mjs "$APPIMAGE"
           # 버전 없는 이름의 사본도 올린다 — 소개 페이지 받기 버튼이 `releases/latest/download/` 고정 주소로
           # 걸 자리다(`build` 의 `Harkroom_aarch64.dmg` 와 같은 이유). 업데이터 서명은 버전 든 AppImage 에만 둔다.
           appimage_latest="$RUNNER_TEMP/Harkroom_amd64.AppImage"
           deb_latest="$RUNNER_TEMP/Harkroom_amd64.deb"
           cp "$APPIMAGE" "$appimage_latest"
           cp "$DEB" "$deb_latest"
-          gh release upload "${{ needs.prepare.outputs.tag }}" \
+          gh release upload "$TAG" \
             "$APPIMAGE" "$APPIMAGE.sig" "$DEB" "$appimage_latest" "$deb_latest" \
             --repo "$GITHUB_REPOSITORY" --clobber
           # 올린 바로 그 네 파일의 체크섬을 남긴다 — `linux-operator-publish` 가 릴리즈의 `SHA256SUMS` 한 장에
@@ -975,7 +1072,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: ops
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: linux-operator-*
           path: ${{ runner.temp }}/out
@@ -1029,11 +1126,11 @@ jobs:
   # 서명 잡이 실패해도 묶음은 올린다(`if`) — 그때는 낱 바이너리·목록·서명만 빠진다.
   #
   # Linux 데스크톱 앱(AppImage·deb)의 체크섬도 같은 `SHA256SUMS` 에 붙인다. 한 장을 두 잡이 따로 올리면
-  # 늦게 올린 쪽이 앞 것을 덮으므로, 이 잡이 `linux-desktop` 을 기다려 합친다. 결과에는 묶이지 않는다 —
-  # `linux-desktop` 이 실패하면 오퍼레이터 두 줄만 올린다(그 판에는 Linux 앱 자산도 없다).
+  # 늦게 올린 쪽이 앞 것을 덮으므로, 이 잡이 `linux-desktop-publish` 를 기다려 합친다. 결과에는 묶이지 않는다 —
+  # `linux-desktop-publish` 가 실패하면 오퍼레이터 두 줄만 올린다(그 판에는 Linux 앱 자산도 없다).
   linux-operator-publish:
     name: Linux 오퍼레이터 묶음을 릴리즈에 올린다
-    needs: [prepare, linux-operator, linux-operator-manifest, linux-desktop]
+    needs: [prepare, linux-operator, linux-operator-manifest, linux-desktop-publish]
     if: ${{ !cancelled() && needs.linux-operator.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1045,21 +1142,21 @@ jobs:
           persist-credentials: false
           sparse-checkout: ops
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: linux-operator-*
           path: ${{ runner.temp }}/out
           merge-multiple: true
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.linux-operator-manifest.result == 'success'
         with:
           name: operator-manifest
           path: ${{ runner.temp }}/out
 
       # 받는 자리를 `out` 밖에 둔다 — 아래 `install.sh --from-dir` 가 `out` 을 통째로 본다.
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        if: needs.linux-desktop.result == 'success'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.linux-desktop-publish.result == 'success'
         with:
           name: linux-desktop-sums
           path: ${{ runner.temp }}/desktop-sums
@@ -1068,7 +1165,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          DESKTOP_RESULT: ${{ needs.linux-desktop.result }}
+          DESKTOP_RESULT: ${{ needs.linux-desktop-publish.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -1077,7 +1174,7 @@ jobs:
           rm -f ./*.tar.gz.sha256
           sha256sum -c SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 2 || { echo "::error::묶음이 두 개가 아니다"; cat SHA256SUMS; exit 1; }
-          # 데스크톱 앱 네 줄을 붙인다. 파일은 여기 없으니(`linux-desktop` 이 이미 올렸다) 이름만 확인한다 —
+          # 데스크톱 앱 네 줄을 붙인다. 파일은 여기 없으니(`linux-desktop-publish` 가 이미 올렸다) 이름만 확인한다 —
           # 판 든 AppImage·deb 과 버전 없는 사본 둘. 줄 모양이 다르면 올리지 않는다.
           if [ "$DESKTOP_RESULT" = "success" ]; then
             d="$RUNNER_TEMP/desktop-sums/linux-desktop.sha256"
@@ -1089,7 +1186,7 @@ jobs:
             test "$(wc -l < "$d")" -eq 4 || { echo "::error::데스크톱 체크섬이 네 줄이 아니다"; cat "$d"; exit 1; }
             cat "$d" >> SHA256SUMS
           else
-            echo "::warning::linux-desktop 결과가 $DESKTOP_RESULT — SHA256SUMS 에 데스크톱 앱 줄 없이 올린다"
+            echo "::warning::linux-desktop-publish 결과가 $DESKTOP_RESULT — SHA256SUMS 에 데스크톱 앱 줄 없이 올린다"
           fi
           cat SHA256SUMS
           # 올릴 바로 그 묶음을, 올릴 바로 그 스크립트로 한 번 깔아 본다(네트워크 없이, 임시 HOME 에).
@@ -1124,10 +1221,10 @@ jobs:
 
   finalize:
     name: 산출물을 검증하고 공개한다
-    # `linux-desktop` 을 기다리되 **그 결과에 묶이지 않는다** — macOS `build` 가 초록이면 공개한다.
+    # `linux-desktop-publish` 를 기다리되 **그 결과에 묶이지 않는다** — macOS `build` 가 초록이면 공개한다.
     # Linux 가 실패하면 `latest.json` 에서 `linux-x86_64` 만 빠지고 Linux 자산은 검증 목록에 넣지 않는다.
-    # `!cancelled()` 가 없으면 `linux-desktop` 실패가 이 잡을 건너뛰게 만든다(암묵 `success()`).
-    needs: [prepare, build, linux-desktop]
+    # `!cancelled()` 가 없으면 `linux-desktop-publish` 실패가 이 잡을 건너뛰게 만든다(암묵 `success()`).
+    needs: [prepare, build, linux-desktop-publish]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -1135,7 +1232,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          LINUX_RESULT: ${{ needs.linux-desktop.result }}
+          LINUX_RESULT: ${{ needs.linux-desktop-publish.result }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
@@ -1182,7 +1279,7 @@ jobs:
           platforms=$(jq -n --arg sig "$signature" --arg url "$notes_url" \
             '{"darwin-aarch64": {signature: $sig, url: $url}}')
 
-          # ### `linux-x86_64` — AppImage 만(자동 갱신). `linux-desktop` 이 초록일 때만 붙인다.
+          # ### `linux-x86_64` — AppImage 만(자동 갱신). `linux-desktop-publish` 가 초록일 때만 붙인다.
           #
           # 업데이터는 `{os}-{arch}-{installer}` → `{os}-{arch}` 순으로 찾는다(tauri-plugin-updater
           # `get_urls`). `linux-x86_64-appimage`·`-deb` 는 만들지 않는다 — AppImage 는 `linux-x86_64` 로
@@ -1193,7 +1290,7 @@ jobs:
             linux_sig_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
               --jq ".assets[] | select(.name == \"$linux_appimage.sig\") | .id")
             if [ -z "$linux_sig_id" ]; then
-              echo "::error::linux-desktop 은 초록인데 AppImage 서명이 없다: $linux_appimage.sig"
+              echo "::error::linux-desktop-publish 는 초록인데 AppImage 서명이 없다: $linux_appimage.sig"
               exit 1
             fi
             linux_sig=$(gh api -H "Accept: application/octet-stream" \
@@ -1203,7 +1300,7 @@ jobs:
               '. + {"linux-x86_64": {signature: $sig, url: $url}}' <<< "$platforms")
             linux_ok=true
           else
-            echo "::warning::linux-desktop 결과가 $LINUX_RESULT — 이 판은 Linux 앱 없이 공개한다(latest.json 에 linux-x86_64 없음)"
+            echo "::warning::linux-desktop-publish 결과가 $LINUX_RESULT — 이 판은 Linux 앱 없이 공개한다(latest.json 에 linux-x86_64 없음)"
           fi
 
           jq -n --arg v "$version" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -1235,7 +1332,7 @@ jobs:
             "$tarball.sig"
             "latest.json"
           )
-          # Linux 는 `linux-desktop` 이 초록일 때만 요구한다(위 `finalize` 머리 주석).
+          # Linux 는 `linux-desktop-publish` 가 초록일 때만 요구한다(위 `finalize` 머리 주석).
           if [ "$linux_ok" = true ]; then
             expected+=(
               "$linux_appimage"

@@ -182,18 +182,18 @@ describe('릴리즈 워크플로(release.yml)', () => {
   /**
    * ## Linux 데스크톱(AppImage·deb)은 macOS 공개를 막지 않는다
    *
-   * `linux-desktop` 이 실패해도 `.dmg` 는 나가야 한다. `finalize` 가 그 잡을 `needs` 에 두면서
+   * Linux 잡이 실패해도 `.dmg` 는 나가야 한다. `finalize` 가 `linux-desktop-publish` 를 `needs` 에 두면서
    * `if:` 를 빼면 암묵 `success()` 가 되어 Linux 실패 하나로 macOS 릴리즈까지 서 버린다.
    * 거꾸로 `latest.json` 의 `linux-x86_64` 는 그 잡이 초록일 때만 붙어야 한다 — 없는 AppImage 를
    * 가리키면 이미 깔린 Linux 앱이 받다 실패한다.
    *
    * **되돌려 RED**: `if:` 를 지우거나, `linux-x86_64` 를 결과와 상관없이 붙이면 빨개진다.
    */
-  it('linux-desktop 은 finalize 를 막지 않고, 초록일 때만 linux-x86_64 를 싣는다', () => {
+  it('linux-desktop-publish 는 finalize 를 막지 않고, 초록일 때만 linux-x86_64 를 싣는다', () => {
     const fin = workflow.slice(workflow.indexOf('\n  finalize:'), workflow.indexOf('\n  cleanup:'));
-    expect(fin).toMatch(/needs: \[prepare, build, linux-desktop\]/);
+    expect(fin).toMatch(/needs: \[prepare, build, linux-desktop-publish\]/);
     expect(fin).toContain("if: ${{ !cancelled() && needs.build.result == 'success' }}");
-    expect(fin).toContain('LINUX_RESULT: ${{ needs.linux-desktop.result }}');
+    expect(fin).toContain('LINUX_RESULT: ${{ needs.linux-desktop-publish.result }}');
     const gate = fin.indexOf('if [ "$LINUX_RESULT" = "success" ]; then');
     const key = fin.indexOf('"linux-x86_64": {signature: $sig, url: $url}');
     expect(gate, 'linux-x86_64 를 결과로 가르는 자리가 없다').toBeGreaterThan(-1);
@@ -203,13 +203,37 @@ describe('릴리즈 워크플로(release.yml)', () => {
     expect(fin).toContain('{"darwin-aarch64": {signature: $sig, url: $url}}');
   });
 
-  it('linux-desktop 은 AppImage 서명까지 확인하고 올린다', () => {
-    const job = workflow.slice(workflow.indexOf('\n  linux-desktop:'), workflow.indexOf('\n  linux-operator:'));
-    expect(job, 'linux-desktop 잡이 없다').not.toBe('');
-    expect(job).toContain('runs-on: ubuntu-24.04');
-    expect(job).toContain('TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}');
-    expect(job).toContain('"$appimage.sig"');
-    expect(job).toMatch(/gh release upload[\s\S]*"\$APPIMAGE\.sig"[\s\S]*--repo "\$GITHUB_REPOSITORY"/);
+  /**
+   * ## 묶는 잡·서명하는 잡·올리는 잡은 서로의 권한을 갖지 않는다
+   *
+   * **되돌려 RED**: 묶는 잡에 비밀을 넘기거나, 서명 잡에 의존 설치나 쓰기 권한을 더하면 빨개진다.
+   */
+  it('Linux 앱은 키 없이 묶고, 따로 서명하고, 검증한 뒤 올린다', () => {
+    const job = (id: string, next: string) =>
+      workflow.slice(workflow.indexOf(`\n  ${id}:\n`), workflow.indexOf(`\n  ${next}:\n`)).replace(/^\s*#.*$/gm, '');
+    const bundle = job('linux-desktop', 'linux-desktop-sign');
+    const sign = job('linux-desktop-sign', 'linux-desktop-publish');
+    const publish = job('linux-desktop-publish', 'linux-operator');
+
+    expect(bundle).toContain('runs-on: ubuntu-24.04');
+    expect(bundle).toContain('tauri bundle --no-sign');
+    expect(bundle).not.toMatch(/secrets\.|github\.token|contents: write/);
+    expect(bundle).toMatch(/permissions:\n\s+contents: read/);
+    expect(bundle).toContain('persist-credentials: false');
+
+    // 키는 서명 단계 하나만 받는다. 그 앞에서 도는 것은 lock 으로 확인한 서명 도구를 받는 스크립트뿐이다.
+    expect(sign.match(/secrets\.\w+/g)).toEqual([
+      'secrets.TAURI_SIGNING_PRIVATE_KEY',
+      'secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
+    ]);
+    expect(sign).toMatch(/permissions:\n\s+contents: read/);
+    expect(sign).not.toMatch(/github\.token|contents: write|pnpm |npm |linux-bundle/);
+    expect(sign.indexOf('verify-updater-sig.mjs')).toBeGreaterThan(sign.indexOf('signer sign'));
+
+    expect(publish).not.toContain('secrets.');
+    expect(publish).toMatch(
+      /verify-updater-sig\.mjs "\$APPIMAGE"[\s\S]*gh release upload[\s\S]*"\$APPIMAGE\.sig"[\s\S]*--repo "\$GITHUB_REPOSITORY"/,
+    );
     // deb 은 수동 갱신이다 — updater 키를 따로 두지 않는다.
     expect(workflow).not.toContain('linux-x86_64-deb"');
   });
