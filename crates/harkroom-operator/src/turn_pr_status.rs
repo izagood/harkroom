@@ -213,6 +213,26 @@ impl TurnPrStatus {
         post: Post<'_>,
     ) -> Result<String, &'static str> {
         let body = json!({"leaseId": lease.lease_id, "token": lease.token, "repo": repo, "number": number});
+        Self::ask(body, post)
+    }
+
+    /// 같은 허락을 읽기의 이름(`read`)과 함께 묻는다. 목록처럼 번호가 없는 읽기도 있다.
+    pub(crate) fn ask_read(
+        lease: &TurnLease,
+        repo: &str,
+        number: Option<u64>,
+        read: &str,
+        post: Post<'_>,
+    ) -> Result<String, &'static str> {
+        let mut body =
+            json!({"leaseId": lease.lease_id, "token": lease.token, "repo": repo, "read": read});
+        if let Some(n) = number {
+            body["number"] = json!(n);
+        }
+        Self::ask(body, post)
+    }
+
+    fn ask(body: Value, post: Post<'_>) -> Result<String, &'static str> {
         let Ok((status, text)) = post(PR_STATUS_CHECKS_PATH, body.to_string()) else {
             return Err("unavailable");
         };
