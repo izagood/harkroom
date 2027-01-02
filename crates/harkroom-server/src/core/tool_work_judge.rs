@@ -117,6 +117,10 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
         ("mandate.delegator_account_id", "SELECT"),
         ("mandate.ended_at", "SELECT"),
         ("mandate.automation_id", "SELECT"),
+        ("automation.id", "SELECT"),
+        ("automation.deleted_at", "SELECT"),
+        ("automation.enabled", "SELECT"),
+        ("automation.approved_at", "SELECT"),
         ("secret_turn_lease.mandate_id", "SELECT"),
         ("permission_request", "SELECT"),
         ("mandate_line", "SELECT"),
@@ -524,7 +528,7 @@ const SAME_CHANNEL_SQL: &str =
 pub enum CardMandate {
     /// 판정이 꺼졌거나 턴에 일이 없다 — 임대의 위임장을 쓴다.
     Lease,
-    /// 턴의 일이 닿는 위임장. 비었으면 줄을 적어도 이 턴에 실리지 않으니 위임장 없는 카드를 세운다.
+    /// 턴의 일이 닿는, 지금 쓸 수 있는 위임장. 비었으면 줄을 적어도 이 턴에 실리지 않으니 위임장 없는 카드를 세운다.
     Work(Option<String>),
 }
 
@@ -558,7 +562,10 @@ pub async fn card_mandate(
         .bind(channel)
         .fetch_one(&mut *conn)
         .await?;
-    Ok(CardMandate::Work(here.then_some(m)))
+    // 오래 쉰 위임장에는 줄을 적지 못한다 — 줄을 쓰는 쪽과 같은 문장으로 본다.
+    let now = super::msg_post::now_ms();
+    let usable = here && super::mandate_line_match::still_valid(&mut conn, &m, now).await?;
+    Ok(CardMandate::Work(usable.then_some(m)))
 }
 
 #[cfg(test)]
