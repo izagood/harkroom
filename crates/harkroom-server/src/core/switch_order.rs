@@ -15,6 +15,8 @@ pub struct Row {
     pub needs: &'static [(&'static str, &'static [&'static str])],
     /// 받는 값 전부 — 약한 것부터. 예행 값은 전체 값보다 약할 수 없다.
     pub strength: &'static [&'static str],
+    /// 어느 쪽도 다른 쪽을 덮지 못하는 값 두 짝 — 서로 약한 것으로 본다.
+    pub apart: &'static [(&'static str, &'static str)],
     /// 읽는 자리가 모두 계정별로 읽는가. 아니면 예행을 걸 수 없다.
     pub canary: bool,
     /// 지금 값을 모를 때(한 번도 못 읽음·순서가 어긋남)의 값. 등급이 `CardOnly` 인 스위치는 반드시 적는다.
@@ -38,6 +40,7 @@ const fn row(
         key,
         needs,
         strength,
+        apart: &[],
         canary,
         when_unknown: None,
     }
@@ -50,12 +53,16 @@ pub const ROWS: &[Row] = &[
     // 밤 정리가 전체 값을 읽는다.
     row("HARKROOM_OWNER_MEMORY", PRINCIPAL, OFF_ON, false),
     row("HARKROOM_PRINCIPAL_READ", PRINCIPAL, OFF_ON, true),
-    row(
-        "HARKROOM_RELAY_OTHERS",
-        PRINCIPAL,
-        &["off", "on", "refuse"],
-        true,
-    ),
+    // `all` 은 `on` 의 가르기를 그대로 쓰므로 앞 조건도 같다. `refuse` 는 소유자 턴을, `all` 은 그 밖의 턴을 덜 좁힌다.
+    Row {
+        apart: &[("all", "refuse")],
+        ..row(
+            "HARKROOM_RELAY_OTHERS",
+            PRINCIPAL,
+            &["off", "on", "all", "refuse"],
+            true,
+        )
+    },
     row("HARKROOM_GRANT_PRINCIPAL", PRINCIPAL, OFF_ON, true),
     row(
         "HARKROOM_DECIDE_STAGE",
@@ -79,9 +86,11 @@ fn rank(r: &Row, value: &str) -> usize {
     r.strength.iter().position(|v| *v == value).unwrap_or(0)
 }
 
-/// `a` 가 `b` 보다 약한 값인가. 표에 없는 스위치는 견주지 않는다.
+/// `a` 가 `b` 보다 약한 값인가([`Row::apart`] 의 짝은 서로 약하다). 표에 없는 스위치는 견주지 않는다.
 pub fn weaker(key: &str, a: &str, b: &str) -> bool {
-    row_of(key).is_some_and(|r| rank(r, a) < rank(r, b))
+    row_of(key).is_some_and(|r| {
+        rank(r, a) < rank(r, b) || r.apart.iter().any(|p| *p == (a, b) || *p == (b, a))
+    })
 }
 
 /// 전체 값이 온 곳.
@@ -494,6 +503,35 @@ mod tests {
         assert_eq!(plan(&s, &canary(key, "a", 9)), Err(No::Weaker));
         let s = with(s, key, "a", 9);
         assert_eq!(s.for_account(find(key).unwrap(), "a").0, "refuse");
+    }
+
+    #[test]
+    fn relay_for_every_turn_can_be_tried_on_one_agent_but_not_mixed_with_refuse() {
+        let key = "HARKROOM_RELAY_OTHERS";
+        let sw = find(key).unwrap();
+        let try_all = Op::Canary {
+            key: key.into(),
+            value: "all".into(),
+            accounts: vec!["a".into()],
+            until: 9,
+        };
+        for from in ["off", "on"] {
+            let mut s = state(&[ASK, WAKE]);
+            s.all.insert(key, (from, Some(Source::Table)));
+            assert!(plan(&s, &try_all).is_ok(), "{from}");
+        }
+        assert_eq!(plan(&state(&[ASK]), &try_all), Err(No::NeedsEarlier));
+        for (all, one) in [("all", "refuse"), ("refuse", "all"), ("all", "on")] {
+            assert!(weaker(key, one, all), "{one} < {all}");
+            let mut s = state(&[ASK, WAKE]);
+            s.all.insert(key, (all, Some(Source::Table)));
+            let c = Canary {
+                value: one,
+                until: 9,
+            };
+            s.canary.insert((key, "a".into()), c);
+            assert_eq!(s.for_account(sw, "a").0, all);
+        }
     }
 
     #[test]

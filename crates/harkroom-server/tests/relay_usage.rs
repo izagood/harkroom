@@ -333,6 +333,48 @@ async fn only_turns_the_owner_did_not_ask_for_open_a_row() {
     assert_eq!(e.credential(&l, "t-fine").await.0, 200);
 }
 
+/// 모든 턴을 중계로 보내면(`all`) 소유자 턴의 키에도 중계 칸이 붙고 사용량 줄이 선다 — 그 줄을 못 만들면 키도 안 나간다.
+#[tokio::test]
+async fn with_every_turn_relayed_the_owners_turn_opens_a_row_too() {
+    let Some(e) = setup().await else { return };
+    run(
+        &e.pool,
+        "update switch_value set value = 'all' where key = 'HARKROOM_RELAY_OTHERS'",
+        &[],
+    )
+    .await;
+    switches::reload(&e.pool).await.unwrap();
+    let mine = e.lease("t-all", &e.owner).await;
+    let (s, b) = e.credential(&mine, "t-all").await;
+    assert_eq!((s, &b["kind"]), (200, &json!("key")), "{b}");
+    assert_eq!(b["relay"]["who"], json!(e.owner));
+    assert_eq!(e.rows(&mine).await, "0:0/0/0");
+    assert_eq!(e.report(&e.bot, &mine, [1, 10, 0]).await, true);
+
+    // 중계를 따르지 못하는 오퍼레이터에게는 소유자 턴의 키도 내주지 않는다.
+    let old = e.lease("t-old", &e.owner).await;
+    let (s, b) = e
+        .call(
+            &e.bot,
+            "/agent/exec-combo/credential",
+            json!({"leaseId": old, "token": "t-old"}),
+        )
+        .await;
+    assert_eq!(b["error"]["code"], "relay_unavailable", "{s} {b}");
+    assert_eq!(e.rows(&old).await, "");
+
+    run(
+        &e.pool,
+        "alter table model_relay_usage rename to model_relay_usage_gone",
+        &[],
+    )
+    .await;
+    let l = e.lease("t-broken", &e.owner).await;
+    let (s, b) = e.credential(&l, "t-broken").await;
+    assert_eq!(s, 500);
+    assert!(b.get("kind").is_none(), "{b}");
+}
+
 #[tokio::test]
 async fn reports_are_cumulative_and_only_for_what_was_handed_out() {
     let Some(e) = setup().await else { return };

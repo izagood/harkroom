@@ -414,7 +414,7 @@ async fn turn_leased(
         if asker == Asker::OthersNoKey {
             return Ok(Answer::KeyOwnerOnly);
         }
-        let others = asker == Asker::Others;
+        let relayed = asker == Asker::Relayed;
         let line = (base_url.as_str(), secret_id.as_str(), &env);
         let revealed = reveal_line(
             st,
@@ -447,7 +447,7 @@ async fn turn_leased(
                 let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
                     return Ok(Answer::Refused(xc::Denial::Unusable));
                 };
-                if others {
+                if relayed {
                     super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
                         .await?;
                 }
@@ -522,7 +522,7 @@ async fn turn_chosen(
     let root = lease.thread_root_id.clone();
     let channel = lease.channel_id.clone();
     let lease_id = lease.id.clone();
-    let others = asker == Asker::Others;
+    let relayed = asker == Asker::Relayed;
     let mut edited = false;
     loop {
         let (verdict, _, _) = choose_line(
@@ -586,7 +586,7 @@ async fn turn_chosen(
                 let Some(env) = env.open(st.keyring.as_ref(), &secret_id) else {
                     return Ok(Answer::Refused(xc::Denial::Unusable));
                 };
-                if others {
+                if relayed {
                     super::relay_usage::open(&st.write, &lease_id, &secret_id, &credential_id)
                         .await?;
                 }
@@ -822,7 +822,7 @@ pub async fn credential(State(st): State<Arc<AgentSecretRevealState>>, req: Requ
 }
 
 /// 자격 고르기가 꺼진 서버의 `POST /agent/exec-combo/credential`. 길이 없는 것과 같은 404 다 — 다만
-/// [`super::relay_others`] 가 켜진 에이전트의 턴이 소유자가 시킨 것이 아니면 503(`refuse` 면 403)이다(오퍼레이터는 404 만 로컬로 읽는다).
+/// [`super::relay_others`] 가 켜진 에이전트의 턴이 소유자가 시킨 것이 아니면 503(`refuse` 면 403)이고, `all` 이면 소유자가 시킨 턴도 503 이다(오퍼레이터는 404 만 로컬로 읽는다).
 pub async fn credential_off(
     State(st): State<Arc<AgentSecretRevealState>>,
     req: Request,
