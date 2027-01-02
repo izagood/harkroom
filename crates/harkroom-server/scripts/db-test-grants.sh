@@ -645,6 +645,7 @@ TESTS=(
   use_grant_revoke
   use_grant_write
   use_relation
+  may_ask
   skill_approve_db
   tx_begin_cancel
   read_gate
