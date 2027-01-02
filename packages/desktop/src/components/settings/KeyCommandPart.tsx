@@ -202,6 +202,8 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
             {auto ? (
               <div id={id('mode-note')} data-testid="key-command-auto-note" className="mt-1.5 break-keep rounded-row border-2 border-accent bg-accent-surface px-2.5 py-1.5 text-fg">
                 <b className="font-semibold"><span aria-hidden="true" className="text-accent">! </span>{t('execKey.command.autoRisk')}</b>
+                <p className="text-meta">{t('execKey.command.autoWho')}</p>
+                <p className="text-meta">{t('execKey.command.autoTools')}</p>
                 <p className="text-meta">{t('execKey.command.autoLimits')}</p>
               </div>
             ) : <p id={id('mode-note')} className="mt-1 break-keep text-meta text-fg-muted">{t(isolated ? 'execKey.command.isolatedNote' : 'execKey.command.openNote')}</p>}

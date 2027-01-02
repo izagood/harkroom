@@ -432,6 +432,9 @@ describe('claude 명령 고치기', () => {
     expect(chips('changed')).toContain('+ --permission-mode auto');
     expect(chips('gone')).toEqual(['--permission-mode dontAsk']);
     expect(screen.getByTestId('key-command-auto-note').textContent).toContain('이 키를 읽을 수 있게 된다');
+    for (const line of ['부를 수 있는 사람은 시켜서 키를 꺼낼 수 있다', '승인 목록 밖의 도구도 열린다']) {
+      expect(screen.getByTestId('key-command-auto-note').textContent).toContain(line);
+    }
     expect(form()).toContain('auto로 바꾸려면 키를 다시 넣는다');
     expect(save().disabled).toBe(true);
     type('새 키', VALUE);

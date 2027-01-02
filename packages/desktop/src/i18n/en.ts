@@ -3450,6 +3450,8 @@ export const en = {
   'execKey.command.isolatedNote': "Key isolation is on, so commands the agent runs can't read this key.",
   'execKey.command.openNote': "An environment variable turns key isolation off, so commands the agent runs can read this key.",
   'execKey.command.autoRisk': "Shell commands the agent runs will be able to read this key.",
+  'execKey.command.autoWho': "Anyone who can call this agent can have it reveal the key.",
+  'execKey.command.autoTools': "Tools outside the approved list open too.",
   'execKey.command.autoLimits': "Read-only turns still open in manual mode. From 2027-02-16, auto works properly only with Claude models and an address that supports it.",
   'execKey.command.args': "Extra arguments (optional)",
   'execKey.command.argsPlaceholder': "e.g. --fallback-model glm-4.5",

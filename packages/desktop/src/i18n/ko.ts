@@ -2520,6 +2520,8 @@ export const ko = {
   'execKey.command.isolatedNote': "키 격리를 켜 두어 에이전트의 명령이 이 키를 읽지 못한다.",
   'execKey.command.openNote': "환경변수에서 키 격리를 꺼 두어 에이전트의 명령이 이 키를 읽을 수 있다.",
   'execKey.command.autoRisk': "에이전트의 셸 명령이 이 키를 읽을 수 있게 된다.",
+  'execKey.command.autoWho': "이 에이전트를 부를 수 있는 사람은 시켜서 키를 꺼낼 수 있다.",
+  'execKey.command.autoTools': "승인 목록 밖의 도구도 열린다.",
   'execKey.command.autoLimits': "읽기 전용 턴은 계속 수동으로 열린다. 2027-02-16부터는 Claude 모델이고 이 주소가 지원해야 auto가 제대로 돈다.",
   'execKey.command.args': "추가 인자 (선택)",
   'execKey.command.argsPlaceholder': "예: --fallback-model glm-4.5",
