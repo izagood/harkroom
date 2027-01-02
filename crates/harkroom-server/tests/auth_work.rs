@@ -15900,7 +15900,7 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                 let bundle: String = sqlx::query_scalar(
                     "insert into message(channel_id, author_id, thread_root_id, body, kind, meta) values ($1::uuid, $2::uuid, $3::uuid, 'b', 'user', \
                        jsonb_build_object('kind', 'askBundle', 'askBundle', jsonb_build_object('items', \
-                         jsonb_build_array(jsonb_build_object('rootId', $4::text))))) returning id::text",
+                         jsonb_build_array(jsonb_build_object('rootId', $4::text, 'options', '[]'::jsonb))))) returning id::text",
                 )
                 .bind(&x.ch)
                 .bind(&x.bot.id)
@@ -16064,6 +16064,14 @@ async fn a_stop_or_someone_else_opens_nothing() {
                     .await;
                 x.end(&l).await;
                 x.cut(&call, &x.bot).await;
+                if ["cycle", "too_far"].contains(&case) {
+                    // 있을 수 없는 사슬을 짓느라 원인 칸 지킴이를 끈다 — 시험마다 제 DB 다.
+                    x.run(
+                        "alter table message disable trigger message_cause_insert_only",
+                        &[],
+                    )
+                    .await;
+                }
                 if case == "cycle" {
                     x.run(
                         "update message set cause_message_id = id where id = $1::uuid",

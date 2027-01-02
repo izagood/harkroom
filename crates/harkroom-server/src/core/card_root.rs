@@ -356,10 +356,14 @@ mod tests {
             [
                 "device_wait.rs 1",
                 "harness_pass.rs 1",
+                // 짓지 않고 「오늘」 목록의 줄에 종류만 적는다.
+                "inbox_today.rs 1",
                 "message_ask.rs 2",
                 "objective_stall.rs 1",
                 "owner_ask.rs 1",
+                "permission_card.rs 1",
                 "setting_card.rs 1",
+                "stuck_card.rs 1",
                 "switch_card.rs 1",
             ]
         );
