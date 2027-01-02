@@ -8639,7 +8639,7 @@ async fn a_seven_day_card_is_tied_to_the_measured_place() {
             "{what}"
         );
         assert_eq!(m["permissionRequest"]["approval"]["noWeek"], json!(why));
-        assert_eq!(repo, None, "{what}");
+        assert_eq!(repo.as_deref(), place.map(Place::repo), "{what}");
     }
     // 잰 위치가 있으면 7일이 서고, 같은 위치면 그 카드, 다른 위치면 새 카드다.
     ask(&head, "command", "make g", root.as_ref()).await;
