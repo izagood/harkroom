@@ -690,7 +690,54 @@ mod tests {
         s.trim_start().strip_prefix('"')?.split_once('"')
     }
 
-    /// 러너가 `rest(…)`·`forward(…)` 로 부르는 (메서드, 쿼리를 뗀 경로). 경로를 읽지 못한 호출이 있으면 조용히 빼지 않고 실패한다.
+    /// `at` 을 품은 함수의 머리부터 `at` 까지.
+    fn enclosing_fn(src: &str, at: usize) -> &str {
+        &src[src[..at].rfind(" fn ").expect("함수 안의 호출")..at]
+    }
+
+    /// `at` 에서 부르는 호출의 경로 인자가 가리키는 경로들(쿼리를 뗀 것). 경로를 인자로 받는 함수면 그 함수를 부르는 자리마다 하나다.
+    /// 읽지 못하면 조용히 빼지 않고 실패한다.
+    fn paths_of(src: &str, at: usize, arg: &str) -> Vec<String> {
+        let near: String = arg.chars().take(80).collect();
+        let arg = arg.trim_start();
+        let path = if let Some((p, _)) = quoted(arg) {
+            Some(p)
+        } else if let Some(f) = arg.strip_prefix("&format!(") {
+            quoted(f).map(|(p, _)| p)
+        } else {
+            let name: String = arg
+                .trim_start_matches('&')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let scope = enclosing_fn(src, at);
+            // 경로를 첫 인자로 받는 함수 — 부르는 자리에서 읽는다.
+            if let Some((head, _)) = scope.split_once(&format!("(&self, {name}: &str")) {
+                let call = format!(".{}(", head.trim_start_matches(" fn "));
+                let found: Vec<String> = src
+                    .match_indices(&call)
+                    .flat_map(|(i, _)| paths_of(src, i, &src[i + call.len()..]))
+                    .collect();
+                assert!(!found.is_empty(), "부르는 자리를 찾지 못했다: {call}");
+                return found;
+            }
+            // 상수, 또는 같은 함수에서 `format!` 으로 지은 변수.
+            src.split_once(&format!("const {name}: &str = "))
+                .and_then(|(_, v)| quoted(v))
+                .or_else(|| {
+                    scope
+                        .rsplit_once(&format!("let {name} = format!("))
+                        .and_then(|(_, v)| quoted(v))
+                })
+                .map(|(p, _)| p)
+        }
+        .unwrap_or_else(|| panic!("경로를 읽지 못했다: {near}"));
+        let bare = path.split(['?', '{']).next().unwrap_or("");
+        assert!(bare.starts_with('/'), "경로가 아니다: {near}");
+        vec![bare.to_string()]
+    }
+
+    /// 러너가 `rest(…)`·`forward(…)` 로 부르는 (메서드, 쿼리를 뗀 경로).
     fn runner_rest_calls(src: &str) -> std::collections::BTreeSet<(String, String)> {
         let mut found = std::collections::BTreeSet::new();
         for call in [".rest(", ".forward("] {
@@ -703,31 +750,10 @@ mod tests {
                 let near: String = args.chars().take(80).collect();
                 let (method, rest) =
                     quoted(args).unwrap_or_else(|| panic!("메서드를 읽지 못했다: {near}"));
-                let path_arg = rest.trim_start().trim_start_matches(',').trim_start();
-                let path = if let Some((p, _)) = quoted(path_arg) {
-                    Some(p)
-                } else if let Some(f) = path_arg.strip_prefix("&format!(") {
-                    quoted(f).map(|(p, _)| p)
-                } else {
-                    let name: String = path_arg
-                        .trim_start_matches('&')
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    // 상수, 또는 바로 앞에서 `format!` 으로 지은 변수.
-                    src.split_once(&format!("const {name}: &str = "))
-                        .and_then(|(_, v)| quoted(v))
-                        .or_else(|| {
-                            src[..at]
-                                .rsplit_once(&format!("let {name} = format!("))
-                                .and_then(|(_, v)| quoted(v))
-                        })
-                        .map(|(p, _)| p)
+                let arg = rest.trim_start().trim_start_matches(',');
+                for path in paths_of(src, at, arg) {
+                    found.insert((method.to_string(), path));
                 }
-                .unwrap_or_else(|| panic!("경로를 읽지 못했다: {near}"));
-                let bare = path.split(['?', '{']).next().unwrap_or("");
-                assert!(bare.starts_with('/'), "경로가 아니다: {near}");
-                found.insert((method.to_string(), bare.to_string()));
             }
         }
         found
