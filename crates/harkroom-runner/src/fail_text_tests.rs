@@ -59,16 +59,16 @@ fn quota_says_whose_subscription_hit_the_limit() {
         })
     };
     assert_eq!(
-        body("GPT(Codex)", None),
-        "(GPT(Codex) 구독의 사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"
+        body("ChatGPT", None),
+        "(ChatGPT 구독의 사용량 한도에 걸렸습니다 — 한도가 풀린 뒤 다시 불러 주세요)"
     );
     assert_eq!(
         body("Claude", Some("11pm")),
         "(Claude 구독의 사용량 한도에 걸렸습니다 — 11pm 에 풀립니다. 그 뒤에 다시 불러 주세요)"
     );
     assert_eq!(
-        quota_reason(Some("GPT(Codex)"), None),
-        "GPT(Codex) 구독의 한도가 풀리는 시각을 읽지 못했다"
+        quota_reason(Some("ChatGPT"), None),
+        "ChatGPT 구독의 한도가 풀리는 시각을 읽지 못했다"
     );
     assert_eq!(
         quota_reason(Some("Claude"), Some("11pm")),

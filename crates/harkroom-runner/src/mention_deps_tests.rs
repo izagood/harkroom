@@ -186,7 +186,7 @@ fn quota_fail_carries_wait_until() {
 fn quota_fail_names_the_subscription_only_when_known() {
     use crate::adapter::AgentHarness::{ClaudeCode, Codex, Opencode};
     for (harness, api_key, whose) in [
-        (Codex, false, "GPT(Codex) 구독의 "),
+        (Codex, false, "ChatGPT 구독의 "),
         (ClaudeCode, false, "Claude 구독의 "),
         (Codex, true, ""),
         (ClaudeCode, true, ""),

@@ -704,7 +704,7 @@ pub fn rotates_accounts(h: AgentHarness) -> bool {
 pub fn subscription_name(h: AgentHarness) -> Option<&'static str> {
     match h {
         AgentHarness::ClaudeCode => Some("Claude"),
-        AgentHarness::Codex => Some("GPT(Codex)"),
+        AgentHarness::Codex => Some("ChatGPT"),
         _ => None,
     }
 }
