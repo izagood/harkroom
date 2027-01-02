@@ -383,13 +383,29 @@ jobs:
       # 캐시 키는 `Cargo.lock` 해시 기반이고 `restore-keys` 가 없다 — 이유는 `ci.yml` 의
       # 같은 자리에 적혀 있다(다른 lock 으로 만든 target 을 끌어오면 검증한다고 주장하는
       # 의존과 실제로 링크된 것이 갈린다).
+      #
+      # 앱 자신의 버전은 키에서 뺀다 — 이 워크플로가 도는 때마다 그 줄이 올라, 통째로 세면 캐시가 늘 빗나가고 릴리즈마다
+      # 새로 저장된다. 그래서 여기서 되돌리는 target 은 **옛 판의 것**이다: 번들과 실행 파일은 바로 아래에서 비우고,
+      # 새로 만든 앱의 버전은 「앱의 버전을 확인한다」가 서명 전에 본다.
+      - name: Rust 캐시 키를 만든다
+        id: cargo-key
+        run: |
+          hash=$(node .github/scripts/cargo-lock-key.mjs packages/desktop/src-tauri/Cargo.lock)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             packages/desktop/src-tauri/target
-          key: release-cargo-${{ matrix.os }}-${{ matrix.triple }}-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock') }}
+          key: release-cargo-${{ matrix.os }}-${{ matrix.triple }}-${{ steps.cargo-key.outputs.hash }}
+
+      - name: 캐시에 든 옛 번들과 실행 파일을 비운다
+        run: |
+          rm -rf packages/desktop/src-tauri/target/${{ matrix.triple }}/release/bundle
+          rm -f packages/desktop/src-tauri/target/${{ matrix.triple }}/release/harkroom-desktop
 
       - run: pnpm install --frozen-lockfile
 
@@ -460,6 +476,20 @@ jobs:
           packages/desktop/scripts/check-link-sdk.sh
           packages/desktop/src-tauri/target/${{ matrix.triple }}/release/bundle/macos/Harkroom.app/Contents/MacOS/harkroom-desktop
           26
+
+      # 되돌린 캐시의 옛 판이 섞이지 않았는가 — Info.plist 와 실행 파일에 박힌 버전이 태그의 것이어야 한다.
+      - name: 앱의 버전을 확인한다
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          want="${TAG#v}"
+          app="packages/desktop/src-tauri/target/${{ matrix.triple }}/release/bundle/macos/Harkroom.app"
+          got=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          if [ "$got" != "$want" ]; then echo "::error::앱 버전이 $got 다 — $want 여야 한다"; exit 1; fi
+          if ! grep -aqF "$want" "$app/Contents/MacOS/harkroom-desktop"; then
+            echo "::error::실행 파일에 $want 가 없다"; exit 1; fi
+          echo "ok  버전 $want (Info.plist·실행 파일)"
 
       # ## 서명 — 이미 실물로 통과한 스크립트를 부른다
       #
@@ -743,7 +773,17 @@ jobs:
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
             libssl-dev libdbus-1-dev pkg-config patchelf file xvfb
 
-      # 캐시 키를 `build` 와 같은 꼴로 잡는다(restore-keys 없음 — `ci.yml` 같은 자리 주석).
+      # 캐시 키를 `build` 와 같은 꼴로 잡는다(앱 버전은 빼고, restore-keys 없음 — `build` 와 `ci.yml` 의 같은 자리 주석).
+      - name: Rust 캐시 키를 만든다
+        id: cargo-key
+        run: |
+          hash=$(node .github/scripts/cargo-lock-key.mjs \
+            packages/desktop/src-tauri/Cargo.lock \
+            crates/harkroom-operator/Cargo.lock \
+            crates/harkroom-runner/Cargo.lock)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -752,7 +792,12 @@ jobs:
             packages/desktop/src-tauri/target
             crates/harkroom-operator/target
             crates/harkroom-runner/target
-          key: release-cargo-linux-x86_64-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock', 'crates/harkroom-operator/Cargo.lock', 'crates/harkroom-runner/Cargo.lock') }}
+          key: release-cargo-linux-x86_64-${{ steps.cargo-key.outputs.hash }}
+
+      - name: 캐시에 든 옛 번들과 실행 파일을 비운다
+        run: |
+          rm -rf packages/desktop/src-tauri/target/release/bundle
+          rm -f packages/desktop/src-tauri/target/release/harkroom-desktop
 
       - run: pnpm install --frozen-lockfile
 
@@ -799,6 +844,11 @@ jobs:
           deb_version=$(dpkg-deb -f "$deb" Version)
           if [ "$deb_version" != "$VERSION" ]; then
             echo "::error::deb 판($deb_version)이 태그 판($VERSION)과 다르다"; exit 1
+          fi
+          # 이름과 컨트롤은 새 판이어도 안의 실행 파일이 되돌린 캐시의 옛 것일 수 있다 — 박힌 버전까지 본다.
+          rm -rf "$RUNNER_TEMP/deb-version" && dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-version"
+          if ! grep -aqF "$VERSION" "$RUNNER_TEMP/deb-version/usr/bin/harkroom-desktop"; then
+            echo "::error::실행 파일에 $VERSION 이 없다"; exit 1
           fi
           {
             echo "APPIMAGE=$appimage"

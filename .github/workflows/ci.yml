@@ -422,10 +422,16 @@ jobs:
       # 키에서 빼는 것은 **앱 자신의 버전 한 줄**뿐이다 — 릴리스가 머지마다 그 줄을 올려 의존이 그대로여도 키가
       # 바뀌었다. 무엇을 세는지는 `.github/scripts/cargo-lock-key.mjs` 머리에 있다. 산출물의 버전은 아래
       # 「번들 산출물을 검증한다」가 `tauri.conf.json` 과 대조한다.
+      #
+      # 오퍼레이터·러너의 target 도 넣는다 — 크레이트마다 target 이 따로라, 빼면 캐시가 맞아도 `build:sidecar` 가
+      # 둘의 외부 의존을 매번 처음부터 컴파일한다. 그래서 키도 세 lock 을 함께 센다(`linux-desktop-build` 와 같다).
       - name: Rust 캐시 키를 만든다
         id: cargo-key
         run: |
-          hash=$(node .github/scripts/cargo-lock-key.mjs packages/desktop/src-tauri/Cargo.lock)
+          hash=$(node .github/scripts/cargo-lock-key.mjs \
+            packages/desktop/src-tauri/Cargo.lock \
+            crates/harkroom-operator/Cargo.lock \
+            crates/harkroom-runner/Cargo.lock)
           [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::캐시 키 해시가 비었거나 이상하다: $hash"; exit 1; }
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
@@ -435,6 +441,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             packages/desktop/src-tauri/target
+            crates/harkroom-operator/target
+            crates/harkroom-runner/target
           key: macos-cargo-${{ steps.cargo-key.outputs.hash }}
 
       # 캐시한 target 에는 옛 판의 `.app` 이 들어 있다 — 아래 검증이 이번에 만든 것만 보게 비운다.

@@ -10,7 +10,7 @@
 // - `rustc -vV` 도 센다. 캐시는 키마다 한 번만 저장되므로, 러너의 rustc 가 올랐는데 키가 그대로면 매번 전부
 //   다시 컴파일하면서 새로 저장하지도 못한다. 전에는 릴리스마다 키가 바뀌어 드러나지 않던 일이다.
 // - 앱 버전이 든 실행 파일은 cargo 가 다시 만든다(패키지 버전이 그 크레이트의 지문에 든다). 버전이 이름에 박힌
-//   번들 파일은 아무도 지우지 않으므로 `ci.yml` 이 캐시를 되돌린 뒤 `target/release/bundle` 을 비운다.
+//   번들 파일은 아무도 지우지 않으므로 `ci.yml`·`release.yml` 이 캐시를 되돌린 뒤 `target/release/bundle` 을 비운다.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
