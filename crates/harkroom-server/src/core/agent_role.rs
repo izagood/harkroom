@@ -1,4 +1,5 @@
-//! 에이전트의 역할(`agent_role`, 342) — 사람이 맡긴 범위를 적고, 고치고, 거두고, 읽는다. **적기만 한다: 권한 판정은 이 표를 읽지 않는다.**
+//! 에이전트의 역할(`agent_role`, 342) — 사람이 맡긴 범위를 적고, 고치고, 거두고, 읽는다. 지금 도는 판정은 이 표를 읽지 않는다. 읽는 함수는
+//! [`super::may_ask`] 하나이고 아직 부르는 곳이 없다.
 //!
 //! - 맡기고 고치는 것은 그 에이전트의 **소유자**가 로그인한 앱에서만 한다(게스트 제외). 거두기는 관리자도 한다. 에이전트와 API 토큰은
 //!   이 길에 닿지 못하고, MCP 도구와 설정 변경 도구에는 역할 항목이 없다.
@@ -223,23 +224,36 @@ const AGENT_SQL: &str = "select c.owner_account_id::text, c.instructions from ac
 const GIVER_SQL: &str = "select exists (select 1 from account where id = $1::uuid and kind = 'human' \
        and role <> 'guest' and deleted_at is null and disabled_at is null)";
 
+/// 맡긴 역할이 멈춘 까닭 — `r`(agent_role)·`c`(그 에이전트의 agent_config)·`g`(맡긴 사람)를 읽는다. 멈추지 않았으면 null.
+/// 화면([`ROLE_SQL`])과 「시켜도 되는 사람」([`super::may_ask`])이 같은 글을 쓴다.
+macro_rules! role_stopped {
+    () => {
+        "case \
+            when g.id is null or g.deleted_at is not null or g.disabled_at is not null then 'granter_gone' \
+            when g.role = 'guest' then 'granter_guest' \
+            when c.owner_account_id is distinct from r.granted_by then 'owner_changed' \
+            when r.kind = 'team' and not exists (select 1 from handle_group h where h.id = r.group_id) then 'group_gone' \
+         end"
+    };
+}
+pub(crate) use role_stopped;
+
 /// 살아 있는 역할 하나. `stopped` 가 비지 않으면 멈춘 역할이다 — 닫히지는 않았다.
-const ROLE_SQL: &str = "select r.version, r.accept_from, jsonb_build_object( \
+const ROLE_SQL: &str = concat!(
+    "select r.version, r.accept_from, jsonb_build_object( \
          'version', r.version, 'grantedBy', r.granted_by, \
          'grantedAt', to_char(r.granted_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
          'kind', r.kind, 'groupId', r.group_id, 'duty', r.duty, 'channelIds', to_jsonb(r.channel_ids), \
          'repos', to_jsonb(r.repos), 'connectorIds', to_jsonb(r.connector_ids), 'starts', to_jsonb(r.starts), \
          'acceptFrom', r.accept_from, 'acceptAgentIds', to_jsonb(r.accept_agent_ids), \
          'instructionsChanged', r.instructions_md5 is distinct from md5(coalesce(c.instructions, '')), \
-         'stopped', case \
-            when g.id is null or g.deleted_at is not null or g.disabled_at is not null then 'granter_gone' \
-            when g.role = 'guest' then 'granter_guest' \
-            when c.owner_account_id is distinct from r.granted_by then 'owner_changed' \
-            when r.kind = 'team' and not exists (select 1 from handle_group h where h.id = r.group_id) then 'group_gone' \
-         end) \
+         'stopped', ",
+    role_stopped!(),
+    ") \
        from agent_role r left join agent_config c on c.account_id = r.agent_id \
        left join account g on g.id = r.granted_by \
-      where r.agent_id = $1::uuid and r.closed_at is null";
+      where r.agent_id = $1::uuid and r.closed_at is null"
+);
 
 /// 이 에이전트가 허락받은 API 연결. 이름은 그 연결을 볼 수 있는 사람(연결의 주인과 관리자 — 연결 목록과 같은 규칙)에게만 준다.
 const CONNECTORS_SQL: &str = "select x.id::text, x.name, x.owner_account_id = $2::uuid or $3 from api_connector x \
