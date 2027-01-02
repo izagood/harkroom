@@ -6,6 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use serde_json::{Value, json};
+
+use super::gate;
 use super::helper::Setup;
 pub use super::limits::wait_for_memory;
 use super::place::Place;
@@ -49,6 +52,17 @@ impl Host {
             place: Arc::new(place),
             known,
         })
+    }
+
+    /// 문지기로 네트워크를 연다. `may` 는 목적지마다 불리고, 답을 모르면 거짓이어야 한다.
+    pub fn with_net(
+        mut self,
+        may: impl Fn(Value) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, &'static str> {
+        self.plan = self.plan.with_net(Arc::new(gate::Turn::new(move |h| {
+            may(json!({ "name": h.name(), "port": h.port(), "seen": h.seen() }))
+        })));
+        Ok(self)
     }
 
     /// 이 기기에서 상자를 썼다고 적는다. 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
+use serde_json::Value;
+
 use super::keeper::Keeper;
 pub use super::limits::wait_for_memory;
 use super::run::{self, Plan};
@@ -66,6 +68,14 @@ impl Host {
             plan,
             keeper: Mutex::new(keeper),
         })
+    }
+
+    /// 맥에는 아직 문지기가 없다. 네트워크 없이 몰래 띄우지 않고 거절한다.
+    pub fn with_net(
+        self,
+        _may: impl Fn(Value) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, &'static str> {
+        Err("no_gate")
     }
 
     pub fn mark_used(&self) {}

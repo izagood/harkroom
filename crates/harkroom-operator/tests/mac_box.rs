@@ -195,3 +195,24 @@ fn a_bad_setup_is_refused_with_a_reason() {
         assert_eq!(text, format!("{}\n", json!({ "failed": why })));
     }
 }
+
+#[test]
+fn a_turn_that_wants_the_network_is_refused() {
+    let root = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("tn{}", std::process::id()));
+    let ws = root.join("home/ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let setup = json!({
+        "workspace": ws, "user": "", "home": root.join("home"), "socket": root.join("s"),
+        "readOnly": false, "tools": [], "env": [], "net": true,
+    });
+    let mut h = helper();
+    writeln!(h.stdin.take().unwrap(), "{setup}").unwrap();
+    let out = h.wait_with_output().unwrap();
+    let left = root.join("s").exists();
+    std::fs::remove_dir_all(&root).unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text, format!("{}\n", json!({ "failed": "no_gate" })));
+    assert!(!left);
+}
