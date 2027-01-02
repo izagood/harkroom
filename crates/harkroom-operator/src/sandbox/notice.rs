@@ -155,14 +155,51 @@ fn names_outside(line: &str, workspace: &Path) -> bool {
         })
 }
 
-/// 덧붙일 글. 적을 것이 없으면 `None`. `net` 은 이 상자에 문지기가 있었는가.
-pub(super) fn text(code: i32, refused: &Refusals, mut clues: Clues, net: bool) -> Option<String> {
+/// 명령 하나에 덧붙일 글과, 거기 적은 까닭들(겹치지 않는다).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Notice {
+    pub(super) text: String,
+    pub(super) whys: Vec<&'static str>,
+}
+
+/// 상자가 막은 것으로 세는 까닭. 나머지는 상자 탓이 아니거나(`no_such_host`·`unreachable`), 연결 수나 주소 꼴의 문제이거나, 상자 탓인지
+/// 모른다(`no_network`·`no_proxy_used`). 러너가 이 낱말을 스레드의 알림 줄로 바꾼다(`box_helper.rs` 의 `blocked_key`).
+const COUNTED: [&str; 6] = [
+    "not_opened",
+    "closed_host",
+    "outside_workspace",
+    "read_only",
+    "not_permitted",
+    "no_docker",
+];
+
+/// 한 턴에서 까닭마다 막힌 명령의 수. 명령의 출력은 명령이 지어낼 수 있으므로, 덧붙인 글을 다시 읽지 않고 이 값으로만 센다.
+#[derive(Debug, Default)]
+pub(super) struct Counts(HashMap<&'static str, usize>);
+
+impl Counts {
+    /// 명령 하나의 까닭을 더한다. 이번에 두 번째가 된 것을 돌려준다 — 까닭마다 한 번뿐이다.
+    pub(super) fn add(&mut self, whys: &[&'static str]) -> Vec<&'static str> {
+        whys.iter()
+            .copied()
+            .filter(|why| COUNTED.contains(why))
+            .filter(|why| {
+                let n = self.0.entry(why).or_default();
+                *n += 1;
+                *n == 2
+            })
+            .collect()
+    }
+}
+
+/// 적을 것이 없으면 `None`. `net` 은 이 상자에 문지기가 있었는가.
+pub(super) fn notice(code: i32, refused: &Refusals, mut clues: Clues, net: bool) -> Option<Notice> {
     clues.finish();
     let mut lines = Vec::new();
-    let mut told = Vec::new();
+    let mut whys = Vec::new();
     for r in &refused.all {
-        if !told.contains(&r.why) {
-            told.push(r.why);
+        if !whys.contains(&r.why) {
+            whys.push(r.why);
             lines.push(refusal_line(r.why, refused));
         }
     }
@@ -170,37 +207,44 @@ pub(super) fn text(code: i32, refused: &Refusals, mut clues: Clues, net: bool) -
         lines.push("잇지 않은 곳이 더 있습니다.".into());
     }
     if code != 0 {
-        let mut add = |seen: bool, line: &str| {
+        let mut add = |seen: bool, why: &'static str, line: &str| {
             if seen {
-                lines.push(line.into());
+                whys.push(why);
+                lines.push(format!("{line} ({why})"));
             }
         };
         add(
             clues.outside,
+            "outside_workspace",
             "샌드박스에는 작업 폴더와 정해 둔 도구만 보입니다. 그 밖의 파일은 기기에 있어도 「없다」고 나옵니다. 작업 폴더 안의 것으로 \
-             할 수 있는지 먼저 보세요 (outside_workspace)",
+             할 수 있는지 먼저 보세요",
         );
         add(
             clues.read_only,
+            "read_only",
             "작업 폴더 밖과, 작업 폴더의 지시문·에이전트 설정·git 설정(.git/config, hooks)에는 쓸 수 없습니다. 결과는 작업 폴더의 다른 \
-             이름으로 만드세요 (read_only)",
+             이름으로 만드세요",
         );
         add(
             clues.not_permitted,
-            "샌드박스가 막는 동작일 수 있습니다. 유닉스 소켓은 만들 수 없습니다 (not_permitted)",
+            "not_permitted",
+            "샌드박스가 막는 동작일 수 있습니다. 유닉스 소켓은 만들 수 없습니다",
         );
         add(
             clues.docker,
-            "docker 는 샌드박스에서 쓸 수 없습니다. docker 없이 할 수 있는 방법을 찾으세요 (no_docker)",
+            "no_docker",
+            "docker 는 샌드박스에서 쓸 수 없습니다. docker 없이 할 수 있는 방법을 찾으세요",
         );
         add(
             clues.no_route && !net,
-            "이 샌드박스에는 네트워크가 없습니다. 이미 받아 둔 것으로 할 수 있는 일을 하세요 (no_network)",
+            "no_network",
+            "이 샌드박스에는 네트워크가 없습니다. 이미 받아 둔 것으로 할 수 있는 일을 하세요",
         );
         add(
             clues.no_route && net,
+            "no_proxy_used",
             "밖으로 가는 길은 HTTP 프록시(HTTPS_PROXY)뿐입니다. 이 프로그램이 프록시를 쓰게 하거나, 프록시를 쓰는 도구(curl 등)로 \
-             하세요 (no_proxy_used)",
+             하세요",
         );
     }
     if lines.is_empty() {
@@ -211,11 +255,12 @@ pub(super) fn text(code: i32, refused: &Refusals, mut clues: Clues, net: bool) -
     } else {
         "이 명령은 샌드박스 안에서 돌았고, 아래가 실패한 까닭일 수 있습니다."
     };
-    Some(format!(
+    let text = format!(
         "harkroom: {first}\n- {}\n- 같은 명령을 그대로 되풀이하지 말고 나머지 일을 계속하세요. 꼭 필요한데 길이 없으면 무엇이 왜 필요한지 스레드에 \
          적으세요.\n",
         lines.join("\n- ")
-    ))
+    );
+    Some(Notice { text, whys })
 }
 
 fn refusal_line(why: &str, refused: &Refusals) -> String {
@@ -278,6 +323,52 @@ mod tests {
     }
     fn words(out: &[&str]) -> Option<String> {
         text(1, &Refusals::default(), clues(out), false)
+    }
+
+    fn text(code: i32, refused: &Refusals, clues: Clues, net: bool) -> Option<String> {
+        notice(code, refused, clues, net).map(|n| n.text)
+    }
+
+    #[test]
+    fn the_same_reason_is_told_once_at_its_second_command() {
+        let mut c = Counts::default();
+        assert!(c.add(&["read_only", "not_opened"]).is_empty());
+        assert!(c.add(&["no_docker"]).is_empty(), "다른 까닭");
+        assert_eq!(c.add(&["read_only"]), ["read_only"]);
+        assert_eq!(c.add(&["read_only", "not_opened"]), ["not_opened"]);
+        assert!(c.add(&["read_only", "not_opened"]).is_empty());
+    }
+
+    #[test]
+    fn what_the_box_did_not_surely_block_is_not_counted() {
+        let mut c = Counts::default();
+        for why in [
+            "no_such_host",
+            "unreachable",
+            "too_many",
+            "bad_host",
+            "bad_request",
+            "no_network",
+            "no_proxy_used",
+        ] {
+            for _ in 0..3 {
+                assert!(c.add(&[why]).is_empty(), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_command_gives_each_reason_once() {
+        let r = refused(&[
+            ("not_opened", Some(("a.example.com", 443))),
+            ("not_opened", Some(("b.example.com", 443))),
+        ]);
+        let out = ["touch: 'x': Read-only file system\ntouch: 'y': Read-only file system\n"];
+        let n = notice(1, &r, clues(&out), true).unwrap();
+        assert_eq!(n.whys, ["not_opened", "read_only"]);
+        // 명령이 찍은 가짜 안내는 까닭이 되지 않는다.
+        let fake = ["harkroom: x (not_opened)\n- y (read_only)\n"];
+        assert_eq!(notice(1, &Refusals::default(), clues(&fake), true), None);
     }
 
     #[test]

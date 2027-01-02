@@ -29,6 +29,19 @@ pub enum Event {
     Moved(Vec<String>),
     /// 하위 저장소의 설정과 hook 을 다 묶지 못했다.
     Partial,
+    /// 명령이 같은 까닭으로 두 번 막혔다. 값은 `message.notice` 의 `key` 다. 키마다 턴에 한 번뿐이다(도우미를 다시 띄워도).
+    /// 옛 서버는 이 키를 거절한다 — 부르는 쪽은 줄을 못 올려도 턴을 그대로 둔다.
+    Blocked(&'static str),
+}
+
+/// 도우미가 알린 까닭 → 스레드에 설 알림 줄. 모르는 까닭에는 줄을 세우지 않는다.
+fn blocked_key(why: &str) -> Option<&'static str> {
+    Some(match why {
+        "not_opened" | "closed_host" => "box_network",
+        "outside_workspace" | "read_only" => "box_files",
+        "not_permitted" | "no_docker" => "box_tools",
+        _ => return None,
+    })
 }
 
 /// 표 번호 → `{"command", "cwd"}`. 오퍼레이터의 장부에 묻는다.
@@ -46,6 +59,8 @@ struct Shared {
     redeem: Box<Redeem>,
     on_event: Box<OnEvent>,
     live: Mutex<Option<Live>>,
+    /// 이미 알린 [`Event::Blocked`].
+    blocked: Mutex<Vec<&'static str>>,
     stopping: std::sync::atomic::AtomicBool,
 }
 
@@ -129,6 +144,13 @@ impl Shared {
                 (self.on_event)(Event::Moved(names));
             } else if v["partial"] == true {
                 (self.on_event)(Event::Partial);
+            } else if let Some(key) = v["blocked"].as_str().and_then(blocked_key) {
+                let mut told = lock(&self.blocked);
+                if !told.contains(&key) {
+                    told.push(key);
+                    drop(told);
+                    (self.on_event)(Event::Blocked(key));
+                }
             }
         }
     }
@@ -162,6 +184,7 @@ impl BoxHelper {
             redeem,
             on_event,
             live: Mutex::new(None),
+            blocked: Mutex::default(),
             stopping: false.into(),
         });
         let mut lines = shared.launch()?;
@@ -266,6 +289,26 @@ env | grep -q ^HOME= && echo '{"moved":["env"]}'; read -r end"#,
         );
         drop(h.unwrap());
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn each_kind_of_block_is_told_once_even_after_a_restart() {
+        let f = fake(
+            "blocked",
+            r#"echo '{"ready":true}'
+for w in not_opened closed_host no_such_host read_only outside_workspace no_docker; do echo "{\"blocked\":\"$w\"}"; done"#,
+        );
+        let (h, events) = start(&f);
+        let _h = h.unwrap();
+        for want in [
+            Event::Blocked("box_network"),
+            Event::Blocked("box_files"),
+            Event::Blocked("box_tools"),
+            Event::Restarted,
+            Event::Dead,
+        ] {
+            assert_eq!(events.recv_timeout(WAIT), Ok(want));
+        }
     }
 
     #[test]

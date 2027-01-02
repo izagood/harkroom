@@ -61,3 +61,22 @@ fn a_command_that_is_not_blocked_gets_nothing_added() {
         assert!(!err.contains("harkroom:"), "{c}: {err}");
     }
 }
+
+#[test]
+fn the_runner_hears_of_the_second_command_blocked_for_the_same_reason() {
+    let Some(r) = room() else { return };
+    let h = help_with(&r, "echo x > CLAUDE.md", None);
+    let heard = |want: &[&str]| {
+        // 도우미는 셸에 끝을 알리기 전에 러너에 적는다. 받는 스레드가 읽을 틈만 준다.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(*h.blocked.lock().unwrap(), want);
+    };
+    for want in [&[][..], &["read_only"], &["read_only"]] {
+        let (mut out, mut err) = (Shared::default(), Shared::default());
+        assert_ne!(client::run(GOOD, &h.socket, &mut out, &mut err), 0);
+        assert!(err.text().contains("(read_only)"), "{}", err.text());
+        heard(want);
+    }
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+}

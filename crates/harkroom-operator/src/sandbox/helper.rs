@@ -5,7 +5,7 @@
 //! | 방향 | 줄 |
 //! |---|---|
 //! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` 또는 `{"id", "open": true \| false}` |
-//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
+//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번), `{"blocked": 까닭}`(명령 둘이 같은 까닭으로 막힘, 까닭마다 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
 //! | → 셸 | `{"out"}`·`{"err"}`(base64, 막힌 것이 있으면 마지막 `err` 는 [`notice`] 의 글), 끝에 `{"exit"}` 또는 `{"refused"}` |
 //!
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use super::gate;
 use super::limits::wait_for_memory;
-use super::notice::{self, Clues};
+use super::notice::{self, Clues, Counts};
 use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
 use super::run::{self, BoxError, Running, What};
@@ -122,6 +122,7 @@ struct Helper {
     talk: Arc<Talk>,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
+    blocked: Mutex<Counts>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -207,6 +208,7 @@ pub fn serve(
         talk,
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
+        blocked: Mutex::default(),
     });
     // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
     let _ = h.place.mark_boxed();
@@ -344,8 +346,13 @@ impl Helper {
         let code = r.wait()?;
         let clues = clues.into_inner().unwrap_or_else(|p| p.into_inner());
         let net = refused.is_some();
-        if let Some(text) = notice::text(code, &refused.unwrap_or_default(), clues, net) {
-            let _ = say(&mut *lock(&to), &json!({ "err": STANDARD.encode(text) }));
+        if let Some(n) = notice::notice(code, &refused.unwrap_or_default(), clues, net) {
+            // 셸 쪽이 받지 않아도 러너는 안다.
+            let twice = lock(&self.blocked).add(&n.whys);
+            for why in twice {
+                let _ = say(&mut *lock(&self.talk.runner), &json!({ "blocked": why }));
+            }
+            let _ = say(&mut *lock(&to), &json!({ "err": STANDARD.encode(n.text) }));
         }
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
         if let Ok(moved) =

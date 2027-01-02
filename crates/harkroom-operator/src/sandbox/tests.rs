@@ -944,6 +944,8 @@ pub(super) struct Helped {
     pub(super) socket: PathBuf,
     pub(super) input: UnixStream,
     pub(super) done: std::thread::JoinHandle<Result<(), &'static str>>,
+    /// 러너가 들은 `blocked` 의 까닭.
+    pub(super) blocked: Arc<Mutex<Vec<String>>>,
 }
 
 fn help(r: &Room, command: &str) -> Helped {
@@ -963,6 +965,8 @@ pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> 
     }
     writeln!(input, "{setup}").unwrap();
     let books = r.state.clone();
+    let blocked = Arc::new(Mutex::new(Vec::new()));
+    let heard = blocked.clone();
     let done =
         std::thread::spawn(move || helper::serve(theirs, Box::new(out_w), |_| Ok(books.clone())));
     let (ready_tx, ready) = std::sync::mpsc::channel();
@@ -979,6 +983,8 @@ pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> 
             } else if let Some(name) = v["host"]["name"].as_str() {
                 let open = open == Some(name);
                 writeln!(input, "{}", json!({"id": v["id"], "open": open})).unwrap();
+            } else if let Some(why) = v["blocked"].as_str() {
+                heard.lock().unwrap().push(why.to_string());
             }
         }
     });
@@ -987,6 +993,7 @@ pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> 
         socket,
         input: mine,
         done,
+        blocked,
     }
 }
 
