@@ -14,6 +14,7 @@
 //!
 //! 읽기는 부른 쪽이 가시성(메모·계획판 읽기)을 먼저 본 뒤에만 부른다 — 이 모듈은 같은 스레드 안만 읽고 권한을 새로 짓지 않는다.
 //! 글은 실을 때 비밀 꼴을 가린다(EC3 과 같은 가림).
+use harkroom_proto::external_post::EXTERNAL_POST_NOTE;
 use sqlx::PgPool;
 
 use crate::core::secret_mask::mask_secret_shapes as mask;
@@ -39,6 +40,8 @@ pub struct RecentRow {
     pub id: String,
     pub handle: String,
     pub body: String,
+    /// 외부 봇이 쓴 글(`meta.external = true`) — 머리에 [`EXTERNAL_POST_NOTE`] 를 적는다.
+    pub external: bool,
 }
 
 /// 두 질의 결과 — 실은 글과 스레드 전체에서 그 줄기의 일반 글 수.
@@ -82,7 +85,8 @@ macro_rules! work_where {
 macro_rules! rows_sql {
     ($f:expr) => {
         concat!(
-            "select m.seq, m.id::text, coalesce(a.handle, ''), coalesce(m.body, '') from message m \
+            "select m.seq, m.id::text, coalesce(a.handle, ''), coalesce(m.body, ''), \
+             coalesce(m.meta->'external' = 'true'::jsonb, false) from message m \
              join account a on a.id = m.author_id where ",
             $f,
             " order by m.seq desc limit $3"
@@ -115,7 +119,7 @@ async fn one_stream(
     me_id: &str,
     limit: i64,
 ) -> Option<(Vec<RecentRow>, i64)> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(rows_sql)
+    let rows: Vec<(i64, String, String, String, bool)> = sqlx::query_as(rows_sql)
         .bind(root)
         .bind(me_id)
         .bind(limit)
@@ -130,11 +134,12 @@ async fn one_stream(
         .ok()?;
     let mut out: Vec<RecentRow> = rows
         .into_iter()
-        .map(|(seq, id, handle, body)| RecentRow {
+        .map(|(seq, id, handle, body, external)| RecentRow {
             seq,
             id,
             handle,
             body,
+            external,
         })
         .collect();
     out.reverse();
@@ -245,8 +250,13 @@ fn entry(row: &RecentRow, stream: &str, asked: Asked<'_>) -> String {
     } else {
         escape(&row.handle)
     };
+    let ext = if row.external {
+        format!(" · {EXTERNAL_POST_NOTE}")
+    } else {
+        String::new()
+    };
     format!(
-        "[seq {} · {stream} · {who}{by} · harkroom://message/{}]\n{}",
+        "[seq {} · {stream} · {who}{ext}{by} · harkroom://message/{}]\n{}",
         row.seq,
         row.id,
         fold_body(&row.body)

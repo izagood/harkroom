@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+use harkroom_proto::external_post::{EXTERNAL_POST_NOTE, is_external_post};
 use regex::Regex;
 use serde_json::Value;
 
@@ -279,10 +280,19 @@ fn at_list(handles: &[&str]) -> String {
 }
 
 /// 정본 `lineNote` — 델타의 한 줄이 이 턴에서 무엇인지(앵커 / 남에게 간 글). 표시가 없으면 `None`.
+/// 외부 봇 글(`meta.external`)이면 그 표시가 다른 표시보다 먼저다. 이 턴을 띄운 글이면 두 표시를 함께 단다.
 pub fn line_note(m: &Value, ctx: &LineNoteCtx<'_>) -> Option<String> {
     let id = str_field(m, "id");
+    let external = is_external_post(m.get("meta"));
     if ctx.mention_id.is_some() && id == ctx.mention_id {
-        return Some(ANCHOR_LINE_NOTE.to_owned());
+        return Some(if external {
+            format!("{ANCHOR_LINE_NOTE} · {EXTERNAL_POST_NOTE}")
+        } else {
+            ANCHOR_LINE_NOTE.to_owned()
+        });
+    }
+    if external {
+        return Some(EXTERNAL_POST_NOTE.to_owned());
     }
     // 예약 대기 줄은 말이 아니다 — 표시 없이 `작성자: 사유` 로 그리면 모델이 남의 예약(「턴2 — 감시 끝」)을
     // 자기 차례로 읽는다(r9 opencode 실측). 작성자가 누구든 지금 이 턴과 무관함을 밝힌다.
