@@ -48,6 +48,7 @@ import { numberText } from '../lib/localeText';
 import { scheduleFailText, scheduleTimeText } from '../lib/scheduleText';
 import { AgentModelChip } from './AgentModelChip';
 import { formatModelValue, isModelShortcut, picksToSend, setByAgentHandle, threadRowFor, type ModelValue } from '../lib/threadModels';
+import { ExternalTag } from './ExternalTag';
 
 /**
  * 남은 글자를 세어 보이기 시작하는 지점 — 상한의 9할이다.
@@ -1826,6 +1827,7 @@ export function Composer({
               }`}
             >
               <span>@{r.handle}</span>
+              {r.kind === 'account' && <ExternalTag account={Object.values(accounts).find((a) => a.handle.toLowerCase() === r.handle.toLowerCase())} />}
               {(() => {
                 const agentId = r.kind === 'account' ? agentIdOf(r.handle) : null;
                 if (!agentId) return null;

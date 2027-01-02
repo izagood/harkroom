@@ -68,12 +68,16 @@ class AccountView {
     required this.isAgent,
     required this.isDisabled,
     required this.avatarAttachmentId,
+    this.isExternal = false,
   });
 
   final String id;
   final String handle;
   final String displayName;
   final bool isAgent;
+
+  /// 하크룸 밖의 서비스가 돌리는 에이전트인가. 옛 서버는 이 칸을 주지 않는다 — 없으면 아니다.
+  final bool isExternal;
   final bool isDisabled;
 
   /// 아바타 이미지의 **첨부 id**. 계정 id 가 아니다 — 캐시 키로 쓸 것은 이쪽이다
@@ -87,6 +91,7 @@ class AccountView {
         isAgent: _str(j['kind']) == 'agent',
         isDisabled: _bool(j['isDisabled']),
         avatarAttachmentId: j['avatarAttachmentId'] as String?,
+        isExternal: j['external'] == true,
       );
 }
 

@@ -13,6 +13,7 @@ import { useT, useLocale } from '../i18n/useT';
 // `i18n/index.ts::Translate` 머리말에 있다.
 import type { Translate } from '../i18n';
 import type { SectionId } from './settings/sections';
+import { ExternalTag } from './ExternalTag';
 
 /**
  * 프로필 — **알아야 할 때 여는 자리**(identity 문서 · Task 14).
@@ -117,6 +118,7 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
                 않는 이유: 이것은 화면이 아니라 겹창이고, 설정·로그인 제목과 같은 단에 서면
                 화면과 겹창의 위계가 없어진다. 아래 `@handle` 은 아랫단 11px 이다. */}
             <span className="truncate text-name font-semibold">{account.displayName || account.handle}</span>
+            <ExternalTag account={account} />
             <StatusMark account={account} />
           </div>
           <div className="text-meta text-fg-muted">@{account.handle}</div>
@@ -134,7 +136,8 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
           {account.isAdmin && <Row label={t('profile.rows.permission')} value="admin" />}
           {account.disabled && <Row label={t('profile.rows.state')} value={t('profile.rows.stateDisabled')} />}
 
-          {account.kind === 'agent' && (
+          {/* 외부 봇은 기기·러너가 없다 — 접속·모델·러너 줄은 뜻이 없어 그리지 않는다. */}
+          {account.kind === 'agent' && account.external !== true && (
             <Row
               label={t('profile.rows.presence')}
               value={live === null
@@ -145,7 +148,7 @@ export function Profile({ accountId, onClose, onOpenSettings }: {
           {/* 소유자가 `null` 인 것은 '아무나'가 아니라 '아직 아무도'다(#181) — 없으면 행이 없다. */}
           {owner && <Row label={t('profile.rows.owner')} value={`@${owner.handle}`} />}
 
-          {canSeeConfig && agent && (
+          {canSeeConfig && agent && account.external !== true && (
             <>
               {/* **`null` 은 '모델 없음'이 아니라 '이 설정이 정하지 않는다'다**(#600).
                   그냥 `하네스 기본값` 이라고만 적으면 사람은 이 행을 "실제로 쓰는 모델"로

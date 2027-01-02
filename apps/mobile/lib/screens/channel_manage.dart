@@ -290,9 +290,9 @@ class _MemberPickerScreenState extends State<MemberPickerScreen> {
     final app = context.app;
     final k = context.tokens;
     final q = _filter.text.trim().toLowerCase();
-    // NewDm 과 같은 거름: 나·비활성 빼기.
+    // NewDm 과 같은 거름: 나·비활성 빼기. 외부 봇은 일반 초대로 못 들어온다.
     final all = app.accounts.values
-        .where((a) => a.id != app.me?.id && !a.isDisabled && !widget.exclude.contains(a.id))
+        .where((a) => a.id != app.me?.id && !a.isDisabled && !a.isExternal && !widget.exclude.contains(a.id))
         .where((a) => q.isEmpty || a.handle.toLowerCase().contains(q) || a.displayName.toLowerCase().contains(q))
         .toList(growable: false)
       ..sort((a, b) => a.handle.toLowerCase().compareTo(b.handle.toLowerCase()));
@@ -359,14 +359,42 @@ class _MemberPickerScreenState extends State<MemberPickerScreen> {
 }
 
 /// 채널 머리 제목 + ⌄ — 누르면 채널 정보(designer c2). DM 은 이것을 쓰지 않는다.
-class ChannelTitleButton extends StatelessWidget {
+class ChannelTitleButton extends StatefulWidget {
   const ChannelTitleButton({super.key, required this.channel});
 
   final ChannelRow channel;
 
   @override
+  State<ChannelTitleButton> createState() => _ChannelTitleButtonState();
+}
+
+class _ChannelTitleButtonState extends State<ChannelTitleButton> {
+  bool _asking = false;
+
+  /// 외부 봇이 있는 커뮤니티에서만 명단을 받는다. 멤버가 바뀌면 앱이 명단을 버리므로 다시 받는다. 못 받으면 표지를 그리지 않는다.
+  Future<void> _askMembers(AppState app, String id) async {
+    _asking = true;
+    try {
+      await app.loadChannelMembers(id);
+      if (mounted) _asking = false;
+    } catch (_) {
+      // 실패하면 이 머리가 떠 있는 동안 다시 묻지 않는다 — 그릴 때마다 묻게 된다.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final k = context.tokens;
+    final app = context.app;
+    final channel = widget.channel;
+    if (!_asking && app.hasExternalAgents && app.channelMembers[channel.id] == null) {
+      _asking = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _askMembers(app, channel.id));
+    }
+    final topic = channel.topic;
+    final subtitle = app.channelHasExternal(channel.id)
+        ? [context.t.externalChannel, if (topic != null && topic.isNotEmpty) topic].join(' · ')
+        : topic;
     return Semantics(
       button: true,
       label: context.t.chInfo,
@@ -377,7 +405,7 @@ class ChannelTitleButton extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Flexible(child: ScreenTitle(title: channelLabel(channel), subtitle: channel.topic)),
+            Flexible(child: ScreenTitle(title: channelLabel(channel), subtitle: subtitle)),
             Icon(Icons.expand_more, size: 20, color: k.fgMuted),
           ],
         ),
@@ -620,6 +648,10 @@ class _ChannelInfoScreenState extends State<ChannelInfoScreen> {
           if (a?.isAgent == true) ...[
             const SizedBox(width: 6),
             Icon(Icons.smart_toy_outlined, size: 16, color: k.fgAgent, semanticLabel: t.chAgentBadge),
+          ],
+          if (a?.isExternal == true) ...[
+            const SizedBox(width: 6),
+            Text(t.externalBadge, style: TextStyle(fontSize: HarkroomType.meta, fontWeight: FontWeight.w600, color: k.fgMuted)),
           ],
         ]),
         subtitle: a != null && a.displayName.isNotEmpty && a.displayName != a.handle ? Text('@${a.handle}') : null,

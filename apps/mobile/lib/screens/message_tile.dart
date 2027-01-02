@@ -1024,6 +1024,19 @@ class _Header extends StatelessWidget {
                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: k.accent)),
             ),
           ],
+          // 외부 봇 — 부르면 글이 바깥으로 나가므로 글자로 밝힌다.
+          if (app.accounts[message.authorId]?.isExternal == true) ...[
+            const SizedBox(width: 5),
+            Container(
+              key: Key('external-badge-${message.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                border: Border.all(color: k.fgMuted),
+                borderRadius: BorderRadius.circular(HarkroomRadius.sm),
+              ),
+              child: Text(t.externalBadge, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: k.fgMuted)),
+            ),
+          ],
           // 자동화가 올린 글 — 작성자는 만든 사람이고, 자동이라는 사실은 이 칩이 말한다(데스크톱 `automation-chip`).
           if (automationName(message.meta) != null) ...[
             const SizedBox(width: 5),

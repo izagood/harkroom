@@ -513,6 +513,13 @@ class AppState extends ChangeNotifier {
     return list;
   }
 
+  /// 이 채널에 외부 봇이 들어와 있나. 명단을 아직 모르면 false — 표지는 아는 것만 말한다.
+  bool channelHasExternal(String channelId) => (channelMembers[channelId] ?? const <ChannelMember>[])
+      .any((m) => accounts[m.accountId]?.isExternal == true && accounts[m.accountId]?.isDisabled != true);
+
+  /// 외부 봇이 하나라도 있는 커뮤니티에서만 명단을 받을 값이 있다.
+  bool get hasExternalAgents => accounts.values.any((a) => a.isExternal && !a.isDisabled);
+
   Future<void> addChannelMember(String channelId, String accountId) async {
     final gen = _generation;
     final list = await _api!.addChannelMember(channelId, accountId);
@@ -1470,6 +1477,7 @@ class AppState extends ChangeNotifier {
           displayName: existing.displayName,
           isAgent: existing.isAgent,
           isDisabled: existing.isDisabled,
+          isExternal: existing.isExternal,
           avatarAttachmentId: att as String?,
         );
         notifyListeners();
@@ -1485,6 +1493,7 @@ class AppState extends ChangeNotifier {
           displayName: existing.displayName,
           isAgent: existing.isAgent,
           isDisabled: existing.isDisabled,
+          isExternal: existing.isExternal,
           avatarAttachmentId: existing.avatarAttachmentId,
         );
         notifyListeners();

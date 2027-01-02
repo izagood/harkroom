@@ -478,3 +478,44 @@ String? deviceCardText(MessageRow m, Strings t) {
     if (call is String && call.isNotEmpty) 'harkroom://message/$call',
   ].join('\n');
 }
+
+/// 외부 봇을 부른 줄(`meta.externalCall`)의 글 — 데스크톱 `lib/externalCall.ts` 와 같은 판정. 표지가 없거나 모르는 상태면 `null`.
+String? externalCallText(MessageRow message, Map<String, AccountView> accounts, Strings t) {
+  final c = message.meta['externalCall'];
+  if (message.kind != MessageKind.system || c is! Map) return null;
+  final account = accounts[c['agentId']];
+  final line = switch (c['state']) {
+    'waiting' => t.externalCallWaiting,
+    'answered' => t.externalCallAnswered,
+    'noAnswer' => t.externalCallNoAnswer,
+    'failed' => t.externalCallFailed,
+    'canceled' => t.externalCallCanceled,
+    _ => null,
+  };
+  if (account == null || line == null) return null;
+  final reason = c['reason'] is String ? c['reason'] as String : '';
+  final why = switch (reason) {
+    'too_old' => t.externalWhyTooOld,
+    'message_deleted' => t.externalWhyMessageDeleted,
+    'mention_removed' => t.externalWhyMentionRemoved,
+    'channel_not_allowed' => t.externalWhyChannelNotAllowed,
+    'bot_off' => t.externalWhyBotOff,
+    'bot_disabled' => t.externalWhyBotDisabled,
+    'caller_not_allowed' => t.externalWhyCallerNotAllowed,
+    'switch_off' => t.externalWhySwitchOff,
+    'key_rejected' => t.externalWhyKeyRejected,
+    'key_unreadable' => t.externalWhyKeyUnreadable,
+    'blocked_address' => t.externalWhyBlockedAddress,
+    'bad_url' => t.externalWhyBadUrl,
+    'bad_key' => t.externalWhyBadKey,
+    'http_error' => t.externalWhyHttpError,
+    'unreachable' => t.externalWhyUnreachable,
+    _ => reason,
+  };
+  final seconds = c['seconds'] is num ? (c['seconds'] as num).round() : 0;
+  // 이름을 마지막에 넣는다 — 이름에 든 자리표시자 글자를 다시 바꾸지 않는다.
+  return line
+      .replaceFirst('{why}', why)
+      .replaceFirst('{seconds}', '${seconds < 0 ? 0 : seconds}')
+      .replaceFirst('{name}', account.displayName.isNotEmpty ? account.displayName : account.handle);
+}

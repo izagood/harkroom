@@ -298,6 +298,72 @@ class StringsEn implements Strings {
   String get noticeSessionNotSaved => 'Could not save your session to the keychain. You can keep using the app now, but you will need to sign in again next time you open it.';
 
   @override
+  String get externalCallWaiting => 'Sent to {name}. Waiting for an answer';
+
+  @override
+  String get externalCallAnswered => '{name} answered · {seconds}s';
+
+  @override
+  String get externalCallNoAnswer => 'No answer from {name}. Check the service’s app for a pending approval or an error';
+
+  @override
+  String get externalCallFailed => 'Could not send to {name} · {why}';
+
+  @override
+  String get externalCallCanceled => 'Call to {name} canceled · {why}';
+
+  @override
+  String get externalWhyTooOld => 'more than 10 minutes passed since the call';
+
+  @override
+  String get externalWhyMessageDeleted => 'the message was deleted';
+
+  @override
+  String get externalWhyMentionRemoved => 'the mention was removed from the message';
+
+  @override
+  String get externalWhyChannelNotAllowed => 'the bot is not allowed in this channel';
+
+  @override
+  String get externalWhyBotOff => 'the bot is off';
+
+  @override
+  String get externalWhyBotDisabled => 'the bot account is disabled';
+
+  @override
+  String get externalWhyCallerNotAllowed => 'the caller may no longer call it';
+
+  @override
+  String get externalWhySwitchOff => 'external bots are turned off';
+
+  @override
+  String get externalWhyKeyRejected => 'the service rejected the key';
+
+  @override
+  String get externalWhyKeyUnreadable => 'the saved webhook key could not be opened';
+
+  @override
+  String get externalWhyBlockedAddress => 'the webhook address is not allowed';
+
+  @override
+  String get externalWhyBadUrl => 'the webhook address is invalid';
+
+  @override
+  String get externalWhyBadKey => 'the webhook key is invalid';
+
+  @override
+  String get externalWhyHttpError => 'the service answered with an error';
+
+  @override
+  String get externalWhyUnreachable => 'the service could not be reached';
+
+  @override
+  String get externalBadge => 'External';
+
+  @override
+  String get externalChannel => 'Can send to an external bot';
+
+  @override
   String get agentBadge => 'agent';
 
   @override

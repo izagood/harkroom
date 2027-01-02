@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { AccountView, AgentTeamRow, HandleGroupRow } from '@harkroom/shared';
 import type { MentionQuery } from '../lib/mention';
+import { ExternalTag } from './ExternalTag';
 import { GroupBadge, TeamBadge } from './Identity';
 
 /**
@@ -240,7 +241,8 @@ export function MentionSuggestList({ id, label, options, active, onActive, onCho
                  에이전트인지 말하지 않는다(design doc 2, #455). 사람 후보는 이미
                  핸들만 서 있었고(#365), 이제 둘이 같은 줄로 선다. 소유자를 확인해야
                  하면 프로필(#475)을 연다. 덧붙임(`trailing`)은 부르는 쪽이 정한다. */
-              trailing?.(item) ?? null
+              /* 외부 봇만은 예외다 — 부르면 글이 바깥으로 나가므로 고르기 전에 보여야 한다. */
+              <><ExternalTag account={item.account} />{trailing?.(item) ?? null}</>
             )}
           </button>
         </li>

@@ -297,6 +297,72 @@ class StringsKo implements Strings {
   String get noticeSessionNotSaved => '세션을 키체인에 저장하지 못했다. 지금은 계속 쓸 수 있지만, 앱을 다시 열면 다시 로그인해야 한다.';
 
   @override
+  String get externalCallWaiting => '{name}에게 전달함. 답을 기다리는 중';
+
+  @override
+  String get externalCallAnswered => '{name}이(가) 답함 · {seconds}초';
+
+  @override
+  String get externalCallNoAnswer => '{name}의 답이 오지 않음. 외부 서비스의 앱에서 승인 대기나 오류를 확인해 주세요';
+
+  @override
+  String get externalCallFailed => '{name}에게 전달하지 못함 · {why}';
+
+  @override
+  String get externalCallCanceled => '{name} 호출을 취소함 · {why}';
+
+  @override
+  String get externalWhyTooOld => '부른 지 10분이 지났다';
+
+  @override
+  String get externalWhyMessageDeleted => '부른 글이 지워졌다';
+
+  @override
+  String get externalWhyMentionRemoved => '글에서 부름이 빠졌다';
+
+  @override
+  String get externalWhyChannelNotAllowed => '이 채널에서는 부를 수 없다';
+
+  @override
+  String get externalWhyBotOff => '봇이 꺼져 있다';
+
+  @override
+  String get externalWhyBotDisabled => '봇 계정이 꺼졌다';
+
+  @override
+  String get externalWhyCallerNotAllowed => '부를 권한이 없다';
+
+  @override
+  String get externalWhySwitchOff => '외부 봇 기능이 꺼졌다';
+
+  @override
+  String get externalWhyKeyRejected => '외부 서비스가 키를 거절했다';
+
+  @override
+  String get externalWhyKeyUnreadable => '저장한 웹훅 키를 열지 못했다';
+
+  @override
+  String get externalWhyBlockedAddress => '접속할 수 없는 웹훅 주소다';
+
+  @override
+  String get externalWhyBadUrl => '웹훅 주소가 잘못됐다';
+
+  @override
+  String get externalWhyBadKey => '웹훅 키가 잘못됐다';
+
+  @override
+  String get externalWhyHttpError => '외부 서비스가 오류로 답했다';
+
+  @override
+  String get externalWhyUnreachable => '외부 서비스에 닿지 못했다';
+
+  @override
+  String get externalBadge => '외부';
+
+  @override
+  String get externalChannel => '외부 봇으로 전송 가능';
+
+  @override
   String get agentBadge => '에이전트';
 
   @override

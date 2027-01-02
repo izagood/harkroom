@@ -5,6 +5,7 @@ import { getController } from '../state/controller';
 import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n';
 import { errorText } from '../lib/errorText';
+import { ExternalTag } from './ExternalTag';
 
 /**
  * 멤버 패널의 실패 문구(#344). 서버의 사유는 영문이고 이 패널은 그것을 그대로 띄우고 있었다 —
@@ -182,7 +183,7 @@ export function ChannelMembersPanel({ channel, part = 'all' }: {
 
       const members = channelMembers[ch.id];
       const memberIds = new Set((members ?? []).map((m) => m.accountId));
-      const invitable = Object.values(accounts).filter((a) => !memberIds.has(a.id));
+      const invitable = Object.values(accounts).filter((a) => !memberIds.has(a.id) && a.external !== true);
       const isMember = !!me && memberIds.has(me.id);
       /**
        * 초대 가능 여부는 **서버 게이트(`assertChannelVisible`)와 같은 술어**다: public 표준
@@ -218,6 +219,7 @@ export function ChannelMembersPanel({ channel, part = 'all' }: {
                   return (
                     <li key={m.accountId} className="flex items-center gap-1 text-meta text-fg-muted">
                       <span>@{m.handle}</span>
+                      <ExternalTag account={accounts[m.accountId]} />
                       {account && (
                         <span className="rounded-sm bg-surface-raised px-1 text-meta text-fg">
                           {account.kind === 'agent' ? t('sidebar.members.kindAgent') : t('sidebar.members.kindHuman')}
@@ -263,7 +265,7 @@ export function ChannelMembersPanel({ channel, part = 'all' }: {
             // 한다)를, 나머지는 켜진 것만 본다. 서버가 비활성 에이전트의 추가를 400 으로
             // 막으므로, 그 토글을 내주면 눌러서 실패하는 항목이 된다.
             const agents = Object.values(accounts)
-              .filter((a) => a.kind === 'agent' && (me?.isAdmin ? (!a.disabled || onIds.has(a.id)) : onIds.has(a.id)))
+              .filter((a) => a.kind === 'agent' && a.external !== true && (me?.isAdmin ? (!a.disabled || onIds.has(a.id)) : onIds.has(a.id)))
               .sort((a, b) => a.handle.localeCompare(b.handle));
             return (
               <div data-testid={`auto-mentions-${ch.id}`} className="mb-1 border-t border-border pt-1">

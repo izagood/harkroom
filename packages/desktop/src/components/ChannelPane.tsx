@@ -32,6 +32,7 @@ import { ErrorState, Skeleton } from './ui/PaneState';
 import { SearchGlyph } from './ui/glyphs';
 import { viewOf } from '../lib/hostDocument';
 import type { SectionId } from './settings/sections';
+import { ExternalChannelNotice } from './ExternalTag';
 
 /**
  * 채널을 연 직후 **바닥에 붙여 두는 정착 창**(ms).
@@ -909,6 +910,7 @@ export function ChannelPane({ onOpenSearch, onOpenProfile, onOpenSettings }: Cha
         )}
         {channel?.topic && <span data-testid="channel-topic" className="truncate text-meta text-fg-subtle @max-[20rem]:hidden">{channel.topic}</span>}
         {channel?.repo && <span className="rounded-row bg-surface-sunken px-1.5 text-meta text-fg-muted">{channel.repo}</span>}
+        {channel && <ExternalChannelNotice channelId={channel.id} />}
         {isArchived && <span className="rounded-row bg-surface-hover px-1.5 text-meta text-fg-muted">{t('channel.header.archived')}</span>}
         {/* 검색은 ⌘K 로도 열리지만 단축키만으로는 보이지 않는다(#258). 헤더 버튼은
             **지금 보는 대화로 좁힌 채** 열고, ⌘K 는 전역으로 남는다 — 두 진입점이 서로

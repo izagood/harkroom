@@ -365,7 +365,11 @@ class _MentionModelBarState extends State<MentionModelBar> {
                           : null,
                       // 스레드에 지정이 있는 에이전트만 옅게 적는다(결정 13).
                       label: Text(
-                        hint == null ? '@${a.handle}' : '@${a.handle} · $hint',
+                        [
+                          '@${a.handle}',
+                          if (a.isExternal) context.t.externalBadge,
+                          if (hint != null && !a.isExternal) hint,
+                        ].join(' · '),
                       ),
                       onPressed: () => _pickHandle(a),
                     ),

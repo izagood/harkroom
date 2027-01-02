@@ -58,6 +58,8 @@ import { DevicesUnread, PickedDevices, useDeviceLine } from './DeviceWaitRow';
 import { CardMessageLink } from './CardMessageLink';
 import { planReadyTitles, systemLineShape, systemLineTarget, systemRecordIcon, systemRecordTone } from '../lib/systemLine';
 import { isPressLine } from '../lib/cardPressLine';
+import { externalCallText } from '../lib/externalCall';
+import { ExternalTag } from './ExternalTag';
 
 /**
  * 얼굴 슬롯의 칸 수. **폭이 고정되는 것이 이 숫자의 일**이다 — 참여자가 늘어도 요약 줄이
@@ -238,7 +240,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
    * 지나지 않는다(security C4). 인자에는 경로·저장소 이름처럼 바깥에서 온 글자가 들어간다.
    */
   const systemLine = pickStop ?? systemText(message, accounts, t) ?? chainBackstopText(message, accounts, t) ?? loopStallText(message, accounts, t)
-    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale) ?? deviceWaitEndedText(message, accounts, t) ?? deviceWaitCardText(message, t);
+    ?? planStallText(message, accounts, t, locale) ?? stuckCardText(message, t, locale) ?? deviceWaitEndedText(message, accounts, t) ?? externalCallText(message, accounts, t) ?? deviceWaitCardText(message, t);
   /** 기다리던 일의 줄과 카드가 가리키는 부른 글. */
   const deviceCall = readDeviceWaitEnded(message)?.callId ?? readDeviceWaitCard(message.meta)?.callId ?? null;
   const deviceAsk = readAskMeta(message.meta);
@@ -791,6 +793,7 @@ function MessageItemImpl({ message, inThread = false, onOpenProfile, onOpenSetti
               title={model ? t('message.model.tooltip', { id: model.id }) : undefined}
             >{shownHandle(author, t)}</span>
           )}
+          {!systemShape && <ExternalTag account={author} />}
           {/* 설정과 어긋난 모델(#600). 배지가 아니라 **경고**다 — 이 자리에 무언가 서 있는
               것 자체가 "확인해 봐라"는 뜻이고, 무엇을 확인하는지는 hover 가 말한다.
               설정값을 적지 않는 이유는 서버가 그것을 안 싣기 때문이다(admin·소유자만 보는

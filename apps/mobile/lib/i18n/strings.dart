@@ -2286,6 +2286,34 @@ abstract class Strings {
   /// 키체인에 못 썼다. **두 가지를 다 말한다** — 지금은 쓸 수 있다는 것과, 앱을 다시 켜면 다시 로그인해야 한다는 것. 앞만 말하면 무엇이 걸린 일인지 모르고, 뒤를 빼면 다음 기동의 로그아웃이 이유 없는 로그아웃으로 남는다.
   String get noticeSessionNotSaved;
 
+  // 외부 봇을 부른 줄(`meta.externalCall`)의 글과 까닭.
+  String get externalCallWaiting;
+  String get externalCallAnswered;
+  String get externalCallNoAnswer;
+  String get externalCallFailed;
+  String get externalCallCanceled;
+  String get externalWhyTooOld;
+  String get externalWhyMessageDeleted;
+  String get externalWhyMentionRemoved;
+  String get externalWhyChannelNotAllowed;
+  String get externalWhyBotOff;
+  String get externalWhyBotDisabled;
+  String get externalWhyCallerNotAllowed;
+  String get externalWhySwitchOff;
+  String get externalWhyKeyRejected;
+  String get externalWhyKeyUnreadable;
+  String get externalWhyBlockedAddress;
+  String get externalWhyBadUrl;
+  String get externalWhyBadKey;
+  String get externalWhyHttpError;
+  String get externalWhyUnreachable;
+
+  /// 하크룸 밖의 서비스가 돌리는 봇이라는 짧은 표. 부르면 글이 바깥으로 나간다.
+  String get externalBadge;
+
+  /// 외부 봇이 들어와 있는 채널의 머리 표지.
+  String get externalChannel;
+
   /// 에이전트 계정임을 나타내는 짧은 표. 사람과 갈라 보여야 누구를 부르는지 안다.
   String get agentBadge;
 
@@ -3325,6 +3353,28 @@ Map<String, String> stringsToMap(Strings s) => {
       'connectionReconnecting': s.connectionReconnecting,
       'connectionDead': s.connectionDead,
       'noticeSessionNotSaved': s.noticeSessionNotSaved,
+      'externalCallWaiting': s.externalCallWaiting,
+      'externalCallAnswered': s.externalCallAnswered,
+      'externalCallNoAnswer': s.externalCallNoAnswer,
+      'externalCallFailed': s.externalCallFailed,
+      'externalCallCanceled': s.externalCallCanceled,
+      'externalWhyTooOld': s.externalWhyTooOld,
+      'externalWhyMessageDeleted': s.externalWhyMessageDeleted,
+      'externalWhyMentionRemoved': s.externalWhyMentionRemoved,
+      'externalWhyChannelNotAllowed': s.externalWhyChannelNotAllowed,
+      'externalWhyBotOff': s.externalWhyBotOff,
+      'externalWhyBotDisabled': s.externalWhyBotDisabled,
+      'externalWhyCallerNotAllowed': s.externalWhyCallerNotAllowed,
+      'externalWhySwitchOff': s.externalWhySwitchOff,
+      'externalWhyKeyRejected': s.externalWhyKeyRejected,
+      'externalWhyKeyUnreadable': s.externalWhyKeyUnreadable,
+      'externalWhyBlockedAddress': s.externalWhyBlockedAddress,
+      'externalWhyBadUrl': s.externalWhyBadUrl,
+      'externalWhyBadKey': s.externalWhyBadKey,
+      'externalWhyHttpError': s.externalWhyHttpError,
+      'externalWhyUnreachable': s.externalWhyUnreachable,
+      'externalBadge': s.externalBadge,
+      'externalChannel': s.externalChannel,
       'agentBadge': s.agentBadge,
       'automationChip': s.automationChip,
       'automationPillExpand': s.automationPillExpand('{name}'),

@@ -11,7 +11,7 @@ import type { Translate } from '../i18n';
  * WebKit 합성 500행에서 이벤트 하나에 55~75ms. 행이 계정 표에서 실제로 읽는 것은 이름·
  * 종류뿐이고, 그것은 상태·아바타 이벤트에 바뀌지 않는다.
  */
-export type AccountName = Pick<AccountView, 'id' | 'handle' | 'displayName' | 'kind' | 'ownerAccountId' | 'deleted'>;
+export type AccountName = Pick<AccountView, 'id' | 'handle' | 'displayName' | 'kind' | 'ownerAccountId' | 'deleted' | 'external'>;
 export type AccountNames = Readonly<Record<string, AccountName>>;
 
 /** 화면에 적을 이름. 지운 계정의 handle 은 서버가 붙인 난수(`deleted-…`)라 사람에게 보이지 않는다. */
@@ -31,7 +31,7 @@ function sameNames(a: AccountNames, b: AccountNames): boolean {
     const x = a[id]!;
     const y = b[id];
     if (!y || x.handle !== y.handle || x.displayName !== y.displayName || x.kind !== y.kind
-      || x.ownerAccountId !== y.ownerAccountId || x.deleted !== y.deleted) return false;
+      || x.ownerAccountId !== y.ownerAccountId || x.deleted !== y.deleted || x.external !== y.external) return false;
   }
   return true;
 }
@@ -53,7 +53,7 @@ export function selectAccountNames(s: { accounts: Record<string, AccountView> })
   if (hit) return hit;
   const next: Record<string, AccountName> = {};
   for (const [id, a] of Object.entries(s.accounts)) {
-    next[id] = { id: a.id, handle: a.handle, displayName: a.displayName, kind: a.kind, ownerAccountId: a.ownerAccountId, deleted: a.deleted };
+    next[id] = { id: a.id, handle: a.handle, displayName: a.displayName, kind: a.kind, ownerAccountId: a.ownerAccountId, deleted: a.deleted, external: a.external };
   }
   const out = last && sameNames(last, next) ? last : next;
   cache.set(s.accounts, out);
