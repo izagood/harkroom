@@ -54,6 +54,7 @@ pub mod file_lock;
 pub mod forward;
 pub mod gh_report;
 pub mod git_credential_cli;
+pub mod grok_hook;
 pub mod grok_install;
 pub mod harness_models;
 pub mod harnesses;

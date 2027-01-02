@@ -190,7 +190,7 @@ impl std::error::Error for TurnRulesError {}
 
 /// hook 명령에 넣을 오퍼레이터 경로 — 큰따옴표로 감싼다(TS `JSON.stringify` 와 같은 글자). 큰따옴표 안에서도 셸이 푸는
 /// `$`·백틱·`"`·`\` 와 제어 문자(개행 포함)는 거절한다.
-fn quoted_operator(operator_bin: &str) -> Result<String, TurnRulesError> {
+pub(crate) fn quoted_operator(operator_bin: &str) -> Result<String, TurnRulesError> {
     if operator_bin.is_empty()
         || operator_bin
             .chars()
