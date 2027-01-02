@@ -9,6 +9,8 @@
 //!   본문 400·403 `forbidden` 에는 없다).
 //! - 감사: 거절은 `pr.status.denied {number, code}`(target = scope 또는 repo 앞 201자), 허락은 `pr.status.checked {number, via}`.
 //!   감사 실패는 삼킨다(TS `recordAudit`).
+//! - 다른 읽기(목록·실행 기록 등)도 같은 허락을 묻는다. 그때 본문에 읽기의 이름 `read`(`pr.list` 등)가 들고, 번호가 없을 수 있다.
+//!   감사에는 `read` 를 더 적는다. 허락의 뜻은 같다.
 //! - TS 의 `now`(JS `new Date()`)는 DB 시계(ms 로 자름)로 본다 — `merge_checks.rs` 와 같다.
 //! - fail-closed: 쓰기 풀에 [`PR_STATUS_CHECKS_PRIVILEGES`] 가 다 있을 때만 `main.rs` 가 붙인다 — 아니면 TS 에 남는다.
 use super::msg_read::is_uuid;
@@ -45,8 +47,30 @@ fn str_len_ok(v: Option<&Value>, min: usize, max: usize) -> bool {
         .is_some_and(|n| n >= min && n <= max)
 }
 
-/// zod `{leaseId, token, repo, number}.safeParse(req.body ?? {})` — 남는 키는 무시. 맞으면 (leaseId, token, repo, number).
-fn parse(body: Option<&Value>) -> Option<(String, String, String, i64)> {
+/// 무엇을 읽으려고 묻나 — 감사에만 쓴다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub number: Option<i64>,
+    /// 읽기의 이름. `pr.status` 는 적지 않는다.
+    pub read: Option<String>,
+}
+
+impl Asked {
+    fn detail(&self, key: &str, value: &str) -> Value {
+        let mut d = Map::new();
+        if let Some(n) = self.number {
+            d.insert("number".into(), json!(n));
+        }
+        if let Some(r) = &self.read {
+            d.insert("read".into(), json!(r));
+        }
+        d.insert(key.into(), json!(value));
+        Value::Object(d)
+    }
+}
+
+/// zod `{leaseId, token, repo, number}.safeParse(req.body ?? {})` — 남는 키는 무시. 번호는 `read` 가 있을 때만 빠질 수 있다.
+fn parse(body: Option<&Value>) -> Option<(String, String, String, Asked)> {
     let empty = Map::new();
     let o = match body {
         None | Some(Value::Null) => &empty,
@@ -59,15 +83,28 @@ fn parse(body: Option<&Value>) -> Option<(String, String, String, i64)> {
     if !str_len_ok(o.get("token"), 1, 200) || !str_len_ok(o.get("repo"), 3, 201) {
         return None;
     }
-    let n = o.get("number")?.as_f64()?;
-    if !(n > 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_991.0) {
-        return None;
-    }
+    let read = match o.get("read") {
+        None => None,
+        Some(v) => Some(v.as_str().filter(|s| {
+            (1..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'.')
+        })?),
+    };
+    let number = match o.get("number") {
+        None if read.is_some() => None,
+        v => Some(
+            v?.as_f64()
+                .filter(|n| *n > 0.0 && n.fract() == 0.0 && *n <= 9_007_199_254_740_991.0)?
+                as i64,
+        ),
+    };
     Some((
         lease.to_owned(),
         o.get("token")?.as_str()?.to_owned(),
         o.get("repo")?.as_str()?.to_owned(),
-        n as i64,
+        Asked {
+            number,
+            read: read.map(str::to_owned),
+        },
     ))
 }
 
@@ -133,6 +170,23 @@ pub async fn check(
     repo: &str,
     number: i64,
 ) -> sqlx::Result<Result<String, &'static str>> {
+    let asked = Asked {
+        number: Some(number),
+        read: None,
+    };
+    check_read(w, agent, operator, lease_id, token, repo, &asked).await
+}
+
+/// [`check`] 와 같은 판정. 무엇을 읽는지는 감사에 남는다.
+async fn check_read(
+    w: &PgPool,
+    agent: &str,
+    operator: &str,
+    lease_id: &str,
+    token: &str,
+    repo: &str,
+    asked: &Asked,
+) -> sqlx::Result<Result<String, &'static str>> {
     let now = super::merge_approval_peek::db_now(w).await?;
     let lease = super::lease_read::read_lease(w, lease_id, token, &now).await?;
     let lease_ok = lease.as_ref().is_some_and(|l| {
@@ -151,7 +205,7 @@ pub async fn check(
                     actor_handle: None,
                     target: Some(t),
                     ip: None,
-                    detail: json!({ "number": number, "code": code }),
+                    detail: asked.detail("code", code),
                 },
             )
             .await;
@@ -187,7 +241,7 @@ pub async fn check(
             actor_handle: None,
             target: Some(&scope_v),
             ip: None,
-            detail: json!({ "number": number, "via": via }),
+            detail: asked.detail("via", via),
         },
     )
     .await;
@@ -223,10 +277,10 @@ pub async fn route(
         ("agent", Some(op)) => (me.id.clone(), op.id.clone()),
         _ => return json_err(StatusCode::FORBIDDEN, "forbidden", FORBIDDEN),
     };
-    let Some((lease_id, token, repo, number)) = parse(parsed.as_ref()) else {
+    let Some((lease_id, token, repo, asked)) = parse(parsed.as_ref()) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", BAD);
     };
-    match check(&w, &agent, &operator, &lease_id, &token, &repo, number).await {
+    match check_read(&w, &agent, &operator, &lease_id, &token, &repo, &asked).await {
         Err(e) => internal(e),
         Ok(Err(code)) => no_store(json_err(
             if code == "bad_repo" {
@@ -282,7 +336,7 @@ mod tests {
     #[test]
     fn body_shape_follows_zod() {
         let ok = json!({"leaseId": "00000000-0000-4000-8000-000000000001", "token": "t", "repo": "a/b", "number": 3, "extra": 1});
-        assert_eq!(parse(Some(&ok)).map(|p| p.3), Some(3));
+        assert_eq!(parse(Some(&ok)).and_then(|p| p.3.number), Some(3));
         assert!(parse(None).is_none());
         assert!(parse(Some(&json!([]))).is_none());
         let mut bad = ok.clone();
@@ -299,6 +353,41 @@ mod tests {
         let mut bad = ok;
         bad["leaseId"] = json!("nope");
         assert!(parse(Some(&bad)).is_none());
+    }
+
+    #[test]
+    fn a_named_read_may_have_no_number() {
+        let base =
+            json!({"leaseId": "00000000-0000-4000-8000-000000000001", "token": "t", "repo": "a/b"});
+        let with = |k: &str, v: Value| {
+            let mut b = base.clone();
+            b[k] = v;
+            b
+        };
+        assert!(parse(Some(&base)).is_none());
+        let asked = parse(Some(&with("read", json!("pr.list")))).unwrap().3;
+        assert_eq!(asked.number, None);
+        assert_eq!(
+            asked.detail("via", "read"),
+            json!({"read": "pr.list", "via": "read"})
+        );
+        for bad in [
+            json!(""),
+            json!(1),
+            json!(null),
+            json!("PR list"),
+            json!("a".repeat(41)),
+        ] {
+            assert!(parse(Some(&with("read", bad.clone()))).is_none(), "{bad}");
+        }
+        let mut both = with("read", json!("pr.view"));
+        both["number"] = json!(0);
+        assert!(parse(Some(&both)).is_none());
+        both["number"] = json!(7);
+        assert_eq!(
+            parse(Some(&both)).unwrap().3.detail("code", "not_granted"),
+            json!({"number": 7, "read": "pr.view", "code": "not_granted"})
+        );
     }
 
     #[test]
