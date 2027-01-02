@@ -7,7 +7,7 @@
 //! - 견주는 것: `agent_run_device_known`(migration 338)에 적은 앞 기기. 줄이 없는 에이전트는 적기만 하고 알리지 않는다. 켠 서버는 기동할 때
 //!   모두 적어 둔다([`SEED_SQL`]) — 그래서 켜는 순간에는 알림이 없다. 새로 만든 에이전트의 처음 기기도 알리지 않는다.
 //! - 받는 곳: 책임자와 그 에이전트의 DM. 에이전트 이름의 시스템 줄이고, 기기마다 한 줄이다.
-//! - 본문: 기기 이름과 **그 기기에서 열리는 비밀 이름**([`SECRETS_SQL`]). 책임자의 비밀만 이름을 적고 다른 사람의 것은 수만 적는다.
+//! - 본문: 기기 이름, 거기서 돌게 만든 연결([`CONNECTIONS_SQL`]), **그 기기에서 열리는 비밀 이름**([`SECRETS_SQL`]). 책임자의 비밀만 이름을 적고 다른 사람의 것은 수만 적는다.
 //!   실행 키로 넣은 비밀은 적지 않는다 — 사람이 고른 기기에서만 열리고, 그 기기는 이미 근거가 있는 기기다.
 //! - 때: 줄·풀·로그인·키가 바뀌어 정의를 보내는 자리([`super::agent_disable::push_lines`])와 [`EVERY`] 마다. 뒤의 것은 놓친 것을 줍는다.
 //! - 순서: 글을 먼저 쓰고 기기를 적는다. 사이에 실패하면 다음에 같은 멱등 열쇠로 다시 쓰므로 빠지지도 겹치지도 않는다.
@@ -30,7 +30,7 @@ pub const NOTICE_PRIVILEGES: &[(&str, &str)] = &[
 const EVERY: Duration = Duration::from_secs(600);
 /// 본문에 싣는 기기 이름의 상한(UTF-16 단위).
 const NAME_MAX: usize = 80;
-/// 번역 인자 하나의 상한 — 비밀 이름이 이보다 길면 번역을 싣지 않는다. 이름을 자르지 않고 본문을 그대로 보이게 한다.
+/// 번역 인자 하나의 상한 — 비밀 이름이 이보다 길면 번역에는 수만 싣는다. 본문과 `meta.runDevice.secrets` 에는 이름을 모두 둔다.
 const I18N_MAX_ARG: usize = 200;
 
 /// 견줄 것이 없는 에이전트를 모두 지금 기기로 적는다. 꺼 둔 에이전트는 지금 도는 기기가 없으므로 빈 목록이다 — 켜면 기기마다 알린다.
@@ -80,6 +80,14 @@ pub const SECRETS_SQL: &str = "select s.name, bool_or(s.owner_account_id = $3::u
         and (s.expires_at is null or s.expires_at > now()) \
         and (g.operator_id = o.id or (g.operator_id is null and s.owner_account_id = o.owner_account_id)) \
       group by s.name order by s.name";
+
+/// 에이전트(`$1`)가 기기(`$2`)에서 돌 수 있는 근거인 연결 — (종류, 이름, 풀 이름, AI 도구). AI 도구는 하나로 정해진 연결만 있다. 연결을 정하지 않은 에이전트는 0줄이다.
+pub const CONNECTIONS_SQL: &str = concat!(
+    super::run_device::run_device_ctes!("a.id = $1::uuid"),
+    " select distinct c.kind, c.name, c.pool_name, case when cardinality(c.harnesses) = 1 then c.harnesses[1] end \
+        from basis b join exec_credential c on c.id = b.cred_id \
+       where b.operator_id = $2::uuid and b.awake order by 1, 2, 3, 4"
+);
 
 static POST: OnceLock<PostState> = OnceLock::new();
 
@@ -169,12 +177,106 @@ fn plain(s: &str) -> String {
     super::api_results::js_slice(one.trim(), NAME_MAX)
 }
 
+/// 알림에 적는 연결 하나. `name` 이 없으면 종류로만 부른다.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Connection {
+    pub kind: String,
+    pub name: Option<String>,
+    /// AI 도구의 이름 — 종류와 이름만으로는 갈리지 않는 연결에만 있다([`tell_apart`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+/// 연결을 「쓰는 차례」 화면과 같은 이름으로 부른다(순수, 데스크톱 `lib/execLineName.ts`). 서버가 지은 이름이면 풀 이름이나 주소로 바꾸고,
+/// 기기 로그인이면 비운다 — 기기 이름은 알림에 이미 있다. 사람이 붙인 이름은 그대로 둔다.
+pub fn connection(kind: &str, name: &str, pool: Option<&str>) -> Connection {
+    let tagged = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let auto = |word: &str| {
+        let mut w = name.split(' ');
+        w.next().is_some_and(|h| !h.is_empty())
+            && w.next() == Some(word)
+            && w.next().is_some_and(|t| tagged(t, 6))
+            && w.next().is_none()
+    };
+    let shown = match kind {
+        "pool" if auto("pool") => pool,
+        "local" if auto("login") => None,
+        "key" => name
+            .strip_prefix("API key · ")
+            .and_then(|r| r.rsplit_once(" · "))
+            .filter(|(_, t)| tagged(t, 8))
+            .map(|(address, _)| address)
+            .or(Some(name)),
+        _ => Some(name),
+    };
+    Connection {
+        kind: kind.to_owned(),
+        name: shown.map(plain).filter(|n| !n.is_empty()),
+        tool: None,
+    }
+}
+
+/// AI 도구를 「쓰는 차례」의 칩과 같은 이름으로 부른다(데스크톱 `serviceName`). 상표라 번역하지 않는다.
+fn tool_name(harness: &str) -> String {
+    match harness {
+        "claude-code" => "Claude".to_owned(),
+        "codex" => "ChatGPT".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "kilo" => "Kilo".to_owned(),
+        "pi" => "Pi".to_owned(),
+        "omp" => "OMP".to_owned(),
+        other => plain(other),
+    }
+}
+
+/// 종류와 이름이 같고 AI 도구가 다른 연결이 또 있으면 AI 도구 이름을 붙인다(순수). 나머지는 그대로다.
+pub fn tell_apart(connections: Vec<(Connection, Option<String>)>) -> Vec<Connection> {
+    connections
+        .iter()
+        .map(|(c, harness)| {
+            let twin = connections
+                .iter()
+                .any(|(o, h)| o.kind == c.kind && o.name == c.name && h != harness);
+            Connection {
+                tool: harness.as_deref().filter(|_| twin).map(tool_name),
+                ..c.clone()
+            }
+        })
+        .collect()
+}
+
+/// 본문의 연결 조각 — 적을 연결이 없으면 빈 글이다.
+fn via(connections: &[Connection]) -> String {
+    if connections.is_empty() {
+        return String::new();
+    }
+    let all: Vec<String> = connections
+        .iter()
+        .map(|c| {
+            let kind = match c.kind.as_str() {
+                "pool" => "구독",
+                "key" => "API 키",
+                _ => "기기 로그인",
+            };
+            let name = c.name.as_ref().map(|n| format!(" 「{n}」"));
+            let tool = c.tool.as_ref().map(|t| format!(" ({t})"));
+            format!(
+                "{kind}{}{}",
+                name.unwrap_or_default(),
+                tool.unwrap_or_default()
+            )
+        })
+        .collect();
+    format!(" · 돌게 만든 연결: {}", all.join(", "))
+}
+
 /// 본문과 meta(순수). `secrets` 는 책임자의 비밀 이름, `others` 는 다른 사람이 허락한 비밀의 수다.
 pub fn notice_line(
     agent: &str,
     handle: &str,
     device: &str,
     device_name: &str,
+    connections: &[Connection],
     secrets: &[String],
     others: usize,
 ) -> (String, Map<String, Value>) {
@@ -186,17 +288,23 @@ pub fn notice_line(
         (true, n) => format!("그 기기에서 열리는 비밀: 다른 사람이 허락한 것 {n}개"),
         (false, n) => format!("그 기기에서 열리는 비밀: {names}, 다른 사람이 허락한 것 {n}개"),
     };
+    let via = via(connections);
     let body = format!(
-        "🖥️ 이제 {handle} 에이전트가 기기 「{name}」에서도 돌 수 있다 · {opens} · 멈추려면 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다"
+        "🖥️ 이제 {handle} 에이전트가 기기 「{name}」에서도 돌 수 있다{via} · {opens} · 멈추려면 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다"
     );
+    let long = names.encode_utf16().count() > I18N_MAX_ARG;
     let key = match (secrets.is_empty(), others) {
         (true, 0) => "system.runDevice.added",
+        (false, 0) if long => "system.runDevice.addedManySecrets",
         (false, 0) => "system.runDevice.addedSecrets",
         (true, _) => "system.runDevice.addedOthers",
+        (false, _) if long => "system.runDevice.addedManySecretsOthers",
         (false, _) => "system.runDevice.addedSecretsOthers",
     };
     let mut args = json!({ "agentId": agent, "operatorName": name });
-    if !secrets.is_empty() {
+    if long {
+        args["count"] = json!(secrets.len().to_string());
+    } else if !secrets.is_empty() {
         args["secrets"] = json!(names);
     }
     if others > 0 {
@@ -205,11 +313,9 @@ pub fn notice_line(
     let mut meta = Map::new();
     meta.insert(
         "runDevice".into(),
-        json!({ "agentId": agent, "operatorId": device, "secrets": secrets, "otherSecrets": others }),
+        json!({ "agentId": agent, "operatorId": device, "connections": connections, "secrets": secrets, "otherSecrets": others }),
     );
-    if names.encode_utf16().count() <= I18N_MAX_ARG {
-        meta.insert("i18n".into(), json!({ "key": key, "args": args }));
-    }
+    meta.insert("i18n".into(), json!({ "key": key, "args": args }));
     (body, meta)
 }
 
@@ -260,12 +366,23 @@ pub async fn check(post: &PostState, agent: &str) -> sqlx::Result<()> {
                 .bind(owner)
                 .fetch_all(&mut *held)
                 .await?;
+            let through: Vec<(String, String, Option<String>, Option<String>)> =
+                sqlx::query_as(CONNECTIONS_SQL)
+                    .bind(agent)
+                    .bind(device)
+                    .fetch_all(&mut *held)
+                    .await?;
+            let through = through
+                .into_iter()
+                .map(|(kind, name, pool, tool)| (connection(&kind, &name, pool.as_deref()), tool))
+                .collect();
+            let through = tell_apart(through);
             let others = opens.iter().filter(|(_, mine)| !mine).count();
             let mine: Vec<String> = opens
                 .into_iter()
                 .filter_map(|(n, mine)| mine.then_some(n))
                 .collect();
-            let line = notice_line(agent, &handle, device, &name, &mine, others);
+            let line = notice_line(agent, &handle, device, &name, &through, &mine, others);
             tell(post, agent, owner, &idem_key(device, next), line).await?;
         }
     }
@@ -354,7 +471,7 @@ mod tests {
 
     #[test]
     fn the_line_names_the_secrets_and_only_counts_others() {
-        let (body, meta) = notice_line("id", "bot", "op", "@mac\n1", &v(&["k1", "k2"]), 2);
+        let (body, meta) = notice_line("id", "bot", "op", "@mac\n1", &[], &v(&["k1", "k2"]), 2);
         assert!(body.contains("「＠mac 1」") && body.contains("k1, k2, 다른 사람이 허락한 것 2개"));
         assert_eq!(meta["i18n"]["key"], "system.runDevice.addedSecretsOthers");
         assert_eq!(meta["i18n"]["args"]["secrets"], "k1, k2");
@@ -365,16 +482,80 @@ mod tests {
             (v(&[]), 1, "system.runDevice.addedOthers"),
         ] {
             assert_eq!(
-                notice_line("id", "b", "op", "m", &s, n).1["i18n"]["key"],
+                notice_line("id", "b", "op", "m", &[], &s, n).1["i18n"]["key"],
                 key
             );
         }
     }
 
     #[test]
-    fn long_secret_lists_are_never_cut() {
+    fn long_secret_lists_are_counted_in_the_translation_only() {
         let many: Vec<String> = (0..60).map(|i| format!("secret-{i}")).collect();
-        let (body, meta) = notice_line("id", "bot", "op", "mac", &many, 0);
-        assert!(body.contains("secret-59") && meta.get("i18n").is_none());
+        for (others, key) in [(0, "addedManySecrets"), (3, "addedManySecretsOthers")] {
+            let (body, meta) = notice_line("id", "bot", "op", "mac", &[], &many, others);
+            assert!(body.contains("secret-59"));
+            assert_eq!(meta["runDevice"]["secrets"][59], "secret-59");
+            let args = &meta["i18n"]["args"];
+            assert_eq!(meta["i18n"]["key"], format!("system.runDevice.{key}"));
+            assert_eq!(args["count"], "60");
+            assert!(args.get("secrets").is_none());
+            assert_eq!(args.get("others").is_some(), others > 0);
+        }
+    }
+
+    #[test]
+    fn the_line_names_the_connections_as_the_settings_do() {
+        let named = |kind: &str, name: &str, pool: Option<&str>| connection(kind, name, pool).name;
+        for (kind, name, pool, want) in [
+            (
+                "pool",
+                "claude-code pool 60797c",
+                Some("work"),
+                Some("work"),
+            ),
+            ("pool", "claude-code pool 60797c", None, None),
+            ("pool", "my pool", Some("work"), Some("my pool")),
+            (
+                "key",
+                "API key · api.example.com · 0123abcd",
+                None,
+                Some("api.example.com"),
+            ),
+            ("key", "team @key", None, Some("team ＠key")),
+            ("local", "claude-code login 60797c", None, None),
+            ("local", "laptop", None, Some("laptop")),
+        ] {
+            assert_eq!(named(kind, name, pool).as_deref(), want, "{kind} {name}");
+        }
+        let all = [
+            connection("pool", "claude-code pool 60797c", Some("work")),
+            connection("local", "claude-code login 60797c", None),
+        ];
+        let (body, meta) = notice_line("id", "bot", "op", "mac", &all, &[], 0);
+        assert!(body.contains("돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기"));
+        assert_eq!(
+            meta["runDevice"]["connections"],
+            json!([{ "kind": "pool", "name": "work" }, { "kind": "local", "name": null }])
+        );
+        // 종류와 이름이 같고 AI 도구가 다를 때만 AI 도구 이름을 붙인다.
+        let pool = |name: &str, tool: &str| (connection("pool", name, None), Some(tool.to_owned()));
+        let all = tell_apart(vec![
+            pool("default", "claude-code"),
+            pool("default", "codex"),
+            pool("work", "codex"),
+            pool("same", "codex"),
+            pool("same", "codex"),
+        ]);
+        let (body, meta) = notice_line("id", "bot", "op", "mac", &all, &[], 0);
+        assert!(body.contains(
+            "연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 구독 「work」, 구독 「same」, 구독 「same」 ·"
+        ));
+        assert_eq!(
+            meta["runDevice"]["connections"][1],
+            json!({ "kind": "pool", "name": "default", "tool": "ChatGPT" })
+        );
+        // 연결을 정하지 않은 에이전트면 그 말이 없다.
+        let (body, _) = notice_line("id", "bot", "op", "mac", &[], &[], 0);
+        assert!(body.contains("돌 수 있다 · 그 기기"));
     }
 }

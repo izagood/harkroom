@@ -1024,6 +1024,11 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               )}
             </>
           );
+          /** 모델 칸 — 카드로 그리는 줄이면 카드 안에 둔다. 어느 연결의 모델인지 보이게. */
+          const modelRow = data.lineModels && row.model !== undefined && (
+            <LineModelRow agentId={agentId} row={row} name={name} harness={rowHarness(row) ?? harness} options={modelOptions}
+              agentDefault={agentDefault} canEdit={canEdit} inCard={!!cardDevices} onSaved={() => load(true)} />
+          );
           /** 줄 동작(단계 옮기기·↑↓·맨 위로·키 바꾸기·빼기). 풀 카드 줄은 카드 머리줄 안에 넣어 다른 줄과 폭·열을 맞춘다. */
           const rowActions = canEdit && (
                 <div className="flex max-w-full shrink-0 flex-wrap items-center gap-0.5 whitespace-nowrap">
@@ -1090,7 +1095,7 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               {cardDevices ? (
                 <div className="min-w-0 flex-1 basis-64 space-y-1">
                   <PoolCard kind={row.kind} harness={rowHarness(row) ?? (row.kind === 'key' ? null : harness)} service={serviceName(rowHarness(row) ?? harness)} name={name} devices={cardDevices} thisDeviceId={runsOnOperatorId} notedAbove={notedAbove.get(row.id)}
-                    hideDevices={noKeyDevice} accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={extraLines}
+                    hideDevices={noKeyDevice} accounts={[]} accountsKnown={false} usageKnown={false} collapsed nowMs={now} explainThisDevice notes={<>{extraLines}{modelRow}</>}
                     nameExtra={<>{legacyTag}{prefTag}{inUseTag}</>}
                     // 상태와 버튼은 한 묶음이다 — 이름이 길면 갈라지지 않고 함께 아랫줄로 내려간다.
                     actions={<div data-testid={`exec-credential-actions-${row.id}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{canRenamePool(row, data.myOperators) && <PoolRowName row={row} shown={name} auto={autoName(row)} onSaved={load} pencilOnly />}{stateBadge}{rowActions}</div>} />
@@ -1131,13 +1136,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </div>
               )}
               {!cardDevices && rowActions}
-              {data.lineModels && row.model !== undefined && (
-                <LineModelRow agentId={agentId} row={row} name={name} harness={rowHarness(row) ?? harness} options={modelOptions}
-                  agentDefault={agentDefault} canEdit={canEdit} onSaved={() => load(true)} />
-              )}
+              {!cardDevices && modelRow}
               {isLegacyLocal(row) && localExtra && <div className="min-w-0 basis-full">{localExtra}</div>}
-              {keyFormHeld === row.id && keyFormDirty && (
-                <p role="alert" data-testid="exec-key-form-held" className="basis-full text-meta text-warning"><span aria-hidden>! </span>{t('execKey.formHeld')}</p>
+              {keyFormHeld === row.id && keyFormDirty && keyForm && (
+                <p role="alert" data-testid="exec-key-form-held" className="basis-full text-meta text-warning"><span aria-hidden>! </span>{t('execKey.formHeld', { name: allowedById.has(keyForm.id) ? rowName(allowedById.get(keyForm.id)!) : noName })}</p>
               )}
               {keyForm?.kind === 'edit' && keyForm.id === row.id && (
                 <EditExecKeyForm credentialId={row.id} title={name} replaceOnly={(v) => getController().api.replaceAgentExecKey(agentId, row.id, v)}

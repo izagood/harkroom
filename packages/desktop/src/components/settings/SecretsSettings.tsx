@@ -839,7 +839,8 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
   const [reapproving, setReapproving] = useState<{ grant: SecretGrantView; again: boolean; error: string | null } | null>(null);
   const [reapproved, setReapproved] = useState<string | null>(null);
   // 다시 허락했더니 서버의 답에 적힌 기기가 허락의 기기와 다른 줄. 주인이 알아야 해서 저절로 사라지지 않는다.
-  const [movedTo, setMovedTo] = useState<Record<string, { name: string | null }>>({});
+  // `id` 는 옮겨 간 기기다 — 그 뒤 기기를 바꿔 새로 주면 허락의 id 는 그대로라, 목록의 기기와 같을 때만 보인다.
+  const [movedTo, setMovedTo] = useState<Record<string, { id: string; name: string | null }>>({});
   const explain = useExplain();
 
   const load = useCallback(async () => {
@@ -871,10 +872,10 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
       const movedId = g.operatorId && res.operatorId && res.operatorId !== g.operatorId ? res.operatorId : null;
       if (movedId) {
         // 이름은 나중에 채운다 — 이름을 못 읽어도 「옮겨졌다」는 말은 남아야 한다.
-        setMovedTo((m) => ({ ...m, [g.id]: { name: null } }));
+        setMovedTo((m) => ({ ...m, [g.id]: { id: movedId, name: null } }));
         void getController().operators().then((ops) => {
           const name = ops.find((o) => o.id === movedId)?.name;
-          if (name) setMovedTo((m) => ({ ...m, [g.id]: { name } }));
+          if (name) setMovedTo((m) => (m[g.id]?.id === movedId ? { ...m, [g.id]: { id: movedId, name } } : m));
         }).catch(() => undefined);
       } else {
         setMovedTo((m) => { const { [g.id]: _gone, ...rest } = m; return rest; });
@@ -937,7 +938,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
                     </div>
                   )}
                   {!g.suspendedAt && reapproved === g.id && <div role="status" data-testid="secret-grant-reapproved"><Mark kind="ok">{t('secrets.reapproved')}</Mark></div>}
-                  {!g.suspendedAt && movedTo[g.id] && (
+                  {!g.suspendedAt && movedTo[g.id] && movedTo[g.id]!.id === g.operatorId && (
                     <div role="alert" data-testid="secret-grant-moved">
                       <Mark kind="attention">{t('secrets.reapprovedMoved', { machine: movedTo[g.id]!.name ?? t('secrets.machineOther') })}</Mark>
                     </div>
@@ -1062,7 +1063,7 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
   // 읽는 동안은 「…」 — 「처음에 준 기기」가 먼저 보였다가 이름으로 바뀌지 않게(designer n2). 못 찾으면 그 말로.
   const machineName = machine === null ? '…' : machine.op?.name ?? t('secrets.reapproveMachineUnknown');
   const otherDefault = machine && grant.operatorId && defaultId && defaultId !== grant.operatorId
-    ? machine.ops.find((o) => o.id === defaultId)?.name ?? t('secrets.machineOther') : null;
+    ? machine.ops.find((o) => o.id === defaultId)?.name ?? '' : null;
   const [pre, post] = (grant.operatorId
     ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');
@@ -1094,8 +1095,8 @@ function ReapproveDialog({ secret, grant, again, error, busy, nameOf, channelNam
             </>
           )}
         </p>
-        {otherDefault && (
-          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{t('secrets.reapproveDefaultDiffers', { machine: otherDefault })}</p>
+        {otherDefault !== null && (
+          <p className="mt-1 text-fg-muted" data-testid="secret-reapprove-default-differs">{otherDefault ? t('secrets.reapproveDefaultDiffers', { machine: otherDefault }) : t('secrets.reapproveDefaultDiffersUnknown')}</p>
         )}
       </div>
       <p className="rounded-row bg-surface-sunken px-2.5 py-2 text-fg-muted">{t('secrets.reapproveNote')}</p>

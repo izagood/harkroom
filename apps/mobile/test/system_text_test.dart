@@ -17,9 +17,9 @@ void main() {
   final en = stringsFor('en');
   final ko = stringsFor('ko');
 
-  MessageRow row(Object? i18n, {MessageKind kind = MessageKind.system}) => MessageRow(
+  MessageRow row(Object? i18n, {MessageKind kind = MessageKind.system, Map<String, Object?> extra = const {}}) => MessageRow(
         id: 'm1', seq: 1, channelId: 'c1', threadRootId: null, authorId: id,
-        body: '{account}님이 채널에 추가되었습니다.', kind: kind, meta: {'accountId': id, 'i18n': i18n},
+        body: '{account}님이 채널에 추가되었습니다.', kind: kind, meta: {'accountId': id, 'i18n': i18n, ...extra},
         createdAt: DateTime.utc(2026, 10, 10), editedAt: null, reactions: const [], attachments: const [], replyCount: null,
       );
 
@@ -39,7 +39,7 @@ void main() {
         final tpl = t.systemTemplates[entry.key];
         expect(tpl, isNotNull, reason: entry.key);
         final names = RegExp(r'\{(\w+)\}').allMatches(tpl!).map((m) => m.group(1)!).toSet();
-        expect(names, {...entry.value, ...?credRouteMetaArgs[entry.key]}, reason: '${entry.key} $tpl');
+        expect(names, {...entry.value, ...?systemMetaArgs[entry.key]}, reason: '${entry.key} $tpl');
       }
     }
   });
@@ -113,6 +113,23 @@ void main() {
       expect(systemText(m, accounts, ko), allOf(startsWith('이제 mira'), contains('데스크톱 앱 에이전트 설정의 「쓰는 차례」')));
       expect(systemText(m, accounts, en), allOf(startsWith('mira can now'), contains("the agent's settings in the desktop app")));
     }
+  });
+
+  test('새 기기 알림은 돌게 만든 연결을 앱 언어로 적고, 비밀 이름이 길면 수만 적는다', () {
+    MessageRow line(String key, Map<String, Object> more, [Object? connections]) => row(
+      {'key': 'system.runDevice.$key', 'args': {'agentId': id, 'operatorName': 'mac', ...more}},
+      extra: {'runDevice': {'connections': connections}},
+    );
+    final both = [{'kind': 'pool', 'name': 'work'}, {'kind': 'local', 'name': null}];
+    expect(systemText(line('added', {}, both), accounts, ko), contains('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기에서'));
+    expect(systemText(line('added', {}, both), accounts, en), contains('“mac” · Connections that run it there: Subscription “work”, Device login · No secrets'));
+    final twins = [{'kind': 'pool', 'name': 'default', 'tool': 'Claude'}, {'kind': 'pool', 'name': 'default', 'tool': 'ChatGPT'}, {'kind': 'local', 'name': null, 'tool': 'Claude'}];
+    expect(systemText(line('added', {}, twins), accounts, ko), contains('연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 기기 로그인 (Claude) ·'));
+    for (final bad in [null, <Object>[], [{'kind': 'other', 'name': 'x'}], [{'kind': 'pool', 'name': 7}], [null]]) {
+      expect(systemText(line('added', {}, bad), accounts, ko), contains('「mac」에서도 돌 수 있다 · 그 기기에서'));
+    }
+    expect(systemText(line('addedManySecrets', {'count': '60'}), accounts, en), contains('Secrets that open there: 60 of yours ·'));
+    expect(systemText(line('addedManySecretsOthers', {'count': '60', 'others': '2'}), accounts, ko), contains('비밀: 내 것 60개, 다른 사람이 허락한 것 2개 ·'));
   });
 
   test('계정을 비운 1회 승인 줄은 「실행 기기가 고름」(designer n3)', () {

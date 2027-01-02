@@ -116,7 +116,7 @@ describe('AgentExecCredentials', () => {
     const line = (id: string, kind: string, position: number, devices: ExecLinesView['lines'][number]['devices']) => ({ id, kind, position, isDefault: position === 0, humanPins: 0, devices });
     const api = fakeApi({
       execCredentials: vi.fn(async () => [key, login, dead, pool]),
-      agentExecCredentials: vi.fn(async () => ({ configured: true, credentials: [key, login, dead, pool] })),
+      agentExecCredentials: vi.fn(async () => ({ configured: true, lineModels: true, credentials: [key, login, dead, pool].map((r) => ({ ...r, model: null, effort: null })) })),
       operators: vi.fn(async () => [
         { id: 'op-1', name: 'mac-a', label: null, ownerAccountId: 'u1', online: true },
         { id: 'op-2', name: 'linux-b', label: null, ownerAccountId: 'u1', online: true },
@@ -144,6 +144,8 @@ describe('AgentExecCredentials', () => {
     expect(card('work').queryByTestId('device-chip-missing-mcp')).toBeNull();
     expect(card('login a').getByTestId('cred-kind-badge').getAttribute('data-kind')).toBe('local');
     expect(names('login a')).toEqual(['●linux-b']);
+    // 모델 칸은 그 연결의 카드 안에 선다.
+    for (const id of ['team key', 'work']) expect(within(card(id).getByTestId('pool-card')).getByTestId(`line-model-${id}`)).toBeTruthy();
     // 까닭이 같으면 한 줄로 묶고, 카드 밖에서 되풀이하지 않는다.
     expect(card('old key').getAllByTestId('device-chip-why').map((x) => x.textContent)).toEqual(['✕ 키가 이 에이전트에게 주어지지 않았다']);
     expect(screen.queryByTestId('exec-credential-why-old key')).toBeNull();

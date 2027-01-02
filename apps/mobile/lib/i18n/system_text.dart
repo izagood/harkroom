@@ -82,6 +82,8 @@ const Map<String, List<String>> systemI18nArgs = {
   'system.runDevice.addedSecrets': ['agentId', 'operatorName', 'secrets'],
   'system.runDevice.addedOthers': ['agentId', 'operatorName', 'others'],
   'system.runDevice.addedSecretsOthers': ['agentId', 'operatorName', 'secrets', 'others'],
+  'system.runDevice.addedManySecrets': ['agentId', 'operatorName', 'count'],
+  'system.runDevice.addedManySecretsOthers': ['agentId', 'operatorName', 'count', 'others'],
   'system.sharedInstructions.saved': ['actorId', 'revision', 'agents', 'suspended'],
   'system.sharedInstructions.receiveOff': ['actorId', 'agents', 'suspended'],
   'system.credFailover.quota': ['agentId', 'from', 'to'],
@@ -175,6 +177,7 @@ String? systemText(MessageRow message, Map<String, AccountView> accounts, String
     if (extra == null) return null;
     out.addAll(extra);
   }
+  if (key.startsWith('system.runDevice.')) out['via'] = runDeviceVia(message, t);
   if (key.startsWith('system.threadModel.set')) {
     final value = _threadModelValue(message, t);
     if (value != null) out['value'] = value;
@@ -268,8 +271,35 @@ String? loopStallText(MessageRow message, Map<String, AccountView> accounts, Str
   return '${t.loopStallHead}\n${t.loopStallBody(handle, s.idle, s.round, LoopStall.roundMax)}';
 }
 
-/// 자격 길 줄 문장이 meta.credRoute 에서 더 받는 자리표시자(키 표의 agentId 밖). 데스크톱 `CRED_ROUTE_META_ARGS` 와 같다.
-const Map<String, List<String>> credRouteMetaArgs = {
+/// 새 기기 알림에서 돌게 만든 연결을 적는 조각(`meta.runDevice.connections`). 없거나(옛 줄·연결을 정하지 않은 에이전트) 모양이 틀리면 빈 글이다.
+/// 원본은 데스크톱 `runDeviceVia`.
+String runDeviceVia(MessageRow message, Strings t) {
+  final tag = message.meta['runDevice'];
+  final list = tag is Map ? tag['connections'] : null;
+  if (list is! List || list.isEmpty || list.length > _viaMax) return '';
+  final names = <String>[];
+  for (final c in list) {
+    final kind = c is Map ? t.runDeviceConnection[c['kind']] : null;
+    final name = c is Map ? c['name'] : null;
+    if (kind == null || (name != null && _routeText(name) == null)) return '';
+    // AI 도구 이름은 종류와 이름이 같은 연결이 또 있을 때만 서버가 싣는다.
+    final tool = _routeText((c as Map)['tool']);
+    names.add((name == null ? kind : t.runDeviceNamed(kind, _routeText(name)!)) + (tool == null ? '' : ' ($tool)'));
+  }
+  return t.runDeviceVia(names.join(', '));
+}
+
+/// 한 줄에 적는 연결 수의 상한.
+const int _viaMax = 50;
+
+/// 문장이 키 표의 인자 밖에서 더 받는 자리표시자 — 앱이 `meta` 에서 읽어 끼운다. 데스크톱 `SYSTEM_META_ARGS` 와 같다.
+const Map<String, List<String>> systemMetaArgs = {
+  'system.runDevice.added': ['via'],
+  'system.runDevice.addedSecrets': ['via'],
+  'system.runDevice.addedOthers': ['via'],
+  'system.runDevice.addedSecretsOthers': ['via'],
+  'system.runDevice.addedManySecrets': ['via'],
+  'system.runDevice.addedManySecretsOthers': ['via'],
   'system.credRoute.prefMiss': ['pref', 'to', 'why'],
   'system.credRoute.prefBack': ['to'],
   'system.credRoute.tierDown': ['fromTier', 'toTier', 'to', 'why'],

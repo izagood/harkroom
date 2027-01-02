@@ -2909,10 +2909,12 @@ class StringsKo implements Strings {
         'system.operator.outdated': '⬆️ 기기 「{operatorName}」의 하크룸({version})이 이 서버의 최소 버전({min})보다 낮아 새 턴을 맡지 못한다 — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.outdatedUnknown': '⬆️ 기기 「{operatorName}」의 하크룸이 버전을 알리지 않아 새 턴을 맡지 못한다(최소 버전 {min}) — 그 기기에서 앱을 업데이트하면 다시 맡는다.',
         'system.operator.sandboxMixed': '기기 「{operatorName}」에 샌드박스 없이 도는 일이 섞이기 시작했다. 샌드박스는 에이전트가 자기 작업 폴더 밖을 고치지 못하게 막는데, 샌드박스 없이 도는 일은 다른 일의 작업 폴더도 고칠 수 있다. 고장이 아니고, 따로 할 것도 없다. 이 기기에 대해서는 다시 알리지 않는다.',
-        'system.runDevice.added': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀은 없다 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
-        'system.runDevice.addedSecrets': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: {secrets} · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
-        'system.runDevice.addedOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
-        'system.runDevice.addedSecretsOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다 · 그 기기에서 열리는 비밀: {secrets}, 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.added': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀은 없다 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedSecrets': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀: {secrets} · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀: 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedSecretsOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀: {secrets}, 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedManySecrets': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀: 내 것 {count}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
+        'system.runDevice.addedManySecretsOthers': '이제 {agentId} 에이전트가 기기 「{operatorName}」에서도 돌 수 있다{via} · 그 기기에서 열리는 비밀: 내 것 {count}개, 다른 사람이 허락한 것 {others}개 · 멈추려면 데스크톱 앱 에이전트 설정의 「쓰는 차례」에서 이 기기에 있는 연결을 뺀다. 구독은 다른 기기에서도 함께 빠지고, API 키는 「기기 고르기」에서 이 기기만 뺄 수 있다',
         'system.sharedInstructions.saved': '{actorId} 가 공통 지시문을 바꿨다({revision}판) · 실리는 글이 달라진 내 에이전트 {agents}명 · 멈춘 비밀 허락 {suspended}개 · 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 글을 읽고 받기를 끌 수 있다',
         'system.sharedInstructions.receiveOff': '{actorId} 가 내 에이전트 {agents}명의 공통 지시문 받기를 껐다 · 멈춘 비밀 허락 {suspended}개 · 받기는 데스크톱 앱의 설정 › 에이전트 › 공통 지시문에서 다시 켤 수 있다',
         'system.credFailover.quota': '{agentId}: 「{from}」 사용 한도 도달 → 이 턴은 「{to}」(으)로 실행',
@@ -2964,6 +2966,15 @@ class StringsKo implements Strings {
         'system.runner.controlled': '지금 {handle} 님이 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
         'system.runner.controlledByOwner': '지금 책임자가 {agentId} 에이전트를 직접 조종 중이다 — 이 멘션은 대기 {pending}건째다. 조종이 끝나면 처리한다: 터미널에서 AI 도구를 종료하거나 에이전트 화면에서 「조종 끝내기」.',
       };
+
+  @override
+  String runDeviceVia(String names) => ' · 돌게 만든 연결: $names';
+
+  @override
+  String runDeviceNamed(String kind, String name) => '$kind 「$name」';
+
+  @override
+  Map<String, String> get runDeviceConnection => const {'pool': '구독', 'key': 'API 키', 'local': '기기 로그인'};
 
   @override
   String get credRoutePrefUnnamed => '고른 모델';

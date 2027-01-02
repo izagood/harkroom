@@ -137,14 +137,17 @@ export function modelsOfHarness(o: AgentModelOptions | null | 'unknown', harness
 }
 
 /** 연결 줄 아래의 모델 칸. 고치면 [저장]이 서고, 저장해야 바뀐다. */
-export function LineModelRow({ agentId, row, name, harness, options, agentDefault, canEdit, onSaved }: {
+export function LineModelRow({ agentId, row, name, harness, options, agentDefault, canEdit, inCard = false, onSaved }: {
   agentId: string; row: ExecCredentialRow; name: string;
   /** 이 줄이 도는 AI 도구. */
   harness: string;
   options: AgentModelOptions | null | 'unknown';
   /** 에이전트 기본 모델의 이름 — 정하지 않았으면 null. */
   agentDefault: string | null;
-  canEdit: boolean; onSaved(): Promise<unknown>;
+  canEdit: boolean;
+  /** 연결 카드 안에 그린다 — 여백은 카드가 둔다. */
+  inCard?: boolean;
+  onSaved(): Promise<unknown>;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -177,7 +180,7 @@ export function LineModelRow({ agentId, row, name, harness, options, agentDefaul
   const missing = needs && <p data-testid={`line-model-needs-${row.id}`} className="text-meta font-medium text-warning">! {t('lineModel.needs')}</p>;
   if (!canEdit) {
     return (
-      <div data-testid={`line-model-${row.id}`} className="basis-full px-3 pb-2 text-meta text-fg-muted">
+      <div data-testid={`line-model-${row.id}`} className={`basis-full text-meta text-fg-muted ${inCard ? '' : 'px-3 pb-2'}`}>
         {needs ? missing : <>{t('agents.run.model')}: <span className="text-fg">{shown}</span></>}
       </div>
     );
@@ -197,7 +200,7 @@ export function LineModelRow({ agentId, row, name, harness, options, agentDefaul
   };
   return (
     <div data-testid={`line-model-${row.id}`} role="group" aria-label={t('lineModel.group', { name })}
-      className="basis-full space-y-1 rounded-row bg-surface-sunken px-3 py-2">
+      className={`basis-full space-y-1 rounded-row bg-surface-sunken px-3 py-2 ${inCard ? 'not-first:mt-2' : ''}`}>
       {missing}
       <LineModelFields name={name} model={model} effort={effort} models={models} emptyLabel={unset ? empty : undefined} disabled={saving}
         onModel={(v) => { setModel(v); setNote(null); }} onEffort={(v) => { setEffort(v); setNote(null); }} />

@@ -4,7 +4,7 @@ import { SYSTEM_I18N_ARGS, UNKNOWN_ACCOUNT_LABEL, type MessageRow } from '@harkr
 import { en } from '../src/i18n/en';
 import { ko } from '../src/i18n/ko';
 import { translator } from '../src/i18n';
-import { systemText, chainBackstopText, planStallText, stallTitleShort, CRED_ROUTE_META_ARGS } from '../src/lib/systemText';
+import { systemText, chainBackstopText, planStallText, stallTitleShort, SYSTEM_META_ARGS } from '../src/lib/systemText';
 import { systemLineShape, systemRecordIcon } from '../src/lib/systemLine';
 import { displayBody } from '../src/lib/mention';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -27,7 +27,7 @@ describe('사전과 서버 키 표가 맞는다', () => {
     for (const [key, names] of Object.entries(SYSTEM_I18N_ARGS) as [string, readonly string[]][]) {
       for (const [lang, dict] of [['en', en], ['ko', ko]] as const) {
         expect(Object.hasOwn(dict, key), `${lang} ${key}`).toBe(true);
-        expect([...placeholders((dict as Record<string, unknown>)[key])].sort(), `${lang} ${key}`).toEqual([...names, ...(CRED_ROUTE_META_ARGS[key] ?? [])].sort());
+        expect([...placeholders((dict as Record<string, unknown>)[key])].sort(), `${lang} ${key}`).toEqual([...names, ...(SYSTEM_META_ARGS[key] ?? [])].sort());
       }
     }
   });
@@ -38,6 +38,23 @@ describe('systemText', () => {
     const m = sys({ key: 'system.member.added', args: { accountId: 'a1' } });
     expect(systemText(m, accounts, tEn)).toBe('mira was added to the channel.');
     expect(systemText(m, accounts, tKo)).toBe('mira님이 채널에 추가됐다.');
+  });
+
+  it('새 기기 알림은 돌게 만든 연결을 앱 언어로 적고, 비밀 이름이 길면 수만 적는다', () => {
+    const line = (key: string, more: Record<string, string>, connections?: unknown) => ({
+      kind: 'system', meta: { runDevice: { connections }, i18n: { key: `system.runDevice.${key}`, args: { agentId: 'a1', operatorName: 'mac', ...more } } },
+    }) as Pick<MessageRow, 'kind' | 'meta'>;
+    const both = [{ kind: 'pool', name: 'work' }, { kind: 'local', name: null }];
+    expect(systemText(line('added', {}, both), accounts, tKo)).toContain('「mac」에서도 돌 수 있다 · 돌게 만든 연결: 구독 「work」, 기기 로그인 · 그 기기에서');
+    expect(systemText(line('added', {}, both), accounts, tEn)).toContain('“mac” · Connections that run it there: Subscription “work”, Device login · No secrets');
+    const twins = [{ kind: 'pool', name: 'default', tool: 'Claude' }, { kind: 'pool', name: 'default', tool: 'ChatGPT' }, { kind: 'local', name: null, tool: 'Claude' }];
+    expect(systemText(line('added', {}, twins), accounts, tKo)).toContain('연결: 구독 「default」 (Claude), 구독 「default」 (ChatGPT), 기기 로그인 (Claude) ·');
+    // 옛 줄이거나 모양이 틀리면 그 말만 뺀다.
+    for (const bad of [undefined, [], [{ kind: 'other', name: 'x' }], [{ kind: 'pool', name: 7 }], [null]]) {
+      expect(systemText(line('added', {}, bad), accounts, tKo)).toContain('「mac」에서도 돌 수 있다 · 그 기기에서');
+    }
+    expect(systemText(line('addedManySecrets', { count: '60' }), accounts, tEn)).toContain('Secrets that open there: 60 of yours ·');
+    expect(systemText(line('addedManySecretsOthers', { count: '60', others: '2' }), accounts, tKo)).toContain('비밀: 내 것 60개, 다른 사람이 허락한 것 2개 ·');
   });
 
   it('스레드 모델 줄 — 모델을 비웠을 때의 값도 앱 언어로 적고, 모델이 있거나 표지가 없으면 서버 값 그대로', () => {

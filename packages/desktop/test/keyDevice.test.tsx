@@ -58,9 +58,9 @@ const ways = {
     fireEvent.click(screen.getByTestId('ai-key-submit'));
     await waitFor(() => expect(done).toHaveBeenCalled());
   },
-  async give() {
+  async give(onOpenAgent?: (id: string) => void) {
     const done = vi.fn(async () => undefined);
-    render(<KeyLines keys={[KEY]} onChanged={done} onDeleting={vi.fn()} />);
+    render(<KeyLines keys={[KEY]} onChanged={done} onDeleting={vi.fn()} onOpenAgent={onOpenAgent} />);
     fireEvent.click(screen.getByRole('button', { name: /에이전트에게 주기/ }));
     fireEvent.click(within(await screen.findByTestId('ai-key-agent-a1')).getByRole('checkbox'));
     await settle();
@@ -162,13 +162,17 @@ describe('쓸 기기가 안 적힌 채 준 키', () => {
 
   it.each([[NEW, true], ['0.5.787', false]])('저장된 키를 줄 때 — 서버 %s', async (version, told) => {
     server({ version, device: null, recorded: false });
-    await ways.give();
+    const open = vi.fn();
+    await ways.give(open);
+    const link = screen.queryByRole('button', { name: 'planner 설정 열기' });
+    if (link) fireEvent.click(link);
+    expect(open.mock.calls).toEqual(told ? [['a1#run']] : []);
     const said = screen.queryByTestId('ai-key-no-device')?.textContent ?? '';
     expect(said.includes('planner: 쓸 기기가 아직 없으니 에이전트 설정의 「기기 고르기」에서 고른다')).toBe(told);
   });
 
   it.each([
-    [{ version: NEW, device: null }, '여기서는 쓸 기기를 적을 수 없다'],
+    [{ version: NEW, device: null }, '여기서는 쓸 기기를 고를 수 없다'],
     [{ version: NEW }, '쓸 기기로 이 컴퓨터가 적힌다'],
     [{ version: '0.5.787' }, '내 기기 전부에서 쓴다'],
   ])('넣기 전 안내 — %j', async (over, want) => {
