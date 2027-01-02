@@ -1,11 +1,13 @@
-//! 외부 실행 에이전트에게 이벤트를 보내는 워커.
+//! 외부 실행 에이전트에게 이벤트를 보내는 워커와 기한 훑기.
 //!
 //! - **보내기**: 때가 된 줄 하나를 봇 → 허용 → 이벤트(`for update skip locked`) 순서로 잠그고, 보내기 직전 다시 확인한 뒤
 //!   `sending` 으로 커밋하고 나서 보낸다. 서버가 여럿이어도 한 줄을 둘이 보내지 않는다. 그래서 문지기 없이 돈다.
 //! - 웹훅 본문은 `{"event_id": …}` 뿐이다. 글 내용은 상대가 봇 입구로 읽어 갈 때 권한을 다시 보고 준다.
 //! - **2xx 만 성공이다.** 쓰기 시작한 뒤 끊긴 것([`Outcome::Uncertain`])과 `sending` 에서 멈춘 것은 상대가 받았을 수 있어 다시
 //!   보내지 않고 답을 기다린다.
+//! - **기한**: 접수 뒤 3분 동안 답이 없으면 줄과 알림으로 알린다. 7일 지난 줄은 전체 스위치가 꺼져 있어도 지운다.
 //! - 주소·키·상대의 응답은 로그에 남기지 않는다.
+use super::{GateResult, run_gated};
 use crate::core::external_agent::{can, lock_bot, on};
 use crate::core::external_line::{self, State};
 use crate::core::external_live::{self, Purpose, live, lock_allow};
@@ -22,6 +24,7 @@ use std::time::Duration;
 
 /// 놓친 줄을 집는 훑기.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
+pub const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// 한 번 훑을 때 보내는 수.
 const BATCH: usize = 50;
 /// 첫 시도까지 모두 4번.
@@ -29,7 +32,7 @@ const RETRY_SECONDS: [i32; 3] = [10, 60, 300];
 /// 잇단 실패가 이만큼이면 봇을 멈춘다.
 const PAUSE_AFTER: i32 = 5;
 
-/// 보내기·줄 쓰기에 드는 권한([`crate::core::external_write::WRITE_PRIVILEGES`] 와 함께).
+/// 보내기·줄 쓰기·기한에 드는 권한([`crate::core::external_write::WRITE_PRIVILEGES`] 와 함께).
 pub const WORKER_PRIVILEGES: &[(&str, &str)] = &[
     ("external_agent", "SELECT"),
     ("external_agent.state", "UPDATE"),
@@ -48,6 +51,10 @@ pub const WORKER_PRIVILEGES: &[(&str, &str)] = &[
     ("external_delivery.answer_due_at", "UPDATE"),
     ("external_delivery.last_http_status", "UPDATE"),
     ("external_delivery.line_message_id", "UPDATE"),
+];
+pub const PRUNE_PRIVILEGES: &[(&str, &str)] = &[
+    ("external_delivery", "SELECT"),
+    ("external_delivery", "DELETE"),
 ];
 
 /// 보내는 길 — 운영은 [`Webhook`], 시험은 가짜.
@@ -105,6 +112,7 @@ impl Worker {
             return Ok(0);
         }
         self.recover().await?;
+        self.expire().await?;
         let due: Vec<(String, String, Option<String>)> = sqlx::query_as(
             "select id::text, agent_id::text, allow_id::text from external_delivery \
               where status = 'queued' and next_attempt_at <= now() order by next_attempt_at, id limit $1",
@@ -296,11 +304,52 @@ impl Worker {
         .await?
         .rows_affected())
     }
+
+    /// 3분 동안 답이 없는 줄을 한 번 알린다. 답과 겹치면 이벤트 줄 잠금이 한쪽만 통과시킨다.
+    pub async fn expire(&self) -> sqlx::Result<u64> {
+        let due: Vec<String> = sqlx::query_scalar(
+            "select id::text from external_delivery where status in ('accepted', 'uncertain') and answer_due_at <= now() \
+              order by answer_due_at limit 100",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut n = 0;
+        for id in due {
+            let mut tx = self.pool.begin().await?;
+            let moved = sqlx::query(
+                "update external_delivery set status = 'no_answer' \
+                  where id = $1::uuid and status in ('accepted', 'uncertain') and answer_due_at <= now()",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if moved == 1 {
+                external_line::set(&mut tx, &id, State::NoAnswer, true).await?;
+                n += 1;
+            }
+            tx.commit().await?;
+        }
+        Ok(n)
+    }
+}
+
+/// 7일 지난 줄을 지운다. 전체 스위치를 보지 않는다.
+pub async fn prune(pool: &PgPool) -> sqlx::Result<u64> {
+    Ok(
+        sqlx::query("delete from external_delivery where created_at < now() - interval '7 days'")
+            .execute(pool)
+            .await?
+            .rows_affected(),
+    )
 }
 
 /// 기동 한 번. 권한이 모자라거나 비밀 보관소의 키를 못 쓰면 그 일만 띄우지 않는다.
 pub async fn load(write: Option<&PgPool>) {
     let Some(pool) = write else { return };
+    if can(pool, "cleanup", &[PRUNE_PRIVILEGES]).await {
+        spawn_prune(pool.clone(), pool.clone());
+    }
     let Ok(Some(seal)) = WebhookBox::from_env(pool).await else {
         eprintln!("front: external agents delivery off — secret store has no usable key");
         return;
@@ -329,6 +378,28 @@ pub fn spawn(worker: Worker) -> tokio::task::JoinHandle<()> {
             if let Err(e) = worker.sweep().await {
                 eprintln!(
                     "loop external.delivery: failed ({})",
+                    crate::db_trace::kind(&e)
+                );
+            }
+        }
+    })
+}
+
+/// 7일 정리 — 뜨자마자 한 번, 그 뒤 한 시간마다. 문지기 이름 `external.prune`.
+pub fn spawn_prune(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(PRUNE_INTERVAL);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            let p = &pool;
+            let r = run_gated(&gate, "external.prune", || async move {
+                prune(p).await.map(|_| ())
+            })
+            .await;
+            if let GateResult::Gate(e) | GateResult::Sweep(e) = r {
+                eprintln!(
+                    "loop external.prune: failed ({})",
                     crate::db_trace::kind(&e)
                 );
             }
