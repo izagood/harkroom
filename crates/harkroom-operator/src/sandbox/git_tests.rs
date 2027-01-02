@@ -588,3 +588,101 @@ fn nothing_runs_outside_when_the_box_cannot_start() {
     assert_eq!(scan::repo_of_worktree(&deps, m), None);
     assert!(!scan::only_rebuildable_ignored(&deps, m));
 }
+
+/// 하네스가 부르는 것처럼 이 시험 프로그램을 `dir` 에서 다시 띄운다. 기다리지 않는 표준 입력은 열어 둔다.
+fn here(dir: &Path, args: &[&str], stdin: Option<&str>) -> (i32, String) {
+    use std::io::{Read, Write};
+    let mut c = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sandbox::git_tests::here_child", "--nocapture"])
+        .args(["--test-threads", "1"])
+        .env("HK_HERE_ARGS", args.join("\n"))
+        .env("GIT_DIR", "/nowhere")
+        .env("HARKROOM_TURN_KEY", "turn-key-value")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = c.stdin.take();
+    if let Some(s) = stdin {
+        input.take().unwrap().write_all(s.as_bytes()).unwrap();
+    }
+    let mut out = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let code = c.wait().unwrap().code().unwrap();
+    drop(input);
+    (code, out)
+}
+
+/// 혼자 돌면 아무것도 하지 않는다.
+#[test]
+fn here_child() {
+    let Ok(args) = std::env::var("HK_HERE_ARGS") else {
+        return;
+    };
+    std::process::exit(git::here_main(args.split('\n').map(Into::into).collect()));
+}
+
+#[test]
+fn a_harness_reads_the_folder_it_stands_in() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    let other = repo(&r.home.join("other"), "other title");
+    let tree = worktree(&mine, &r.home.join("tree"), "side");
+    for dir in [&mine, &mine.join("sub"), &tree] {
+        let (code, text) = here(dir, TITLE, None);
+        assert!(code == 0 && text.contains("mine title"), "{text}");
+    }
+    let (_, text) = here(&mine, &["rev-parse", "--show-toplevel"], None);
+    assert!(text.contains(mine.to_str().unwrap()), "{text}");
+    let (code, text) = here(
+        &mine,
+        &["check-ignore", "--stdin", "-v", "-n"],
+        Some("sub/a\n"),
+    );
+    assert!(code == 1 && text.contains("sub/a"), "{code} {text}");
+    // 다른 저장소를 가리켜도 보이지 않는다.
+    let git_dir = format!("--git-dir={}/.git", other.display());
+    for a in [vec!["-C", other.to_str().unwrap()], vec![git_dir.as_str()]] {
+        let (code, text) = here(&mine, &[a.as_slice(), TITLE].concat(), None);
+        assert!(code != 0 && !text.contains("other title"), "{text}");
+    }
+    assert_eq!(here(&r.home, TITLE, None).0, 128);
+    std::fs::create_dir(r.home.join("fake")).unwrap();
+    symlink(other.join(".git"), r.home.join("fake/.git")).unwrap();
+    let (code, text) = here(&r.home.join("fake"), TITLE, None);
+    assert!(code == BOX_FAILED && !text.contains("title"), "{text}");
+}
+
+#[test]
+fn a_harness_cannot_add_a_worktree_and_leaves_nothing() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    let before = out(&mine, &["status", "--porcelain", "--ignored"]);
+    let at = mine.join(".claude/worktrees/x");
+    for at in [at.as_path(), &r.home.join("beside")] {
+        let (code, text) = here(
+            &mine,
+            &["worktree", "add", "-b", "x", at.to_str().unwrap()],
+            None,
+        );
+        assert_ne!(code, 0, "{text}");
+        assert!(!at.exists());
+    }
+    assert!(!mine.join(".git/worktrees").exists());
+    assert_eq!(out(&mine, &["branch", "--list", "x"]), "");
+    assert_eq!(out(&mine, &["status", "--porcelain", "--ignored"]), before);
+}
+
+#[test]
+fn what_a_harness_holds_is_not_inside() {
+    let Some(r) = room() else { return };
+    let mine = repo(&r.home.join("mine"), "mine title");
+    // 저장소의 설정이 부르는 명령이 안에서 보는 것을 적게 한다.
+    let look = "cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n'; echo looked; ls /proc/self/fd";
+    out(&mine, &["config", "alias.look", &format!("!{look}")]);
+    let (code, text) = here(&mine, &["look"], None);
+    assert!(code == 0 && text.contains("looked"), "{code} {text}");
+    assert!(!text.contains("turn-key-value"), "{text}");
+}

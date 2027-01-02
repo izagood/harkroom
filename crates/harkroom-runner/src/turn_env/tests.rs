@@ -599,3 +599,30 @@ fn a_local_lane_address_is_reached_directly() {
     let r = run(&lane(false), &[proxy, ("NO_PROXY", "a.example")]);
     assert_eq!(r, (s("a.example"), None, s(proxy.1)));
 }
+
+#[test]
+fn a_boxed_turn_finds_its_own_git_first_and_has_no_git_credential() {
+    let keys = git_keys();
+    let mut p = parent(&[("PATH", "/usr/bin")]);
+    add_git_credential_env(&mut p, "/op");
+    let lane = BTreeMap::new();
+    for provider_env in [None, Some(&lane)] {
+        let mut c = ChildEnvInput::new(ClaudeCode);
+        c.turn_keys = Some(&keys);
+        c.git_credential_bin = Some("/op");
+        c.provider_env = provider_env;
+        let plain = child_env(&c, &p, Path::new(HOME)).unwrap();
+        c.git_dir = Some("/state/git");
+        let env = child_env(&c, &p, Path::new(HOME)).unwrap();
+        assert_eq!(
+            env["PATH"],
+            format!("/state/git{PATH_LIST_SEP}{}", plain["PATH"])
+        );
+        assert!(
+            !env.iter()
+                .any(|(k, v)| k.contains("CREDENTIAL") || v.contains("credential")),
+            "{:?}",
+            EnvNames(&env)
+        );
+    }
+}
