@@ -37,6 +37,7 @@
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { AgentModelOptions, OperatorView } from '@harkroom/shared';
+import { AgentDevicePick } from './AgentDevicePick';
 import { ExtraDevicesSection, type AddDevicesMode } from './ExtraDevicesSection';
 import { ReasonNote, type ReasonAction } from './ReasonNote';
 import { EditExecKeyForm } from './EditExecKeyForm';
@@ -275,6 +276,10 @@ export interface ExecDevicesProps {
   disabled?: boolean;
   /** 「도는 기기」 목록이 기본 기기까지 보이고 있나 — 그동안 부모는 「돌릴 기기」 고르개를 접는다. */
   onListed?: (listed: boolean) => void;
+  /** 「도는 기기」 한 줄이 섰나 — 그동안 부모는 「돌릴 기기」 고르개를 접는다. */
+  onPicked?: (picked: boolean) => void;
+  /** 도는 기기를 연결이 정하는 서버인가. */
+  onRunDevice?: (on: boolean) => void;
   onMakeBase?: (operatorId: string) => Promise<string | null>;
   agentName?: string;
   /** 기본 기기 말고 러너가 최근에 돈 기기의 이름. */
@@ -498,6 +503,10 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
   /** 마우스가 올라온 꺼진 [추가] 의 줄 — 그 줄의 설명을 띄운다. */
   const [peekAdd, setPeekAdd] = useState<string | null>(null);
   /** 「도는 기기」 칸이 기기를 더할 수 있다고 하나 · 그 칸을 열어 달라는 부탁. */
+  /** 기기 고르기가 켜진 서버에서 「도는 기기」 한 줄이 서 있나 — 그동안 옛 기기 목록은 접는다. */
+  const [devicePicked, setPicked] = useState(false);
+  const onPicked = devices?.onPicked;
+  const setDevicePicked = useCallback((on: boolean) => { setPicked(on); onPicked?.(on); }, [onPicked]);
   const [addDevices, setAddDevices] = useState<AddDevicesMode>('unknown');
   const [deviceRequest, setDeviceRequest] = useState<{ operatorId: string; seq: number } | null>(null);
   const reasonId = useId();
@@ -1443,8 +1452,13 @@ export function AgentExecCredentials({ agentId, harness, canEdit, laneActive = f
               </>);
             })()}
             {/* 목록 → 더할 자격 → 도는 기기: 순서 정하기와 줄 더하기는 한 동선이라 기기 칸이 그 사이를 가르지 않는다(designer). */}
-            {devices && (
+            {devices && canEdit && (
+              <AgentDevicePick agentId={agentId} agentName={devices.agentName ?? ''} disabled={devices.disabled || busy}
+                runnerOf={(id) => data.deviceRunners?.get(id)} onReady={setDevicePicked} flash={devices.flash} />
+            )}
+            {devices && !devicePicked && (
               <ExtraDevicesSection
+                onRunDevice={devices.onRunDevice}
                 agentId={agentId}
                 assignedOperatorId={devices.assignedOperatorId}
                 operators={data.opsState === 'failed' ? devices.operators : [...data.ops.values()]}

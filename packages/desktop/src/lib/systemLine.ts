@@ -1,4 +1,4 @@
-import { parseSystemI18n, type MessageRow } from '@harkroom/shared';
+import { parseSystemI18n, readDeviceWaitEnded, type MessageRow } from '@harkroom/shared';
 import { messageLinkFromMeta } from './link';
 import { credRouteOf } from './systemText';
 
@@ -29,6 +29,8 @@ const RECORD_KEY = /^system\.(member|threadModel|threadCredential|credFailover|c
 export function systemLineShape(message: Pick<MessageRow, 'kind' | 'meta'>): SystemLineShape | null {
   if (message.kind !== 'system') return null;
   const meta = (message.meta ?? {}) as Record<string, unknown>;
+  // 기다리던 일을 시작하지 않는다는 소식 — 사람이 다시 시킬지 볼 것이라 회색 기록 줄이 아니다.
+  if (readDeviceWaitEnded(message)) return 'response';
   if (meta.chatApproval !== undefined || meta.blocked !== undefined || meta.secretNotice !== undefined
     || typeof meta.skillSlug === 'string') return 'response';
   const parsed = parseSystemI18n(meta.i18n);

@@ -7,6 +7,7 @@ import '../mention/mention_suggest.dart';
 import '../state/app_scope.dart';
 import '../ui/parts.dart' show GlassStrip, HarkroomAvatar;
 import '../ui/tokens.dart';
+import 'device_wait.dart';
 
 /// 스레드 × 에이전트 모델 지정(서버 079 · 소유자 승인 결정 1~13)의 모바일 화면.
 ///
@@ -603,6 +604,35 @@ class _ModelSheetState extends State<_ModelSheet> {
   /// 사람이 이미 손댔다 — 연결을 늦게 읽어도 고른 값을 덮지 않는다.
   bool _touched = false;
 
+  final _device = GlobalKey<ThreadDeviceSectionState>();
+  bool _busy = false;
+
+  /// 기기를 저장하지 못한 까닭.
+  String? _deviceFailed;
+
+  /// 기기만 바꿨다 — 모델·연결 지정은 건드리지 않는다.
+  bool get _deviceOnly => !_touched && (_device.currentState?.changed ?? false);
+
+  /// 바뀐 기기를 먼저 저장한다. 못 했으면 시트를 닫지 않고 까닭을 적는다.
+  Future<void> _apply(ModelSheetResult picked) async {
+    final result = _deviceOnly ? null : picked;
+    final section = _device.currentState;
+    if (section != null && section.changed) {
+      setState(() {
+        _busy = true;
+        _deviceFailed = null;
+      });
+      final failed = await section.save();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _deviceFailed = failed;
+      });
+      if (failed != null) return;
+    }
+    Navigator.of(context).pop(result);
+  }
+
   void _edit(VoidCallback change) => setState(() {
     _touched = true;
     change();
@@ -840,27 +870,42 @@ class _ModelSheetState extends State<_ModelSheet> {
           Text(t.modelCostNote, style: Theme.of(context).textTheme.bodySmall),
           if (widget.forThread)
             Text(t.modelNextTurn, style: Theme.of(context).textTheme.bodySmall),
+          if (widget.thread case final at?)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: ThreadDeviceSection(
+                key: _device,
+                agentId: widget.agentId,
+                rootId: at.rootId,
+                onChanged: () => setState(() => _deviceFailed = null),
+              ),
+            ),
             ],
           ))),
           const SizedBox(height: 12),
           if (kept != null)
             Text(t.modelLineResetKeeps.replaceAll('{name}', nameOf(kept)), key: const Key('model-reset-keeps'), style: small),
+          if (_deviceFailed case final why?)
+            Semantics(
+              liveRegion: true,
+              child: Text('⚠ $why', key: const Key('thread-device-note'), style: small?.copyWith(color: warningColor(context))),
+            ),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               TextButton(
                 key: const Key('model-reset'),
-                onPressed: () =>
+                onPressed: _busy ? null : () =>
                     Navigator.of(context)
                         .pop((value: (model: null, effort: null), reset: true, credentialId: null)),
                 child: Text(
-                  widget.clearsThread ? t.modelClearThread : kept != null ? t.modelLineResetOnly : t.modelReset,
+                  widget.clearsThread ? t.modelClearThread : kept != null || (_device.currentState?.shown ?? false) ? t.modelLineResetOnly : t.modelReset,
                 ),
               ),
               const SizedBox(width: 8),
               FilledButton(
                 key: const Key('model-apply'),
-                onPressed: blocked ? null : () => Navigator.of(context).pop((
+                onPressed: _busy || (blocked && !_deviceOnly) ? null : () => _apply((
                   value: (
                     model: _model.text.trim().isEmpty
                         ? null

@@ -65,6 +65,8 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
     if std::env::var_os("HARKROOM_LAUNCH_SMOKE").is_some() {
         eprintln!("harkroom-launch-smoke: launched_at_login={at_login}");
     }
+    let quiet = app.path().app_data_dir().ok().and_then(|dir| crate::idle_update::take_quiet(&dir));
+    let quiet_launch = quiet.is_some();
     // 창은 **숨긴 채** 만들고 위치를 되살린 뒤에 보인다(`show_after_restore`) — 가운데에 떴다가 옮겨지는 깜빡임을 없앤다.
     let main = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
         .visible(false)
@@ -100,7 +102,12 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             .build();
             match built {
                 Ok(window) => {
-                    show_after_restore(&window);
+                    // 조용히 다시 뜬 앱이 되살리는 창은 뒤에서 연다. 사람이 누른 것이면 그 손길로 앱이 이미 앞에 있다.
+                    if quiet_launch && !crate::idle_update::app_is_active() {
+                        show_behind(&window);
+                    } else {
+                        show_after_restore(&window);
+                    }
                     tauri::webview::NewWindowResponse::Create { window }
                 }
                 Err(_) => tauri::webview::NewWindowResponse::Deny,
@@ -108,7 +115,6 @@ pub fn build_main<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         })
         .build()?;
     allow_script_windows(&main);
-    let quiet = app.path().app_data_dir().ok().and_then(|dir| crate::idle_update::take_quiet(&dir));
     match quiet {
         // 쓰지 않을 때의 자동 업데이트로 다시 떴다 — 숨겨 둔 창은 숨긴 채로, 보이던 창은 초점을 빼앗지 않고 보인다.
         Some(q) => {
