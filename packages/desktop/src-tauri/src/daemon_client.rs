@@ -4069,6 +4069,8 @@ const HARNESS_ACCOUNT_VERBS: &[(&str, &str)] = &[
     ("Move", "accountsMove"),
     ("Remove", "accountsRemove"),
     ("PoolRemove", "accountsPoolRemove"),
+    ("Install", "accountsInstall"),
+    ("InstallStatus", "accountsInstallStatus"),
 ];
 
 /// 동사·하네스 이름을 재고 소켓 요청(이름, 몸통)을 만든다. 몸통은 객체여야 하고 `harness` 는 여기서 덮어쓴다.
@@ -4117,6 +4119,8 @@ mod harness_account_request_tests {
                 .unwrap();
         assert_eq!(ty, "accountsMove");
         assert_eq!(body["harness"], "codex", "harness 는 인자 값으로 덮는다");
+        assert_eq!(harness_account_request("Install", "grok", None).unwrap(), ("accountsInstall", json!({ "harness": "grok" })));
+        assert_eq!(harness_account_request("InstallStatus", "grok", None).unwrap().0, "accountsInstallStatus");
         assert!(harness_account_request("Activate", "codex", None).is_err());
         assert!(harness_account_request("List", "../x", None).is_err());
         assert!(harness_account_request("List", "Codex", None).is_err());

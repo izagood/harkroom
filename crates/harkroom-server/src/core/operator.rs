@@ -143,6 +143,7 @@ impl OperatorCore {
         super::wake_deliver::spawn(
             core.write.clone(),
             core.hub.clone(),
+            core.events.clone(),
             super::wake_deliver::WAKE_DELIVER_INTERVAL,
         );
         // X4b — 반납 알림. 권한이 없으면 띄우지 않는다(보내는 것은 단계 고르기가 `on` 일 때만).
@@ -314,9 +315,17 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let hash = auth.credential_hash.unwrap_or_default();
-    ws.on_upgrade(crate::direct::carry_socket(move |socket| {
+    let mut r = ws.on_upgrade(crate::direct::carry_socket(move |socket| {
         run(core, socket, op.id, hash)
-    }))
+    }));
+    // 오퍼레이터는 이 표시가 있을 때만, 사람이 정하지 않은 에이전트를 풀로 돌린다 — 깨움을 보내지 못하는 서버는 밝히지 않는다.
+    if !super::wake_deliver::known_off() {
+        r.headers_mut().insert(
+            harkroom_proto::POOL_WAKE_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    r
 }
 
 async fn run(core: Arc<OperatorCore>, socket: WebSocket, operator_id: String, token_hash: String) {

@@ -3195,6 +3195,32 @@ async fn main() {
         }
         _ => None,
     };
+    // 사람 카드로 스위치를 바꾸는 길(353) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절되고 스위치 읽기는 그대로다.
+    if harkroom_server::core::switch_card::device_on() {
+        use harkroom_server::core::switch_card;
+        let (tables, sequences) = switch_card::needed();
+        match &state.write {
+            None => eprintln!("front: switch cards off — no write pool"),
+            Some(w) => match write::missing_in(w, &tables, &sequences).await {
+                Ok(m) if m.is_empty() => {
+                    switch_card::enable();
+                    eprintln!(
+                        "front: switch cards {}",
+                        if switch_card::open() {
+                            "on"
+                        } else {
+                            "waiting — canary rows cannot be read yet"
+                        }
+                    );
+                }
+                Ok(m) => eprintln!("front: switch cards off — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: switch cards off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                ),
+            },
+        }
+    }
     // S5.4 — 에이전트 고치기(PATCH) 성공 길(설정·스위치 칸만). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS.
     let agent_patch_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -4863,6 +4889,18 @@ async fn main() {
             Ok(m) => eprintln!("front: run pick not ready — missing privileges {m:?}"),
             Err(e) => eprintln!(
                 "front: run pick not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
+    // 턴이 돌 기기 고르기(355) — 표·권한이 없으면 스위치 `HARKROOM_DEVICE_PICK` 을 켜도 돌지 않는다. `HARKROOM_RUN_DEVICE` 도 켜져야 한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::device_pick;
+        match write::missing_in(w, device_pick::DEVICE_PICK_PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => device_pick::enable(),
+            Ok(m) => eprintln!("front: device pick not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: device pick not ready — privilege check failed ({})",
                 db_trace::kind(&e)
             ),
         }

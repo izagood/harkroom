@@ -870,7 +870,7 @@ async fn turned_on_a_call_reaches_the_device_with_the_pool() {
     while rx.try_recv().is_ok() {}
     let mut sent = wake_deliver::Sent::default();
     let now = std::time::Instant::now();
-    let n = wake_deliver::deliver(&pool, &hub, &mut sent, now).await;
+    let n = wake_deliver::deliver(&pool, &hub, &mut sent, now, wake_deliver::Sweep::Full).await;
     assert_eq!(n.unwrap(), 1);
     assert!(rx.try_recv().is_ok(), "b 가 깨움을 받는다");
 

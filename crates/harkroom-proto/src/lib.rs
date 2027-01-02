@@ -920,6 +920,10 @@ pub mod p2 {
     ];
 }
 
+/// 오퍼레이터 소켓(`GET /operator`)을 열어 주는 답에 서버가 싣는 기능 표시. 값이 `1` 이면 내려간 풀 러너를 `wake` 프레임으로 띄우고,
+/// 쉬는 풀 에이전트도 부를 수 있는 서버다. 없으면 오퍼레이터는 모르는 서버로 본다.
+pub const POOL_WAKE_HEADER: &str = "x-harkroom-pool-wake";
+
 /// P3 — 앱(Tauri) ↔ 오퍼레이터 소켓의 봉투(NDJSON — 줄마다 JSON 하나, 한 줄 상한 [`p3::MAX_LINE_BYTES`]).
 pub mod p3 {
     use super::Value;

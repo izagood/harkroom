@@ -23,6 +23,7 @@ List<String> keyTitles(List<ExecKey> keys, Strings t) {
   String plain(ExecKey k) => switch (k.provider) {
         'anthropic' => t.keyUsageTitleProvider('Anthropic'),
         'openai' => t.keyUsageTitleProvider('OpenAI'),
+        'xai' => t.keyUsageTitleProvider('xAI'),
         _ => k.host == null ? k.name : t.keyUsageTitleHost(k.host!),
       };
   final names = keys.map(plain).toList();

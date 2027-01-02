@@ -2854,9 +2854,20 @@ class StringsEn implements Strings {
   String get credRoutePickUnnamed => 'the connection (deleted)';
 
   @override
+  String get credRouteCrossedToApiKey => ' · moved from a subscription to an API key';
+
+  @override
+  String get credRouteCrossedToSubscription => ' · moved from an API key to a subscription';
+
+  @override
   String credRouteStop(String agent, String? name, String why) => name == null
       ? '$agent: this turn didn\'t start — it had to run on one chosen connection only, and that can\'t be used because $why. Call again to run in the usual order'
       : '$agent: this turn didn\'t start — it had to run on “$name” only, and that can\'t be used because $why. Call again to run in the usual order';
+
+  @override
+  String credRouteStopPicked(String agent, String? name, String why) => name == null
+      ? '$agent: this turn didn\'t start — the connection chosen for it can\'t be used because $why. Call again to run in the usual order'
+      : '$agent: this turn didn\'t start — “$name”, the connection chosen for it, can\'t be used because $why. Call again to run in the usual order';
 
   @override
   String get prefKindSubscription => 'Subscription';

@@ -174,6 +174,17 @@ describe('턴에 지정한 연결 · 선호 종류', () => {
     }
   });
 
+  it('구독과 API 키 사이를 넘었으면 까닭 뒤에 적는다', () => {
+    const toKey = { crossed: { from: 'subscription', to: 'api_key' } };
+    const toSub = { crossed: { from: 'api_key', to: 'subscription' } };
+    expect(systemText(turn(toKey), accounts, ko)).toBe('qa-cc-sub: 이번 턴에 고른 「team key」 대신 「main」(으)로 돎 — 까닭: 한도·로그인·모델 서버 연결 중 하나가 막힘 · 구독에서 API 키로 넘어감');
+    expect(systemText(turn(toSub), accounts, en)).toContain(' · moved from an API key to a subscription');
+    expect(systemText(kind(toSub), accounts, ko)).toBe('qa-cc-sub: 선호하는 API 키 대신 「main」(으)로 돎 — 까닭: 허용된 API 키 없음 · API 키에서 구독으로 넘어감');
+    for (const crossed of [null, { from: 'pool', to: 'key' }, { from: 'api_key', to: 'api_key' }]) {
+      expect(systemText(turn({ crossed }), accounts, ko)).toBeNull();
+    }
+  });
+
   it('재료가 틀리면 본문으로 물러난다', () => {
     for (const m of [turn({ miss: 'other' }), turn({ from: undefined }), turn({ from: { name: 7 } }), kind({ prefKind: 'key' }), kind({ to: null })]) {
       expect(systemText(m, accounts, ko)).toBeNull();
@@ -191,6 +202,19 @@ describe('「꼭 이 연결로」 때문에 시작하지 않은 턴', () => {
     expect(turnPickStopText(stop({ name: 'team key', miss: 'model' }), accounts, ko)).toContain('까닭: 고른 모델을 쓸 수 없음');
   });
 
+  it('표시가 없던 지정이면 「꼭」 정했다고 적지 않는다', () => {
+    const named = stop({ name: 'team key', miss: 'not_here', required: false });
+    const gone = stop({ name: null, miss: null, required: false });
+    expect(turnPickStopText(named, accounts, ko)).toBe('qa-cc-sub: 이번 턴을 시작하지 않음 — 이 턴에 고른 「team key」 연결을 쓸 수 없음. 까닭: 지금 켜진 기기에서 쓸 수 없음. 다시 부르면 평소 순서대로 돎');
+    expect(turnPickStopText(gone, accounts, ko)).toBe('qa-cc-sub: 이번 턴을 시작하지 않음 — 이 턴에 고른 연결을 쓸 수 없음. 까닭: 그 연결을 제때 받지 못함. 다시 부르면 평소 순서대로 돎');
+    for (const m of [named, gone]) {
+      const text = turnPickStopText(m, accounts, en);
+      expect(text).toContain('the connection chosen for it');
+      expect(text).not.toContain('had to run');
+    }
+    expect(turnPickStopText(stop({ name: 'team key', miss: 'not_here', required: true }), accounts, ko)).toContain('꼭 「team key」');
+  });
+
   it('실패 카드 대신 경고색 ✕ 한 줄로 그린다', () => {
     render(<MessageItem message={stop({ name: 'team key', miss: 'limited' })} />);
     const p = screen.getByTestId('system-record-line');
@@ -202,7 +226,7 @@ describe('「꼭 이 연결로」 때문에 시작하지 않은 턴', () => {
   });
 
   it('모르는 까닭이거나 재료가 틀리면 전처럼 실패 카드다', () => {
-    for (const bad of [undefined, { name: 'team key', miss: 'later' }, { name: 3, miss: null }]) {
+    for (const bad of [undefined, { name: 'team key', miss: 'later' }, { name: 3, miss: null }, { name: 'team key', miss: null, required: 'no' }]) {
       render(<MessageItem message={stop(bad)} />);
       expect(screen.getByTestId('failure-card')).toBeTruthy();
       expect(screen.queryByTestId('system-record-line')).toBeNull();

@@ -7,6 +7,7 @@ import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 import type { MessageRow } from '@harkroom/shared';
 import { HARKROOM_A2UI_CATALOG_ID, type A2uiComponent } from '@harkroom/shared/a2ui';
 import { CardUi, type PressDeps } from '../src/components/CardUi';
+import { useActiveStore } from '../src/state/communities';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -79,6 +80,7 @@ describe('카드 조작 경계 대비', () => {
       { id: 'account', component: 'AccountSelect' },
       { id: 'grant-once', component: 'GrantButton', grant: 'approve_once' },
     ]);
+    useActiveStore.setState({ me: { id: 'me', kind: 'human' } } as never);
     render(<CardUi ui={ui} origin="server_grant" message={msg(mergeOnceMeta)} deps={deps()} fallback={null} />);
     // 열기 버튼은 다른 outline 버튼과 같은 반응(hover 테두리·focus 링)
     for (const k of ['border-fg-subtle', 'bg-surface-raised', 'hover:border-fg-muted', 'focus-visible:ring-2', 'focus-visible:ring-accent',

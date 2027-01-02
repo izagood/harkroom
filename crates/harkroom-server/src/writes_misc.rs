@@ -174,20 +174,31 @@ pub async fn claim(State(st): State<AppState>, req: Request) -> Response {
         return r;
     }
     // 이 기기에 쓸 구독·키 줄이 없고 다른 기기가 할 수 있으면 잡지 않는다. 러너는 409 를 「지금은 못 잡는다」로 읽고 요청을 닫지 않는다.
-    if let Some(op) = operator.as_deref()
-        && cred_tier::yields_claim_now(
-            pool,
-            cred_tier::ClaimAsk {
+    // 정해 둔 기기가 따로 있어도 같은 답이다([`crate::core::device_pick`]). 이 기기로 정해졌으면 다른 기기에 양보하지 않는다.
+    let elsewhere = match operator.as_deref() {
+        None => false,
+        Some(op) => {
+            use crate::core::device_pick::{self, Gate};
+            let ask = cred_tier::ClaimAsk {
                 agent: &me.id,
                 channel: &k.channel,
                 root: &k.root,
                 holder: &k.holder,
                 work: &k.work,
                 operator: op,
-            },
-        )
-        .await
-    {
+            };
+            let here = if device_pick::mode(&me.id).is_some()
+                && !db!(cred_tier::holds_claim(pool, &ask).await)
+            {
+                let cause = Some(k.cause.as_str()).filter(|c| !c.is_empty());
+                device_pick::claim_gate(pool, &me.id, &k.root, cause, op).await
+            } else {
+                Gate::Go { pinned: false }
+            };
+            !here.go() || (!here.pinned() && cred_tier::yields_claim_now(pool, ask).await)
+        }
+    };
+    if elsewhere {
         let mut r = conflict(json!({
             "error": { "code": "credential_elsewhere", "message": "another device of this agent has the credential for this turn" },
         }));

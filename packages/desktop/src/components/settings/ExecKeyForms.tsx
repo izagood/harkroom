@@ -37,10 +37,11 @@ export function customUrlOk(raw: string): boolean {
   }
 }
 
-export interface ExecKeyProvider { id: 'anthropic' | 'openai'; harnesses: readonly string[] }
+export interface ExecKeyProvider { id: 'anthropic' | 'openai' | 'xai'; harnesses: readonly string[] }
 export const EXEC_KEY_PROVIDERS: readonly ExecKeyProvider[] = [
   { id: 'anthropic', harnesses: ['claude-code', 'opencode', 'kilo'] },
   { id: 'openai', harnesses: ['codex', 'pi', 'omp'] },
+  { id: 'xai', harnesses: ['grok'] },
 ];
 
 /** 하네스 이름 — 칩에 그린다. 모르는 이름은 그대로(서버가 거른 글자다). */
@@ -52,6 +53,7 @@ export function harnessName(h: string): string {
     case 'kilo': return 'Kilo';
     case 'pi': return 'Pi';
     case 'omp': return 'OMP';
+    case 'grok': return 'Grok';
     default: return h;
   }
 }
@@ -61,9 +63,14 @@ export function providersFor(harness: string): readonly ExecKeyProvider[] {
   return EXEC_KEY_PROVIDERS.filter((p) => p.harnesses.includes(harness));
 }
 
+/** 고를 수 있는 공급자 — 일할 하네스가 모두 꺼진 공급자는 보이지 않는다. */
+export function openProviders(extraOn: boolean): readonly ExecKeyProvider[] {
+  return EXEC_KEY_PROVIDERS.filter((p) => p.harnesses.some((h) => harnessOpen(h, extraOn)));
+}
+
 /** 공급자 이름 — 상표라 두 말에서 같지만 사전을 지난다. */
 export function providerLabel(id: ExecKeyProvider['id'], t: Translate): string {
-  return id === 'anthropic' ? t('execKey.provider.anthropic') : t('execKey.provider.openai');
+  return t(`execKey.provider.${id}`);
 }
 
 /** 끝 4자리 — 넣기 전 확인용으로 이 화면에만 그린다. 짧은 값은 자리를 드러내지 않는다. */
@@ -217,12 +224,13 @@ export function AddExecKeyForm({ agentId, harness, anyHarness = false, lineNumbe
   onDone: (made: boolean, id?: string, modelMissed?: boolean) => void;
 }) {
   const t = useT();
-  const providers = anyHarness ? EXEC_KEY_PROVIDERS : providersFor(harness);
+  const extraOn = useExtraHarnesses();
+  // 꺼진 하네스의 에이전트에는 그 공급자를 남긴다.
+  const providers = anyHarness ? EXEC_KEY_PROVIDERS.filter((p) => openProviders(extraOn).includes(p) || p.harnesses.includes(harness)) : providersFor(harness);
   const formRef = useOpenFocus(again);
   const device = useKeyDevice();
   const canChoose = useKeyDeviceChoice();
   const [provider, setProvider] = useState<string>(providers[0]?.id ?? '');
-  const extraOn = useExtraHarnesses();
   // 꺼진 하네스는 고르지 못한다 — 이 에이전트가 이미 그 하네스면 남긴다.
   const runChoices = anyHarness
     ? (EXEC_KEY_PROVIDERS.find((p) => p.id === provider)?.harnesses ?? []).filter((h) => harnessOpen(h, extraOn) || h === harness)
