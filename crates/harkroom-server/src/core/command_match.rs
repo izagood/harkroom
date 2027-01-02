@@ -27,7 +27,7 @@ use axum::response::Response;
 use harkroom_proto::tool_rules::{ExactCommandVerdict, validate_exact_command};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -88,7 +88,7 @@ pub(crate) const FOUND_COLUMNS: &str =
 pub(crate) type Found = (String, bool, bool);
 
 /// 임대에 묶인 승인은 그 턴 동안만이다.
-fn term_of((_, single_use, held): &Found) -> Term {
+pub(crate) fn term_of((_, single_use, held): &Found) -> Term {
     match (single_use, held) {
         (true, _) => Term::Once,
         (_, true) => Term::Turn,
@@ -299,6 +299,61 @@ pub(crate) async fn db_now(pool: &PgPool) -> sqlx::Result<String> {
     .await
 }
 
+/// 정확한 명령 승인을 찾고 쓰는 문장에 묶는 값들.
+pub(crate) struct Ask<'a> {
+    pub agent: &'a str,
+    pub channel: Option<&'a str>,
+    pub thread: Option<&'a str>,
+    pub command: &'a str,
+    pub now: &'a str,
+    /// [`canonical_digests`] 의 글자.
+    pub digests: &'a str,
+    pub cwd: Option<&'a str>,
+    pub lease_id: &'a str,
+    pub handed: &'a [String],
+}
+
+type Bound<'q, T> = sqlx::query::QueryAs<'q, sqlx::Postgres, T, sqlx::postgres::PgArguments>;
+
+impl<'a> Ask<'a> {
+    fn bind<T>(&self, s: &'static str) -> Bound<'a, T>
+    where
+        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow>,
+    {
+        use super::decide_stage::{Use, pick};
+        sqlx::query_as(pick(self.agent, s, Use::Command))
+            .bind(self.agent)
+            .bind(self.channel)
+            .bind(self.thread)
+            .bind(self.command)
+            .bind(self.now)
+            .bind(self.digests)
+            .bind(self.cwd)
+            .bind(self.lease_id)
+            .bind(self.handed)
+    }
+
+    /// 맞는 승인 모두 — 읽기만 한다. `turn` 은 [`super::approval_line::turn_on`].
+    pub async fn find(&self, conn: &mut PgConnection, turn: bool) -> sqlx::Result<Vec<Found>> {
+        self.bind(sql().find[usize::from(turn)].as_str())
+            .fetch_all(conn)
+            .await
+    }
+
+    /// 그 승인 하나를 쓴다 — (id, 한 번만). 그사이 쓸 수 없게 됐으면 `None`.
+    pub async fn take(
+        &self,
+        conn: &mut PgConnection,
+        turn: bool,
+        id: &str,
+    ) -> sqlx::Result<Option<(String, bool)>> {
+        self.bind(sql().take[usize::from(turn)].as_str())
+            .bind(id.to_owned())
+            .fetch_optional(conn)
+            .await
+    }
+}
+
 /// TS `matchCommandGrant` — `{ allow: true, grantId, singleUse }` 또는 `{ allow: false }`. 둘째 값은 그 답이 본 것이다
 /// ([`super::judge_shadow`] 가 답을 정한 뒤 견주는 데만 쓴다).
 async fn match_grant(
@@ -324,27 +379,21 @@ async fn match_grant(
     let has_files = !want.is_empty();
     let judged = super::approval_line::on(agent);
     let turn = super::approval_line::turn_on(agent);
-    let pick =
-        |s: &'static str| super::decide_stage::pick(agent, s, super::decide_stage::Use::Command);
     let mut tx = st.write.begin().await?;
-    macro_rules! bound {
-        ($q:expr) => {
-            $q.bind(agent)
-                .bind(channel)
-                .bind(thread)
-                .bind(&command)
-                .bind(now)
-                .bind(&digests)
-                .bind(cwd)
-                .bind(&b.lease_id)
-                .bind(&handed)
-        };
-    }
+    let ask = Ask {
+        agent,
+        channel,
+        thread,
+        command: &command,
+        now,
+        digests: &digests,
+        cwd,
+        lease_id: &b.lease_id,
+        handed: &handed,
+    };
     // 쓴 승인(id, 한 번만)과, 기록에 남길 찾은 승인의 종류.
     let (hit, term, took): (Option<(String, bool)>, Option<Term>, _) = if judged {
-        let find = pick(sql().find[usize::from(turn)].as_str());
-        let take = pick(sql().take[usize::from(turn)].as_str());
-        let mut found: Vec<Found> = bound!(sqlx::query_as(find)).fetch_all(&mut *tx).await?;
+        let mut found = ask.find(&mut tx, turn).await?;
         let took = started.elapsed();
         let lease = Lease {
             agent,
@@ -356,10 +405,7 @@ async fn match_grant(
         let mut hit = None;
         while let Some((id, t)) = verdict(&lease, &command, has_files, &found) {
             let id = id.to_owned();
-            hit = bound!(sqlx::query_as(take))
-                .bind(&id)
-                .fetch_optional(&mut *tx)
-                .await?;
+            hit = ask.take(&mut tx, turn, &id).await?;
             if hit.is_some() {
                 term = Some(t);
                 break;
@@ -370,12 +416,12 @@ async fn match_grant(
         }
         (hit, term, took)
     } else {
-        let update = pick(if turn {
-            sql().update_turn.as_str()
-        } else {
-            sql().update.as_str()
-        });
-        let hit: Option<(String, bool)> = bound!(sqlx::query_as(update))
+        let hit: Option<(String, bool)> = ask
+            .bind(if turn {
+                sql().update_turn.as_str()
+            } else {
+                sql().update.as_str()
+            })
             .fetch_optional(&mut *tx)
             .await?;
         let term = hit

@@ -1,0 +1,522 @@
+//! 실행 직전의 명령 판정(`core/command_judge.rs`)을 실제 Postgres 로 본다. 승인을 쓰는 문장은 `HARKROOM_TEST_WRITE_DATABASE_URL`(그 칸만 가진
+//! 쓰기 역할)로 돈다. `HARKROOM_TEST_DATABASE_URL` 이 없으면 건너뛴다.
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use base64::Engine;
+use harkroom_server::auth::{Account, Auth, Operator, RequireAccount, Via};
+use harkroom_server::core::command_judge::{JudgeState, judge_route};
+use harkroom_server::core::{approval_line, grant_place, switches, tool_work_judge};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+const KUBE: &str = "kubectl --kubeconfig /k/config --context c1 get pods";
+
+struct Env {
+    pool: PgPool,
+    write: PgPool,
+    owner: String,
+    agent: String,
+    ch: String,
+    op: String,
+    root: String,
+}
+
+struct Turn {
+    lease: String,
+    token: String,
+    cause: String,
+}
+
+async fn one(pool: &PgPool, sql: &'static str, binds: &[&str]) -> String {
+    let mut q = sqlx::query_scalar::<_, String>(sql);
+    for b in binds {
+        q = q.bind(*b);
+    }
+    q.fetch_one(pool).await.unwrap()
+}
+
+const MSG: &str = "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, 'x', 'user') returning id::text";
+
+/// `ready` 면 기동 때 하는 권한 확인과 일로 찾는 도구 판정까지 켠다.
+async fn env(ready: bool) -> Option<Env> {
+    let e = bare().await?;
+    if ready {
+        e.confirm().await;
+        tool_work_judge::enable(e.pool.clone());
+    }
+    Some(e)
+}
+
+async fn bare() -> Option<Env> {
+    let Ok(url) = std::env::var("HARKROOM_TEST_DATABASE_URL") else {
+        eprintln!("skip: HARKROOM_TEST_DATABASE_URL unset");
+        return None;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let write = match std::env::var("HARKROOM_TEST_WRITE_DATABASE_URL") {
+        Ok(u) => PgPool::connect(&u).await.unwrap(),
+        Err(_) => pool.clone(),
+    };
+    let owner = one(
+        &pool,
+        "insert into account(handle, display_name, kind, login_id) values ('cj_owner', 'o', 'human', 'cj_owner') returning id::text",
+        &[],
+    )
+    .await;
+    let agent = one(
+        &pool,
+        "insert into account(handle, display_name, kind) values ('cj_agent', 'a', 'agent') returning id::text",
+        &[],
+    )
+    .await;
+    one(
+        &pool,
+        "insert into agent_config(account_id, owner_account_id, invoke_scope) values ($1::uuid, $2::uuid, 'owner') returning account_id::text",
+        &[&agent, &owner],
+    )
+    .await;
+    let ch = one(
+        &pool,
+        "insert into channel(name, kind) values ('cj-c', 'standard') returning id::text",
+        &[],
+    )
+    .await;
+    let op = one(
+        &pool,
+        "insert into operator(owner_account_id, name, token_hash) values ($1::uuid, 'cj-op', 'cj-h') returning id::text",
+        &[&owner],
+    )
+    .await;
+    let root = one(&pool, MSG, &[&ch, &owner]).await;
+    let e = Env {
+        pool,
+        write,
+        owner,
+        agent,
+        ch,
+        op,
+        root,
+    };
+    e.switch("on").await;
+    Some(e)
+}
+
+fn place(path: &str) -> String {
+    let v = json!({ "repo": "acme/app", "path": path });
+    base64::engine::general_purpose::STANDARD.encode(v.to_string())
+}
+
+fn sha(c: char) -> String {
+    c.to_string().repeat(64)
+}
+
+impl Env {
+    async fn confirm(&self) {
+        let none = Vec::<String>::new();
+        assert_eq!(approval_line::check_turn(&self.write).await.unwrap(), none);
+        let missing = grant_place::prepare(&self.pool, &self.pool).await.unwrap();
+        assert_eq!(missing, none);
+    }
+
+    async fn switch(&self, v: &str) {
+        sqlx::query(
+            "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
+             on conflict (key, scope) do update set value = excluded.value",
+        )
+        .bind(v)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        switches::reload(&self.pool).await.unwrap();
+    }
+
+    /// 살아 있는 턴. `person` 이면 사람에게서 이어졌다.
+    async fn turn(&self, person: bool) -> Turn {
+        let cause = one(&self.pool, MSG, &[&self.ch, &self.owner]).await;
+        let token = format!("tok-{cause}");
+        let lease = one(
+            &self.pool,
+            "insert into secret_turn_lease (token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, \
+                                            expires_at, shadow_principal_id, shadow_principal_branch) \
+             values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, \
+                     now() + interval '1 hour', nullif($7, '')::uuid, case when $7 <> '' then 'human' end) returning id::text",
+            &[
+                &token,
+                &self.agent,
+                &self.op,
+                &cause,
+                &self.ch,
+                &self.root,
+                if person { &self.owner } else { "" },
+            ],
+        )
+        .await;
+        Turn {
+            lease,
+            token,
+            cause,
+        }
+    }
+
+    /// 1회(`once`)·한 시간(`hour`)·이번 실행(`turn`, 그 턴에 묶임) 승인. 승인 id 를 돌려준다.
+    async fn given(&self, command: &str, term: &str, t: &Turn, files: &Value) -> String {
+        let noted = json!([{ "path": "/w/Makefile", "sha256": sha('a') }]).to_string();
+        let lease = if term == "turn" { t.lease.as_str() } else { "" };
+        let req = one(
+            &self.pool,
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, status, noted_digests) \
+             values ($1::uuid, 'command', $2, 'r', $3::uuid, $4::uuid, now() + interval '1 hour', 'granted', $5::jsonb) returning id::text",
+            &[&self.agent, command, &self.ch, &self.root, &noted],
+        )
+        .await;
+        one(
+            &self.pool,
+            "insert into command_grant(agent_id, channel_id, thread_root_id, command, single_use, expires_at, granted_by, request_id, \
+                                       file_digests, lease_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4, $5 = 'once', now() + interval '1 hour', $6::uuid, $7::uuid, $8::jsonb, \
+                     nullif($9, '')::uuid) returning id::text",
+            &[
+                &self.agent,
+                &self.ch,
+                &self.root,
+                command,
+                term,
+                &self.owner,
+                &req,
+                &files.to_string(),
+                lease,
+            ],
+        )
+        .await
+    }
+
+    /// 7일 허가. `path` 가 비면 위치 없는 줄.
+    async fn week(&self, rule: &str, path: &str) -> String {
+        one(
+            &self.pool,
+            "insert into account_grant(account_id, capability, scope, granted_by, expires_at, repo, repo_path) \
+             values ($1::uuid, 'tool.allow', $2, $3::uuid, now() + interval '6 days', case when $4 <> '' then 'acme/app' else '' end, $4) \
+             returning id::text",
+            &[
+                &self.agent,
+                &format!("tool:{}:{rule}", self.ch),
+                &self.owner,
+                path,
+            ],
+        )
+        .await
+    }
+
+    async fn clear(&self) {
+        for sql in [
+            "delete from command_grant where agent_id = $1::uuid",
+            "delete from account_grant where account_id = $1::uuid",
+        ] {
+            sqlx::query(sql)
+                .bind(&self.agent)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn uses(&self, grant: &str) -> i32 {
+        sqlx::query_scalar("select use_count::int4 from command_grant where id = $1::uuid")
+            .bind(grant)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// `more` 는 본문에 더하는 칸, `at` 은 위치.
+    async fn raw(
+        &self,
+        t: &Turn,
+        command: &str,
+        more: Value,
+        at: Option<&str>,
+    ) -> axum::response::Response {
+        let mut b = json!({ "leaseId": t.lease, "token": t.token, "command": command, "cwd": "/w", "os": "mac" });
+        for (k, v) in more.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        let mut r = Request::builder()
+            .method("POST")
+            .header("content-type", "application/json");
+        if let Some(p) = at {
+            r = r.header(grant_place::PLACE_HEADER, place(p));
+        }
+        let me = Account {
+            id: self.agent.clone(),
+            handle: "cj_agent".into(),
+            display_name: "a".into(),
+            kind: "agent".into(),
+            is_admin: false,
+            role: "member".into(),
+            status: "online".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        };
+        let auth = Auth {
+            account: Some(me.clone()),
+            operator: Some(Operator {
+                id: self.op.clone(),
+                owner_account_id: self.owner.clone(),
+                name: "cj-op".into(),
+            }),
+            credential_hash: None,
+            via: Some(Via::Operator),
+        };
+        let st = Arc::new(JudgeState {
+            read: self.pool.clone(),
+            write: Some(self.write.clone()),
+        });
+        let req = r.body(Body::from(b.to_string())).unwrap();
+        judge_route(State(st), RequireAccount(me, auth), req).await
+    }
+
+    async fn ask(&self, t: &Turn, command: &str, more: Value, at: Option<&str>) -> Value {
+        let r = self.raw(t, command, more, at).await;
+        assert_eq!(r.status(), 200);
+        serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+    }
+
+    async fn plain(&self, t: &Turn, command: &str) -> Value {
+        self.ask(t, command, json!({}), None).await
+    }
+}
+
+fn open(term: &str, id: &str) -> Value {
+    json!({ "state": "open", "term": term, "grantId": id, "filesChanged": null })
+}
+
+fn why(v: &Value) -> &str {
+    assert_eq!(v["state"], "closed", "{v}");
+    v["reason"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn off_and_shadow_answer_off_and_use_nothing() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let g = e.given("make a && make b", "once", &t, &json!([])).await;
+    for v in ["off", "shadow"] {
+        e.switch(v).await;
+        assert_eq!(
+            e.plain(&t, "make a && make b").await,
+            json!({ "state": "off" })
+        );
+    }
+    assert_eq!(e.uses(&g).await, 0);
+}
+
+#[tokio::test]
+async fn on_without_confirmed_privileges_is_503() {
+    let Some(e) = env(false).await else { return };
+    let t = e.turn(true).await;
+    let g = e.given("make a && make b", "once", &t, &json!([])).await;
+    let r = e.raw(&t, "make a && make b", json!({}), None).await;
+    assert_eq!(r.status(), 503);
+    assert_eq!(e.uses(&g).await, 0);
+}
+
+#[tokio::test]
+async fn one_time_approval_opens_the_same_line_once() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(false).await;
+    let line = "make a && make b";
+    assert_eq!(
+        e.plain(&t, line).await,
+        json!({ "state": "closed", "reason": "no_approval", "cards": ["once", "turn"] })
+    );
+    let g = e.given(line, "once", &t, &json!([])).await;
+    assert_eq!(why(&e.plain(&t, "make a && make c").await), "no_approval");
+    assert_eq!(e.plain(&t, "  make a && make b ").await, open("once", &g));
+    assert_eq!(e.uses(&g).await, 1);
+    assert_eq!(why(&e.plain(&t, line).await), "no_approval");
+    let audits: i64 = sqlx::query_scalar(
+        "select count(*) from audit_log where action = 'permission.command_used' and detail->>'grantId' = $1",
+    )
+    .bind(&g)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+
+    // 한꺼번에 와도 한 번만 열린다.
+    for _ in 0..5 {
+        let g = e.given(line, "once", &t, &json!([])).await;
+        let ask = || e.plain(&t, line);
+        let (a, b, c, d) = tokio::join!(ask(), ask(), ask(), ask());
+        let n = [a, b, c, d].iter().filter(|v| v["state"] == "open").count();
+        assert_eq!((n, e.uses(&g).await), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn wrapper_only_lines_stay_closed_and_keep_the_approval() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    for line in [
+        "make a && git push origin x",
+        "cd r; gh pr merge 1",
+        "git push origin x",
+    ] {
+        let g = e.given(line, "once", &t, &json!([])).await;
+        let v = e.plain(&t, line).await;
+        assert_eq!(
+            v,
+            json!({ "state": "closed", "reason": "wrapper_only", "cards": [] })
+        );
+        assert_eq!(e.uses(&g).await, 0, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn longer_approvals_are_used_first() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let line = "make test";
+    let once = e.given(line, "once", &t, &json!([])).await;
+    let turn = e.given(line, "turn", &t, &json!([])).await;
+    let week = e.week("Bash(make test)", "web").await;
+    let at = |p| e.ask(&t, line, json!({}), Some(p));
+    assert_eq!(at("web").await, open("seven_days", &week));
+    assert_eq!((e.uses(&once).await, e.uses(&turn).await), (0, 0));
+    // 다른 폴더에서는 그 7일이 통하지 않는다.
+    assert_eq!(at("api").await, open("turn", &turn));
+    assert_eq!(e.uses(&once).await, 0);
+}
+
+#[tokio::test]
+async fn seven_days_needs_a_turn_from_a_person() {
+    let Some(e) = env(true).await else { return };
+    let (person, nobody) = (e.turn(true).await, e.turn(false).await);
+    let bound = e.week("Bash(make test)", "web").await;
+    let wide = e.week("Bash(kubectl get pods:*)", "").await;
+    for (line, id) in [
+        ("make test", &bound),
+        // 뒤가 보기뿐이면 첫 조각의 허가로 연다.
+        ("make test | tail -5", &bound),
+        ("kubectl get pods -n web", &wide),
+        ("kubectl get pods | tail -5", &wide),
+    ] {
+        let ask = |t| e.ask(t, line, json!({}), Some("web"));
+        assert_eq!(ask(&person).await, open("seven_days", id), "{line}");
+        assert_eq!(why(&ask(&nobody).await), "no_approval", "{line}");
+    }
+    for line in [
+        "make test | tee a",
+        "kubectl get pods & x",
+        "kubectl get podsx",
+    ] {
+        let v = e.ask(&person, line, json!({}), Some("web")).await;
+        assert_eq!(v["state"], "closed", "{line}: {v}");
+    }
+    e.clear().await;
+    assert_eq!(why(&e.plain(&person, "make test").await), "no_approval");
+}
+
+#[tokio::test]
+async fn measured_files_bind_and_noted_files_only_inform() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(false).await;
+    let file = |c| json!([{ "path": "/k/config", "sha256": sha(c) }]);
+    let g = e.given(KUBE, "once", &t, &file('a')).await;
+    assert_eq!(why(&e.plain(&t, KUBE).await), "file_list");
+    let with = |c| e.ask(&t, KUBE, json!({ "files": file(c) }), None);
+    assert_eq!(why(&with('b').await), "no_approval");
+    assert_eq!(e.uses(&g).await, 0);
+    assert_eq!(with('a').await, open("once", &g));
+
+    for (now, want) in [
+        (json!('a'), json!(false)),
+        (json!('b'), json!(true)),
+        (Value::Null, Value::Null),
+    ] {
+        let g = e.given("make a && make b", "once", &t, &json!([])).await;
+        let more = match now.as_str() {
+            Some(c) => json!({ "notedFiles": [{ "path": "/w/Makefile", "sha256": c.repeat(64) }] }),
+            None => json!({}),
+        };
+        let v = e.ask(&t, "make a && make b", more, None).await;
+        assert_eq!((&v["grantId"], &v["filesChanged"]), (&json!(g), &want));
+    }
+}
+
+#[tokio::test]
+async fn a_dead_or_foreign_lease_is_closed() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let g = e.given("make a && make b", "once", &t, &json!([])).await;
+    let bad = Turn {
+        token: "x".into(),
+        lease: t.lease.clone(),
+        cause: t.cause.clone(),
+    };
+    assert_eq!(
+        why(&e.plain(&bad, "make a && make b").await),
+        "lease_invalid"
+    );
+    sqlx::query("update secret_turn_lease set ended_at = now() where id = $1::uuid")
+        .bind(&t.lease)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(why(&e.plain(&t, "make a && make b").await), "lease_invalid");
+    assert_eq!(e.uses(&g).await, 0);
+}
+
+/// 임대의 위임장에 적힌 도구 줄 — 적힌 칸으로 종류를 가르고, 지키지 못하는 칸이 있으면 쓰지 않는다.
+#[tokio::test]
+async fn mandate_lines_are_split_by_their_limits() {
+    let Some(e) = bare().await else { return };
+    e.confirm().await;
+    let t = e.turn(true).await;
+    let mandate = one(
+        &e.pool,
+        "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+         values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+        &[&e.owner, &e.root, &e.ch],
+    )
+    .await;
+    one(
+        &e.pool,
+        "update secret_turn_lease set mandate_id = $2::uuid where id = $1::uuid returning id::text",
+        &[&t.lease, &mandate],
+    )
+    .await;
+    let (later, past) = ("2999-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z");
+    for (limits, want) in [
+        (json!({ "until": later }), Some("mandate")),
+        (json!({ "until": past }), None),
+        (
+            json!({ "turnCause": t.cause, "until": later }),
+            Some("turn"),
+        ),
+        (json!({ "turnCause": t.cause, "until": past }), None),
+        (json!({ "turnCause": e.root, "until": later }), None),
+        (json!({ "until": later, "uses": 1 }), None),
+        (json!({ "until": later, "other": 1 }), None),
+    ] {
+        let id = one(
+            &e.pool,
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
+             values ($1::uuid, 'tool', 'Bash(kubectl get pods:*)', $2::jsonb, $3::uuid, 'button') returning id::text",
+            &[&mandate, &limits.to_string(), &e.owner],
+        )
+        .await;
+        let v = e.plain(&t, "kubectl get pods -n web").await;
+        match want {
+            Some(term) => assert_eq!(v, open(term, &id), "{limits}"),
+            None => assert_eq!(why(&v), "no_approval", "{limits}"),
+        }
+        one(
+            &e.pool,
+            "delete from mandate_line where id = $1::uuid returning id::text",
+            &[&id],
+        )
+        .await;
+    }
+}
