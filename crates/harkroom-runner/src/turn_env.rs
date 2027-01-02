@@ -349,6 +349,8 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
+    /// grok lane 턴의 판정 재료(`grok_home::encode_hook_spec`).
+    pub grok_hook_spec: Option<&'a str>,
     /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 읽는다(hook 입력에 없다).
     pub turn_channel: Option<&'a str>,
     pub turn_thread: Option<&'a str>,
@@ -389,6 +391,7 @@ impl<'a> ChildEnvInput<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            grok_hook_spec: None,
             turn_channel: None,
             turn_thread: None,
             git_credential_bin: None,
@@ -474,6 +477,7 @@ pub fn child_env(
         RUNNER_TURN_ID_ENV,
         RUNNER_GATE_FILE_ENV,
         CODEX_HOOK_SPEC_ENV,
+        crate::grok_home::GROK_HOOK_SPEC_ENV,
         RUNNER_TURN_KEY_SHELL_ENV,
         RUNNER_TURN_KEY_BRIDGE_ENV,
     ] {
@@ -570,6 +574,9 @@ pub fn child_env(
     }
     if let Some(spec) = input.codex_hook_spec {
         env.insert(CODEX_HOOK_SPEC_ENV.into(), spec.into());
+    }
+    if let Some(spec) = input.grok_hook_spec {
+        env.insert(crate::grok_home::GROK_HOOK_SPEC_ENV.into(), spec.into());
     }
     // 채널·스레드는 늘 덮는다(없으면 빈 값) — 부모 env 에 남은 옛 값이 다른 턴의 카드 자리로 흐르지 않게.
     env.insert(

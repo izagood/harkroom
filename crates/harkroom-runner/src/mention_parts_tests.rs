@@ -1746,6 +1746,7 @@ fn grok_account_turn_says_why_it_stops_on_a_project_folder() {
             mcp_config_path: w.root.join("mcp.json"),
             login_dir: w.root.join("login"),
             user_home: w.root.join("home"),
+            operator_bin: "/op".into(),
         });
         let got = p.prepare(&target(), None, true, "t-1");
         match got {
