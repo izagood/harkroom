@@ -682,6 +682,13 @@ async fn a_move_without_known_work_says_so() {
     let line = "맡은 일을 다음 턴에 잇지 못했다 — 권한을 다시 물을 수 있다 · move";
     assert_eq!(message["body"], line, "{out}");
     assert_eq!(message["meta"]["wake"]["reason"], line, "{out}");
+    // 앱이 제 언어로 그릴 표지다. 기기는 싣지 않는다 — 채널의 모두가 보는 글이다.
+    assert_eq!(message["meta"]["wake"]["deviceMove"], json!({}), "{out}");
+    assert_eq!(
+        message["meta"]["wake"]["notLinked"],
+        json!({ "reason": "move" })
+    );
+    assert!(!message.to_string().contains(&x.b), "{message}");
     let work = x
         .count("select count(auth_work_id)::text from agent_wake")
         .await;
@@ -1684,4 +1691,282 @@ async fn a_start_that_never_left_goes_back_to_waiting() {
     x.live(&x.b, true).await;
     x.sweep().await;
     assert_eq!(x.wait_of(&call).await, "open");
+}
+
+// ── 화면이 부르는 길 ──
+
+impl X {
+    /// 대기 줄의 길을 실제로 부른다 — (상태, 오류 코드 또는 본문).
+    async fn on_line(&self, token: &str, line: &str, way: &str, body: Value) -> (u16, Value) {
+        use harkroom_server::core::exec_combo_routes::ExecComboState;
+        let app = harkroom_server::core::exec_credential_routes::routes(
+            ExecComboState {
+                write: self.pool.clone(),
+                trust: std::sync::Arc::new(harkroom_server::trust_proxy::TrustProxy::None),
+            },
+            AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+            false,
+            false,
+            true,
+        )
+        .router;
+        let base = format!("http://{}", common::serve(app).await);
+        let bearer = format!("Bearer {token}");
+        let (method, path) = match way {
+            "" => (axum::http::Method::GET, format!("/device-lines/{line}")),
+            w => (
+                axum::http::Method::POST,
+                format!("/device-lines/{line}/{w}"),
+            ),
+        };
+        let (s, _, b) = common::send(
+            &base,
+            method,
+            &path,
+            &[
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &body.to_string(),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
+        let code = v["error"]["code"].clone();
+        (s.as_u16(), if code.is_null() { v } else { code })
+    }
+
+    async fn start(&self, token: &str, line: &str, device: &str) -> (u16, Value) {
+        self.on_line(token, line, "start", json!({ "deviceId": device }))
+            .await
+    }
+
+    /// `device` 를 적은 부름을 기다리게 둔다 — (부른 글, 대기 줄).
+    async fn parked(&self, device: &str) -> (String, String) {
+        let call = self.post("dp-other-token", None).await;
+        self.pick(&call, &[device], None).await;
+        self.sweep().await;
+        assert_eq!(self.wait_of(&call).await, "open");
+        let line = self.line_of(&call).await;
+        (call, line)
+    }
+
+    async fn wake_meta(&self, line: &str) -> Value {
+        let t = one(
+            &self.pool,
+            "select (meta->'wake')::text from message where id = $1::uuid",
+            &[line],
+        )
+        .await;
+        serde_json::from_str(&t).unwrap()
+    }
+}
+
+const OWNER: &str = "dp-owner-token";
+const OTHER: &str = "dp-other-token";
+
+#[tokio::test]
+async fn the_owner_starts_a_waiting_call_on_another_device() {
+    let Some(x) = waiting().await else { return };
+    x.prefer(None, None).await;
+    let (call, line) = x.parked(&x.b).await;
+    // 이름은 주인만 읽는다. 쓸 연결이 없는 기기도 까닭과 함께 보인다.
+    let spare = one(&x.pool, "insert into operator(owner_account_id, name, token_hash, last_seen_at) values ($1::uuid, 'dp-spare', 'dp-spare', now()) returning id::text", &[&x.owner]).await;
+    let (s, v) = x.on_line(OWNER, &line, "", Value::Null).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        (&v["kind"], &v["state"], &v["canMove"]),
+        (&json!("wait"), &json!("waiting"), &json!(true))
+    );
+    let of = |id: &str| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        (&of(&x.b)["picked"], &of(&x.b)["live"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(of(&x.a)["usable"], true);
+    assert_eq!(of(&spare)["why"], "no_connection");
+    for way in ["", "start", "stop"] {
+        let body = json!({ "deviceId": x.a });
+        assert_eq!(x.on_line(OTHER, &line, way, body).await.0, 403, "{way}");
+    }
+    let shown = one(
+        &x.pool,
+        "select body || meta::text from message where id = $1::uuid",
+        &[&line],
+    )
+    .await;
+    assert!(!shown.contains("dp-b") && !shown.contains(&x.b), "{shown}");
+    // 못 옮기면 고른 기기도 그대로다.
+    for (device, want) in [(&x.foreign, 400), (&spare, 400), (&x.b, 409)] {
+        assert_eq!(x.start(OWNER, &line, device).await.0, want);
+    }
+    let picked = "select devices::text from turn_device_pick where message_id = $1::uuid";
+    assert_eq!(one(&x.pool, picked, &[&line]).await, format!("{{{}}}", x.b));
+    // 나란히 눌러도 한 번 시작한다.
+    let (p, q) = tokio::join!(x.start(OWNER, &line, &x.a), x.start(OWNER, &line, &x.a));
+    let mut got = [p.0, q.0];
+    got.sort();
+    assert_eq!(got, [204, 409]);
+    assert_eq!(x.start(OWNER, &line, &x.a).await.1, "already_started");
+    assert_eq!(
+        x.on_line(OWNER, &line, "stop", json!({})).await.1,
+        "already_started"
+    );
+    assert_eq!(x.wait_of(&call).await, "fired");
+    assert_eq!(x.wakes(&line).await, "device_wait:pending");
+    assert_eq!(x.wake_meta(&line).await["deviceWait"]["moved"], true);
+    // 근거는 처음 시킨 사람의 일이고, 누른 주인의 것이 되지 않는다. 설정도 그대로다.
+    let lease = x.lease(&x.a, &line).await;
+    let basis = one(&x.pool, "select (k.requester_account_id = $2::uuid and l.principal_account_id = $2::uuid)::text from secret_turn_lease l join auth_work k on k.id = l.auth_work_id where l.id = $1::uuid", &[&lease, &x.other]).await;
+    assert_eq!(basis, "true");
+    assert_eq!(
+        x.count("select count(*)::text from agent_device_pref")
+            .await,
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn a_fixed_wait_cannot_move_but_can_stop() {
+    let Some(x) = waiting().await else { return };
+    let call = x.post(OTHER, None).await;
+    x.sweep().await;
+    let line = x.line_of(&call).await;
+    let (_, v) = x.on_line(OWNER, &line, "", Value::Null).await;
+    assert_eq!(v["canMove"], false, "{v}");
+    assert_eq!(
+        x.start(OWNER, &line, &x.a).await,
+        (409, json!("device_fixed"))
+    );
+    assert_eq!(x.on_line(OWNER, &line, "stop", json!({})).await.0, 204);
+    assert_eq!(x.wait_of(&call).await, "stopped");
+    let m = x.wake_meta(&line).await;
+    assert_eq!(m["deviceWait"]["ended"], "stopped");
+    assert!(m["canceledAt"].is_string(), "{m}");
+    assert_eq!(
+        x.on_line(OWNER, &line, "stop", json!({})).await.1,
+        "wait_over"
+    );
+    x.live(&x.b, true).await;
+    x.sweep().await;
+    assert_eq!(x.wakes(&line).await, "");
+}
+
+#[tokio::test]
+async fn moving_checks_the_call_again_and_settles_the_open_question() {
+    let Some(x) = waiting().await else { return };
+    x.prefer(None, None).await;
+    let (call, line) = x.parked(&x.b).await;
+    run(
+        &x.pool,
+        "update device_wait set ask_at = now() where call_id = $1::uuid",
+        &[&call],
+    )
+    .await;
+    x.sweep().await;
+    let card = one(
+        &x.pool,
+        "select card_id::text from device_wait where call_id = $1::uuid",
+        &[&call],
+    )
+    .await;
+    assert_eq!(x.start(OWNER, &line, &x.a).await.0, 204);
+    let with = one(
+        &x.pool,
+        "select meta->'ask'->>'answeredWith' from message where id = $1::uuid",
+        &[&card],
+    )
+    .await;
+    assert_eq!(with, "release");
+    // 부른 글이 지워졌으면 눌러도 시작하지 않는다.
+    let (call, line) = x.parked(&x.b).await;
+    run(
+        &x.pool,
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&call],
+    )
+    .await;
+    assert_eq!(x.start(OWNER, &line, &x.a).await.1, "wait_over");
+    assert_eq!(x.wait_of(&call).await, "gone");
+    assert_eq!(x.wakes(&line).await, "");
+    // 스위치가 꺼지면 길도 닫힌다.
+    let (_, line) = x.parked(&x.b).await;
+    x.switch("off").await;
+    assert_eq!(x.start(OWNER, &line, &x.a).await.1, "device_pick_off");
+    assert_eq!(
+        x.on_line(OWNER, &line, "", Value::Null).await.1,
+        "device_pick_off"
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_thread_reads_as_waiting() {
+    let Some(x) = waiting().await else { return };
+    let call = x.post(OWNER, None).await;
+    x.sweep().await;
+    let status = || async {
+        let mut c = x.pool.acquire().await.unwrap();
+        let (_, f) = harkroom_server::loops::thread_status::read_facts(&mut c, &call)
+            .await
+            .unwrap()
+            .unwrap();
+        let d = harkroom_server::loops::thread_status::decide(&f, None).unwrap();
+        (d.status, d.reason)
+    };
+    assert_eq!(status().await, ("waiting", Some("device_wait".into())));
+    let wakes = |token: &'static str, q: &'static str| {
+        let pool = x.pool.clone();
+        async move {
+            let app = axum::Router::new()
+                .route(
+                    "/agent-wakes",
+                    axum::routing::get(harkroom_server::core::agent_wakes_read::agent_wakes),
+                )
+                .with_state(std::sync::Arc::new(pool.clone()))
+                .layer(axum::middleware::from_fn_with_state(
+                    AuthPools {
+                        read: pool.clone(),
+                        write: Some(pool),
+                    },
+                    harkroom_server::auth::layer,
+                ));
+            let base = format!("http://{}", common::serve(app).await);
+            let bearer = format!("Bearer {token}");
+            let (_, _, b) = common::send(
+                &base,
+                axum::http::Method::GET,
+                &format!("/agent-wakes{q}"),
+                &[("authorization", bearer.as_str())],
+                "",
+            )
+            .await;
+            serde_json::from_str::<Value>(&b).unwrap()["wakes"]
+                .as_array()
+                .unwrap()
+                .clone()
+        }
+    };
+    let mine = wakes(OWNER, "").await;
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(
+        (&mine[0]["deviceWait"], &mine[0]["threadRootId"]),
+        (&json!(true), &json!(call))
+    );
+    assert!(wakes(OTHER, "").await.is_empty());
+    assert_eq!(wakes(OTHER, "?scope=visible").await.len(), 1);
+    x.live(&x.b, true).await;
+    x.sweep().await;
+    assert_ne!(status().await.1, Some("device_wait".into()));
+    assert!(wakes(OWNER, "").await.is_empty());
 }
