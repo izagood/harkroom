@@ -1,9 +1,11 @@
 //! 판정기의 답. 허락은 근거에서만 만들어지고, 허락이 미치는 곳은 근거가 정한다.
 
-use super::ask::{Act, Ask};
+use super::ask::{Act, Ask, WrapperAct};
 use super::basis::{Approval, Asked, Basis, MandateLine, POLICY_VERSION, PolicyLine};
 use super::door::{Closed, Door, DoorRefused, DoorSpec, Doors};
+use super::harkroom_tools;
 use super::state;
+use crate::protected_names::is_protected_path;
 use serde::{Deserialize, Serialize};
 
 /// 답 하나. 답은 이 프로그램 안에서 만들고, JSON 에서 읽지 않는다.
@@ -185,10 +187,14 @@ impl Allow {
     /// |---|---|
     /// | 셸 | 상자가 막는다. 고정한 명령이면 글자와 위치까지 같아야 한다 |
     /// | 읽기·찾기 | 작업 폴더 안, 그리고 읽기는 문으로 연 파일 |
-    /// | 쓰기 | 작업 폴더 안 |
+    /// | 쓰기 | 작업 폴더 안. 보호하는 이름이 든 경로는 빼고([`is_protected_path`]) |
     /// | 보내기 | 문으로 연 목적지 |
-    /// | MCP·스킬 | 시킨 일이거나, 그것을 적은 정책 줄 |
-    /// | 래퍼·모르는 도구 | 시킨 일 |
+    /// | MCP | 도구 표에 있는 하크룸 도구([`super::HARKROOM_TOOLS`]). 시킨 일이거나 그 정책 줄 |
+    /// | 스킬 | 시킨 일이거나, 그것을 적은 정책 줄 |
+    /// | 머지·push | 시킨 일 |
+    /// | API | 시킨 일이나 카드가 연, 같은 연결의 문 |
+    /// | 비밀 | 그 비밀을 적은 카드 |
+    /// | 모르는 도구 | 없음 |
     pub fn covers(&self, ask: &Ask) -> bool {
         self.ask == *ask && self.names(&ask.act) && self.reaches(ask)
     }
@@ -197,12 +203,15 @@ impl Allow {
     fn names(&self, act: &Act) -> bool {
         match (&self.basis, act) {
             // 셸은 어느 근거로든 상자 안에서 돈다.
-            (_, Act::Shell(_)) | (Basis::Asked(_), _) => true,
+            (_, Act::Shell(_)) => true,
+            (_, Act::Unknown { .. }) => false,
+            (Basis::Asked(_), Act::Mcp { server, tool }) => harkroom_tools::listed(server, tool),
+            (Basis::Asked(_), _) => true,
             (Basis::Policy { line, .. }, _) => match line {
                 PolicyLine::TurnDirRead => matches!(act, Act::Read { .. } | Act::Search { .. }),
                 PolicyLine::TurnDirWrite => matches!(act, Act::Write { .. }),
                 PolicyLine::HarkroomMcp => {
-                    matches!(act, Act::Mcp { server, .. } if server == "harkroom")
+                    matches!(act, Act::Mcp { server, tool } if harkroom_tools::listed(server, tool))
                 }
                 PolicyLine::RunnerSkill => matches!(act, Act::Delegate { .. }),
             },
@@ -210,10 +219,17 @@ impl Allow {
                 Basis::Approval(_) | Basis::Mandate { .. },
                 Act::Read { .. } | Act::Write { .. } | Act::Search { .. } | Act::Send { .. },
             ) => true,
+            // 카드에는 연결과 비밀을 문으로 적는다.
+            (
+                Basis::Approval(_),
+                Act::Wrapper {
+                    act: WrapperAct::Api { .. } | WrapperAct::Secret { .. },
+                },
+            ) => true,
             // 카드와 위임장에는 아직 이 일들을 적는 칸이 없다.
             (
                 Basis::Approval(_) | Basis::Mandate { .. },
-                Act::Mcp { .. } | Act::Delegate { .. } | Act::Wrapper { .. } | Act::Unknown { .. },
+                Act::Mcp { .. } | Act::Delegate { .. } | Act::Wrapper { .. },
             ) => false,
         }
     }
@@ -225,7 +241,9 @@ impl Allow {
                 && ask.place == p.place;
         }
         let doors = self.reach.doors.as_slice();
-        let inside = |path: &str| within(path, &ask.turn_dir);
+        let inside = |path: &str| under(path, &ask.turn_dir).is_some();
+        let writable =
+            |path: &str| under(path, &ask.turn_dir).is_some_and(|rest| !is_protected_path(rest));
         let open = |path: &str| {
             doors
                 .iter()
@@ -233,17 +251,26 @@ impl Allow {
         };
         match &ask.act {
             Act::Read { paths } => !paths.is_empty() && paths.iter().all(|p| inside(p) || open(p)),
-            Act::Write { paths } => !paths.is_empty() && paths.iter().all(|p| inside(p)),
+            Act::Write { paths } => !paths.is_empty() && paths.iter().all(|p| writable(p)),
             Act::Search { root } => inside(root),
             // 포트를 적는 칸이 없어 https 의 포트로 본다.
             Act::Send { host, .. } => doors.iter().any(|d| {
                 matches!(d, Door::Host(h) if h.port() == 443 && h.name().eq_ignore_ascii_case(host))
             }),
-            Act::Shell(_)
-            | Act::Mcp { .. }
-            | Act::Delegate { .. }
-            | Act::Wrapper { .. }
-            | Act::Unknown { .. } => true,
+            Act::Wrapper { act } => match act {
+                WrapperAct::Api {
+                    connection,
+                    version,
+                    ..
+                } => doors.iter().any(|d| {
+                    matches!(d, Door::Connection(c) if c.id == *connection && c.version == *version)
+                }),
+                WrapperAct::Secret { id, version } => doors.iter().any(
+                    |d| matches!(d, Door::Secret(s) if s.id == *id && s.version == *version),
+                ),
+                WrapperAct::Merge { .. } | WrapperAct::Push { .. } => true,
+            },
+            Act::Shell(_) | Act::Mcp { .. } | Act::Delegate { .. } | Act::Unknown { .. } => true,
         }
     }
 
@@ -447,14 +474,14 @@ fn plain(path: &str) -> bool {
     !path.contains('\0') && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
 
-/// `path` 가 `dir` 이거나 그 안인가. 둘 다 `.`·`..` 가 없는 절대 경로여야 한다.
-fn within(path: &str, dir: &str) -> bool {
+/// `path` 가 `dir` 이거나 그 안이면 `dir` 아래의 나머지. 둘 다 `.`·`..` 가 없는 절대 경로여야 한다.
+fn under<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
     let absolute = |p: &str| p.strip_prefix('/').is_some_and(plain);
-    absolute(path)
-        && absolute(dir)
-        && path
-            .strip_prefix(dir)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    if !absolute(path) || !absolute(dir) {
+        return None;
+    }
+    path.strip_prefix(dir)
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /* ───────────── 카드 ───────────── */
