@@ -51,8 +51,10 @@ pub const WORKER_PRIVILEGES: &[(&str, &str)] = &[
     ("external_delivery.last_http_status", "UPDATE"),
     ("external_delivery.line_message_id", "UPDATE"),
 ];
-pub const PRUNE_PRIVILEGES: &[(&str, &str)] =
-    &[("external_delivery", "SELECT"), ("external_delivery", "DELETE")];
+pub const PRUNE_PRIVILEGES: &[(&str, &str)] = &[
+    ("external_delivery", "SELECT"),
+    ("external_delivery", "DELETE"),
+];
 
 /// 보내는 길 — 운영은 [`Webhook`], 시험은 가짜.
 pub trait Send1: Send + Sync + 'static {
@@ -349,7 +351,10 @@ pub fn spawn(worker: Worker) -> tokio::task::JoinHandle<()> {
                 _ = external_live::QUEUED.notified() => {}
             }
             if let Err(e) = worker.sweep().await {
-                eprintln!("loop external.delivery: failed ({})", crate::db_trace::kind(&e));
+                eprintln!(
+                    "loop external.delivery: failed ({})",
+                    crate::db_trace::kind(&e)
+                );
             }
         }
     })
@@ -368,7 +373,10 @@ pub fn spawn_prune(gate: PgPool, pool: PgPool) -> tokio::task::JoinHandle<()> {
             })
             .await;
             if let GateResult::Gate(e) | GateResult::Sweep(e) = r {
-                eprintln!("loop external.prune: failed ({})", crate::db_trace::kind(&e));
+                eprintln!(
+                    "loop external.prune: failed ({})",
+                    crate::db_trace::kind(&e)
+                );
             }
         }
     })

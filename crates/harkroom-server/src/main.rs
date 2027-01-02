@@ -7042,11 +7042,8 @@ async fn main() {
             core_routes.http.extend(x.http);
         }
         if let Some(st) = external_admin {
-            let x = harkroom_server::core::external_admin::routes(
-                st,
-                auth.clone(),
-                state.cors.clone(),
-            );
+            let x =
+                harkroom_server::core::external_admin::routes(st, auth.clone(), state.cors.clone());
             core_routes.router = core_routes.router.merge(x.router);
             core_routes.http.extend(x.http);
         }

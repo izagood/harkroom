@@ -143,11 +143,13 @@ pub(crate) async fn set(
                 },
             )
             .await?;
-            sqlx::query("update external_delivery set line_message_id = $2::uuid where id = $1::uuid")
-                .bind(delivery)
-                .bind(&id)
-                .execute(&mut *c)
-                .await?;
+            sqlx::query(
+                "update external_delivery set line_message_id = $2::uuid where id = $1::uuid",
+            )
+            .bind(delivery)
+            .bind(&id)
+            .execute(&mut *c)
+            .await?;
             id
         }
     };

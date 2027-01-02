@@ -93,11 +93,7 @@ fn invalid(what: &str) -> Refused {
 }
 
 fn missing() -> Refused {
-    no(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "no such external agent",
-    )
+    no(StatusCode::NOT_FOUND, "not_found", "no such external agent")
 }
 
 fn created(v: &Value) -> Response {
@@ -206,10 +202,7 @@ impl AdminState {
     }
 
     async fn view(&self, me: &str, id: &str) -> Res<Value> {
-        self.views(me, Some(id))
-            .await?
-            .pop()
-            .ok_or_else(missing)
+        self.views(me, Some(id)).await?.pop().ok_or_else(missing)
     }
 
     async fn views(&self, me: &str, id: Option<&str>) -> Res<Vec<Value>> {
@@ -324,13 +317,11 @@ async fn create_bot(
     .bind(owner)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "insert into external_agent (account_id, created_by) values ($1::uuid, $2::uuid)",
-    )
-    .bind(&id)
-    .bind(owner)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("insert into external_agent (account_id, created_by) values ($1::uuid, $2::uuid)")
+        .bind(&id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Some(id))
 }
@@ -363,8 +354,13 @@ async fn create(State(st): St, req: Request) -> Response {
                         "this handle is already taken",
                     )
                 })?;
-            st.audit(&c, "external_agent.created", &id, json!({ "handle": handle }))
-                .await;
+            st.audit(
+                &c,
+                "external_agent.created",
+                &id,
+                json!({ "handle": handle }),
+            )
+            .await;
             Ok(created(&st.view(&c.me.id, &id).await?))
         }
         .await,
@@ -512,12 +508,7 @@ enum Allowed {
 }
 
 /// 허용과 초대를 한 번에. 글쓰기와 같은 채널 잠금 아래에서 시작 위치를 정한다 — 겹친 앞 글이 뒤로 새지 않는다.
-async fn allow(
-    c: &mut PgConnection,
-    bot: &str,
-    channel: &str,
-    by: &str,
-) -> sqlx::Result<Allowed> {
+async fn allow(c: &mut PgConnection, bot: &str, channel: &str, by: &str) -> sqlx::Result<Allowed> {
     lock_bot(c, bot, true).await?;
     let now: Option<String> = sqlx::query_scalar(
         "select channel_id::text from external_agent_channel where agent_id = $1::uuid and ended_at is null",
@@ -621,11 +612,13 @@ pub(crate) async fn end_allow(c: &mut PgConnection, bot: &str) -> sqlx::Result<V
     .bind(bot)
     .fetch_all(&mut *c)
     .await?;
-    sqlx::query("delete from channel_member where account_id = $1::uuid and channel_id::text = any($2)")
-        .bind(bot)
-        .bind(&ended)
-        .execute(&mut *c)
-        .await?;
+    sqlx::query(
+        "delete from channel_member where account_id = $1::uuid and channel_id::text = any($2)",
+    )
+    .bind(bot)
+    .bind(&ended)
+    .execute(&mut *c)
+    .await?;
     Ok(ended)
 }
 
@@ -638,9 +631,16 @@ async fn drop_channel(State(st): St, Path(id): Path<String>, req: Request) -> Re
             let ended = end_allow(&mut tx, &id).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
             for channel in &ended {
-                st.audit(&c, "external_agent.channel_removed", &id, json!({ "channelId": channel }))
-                    .await;
-                tell_dropped(&st.post, &c.me, channel, &id).await.map_err(db)?;
+                st.audit(
+                    &c,
+                    "external_agent.channel_removed",
+                    &id,
+                    json!({ "channelId": channel }),
+                )
+                .await;
+                tell_dropped(&st.post, &c.me, channel, &id)
+                    .await
+                    .map_err(db)?;
             }
             st.shown(&c, &id).await
         }

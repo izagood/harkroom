@@ -119,11 +119,12 @@ pub(crate) async fn open(
         let Some(allow_id) = allow else { continue };
         lock_allow(c, &allow_id).await?;
         // 잠그는 사이 끝났을 수 있다.
-        let still: bool =
-            sqlx::query_scalar("select ended_at is null from external_agent_channel where id = $1::uuid")
-                .bind(&allow_id)
-                .fetch_one(&mut *c)
-                .await?;
+        let still: bool = sqlx::query_scalar(
+            "select ended_at is null from external_agent_channel where id = $1::uuid",
+        )
+        .bind(&allow_id)
+        .fetch_one(&mut *c)
+        .await?;
         let (in_bot, in_thread): (i64, i64) = sqlx::query_as(
             "select count(*), count(*) filter (where thread_root_id = $2::uuid) from external_delivery \
               where agent_id = $1::uuid and created_at > now() - interval '1 hour'",
@@ -209,16 +210,7 @@ const LIVE_SQL: &str = "select d.agent_id::text, d.kind, \
    left join message m on m.id = d.message_id \
   where d.id = $1::uuid";
 
-type LiveRow = (
-    String,
-    String,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    Option<String>,
-);
+type LiveRow = (String, String, bool, bool, bool, bool, bool, Option<String>);
 
 /// 이 이벤트가 지금도 유효한가. 아니면 고정 코드. 부르는 쪽이 봇·허용·이벤트 줄을 먼저 잠근다.
 pub async fn live(

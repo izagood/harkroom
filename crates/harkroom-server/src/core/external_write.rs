@@ -37,9 +37,7 @@ fn sql() -> &'static Sql {
         };
         Sql {
             lock: frag("post_seq_lock"),
-            lock_class: frag("post_seq_lock_class")
-                .parse()
-                .expect("seq lock class"),
+            lock_class: frag("post_seq_lock_class").parse().expect("seq lock class"),
             insert: format!(
                 "with ins as ({}) select ins.id::text from ins",
                 frag("post_insert")

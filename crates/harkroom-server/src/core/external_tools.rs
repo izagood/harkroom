@@ -130,12 +130,11 @@ async fn lock_event(
     if let Some(a) = &allow {
         lock_allow(c, a).await?;
     }
-    let status: Option<String> = sqlx::query_scalar(
-        "select status from external_delivery where id = $1::uuid for update",
-    )
-    .bind(&id)
-    .fetch_optional(&mut *c)
-    .await?;
+    let status: Option<String> =
+        sqlx::query_scalar("select status from external_delivery where id = $1::uuid for update")
+            .bind(&id)
+            .fetch_optional(&mut *c)
+            .await?;
     Ok(status.map(|s| {
         (
             Event {

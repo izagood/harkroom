@@ -128,7 +128,7 @@ async fn person(p: &PgPool, handle: &str, role: &str) -> String {
     let id = one(
         p,
         "insert into account(handle, display_name, kind, login_id, role, is_admin) \
-         values ($1, $1, 'human', $1, $2, $2 = 'owner') returning id::text",
+         values ($1, $1, 'human', $1, $2, $2 in ('owner', 'admin')) returning id::text",
         &[handle, role],
     )
     .await;
@@ -453,11 +453,7 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
         .await;
     assert_eq!(r["status"], "recorded");
     let v = x
-        .ok(
-            Method::GET,
-            format!("/external-agents/{bot}"),
-            Value::Null,
-        )
+        .ok(Method::GET, format!("/external-agents/{bot}"), Value::Null)
         .await;
     assert_eq!(v["test"]["status"], "answered");
     assert_eq!(v["state"], "off");
@@ -467,7 +463,9 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
     );
 
     // 초대 전 글 → 허용 → 부르기.
-    let root = x.say("ef-owner", &x.channel, "초대 전 비밀 이야기", None).await;
+    let root = x
+        .say("ef-owner", &x.channel, "초대 전 비밀 이야기", None)
+        .await;
     let root = root["id"].as_str().unwrap().to_owned();
     x.ok(
         Method::PUT,
@@ -520,20 +518,31 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
         .say("ef-owner", &x.channel, "@ef-bot 요약해 줘", Some(&root))
         .await;
     assert!(asked["meta"]["mentionDenied"].is_null(), "{asked}");
-    x.say("ef-owner", &x.channel, "부른 뒤의 글", Some(&root)).await;
+    x.say("ef-owner", &x.channel, "부른 뒤의 글", Some(&root))
+        .await;
     assert_eq!(x.events(&bot).await, 2);
     assert_eq!(worker.sweep().await.unwrap(), 1);
     let e = event(1);
     let v = x.tool(&token, "get_event", json!({ "event_id": e })).await;
     let all = v.to_string();
-    for gone in ["초대 전", "숨김", "부른 뒤의 글", "ghp_0123456789", "meta", &root] {
+    for gone in [
+        "초대 전",
+        "숨김",
+        "부른 뒤의 글",
+        "ghp_0123456789",
+        "meta",
+        &root,
+    ] {
         assert!(!all.contains(gone), "{gone}: {all}");
     }
     let m = v["messages"].as_array().unwrap();
     assert_eq!(m.len(), 3, "{all}");
     assert_eq!(m[1]["text"], "보고 글");
     assert_eq!(m[2]["text"], "@ef-bot 요약해 줘");
-    assert_eq!((&v["question"], &v["asked_by"]), (&json!("m3"), &json!("ef-owner")));
+    assert_eq!(
+        (&v["question"], &v["asked_by"]),
+        (&json!("m3"), &json!("ef-owner"))
+    );
     let keys: Vec<&String> = m[0].as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 5, "{keys:?}");
 
@@ -552,7 +561,10 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
     .fetch_one(&x.p)
     .await
     .unwrap();
-    assert!(text.ends_with("＠ef-mate") && !text.contains("<@"), "{text}");
+    assert!(
+        text.ends_with("＠ef-mate") && !text.contains("<@"),
+        "{text}"
+    );
     assert_eq!((external.as_str(), lane.as_str()), ("true", "human"));
     // 답하면 바로 닫힌다.
     assert_eq!(
@@ -570,7 +582,10 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
         &[],
     )
     .await;
-    assert!(lines.starts_with("ef-bot이 답함 · ") && !lines.contains('|'), "{lines}");
+    assert!(
+        lines.starts_with("ef-bot이 답함 · ") && !lines.contains('|'),
+        "{lines}"
+    );
 }
 
 #[tokio::test]
@@ -667,7 +682,12 @@ async fn retries_follow_the_table_and_stale_events_never_leave() {
             x.script.plan(&plan);
             x.say("ef-owner", c, "@ef-bot 해 줘", None).await;
             for _ in 0..6 {
-                run(&x.p, "update external_delivery set next_attempt_at = now() where status = 'queued'", &[]).await;
+                run(
+                    &x.p,
+                    "update external_delivery set next_attempt_at = now() where status = 'queued'",
+                    &[],
+                )
+                .await;
                 x.sweep().await;
             }
             let (_, s, r) = x.last(bot).await;
@@ -683,12 +703,18 @@ async fn retries_follow_the_table_and_stale_events_never_leave() {
     use Outcome::*;
     let t = |n, s: &str, b: &str| (n, s.to_owned(), b.to_owned());
     assert_eq!(go(vec![Status(200)]).await, t(1, "accepted:", "on"));
-    assert_eq!(go(vec![Uncertain("timeout")]).await, t(1, "uncertain:", "on"));
+    assert_eq!(
+        go(vec![Uncertain("timeout")]).await,
+        t(1, "uncertain:", "on")
+    );
     assert_eq!(
         go(vec![NotSent("dns"), Status(503), Status(204)]).await,
         t(3, "accepted:", "on")
     );
-    assert_eq!(go(vec![Status(429); 4]).await, t(4, "failed:http_error", "on"));
+    assert_eq!(
+        go(vec![Status(429); 4]).await,
+        t(4, "failed:http_error", "on")
+    );
     assert_eq!(go(vec![Status(302)]).await, t(1, "failed:http_error", "on"));
     assert_eq!(
         go(vec![Rejected("blocked_address")]).await,
@@ -700,24 +726,54 @@ async fn retries_follow_the_table_and_stale_events_never_leave() {
     );
     on().await;
     for i in 1..=5 {
-        let want = if i == 5 { "paused:repeated_failure" } else { "on" };
+        let want = if i == 5 {
+            "paused:repeated_failure"
+        } else {
+            "on"
+        };
         assert_eq!(go(vec![Status(404)]).await, t(1, "failed:http_error", want));
     }
     on().await;
     let sent = x.script.count();
-    run(&x.p, "update external_delivery set created_at = created_at - interval '1 hour'", &[]).await;
+    run(
+        &x.p,
+        "update external_delivery set created_at = created_at - interval '1 hour'",
+        &[],
+    )
+    .await;
 
     // 다시 보내기 전에 바뀐 것 — 한 건도 나가지 않는다.
     for (why, change, undo) in [
-        ("message_deleted", "update message set deleted_at = now() where id = (select message_id from external_delivery order by created_at desc limit 1)", ""),
-        ("bot_disabled", "update account set disabled_at = now() where handle = 'ef-bot'", "update account set disabled_at = null where handle = 'ef-bot'"),
-        ("bot_off", "update external_agent set state = 'off'", "update external_agent set state = 'on'"),
-        ("too_old", "update external_delivery set created_at = created_at - interval '11 minutes' where status = 'queued'", ""),
+        (
+            "message_deleted",
+            "update message set deleted_at = now() where id = (select message_id from external_delivery order by created_at desc limit 1)",
+            "",
+        ),
+        (
+            "bot_disabled",
+            "update account set disabled_at = now() where handle = 'ef-bot'",
+            "update account set disabled_at = null where handle = 'ef-bot'",
+        ),
+        (
+            "bot_off",
+            "update external_agent set state = 'off'",
+            "update external_agent set state = 'on'",
+        ),
+        (
+            "too_old",
+            "update external_delivery set created_at = created_at - interval '11 minutes' where status = 'queued'",
+            "",
+        ),
     ] {
         x.script.plan(&[NotSent("connect")]);
         x.say("ef-owner", &c, "@ef-bot 해 줘", None).await;
         x.sweep().await;
-        run(&x.p, "update external_delivery set next_attempt_at = now() where status = 'queued'", &[]).await;
+        run(
+            &x.p,
+            "update external_delivery set next_attempt_at = now() where status = 'queued'",
+            &[],
+        )
+        .await;
         sqlx::query(change).execute(&x.p).await.unwrap();
         assert_eq!(x.sweep().await, 0, "{why}");
         let got = one(&x.p, "select string_agg(reason, ',') from external_delivery where status = 'canceled' and created_at > now() - interval '30 minutes' and reason = $1", &[why]).await;
@@ -779,10 +835,9 @@ async fn replies_and_withdrawals_never_cross() {
     let e = ask().await;
     let args = json!({ "event_id": e, "body": "답" });
     let read = json!({ "event_id": e });
-    let reads = futures_util::future::join_all(
-        (0..10).map(|_| x.code(&token, "get_event", read.clone())),
-    )
-    .await;
+    let reads =
+        futures_util::future::join_all((0..10).map(|_| x.code(&token, "get_event", read.clone())))
+            .await;
     assert_eq!(reads.iter().filter(|c| *c == "ok").count(), 5, "{reads:?}");
     let (a, b) = tokio::join!(
         x.code(&token, "reply", args.clone()),
@@ -818,7 +873,11 @@ async fn replies_and_withdrawals_never_cross() {
             }
         );
         assert!(got == "ok" || got == "not_allowed", "{round} {got}");
-        assert_eq!(replies().await, after, "{round}: a reply landed after the withdrawal");
+        assert_eq!(
+            replies().await,
+            after,
+            "{round}: a reply landed after the withdrawal"
+        );
         assert_ne!(x.code(&token, "reply", args).await, "ok");
         if path == "channel" {
             x.ok(
@@ -834,7 +893,12 @@ async fn replies_and_withdrawals_never_cross() {
             Value::Null,
         )
         .await;
-        run(&x.p, "update external_delivery set created_at = created_at - interval '2 hours'", &[]).await;
+        run(
+            &x.p,
+            "update external_delivery set created_at = created_at - interval '2 hours'",
+            &[],
+        )
+        .await;
     }
 
     // 답과 봇 지우기를 겹친다.
@@ -930,9 +994,24 @@ async fn only_a_signed_in_admin_manages_a_bot_and_secrets_stay_in() {
     // 다른 admin 은 끄기·폐기·거두기만.
     for (m, path, body, want) in [
         (Method::POST, at("/on"), Value::Null, StatusCode::FORBIDDEN),
-        (Method::POST, at("/tokens"), Value::Null, StatusCode::FORBIDDEN),
-        (Method::POST, at("/test"), Value::Null, StatusCode::FORBIDDEN),
-        (Method::PUT, at("/webhook"), json!({ "url": HOOK, "key": "k" }), StatusCode::FORBIDDEN),
+        (
+            Method::POST,
+            at("/tokens"),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            at("/test"),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::PUT,
+            at("/webhook"),
+            json!({ "url": HOOK, "key": "k" }),
+            StatusCode::FORBIDDEN,
+        ),
         (Method::POST, at("/off"), Value::Null, StatusCode::OK),
         (Method::DELETE, at("/channel"), Value::Null, StatusCode::OK),
     ] {
@@ -962,10 +1041,7 @@ async fn only_a_signed_in_admin_manages_a_bot_and_secrets_stay_in() {
     .await
     .unwrap();
     let s = Sealed { url, key };
-    assert_eq!(
-        x.seal.open(&bot, version, &s).unwrap().url.as_str(),
-        HOOK
-    );
+    assert_eq!(x.seal.open(&bot, version, &s).unwrap().url.as_str(), HOOK);
     assert!(x.seal.open(&x.owner, version, &s).is_none());
     assert!(x.seal.open(&bot, version + 1, &s).is_none());
     let swapped = Sealed {
@@ -978,7 +1054,10 @@ async fn only_a_signed_in_admin_manages_a_bot_and_secrets_stay_in() {
     let (s, v) = x
         .api("ef-owner", Method::POST, &at("/tokens"), Value::Null)
         .await;
-    assert_eq!((s, &v["error"]["code"]), (StatusCode::CONFLICT, &json!("too_many_tokens")));
+    assert_eq!(
+        (s, &v["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("too_many_tokens"))
+    );
 
     // 허용할 수 없는 채널.
     let mk = |sql: &'static str| one(&x.p, sql, &[]);
@@ -1035,13 +1114,27 @@ async fn the_entry_takes_only_live_bot_tokens() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 2);
     let (_, v) = x
-        .rpc(&token, "initialize", json!({ "protocolVersion": "2025-03-26" }))
+        .rpc(
+            &token,
+            "initialize",
+            json!({ "protocolVersion": "2025-03-26" }),
+        )
         .await;
     assert_eq!(v["result"]["protocolVersion"], "2025-03-26");
     // 봇의 켬·끔은 인증이 보지 않는다.
-    run(&x.p, "update external_agent set state = 'paused', paused_reason = 'key_rejected'", &[]).await;
+    run(
+        &x.p,
+        "update external_agent set state = 'paused', paused_reason = 'key_rejected'",
+        &[],
+    )
+    .await;
     assert_eq!(list(&token).await.0, StatusCode::OK);
-    run(&x.p, "update external_agent set state = 'off', paused_reason = null", &[]).await;
+    run(
+        &x.p,
+        "update external_agent set state = 'off', paused_reason = null",
+        &[],
+    )
+    .await;
     // 봇 토큰은 다른 길에서 통하지 않고, 다른 토큰은 여기서 통하지 않는다.
     let auth = format!("Bearer {token}");
     let h = [("authorization", auth.as_str())];
@@ -1070,9 +1163,21 @@ async fn the_entry_takes_only_live_bot_tokens() {
 
     // 계정 꺼짐·만료·폐기 401, 전체 스위치 404. 새 앱으로 나눠 세어 위의 429 와 섞이지 않게 한다.
     for (change, undo, want) in [
-        ("update account set disabled_at = now() where handle = 'ef-bot'", "update account set disabled_at = null where handle = 'ef-bot'", 401),
-        ("update external_agent_token set created_at = now() - interval '91 days', expires_at = now() - interval '1 day'", "update external_agent_token set created_at = now(), expires_at = now() + interval '1 day'", 401),
-        ("update external_agent_token set revoked_at = now()", "update external_agent_token set revoked_at = null", 401),
+        (
+            "update account set disabled_at = now() where handle = 'ef-bot'",
+            "update account set disabled_at = null where handle = 'ef-bot'",
+            401,
+        ),
+        (
+            "update external_agent_token set created_at = now() - interval '91 days', expires_at = now() - interval '1 day'",
+            "update external_agent_token set created_at = now(), expires_at = now() + interval '1 day'",
+            401,
+        ),
+        (
+            "update external_agent_token set revoked_at = now()",
+            "update external_agent_token set revoked_at = null",
+            401,
+        ),
     ] {
         let app = external_bot::routes(bot_state(&x.p, HttpsCheck::Off, TrustProxy::None)).router;
         let base = format!("http://{}", common::serve(app).await);
@@ -1085,11 +1190,36 @@ async fn the_entry_takes_only_live_bot_tokens() {
     }
     // 평문 거절 — 켰을 때만, 믿는 프록시가 적은 머리만.
     for (check, trust, header, want) in [
-        (HttpsCheck::ForwardedProto, TrustProxy::All, ("x-forwarded-proto", "http"), 403),
-        (HttpsCheck::ForwardedProto, TrustProxy::All, ("x-forwarded-proto", "https"), 200),
-        (HttpsCheck::ForwardedProto, TrustProxy::None, ("x-forwarded-proto", "http"), 200),
-        (HttpsCheck::CfVisitor, TrustProxy::All, ("cf-visitor", r#"{"scheme":"http"}"#), 403),
-        (HttpsCheck::Off, TrustProxy::All, ("x-forwarded-proto", "http"), 200),
+        (
+            HttpsCheck::ForwardedProto,
+            TrustProxy::All,
+            ("x-forwarded-proto", "http"),
+            403,
+        ),
+        (
+            HttpsCheck::ForwardedProto,
+            TrustProxy::All,
+            ("x-forwarded-proto", "https"),
+            200,
+        ),
+        (
+            HttpsCheck::ForwardedProto,
+            TrustProxy::None,
+            ("x-forwarded-proto", "http"),
+            200,
+        ),
+        (
+            HttpsCheck::CfVisitor,
+            TrustProxy::All,
+            ("cf-visitor", r#"{"scheme":"http"}"#),
+            403,
+        ),
+        (
+            HttpsCheck::Off,
+            TrustProxy::All,
+            ("x-forwarded-proto", "http"),
+            200,
+        ),
     ] {
         let app = external_bot::routes(bot_state(&x.p, check, trust)).router;
         let base = format!("http://{}", common::serve(app).await);
@@ -1145,14 +1275,23 @@ async fn silence_is_told_once_and_old_rows_are_removed() {
     let e = ask().await;
     x.age(41).await;
     assert_eq!(
-        x.code(&token, "reply", json!({ "event_id": e, "body": "너무 늦음" }))
-            .await,
+        x.code(
+            &token,
+            "reply",
+            json!({ "event_id": e, "body": "너무 늦음" })
+        )
+        .await,
         "event_closed"
     );
     // 답과 기한이 겹치면 한쪽만 이긴다.
     for _ in 0..6 {
         let e = ask().await;
-        run(&x.p, "update external_delivery set answer_due_at = now() where status = 'accepted'", &[]).await;
+        run(
+            &x.p,
+            "update external_delivery set answer_due_at = now() where status = 'accepted'",
+            &[],
+        )
+        .await;
         let before: i64 = wakes(&x.p, &x.owner).await.parse().unwrap();
         let (got, _) = tokio::join!(
             x.code(&token, "reply", json!({ "event_id": e, "body": "답" })),
@@ -1162,7 +1301,12 @@ async fn silence_is_told_once_and_old_rows_are_removed() {
         assert_eq!(x.last(&bot).await.1, "answered");
         let after: i64 = wakes(&x.p, &x.owner).await.parse().unwrap();
         assert!((1..=2).contains(&(after - before)), "{before} {after}");
-        run(&x.p, "update external_delivery set created_at = created_at - interval '2 hours'", &[]).await;
+        run(
+            &x.p,
+            "update external_delivery set created_at = created_at - interval '2 hours'",
+            &[],
+        )
+        .await;
     }
     // 꺼진 봇의 실제 이벤트는 거절, 모르는 이벤트와 남의 이벤트는 같은 답.
     let e = ask().await;
@@ -1174,12 +1318,16 @@ async fn silence_is_told_once_and_old_rows_are_removed() {
     .await;
     for tool in ["get_event", "reply"] {
         assert_eq!(
-            x.code(&token, tool, json!({ "event_id": e, "body": "답" })).await,
+            x.code(&token, tool, json!({ "event_id": e, "body": "답" }))
+                .await,
             "not_allowed"
         );
     }
     let (_, other) = x.bot("ef-two", None).await;
-    for (t, e) in [(&other, e.as_str()), (&token, "evt_00000000000000000000000000000000")] {
+    for (t, e) in [
+        (&other, e.as_str()),
+        (&token, "evt_00000000000000000000000000000000"),
+    ] {
         assert_eq!(
             x.code(t, "get_event", json!({ "event_id": e })).await,
             "unknown_event"

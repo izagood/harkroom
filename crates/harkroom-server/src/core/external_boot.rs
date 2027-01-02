@@ -49,20 +49,26 @@ pub async fn load(
             eprintln!("front: external agents entry off — {why}");
             None
         }
-        Ok(https) => can(pool, "entry", &[AUTH_PRIVILEGES, TOOL_PRIVILEGES, WRITE_PRIVILEGES])
-            .await
-            .then(|| {
-                if https == HttpsCheck::Off {
-                    eprintln!("front: external agents entry — plain http is not refused ({HTTPS_ENV}=off)");
-                }
-                Arc::new(BotState {
-                    pool: pool.clone(),
-                    trust: trust.clone(),
-                    https,
-                    limiter: Default::default(),
-                    reads: Default::default(),
-                })
-            }),
+        Ok(https) => can(
+            pool,
+            "entry",
+            &[AUTH_PRIVILEGES, TOOL_PRIVILEGES, WRITE_PRIVILEGES],
+        )
+        .await
+        .then(|| {
+            if https == HttpsCheck::Off {
+                eprintln!(
+                    "front: external agents entry — plain http is not refused ({HTTPS_ENV}=off)"
+                );
+            }
+            Arc::new(BotState {
+                pool: pool.clone(),
+                trust: trust.clone(),
+                https,
+                limiter: Default::default(),
+                reads: Default::default(),
+            })
+        }),
     };
     let seal = match WebhookBox::from_env(pool).await {
         Ok(Some(b)) => Arc::new(b),
@@ -75,7 +81,13 @@ pub async fn load(
             return (bot, None);
         }
     };
-    if can(pool, "delivery", &[worker::WORKER_PRIVILEGES, WRITE_PRIVILEGES]).await {
+    if can(
+        pool,
+        "delivery",
+        &[worker::WORKER_PRIVILEGES, WRITE_PRIVILEGES],
+    )
+    .await
+    {
         worker::spawn(worker::Worker::new(
             pool.clone(),
             seal.clone(),
