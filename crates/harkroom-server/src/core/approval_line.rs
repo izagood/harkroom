@@ -552,7 +552,7 @@ pub fn with_turn_grants(find: &str) -> String {
     )
 }
 
-fn swap(sql: &str, from: &str, to: &str) -> String {
+pub(crate) fn swap(sql: &str, from: &str, to: &str) -> String {
     let out = sql.replacen(from, to, 1);
     assert_ne!(out, sql, "승인 문장의 꼴이 바뀌었다: {from}");
     out
