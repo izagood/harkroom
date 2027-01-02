@@ -86,7 +86,7 @@ pub const CARD_SQL: &str = "select m.author_id::text || ':' || coalesce(m.thread
       where m.id = $1::uuid and m.deleted_at is null and m.author_id <> $2::uuid \
         and m.meta->>'kind' = 'ask' and m.meta->'ask'->>'answeredBy' = $3 and m.meta->'ask'->>'answeredWith' is not null \
         and m.meta->'ask'->>'answeredVia' is null and m.meta->'ask'->>'mirrorOf' is null \
-        and not (m.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard']) \
+        and not (m.meta ?| array['permissionRequest', 'permissionMirror', 'mergeDenial', 'loopStall', 'stuckCard', 'deviceWaitCard']) \
         and not exists (select 1 from permission_request q where q.card_message_id = m.id)";
 
 /// 카드 `$1` 을 세운 에이전트가 그 카드의 단계로 담당 `$2` 에게 `report` 로 맡긴 위임마다 한 줄, 새것부터 — `<담당의 일>:<위임>`, 일이 적혀 있지
