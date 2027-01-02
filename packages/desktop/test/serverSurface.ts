@@ -20,3 +20,17 @@ export function extractServerSurface(src: string): string[] {
   for (const m of src.matchAll(raw)) out.add(`GET ${norm(m[1]!)}`);
   return [...out].sort();
 }
+
+/**
+ * 서버(Rust) 소스 글에서 **선언된 라우트**(메서드 + 경로)를 뽑는다. 경로 안의 `{…}` 는 `:p` 로 맞춘다.
+ *
+ * 선언 모양은 둘이다: `.get("/x/{id}", …)` 와 라우트 표의 `key: "GET /x/{id}"`. 주석에 적힌 경로는 세지 않는다.
+ * 모양이 늘면 `serverSurface.test.ts` 의 「이미 나온 표면은 서버 소스에 있다」가 빨개진다 — 그때 여기에 더한다.
+ */
+export function extractServerRoutes(src: string): string[] {
+  const out = new Set<string>();
+  const norm = (path: string): string => path.replace(/\{[^}]*\}/g, ':p');
+  for (const m of src.matchAll(/\.(get|post|put|patch|delete)\(\s*"(\/[^"]*)"/g)) out.add(`${m[1]!.toUpperCase()} ${norm(m[2]!)}`);
+  for (const m of src.matchAll(/\bkey: "([A-Z]+) (\/[^"]*)"/g)) out.add(`${m[1]} ${norm(m[2]!)}`);
+  return [...out].sort();
+}
