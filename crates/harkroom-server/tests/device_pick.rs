@@ -1119,6 +1119,9 @@ async fn a_picked_call_goes_out_at_once_and_only_to_its_device() {
     let soon = Duration::from_secs(3);
     let listed = x.called(&[&x.b, &x.a]).await;
     assert_eq!(woken(&mut b, 1, soon).await, [listed]);
+    // 첫 훑기가 a 를 판정하기 전에 설정을 바꾸면 a 도 첫 부름을 받는다 — a 가 조용한 것을 보고 바꾼다.
+    let early = woken(&mut a, 1, Duration::from_secs(1)).await;
+    assert!(early.is_empty(), "{early:?}");
     x.prefer(None, Some((&x.a, true))).await;
     let only = x.called(&[]).await;
     assert_eq!(woken(&mut a, 1, soon).await, std::slice::from_ref(&only));
