@@ -5,9 +5,9 @@
 //! | 방향 | 줄 |
 //! |---|---|
 //! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` 또는 `{"id", "open": true \| false}` |
-//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
+//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번), `{"blocked": 까닭}`(명령 둘이 같은 까닭으로 막힘, 까닭마다 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
-//! | → 셸 | `{"out"}`·`{"err"}`(base64), 끝에 `{"exit"}` 또는 `{"refused"}` |
+//! | → 셸 | `{"out"}`·`{"err"}`(base64, 막힌 것이 있으면 마지막 `err` 는 [`notice`] 의 글), 끝에 `{"exit"}` 또는 `{"refused"}` |
 //!
 //! 러너의 입력이 닫히면 도는 상자를 죽이고, 그 상자들이 남긴 것을 치운 뒤 끝낸다([`STOP_WAIT`] 까지 기다린다).
 
@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use super::gate;
 use super::limits::wait_for_memory;
+use super::notice::{self, Clues, Counts};
 use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
 use super::run::{self, BoxError, Running, What};
@@ -39,6 +40,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// 한 턴에서 한꺼번에 도는 상자.
 const BOXES_MAX: usize = 8;
 const REQUEST_MAX: u64 = 256;
+/// 안내를 셸 쪽이 받기를 기다리는 시간.
+const NOTICE_WAIT: Duration = Duration::from_secs(2);
 /// 상자 하나가 도는 시간의 상한.
 const RUN_MAX: Duration = Duration::from_secs(2 * 3600);
 /// 끝낼 때 상자들의 정리를 기다리는 시간. 러너는 이보다 오래 기다린다(`box_helper.rs` 의 `STOP_WAIT`).
@@ -121,6 +124,7 @@ struct Helper {
     talk: Arc<Talk>,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
+    blocked: Mutex<Counts>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -206,6 +210,7 @@ pub fn serve(
         talk,
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
+        blocked: Mutex::default(),
     });
     // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
     let _ = h.place.mark_boxed();
@@ -324,12 +329,13 @@ impl Helper {
         let (out, err) = (r.child.stdout.take(), r.child.stderr.take());
         let to = Mutex::new(s);
         let over = AtomicBool::new(false);
+        let clues = Mutex::new(Clues::new(&self.plan.workspace));
         std::thread::scope(|t| {
             let watcher = t.spawn(|| watch(s, &mut r, &over, &self.talk.stopping));
             // 관은 상자가 통째로 끝나야 닫힌다(`bwrap` 도 함께 쥐고 있다).
             let pumps = [
-                t.spawn(|| pump(out, "out", &to)),
-                t.spawn(|| pump(err, "err", &to)),
+                t.spawn(|| pump(out, "out", &to, &clues)),
+                t.spawn(|| pump(err, "err", &to, &clues)),
             ];
             for p in pumps {
                 let _ = p.join();
@@ -338,7 +344,18 @@ impl Helper {
             over.store(true, Ordering::SeqCst);
             let _ = watcher.join();
         });
+        let refused = r.refused();
         let code = r.wait()?;
+        let clues = clues.into_inner().unwrap_or_else(|p| p.into_inner());
+        let net = refused.is_some();
+        let notice = notice::notice(code, &refused.unwrap_or_default(), clues, net);
+        // 셸 쪽에 적는 것은 맨 뒤다 — 받지 않는 셸이 나머지를 늦추지 못한다.
+        if let Some(n) = &notice {
+            let twice = lock(&self.blocked).add(&n.whys);
+            for why in twice {
+                let _ = say(&mut *lock(&self.talk.runner), &json!({ "blocked": why }));
+            }
+        }
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
         if let Ok(moved) =
             run::move_case_variants(&self.plan, &self.place, &self.known, &self.talk.stopping)
@@ -346,7 +363,20 @@ impl Helper {
         {
             let _ = say(&mut *lock(&self.talk.runner), &json!({ "moved": moved }));
         }
+        if let Some(n) = notice {
+            tell(s, &n.text);
+        }
         Ok(code)
+    }
+}
+
+/// 셸 쪽에 안내를 적는다. [`NOTICE_WAIT`] 동안 받지 않으면 연결을 끊는다 — 반만 적힌 줄 뒤에 끝을 적지 않는다.
+fn tell(mut s: &UnixStream, text: &str) {
+    let sent = s
+        .set_write_timeout(Some(NOTICE_WAIT))
+        .and_then(|()| say(&mut s, &json!({ "err": STANDARD.encode(text) })));
+    if sent.is_err() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -379,15 +409,31 @@ fn watch(peer: &UnixStream, running: &mut Running, over: &AtomicBool, stopping: 
 }
 
 /// 받는 쪽이 떠났어도 끝까지 읽는다 — 관이 막히면 상자가 안 끝난다.
-fn pump(from: Option<impl Read>, key: &str, to: &Mutex<&UnixStream>) {
+fn pump(from: Option<impl Read>, key: &'static str, to: &Mutex<&UnixStream>, clues: &Mutex<Clues>) {
     let Some(mut from) = from else { return };
     let mut buf = vec![0u8; 32 * 1024];
     while let Ok(n) = from.read(&mut buf) {
         if n == 0 {
             break;
         }
+        lock(clues).look(key, &buf[..n]);
         let _ = say(&mut *lock(to), &json!({ key: STANDARD.encode(&buf[..n]) }));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_shell_that_does_not_read_cannot_hold_the_notice() {
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    mine.set_nonblocking(true).unwrap();
+    while (&mine).write(&[b' '; 4096]).is_ok() {}
+    mine.set_nonblocking(false).unwrap();
+    let began = Instant::now();
+    tell(&mine, "x");
+    assert!(began.elapsed() < NOTICE_WAIT * 3);
+    // 끊겼다.
+    let mut rest = Vec::new();
+    (&theirs).read_to_end(&mut rest).unwrap();
 }
 
 /// `box-helper` 의 본체.

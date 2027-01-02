@@ -13,6 +13,7 @@
 //! | `tickets.rs` | 한 번만 쓰는 표. 명령은 오퍼레이터의 메모리에만 있다 |
 //! | `helper.rs` | `box-helper` — 표 번호를 받아 상자를 띄운다. 러너가 턴마다 띄운다 |
 //! | `client.rs` | `box-run <번호>` — 하네스의 셸에서 도는 쪽 |
+//! | `notice.rs` | 상자가 막은 것의 까닭과 대신 할 길을 명령의 출력 끝에 적는다 |
 //! | `plan.rs` | 상자에 무엇이 보이나 |
 //! | `guard.rs` | 작업 폴더의 보호 이름과 git 설정을 쓰기 금지로 묶고, 막느라 만든 빈 자리를 치운다 |
 //! | `place.rs` | 그 장부를 두는 곳. OS 사용자마다 하나 |
@@ -49,6 +50,8 @@ mod inlet;
 #[cfg(target_os = "linux")]
 pub mod limits;
 #[cfg(target_os = "linux")]
+mod notice;
+#[cfg(target_os = "linux")]
 mod place;
 #[cfg(target_os = "linux")]
 pub mod plan;
@@ -72,5 +75,7 @@ mod gate_tests;
 mod git_remove_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod git_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod notice_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

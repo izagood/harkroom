@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use harkroom_proto::judge::{DoorRefused, Host, Seen, SendCap};
 
+use super::notice::Refusals;
 use super::routes;
 
 /// 상자 안에서 듣는 포트. 환경 변수를 상자보다 먼저 정하므로 고정이다. 상자의 네트워크는 비어 있어 겹치지 않는다.
@@ -148,6 +149,7 @@ struct Shared {
     turn: Arc<Turn>,
     over: AtomicBool,
     open: Mutex<Open>,
+    refused: Mutex<Refusals>,
 }
 
 #[derive(Default)]
@@ -237,6 +239,7 @@ impl Gate {
             turn,
             over: AtomicBool::new(false),
             open: Mutex::default(),
+            refused: Mutex::default(),
         });
         let listener = Arc::new(listener);
         {
@@ -255,12 +258,20 @@ impl Gate {
                         Some(seat) => {
                             std::thread::spawn(move || serve(&seat, s));
                         }
-                        None => refuse(&s, 503, "too_many"),
+                        None => {
+                            lock(&shared.refused).add("too_many", None);
+                            refuse(&s, 503, "too_many");
+                        }
                     }
                 }
             });
         }
         Self { shared, listener }
+    }
+
+    /// 지금까지 잇지 않은 것.
+    pub(super) fn refused(&self) -> Refusals {
+        lock(&self.shared.refused).clone()
     }
 
     /// 보낼 수 있는 양을 넘었나.
@@ -281,6 +292,11 @@ impl Drop for Gate {
             )
         };
     }
+}
+
+/// 상자에 답하기 **전에** 적는다 — 답을 받은 명령이 바로 끝나도 빠지지 않는다.
+fn note(seat: &Seat, why: &'static str, place: Option<(&str, u16)>) {
+    lock(&seat.shared.refused).add(why, place);
 }
 
 fn refuse(mut s: &TcpStream, code: u16, why: &str) {
@@ -312,16 +328,21 @@ struct Wanted {
 
 fn serve(seat: &Seat, s: TcpStream) {
     let _ = s.set_nodelay(true);
+    // 이었다가 그냥 끊은 것일 수 있어 적지 않는다.
     let Some((head, rest)) = read_head(&s) else {
         return refuse(&s, 400, "bad_request");
     };
     let Some(mut w) = wanted(&head) else {
+        note(seat, "bad_request", None);
         return refuse(&s, 400, "bad_request");
     };
     w.first.extend(rest);
     let out = match reach(seat, &w) {
         Ok(out) => out,
-        Err((code, why)) => return refuse(&s, code, why),
+        Err((code, why)) => {
+            note(seat, why, Some((&w.name, w.port)));
+            return refuse(&s, code, why);
+        }
     };
     let _ = s.set_read_timeout(None);
     if w.tunnel && (&s).write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {

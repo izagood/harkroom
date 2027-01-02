@@ -18,6 +18,7 @@ use super::gate::{self, Gate};
 use super::guard::{self, Guard, GuardError, Pin};
 use super::inlet;
 use super::limits::{self, Meter, Over};
+use super::notice::Refusals;
 use super::place::Place;
 use super::plan::{HOME, Plan, PlanError};
 
@@ -503,6 +504,11 @@ impl Running {
     /// 하위 저장소 가운데 묶지 못한 것이 있는가.
     pub fn partial(&self) -> bool {
         self.guard.as_ref().is_some_and(|g| g.partial)
+    }
+
+    /// 문지기가 잇지 않은 것. 문지기가 없으면 `None`.
+    pub(super) fn refused(&self) -> Option<Refusals> {
+        self.gate.as_ref().map(Gate::refused)
     }
 
     /// 상한을 넘었으면 그 까닭.
