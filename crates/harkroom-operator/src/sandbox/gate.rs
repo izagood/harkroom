@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -52,6 +52,15 @@ fn seen(name: &str, port: u16) -> Seen {
     }
 }
 
+/// 주소를 찾을 때 쓰는 이름. 끝까지 다 적은 꼴(`example.com.`)로 준다. 주소는 그대로다.
+pub(super) fn full_name(name: &str) -> String {
+    if name.parse::<IpAddr>().is_ok() {
+        name.to_owned()
+    } else {
+        format!("{name}.")
+    }
+}
+
 type Judge = Box<dyn Fn(&Host) -> bool + Send + Sync>;
 type Find = Box<dyn Fn(&Host) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
 
@@ -77,7 +86,8 @@ impl Turn {
         Self {
             judge: Box::new(judge),
             find: Box::new(|h| {
-                routes::open_only((h.name(), h.port()).to_socket_addrs()?.collect())
+                let at = (full_name(h.name()), h.port());
+                routes::open_only(at.to_socket_addrs()?.collect())
             }),
             cap: TURN_SENDS,
             left: Mutex::new(TURN_SENDS.0.get()),

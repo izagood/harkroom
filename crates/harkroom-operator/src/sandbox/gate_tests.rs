@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::client;
-use super::gate::{TURN_SENDS, Turn};
+use super::gate::{TURN_SENDS, Turn, full_name};
 use super::limits::Over;
 use super::run::BoxError;
 use super::tests::{GOOD, Room, Shared, help_with, room, sh_in};
@@ -107,6 +107,14 @@ fn a_place_is_asked_about_every_time_before_its_name_is_looked_up() {
     );
     assert_eq!(*looked.lock().unwrap(), ["yes.example.com"; 3]);
     assert_eq!(conns.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_name_is_looked_up_in_full() {
+    assert_eq!(full_name("a.example.com"), "a.example.com.");
+    for ip in ["1.1.1.1", "2606:4700::1111"] {
+        assert_eq!(full_name(ip), ip);
+    }
 }
 
 #[test]
