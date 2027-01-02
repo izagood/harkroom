@@ -6,7 +6,7 @@ import { WindowViewProvider, useLocalPreview, useLocalTerminal, type WindowView 
 import { previewLayout, terminalInThread } from '../lib/previewLayout';
 import {
   closeAllAppWindows, closeAppWindow, closeAppWindowOnly, findAppWindow, markAppWindowGone, restoreAppWindows, setAppWindowPinned, setAppWindowScope, setAppWindowPaneWidth,
-  channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
+  noteAppWindowInside, channelWindowPaneClamp, channelWindowPaneDefault, CHANNEL_WINDOW_MIN_CHANNEL, CHANNEL_WINDOW_MIN_THREAD, syncRootAttributes,
   useAppWindows, type AppWindowEntry,
 } from '../lib/appWindows';
 import { useThreadTitle } from '../lib/useThreadTitle';
@@ -24,6 +24,7 @@ import { isFileDrag } from '../lib/fileDrag';
 import { openInThreadWindow, openMessageInWindow, openThreadFromWindow } from '../lib/windowLinks';
 import { openWindow } from '../lib/windowActions';
 import { shownHandle } from '../lib/accountNames';
+import { watchIdleInput } from '../lib/idleUpdate';
 import { startWindowLoad, type WindowLoad, type WindowLoadState } from '../lib/windowLoad';
 import { ActionButton } from './ui/ActionButton';
 import { EmptyState, ErrorState } from './ui/PaneState';
@@ -84,6 +85,8 @@ function AppWindowPortal({ entry }: { entry: AppWindowEntry }) {
   }, [doc]);
 
   useWindowGuards(entry.win);
+  // 이 창에서 일하는 것도 하크룸을 쓰는 것이다 — 자동 업데이트가 메인의 손길만 보고 재시작하지 않게.
+  useEffect(() => watchIdleInput(entry.win), [entry.win]);
 
   return createPortal(
     <HostDocumentContext.Provider value={doc}>
@@ -101,6 +104,15 @@ function AppWindowPortal({ entry }: { entry: AppWindowEntry }) {
     </HostDocumentContext.Provider>,
     root,
   );
+}
+
+/** 재시작하면 사라지는 창 안의 것을 장부에 적는다(`AppWindowEntry.inside`). */
+function useNoteInside(key: string, terminal: boolean, preview: boolean, thread: boolean): void {
+  useEffect(() => {
+    noteAppWindowInside(key, [
+      ...(terminal ? ['terminal' as const] : []), ...(preview ? ['side-panel' as const] : []), ...(thread ? ['open-thread' as const] : []),
+    ]);
+  }, [key, terminal, preview, thread]);
 }
 
 /** 창이 속한 커뮤니티의 컨트롤러와 스토어 — 활성 커뮤니티가 바뀌어도 그대로다. */
@@ -180,6 +192,7 @@ function ThreadWindow({ entry, channelId, rootId }: { entry: AppWindowEntry; cha
   const preview = useLocalPreview();
   // 이 창의 터미널 — 창 안 「터미널」 칩·참여자 메뉴로 열면 **이 창에** 선다(미리보기와 같은 까닭, `WindowView.terminal`).
   const terminal = useLocalTerminal();
+  useNoteInside(entry.key, terminal.target !== null, preview.attachment !== null, false);
 
   const view = useMemo<WindowView>(() => {
     const v: WindowView = {
@@ -411,6 +424,7 @@ function ChannelWindow({ entry, channelId }: { entry: AppWindowEntry; channelId:
   const { hideThread, hideTerminal } = previewLayout(preview.from);
   // 이 창의 터미널 — 메인처럼 스레드 곁 오른쪽 줄에 선다(`WindowView.terminal`).
   const terminal = useLocalTerminal();
+  useNoteInside(entry.key, terminal.target !== null, preview.attachment !== null, threadRootId !== null);
 
   const view = useMemo<WindowView>(() => {
     const v: WindowView = {

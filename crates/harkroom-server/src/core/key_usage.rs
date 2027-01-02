@@ -323,12 +323,18 @@ pub const DAYS_SQL: &str = "select credential_id::text, coalesce(sum(turns) filt
        coalesce(sum(reported) filter (where day >= $2::date), 0)::int8, min(day)::text \
      from key_usage_day where owner_account_id = $1::uuid and day > (now() at time zone 'Asia/Seoul')::date - 90 \
     group by credential_id";
-/// 내 키로 끝난 턴 수. 아직 접어 넣지 않은 턴은 세지 않는다 — 기록이 없는 것이 아니라 덜 온 것이다.
+/// 내 키를 받고 끝난 턴 수. 아직 접어 넣지 않은 턴은 세지 않는다 — 기록이 없는 것이 아니라 덜 온 것이다.
+/// 키를 받기 전에 막힌 턴(접근 기록에 그 임대의 `granted` 가 없다)은 토큰을 쓸 수 없었으므로 뺀다. 한 턴이 여러 번 받을 수 있어 줄이 아니라
+/// 있는지만 본다. 접근 기록의 시각은 색인을 좁히려고 본다 — 받은 때는 임대가 생긴 뒤이고, 한 시간은 시계 차이를 위한 여유다.
+/// 키 연결이 다른 비밀을 가리키게 바뀌면 그 전 턴은 세지 못한다.
 pub const ENDED_SQL: &str = "select l.credential_id::text, count(*)::int8 from secret_turn_lease l \
      join exec_credential c on c.id = l.credential_id and c.kind = 'key' \
      join exec_key_link k on k.id = c.key_link_id join secret s on s.id = k.secret_id \
     where s.owner_account_id = $1::uuid and l.created_at >= ($2::date::timestamp at time zone 'Asia/Seoul') \
       and coalesce(l.ended_at, l.expires_at) < (select upto from key_usage_cursor) - interval '3 minutes' \
+      and exists (select 1 from secret_access_log a \
+                   where a.secret_id = s.id and a.turn_id = l.id and a.result = 'granted' \
+                     and a.at >= ($2::date::timestamp at time zone 'Asia/Seoul') - interval '1 hour') \
     group by l.credential_id";
 
 type ModelRow = (String, String, i64, i64, i64, i64, i64, i64, bool);

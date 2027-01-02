@@ -855,6 +855,8 @@ fn tokens_need_a_complete_record_cleanup() {
         let mode = |m| std::fs::set_permissions(&side, std::fs::Permissions::from_mode(m)).unwrap();
         let mut i = input(&client, &w, &ops, 0);
         i.spawn = Box::new(|_| {
+            // 리눅스는 파일 시각을 몇 ms 이르게 찍기도 한다 — 턴 시작보다 앞서면 하위 기록을 세지 않으니 띄워 둔다.
+            std::thread::sleep(std::time::Duration::from_millis(20));
             let reply = |id: &str| {
                 serde_json::json!({"type": "assistant", "timestamp": "2999-01-01T00:00:00.000Z", "message": {
                     "id": id, "model": "model-a", "content": w.key,

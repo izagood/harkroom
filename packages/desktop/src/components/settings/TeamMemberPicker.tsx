@@ -6,7 +6,7 @@ import { faceState, isFaceGreyed } from '../../lib/faceState';
 import { useT } from '../../i18n/useT';
 
 /**
- * 팀원 고르기 — **얼굴로 고른다** (`docs/desktop-agent-cards.html` 4단계).
+ * 팀원 고르기 — **얼굴로 고른다** (에이전트 카드 개편 4단계).
  *
  * ## 네이티브 `select` 가 없어진 자리다
  *

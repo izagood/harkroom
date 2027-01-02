@@ -195,7 +195,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
    * 이 스레드의 상태(Task 6). **스레드 패널에만 둔다** — 여기가 답글이 전부 로드된 유일한
    * 자리이기 때문이다(`controller.openThread` 가 열 때 받아 온다). 채널 요약 줄에도 같은
    * 줄을 달려면 서버가 스레드별 상태를 함께 실어 주어야 하고, 그것 없이 지금 데이터로
-   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다** — 계획서가 경계한 그 거짓말이다.
+   * 그리면 **열어 보지 않은 스레드가 전부 '끝남'으로 보인다.**
    */
   /**
    * 생존 신호를 **한 번만 계산해** 상태 배지 · 사슬 · 참여자 줄이 같은 값을 쓰게 한다.
@@ -796,7 +796,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {detailOpen && (
         <section data-testid="thread-detail" aria-label={t('thread.detail.title')} className="border-b border-border bg-surface-sunken py-1 text-sub">
           {activeChannelId && (
-            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded
+            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded onOpenSettings={onOpenSettings}
               credentials={credentials.rows} onCredentialChanged={credentials.reload}
               panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
           )}

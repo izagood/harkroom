@@ -8,9 +8,12 @@
 
 use super::ask::{Act, Backstop, Can, Credential, Lane, Mode, ShellAct};
 use super::basis::Outside;
-use super::cluster::{cluster, deployer, worse};
+use super::cluster::{cluster, deployer, fetched, worse};
 use super::door::{DoorRefused, Host, Seen, SendCap};
-use super::options::{Opt, Spec, option};
+use super::options::{
+    FOUND, ITEM, Opt, Spec, fill, full_names, glued, is_here, only_options, option,
+};
+use super::runs;
 use super::settle::{Do, settle};
 use super::state;
 use super::verdict::{CardDraft, CardWhy, Unsure, Verdict};
@@ -22,7 +25,14 @@ use std::num::NonZeroU64;
 
 /// 이보다 긴 줄은 읽지 않고 모르는 것으로 센다.
 const MAX_LINE: usize = 64 * 1024;
+/// 명령 안의 명령을 읽는 깊이.
 const MAX_DEPTH: usize = 4;
+/// 줄 하나에서 읽는 명령의 수. 넘으면 나머지는 읽지 않고 모르는 것으로 센다.
+const MAX_COMMANDS: usize = 1_000;
+/// 그 명령들의 낱말을 더한 수. 보통의 줄은 [`MAX_LINE`] 안에서 이 수에 닿지 않는다.
+const MAX_WORDS: usize = 40_000;
+/// 줄 하나를 읽으며 훑는 글의 바이트를 더한 값. 보통의 줄은 이 값에 닿지 않는다.
+const MAX_READ: usize = 1024 * 1024;
 /// 목적지의 수와 KiB 의 상한 — 넘으면 이 값으로 적는다.
 const MAX_HOSTS: u32 = 1_000;
 const MAX_KIB: u64 = 1 << 30;
@@ -160,10 +170,21 @@ const WRAPPERS: &[(&str, Spec)] = &[
     ("nice", wrapper("n", &["--adjustment"])),
     ("ionice", wrapper("cn", &["--class", "--classdata"])),
     ("stdbuf", wrapper("ioe", &["--input", "--output", "--error"])),
-    ("xargs", wrapper("InPLdEasJRS", &[
-        "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var",
-    ])),
+    ("xargs", XARGS),
 ];
+
+const XARGS: Spec = Spec {
+    short: "InPLdEasJRS",
+    long: &[
+        "--arg-file",
+        "--delimiter",
+        "--max-args",
+        "--max-procs",
+        "--max-chars",
+        "--process-slot-var",
+    ],
+    switches: ("", &["--replace", "--max-lines"]),
+};
 
 const fn wrapper(short: &'static str, long: &'static [&'static str]) -> Spec {
     Spec {
@@ -173,7 +194,7 @@ const fn wrapper(short: &'static str, long: &'static [&'static str]) -> Spec {
     }
 }
 
-/// 이 기기의 글·파일만 다루고 다른 명령을 돌리지 않는 프로그램과 셸의 말. 여기에도 아래 갈래에도 없으면 모르는 프로그램이다.
+/// 이 기기의 글·파일만 다루고 다른 명령을 돌리지 않는 프로그램과 셸의 말. 몇몇은 옵션에 따라 돌린다([`runs`]). 여기에도 아래 갈래에도 없으면 모르는 프로그램이다.
 #[rustfmt::skip]
 const PLAIN: &[&str] = &[
     ":", "[", "[[", "}", "alias", "bg", "break", "case", "cd", "continue", "declare", "dirs", "disown", "done",
@@ -244,11 +265,15 @@ pub fn needs(line: &str) -> (Needs, Vec<SentFile>) {
     let mut r = Reader {
         n: Needs::default(),
         files: Vec::new(),
+        commands: 0,
+        words: 0,
+        read: 0,
     };
     if line.len() > MAX_LINE {
         r.n.blind = true;
     } else {
         r.line(line, 0);
+        r.sockets(line);
     }
     (r.n.capped(), r.files)
 }
@@ -256,12 +281,28 @@ pub fn needs(line: &str) -> (Needs, Vec<SentFile>) {
 struct Reader {
     n: Needs,
     files: Vec<SentFile>,
+    /// 지금까지 읽은 명령의 수.
+    commands: usize,
+    /// 그 명령들의 낱말을 더한 수.
+    words: usize,
+    /// 지금까지 훑은 글의 바이트.
+    read: usize,
 }
 
 impl Reader {
+    /// 이 글을 훑어도 되나. 안 되면 모르는 것으로 적는다.
+    fn may_read(&mut self, text: &str) -> bool {
+        self.read = self.read.saturating_add(text.len());
+        self.n.blind |= self.spent();
+        !self.spent()
+    }
+
     fn line(&mut self, line: &str, depth: usize) {
         if depth > MAX_DEPTH {
             self.n.blind = true;
+            return;
+        }
+        if !self.may_read(line) {
             return;
         }
         let s = scan(line);
@@ -274,14 +315,105 @@ impl Reader {
         }
     }
 
-    fn piece(&mut self, p: &Piece, depth: usize) {
-        self.command(&p.words, p, depth);
+    /// 셸이 파일처럼 여는 연결(`/dev/tcp/이름/포트`).
+    fn sockets(&mut self, line: &str) {
+        for dev in ["/dev/tcp/", "/dev/udp/"] {
+            for (at, _) in line.match_indices(dev) {
+                let mut rest = line[at + dev.len()..].split('/');
+                let host = rest.next().unwrap_or_default();
+                let port = rest.next().unwrap_or_default();
+                let port = port.split(|c: char| !c.is_ascii_digit()).next();
+                let port = port.and_then(|p| p.parse().ok()).unwrap_or(0);
+                match Host::new(host, port, SendCap(NonZeroU64::MIN), Seen::New) {
+                    Err(DoorRefused::ClosedHost) => self.n.hosts.closed += 1,
+                    _ => self.n.hosts.fresh += 1,
+                }
+                self.n.send_open = true;
+            }
+        }
     }
 
-    fn command(&mut self, mut words: &[Word], p: &Piece, depth: usize) {
+    /// 표준 입력을 명령으로 읽는 셸.
+    fn typed(&mut self, p: &Piece, depth: usize) {
+        match &p.stdin {
+            Some(text) if !p.stdin_open => self.line(text, depth + 1),
+            _ => self.n.blind = true,
+        }
+    }
+
+    fn shell(&mut self, words: &[Word], p: &Piece, depth: usize) {
+        let mut at = 0;
+        let mut typed = false;
+        while let Some(w) = words.get(at) {
+            let text = w.text.as_str();
+            if is_dash_c(text) {
+                match words.get(at + 1) {
+                    Some(w) if !w.open => self.line(&w.text, depth + 1),
+                    Some(w) if [ITEM, FOUND].iter().any(|i| w.text.contains(i)) => {
+                        self.n.blind = true;
+                        self.line(&w.text, depth + 1);
+                    }
+                    _ => self.n.blind = true,
+                }
+                return;
+            }
+            at += 1;
+            match text {
+                "-" | "--" => break,
+                "--rcfile" | "--init-file" => {
+                    self.n.blind = true;
+                    at += 1;
+                }
+                _ if text.starts_with("--") => {}
+                _ if text.starts_with(['-', '+']) => {
+                    typed |= text.starts_with('-') && text.contains('s');
+                    at += usize::from(text.ends_with(['o', 'O']));
+                }
+                _ => {
+                    at -= 1;
+                    break;
+                }
+            }
+        }
+        // 뒤에 낱말이 남으면 스크립트 파일이다.
+        if words.len() > at && !typed {
+            self.n.blind = true;
+        } else {
+            self.typed(p, depth);
+        }
+    }
+
+    fn piece(&mut self, p: &Piece, depth: usize) {
+        self.command(&p.words, p, depth, false);
+    }
+
+    /// 줄 하나에서 읽을 만큼 읽었다.
+    fn spent(&self) -> bool {
+        self.commands > MAX_COMMANDS || self.words > MAX_WORDS || self.read > MAX_READ
+    }
+
+    /// `more` 는 줄에 없는 낱말이 뒤에 더 붙는다는 뜻이다.
+    fn command(&mut self, mut words: &[Word], p: &Piece, depth: usize, mut more: bool) {
+        self.commands += 1;
+        self.words += words.len();
+        self.read += words.iter().map(|w| w.text.len()).sum::<usize>();
+        if depth > MAX_DEPTH || self.spent() {
+            self.n.blind = true;
+            return;
+        }
         // 셸의 예약어·변수 앞붙임·감싸는 프로그램을 벗긴다.
+        // 앞의 프로그램이 명령 없이도 셸을 띄운다.
+        let mut opens_shell = false;
+        let mut last = "";
+        // 맨 안쪽 `xargs` 의 바깥에서 낱말이 더 붙는다.
+        let mut outer = false;
         let name = loop {
             let Some((first, rest)) = words.split_first() else {
+                if opens_shell {
+                    self.typed(p, depth);
+                }
+                // 명령이 없는 `xargs` 는 받은 낱말을 적기만 한다. 바깥에서 붙는 낱말은 그 명령이 된다.
+                self.n.blind |= if last == "xargs" { outer } else { more };
                 return;
             };
             words = rest;
@@ -290,6 +422,7 @@ impl Reader {
                 self.n.blind = true;
                 return;
             }
+            self.n.blind |= is_assignment(&first.text) && runs::names_a_program(&first.text);
             if is_assignment(&first.text)
                 || (!first.quoted
                     && matches!(
@@ -300,7 +433,22 @@ impl Reader {
                 continue;
             }
             if let Some((_, spec)) = WRAPPERS.iter().find(|(n, _)| *n == base) {
+                last = base;
+                if base == "xargs" {
+                    outer = more;
+                    more = true;
+                    let (place, rest) = Place::read(words);
+                    words = rest;
+                    if let Some(place) = place {
+                        self.n.blind |= place.open;
+                        let more = outer || place.misses(words);
+                        self.command(&place.fill(words), p, depth + 1, more);
+                        return;
+                    }
+                    continue;
+                }
                 while let Some(o) = option(words, spec) {
+                    opens_shell |= matches!(base, "sudo" | "doas") && starts_shell(&words[0], spec);
                     if base == "env" && matches!(o.name, "S" | "--split-string") {
                         // 명령이 글 하나로 들었다. 뒤 낱말이 그 명령에 붙는다.
                         self.n.blind = true;
@@ -335,16 +483,7 @@ impl Reader {
             return;
         }
         match base {
-            b if SHELLS.contains(&b) => match args.iter().position(|a| is_dash_c(a)) {
-                Some(at) => match words.get(at + 1) {
-                    Some(w) if !w.open => self.line(&w.text, depth + 1),
-                    _ => self.n.blind = true,
-                },
-                None => match &p.stdin {
-                    Some(text) if !p.stdin_open => self.line(text, depth + 1),
-                    _ => self.n.blind = true,
-                },
-            },
+            b if SHELLS.contains(&b) => self.shell(words, p, depth),
             "eval" => {
                 if words.iter().any(|w| w.open) {
                     self.n.blind = true;
@@ -353,13 +492,18 @@ impl Reader {
                 }
             }
             "find" => {
+                self.n.blind |= more && only_options(words);
                 let runs = |a: &&str| matches!(*a, "-exec" | "-execdir" | "-ok" | "-okdir");
                 for (at, _) in args.iter().enumerate().filter(|(_, a)| runs(a)) {
+                    if self.spent() {
+                        break;
+                    }
                     let inner = &words[at + 1..];
                     let end = inner
                         .iter()
                         .position(|w| matches!(w.text.as_str(), ";" | "+"));
-                    self.command(&inner[..end.unwrap_or(inner.len())], p, depth);
+                    let inner = fill(&inner[..end.unwrap_or(inner.len())], "{}", FOUND);
+                    self.command(&inner, p, depth + 1, false);
                 }
             }
             "npx" | "uvx" | "bunx" => {
@@ -372,7 +516,8 @@ impl Reader {
             b if HTTP.contains(&b) => self.http(b, words, p),
             b if REMOTES.contains(&b) => {
                 // `rsync a b` 처럼 이 기기 안에서 도는 것은 뺀다.
-                if matches!(b, "rsync" | "rclone") && !args.iter().any(|a| a.contains(':')) {
+                let away = |w: &Word| (w.open && !is_here(&w.text)) || w.text.contains(':');
+                if matches!(b, "rsync" | "rclone") && !more && !words.iter().any(away) {
                     return;
                 }
                 self.n.hosts.fresh += 1;
@@ -385,15 +530,21 @@ impl Reader {
                 self.n.links.insert(Link::Signed);
             }
             "kubectl" | "oc" | "helm" => {
-                let (link, reconciler) = cluster(base, words, p);
+                let (link, reconciler) = cluster(base, words, p, more, &mut |t| self.may_read(t));
                 self.n.links.extend(link);
+                let (from, runs) = fetched(base, words, more);
+                self.n.blind |= runs;
+                for (url, open) in from {
+                    self.address(url, open, false);
+                }
                 self.n.reconciler = worse(self.n.reconciler, reconciler);
             }
             "argocd" | "flux" => {
                 self.n.links.insert(Link::Requests);
-                self.n.reconciler = worse(self.n.reconciler, deployer(base, words));
+                self.n.reconciler = worse(self.n.reconciler, deployer(base, words, more));
             }
             "git" => {
+                self.n.blind |= runs::git(words, more);
                 if args.iter().any(|a| GIT_REMOTE.contains(a)) {
                     self.n.links.insert(Link::Gateway);
                     self.n.send_open |= args.contains(&"push");
@@ -407,7 +558,23 @@ impl Reader {
             b if RUNNERS.contains(&b) || INSTALLERS.contains(&b) => self.n.blind = true,
             // 파일을 바로 돌린다.
             _ if path.contains('/') && !is_system(path) => self.n.blind = true,
-            b => self.n.blind |= !PLAIN.contains(&b),
+            "alias" => {
+                // 뒤에 이 이름으로 부를 명령이다.
+                for (_, run) in words.iter().filter_map(|w| w.text.split_once('=')) {
+                    self.line(run, depth + 1);
+                }
+                self.n.blind |= words.iter().any(|w| w.open);
+            }
+            "export" | "declare" | "typeset" | "local" | "readonly" => {
+                self.n.blind |= args.iter().any(|a| runs::names_a_program(a));
+            }
+            b => {
+                self.n.blind |= !PLAIN.contains(&b) || runs::runs_another(b, words, more);
+                if b == "tar" && runs::tar_remote(words) {
+                    self.n.hosts.fresh += 1;
+                    self.n.send_open = true;
+                }
+            }
         }
     }
 
@@ -461,6 +628,12 @@ impl Reader {
                     sends |= value.is_none_or(|(m, open)| open || !only_reads(m));
                 }
                 ("curl", "--url") => urls.extend(value),
+                ("curl", "--url-query") => self.sent("--data-urlencode", value, p),
+                ("curl", "H" | "--header" | "--proxy-header" | "b" | "--cookie") => {
+                    if value.is_some_and(|(v, _)| v.starts_with('@')) {
+                        self.sent("--data", value, p);
+                    }
+                }
                 // 주소와 옵션이 파일에 있다.
                 ("curl", "K" | "--config") | ("wget", "i" | "--input-file") => self.n.blind = true,
                 _ => {}
@@ -476,32 +649,37 @@ impl Reader {
             self.n.hosts.fresh += 1;
         }
         for (url, open) in urls {
-            let seen = if sends || open {
-                Seen::New
-            } else {
-                Seen::ReadKnown
-            };
-            if !open {
-                let query = url.split_once('?').map_or("", |(_, q)| q);
-                self.n.add_sent(query.len() as u64);
-            }
-            let cap = SendCap(NonZeroU64::MIN);
-            let (host, port) = host_of(url);
-            match Host::new(host, port, cap, seen) {
-                Err(DoorRefused::ClosedHost) => self.n.hosts.closed += 1,
-                Ok(h) if !h.seen().is_new() => {
-                    self.n.hosts.read_known += 1;
-                    let reads = if is_forum(url) {
-                        Reads::Forum
-                    } else {
-                        Reads::Web
-                    };
-                    if self.n.reads != Reads::Forum {
-                        self.n.reads = reads;
-                    }
+            self.address(url, open, sends);
+        }
+    }
+
+    /// 주소 하나.
+    fn address(&mut self, url: &str, open: bool, sends: bool) {
+        let seen = if sends || open {
+            Seen::New
+        } else {
+            Seen::ReadKnown
+        };
+        if !open {
+            let query = url.split_once('?').map_or("", |(_, q)| q);
+            self.n.add_sent(query.len() as u64);
+        }
+        let cap = SendCap(NonZeroU64::MIN);
+        let (host, port) = host_of(url);
+        match Host::new(host, port, cap, seen) {
+            Err(DoorRefused::ClosedHost) => self.n.hosts.closed += 1,
+            Ok(h) if !h.seen().is_new() => {
+                self.n.hosts.read_known += 1;
+                let reads = if is_forum(url) {
+                    Reads::Forum
+                } else {
+                    Reads::Web
+                };
+                if self.n.reads != Reads::Forum {
+                    self.n.reads = reads;
                 }
-                _ => self.n.hosts.fresh += 1,
             }
+            _ => self.n.hosts.fresh += 1,
         }
     }
 
@@ -633,6 +811,86 @@ fn only_reads(method: &str) -> bool {
         .any(|m| m.eq_ignore_ascii_case(method))
 }
 
+/// `xargs` 가 낱말을 뒤에 붙이지 않고 넣는 자리.
+struct Place {
+    text: String,
+    /// 자리를 모르거나, 낱말이 뒤에도 붙을 수 있다.
+    open: bool,
+    /// 이 글자와 똑같은 낱말만 자리다.
+    whole: bool,
+}
+
+impl Place {
+    /// `xargs` 의 옵션을 읽고 남은 낱말과 함께 낸다.
+    fn read(mut words: &[Word]) -> (Option<Self>, &[Word]) {
+        let mut found: Option<Self> = None;
+        let at = |text: &str, open, whole| {
+            let text = text.to_owned();
+            Some(Self { text, open, whole })
+        };
+        while let Some(first) = words.first() {
+            // 수를 자리 뒤에 적으면 낱말이 뒤에 붙는다.
+            let mut counts = false;
+            let used = if let Some((c, _, value)) = glued(first, &XARGS, "eil") {
+                match c {
+                    'i' if value.is_empty() => found = at("{}", false, false),
+                    'i' => found = at(value, first.open, false),
+                    c => counts = c == 'l',
+                }
+                1
+            } else {
+                let mut head = full_names(&words[..1], &[XARGS.long, XARGS.switches.1].concat());
+                head.extend(words.get(1).cloned());
+                let Some(o) = option(&head, &XARGS) else {
+                    break;
+                };
+                match (o.name, o.value) {
+                    ("I" | "J", Some((text, open))) => found = at(text, open, o.name == "J"),
+                    ("--replace", value) => {
+                        let (text, open) = value.unwrap_or(("{}", false));
+                        found = at(text, open, false);
+                    }
+                    ("n" | "--max-args", value) => counts = value != Some(("1", false)),
+                    ("L" | "--max-lines", _) => counts = true,
+                    ("--", _) => return (found, &words[1..]),
+                    _ => {}
+                }
+                o.used
+            };
+            if let Some(place) = &mut found {
+                place.open |= counts;
+            }
+            words = &words[used..];
+        }
+        (found, words)
+    }
+
+    /// 자리가 없어 낱말이 뒤에 붙는가.
+    fn misses(&self, words: &[Word]) -> bool {
+        self.whole && !words.is_empty() && !words.iter().any(|w| w.text == self.text)
+    }
+
+    fn fill(&self, words: &[Word]) -> Vec<Word> {
+        if self.misses(words) {
+            return words.to_vec();
+        }
+        fill(words, &self.text, ITEM)
+    }
+}
+
+/// 명령 없이 셸을 띄우는 옵션(`-s`·`-i`)인가.
+fn starts_shell(w: &Word, spec: &Spec) -> bool {
+    match w.text.strip_prefix('-') {
+        Some("-shell" | "-login") => true,
+        Some(long) if long.starts_with('-') => false,
+        Some(short) => short
+            .chars()
+            .take_while(|c| !spec.short.contains(*c))
+            .any(|c| matches!(c, 's' | 'i')),
+        None => false,
+    }
+}
+
 fn is_dash_c(word: &str) -> bool {
     word.len() > 1 && word.starts_with('-') && !word.starts_with("--") && word.ends_with('c')
 }
@@ -756,21 +1014,23 @@ pub fn sketch(
         Verdict::AskHuman(c) => Some(c.why),
         _ => None,
     };
-    let act = settle(
-        &Act::Shell(ShellAct {
+    let asked = super::ask::Ask {
+        act: Act::Shell(ShellAct {
             line: String::new(),
         }),
-        &Lane {
+        place: String::new(),
+        turn_dir: String::new(),
+        lane: Lane {
             harness: String::new(),
             credential: Credential::Unknown,
             mode: Mode::Auto,
         },
-        &Can {
+        can: Can {
             backstop: Backstop::Box,
             wait_secs: 0,
             rewrite: true,
         },
-        Ok(verdict),
-    );
+    };
+    let act = settle(&asked, Ok(verdict));
     Sketch { act, card }
 }

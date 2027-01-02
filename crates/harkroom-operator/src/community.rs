@@ -175,8 +175,8 @@ pub struct SystemDeps {
     pub runners: Arc<RunnerTable>,
     pub link: Arc<RunnerLinkServer>,
     pub local: LocalAgents,
-    /// 러너 풀 기본값(뜰 때 읽은 값) — 자동으로 받은 칸을 읽을 때 쓴다.
-    pub pool_default: bool,
+    /// 러너 풀 기본값(뜰 때 읽은 값 + 지금 붙은 서버) — 자동으로 받은 칸을 읽을 때 쓴다.
+    pub pool_default: crate::switches::PoolDefault,
     /// 깨움 넘기기 스위치 — 오퍼레이터가 뜰 때 읽은 값(`switches.rs`). 러너에 그대로 넘긴다.
     pub wake_turn: bool,
     /// 지금 안 쓰는 하네스를 여는 플래그 — 위와 같이 읽고 러너에 그대로 넘긴다.
@@ -389,13 +389,13 @@ impl AssignmentDeps for SystemDeps {
         // 사람이 이 기기에서 끈 에이전트면 칸이 없다 → 거절.
         self.local
             .agent_entry(id)
-            .map(|e| local_agent_of(&e, self.pool_default))
+            .map(|e| local_agent_of(&e, self.pool_default.on()))
     }
 
     fn local_entry(&self, agent_id: &str) -> Option<LocalAgent> {
         self.local
             .agent_entry(agent_id)
-            .map(|e| local_agent_of(&e, self.pool_default))
+            .map(|e| local_agent_of(&e, self.pool_default.on()))
     }
 
     fn auto_agents(&self) -> Vec<String> {
@@ -616,7 +616,7 @@ struct Worker {
 }
 
 impl Worker {
-    /// 양쪽 동의(스펙 §3)에서 이 기기 몫 — 사람이 넣은 칸이면 그것, 아니면 자동으로 받을지 잰다.
+    /// 양쪽 동의(서버의 배정과 이 기기의 로컬 설정)에서 이 기기 몫 — 사람이 넣은 칸이면 그것, 아니면 자동으로 받을지 잰다.
     fn consent(&self, def: &AgentDefinition, local: Option<LocalAgent>) -> Option<LocalAgent> {
         match local {
             Some(l) if !l.auto => Some(l),
@@ -641,6 +641,8 @@ impl Worker {
         if !lock(&self.live).is(&def.agent_id, seq) {
             return;
         }
+        // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 앞서 받은 정의로 띄우지 않는다.
+        self.rec.hold(&def.agent_id);
         let local = self.consent(&def, local);
         self.apply(def, local, seq);
     }
@@ -667,20 +669,29 @@ impl Worker {
         if def.runner_pool {
             local.pool = true;
         }
-        // 받을지 재는 동안(기기 주인을 기다릴 수 있다) 바뀌었을 수 있어, 넣기 직전에 잠금을 쥔 채 다시 본다.
-        let now = {
+        // 기기 주인을 기다릴 수 있다 — 아래의 「아직 유효한가」보다 먼저 잰다.
+        let refused = self.rec.refusal(&def);
+        // 기다리는 사이 연결이 바뀌었으면 지난 연결의 배정이다 — 띄우지 않는다. 다시 붙으면 서버가 다시 보낸다.
+        // 그 사이 풀렸거나 더 새 배정이 왔을 수도 있다 — 넣기 직전에 잠금을 쥔 채 본다(잠금은 `synced` → `live` 순서).
+        let (here, dropped, now) = {
+            let st = lock(&self.synced);
+            let (here, dropped) = match &st.keep {
+                Some(keep) => (keep.contains(&agent_id), !keep.contains(&agent_id)),
+                None => (st.defs.contains(&seq), false),
+            };
             let live = lock(&self.live);
             let now = live.seqs.get(&agent_id).copied();
-            if now == Some(seq) {
+            if here && now == Some(seq) && refused.is_none() {
+                self.rec.confirm(&def, &local);
                 lock(&self.assigned).insert(agent_id.clone());
                 lock(&self.owners).insert(agent_id.clone(), Accepted::of(&def));
             }
-            now
+            (here, dropped, now)
         };
-        if now != Some(seq) {
+        if !here || now != Some(seq) {
             // 풀렸으면 방금 적은 자동 칸을 묶음 처리 쪽이 못 봤을 수 있다 — 여기서 거둔다.
             // 더 새 배정이 와 있으면 건드리지 않는다: 그 처리가 다시 잰다.
-            if now.is_none() {
+            if now.is_none() || (dropped && now == Some(seq)) {
                 self.pending.remove(&agent_id);
                 if local.auto {
                     self.rec.on_unassign(&self.base_url, &agent_id, true);
@@ -689,11 +700,22 @@ impl Worker {
             }
             return;
         }
-        match self.rec.on_assign(&self.base_url, def.clone(), Some(local)) {
+        if let Some(reason) = refused {
+            if reason == OWNER_UNKNOWN {
+                // 잠깐 못 읽었을 수 있다 — 도는 러너는 그대로 둔다.
+                self.rec.drop_replaced(&agent_id);
+                self.owner_wait.insert(agent_id.clone(), (def, seq));
+            } else {
+                // 로컬 동의가 없을 때와 같다 — 도는 러너는 턴을 마치고 내려간다.
+                self.rec.on_unassign(&self.base_url, &agent_id, true);
+            }
+            self.refused(agent_id, reason.into());
+            return;
+        }
+        match self.rec.start(&self.base_url, def, Some(local)) {
             Ok(AssignOutcome::Refused(reason)) => {
-                if reason == OWNER_UNKNOWN {
-                    self.owner_wait.insert(agent_id.clone(), (def, seq));
-                }
+                // 띄우지 못했다 — 재는 동안 미룬 띄우기가 있으면 잃지 않게 한다.
+                self.rec.release_held();
                 self.refused(agent_id, reason);
             }
             Ok(_) => {}
@@ -911,9 +933,17 @@ impl AssignmentFrames {
                         }
                         Job::DropUnsynced => {
                             // 그 사이 온 배정은 남길 것에 들어 있다. 연결이 바뀌었으면 다음 묶음에서 다시 본다.
-                            let keep = lock(&worker.synced).keep.clone();
+                            // 확인 표시는 잠금을 쥔 채 한다 — 그 사이 끊긴 연결의 묶음으로 확인하지 않게.
+                            let keep = {
+                                let st = lock(&worker.synced);
+                                if let Some(keep) = &st.keep {
+                                    worker.rec.confirm_all(keep);
+                                }
+                                st.keep.clone()
+                            };
                             if let Some(keep) = keep {
                                 worker.rec.retain_assigned(&keep);
+                                worker.rec.release_held();
                             }
                         }
                         Job::Flush(done) => {
@@ -965,9 +995,12 @@ impl AssignmentFrames {
         rx.recv_timeout(timeout).is_ok()
     }
 
-    /// 연결이 열리거나 끊겼다 — 받음 표지를 지운다(지난 연결의 목록으로 회수하지 않는다).
+    /// 연결이 열리거나 끊겼다 — 받음 표지를 지운다(지난 연결의 목록으로 회수하지 않는다). 가진 배정은 이번 연결에서
+    /// 다시 확인될 때까지 새 러너를 띄우지 않는다.
     pub fn reset_synced(&self) {
-        *lock(&self.synced) = SyncedState::default();
+        let mut st = lock(&self.synced);
+        *st = SyncedState::default();
+        self.reconciler.link_reset();
     }
 
     /// 이번 연결의 「남길 것」. 아직 못 받았으면(옛 서버 포함) None.

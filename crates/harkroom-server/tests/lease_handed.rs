@@ -106,6 +106,12 @@ async fn fx() -> Option<Fx> {
         .unwrap();
         ops.push(id);
     }
+    assert!(
+        harkroom_server::core::grant_place::prepare(&pool, &pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let [op1, op2, op3] = ops.try_into().unwrap();
     Some(Fx {
         pool,
@@ -119,6 +125,155 @@ async fn fx() -> Option<Fx> {
         op2,
         op3,
     })
+}
+
+impl Fx {
+    async fn judge(&self, value: &str) {
+        sqlx::query(
+            "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
+             on conflict (key, scope) do update set value = excluded.value",
+        )
+        .bind(value)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        harkroom_server::core::switches::reload(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    /// 이 명령의 허락된 승인 하나(요청 id, 승인 id). `lease` 가 없으면 어느 임대에도 묶이지 않는다.
+    async fn given(
+        &self,
+        command: &str,
+        files: &Value,
+        once: bool,
+        lease: Option<&str>,
+    ) -> (String, String) {
+        let req: String = sqlx::query_scalar(
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, status, \
+                file_digests, origin_lease_id) \
+             values ($1::uuid, 'command', $2, 'r', $3::uuid, $4::uuid, now() + interval '1 hour', 'granted', $5::jsonb, $6::uuid) \
+             returning id::text",
+        )
+        .bind(&self.agent.id)
+        .bind(command)
+        .bind(&self.ch)
+        .bind(&self.cause)
+        .bind(files.to_string())
+        .bind(lease)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        let grant = sqlx::query_scalar(
+            "insert into command_grant(agent_id, channel_id, thread_root_id, command, single_use, expires_at, granted_by, request_id, \
+                file_digests, lease_id) \
+             values ($1::uuid, $2::uuid, $3::uuid, $4, $5, now() + interval '1 hour', $6::uuid, $7::uuid, $8::jsonb, $9::uuid) \
+             returning id::text",
+        )
+        .bind(&self.agent.id)
+        .bind(&self.ch)
+        .bind(&self.cause)
+        .bind(command)
+        .bind(once)
+        .bind(&self.owner.id)
+        .bind(&req)
+        .bind(files.to_string())
+        .bind(lease)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        (req, grant)
+    }
+
+    /// 쓴 횟수와, 쓴 때가 적혔는가.
+    async fn used(&self, grant: &str) -> (i32, bool) {
+        sqlx::query_as(
+            "select use_count::int4, used_at is not null from command_grant where id = $1::uuid",
+        )
+        .bind(grant)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 명령 하나를 쓸 수 있는지 묻는다 — 답 전체.
+    async fn ask_match(&self, lease: &str, name: &str, command: &str, files: &Value) -> Value {
+        let st = Arc::new(MatchState {
+            read: self.pool.clone(),
+            write: self.write.clone(),
+        });
+        let b = json!({ "leaseId": lease, "token": format!("tok-{name}"), "command": command, "cwd": "/w", "files": files });
+        body(match_route(State(st), self.who(&self.op1), req(b)).await).await
+    }
+}
+
+/// 1회·이번 실행까지만 둘 수 있는 줄.
+const SHORT: &str = "kubectl --kubeconfig /k/config --context c1 exec web -- git push origin x";
+/// 승인으로 열지 않는 줄.
+const CLOSED: &str = "git push origin x";
+
+/// 판정이 닫은 명령은 승인을 쓰지 않고, 연 승인 하나만 쓴다.
+#[tokio::test]
+async fn a_closed_command_keeps_its_approval() {
+    let Some(f) = fx().await else { return };
+    let none = json!([]);
+    let files = json!([{ "path": FILE, "sha256": sha('a') }]);
+    let lease = f.lease("a", &f.op1, None).await;
+    let allow = async |c: &str, files: &Value| f.ask_match(&lease, "a", c, files).await;
+    for value in ["on", "shadow", "off"] {
+        f.judge(value).await;
+        let on = value == "on";
+        // 래퍼로만 하는 줄: 켜면 닫고 쓰지 않는다(`match` 는 이 꼴을 승인을 찾기 전에 거절한다).
+        let (r, g) = f.given(CLOSED, &none, true, Some(&lease)).await;
+        let now = json!({ "command": CLOSED, "files": [] });
+        let word = f.state_with(&lease, "a", &f.op1, &r, now).await;
+        assert_eq!(word, if on { "unknown" } else { "granted" }, "{value}");
+        assert_eq!(
+            f.used(&g).await,
+            if on { (0, false) } else { (1, true) },
+            "{value}"
+        );
+        // 한 시간을 둘 수 없는 줄: 켜면 그 승인은 안 쓰고, 1회 승인이 있으면 그것을 쓴다.
+        let (_, hour) = f.given(SHORT, &files, false, None).await;
+        let v = allow(SHORT, &files).await;
+        assert_eq!(v["allow"], json!(!on), "{value}: {v}");
+        let (_, once) = f.given(SHORT, &files, true, None).await;
+        let v = allow(SHORT, &files).await;
+        assert_eq!(
+            v["grantId"],
+            json!(if on { &once } else { &hour }),
+            "{value}"
+        );
+        assert_eq!(f.used(&hour).await.0, if on { 0 } else { 2 }, "{value}");
+        assert_eq!(f.used(&once).await.0, i32::from(on), "{value}");
+        assert_eq!(allow(SHORT, &files).await["allow"], json!(!on), "{value}");
+        sqlx::query("delete from command_grant where agent_id = $1::uuid")
+            .bind(&f.agent.id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// 같은 물음이 한꺼번에 와도 승인 하나는 한 번만 쓰인다.
+#[tokio::test]
+async fn one_approval_is_used_once_under_concurrency() {
+    let Some(f) = fx().await else { return };
+    let files = json!([{ "path": FILE, "sha256": sha('a') }]);
+    let lease = f.lease("a", &f.op1, None).await;
+    for value in ["on", "off"] {
+        f.judge(value).await;
+        for round in 0..10 {
+            let (r, g) = f.given(CMD, &files, true, Some(&lease)).await;
+            let ask = || f.ask_match(&lease, "a", CMD, &files);
+            let (a, b, c, d) = tokio::join!(ask(), ask(), ask(), f.state(&lease, "a", &f.op1, &r));
+            let n = [a, b, c].iter().filter(|v| v["allow"] == true).count()
+                + usize::from(d == "granted");
+            assert_eq!(n, 1, "{value} {round}");
+            assert_eq!(f.used(&g).await, (1, true), "{value} {round}");
+        }
+    }
 }
 
 impl Fx {
@@ -585,7 +740,7 @@ async fn judge_shadow_never_changes_the_answer() {
     let Some(f) = fx().await else { return };
     harkroom_server::core::measure::enable(f.pool.clone());
     let mut results = Vec::new();
-    for value in ["off", "shadow"] {
+    for value in ["off", "shadow", "on"] {
         sqlx::query(
             "insert into switch_value (key, scope, value) values ('HARKROOM_JUDGE', 'all', $1) \
              on conflict (key, scope) do update set value = excluded.value",
@@ -658,7 +813,11 @@ async fn judge_shadow_never_changes_the_answer() {
             .await
             .unwrap();
         // 기록은 답 뒤의 떼어 놓은 작업이다 — `shadow` 는 다 쌓일 때까지, `off` 는 잠깐 기다려 하나도 없는지 본다.
-        let want = if value == "off" { 0 } else { 7 };
+        let want = match value {
+            "off" => 0,
+            "shadow" => 7,
+            _ => 14,
+        };
         let mut n = -1;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -675,6 +834,8 @@ async fn judge_shadow_never_changes_the_answer() {
         assert_eq!(n, want, "{value}");
     }
     assert_eq!(results[0], results[1]);
+    // 이 명령은 어느 승인이든 둘 수 있는 줄이라 켜도 답과 쓴 수가 같다.
+    assert_eq!(results[0], results[2]);
     let odd: i64 = sqlx::query_scalar(
         "select count(*)::int8 from measure_event where kind = 'judge.shadow' and detail->>'branch' in ('looser', 'stricter')",
     )

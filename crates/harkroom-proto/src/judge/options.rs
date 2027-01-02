@@ -62,9 +62,69 @@ pub(super) fn option<'a>(words: &'a [Word], spec: &Spec) -> Option<Opt<'a>> {
     opt(text, None, 1, known)
 }
 
+/// 값을 붙여서만 받는 짧은 옵션(`letters`)이 묶음에 있으면 그 글자와 자리, 붙은 값을 읽는다.
+pub(super) fn glued<'a>(w: &'a Word, spec: &Spec, letters: &str) -> Option<(char, usize, &'a str)> {
+    let group = w.text.strip_prefix('-').filter(|g| !g.starts_with('-'))?;
+    let (at, c) = group
+        .char_indices()
+        .find(|(_, c)| letters.contains(*c) || spec.short.contains(*c))?;
+    letters
+        .contains(c)
+        .then(|| (c, at + 1, &group[at + c.len_utf8()..]))
+}
+
+/// 앞부분만 적은 긴 옵션을 다 적은 이름으로 바꾼다. 여럿에 맞으면 `long` 의 앞쪽이다.
+pub(super) fn full_names(words: &[Word], long: &[&str]) -> Vec<Word> {
+    let mut ended = false;
+    let full = |w: &Word| {
+        ended |= w.text == "--";
+        let name = w.text.split('=').next().unwrap_or_default();
+        let found = long.iter().find(|l| l.starts_with(name));
+        let mut w = w.clone();
+        if let Some(l) = found.filter(|_| !ended && name.len() > 2 && !long.contains(&name)) {
+            w.text.replace_range(..name.len(), l);
+        }
+        w
+    };
+    words.iter().map(full).collect()
+}
+
+/// 다른 프로그램이 채우는 자리를 적는 꼴. 셸이 채우는 자리처럼 읽히고, 줄에는 나오지 않는 글자가 들었다.
+pub(super) const ITEM: &str = "${\u{1}item}";
+/// 그 가운데 이 기기의 경로로 채우는 자리.
+pub(super) const FOUND: &str = "${\u{1}found}";
+
+/// `place` 가 든 낱말을 셸이 채우는 값처럼 읽히게 바꾼다.
+pub(super) fn fill(words: &[Word], place: &str, with: &str) -> Vec<Word> {
+    let full = |w: &Word| {
+        let mut w = w.clone();
+        if !place.is_empty() && w.text.contains(place) {
+            w.text = w.text.replace(place, with);
+            w.open = true;
+        }
+        w
+    };
+    words.iter().map(full).collect()
+}
+
+/// 셸이 채우지만 늘 이 기기의 경로인가.
+pub(super) fn is_here(value: &str) -> bool {
+    ["$PWD", "${PWD}", "$(pwd)", "`pwd`", FOUND]
+        .iter()
+        .filter_map(|here| value.strip_prefix(here))
+        .any(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// 줄에 옵션만 있나.
+pub(super) fn only_options(words: &[Word]) -> bool {
+    words.iter().all(|w| w.text.starts_with('-'))
+}
+
 /// 옵션과 이름 자리로 나눈 낱말들.
 pub(super) struct Args<'a> {
     pub names: Vec<&'a str>,
+    /// 그 낱말마다 셸이 바꿔 읽는 자리가 들었나.
+    pub open: Vec<bool>,
     /// 앞에서부터 이만큼은 이름 자리가 맞다. 모르는 옵션 뒤의 낱말은 그 옵션의 값일 수 있다.
     pub sure: usize,
     pub opts: Vec<Opt<'a>>,
@@ -74,6 +134,7 @@ impl<'a> Args<'a> {
     pub fn read(words: &'a [Word], spec: &Spec) -> Self {
         let mut a = Self {
             names: Vec::new(),
+            open: Vec::new(),
             sure: usize::MAX,
             opts: Vec::new(),
         };
@@ -82,6 +143,7 @@ impl<'a> Args<'a> {
             if w.text == "--" {
                 a.names
                     .extend(words[at + 1..].iter().map(|w| w.text.as_str()));
+                a.open.extend(words[at + 1..].iter().map(|w| w.open));
                 break;
             }
             match option(&words[at..], spec) {
@@ -94,6 +156,7 @@ impl<'a> Args<'a> {
                 }
                 None => {
                     a.names.push(&w.text);
+                    a.open.push(w.open);
                     at += 1;
                 }
             }

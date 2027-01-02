@@ -126,6 +126,13 @@ void main() {
     expect(b.total, 1);
   });
 
+  test('모델 이름은 오퍼레이터가 붙인 「 weekly」를 떼고 읽는다', () {
+    final usage = ProviderUsage.fromJson({
+      'devices': [device('mac', pools: [pool('work', [account('a', model: 30)])])],
+    });
+    expect(usage.devices.single.pools.single.accounts.single.limits.single.model, 'Fable');
+  });
+
   test('모양이 틀린 응답은 그 조각만 버린다', () {
     for (final junk in <Object?>[null, 'x', 3, <Object?>[null, 1, <String, Object?>{}]]) {
       expect(ProviderUsage.fromJson({'devices': junk}).devices, isEmpty);
@@ -191,6 +198,31 @@ void main() {
       ]);
       expect(b.refresh.bands, isEmpty);
       expect(b.pools.single.rows.any((r) => r.notUpdated), isFalse);
+    });
+
+    test('로그인 풀린 계정을 뺀 나머지가 모두 실패면 하나도 못 읽은 기기다', () {
+      final b = board([
+        device('d1', pools: [
+          pool('p', [
+            account('a', group: 1, weekly: 1, readAgo: 90, failure: 'timeout'),
+            account('b', group: 2, weekly: 1, readAgo: 5, failure: 'signed_out'),
+          ]),
+        ], refresh: refreshed('done')),
+      ]);
+      expect((b.refresh.done, b.refresh.total), (0, 1));
+      final band = b.refresh.bands.single;
+      expect((band.kind, band.count), (UsageBandKind.all, 1));
+      expect(band.readAt!.isAtSameMomentAs(usageNow.subtract(const Duration(minutes: 90))), isTrue,
+          reason: '로그인 풀린 계정의 시각을 이 기기의 값이라고 적지 않는다');
+      expect(b.readAt, isNull);
+    });
+
+    test('모두 로그인이 풀린 기기는 실패로 세지 않는다', () {
+      final v = board([
+        device('d1', pools: [pool('p', acc('a', failure: 'signed_out'))], refresh: refreshed('done')),
+      ]).refresh;
+      expect((v.done, v.total), (1, 1));
+      expect(v.bands, isEmpty);
     });
 
     test('누른 뒤 끊긴 기기는 분모에 남고 띠에는 나오지 않는다', () {

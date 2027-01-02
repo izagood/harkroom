@@ -95,6 +95,14 @@ describe('시스템 줄 두 겹', () => {
     }
   });
 
+  it('일이 섞이기 시작한 기기의 줄은 기록 줄 ⓘ — 할 일이 있는 「최소 버전」 줄은 그대로 응답 줄', () => {
+    const line = (key: string, args: Record<string, string>) => ({ kind: 'system' as const, meta: { i18n: { key, args } } });
+    const mixed = line('system.operator.sandboxMixed', { operatorName: 'mac' });
+    expect(systemLineShape(mixed)).toBe('record');
+    expect(systemRecordIcon(mixed)).toBe('ⓘ');
+    expect(systemLineShape(line('system.operator.outdatedUnknown', { operatorName: 'mac', min: '1' }))).toBe('response');
+  });
+
   it('새 기기에서 돌 수 있게 된 줄은 기록 줄 — 🖥️ 하나, 「요청」 칩이 없다', () => {
     const args = { agentId: 'a1', operatorName: 'mac' };
     const lines = { added: {}, addedSecrets: { secrets: 'k1' }, addedOthers: { others: '2' }, addedSecretsOthers: { secrets: 'k1', others: '2' } };

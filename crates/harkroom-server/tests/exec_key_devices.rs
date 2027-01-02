@@ -16,7 +16,8 @@ use harkroom_server::core::cred_tier::{self as ct, Tier};
 use harkroom_server::core::exec_combo::ComboError;
 use harkroom_server::core::exec_line_device as ld;
 use harkroom_server::core::{
-    agent_secret_reveal, exec_line_status, run_device, secret_device, secret_writes, switches,
+    agent_secret_reveal, api_checks, exec_key_guard, exec_line_status, run_device, secret_device,
+    secret_writes, switches,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -50,6 +51,19 @@ struct Env {
     root: String,
     key: String,
     sub: String,
+    secret: String,
+    connector: String,
+}
+
+/// 그 에이전트에게 연결을 허락한다.
+async fn connect(p: &PgPool, agent: &str, owner: &str, connector: &str) {
+    run(
+        p,
+        "insert into account_grant(account_id, capability, scope, granted_by, limits) \
+         values ($1::uuid, 'api.call', 'connector:' || $3, $2::uuid, '{\"methods\":[\"GET\"],\"pathPrefix\":\"/\"}'::jsonb)",
+        &[agent, owner, connector],
+    )
+    .await;
 }
 
 async fn device(p: &PgPool, owner: &str, name: &str) -> String {
@@ -188,7 +202,28 @@ async fn setup() -> Option<Env> {
         )
         .await;
     }
+    // 같은 비밀을 쓰는 외부 API 연결.
+    let connector = one(
+        p,
+        "insert into api_connector(name, owner_account_id, base_url, auth_kind, secret_id, methods) \
+         values ('kd-api', $1::uuid, 'https://api.example.com', 'bearer', $2::uuid, array['GET']) returning id::text",
+        &[&owner, &secret],
+    )
+    .await;
+    connect(p, &bot, &owner, &connector).await;
     turn(p, "on").await;
+    let checks = api_checks::routes(
+        Some(pool.clone()),
+        true,
+        None,
+        false,
+        api_checks::load_secret_opener(p).await.unwrap(),
+        AuthPools {
+            read: pool.clone(),
+            write: Some(pool.clone()),
+        },
+        Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+    );
     let app = agent_secret_reveal::routes(
         agent_secret_reveal::load_state(pool.clone())
             .await
@@ -200,7 +235,10 @@ async fn setup() -> Option<Env> {
         },
         Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
     );
-    let base = format!("http://{}", common::serve(app.router).await);
+    let base = format!(
+        "http://{}",
+        common::serve(app.router.merge(checks.router)).await
+    );
     Some(Env {
         pool,
         base,
@@ -212,6 +250,8 @@ async fn setup() -> Option<Env> {
         root,
         key,
         sub,
+        secret,
+        connector,
     })
 }
 
@@ -267,7 +307,7 @@ impl Env {
                 Tier::Use { chosen, .. } if chosen.id() == Some(&self.sub) => "sub",
                 Tier::Use { .. } => "other",
                 Tier::Wait { .. } => "wait",
-                Tier::Exhausted => "none",
+                Tier::Exhausted | Tier::Refused(_) => "none",
             });
         }
         assert_eq!(got[0], got[1]);
@@ -276,6 +316,17 @@ impl Env {
 
     /// 그 기기의 임대로 그 길을 부른 답.
     async fn ask(&self, name: &str, device: &str, path: &str, extra: Value) -> (u16, Value) {
+        self.ask_as(&self.bot, name, device, path, extra).await
+    }
+
+    async fn ask_as(
+        &self,
+        agent: &str,
+        name: &str,
+        device: &str,
+        path: &str,
+        extra: Value,
+    ) -> (u16, Value) {
         run(&self.pool, "delete from secret_turn_lease", &[]).await;
         // 이 길은 배정된 기기만 받는다 — 물음마다 그 기기로 배정을 옮긴다.
         run(
@@ -293,7 +344,7 @@ impl Env {
             "insert into secret_turn_lease(token_hash, agent_id, operator_id, cause_message_id, channel_id, thread_root_id, principal_account_id, expires_at) \
              values (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2::uuid, $3::uuid, $4::uuid, $5::uuid, $4::uuid, $6::uuid, now() + interval '5 minutes') \
              returning id::text",
-            &[&tok, &self.bot, device, &self.root, &self.channel, &self.owner],
+            &[&tok, agent, device, &self.root, &self.channel, &self.owner],
         )
         .await;
         let mut body = json!({"leaseId": lease, "token": tok});
@@ -307,7 +358,7 @@ impl Env {
             path,
             &[
                 ("authorization", &bearer),
-                ("x-harkroom-agent", &self.bot),
+                ("x-harkroom-agent", agent),
                 ("content-type", "application/json"),
             ],
             &body.to_string(),
@@ -330,6 +381,50 @@ impl Env {
             json!({"relayReady": true}),
         )
         .await
+    }
+
+    /// 비밀을 쓰는 두 길의 답 — (이름으로 꺼내기, 외부 API 연결). 막힌 답이면 코드, 열렸으면 `ok`.
+    async fn both(&self, agent: &str, name: &str, device: &str) -> (String, String) {
+        let said = |(s, b): (u16, Value)| match s {
+            200 => {
+                assert!(b["valueBase64"].is_string(), "{b}");
+                "ok".to_owned()
+            }
+            _ => {
+                assert!(b.get("valueBase64").is_none());
+                format!("{s} {}", b["error"]["code"].as_str().unwrap_or_default())
+            }
+        };
+        let named = json!({"name": "kd-key"});
+        let call = json!({"connector": "kd-api", "method": "GET", "path": "/v1/x"});
+        (
+            said(
+                self.ask_as(agent, name, device, "/agent/secrets/reveal", named)
+                    .await,
+            ),
+            said(
+                self.ask_as(agent, name, device, "/agent/api-checks", call)
+                    .await,
+            ),
+        )
+    }
+
+    /// 같은 주인의 다른 에이전트 — 비밀과 연결은 받았고 키 줄은 없다. 두 기기 모두에서 돈다.
+    async fn second(&self) -> String {
+        let id = one(&self.pool, "insert into account(handle, display_name, kind) values ('kd-two', 'b2', 'agent') returning id::text", &[]).await;
+        run(
+            &self.pool,
+            "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+            &[&id, &self.owner],
+        )
+        .await;
+        for d in [&self.a, &self.b] {
+            run(&self.pool, "insert into agent_operator_allow(agent_id, operator_id) values ($1::uuid, $2::uuid)", &[&id, d]).await;
+        }
+        run(&self.pool, "insert into agent_assignment(agent_id, operator_id, assigned_by) values ($1::uuid, $2::uuid, $3::uuid)", &[&id, &self.a, &self.owner]).await;
+        run(&self.pool, "insert into secret_grant(secret_id, agent_id, granted_by) values ($1::uuid, $2::uuid, $3::uuid)", &[&self.secret, &id, &self.owner]).await;
+        connect(&self.pool, &id, &self.owner, &self.connector).await;
+        id
     }
 
     async fn line(&self) -> Value {
@@ -849,4 +944,271 @@ async fn turned_on_a_key_opens_only_on_a_device_it_was_given() {
     assert_eq!(e.status(&e.b).await.1["usable"], json!(true));
     assert_eq!(e.key_on("kd-a", &e.a).await.0, 403);
     assert_eq!(named("kd-a", &e.a).await, 403);
+}
+
+const OK: &str = "ok";
+const OFF: &str = "403 wrong_operator";
+
+fn two(name: &str, api: &str) -> (String, String) {
+    (name.to_owned(), api.to_owned())
+}
+
+/// 이름으로 꺼내기와 외부 API 연결의 답과 접근 기록.
+#[tokio::test]
+async fn every_path_reads_the_same_device_list() {
+    let Some(e) = setup().await else { return };
+    e.choose(&[&e.a]).await.unwrap();
+    assert_eq!(e.both(&e.bot, "kd-a", &e.a).await, two(OK, OK));
+    assert_eq!(e.both(&e.bot, "kd-b", &e.b).await, two(OFF, OFF));
+    // 막힌 것은 접근 기록에 같은 사유로 남는다.
+    let denied = "select string_agg(reason, ',') from secret_access_log where result = 'denied'";
+    assert_eq!(one(&e.pool, denied, &[]).await, "key_device,key_device");
+    e.choose(&[]).await.unwrap();
+    assert_eq!(e.both(&e.bot, "kd-a", &e.a).await, two(OFF, OFF));
+    // 아직 안 고른 옛 줄은 고를 때까지 전처럼.
+    e.as_old_line().await;
+    assert_eq!(e.both(&e.bot, "kd-b", &e.b).await, two(OK, OK));
+}
+
+/// 자기 줄이 있으면 그 줄의 기기를, 없으면 그 키를 쓰는 줄들이 고른 기기를 따른다.
+#[tokio::test]
+async fn a_key_shared_by_two_agents_keeps_its_devices() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    e.choose(&[&e.a]).await.unwrap();
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK));
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF));
+    // 자기 줄이 있으면 자기 줄만 본다.
+    run(&e.pool, "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)", &[&two_id, &e.key]).await;
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OFF, OFF));
+    ld::set(
+        &e.pool,
+        &e.owner,
+        &two_id,
+        &e.key,
+        std::slice::from_ref(&e.b),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    assert_eq!(e.both(&e.bot, "kd-b", &e.b).await, two(OFF, OFF));
+}
+
+/// 자기 줄이 없으면 지금 있는 에이전트의 줄을 먼저 따르고, 그것이 없을 때만 나머지 줄을 따른다.
+#[tokio::test]
+async fn lines_of_present_agents_come_first() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    e.choose(&[&e.a]).await.unwrap();
+    let gone = one(&e.pool, "insert into account(handle, display_name, kind) values ('kd-gone', 'b3', 'agent') returning id::text", &[]).await;
+    run(
+        &e.pool,
+        "insert into agent_config(account_id, owner_account_id) values ($1::uuid, $2::uuid)",
+        &[&gone, &e.owner],
+    )
+    .await;
+    run(&e.pool, "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)", &[&gone, &e.key]).await;
+    let b = std::slice::from_ref(&e.b);
+    ld::set(&e.pool, &e.owner, &gone, &e.key, b).await.unwrap();
+    // 둘 다 있으면 어느 줄이든 고른 기기다.
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    let delete = "update account set deleted_at = now() where id = $1::uuid";
+    run(&e.pool, delete, &[&gone]).await;
+    let open = "update agent_exec_credential set devices_open = $2::bool where agent_id = $1::uuid";
+    // 나머지 줄이 고른 줄이든 안 고른 옛 줄이든, 도는 기기를 줄에서 정하든 아니든 같다.
+    let follows_present = async || {
+        for old in ["false", "true"] {
+            run(&e.pool, open, &[&gone, old]).await;
+            assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK), "{old}");
+            assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, OFF), "{old}");
+        }
+        run(&e.pool, open, &[&gone, "false"]).await;
+    };
+    // 지금 있는 에이전트의 줄이 없으면 나머지 줄이 고른 기기만 — 줄이 없는 것으로 읽지 않는다.
+    let follows_rest = async || {
+        assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OFF, OFF));
+        assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+    };
+    let drop =
+        "delete from agent_exec_credential where agent_id = $1::uuid and credential_id = $2::uuid";
+    follows_present().await;
+    run(&e.pool, drop, &[&e.bot, &e.key]).await;
+    follows_rest().await;
+
+    run(&e.pool, "insert into agent_exec_credential(agent_id, credential_id, position) values ($1::uuid, $2::uuid, 0)", &[&e.bot, &e.key]).await;
+    e.choose(&[&e.a]).await.unwrap();
+    run_device::enable(e.pool.clone());
+    follows_present().await;
+    run(&e.pool, drop, &[&e.bot, &e.key]).await;
+    follows_rest().await;
+}
+
+/// 키 넣기로 넣은 비밀 — 이름 길은 지킴이 막고, 줄이 모두 빠지면 쓸 기기가 없다. 키로 이은 적 없는 비밀은 걸리지 않는다.
+#[tokio::test]
+async fn an_entered_key_needs_a_chosen_device() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    e.choose(&[&e.a]).await.unwrap();
+    run(&e.pool, "update secret set exec_entered = true", &[]).await;
+    let guarded = "403 exec_entered";
+    // 지킴이 서지 못한 서버도 이름 길은 기기를 본다. 외부 API 연결은 지킴·기기와 상관없이 늘 막는다.
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OFF, guarded));
+    exec_key_guard::enable();
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, guarded));
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(guarded, guarded));
+    let drop = "delete from agent_exec_credential where credential_id = $1::uuid";
+    run(&e.pool, drop, &[&e.key]).await;
+    assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(guarded, guarded));
+    run(&e.pool, "update secret set exec_entered = false", &[]).await;
+    assert_eq!(e.both(&two_id, "kd-b", &e.b).await, two(OK, OK));
+}
+
+/// 스위치가 꺼졌거나 기록만이면 두 길 모두 그대로 열린다. 막는 값인데 목록을 못 읽으면 열지 않는다.
+#[tokio::test]
+async fn the_paths_follow_the_switch_and_close_when_unreadable() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    e.choose(&[&e.a]).await.unwrap();
+    for value in ["off", "shadow"] {
+        turn(&e.pool, value).await;
+        for who in [&e.bot, &two_id] {
+            assert_eq!(e.both(who, "kd-b", &e.b).await, two(OK, OK), "{value}");
+        }
+    }
+    run(
+        &e.pool,
+        "alter function exec_key_devices(uuid, uuid) rename to exec_key_devices_gone",
+        &[],
+    )
+    .await;
+    for value in ["off", "shadow"] {
+        turn(&e.pool, value).await;
+        assert_eq!(e.both(&two_id, "kd-a", &e.a).await, two(OK, OK), "{value}");
+    }
+    turn(&e.pool, "on").await;
+    let (name, api) = e.both(&two_id, "kd-a", &e.a).await;
+    assert!(
+        name.starts_with("500") && api.starts_with("500"),
+        "{name} {api}"
+    );
+}
+
+/// 도는 기기를 줄에서 정하면 스위치가 꺼져 있어도 막고, 안 고른 옛 줄도 닫는다.
+#[tokio::test]
+async fn devices_from_the_lines_close_every_path() {
+    let Some(e) = setup().await else { return };
+    let two_id = e.second().await;
+    turn(&e.pool, "off").await;
+    e.as_old_line().await;
+    run_device::enable(e.pool.clone());
+    for who in [&e.bot, &two_id] {
+        assert_eq!(e.both(who, "kd-a", &e.a).await, two(OFF, OFF));
+    }
+    e.choose(&[&e.b]).await.unwrap();
+    for who in [&e.bot, &two_id] {
+        assert_eq!(e.both(who, "kd-a", &e.a).await, two(OFF, OFF));
+        assert_eq!(e.both(who, "kd-b", &e.b).await, two(OK, OK));
+    }
+}
+
+/// 쓸 기기로 고르지 않은 기기에서 키 줄을 턴에 지정하면 — 표시가 없으면 다른 줄로 넘기고, 「꼭 이 연결로」면 고른 기기가 켜져 있을 때는
+/// 기다리고 꺼져 있으면 거절한다.
+#[tokio::test]
+async fn a_turn_pick_of_a_key_stays_on_its_devices() {
+    use harkroom_server::core::agent_combo_credential::{Answer, turn_credential_as_owner};
+    use harkroom_server::core::msg_post::PostState;
+    use harkroom_server::core::turn_lease::{Issue, issue};
+    use harkroom_server::core::{cred_line, lease_pick as lp, run_pick};
+    let Some(e) = setup().await else { return };
+    let p = &e.pool;
+    lp::enable_lease_pick();
+    ct::enable(ct::Mode::On);
+    run_pick::enable();
+    cred_line::enable_line(PostState {
+        read: p.clone(),
+        write: p.clone(),
+        implicit_ok: true,
+    });
+    run(
+        p,
+        "insert into switch_value (key, scope, value) values ('HARKROOM_RUN_PICK', 'all', 'on')",
+        &[],
+    )
+    .await;
+    switches::reload(p).await.unwrap();
+    e.choose(&[&e.a]).await.unwrap();
+    // 구독을 첫 단계이자 기본 줄로 둔다 — 키가 첫 단계면 지정이 없는 턴도 그 키를 쓸 기기를 기다린다.
+    run(p, "update agent_exec_credential set is_default = false, tier = 2 where credential_id = $1::uuid", &[&e.key]).await;
+    run(p, "update agent_exec_credential set is_default = true, tier = 1 where credential_id = $1::uuid", &[&e.sub]).await;
+    let st = agent_secret_reveal::load_state(p.clone())
+        .await
+        .unwrap()
+        .with_credential(true);
+    // `root` 스레드에 키를 지정하고 새로 부른다.
+    let call = async |required: bool| {
+        run(p, "update wake set state = 'done'", &[]).await;
+        run(
+            p,
+            "update secret_turn_lease set ended_at = now() where ended_at is null",
+            &[],
+        )
+        .await;
+        run_pick::set_turn(p, &e.bot, &e.root, &e.key, required, None, true)
+            .await
+            .unwrap();
+        let m = one(p, "insert into message(channel_id, author_id, body, kind, thread_root_id) values ($1::uuid, $2::uuid, 'hi', 'user', $3::uuid) returning id::text", &[&e.channel, &e.owner, &e.root]).await;
+        run(
+            p,
+            "insert into wake(origin, account_id, message_id, reason, wire_id, state, created_at) \
+             values ('human_post', $1::uuid, $2::uuid, 'mention', nextval(pg_get_serial_sequence('inbox', 'id')), 'pending', now() - interval '1 minute')",
+            &[&e.bot, &m],
+        )
+        .await;
+        m
+    };
+
+    let m = call(false).await;
+    let i = match issue(p, &e.bot, &e.b, &m, None).await.unwrap() {
+        Issue::Ok(i) => i,
+        other => panic!("표시가 없으면 다른 줄로 돈다: {other:?}"),
+    };
+    let turn = lp::Turn {
+        lease_id: &i.lease_id,
+        agent_id: &e.bot,
+        operator_id: &e.b,
+        channel_id: &i.channel_id,
+        thread_root_id: &i.thread_root_id,
+    };
+    let pick = *i.pick.clone().unwrap();
+    assert!(
+        matches!(&pick, lp::LeasePick::Noted { id, route: Some(r), .. } if *id == e.sub && r.tag() == "turn_miss"),
+        "{pick:?}"
+    );
+    lp::after_commit(&turn, pick).await;
+    let body = one(
+        p,
+        "select max(body) from message where meta->'credRoute'->>'route' = 'turn_miss'",
+        &[],
+    )
+    .await;
+    assert!(body.ends_with("API 키에서 구독으로 넘어감"), "{body}");
+
+    let m = call(true).await;
+    let got = issue(p, &e.bot, &e.b, &m, None).await.unwrap();
+    assert!(matches!(got, Issue::TierWait { .. }), "{got:?}");
+
+    e.seen(&e.a, "1 hour").await;
+    let i = match issue(p, &e.bot, &e.b, &m, None).await.unwrap() {
+        Issue::Ok(i) => i,
+        other => panic!("고른 기기가 꺼져 있으면 기다리지 않는다: {other:?}"),
+    };
+    assert!(matches!(i.pick.as_deref(), Some(lp::LeasePick::Gap { .. })));
+    let refused = async || {
+        let a = turn_credential_as_owner(&st, &e.bot, &e.b, &i.lease_id, &i.token).await;
+        assert!(matches!(a.unwrap(), Answer::Refused(d) if d.reason() == "turn_pick"));
+    };
+    refused().await;
+    // 임대가 나간 뒤 고른 기기가 켜져도 이 기기의 턴은 기본 줄로 가지 않는다.
+    e.seen(&e.a, "0 seconds").await;
+    refused().await;
 }

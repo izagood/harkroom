@@ -29,7 +29,7 @@ pub const LIVE_LEASE_SQL: &str = "select id::text from secret_turn_lease \
        and ended_at is null and expires_at > now() \
      order by created_at desc limit 1";
 
-/// 앞 임대(`$6`)에 묶인, 아직 안 쓴 1회 승인 중 파일 지문(`$7`)까지 같고 준 사람이 지금도 정할 수 있는 것의 기한.
+/// 앞 임대(`$6`)에 묶인, 아직 안 쓴 1회 승인 중 파일 지문(`$7`)까지 같고 준 사람이 지금도 정할 수 있는 것들(긴 것부터).
 fn live_once_sql() -> &'static str {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     S.get_or_init(|| {
@@ -38,11 +38,11 @@ fn live_once_sql() -> &'static str {
             "command_grant.granted_by",
             "command_grant.channel_id",
         );
-        format!("{LIVE_ONCE_SQL} and {giver} order by expires_at desc limit 1")
+        format!("{LIVE_ONCE_SQL} and {giver} order by expires_at desc")
     })
 }
 
-const LIVE_ONCE_SQL: &str = "select (extract(epoch from expires_at) * 1000)::bigint from command_grant \
+const LIVE_ONCE_SQL: &str = "select id::text, (extract(epoch from expires_at) * 1000)::bigint from command_grant \
      where agent_id = $1::uuid and channel_id = $2::uuid and thread_root_id = $3::uuid and command = $4 \
        and expires_at > $5::timestamptz and single_use and used_at is null \
        and lease_id = any($6::uuid[]) and file_digests = $7::jsonb";
@@ -85,7 +85,8 @@ pub async fn of_turn(read: &PgPool, agent: &str, cause: &str, operator: &str) ->
     (!from.is_empty()).then_some(Handed { lease_id, from })
 }
 
-/// 넘겨받은 턴이 이 명령에 쓸 수 있는 1회 승인의 기한(epoch ms). 쓰는 것은 `match` 가 한다.
+/// 넘겨받은 턴이 이 명령에 쓸 수 있는 1회 승인의 기한(epoch ms). 쓰는 것은 `match` 가 한다. `at` 이
+/// 있으면 그 위치에서 청한 승인만 본다(안쪽이 `None` 이면 지금 위치를 모른다).
 #[allow(clippy::too_many_arguments)]
 pub async fn live_once(
     read: &PgPool,
@@ -96,8 +97,9 @@ pub async fn live_once(
     command: &str,
     now: &str,
     digests: &str,
+    at: Option<Option<&super::grant_place::Place>>,
 ) -> Option<i64> {
-    sqlx::query_scalar(super::decide_stage::pick(
+    let rows: Vec<(String, i64)> = sqlx::query_as(super::decide_stage::pick(
         agent,
         live_once_sql(),
         super::decide_stage::Use::CommandHeld,
@@ -109,9 +111,17 @@ pub async fn live_once(
     .bind(now)
     .bind(&h.from)
     .bind(digests)
-    .fetch_optional(read)
+    .fetch_all(read)
     .await
-    .ok()?
+    .ok()?;
+    let Some(place) = at else {
+        return rows.first().map(|r| r.1);
+    };
+    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let asked = super::grant_place::asked(read, &ids, place).await.ok()?;
+    rows.iter()
+        .find(|r| asked.get(&r.0) == Some(&super::grant_place::Asked::Here))
+        .map(|r| r.1)
 }
 
 /// 앞 기기가 세운 기다리는 카드를 이 턴으로 옮겨 묶는다. 옮겼으면 참.

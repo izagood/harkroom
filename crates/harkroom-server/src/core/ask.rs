@@ -149,7 +149,19 @@ fn js_truthy(v: &Value) -> bool {
 
 /// TS shared `askTakesText`.
 fn ask_takes_text(meta: &Value) -> bool {
-    meta.is_object() && TS_ONLY_MARKERS.iter().all(|k| meta.get(*k).is_none())
+    meta.is_object() && !has_marker(meta, TS_ONLY_MARKERS) && !has_marker(meta, DEVICE_WAIT)
+}
+
+const DEVICE_WAIT: &[&str] = &[super::device_wait::CARD_KEY];
+
+/// 거울이면 원본에 그 표지가 있나.
+async fn root_has(conn: &mut PgConnection, ask: &Ask, marks: &[&str]) -> sqlx::Result<bool> {
+    Ok(match &ask.mirror_of {
+        Some(root) => meta_of(conn, root)
+            .await?
+            .is_some_and(|m| has_marker(&m, marks)),
+        None => false,
+    })
 }
 
 fn has_marker(meta: &Value, markers: &[&str]) -> bool {
@@ -557,6 +569,10 @@ async fn record_ask_answer_with(
     if !via_permission && meta.get("permissionRequest").is_some_and(js_truthy) {
         return Ok(Outcome::Forbidden);
     }
+    // 제 길([`super::device_wait::answer`])로만 답한다 — 묶음·글·거울로는 답하지 못한다.
+    if has_marker(&meta, DEVICE_WAIT) || root_has(conn, &ask, DEVICE_WAIT).await? {
+        return Ok(Outcome::Forbidden);
+    }
     match &ask.to {
         To::Account(a) if a != actor => return Ok(Outcome::Forbidden),
         To::Human if !is_human(conn, actor).await? => return Ok(Outcome::Forbidden),
@@ -681,6 +697,9 @@ async fn close_ask(
     };
     if ask.answered {
         return Ok(Outcome::AlreadyAnswered);
+    }
+    if has_marker(&meta, DEVICE_WAIT) || root_has(conn, &ask, DEVICE_WAIT).await? {
+        return Ok(Outcome::Forbidden);
     }
     // 막혀서 서버가 세운 카드는 닫기도 받는 사람만 한다 — 다른 사람이 닫아 물음을 없애지 못한다.
     let own = ask.mirror_of.as_deref().unwrap_or(id);
@@ -923,6 +942,26 @@ pub async fn answer(
     };
     let (bytes, ans) = bytes;
     if let Some(r) = gate(&st, &me.id, &id, &message).await {
+        return r;
+    }
+    // 스위치를 바꾸는 카드의 승인은 이 길 하나다 — 표 쓰기와 카드 답이 한 트랜잭션이다.
+    if let Answer::Option(o) = &ans
+        && let super::decide_routes::Taken::Done(r) =
+            super::switch_card::answer(&st, &me, &auth, &message, o).await
+    {
+        return r;
+    }
+    // 꺼진 기기를 기다리는 일의 물음 — 주인의 로그인 세션만 답한다.
+    if let Answer::Option(o) = &ans
+        && let Some(r) = super::device_wait::answer(&st, &me, &auth, &message, o).await
+    {
+        return r;
+    }
+    // 하네스 통과 기록을 적는 카드의 승인도 이 길 하나다.
+    if let Answer::Option(o) = &ans
+        && let super::decide_routes::Taken::Done(r) =
+            super::harness_pass::answer(&st, &me, &auth, &message, o).await
+    {
         return r;
     }
     // 0-1 ⑤ — 권한 카드에 선택지로 온 답 중 TS 가 쓰기 없이 거절하는 꼴(사람 세션 아님·요청 줄 없음·모르는 선택지).

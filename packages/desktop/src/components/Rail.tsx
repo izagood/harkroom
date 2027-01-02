@@ -36,7 +36,7 @@ export type RailPanel = 'home' | 'dm' | 'agents' | 'saved';
  * Tailwind 척도(`w-16`=64px, `w-20`=80px)에 70 이 없어 임의값을 쓴다 — 문서의 숫자를 척도로
  * 반올림해 버리면 문서가 계산해 둔 값과 화면의 값이 갈린다.
  *
- * 문서(`docs/desktop-rail.html`)는 62px 을 「치르는 값」으로 못박아 두었다. 그 숫자의 근거는
+ * 레일 시안은 62px 을 「치르는 값」으로 못박아 두었다. 그 숫자의 근거는
  * "본문이 그만큼 좁아진다"는 손해 계산이었고, 8px 을 더 내주는 판단은 화면을 보고 고르는
  * 것이라 사람의 몫이다 — 이 판이 그 요청을 받았다. 문서의 숫자를 함께 고치는 것은 이
  * 변경의 범위가 아니라 남긴다.
@@ -94,7 +94,7 @@ const RAIL_CELLS: RailCell[] = [
 const RAIL_FOCUS = 'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2';
 
 /**
- * 사이드바 **왼쪽**의 레일(정본 문서 `docs/desktop-rail.html` 1단계).
+ * 사이드바 **왼쪽**의 레일(레일 개편 1단계).
  *
  * ## 왜 있는가
  *

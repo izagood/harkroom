@@ -81,6 +81,7 @@ pub fn tier_wait(pick: &LeasePick) -> Option<i16> {
 /// - 오퍼레이터가 바라는 자격은 받지 않는다 — 서버가 임대의 스레드·채널로만 고른다.
 /// - 키 줄도 적는다(값은 아직 안 연다). 턴 답이 이 값을 읽고 그 줄로 값 사슬을 지난다.
 /// - 고르기가 DB 오류로 실패해도 임대는 나가야 한다 — 저장점(savepoint) 안에서 고르고, 실패면 저장점만 되돌려 빈 칸으로 둔다(E5).
+///   턴 지정([`super::run_pick`])이 켜져 있으면 줄이나 지정을 못 읽은 것은 기다림이다.
 pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::Result<LeasePick> {
     use super::measure::LeaseGap;
     use sqlx::Connection as _;
@@ -96,26 +97,62 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
     let tiered = match super::cred_tier::mode() {
         None => None,
         Some(mode) => {
-            match super::cred_tier::load_with(
+            let pinned = super::device_pick::pinned_lease(
+                &mut sp,
+                t.agent_id,
+                t.thread_root_id,
+                t.lease_id,
+                t.operator_id,
+            )
+            .await;
+            match super::cred_tier::load_pinned(
                 &mut sp,
                 t.agent_id,
                 t.thread_root_id,
                 t.operator_id,
                 t.channel_id,
                 multi,
+                pinned,
             )
             .await
             {
                 Ok(Some(rows)) => {
                     // P2(s47) — 스레드 선호: 자격 선호(사람·에이전트가 고른 줄)는 ⓪ 로 단계를 건너뛰고, 스레드 모델의
                     // 하네스는 `T*` 안에서만 본다. 읽기는 안쪽 저장점이라 실패해도 이 발급을 깨뜨리지 않는다.
-                    let pref = super::cred_tier::load_pref_or_none(
+                    let mut pref = super::cred_tier::load_pref_or_none(
                         &mut sp,
                         t.agent_id,
                         t.thread_root_id,
                         multi,
                     )
                     .await?;
+                    // 지정이 이 부름의 것인지는 임대의 부름으로 정확히 가른다. 못 읽으면 지정이 없는 것으로 보지 않고 기다린다.
+                    if super::run_pick::on(t.agent_id) {
+                        let mut inner = sp.begin().await?;
+                        match super::run_pick::take_for_lease(
+                            &mut inner,
+                            t.agent_id,
+                            t.thread_root_id,
+                            t.lease_id,
+                        )
+                        .await
+                        {
+                            Ok(turn) => {
+                                inner.commit().await?;
+                                pref.turn = turn;
+                                pref.unread = false;
+                            }
+                            Err(e) => {
+                                inner.rollback().await?;
+                                pref.turn = None;
+                                pref.unread = true;
+                                eprintln!(
+                                    "front: turn credential pick failed ({})",
+                                    crate::db_trace::kind(&e)
+                                );
+                            }
+                        }
+                    }
                     let (tier, pref_out) = super::cred_tier::pick_with(
                         &rows,
                         &pref,
@@ -133,7 +170,7 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                     ));
                     let on = mode == super::cred_tier::Mode::On;
                     if on && tier == super::cred_tier::Tier::Exhausted {
-                        exhausted_rows = Some(rows);
+                        exhausted_rows = Some((rows, pref));
                     }
                     on.then_some(tier)
                 }
@@ -144,6 +181,10 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
                         "front: lease credential tier pick failed ({})",
                         crate::db_trace::kind(&e)
                     );
+                    // 지정이 있는지도 모른 채 정한 줄로 돌지 않는다 — 지정을 못 읽은 것과 같이 기다린다.
+                    if super::run_pick::on(t.agent_id) {
+                        return Ok(LeasePick::Wait { t_star: 1 });
+                    }
                     sp = tx.begin().await?;
                     None
                 }
@@ -155,6 +196,14 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
         Some(super::cred_tier::Tier::Wait { t_star }) => {
             sp.commit().await?;
             return Ok(LeasePick::Wait { t_star });
+        }
+        // 「꼭 이 연결로」 — 줄을 비워 둔다. 턴 답도 같은 고르기로 거절하므로 턴은 다른 연결로 돌지 않는다.
+        Some(super::cred_tier::Tier::Refused(m)) => {
+            sp.commit().await?;
+            return Ok(LeasePick::Gap {
+                cause: LeaseGap::Refused,
+                sub: m.tag(),
+            });
         }
         // 단계 넘어감은 `route` 줄(바뀔 때만)로 남긴다(D9) — 여기서 `over` 는 쓰지 않는다.
         Some(super::cred_tier::Tier::Use {
@@ -176,9 +225,10 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
             )
             .await
             .map(|j| match exhausted_rows {
-                Some(rows) => {
+                Some((rows, pref)) => {
                     let (v, h) = super::cred_tier::settle_exhausted(
                         &rows,
+                        &pref,
                         t.operator_id,
                         Some(t.channel_id),
                         j.verdict,
@@ -288,8 +338,13 @@ pub async fn pick_for_lease(tx: &mut sqlx::PgConnection, t: &Turn<'_>) -> sqlx::
     })
 }
 
-/// 커밋 뒤 — 빈 칸이면 그 길을 세고(X0), 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(요청 밖, 실패는 로그 한 줄).
-pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
+/// 지정·선호를 비켜 간 줄이 서기를 기다리는 가장 긴 시간. 넘으면 줄은 뒤에서 마저 서고 임대 답이 나간다.
+const LINE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 커밋 뒤 — 빈 칸이면 그 길을 세고(X0), 단계·선호가 바뀌었으면 스레드에 한 줄 남긴다(실패는 로그 한 줄).
+/// 지정한 연결·선호 종류를 비켜 간 줄은 **기다린다**([`super::cred_route::Route::before_start`]) — 부르는 쪽은 이 뒤에 임대를 답하므로,
+/// 줄이 선 다음에 턴이 일을 시작한다. 그 밖의 줄은 요청 밖에서 선다.
+pub async fn after_commit(t: &Turn<'_>, pick: LeasePick) {
     match pick {
         LeasePick::Gap { cause, sub } => {
             super::measure::lease_gap(t.agent_id, Some(t.lease_id), cause, sub);
@@ -304,9 +359,13 @@ pub fn after_commit(t: &Turn<'_>, pick: LeasePick) {
             };
             let (agent, lease) = (t.agent_id.to_owned(), t.lease_id.to_owned());
             let (channel, root) = (t.channel_id.to_owned(), t.thread_root_id.to_owned());
-            rt.spawn(async move {
+            let first = route.before_start();
+            let line = rt.spawn(async move {
                 super::cred_route::announce(&agent, &lease, &channel, &root, &route).await;
             });
+            if first && tokio::time::timeout(LINE_WAIT, line).await.is_err() {
+                eprintln!("front: credential route line is slow — the turn starts before it");
+            }
         }
         LeasePick::Noted { route: None, .. } => {}
     }

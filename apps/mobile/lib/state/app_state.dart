@@ -22,6 +22,7 @@ import '../api/api_error.dart';
 import '../api/ask.dart';
 import '../api/models.dart';
 import '../api/owner_ask.dart';
+import '../api/key_usage.dart';
 import '../api/provider_usage.dart';
 import '../api/setting_ask.dart';
 import '../api/thread_plan.dart';
@@ -37,6 +38,7 @@ import '../session/lane_view_store.dart';
 import '../session/plan_fold_store.dart';
 import '../session/recent_search_store.dart';
 import '../session/session_store.dart';
+import '../session/usage_days_store.dart';
 import 'ref_preview_cache.dart';
 import 'thread_root_cache.dart';
 
@@ -136,12 +138,14 @@ class AppState extends ChangeNotifier {
     this.otherPollEvery = const Duration(seconds: 60),
     this.otherRequestTimeout = const Duration(seconds: 10),
     RecentSearchStore? recentSearchStore,
+    UsageDaysStore? usageDaysStore,
     PlanFoldStore? planFoldStore,
     LaneViewStore? laneViewStore,
     DirectSetup? direct,
   })  : _sessions = sessions,
         _laneViewStore = laneViewStore ?? LaneViewStore.inMemory(),
         _recentStore = recentSearchStore ?? RecentSearchStore.inMemory(),
+        _usageDaysStore = usageDaysStore ?? UsageDaysStore.inMemory(),
         _foldStore = planFoldStore ?? PlanFoldStore.inMemory(),
         _apiFactory = apiFactory ?? ((b, t) => ApiClient(baseUrl: b, token: t)),
         _directSetup = direct,
@@ -149,6 +153,7 @@ class AppState extends ChangeNotifier {
 
   final SessionStore _sessions;
   final RecentSearchStore _recentStore;
+  final UsageDaysStore _usageDaysStore;
   final PlanFoldStore _foldStore;
   final LaneViewStore _laneViewStore;
 
@@ -1290,6 +1295,7 @@ class AppState extends ChangeNotifier {
       loadInbox,
       loadSavedSummary,
       if (_usageWatchers > 0) loadProviderUsage,
+      if (_usageWatchers > 0) loadKeyUsage,
     ];
     await runLimited(jobs, catchUpConcurrency);
     if (gen != _generation) return;
@@ -2133,7 +2139,20 @@ class AppState extends ChangeNotifier {
 
   /// 새로고침을 보내는 중 / 누른 직후의 한 줄.
   bool usageRefreshing = false;
-  UsagePressNote? usageNote;
+  UsagePressNote? get usageNote => _usageNote;
+  UsagePressNote? _usageNote;
+  Timer? _usageNoteEnds;
+
+  /// 한 줄은 1분 뒤 걷는다 — 「방금 읽었다」가 10분 뒤까지 남으면 틀린 말이다. 시작하지 못했다는 말은 [다시 시도]가 있어 남긴다.
+  void _noteUsage(UsagePressNote? note) {
+    _usageNoteEnds?.cancel();
+    _usageNote = note;
+    if (note == null || note == UsagePressNote.startFailed) return;
+    _usageNoteEnds = Timer(usageNoteFor, () {
+      _usageNote = null;
+      notifyListeners();
+    });
+  }
 
   /// 서버 시각 − 이 폰의 시각.
   Duration _usageSkew = Duration.zero;
@@ -2152,18 +2171,22 @@ class AppState extends ChangeNotifier {
     usageConfirmFailure = null;
     usageJustConfirmed = false;
     usageRefreshing = false;
-    usageNote = null;
+    _noteUsage(null);
     _usageSkew = Duration.zero;
     _usageEnds?.cancel();
     // 앞 세션의 읽기가 아직 돌아도 새 세션은 기다리지 않는다 — 늦은 답은 세대·계정으로 버린다.
     _usageRead = null;
     _usageAgain = false;
+    _keyUsage = null;
+    _keyUsageSeq++;
+    keyUsageReading = false;
   }
 
   /// 사용량을 보이는 화면이 열려 있는 동안만 「바뀜」을 따라간다.
   void watchUsage() {
     _usageWatchers++;
     unawaited(loadProviderUsage());
+    unawaited(loadKeyUsage());
   }
 
   void unwatchUsage() {
@@ -2189,7 +2212,7 @@ class AppState extends ChangeNotifier {
     final api = _api;
     final usage = providerUsage;
     if (api == null || usageRefreshing) return;
-    usageNote = null;
+    _noteUsage(null);
     if (usage == null || !usage.canRefresh || usage.needsNotice) {
       notifyListeners();
       return loadProviderUsage();
@@ -2199,7 +2222,7 @@ class AppState extends ChangeNotifier {
         usage.devices.any((d) =>
             ids.contains(d.id) && (d.refresh?.startedAt?.add(usageRereadGap).isAfter(now) ?? false));
     if (tooSoon) {
-      usageNote = UsagePressNote.soon;
+      _noteUsage(UsagePressNote.soon);
       notifyListeners();
       return;
     }
@@ -2210,7 +2233,7 @@ class AppState extends ChangeNotifier {
     try {
       final out = await api.refreshProviderUsage(ids);
       if (gen != _generation || who != me?.id) return;
-      usageNote = usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id});
+      _noteUsage(usagePressNote(out, {for (final d in usage.devices) if (d.nothingToRead) d.id}));
       await loadProviderUsage();
     } on Object catch (e) {
       if (gen != _generation || who != me?.id) return;
@@ -2218,7 +2241,7 @@ class AppState extends ChangeNotifier {
       if (e is ApiError && e.status == 409) {
         await loadProviderUsage();
       } else {
-        usageNote = UsagePressNote.startFailed;
+        _noteUsage(UsagePressNote.startFailed);
       }
     }
     if (gen != _generation || who != me?.id) return;
@@ -2311,9 +2334,135 @@ class AppState extends ChangeNotifier {
 
   /// 화면을 떠나면 「확인했다」 한 줄과 저장 실패 까닭, 새로고침을 누른 직후의 한 줄을 걷는다.
   void leaveUsage() {
-    usageNote = null;
+    _noteUsage(null);
     usageJustConfirmed = false;
     usageConfirmFailure = null;
+  }
+
+  // ── API 키 사용량 ───────────────────────────────────────────────────
+
+  /// 마지막으로 읽은 값. 키가 쓰인 주소와 모델이 들어 있어 메모리에만 둔다.
+  KeyUsageHeld? _keyUsage;
+  int _keyUsageSeq = 0;
+
+  /// 지금 다시 읽는 중이다.
+  bool keyUsageReading = false;
+
+  /// 볼 기간. 이 기기에서 마지막에 고른 것이다.
+  int keyUsagePeriod = keyUsageDefaultDays;
+  bool _keyUsagePeriodRead = false;
+
+  /// 누구의 값인가 — 커뮤니티와 계정. 같은 서버에 계정 둘로 들어올 수 있어 둘 다 쓴다.
+  String get _usageScope => '${baseUrl ?? ''}|${me?.id ?? ''}';
+
+  /// 지금 사람의 값만 준다. 커뮤니티나 계정이 바뀌는 사이에 앞사람의 값을 그리지 않는다.
+  KeyUsageHeld get keyUsage {
+    final scope = _usageScope;
+    final held = _keyUsage;
+    return held != null && held.scope == scope ? held : KeyUsageHeld(scope: scope);
+  }
+
+  /// 키 목록과 고른 기간의 사용량을 읽는다. 또 부르면 앞에 보낸 요청의 답은 버린다.
+  Future<void> loadKeyUsage() async {
+    final api = _api;
+    if (api == null || me == null) return;
+    final seq = ++_keyUsageSeq;
+    keyUsageReading = true;
+    try {
+      await _readKeyUsage(api, seq);
+    } finally {
+      // 뒤에 보낸 읽기가 있으면 그쪽이 끝낸다.
+      if (seq == _keyUsageSeq) {
+        keyUsageReading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _readKeyUsage(ApiClient api, int seq) async {
+    final gen = _generation;
+    final scope = _usageScope;
+    bool stale() => seq != _keyUsageSeq || gen != _generation || scope != _usageScope;
+    if (!_keyUsagePeriodRead) {
+      final saved = await _usageDaysStore.load();
+      if (stale()) return;
+      _keyUsagePeriodRead = true;
+      if (keyUsageDays.contains(saved)) keyUsagePeriod = saved!;
+    }
+    final (usage, keys) = await (_attempt(() => api.keyUsage(keyUsagePeriod)), _attempt(api.execKeys)).wait;
+    if (stale()) return;
+    final last = keyUsage;
+    final List<ExecKey>? rows = switch (keys) {
+      (final List<ExecKey> got, null) => got,
+      // 키를 둘 수 없는 사람(손님)이거나 키를 한곳에서 다루지 않는 서버다. 보일 키가 없을 뿐 고장이 아니다.
+      (_, ApiError(status: 403 || 404)) => const [],
+      _ => null,
+    };
+    _keyUsage = switch (usage) {
+      (null, null) || (_, ApiError(status: 404)) => KeyUsageHeld(scope: scope, on: false),
+      (final KeyUsage got, _) => KeyUsageHeld(
+          scope: scope,
+          on: true,
+          usage: got,
+          keys: rows ?? last.keys,
+          recentDeleted: got.deletedKeyUsedRecently,
+          failed: rows == null,
+        ),
+      _ => KeyUsageHeld(
+          scope: scope,
+          on: last.on,
+          usage: last.usage,
+          keys: rows ?? last.keys,
+          recentDeleted: last.recentDeleted,
+          // 꺼진 서버라고 이미 답했으면 한 번 못 읽었다고 칸을 세우지 않는다.
+          failed: last.on != false,
+        ),
+    };
+  }
+
+  static Future<(T?, Object?)> _attempt<T>(Future<T> Function() run) async {
+    try {
+      return (await run(), null);
+    } on Object catch (e) {
+      return (null, e);
+    }
+  }
+
+  /// 기간을 바꾼다. 앞 기간의 수는 바로 걷는다 — 새 기간 아래에 두면 틀린 수다.
+  Future<void> setKeyUsagePeriod(int days) {
+    if (days == keyUsagePeriod) return Future.value();
+    keyUsagePeriod = days;
+    _keyUsagePeriodRead = true;
+    unawaited(_usageDaysStore.save(days));
+    _forgetKeyUsageNumbers(keepUsage: false);
+    return loadKeyUsage();
+  }
+
+  /// 키 사용량만 다시 읽는다(↻). 서버가 센 값이라 기기에 묻지 않는다.
+  Future<void> refreshKeyUsage() {
+    final run = loadKeyUsage();
+    notifyListeners();
+    return run;
+  }
+
+  /// 「다시 시도」 — 누른 것이 보이게 실패 띠를 걷고 읽는다.
+  Future<void> retryKeyUsage() {
+    _forgetKeyUsageNumbers(keepUsage: true);
+    return loadKeyUsage();
+  }
+
+  void _forgetKeyUsageNumbers({required bool keepUsage}) {
+    final h = keyUsage;
+    // 첫 답도 못 받은 채 띠를 걷으면 칸이 통째로 사라졌다 선다 — 그때는 띠를 둔다.
+    _keyUsage = KeyUsageHeld(
+      scope: h.scope,
+      on: h.on,
+      usage: keepUsage ? h.usage : null,
+      keys: h.keys,
+      recentDeleted: h.recentDeleted,
+      failed: h.failed && h.on == null,
+    );
+    notifyListeners();
   }
 
   // ── 나중에 볼 메시지(#219) ─────────────────────────────────────────────
@@ -3431,6 +3580,12 @@ class AppState extends ChangeNotifier {
     return _decideLoads[key] ?? DecideLoad.none;
   }
 
+  /// 답이 있고, 누름이 거절된 뒤라면 그 뒤에 새로 받은 것이다.
+  bool decideFresh(String agentId, String channelId, {String? requestId}) {
+    final key = _decideKey(agentId, channelId, requestId);
+    return decideChecks.containsKey(key) && !_decideDoubt.contains(key);
+  }
+
   /// 다시 묻고 그 답을 준다. 못 받으면 null. 늦게 온 옛 답은 버린다.
   /// 뒤에서 다시 묻다(앱으로 돌아옴·카드 바뀜) 실패하면 앞 답을 그대로 둔다 — 판정은 누를 때 서버가 한다. [doubt] 는 누름이 거절된 뒤다.
   Future<DecideCheck?> recheckDecide(String agentId, String channelId, {String? requestId, bool doubt = false}) async {
@@ -3830,6 +3985,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _usageEnds?.cancel();
+    _usageNoteEnds?.cancel();
     _dropDirect();
     _ws?.close();
     _api?.close();

@@ -23,15 +23,26 @@ fn can(backstop: Backstop, rewrite: bool) -> Can {
     }
 }
 
-fn unsure() -> Result<Verdict, NoAnswer> {
+fn ask(act: &Act, mode: Mode, can: Can) -> Ask {
+    Ask {
+        act: act.clone(),
+        place: "/w".into(),
+        turn_dir: "/w".into(),
+        lane: lane(mode),
+        can,
+    }
+}
+
+fn unsure(_: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Unsure {
         why: Unsure::Unread,
     })
 }
 
-fn allowed() -> Result<Verdict, NoAnswer> {
+fn allowed(ask: &Ask) -> Result<Verdict, NoAnswer> {
     Ok(Verdict::Allow(Box::new(Allow::policy(
         PolicyLine::TurnDirRead,
+        ask,
     ))))
 }
 
@@ -46,22 +57,20 @@ fn wrapper() -> Act {
 
 #[test]
 fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
-    let go = |b, rewrite, answer| {
-        settle(&shell(), &lane(Mode::Auto), &can(b, rewrite), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |b, rewrite, answer: Answer| {
+        let ask = ask(&shell(), Mode::Auto, can(b, rewrite));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer), allowed] {
-        assert_eq!(go(Backstop::Box, true, answer()), "box");
-        assert_eq!(go(Backstop::Box, false, answer()), "refuse");
-        assert_eq!(go(Backstop::Classifier, true, answer()), "harness");
-        assert_eq!(go(Backstop::OwnSandbox, true, answer()), "harness");
-        assert_eq!(go(Backstop::Unknown, true, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer), allowed] {
+        assert_eq!(go(Backstop::Box, true, answer), "box");
+        assert_eq!(go(Backstop::Box, false, answer), "refuse");
+        assert_eq!(go(Backstop::Classifier, true, answer), "harness");
+        assert_eq!(go(Backstop::OwnSandbox, true, answer), "harness");
+        assert_eq!(go(Backstop::Unknown, true, answer), "refuse");
     }
     let Do::RunInBox { reach } = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Box, true),
+        &ask(&shell(), Mode::Auto, can(Backstop::Box, true)),
         Err(NoAnswer),
     ) else {
         panic!("not a box");
@@ -73,17 +82,16 @@ fn a_shell_command_without_a_basis_runs_in_a_closed_box_or_not_at_all() {
 #[test]
 fn a_command_pinned_to_a_copy_never_runs_without_a_box() {
     let closed = Closed::new("/home/u", []).unwrap();
-    let facts = serde_json::from_value(json!({
+    let facts: ApprovalFacts = serde_json::from_value(json!({
         "id": "11111111-1111-4111-8111-111111111111",
         "scope": { "kind": "command", "pin": { "command": "x", "place": "/w", "filesDigest": "a".repeat(64) } },
     }))
     .unwrap();
-    let allow = Allow::approved(Approval::from_server(facts, &closed).unwrap());
+    let approval = Approval::from_server(facts, &closed).unwrap();
     let go = |b| {
-        let v = Verdict::Allow(Box::new(allow.clone()));
-        settle(&shell(), &lane(Mode::Auto), &can(b, true), Ok(v))
-            .name()
-            .to_owned()
+        let ask = ask(&shell(), Mode::Auto, can(b, true));
+        let v = Verdict::Allow(Box::new(Allow::approved(approval.clone(), &ask)));
+        settle(&ask, Ok(v)).name()
     };
     assert_eq!(go(Backstop::Box), "box");
     assert_eq!(go(Backstop::Classifier), "refuse");
@@ -98,27 +106,27 @@ fn other_tools_and_wrappers_are_refused_when_nobody_judged() {
     let write = Act::Write {
         paths: vec!["/w/a".into()],
     };
-    let go = |act: &Act, mode, b, answer| {
-        settle(act, &lane(mode), &can(b, true), answer)
-            .name()
-            .to_owned()
+    type Answer = fn(&Ask) -> Result<Verdict, NoAnswer>;
+    let go = |act: &Act, mode, b, answer: Answer| {
+        let ask = ask(act, mode, can(b, true));
+        settle(&ask, answer(&ask)).name()
     };
-    for answer in [unsure, || Err(NoAnswer)] {
-        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer()), "refuse");
+    for answer in [unsure, |_: &Ask| Err(NoAnswer)] {
+        assert_eq!(go(&read, Mode::Auto, Backstop::Box, answer), "refuse");
         assert_eq!(
-            go(&read, Mode::Auto, Backstop::Classifier, answer()),
+            go(&read, Mode::Auto, Backstop::Classifier, answer),
             "harness"
         );
         for b in [Backstop::Box, Backstop::Classifier, Backstop::OwnSandbox] {
-            assert_eq!(go(&wrapper(), Mode::Auto, b, answer()), "refuse");
+            assert_eq!(go(&wrapper(), Mode::Auto, b, answer), "refuse");
         }
     }
-    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed()), "proceed");
+    assert_eq!(go(&read, Mode::Auto, Backstop::Box, allowed), "proceed");
     for mode in [Mode::ReadOnly, Mode::Unknown] {
         for act in [&write, &shell(), &wrapper()] {
-            assert_eq!(go(act, mode, Backstop::Box, allowed()), "refuse");
+            assert_eq!(go(act, mode, Backstop::Box, allowed), "refuse");
         }
-        assert_eq!(go(&read, mode, Backstop::Box, allowed()), "proceed");
+        assert_eq!(go(&read, mode, Backstop::Box, allowed), "proceed");
     }
 }
 
@@ -130,9 +138,7 @@ fn a_card_never_makes_the_turn_wait() {
     };
     let v = Verdict::AskHuman(card.clone());
     let done = settle(
-        &shell(),
-        &lane(Mode::Auto),
-        &can(Backstop::Unknown, false),
+        &ask(&shell(), Mode::Auto, can(Backstop::Unknown, false)),
         Ok(v),
     );
     assert_eq!(done, Do::AskAndGoOn { card });
@@ -646,4 +652,710 @@ fn a_card_added_by_an_unknown_start_is_told_from_the_others() {
     }
     let aws = go("aws s3 ls", clear, None, None, Footing::Person);
     assert_eq!(aws, ("card", Some(CardWhy::Connection)));
+}
+
+/// 맞지 않는 줄을 모두 모은다.
+fn wrong<'a>(lines: &[&'a str], right: impl Fn(&Needs) -> bool) -> Vec<&'a str> {
+    let bad = |l: &&&str| !right(&of(l));
+    lines.iter().filter(bad).copied().collect()
+}
+
+#[test]
+fn an_option_or_a_script_can_run_another_program() {
+    let lines = [
+        "tar -xf a.tar --to-command=./x",
+        "tar -cf a.tar --checkpoint=1 --checkpoint-action=exec=./x b",
+        "tar -I ./x -cf a.tar b",
+        "tar --use-compress-prog=./x -cf a.tar b",
+        "tar cIf ./x a.tar b",
+        "sort --compress-program=./x a",
+        "split --filter='./x' a",
+        "rg --pre ./x a",
+        "zip -T -TT ./x a.zip b",
+        "install -s --strip-program=./x a b",
+        "bat --pager ./x a",
+        "sed '1e ./x' a",
+        "sed 's/a/b/e' a",
+        "sed -n -e p -e 's|a|b|ge' a",
+        "sed -i '' '1e ./x' a",
+        "sed -f a.sed b",
+        "sed \"$S\" a",
+        "awk 'BEGIN { system(\"x\") }'",
+        "awk '{ print $1 | \"x\" }' a",
+        "awk '{ \"x\" | getline a }' a",
+        "awk -f a.awk b",
+        "git bisect run ./x",
+        "git rebase -x ./x main",
+        "git rebase --exec ./x main",
+        "git -c alias.x='!./x' x",
+        "git -c core.sshCommand=./x status",
+        "git submodule foreach ./x",
+        "git $V",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+}
+
+#[test]
+fn everyday_text_commands_are_still_plain() {
+    let lines = [
+        "tar -xzf a.tgz -C out",
+        "tar czf a.tgz --exclude=x b",
+        "tar xf a.tar",
+        "tar --checkpoint=100 -xf a.tar",
+        "sort -k2,2n -t, a",
+        "split -l 10 a b",
+        "rg --pretty -n a src",
+        "zip -r a.zip b",
+        "install -m 755 a b",
+        "sed -n '1,20p' a",
+        "sed -i 's/a/b/g' a",
+        "sed -i '' 's/a/b/g' a",
+        "sed -i.bak -e 's|/a|/e|' a",
+        "sed -E 's/(a|b)/\\1e/; /^#/d' a",
+        "sed \"s/a/$B/g\" a",
+        "sed \"${N}q\" a",
+        "sed -n \"${A},${B}p\" a",
+        "sed '/a/,/b/{s/c/d/;p}' a",
+        "sed '$d' a",
+        "awk '{print $1}' a",
+        "awk -F: '$3 > 10 || /x|y/ { n += $2 / 2 } END { print n }' a",
+        "awk -F'|' '{ print $2 }' a",
+        "awk -v n=\"$N\" 'NR==n { print \"a|b\" }' a",
+        "git -c user.name=a commit -m x",
+        "git -c core.pager=cat log",
+        "git -C ../a diff --stat",
+        "git rebase --continue",
+        "git bisect good",
+        "git log --oneline -5",
+        "git commit -m \"$M\"",
+        "sudo ls",
+        "ls | xargs",
+        "ls | xargs rm -f",
+    ];
+    assert_eq!(wrong(&lines, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn words_added_later_are_not_known() {
+    let kube = [
+        "cat a | xargs kubectl",
+        "cat a | xargs -n 3 kubectl -n a",
+        "cat a | xargs helm",
+        "cat a | xargs argocd",
+        "cat a | xargs argocd app",
+    ];
+    let right =
+        |n: &Needs| n.links.contains(&Link::Requests) && n.reconciler == Reconciler::Unknown;
+    assert_eq!(wrong(&kube, right), [""; 0]);
+    assert_eq!(wrong(&["cat a | xargs git"], |n| n.blind), [""; 0]);
+    // 줄에 다 적혀 있으면 도움말만 나온다.
+    let whole = ["kubectl", "argocd app", "ls | xargs kubectl get pods"];
+    let none = |n: &Needs| n.reconciler == Reconciler::None;
+    assert_eq!(wrong(&whole, none), [""; 0]);
+}
+
+#[test]
+fn a_place_filled_by_the_shell_is_a_new_host() {
+    let lines = [
+        "rsync -a . \"$DEST\"",
+        "rclone copy a \"$DEST\"",
+        "cat a | xargs rsync -a",
+        "cat a > /dev/tcp/a.example.com/80",
+        "exec 3<>/dev/tcp/$H/80",
+        "echo a > /dev/udp/a.example.com/53",
+    ];
+    let right = |n: &Needs| n.hosts.fresh == 1 && n.send_open;
+    assert_eq!(wrong(&lines, right), [""; 0]);
+    let near = of("echo a > /dev/tcp/127.0.0.1/80").hosts;
+    assert_eq!((near.fresh, near.closed), (0, 1));
+}
+
+#[test]
+fn a_shell_reads_its_commands_from_where_they_are() {
+    let url = "https://docs.example.com/a";
+    for front in [
+        "sudo -s",
+        "sudo -i",
+        "sudo -u bob -i",
+        "sudo --login",
+        "doas -s",
+        "bash -s",
+        "bash",
+    ] {
+        let n = of(&format!("{front} <<'E'\ncurl {url}\nE"));
+        assert_eq!((n.hosts.read_known, n.blind), (1, false), "{front}");
+    }
+    let lines = [
+        "cat a | sudo -s",
+        "bash x.sh -c ls",
+        "bash x.sh <<< yes",
+        "bash -x x.sh -c ls",
+        "bash --rcfile a <<< ls",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    assert!(of("bash -o pipefail -c 'ls'").is_empty());
+    assert!(of("bash -euo pipefail -c 'ls'").is_empty());
+}
+
+#[test]
+fn charts_and_resources_are_fetched_from_their_address() {
+    let known = [
+        "helm template a oci://r.example.com/c",
+        "helm template a c --repo https://r.example.com",
+        "helm template a ./c -f https://r.example.com/v.yaml",
+        "kubectl kustomize https://git.example.com/o/r",
+        "kubectl kustomize git.example.com/o/r",
+        "kubectl apply -f https://r.example.com/a.yaml",
+        "kubectl apply -k git.example.com/o/r",
+        "helm plugin install https://git.example.com/o/r",
+    ];
+    let right = |n: &Needs| n.hosts.read_known + n.hosts.fresh == 1;
+    assert_eq!(wrong(&known, right), [""; 0]);
+    let runs = [
+        "helm plugin install https://git.example.com/o/r",
+        "helm plugin update a",
+        "helm template a ./c --post-renderer ./x",
+        "helm upgrade a ./c --post-renderer=./x",
+        "kubectl kustomize --enable-helm a",
+    ];
+    assert_eq!(wrong(&runs, |n| n.blind), [""; 0]);
+    let local = [
+        "helm template a ./c -f v.yaml",
+        "helm template a ./c --set url=https://a.example.com",
+        "helm plugin list",
+        "kubectl kustomize overlays/a",
+        "kubectl kustomize ../a/b/c",
+    ];
+    assert_eq!(wrong(&local, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn every_file_curl_sends_is_measured() {
+    for option in [
+        "-H @a",
+        "--header @a",
+        "-b @a",
+        "--cookie=@a",
+        "--url-query @a",
+    ] {
+        let (_, files) = needs(&format!("curl {option} https://a.example.com"));
+        let files: Vec<_> = files.into_iter().map(|f| f.0).collect();
+        assert_eq!(files, ["a"], "{option}");
+    }
+}
+
+#[test]
+fn a_kind_written_another_way_is_not_none() {
+    let lines = [
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n? kind\n: Application\nE",
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n\"k\\u0069nd\": Application\nE",
+        "kubectl apply -f - <<'E'\nkind: ConfigMap\n---\n\"k\\x69nd\": Application\nE",
+    ];
+    let right = |n: &Needs| n.reconciler == Reconciler::Unknown;
+    assert_eq!(wrong(&lines, right), [""; 0]);
+}
+
+#[test]
+fn reading_a_line_stops_at_its_limits() {
+    let started = std::time::Instant::now();
+    let rest = "find . -exec ".repeat(22);
+    assert!(of(&format!("{rest}ls {{}} \\;")).blind);
+    let many = |n: usize| "ls; ".repeat(n);
+    assert!(of(&many(1_000)).is_empty());
+    assert!(of(&many(1_001)).blind);
+    let wide = |n: usize| format!("find . {}", "-exec ls {} \\; ".repeat(n));
+    assert!(of(&wide(999)).is_empty());
+    assert!(of(&wide(1_000)).blind);
+    for one in ["find . -exec ", "-exec helm a ", "-exec kubectl a "] {
+        let line = format!("find . {}", one.repeat(60_000 / one.len()));
+        assert!(of(&line).blind, "{one}");
+    }
+    for one in ["xargs -I{} ", "xargs -Ia a", "find {} -exec xargs -i "] {
+        let line = format!("ls | {}", one.repeat(60_000 / one.len()));
+        assert!(of(&line).blind, "{one}");
+    }
+    // 긴 줄도 끝까지 읽는다.
+    assert!(of(&format!("echo {}", "a ".repeat(32_000))).is_empty());
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_usual_find_reads_as_the_command_it_runs() {
+    for line in [
+        "find . -name '*.rs' -exec grep -l x {} \\;",
+        "find . -type f -exec ls -l {} +",
+        "find . -execdir cat {} \\; -exec wc -l {} +",
+        "find . -exec sh -c 'cat \"$1\" | sort' _ {} \\;",
+        "find . -type d -exec find {} -name x \\;",
+        "bash -c 'find . -exec sh -c \"ls\" \\;'",
+    ] {
+        assert!(of(line).is_empty(), "{line}");
+    }
+    let n = of("find . -exec curl https://a.example.com \\; -exec ./x {} +");
+    assert_eq!((n.hosts.read_known + n.hosts.fresh, n.blind), (1, true));
+    assert_eq!(of("find . -exec git push {} \\;"), of("git push"));
+}
+
+#[test]
+fn reading_typed_text_stops_at_its_limit() {
+    let started = std::time::Instant::now();
+    let typed = |head: &str, body: &str| {
+        let n = (60_000 - head.len()) / body.len();
+        format!("{head} <<'E'\n{}\nE", body.repeat(n))
+    };
+    let pod = "kind: Pod\n";
+    let inner = typed(&format!("kubectl apply {}", "-f- ".repeat(900)), pod);
+    let find = |run: &str, n: usize| format!("find . {}", format!("-exec {run} \\; ").repeat(n));
+    let line = format!("{} <<'F'\n{inner}\nF", find("sh", 36));
+    assert!(of(&line).blind);
+    assert!(of(&typed(&find("kubectl apply -f -", 900), pod)).blind);
+    let long = of(&typed(&find("kubectl apply -f -", 9), "kind:-"));
+    assert_eq!((long.reconciler, long.blind), (Reconciler::Unknown, false));
+    // 긴 글도 한 번은 끝까지 읽는다.
+    let once = of(&typed("kubectl apply -f -", pod));
+    assert_eq!((once.reconciler, once.blind), (Reconciler::None, false));
+    let line = typed(&format!("kubectl apply {}", "-f- ".repeat(8_000)), pod);
+    assert_eq!(of(&line), once);
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn a_usual_typed_manifest_reads_as_before() {
+    let of_kind = |head: &str, kind: &str| {
+        let n = of(&format!("{head} <<EOF\napiVersion: v1\nkind: {kind}\nEOF"));
+        assert_eq!((n.links.contains(&Link::Requests), n.blind), (true, false));
+        n.reconciler
+    };
+    for head in [
+        "kubectl apply -f -",
+        "kubectl apply -f /dev/stdin",
+        "kubectl create --filename=-",
+        "find . -maxdepth 0 -exec kubectl apply -f - \\;",
+    ] {
+        assert_eq!(of_kind(head, "Pod"), Reconciler::None, "{head}");
+        assert_eq!(of_kind(head, "Application"), Reconciler::Named, "{head}");
+        assert_eq!(of_kind(head, "Whatever"), Reconciler::Unknown, "{head}");
+    }
+    let both = "kubectl apply -f a.yaml -f -";
+    assert_eq!(of_kind(both, "Pod"), Reconciler::File);
+    assert_eq!(of_kind(both, "Role"), Reconciler::Named);
+    assert_eq!(of("kubectl apply -f -").reconciler, Reconciler::File);
+}
+
+#[test]
+fn an_option_written_short_or_late_is_still_read() {
+    let lines = [
+        "sed --expr='1e ./x' a",
+        "sed --expr p --expr '1e ./x' a",
+        "sed --fil=s a",
+        "sed ':a e ./x' a",
+        "sed 'ba;1e ./x' a",
+        "sed 'a foo\\\\\n1e ./x' a",
+        "gawk --sour='BEGIN { system(\"x\") }'",
+        "gawk --fi=x a",
+        "awk 'BEGIN{system\\\n(\"x\")}'",
+        "awk 'BEGIN{ # a \\\nsystem(\"x\")}'",
+        "ls | xargs sed",
+        "ls | xargs awk",
+        "ls | xargs tar",
+        "ls | xargs rg -l",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "sed --expression='s/a/b/' --line-length=3 a",
+        "sed --quiet '1p' a",
+        "sed ':a;N;$!ba;s/\\n/ /g' a",
+        "sed 'a foo\\\n1e ./x' a",
+        "sed '/a/b end; s/a/b/; :end' a",
+        "awk '/a/ \\\n{ print }' a",
+        "ls | xargs sed -i 's/a/b/'",
+        "ls | xargs awk '{ print $1 }'",
+        "ls | xargs tar czf a.tgz",
+        "ls | xargs rg a",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_is_plain_only_where_we_know_it() {
+    let lines = [
+        "git --exec-path=./x status",
+        "git clone -u ./x a b",
+        "git clone -qu ./x a b",
+        "git clone --upload ./x a b",
+        "git clone -c core.sshCommand=./x a b",
+        "git clone --config=core.sshCommand=./x a b",
+        "git clone --conf core.sshCommand=./x a b",
+        "git clone --template=./x a b",
+        "git init --template ./x",
+        "git remote add a 'ext::./x'",
+        "git config alias.x '!./x'",
+        "git config set alias.x '!./x'",
+        "git config --global --add core.hooksPath ./x",
+        "git config -f a core.fsmonitor ./x",
+        "git config \"$K\" a",
+        "git config --rename-section a alias",
+        "git x",
+        "git mergetool",
+        "git difftool",
+        "git hook run a",
+        "git for-each-repo --config=a x",
+        "git send-email --sendmail-cmd=./x a",
+        "git -c gc.recentObjectsHook=./x gc",
+        "git -c pull.twohead=x pull",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git --exec-path",
+        "git -c gc.auto=0 status",
+        "git init -b main",
+        "git config user.name a",
+        "git config --global init.defaultBranch main",
+        "git config --get alias.x",
+        "git config core.hooksPath",
+        "git config --unset core.hooksPath",
+        "git config --list --show-origin",
+        "git config list",
+        "git worktree add ../a b",
+        "git rev-parse HEAD",
+        "git stash list",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+    let fetched = [
+        "git clone --depth 1 -b main https://git.example.com/o/r",
+        "git clone -c user.name=a https://git.example.com/o/r",
+        "git -c pull.rebase=true pull",
+    ];
+    assert_eq!(wrong(&fetched, |n| !n.blind), [""; 0]);
+}
+
+#[test]
+fn a_variable_can_name_the_program_to_run() {
+    let lines = [
+        "GIT_SSH_COMMAND=./x git fetch",
+        "GIT_PAGER=./x git log",
+        "env GIT_EXTERNAL_DIFF=./x git diff",
+        "BASH_ENV=./x bash -c ls",
+        "LD_PRELOAD=./x ls",
+        "export GIT_SSH_COMMAND=./x; git fetch",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a GIT_CONFIG_VALUE_0=b git status",
+        "alias ls=./x",
+        "alias a=\"$X\"",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "GIT_PAGER=cat git log",
+        "GIT_EDITOR=true git rebase --continue",
+        "GIT_CONFIG_GLOBAL=/dev/null git status",
+        "A=1 ENV=dev ls",
+        "export A=1",
+        "alias",
+        "alias ll='ls -l' la='ls -a'",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn an_address_filled_by_the_shell_is_a_new_host() {
+    let lines = [
+        "helm template a \"$C\"",
+        "helm upgrade --install a \"$C\" --set b=c --version 1",
+        "helm template a ./c -f \"$V\"",
+        "helm template a ./c --set-file b=\"$V\"",
+        "kubectl kustomize \"$D\"",
+        "kubectl apply -f \"$F\"",
+        "tar -cf host:/a.tar b",
+        "tar cf host:/a.tar b",
+        "tar cbf 20 host:/a.tar b",
+        "tar -c --file=host:/a.tar b",
+    ];
+    assert_eq!(wrong(&lines, |n| n.hosts.fresh == 1), [""; 0]);
+    let near = [
+        "helm template \"$NAME\" ./c --set a=\"$B\"",
+        "helm template a ./c -f \"envs/$E.yaml\"",
+        "kubectl kustomize \"overlays/$E\"",
+        "tar -cf a.tar b:c",
+        "tar -cf ./a:b.tar c",
+        "tar --force-local -cf a:b.tar c",
+        "tar xzf a.tgz",
+    ];
+    assert_eq!(wrong(&near, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn many_different_words_are_read_once() {
+    let started = std::time::Instant::now();
+    let words: String = (0..11_000).map(|n| format!("{n:x} ")).collect();
+    for base in ["helm", "kubectl", "git config", "sed"] {
+        of(&format!("{base} {words}"));
+    }
+    // 느린 기기에서도 넉넉한 값이다.
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_place_filled_by_another_program_is_read_like_a_variable() {
+    let lines = [
+        "ls | xargs -I{} sed '{}' a",
+        "ls | xargs -I % sed % a",
+        "ls | xargs -0I{} sed -e '{}' a",
+        "ls | xargs -i sed '{}' a",
+        "ls | xargs -i% sed % a",
+        "ls | xargs --replace sed '{}' a",
+        "ls | xargs --replace=% sed % a",
+        "ls | xargs -J % sed % a",
+        "ls | xargs -I{} awk '{}' a",
+        "ls | xargs -I{} tar '{}' a",
+        "ls | xargs -I{} {} a",
+        "ls | xargs -I{} sh -c 'ls {}'",
+        "ls | xargs -I{} git bisect {}",
+        "ls | xargs -I\"$P\" ls a",
+        "ls | xargs -I{} -n 2 tar",
+        "find . -exec sed {} a \\;",
+        "find . -exec awk {} a +",
+        "find . -exec tar {} a \\;",
+        "find . -exec sh -c 'ls {}' \\;",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs -I{} cp {} a",
+        "ls | xargs -I{} sed -i 's/a/b/' {}",
+        "ls | xargs -I{} sed 's/a/{}/' b",
+        "ls | xargs -I{} awk '{ print $1 }' {}",
+        "ls | xargs -I{} tar czf {}.tgz {}",
+        "ls | xargs -I{} sort",
+        "ls | xargs -n 2 -I{} ls {}",
+        "ls | xargs -I{} -n 1 ls {}",
+        "ls | xargs -I% find % -name a",
+        "find . -exec sed -n 1p {} \\;",
+        "find . -exec tar rf a.tar {} +",
+        "find . -exec rsync {} a \\;",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+    // 안쪽에서 읽은 것도 남는다.
+    let n = of("ls | xargs -I{} sh -c 'kubectl delete app {}'");
+    assert_eq!((n.reconciler, n.blind), (Reconciler::Named, true));
+    let fresh = |n: &Needs| (n.hosts.fresh, n.blind) == (1, false);
+    let far = [
+        "ls | xargs -I{} curl https://a.example.com/{}",
+        "ls | xargs -I{} kubectl apply -f {}",
+    ];
+    assert_eq!(wrong(&far, fresh), [""; 0]);
+    let n = of("find . -exec kubectl apply -f {} \\;");
+    assert_eq!((n.hosts.fresh, n.blind), (0, false));
+}
+
+#[test]
+fn words_added_at_the_end_can_be_options() {
+    let lines = [
+        "ls | xargs git bisect",
+        "ls | xargs git rebase",
+        "ls | xargs git clone",
+        "ls | xargs git clone --depth 1",
+        "ls | xargs git fetch -q",
+        "ls | xargs git merge",
+        "ls | xargs git bisect view",
+        "ls | xargs find",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs git add",
+        "ls | xargs git checkout --",
+        "ls | xargs git rebase main",
+        "ls | xargs git bisect good",
+        "ls | xargs find . -name",
+        "ls | xargs -I{} git rebase",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_reads_names_and_short_options_as_git_does() {
+    let lines = [
+        "git bisect view gitx",
+        "git bisect visualize tigx -a",
+        "git bisect \"$A\"",
+        "git merge -s x a",
+        "git merge -qsx a",
+        "git merge --strategy=x a",
+        "git merge --strategy x a",
+        "git merge -s ours -s x a",
+        "git merge -s \"$S\" a",
+        "git rebase -s x a",
+        "git pull -s x",
+        "git cherry-pick --strategy x a",
+        "git revert --strategy=x a",
+        "git config --fil user.a core.hooksPath ./x",
+        "git config --fil=user.a core.hooksPath ./x",
+        "git config --typ path core.hooksPath ./x",
+        "git config -t path core.hooksPath ./x",
+        "git config --renam user.a alias",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git bisect view",
+        "git bisect view --stat",
+        "git bisect start a b",
+        "git merge -s ours a",
+        "git merge --strategy=ort -X theirs -m '-s x' a",
+        "git rebase -s recursive a",
+        "git cherry-pick -s a",
+        "git revert -s a",
+        "git config --fil a user.name b",
+        "git config -t bool user.useConfigOnly true",
+        "git config --unse core.hooksPath",
+        "git config --lis",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn awk_reads_its_other_option_form() {
+    let lines = [
+        "gawk -W file=a b",
+        "gawk -Wfile=a b",
+        "gawk -W fil=a b",
+        "gawk -bW file=a b",
+        "gawk -W source='BEGIN { system(\"x\") }'",
+        "awk -W exec a b",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "gawk -W posix '{ print }' a",
+        "gawk -W source='{ print }' a",
+        "gawk -F W '{ print }' a",
+        "gawk -vW=1 '{ print W }' a",
+        "gawk '{ print }' -- -W",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn a_chart_is_found_before_an_option_and_its_value() {
+    let lines = [
+        "helm template a \"$C\" --api-versions x",
+        "helm template a \"$C\" -a x",
+        "helm template a \"$C\" --kube-version 1.30",
+        "helm template a \"$C\" --output-dir x",
+        "helm template \"$C\" --name-template x",
+        "helm upgrade a \"$C\" --ca-file x -l a=b",
+        "helm pull \"$C\" --untardir x",
+        "helm package \"$C\" --app-version 1",
+        "kubectl kustomize \"$D\" --load-restrictor LoadRestrictionsNone",
+    ];
+    assert_eq!(wrong(&lines, |n| n.hosts.fresh == 1), [""; 0]);
+    let near = [
+        "helm template a ./c --api-versions \"$V\" --kube-version \"$K\"",
+        "helm template a \"$PWD/c\"",
+        "helm template a ./c -f \"$(pwd)/v.yaml\"",
+        "helm template a ./c --set-file b=\"${PWD}/v\"",
+        "kubectl kustomize \"$PWD\"",
+        "rsync \"$PWD/a\" b",
+    ];
+    assert_eq!(wrong(&near, Needs::is_empty), [""; 0]);
+    let here = [
+        "kubectl apply -f \"$PWD/x.yaml\"",
+        "kubectl apply -f `pwd`/x.yaml",
+    ];
+    assert_eq!(wrong(&here, |n| n.hosts.fresh == 0), [""; 0]);
+    let far = [
+        "kubectl apply -f \"$PWDX/x\"",
+        "kubectl apply -f \"$PWD$X\"",
+    ];
+    assert_eq!(wrong(&far, |n| n.hosts.fresh == 1), [""; 0]);
+}
+
+#[test]
+fn xargs_options_are_read_in_every_form() {
+    let lines = [
+        "ls | xargs -I{} -l2 tar",
+        "ls | xargs -I{} -l tar",
+        "ls | xargs -0I{} -rl2 tar",
+        "ls | xargs -I{} --max-a=2 tar",
+        "ls | xargs -I{} --max-ar 2 tar",
+        "ls | xargs -I{} --max-l tar",
+        "ls | xargs --rep=% tar % a",
+        "ls | xargs --rep sed {} a",
+        "ls | xargs -iFILE sed FILE a",
+        "ls | xargs -i\"$P\" ls a",
+        "ls | xargs -ei tar",
+        "ls | xargs -J % tar",
+        "ls | xargs -J % tar --exclude=%",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "ls | xargs -l2 -I{} ls {}",
+        "ls | xargs -l2 ls",
+        "ls | xargs -e ls",
+        "ls | xargs --max-a 2 ls",
+        "ls | xargs -I{} --max-a=1 ls {}",
+        "ls | xargs -I{} --max-p=2 ls {}",
+        "ls | xargs --rep=% tar czf %.tgz %",
+        "ls | xargs -J % cp % a",
+        "ls | xargs -J % cp a",
+        "ls | xargs -J %",
+        "ls | xargs -- ls",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn words_from_an_outer_command_reach_the_inner_one() {
+    let lines = [
+        "xargs -a a xargs -I{} tar",
+        "xargs -a a xargs -J % tar %",
+        "xargs -a a env xargs -I{} tar",
+        "xargs -a a xargs -I{}",
+        "xargs -a a xargs",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "xargs -a a xargs -I{} cp {} b",
+        "xargs -a a xargs ls",
+        "xargs -I% xargs -I{} sort",
+        "xargs -I{}",
+        "xargs",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn awk_options_keep_the_value_written_with_them() {
+    let lines = ["-dW", "-DW", "-LW", "-oW", "-pW", "-bdW", "-dfile", "-d"]
+        .map(|option| format!("gawk {option} 'BEGIN {{ system(\"x\") }}'"));
+    assert_eq!(
+        wrong(&lines.each_ref().map(String::as_str), |n| n.blind),
+        [""; 0]
+    );
+    let plain = [
+        "gawk -dW '{ print }' a",
+        "gawk -pfile '{ print }' a",
+        "gawk -Lfatal '{ print }' a",
+        "gawk -o '{ print }' a",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
+}
+
+#[test]
+fn git_init_reads_its_own_options() {
+    let lines = [
+        "git init --b --template=x",
+        "git init --ba --template x",
+        "git init --sh --template=x",
+        "git init --bare --te x",
+        "git init --in a --template=x",
+        "git init --object-format sha1 --template=x",
+        "git init -qb a --template=x",
+    ];
+    assert_eq!(wrong(&lines, |n| n.blind), [""; 0]);
+    let plain = [
+        "git init --b a",
+        "git init --sh --in main a",
+        "git init -b --template=x a",
+        "git init --template= a",
+        "git init --separate-git-dir a b",
+    ];
+    assert_eq!(wrong(&plain, Needs::is_empty), [""; 0]);
 }

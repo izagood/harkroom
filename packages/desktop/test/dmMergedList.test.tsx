@@ -1,5 +1,5 @@
 /**
- * **DM 한 목록** — 정본 문서 `docs/desktop-rail.html` 2단계.
+ * **DM 한 목록** — 레일 개편 2단계.
  *
  * 사람과 에이전트가 한 목록에 최근순으로 섞인다. 대화 쪽 시안 11판부터 에이전트 줄에는 「에이전트」
  * 꼬리표가 붙고, 줄마다 마지막 글이 선다(그쪽은 `dmList.test.tsx`).
@@ -78,7 +78,7 @@ const 줄들 = () =>
 beforeEach(() => { useAppStore.getState().reset(); usePrefsStore.getState().setLocale('ko'); });
 afterEach(() => { cleanup(); usePrefsStore.getState().setLocale('system'); });
 
-describe('최근순 한 목록 (docs/desktop-rail.html 2단계)', () => {
+describe('최근순 한 목록 (레일 개편 2단계)', () => {
   it('사람과 에이전트가 한 목록에 최근순으로 섞인다 — 묶음이 없다', () => {
     fakeController();
     useAppStore.getState().set({
@@ -285,7 +285,7 @@ describe('상태는 아바타가 말한다 — B1 의 세 얼굴 (「나머지 �
   /**
    * **DM 줄은 다섯 번째 얼굴을 모른다 — 그리고 그것이 맞다.**
    *
-   * `docs/desktop-agent-cards.pdf` 2쪽이 카드에 **멈추는 중**(`stopRequestedAt` 은 있고
+   * 에이전트 카드 시안이 카드에 **멈추는 중**(`stopRequestedAt` 은 있고
    * `stopAckedAt` 이 없는 동안)을 더했다. 그 판정을 `FaceState` 유니온에 넣지 않은 이유가
    * `lib/faceState.ts` 의 `isStopping` 주석에 있다 — 두 필드는 `AgentConfig` 소속이고,
    * 이 줄이 손에 든 것은 스토어의 `AccountView` 라 **거기에 없다.** 이 줄이 그 값을 얻는

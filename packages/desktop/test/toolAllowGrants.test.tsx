@@ -121,6 +121,23 @@ describe('명령 허용 줄', () => {
     await waitFor(() => expect(c.putGrant).toHaveBeenCalledWith('agent-1', expect.objectContaining({ capability: 'tool.allow', scope: row.scope })));
   });
 
+  it('버튼 수가 달라도 줄마다 칸이 같다 — 칸 폭은 목록이 정하고 줄은 그대로 물려받는다', async () => {
+    setup([
+      tool(READ_RULE, { expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), grantedAt: new Date().toISOString() }),
+      tool('Bash(gh pr view -R izagood/harkroom:*)', { expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), grantedAt: new Date().toISOString() }),
+    ]);
+    render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);
+    const list = await screen.findByTestId('agent-tool-allows');
+    expect(list.className).toContain('sm:grid-cols-[');
+    const rows = [...list.children];
+    expect(rows.map((r) => within(r as HTMLElement).getAllByRole('button').length)).toEqual([2, 1]);
+    for (const r of rows) {
+      expect(r.className.split(/\s+/)).toEqual(expect.arrayContaining(['col-span-full', 'grid-cols-subgrid']));
+      expect(r.className).not.toContain('grid-cols-[');
+    }
+    expect(screen.getByText('카드로').className.split(/\s+/)).toEqual(expect.arrayContaining(['inline-block', 'whitespace-nowrap']));
+  });
+
   it('만료 없이 남은 위험 규칙 줄은 경고를 띄우고 [30일로] 를 준다(security 지적 2)', async () => {
     setup([tool(READ_RULE), tool(RISKY_RULE)]);
     render(<AgentGrantsSection agent={agent()} canGrant canRevoke />);

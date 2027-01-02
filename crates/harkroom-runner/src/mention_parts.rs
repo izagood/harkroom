@@ -184,6 +184,10 @@ pub fn attempt_pty_options(
         if let Some(ms) = facts.ready_min_ms {
             i.ready_min_ms = ms;
         }
+        // grok 의 준비 표시(토큰 수)는 화면 맨 위에 있다.
+        if crate::adapter::uses_grok_home(harness) {
+            i.ready_scan_bytes = crate::pty_turn::FULL_SCREEN_SCAN_BYTES;
+        }
         // 사람을 부를 수 있다(정본 `onAttention: callHuman`) — 준비 대기가 확인 창·선택 화면에서 실패로 접히지 않고 사람을 부른다.
         i.attention = true;
         // 주입이 먹혔는지 잰다(정본 `confirmDelivery`, 기본 `withinMs` 15초) — 증거는 `MarkerSink::confirm` 이 답한다.
@@ -426,6 +430,8 @@ struct Current {
     turn_pi_home: Option<PathBuf>,
     /// omp 턴의 스레드 자리(o2) — 빈 cwd·스레드 agentDir. omp 가 아니면 `None`.
     omp_thread: Option<crate::omp_home::OmpThreadDirs>,
+    /// 이 시도의 grok 홈(lane 이면 스레드 홈).
+    grok_home: Option<PathBuf>,
     /// 이 시도에 실을 추가 MCP(harkroom·avcs 밖, 정본 `readTurnMcp`) — codex 만 argv 로 싣는다. 그 밖의 하네스는 빈 표.
     extra_mcp: Vec<(String, crate::turn_files::McpServerEntry)>,
     /// 이 시도의 codex 프리셋이 avcs 를 싣는가 — 설정 파일을 따른다(`turn_files::codex_preset_avcs`).
@@ -493,6 +499,9 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub handles: HashMap<String, String>,
     pub state_dir: PathBuf,
     pub new_workspace_dir: String,
+    /// 러너가 만드는 작업 폴더의 뿌리 — 이 밖의 폴더(사람이 지정한 폴더)면 설정을 걷기 전에 사본을 남긴다.
+    /// 비어 있으면 남기지 않는다(시험용).
+    pub workspace_base_dir: PathBuf,
     pub system: SystemInputs,
     pub base: TurnCommandOptions<'a>,
     pub parent_env: BTreeMap<String, String>,
@@ -507,6 +516,9 @@ pub struct MentionParts<'a, P: PrepareIo, S: PtyTurnSink> {
     pub pi_home: Option<PathBuf>,
     /// pi 턴 직전 루트 다시 쓰기(p2, 정본 `readTurnMcp`). 없으면 하지 않는다(시험용).
     pub pi: Option<crate::pi_prep::PiPrep>,
+    /// grok 러너 홈 자리 — 계정 없는 홈. 시도의 계정 홈은 [`Self::grok_attempt`] 에 둔다.
+    pub grok: Option<crate::grok_home::GrokPrep>,
+    grok_attempt: Option<crate::grok_home::GrokPrep>,
     /// omp 턴 직전 루트 다시 쓰기·스레드 자리(o2, 정본 `mentionTurn.ts` 1655~1676). 없으면 omp 턴은 준비에서 안 뜬다.
     pub omp: Option<crate::omp_prep::OmpPrep>,
     /// codex 턴 준비(c1 로그인 링크·남은 규칙 지우기, c2 승인 명령 규칙·hook). 없으면 하지 않는다(시험용).
@@ -744,6 +756,37 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
         Ok(())
     }
 
+    /// 이 시도의 grok 홈 자리 — 풀 계정을 받았으면 그 계정 홈, 아니면 러너 홈. 못 맞추면 띄우지 않는다(다른 로그인으로 대신
+    /// 돌지 않는다).
+    #[allow(clippy::result_large_err)]
+    fn bind_grok_attempt(&mut self, account: Option<&ClaudeAccount>) -> Result<(), AttemptError> {
+        if !crate::adapter::uses_grok_home(self.harness) {
+            return Ok(());
+        }
+        let base = self.grok.as_ref().ok_or_else(|| AttemptError {
+            message: PREPARE_FAILED.to_string(),
+            ..AttemptError::default()
+        })?;
+        base.check_version().map_err(|message| AttemptError {
+            message,
+            ..AttemptError::default()
+        })?;
+        let prep = match account.and_then(|a| Some((a.pool.as_deref()?, a))) {
+            Some((pool, a)) => base
+                .for_pool_account(pool, &a.name, &a.config_dir)
+                .map_err(|e| {
+                    eprintln!(
+                        "[mentionTurn] {}: grok 풀 계정 홈을 맞추지 못했다: {e}",
+                        self.key
+                    );
+                    pool_prep_failure(self.harness, &e)
+                })?,
+            None => base.clone(),
+        };
+        self.grok_attempt = Some(prep);
+        Ok(())
+    }
+
     /// 빈 준비 자리로 만든다(나머지 칸은 부르는 쪽이 채운다).
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
@@ -766,6 +809,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             handles: HashMap::new(),
             state_dir: PathBuf::new(),
             new_workspace_dir: String::new(),
+            workspace_base_dir: PathBuf::new(),
             system,
             base,
             parent_env: BTreeMap::new(),
@@ -777,6 +821,8 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
             opencode: None,
             pi_home: None,
             pi: None,
+            grok: None,
+            grok_attempt: None,
             omp: None,
             pty_opts,
             turn_timeout_ms: 0,
@@ -830,6 +876,7 @@ impl<'a, P: PrepareIo, S: PtyTurnSink> MentionParts<'a, P, S> {
                 opencode: self.opencode_home.as_deref(),
                 pi: c.pi_home(self.pi_home.as_deref()),
                 omp: self.omp_home.as_deref(),
+                grok: c.grok_home.as_deref(),
                 opencode_turn_config: None,
             },
             turn_id,
@@ -1256,16 +1303,18 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
         self.bind_codex_attempt(account)?;
         self.bind_opencode_attempt(account)?;
         self.bind_pi_attempt(account)?;
+        self.bind_grok_attempt(account)?;
         // 디스크가 가득 차서 실패했으면 그렇게 적는다 — 실패한 그때 상태 폴더 자리의 여유를 잰다(`disk_full`).
         let disk_dir = self.state_dir.clone();
-        let fail_with = move |storage_full: bool| AttemptError {
+        let fail_as = move |storage_full: bool, why: &str| AttemptError {
             message: crate::disk_full::prepare_failure(
                 crate::disk_full::free_bytes(&disk_dir),
                 storage_full,
             )
-            .unwrap_or_else(|| PREPARE_FAILED.to_string()),
+            .unwrap_or_else(|| why.to_string()),
             ..AttemptError::default()
         };
+        let fail_with = |storage_full: bool| fail_as(storage_full, PREPARE_FAILED);
         let fail = || fail_with(false);
         let mut new_id = crate::link::random_uuid;
         let mut record = self.store.get(&self.key);
@@ -1400,7 +1449,21 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                     builtins: None,
                 },
             );
-            crate::skills_sync::scrub_workspace_settings(ws);
+            // 사본을 못 남기면 띄우지 않는다 — 사람의 설정을 되돌릴 길 없이 지우지 않는다(터미널과 같다).
+            crate::workspace::keep_outside_settings(
+                &self.workspace_base_dir,
+                &self.me_id,
+                &self.key,
+                ws,
+            )
+            .map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail_as(e.storage_full(), e.notice())
+            })?;
+            crate::skills_sync::scrub_workspace_settings(ws).map_err(|e| {
+                eprintln!("[mentionTurn] {}: {e} — 띄우지 않는다", self.key);
+                fail_as(e.storage_full(), e.notice())
+            })?;
         }
         // codex 턴 직전 준비(c1, 정본 `syncCodexAuth` → `sweepCodexRules`) — 로그인 링크는 실패해도 가고, 규칙 지우기 실패는 띄우지 않는다.
         if self.harness == crate::adapter::AgentHarness::Codex
@@ -1577,6 +1640,19 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             omp_thread_ready: omp_thread.is_some(),
             sandbox_missing: crate::lane_sandbox::lane_sandbox_missing(self.harness),
         });
+        // API 키 턴은 키를 받기 전 판정(`workspace_protected`)이 같은 것을 본다. 여기서는 사람이 읽을 까닭을 남기고 접는다.
+        if self.grok_attempt.as_ref().is_some_and(|g| {
+            !g.lane
+                && crate::grok_home::has_project_config(
+                    Path::new(&prepared.session.rec.workspace_dir),
+                    &g.user_home,
+                )
+        }) {
+            return Err(AttemptError {
+                message: crate::grok_home::PROJECT_CONFIG_NOTICE.to_string(),
+                ..AttemptError::default()
+            });
+        }
         self.prompt_file = Some(file.clone());
         self.cur = Some(Current {
             account: acc,
@@ -1589,6 +1665,7 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             harness_notice,
             turn_pi_home,
             omp_thread,
+            grok_home: self.grok_attempt.as_ref().map(|g| g.turn_home(&self.key)),
             extra_mcp: self.turn_extra_mcp(),
             preset_avcs: self.turn_preset_avcs(),
             channel_id: target.channel_id.clone(),
@@ -1715,6 +1792,20 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
             self.argv.model.as_deref().or(self.base.model),
         )
         .map_err(|code| crate::pty_turn::PtyTurnError::Spawn(std::io::Error::other(code)))?;
+        let grok_lane_model = match (self.grok_attempt.as_ref(), c.grok_home.as_deref()) {
+            (Some(g), Some(home)) => grok_turn_home(
+                g,
+                home,
+                Path::new(&c.prepared.session.rec.workspace_dir),
+                &args.lane_env,
+                self.argv.model.as_deref().or(self.base.model),
+            )
+            .map_err(|e| {
+                eprintln!("[mentionTurn] {}: grok 홈 — {e}", self.key);
+                crate::pty_turn::PtyTurnError::Spawn(std::io::Error::other("lane_setup"))
+            })?,
+            _ => None,
+        };
         let mut cmd = attempt_cmd(
             &self.base,
             &self.system,
@@ -1725,11 +1816,16 @@ impl<P: PrepareIo, S: PtyTurnSink> AttemptParts for MentionParts<'_, P, S> {
                 opencode: self.opencode_home.as_deref(),
                 pi: c.pi_home(self.pi_home.as_deref()),
                 omp: self.omp_home.as_deref(),
+                grok: c.grok_home.as_deref(),
                 opencode_turn_config: args.opencode_turn_config,
             },
             args.turn_id,
         );
-        if let Some(m) = pi_lane_model.as_deref().or(omp_lane_model.as_deref()) {
+        if let Some(m) = pi_lane_model
+            .as_deref()
+            .or(omp_lane_model.as_deref())
+            .or(grok_lane_model)
+        {
             cmd.model = Some(m);
         }
         cmd.gate_file = markers.gate.as_deref();
@@ -2208,6 +2304,30 @@ pub(crate) fn omp_lane_turn_model(
     Ok(m.run_model(true, harness, model))
 }
 
+/// grok 홈을 이 턴에 맞춘다. lane 턴이면 모델 항목까지 적고 하네스에 줄 항목 이름을 돌려준다.
+fn grok_turn_home(
+    g: &crate::grok_home::GrokPrep,
+    home: &Path,
+    workspace: &Path,
+    lane_env: &crate::turn_launch_io::LaneEnv,
+    model: Option<&str>,
+) -> Result<Option<&'static str>, String> {
+    use crate::grok_home::{GROK_LANE_BASE_URL_ENV, GROK_LANE_MODEL, GrokLane, grok_model_ok};
+    if g.lane != !lane_env.is_empty() {
+        return Err("lane_unset".into());
+    }
+    if !g.lane {
+        return g.ensure(home, workspace, None).map(|()| None);
+    }
+    let base_url = lane_env
+        .get(GROK_LANE_BASE_URL_ENV)
+        .filter(|u| crate::pi_lane::lane_base_url_ok(u))
+        .ok_or("lane_unset")?;
+    let model = model.filter(|m| grok_model_ok(m)).ok_or("bad_model")?;
+    g.ensure(home, workspace, Some(&GrokLane { base_url, model }))
+        .map(|()| Some(GROK_LANE_MODEL))
+}
+
 /// 시도 하나의 명령 옵션(`spawn`·`command_for` 가 같이 쓴다) — 지시문 입력 칸(argv) → 시도 칸 → 계정 폴더 → codex 격리 홈.
 /// codex 홈을 여기서 싣지 않으면 codex 턴은 조립에서 `codexHome` 이 비어 뜨지 않는다(실물 턴에서 잡힘, #2142).
 /// 시도 명령에 싣는 하네스 홈들.
@@ -2216,6 +2336,7 @@ struct AttemptHomes<'s> {
     opencode: Option<&'s Path>,
     pi: Option<&'s Path>,
     omp: Option<&'s Path>,
+    grok: Option<&'s Path>,
     /// 계획이 지은 opencode 턴 설정(다리 열쇠 자리, `OPENCODE_CONFIG`) — `spawn` 만 안다. 빠지면 열쇠 opencode 턴은 조립에서 안 뜬다.
     opencode_turn_config: Option<&'s Path>,
 }
@@ -2239,6 +2360,7 @@ fn attempt_cmd<'s>(
     cmd.codex_home = homes.codex;
     cmd.opencode_home = homes.opencode;
     cmd.pi_home = homes.pi;
+    cmd.grok_home = homes.grok;
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;

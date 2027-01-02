@@ -28,7 +28,7 @@ use crate::turn_command::{TurnCommandOptions, build_turn_command};
 use crate::turn_preset::{TurnMode, chrome_turn_for, preassigns_session_id};
 use crate::turn_registry::SharedControl;
 
-/// 뷰어가 없을 때 회수까지의 유예(스펙 §5-2 결정 5).
+/// 뷰어가 없을 때 회수까지의 유예.
 pub const ORPHAN_GRACE: Duration = Duration::from_secs(60);
 /// SIGTERM 뒤 SIGKILL 까지.
 pub const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -238,7 +238,7 @@ fn extra_mcp_for(
     })
 }
 
-/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다(스파이크 §2). 판정할 길이 없는 하네스는
+/// 사람이 대화했는가 — 세션 파일이 생겼으면 다음 턴은 resume 으로 조립된다. 판정할 길이 없는 하네스는
 /// 「안 생김」으로 둔다: 같은 id 로 첫 턴을 다시 시도하는 쪽이다.
 fn session_materialized(
     harness: AgentHarness,
@@ -263,15 +263,15 @@ pub fn terminal_harness(def: AgentHarness, pick: Option<AgentHarness>) -> (Agent
 }
 
 /// 띄우기 직전의 작업 폴더 준비 — 폴더의 Claude Code 설정을 걷고(멘션 턴과 같다) 관문(신뢰·bypass)을 적는다.
-/// 이미 도는 턴에 붙을 때는 부르지 않는다.
+/// 이미 도는 턴에 붙을 때는 부르지 않는다. `Err` 면 띄우지 않는다.
 fn prepare_workspace(
     harness: AgentHarness,
     workspace_dir: &str,
     claude_dir: Option<&Path>,
     codex_home: Option<&Path>,
     home: &Path,
-) {
-    crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir));
+) -> Result<(), crate::skills_sync::SettingsInTheWay> {
+    crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir))?;
     crate::workspace_trust::prepare_harness_gates(
         harness,
         workspace_dir,
@@ -279,6 +279,7 @@ fn prepare_workspace(
         codex_home,
         home,
     );
+    Ok(())
 }
 
 impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
@@ -297,6 +298,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         }
         let c = &self.cfg;
         let key = crate::mention_ledger::thread_key(&req.channel_id, Some(&req.thread_root_id));
+        // 터미널이 사는 동안 청소기가 이 스레드의 폴더를 지우지 않는다.
+        let hold = crate::cleanup_report::hold_open(&key);
 
         // 정의는 매번 새로 읽는다(하네스·모델이 UI 에서 바뀐다).
         let def = self
@@ -359,6 +362,12 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 }
             }
         };
+        // 세션 기록의 폴더를 그대로 쓰는 길은 위의 폴더 짓기를 지나지 않는다 — 쓴 때를 여기서 적는다.
+        crate::clone_cleanup::note_use(&c.workspace_base_dir, Path::new(&rec.workspace_dir))
+            .map_err(|e| {
+                eprintln!("[interactive] {e}");
+                "작업 폴더를 준비하지 못했다".to_string()
+            })?;
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
@@ -485,6 +494,33 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             }
             None => c.pi.as_ref().map(|x| x.home.clone()),
         };
+        let grok_home = if crate::adapter::uses_grok_home(harness) {
+            let base = c
+                .grok
+                .as_ref()
+                .ok_or_else(|| "grok 홈이 없다".to_string())?;
+            base.check_version()?;
+            let g = match account.as_ref().and_then(|a| Some((a.pool.clone()?, a))) {
+                Some((pool, a)) => base
+                    .for_pool_account(&pool, &a.name, &a.config_dir)
+                    .map_err(|e| e.to_string())?,
+                None => base.clone(),
+            };
+            if g.lane {
+                return Err("grok API 키 연결은 터미널로 열 수 없다".to_string());
+            }
+            g.ensure(&g.home, Path::new(&rec.workspace_dir), None)
+                .map_err(|e| {
+                    if e == crate::grok_home::PROJECT_CONFIG_CODE {
+                        crate::grok_home::PROJECT_CONFIG_NOTICE.to_string()
+                    } else {
+                        "grok 홈을 맞추지 못했다".to_string()
+                    }
+                })?;
+            Some(g.home)
+        } else {
+            None
+        };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
         let plan = {
@@ -499,6 +535,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             o.codex_home = codex_home.as_deref();
             o.opencode_home = opencode_home.as_deref();
             o.pi_home = pi_home.as_deref();
+            o.grok_home = grok_home.as_deref();
             o.extra_mcp_servers = &extra_mcp;
             // 오퍼레이터가 이 기기에서 avcs 를 뺐으면(PATH 에 없음) 프리셋도 싣지 않는다.
             o.preset_avcs = harness != AgentHarness::Codex
@@ -603,9 +640,21 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
             &c.me_id,
             &key,
             Path::new(&rec.workspace_dir),
-        );
-        if let Err(e) = kept {
-            eprintln!("[interactive] {e}");
+        )
+        .map_err(|e| (e.to_string(), e.notice()));
+        // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것은 아래에서 지운다.
+        let ready = kept.and_then(|()| {
+            prepare_workspace(
+                harness,
+                &rec.workspace_dir,
+                claude_dir.as_deref(),
+                codex_home.as_deref(),
+                &c.home,
+            )
+            .map_err(|e| (e.to_string(), e.notice()))
+        });
+        if let Err((why, notice)) = ready {
+            eprintln!("[interactive] {why}");
             self.finish(
                 control,
                 &key,
@@ -616,16 +665,8 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 &session,
             );
             self.interactive.remove(roster_id);
-            return Err("작업 폴더 설정의 사본을 남기지 못해 띄우지 않는다".to_string());
+            return Err(notice.to_string());
         }
-        // codex 대화형은 규칙 파일을 쓰지 않는다 — 남은 것을 지운다.
-        prepare_workspace(
-            harness,
-            &rec.workspace_dir,
-            claude_dir.as_deref(),
-            codex_home.as_deref(),
-            &c.home,
-        );
         if harness == AgentHarness::Codex
             && let Some(h) = codex_home.as_deref()
             && crate::codex_rules::sweep_codex_rules(h).is_err()
@@ -663,6 +704,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         let spawned = std::thread::Builder::new()
             .name("interactive-turn".into())
             .spawn(move || {
+                let _hold = hold;
                 let mut sink = Sink {
                     session: Arc::clone(&spawn_session),
                     live: Arc::clone(&live),
@@ -987,12 +1029,54 @@ mod roster_tests {
             Some(&account),
             None,
             &d,
-        );
+        )
+        .unwrap();
         assert!(!ws.join(".claude/settings.json").exists());
         assert!(!ws.join(".claude/settings.local.json").exists());
         assert!(ws.join(".claude/skills").exists(), "스킬은 남긴다");
         assert!(account.join("settings.json").exists(), "계정 설정은 남긴다");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 설정 자리의 폴더를 못 옮기거나 파일을 못 지우면 터미널도 띄우지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_cannot_be_cleared_stop_the_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        for folder in [true, false] {
+            let d =
+                std::env::temp_dir().join(format!("hk-int-stuck-{folder}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let dot = d.join("ws/.claude");
+            let at = dot.join("settings.json");
+            if folder {
+                std::fs::create_dir_all(&at).unwrap();
+            } else {
+                std::fs::create_dir_all(&dot).unwrap();
+                std::fs::write(&at, "{}").unwrap();
+            }
+            let mode =
+                |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+            let run = || {
+                prepare_workspace(
+                    AgentHarness::ClaudeCode,
+                    &d.join("ws").to_string_lossy(),
+                    Some(&d),
+                    None,
+                    &d,
+                )
+            };
+            mode(0o555);
+            let blocked = std::fs::write(dot.join("probe"), "").is_err();
+            let ran = run();
+            mode(0o755);
+            if blocked {
+                assert!(ran.is_err());
+                run().unwrap();
+                assert!(!at.exists());
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

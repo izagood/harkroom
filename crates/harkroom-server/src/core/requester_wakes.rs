@@ -8,7 +8,7 @@
 //! 여기서는 서버가 적어 둔 일(`auth_work_id`)로 가른다: 그 일의 담당이 이 에이전트이고 시킨 사람이 그 사람일 때만이다. 일이 비었거나
 //! 찾을 수 없으면 남긴다.
 //!
-//! - 닫는 것: 사용 한도 대기, 목적 다시 알림, PR 감시(머지 큐 감시도), 그리고 이 셋이 이미 울렸지만 아직 턴이 안 뜬 깨움.
+//! - 닫는 것: 사용 한도 대기, 꺼진 기기를 기다리는 부름, 목적 다시 알림, PR 감시(머지 큐 감시도), 그리고 이 셋이 이미 울렸지만 아직 턴이 안 뜬 깨움.
 //! - 닫지 않는 것: 스위치 시험의 결과 알림(미리 걸려 있지 않다), 자동화·예약 글·계획 자동 진행(사람이 따로 켠 것이다).
 //! - 줄이나 구독에 시킨 사람이 계산돼 있고 그 사람과 다르면 일이 맞아도 남긴다. 한도 대기는 비어 있어도 남긴다.
 //! - 범위([`Scope`]): 멈춘 에이전트는 그 스레드 전부, 넘겨받은 담당은 이번에 닫힌 위임의 일뿐이다.
@@ -92,6 +92,15 @@ pub const WAITS_SQL: &str = concat!(
       returning m.meta->'wake'->'reportTo', m.id::text"
 );
 
+/// 꺼진 기기를 기다리는 부름을 끝낸다. 돌려주는 것은 [`WAITS_SQL`] 과 같다.
+pub const DEVICE_WAITS_SQL: &str = concat!(
+    "update device_wait d set ended_at = now(), ended_how = 'stopped' from auth_work k \
+      where k.id = d.auth_work_id and d.agent_id = $1::uuid and d.thread_root_id = $2::uuid \
+        and d.fired_at is null and d.ended_at is null and ",
+    theirs!(),
+    " returning null::jsonb, d.line_id::text"
+);
+
 /// 그 사람의 몫이 있는 열린 감시의 구독을 잠근다. 몫을 읽고 지우는 것은 뒤 문장들이다 — 잠금을 기다리는 사이 다른 사람이 건 몫을 봐야 한다.
 pub const LOCK_WATCHES_SQL: &str = concat!(
     "select s.watch_id::text from pr_watch_subscriber s \
@@ -134,7 +143,7 @@ pub const FIRED_SQL: &str = concat!(
     "update wake w set state = 'canceled', closed_at = now() from message m, auth_work k \
       where m.id = w.message_id and k.id = w.auth_work_id \
         and w.account_id = $1::uuid and coalesce(m.thread_root_id, m.id) = $2::uuid \
-        and w.origin in ('quota_wait', 'objective_loop', 'pr_watch', 'pr_watch_lead') \
+        and w.origin in ('quota_wait', 'objective_loop', 'pr_watch', 'pr_watch_lead', 'device_wait') \
         and w.state in ('pending', 'delivered') \
         and w.inbox_id is null and (w.claimed_until is null or w.claimed_until <= now()) and ",
     theirs!(),
@@ -177,13 +186,24 @@ fn log_err(what: &str, e: &sqlx::Error) {
 
 async fn waits(write: &PgPool, s: Scope<'_>) -> Result<usize, sqlx::Error> {
     let mut tx = write.begin().await?;
-    let rows: Vec<(Option<Value>, String)> = sqlx::query_as(WAITS_SQL)
+    let mut rows: Vec<(Option<Value>, String)> = sqlx::query_as(WAITS_SQL)
         .bind(s.agent)
         .bind(s.thread)
         .bind(s.who)
         .bind(s.delegation)
         .fetch_all(&mut *tx)
         .await?;
+    if super::device_wait::ready() {
+        rows.extend(
+            sqlx::query_as::<_, (Option<Value>, String)>(DEVICE_WAITS_SQL)
+                .bind(s.agent)
+                .bind(s.thread)
+                .bind(s.who)
+                .bind(s.delegation)
+                .fetch_all(&mut *tx)
+                .await?,
+        );
+    }
     let n = rows.len();
     let mut out = Preempted::default();
     super::turn_settle::closed_wakes(&mut tx, rows, &mut out).await?;
