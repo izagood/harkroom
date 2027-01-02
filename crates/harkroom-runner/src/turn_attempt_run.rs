@@ -468,6 +468,7 @@ impl<L: RunnerLink, N: LeaseNotice, P: AttemptParts> PtyTurnAttempt<'_, L, N, P>
                 shell: String::new(),
             },
             workspace: None,
+            boxed: false,
         });
         let cause = prep.cause.clone();
         let spawn_turn_id = turn_id.to_string();

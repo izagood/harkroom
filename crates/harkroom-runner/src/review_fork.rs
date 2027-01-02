@@ -250,7 +250,7 @@ pub fn review_fork_args(
     .collect();
     out.extend(kept);
     // 원 턴의 `--settings` 는 hook 째 버렸다 — 플러그인 끄기만 다시 싣는다.
-    out.extend(plan_plugin_off_args());
+    out.extend(plan_plugin_off_args(turn_args));
     out.extend([
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),
