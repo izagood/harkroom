@@ -2,7 +2,7 @@
 //! 때만 판정하고, 아니면 `{"state":"off"}` 다. 옛 길([`super::command_match`])은 그대로 둔다.
 //!
 //! 순서는 **찾기 → 판정 → 쓰기**다.
-//! - 찾기: 7일 허가(위치에 묶인 것과 묶이지 않은 것), 위임장의 도구 줄, 정확한 명령 승인. 위임장의 명령 줄은 읽지 않는다 — 명령 승인의
+//! - 찾기: 7일 허가(위치에 묶인 것과 묶이지 않은 것), 위임장의 도구 줄, 정확한 명령 승인(청한 위치가 적혀 있으면 그 위치에서만). 위임장의 명령 줄은 읽지 않는다 — 명령 승인의
 //!   사본이라 둘 다 보면 1회 승인이 두 번 열린다.
 //! - 판정: [`super::judge`]. 보는 순서도 거기서 정한다.
 //! - 쓰기: 명령 승인으로 열 때만 그 줄 하나를 쓰고 감사를 적는다. 그사이 쓸 수 없게 됐으면 그 줄을 빼고 다시 판정한다. 닫히면 아무것도
@@ -18,8 +18,8 @@
 //! 오류와 모르는 답에 부르는 쪽은 열지 않는다.
 use super::approval_line::{self, Noted, compare_noted, raw_line};
 use super::command_match::{
-    Ask, FORBIDDEN, Found, MATCH_AUDIT, MatchBody, bound_cwd, canonical_digests, db_now,
-    files_match, parse_body, sha256_hex, term_of,
+    Ask, FORBIDDEN, Found, MATCH_AUDIT, MatchBody, asked_here, bound_cwd, canonical_digests,
+    db_now, files_match, parse_body, sha256_hex, term_of,
 };
 use super::grant_place::{self, Place};
 use super::grant_reads::{Line, TurnTools, ok_no_store, through_operator, turn_tools};
@@ -286,6 +286,10 @@ async fn run(
     let p = parts(&line, x.os);
     let tools = turn_tools(&st.read, me, operator, &channel, cause.as_deref(), true).await?;
     let mut hits = rule_hits(&tools, &p);
+    // 위임장 줄도 청한 위치가 적혀 있으면 그 위치에서만 쓴다.
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    let away = grant_place::asked_elsewhere(&st.read, &ids, place).await?;
+    hits.retain(|h| !away.contains(&h.id));
     if tools.person == Some(true) {
         let spots = [
             Some((line.as_str(), Covers::Line)),
@@ -333,7 +337,9 @@ async fn run(
     };
     let mut tx = write.begin().await?;
     if measured {
-        hits.extend(ask.find(&mut tx, turn).await?.iter().map(command_hit));
+        let found = ask.find(&mut tx, turn).await?;
+        let found = asked_here(&st.read, found, place).await?;
+        hits.extend(found.iter().map(command_hit));
     }
     let lease = Lease {
         agent: me,

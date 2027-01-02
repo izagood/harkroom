@@ -5,6 +5,10 @@ use axum::extract::{Request, State};
 use base64::Engine;
 use harkroom_server::auth::{Account, Auth, Operator, RequireAccount, Via};
 use harkroom_server::core::command_judge::{JudgeState, judge_route};
+use harkroom_server::core::command_match::{MatchState, match_route};
+use harkroom_server::core::mcp::permission_request::accept;
+use harkroom_server::core::msg_post::PostState;
+use harkroom_server::core::permission_command::{Digest, Header};
 use harkroom_server::core::{approval_line, grant_place, switches, tool_work_judge};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -229,6 +233,118 @@ impl Env {
             .unwrap()
     }
 
+    fn me(&self) -> Account {
+        Account {
+            id: self.agent.clone(),
+            handle: "cj_agent".into(),
+            display_name: "a".into(),
+            kind: "agent".into(),
+            is_admin: false,
+            role: "member".into(),
+            status: "online".into(),
+            status_text: None,
+            avatar_attachment_id: None,
+        }
+    }
+
+    fn who(&self) -> (Account, Auth) {
+        let me = self.me();
+        let auth = Auth {
+            account: Some(me.clone()),
+            operator: Some(Operator {
+                id: self.op.clone(),
+                owner_account_id: self.owner.clone(),
+                name: "cj-op".into(),
+            }),
+            credential_hash: None,
+            via: Some(Via::Operator),
+        };
+        (me, auth)
+    }
+
+    /// 이 턴의 위임장.
+    async fn mandate(&self, t: &Turn) -> String {
+        let id = one(
+            &self.pool,
+            "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
+             values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
+            &[&self.owner, &self.root, &self.ch],
+        )
+        .await;
+        one(
+            &self.pool,
+            "update secret_turn_lease set mandate_id = $2::uuid where id = $1::uuid returning id::text",
+            &[&t.lease, &id],
+        )
+        .await;
+        id
+    }
+
+    /// 승인 `grant` 의 요청에 청한 위치를 적는다.
+    async fn asked_at(&self, grant: &str, path: &str) {
+        sqlx::query(
+            "update permission_request set repo = 'acme/app', repo_path = $2 \
+             where id = (select request_id from command_grant where id = $1::uuid)",
+        )
+        .bind(grant)
+        .bind(path)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    /// 옛 입구(`match`)가 여는가.
+    async fn old_match(&self, t: &Turn, command: &str, files: &Value, at: Option<&str>) -> bool {
+        let b = json!({ "leaseId": t.lease, "token": t.token, "command": command, "cwd": "/w", "files": files });
+        let mut r = Request::builder()
+            .method("POST")
+            .header("content-type", "application/json");
+        if let Some(p) = at {
+            r = r.header(grant_place::PLACE_HEADER, place(p));
+        }
+        let (me, auth) = self.who();
+        let st = Arc::new(MatchState {
+            read: self.pool.clone(),
+            write: self.write.clone(),
+        });
+        let req = r.body(Body::from(b.to_string())).unwrap();
+        let r = match_route(State(st), RequireAccount(me, auth), req).await;
+        let v: Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
+        v["allow"].as_bool().unwrap()
+    }
+
+    /// 에이전트가 명령 카드를 청한다.
+    async fn request(&self, t: &Turn, command: &str, files: &Value, at: Option<&str>) -> Value {
+        let st = PostState {
+            read: self.pool.clone(),
+            write: self.pool.clone(),
+            implicit_ok: true,
+        };
+        let args = json!({ "kind": "command", "command": command, "reason": "r", "channelId": self.ch,
+            "threadRootId": self.root });
+        let files = files.as_array().unwrap().iter().map(|f| Digest {
+            path: f["path"].as_str().unwrap().into(),
+            sha256: f["sha256"].as_str().unwrap().into(),
+            size: 1,
+            preview: None,
+        });
+        let at = at.map(|p| grant_place::Place::new("acme/app", p).unwrap());
+        let r = accept(
+            &self.pool,
+            Some(&st),
+            &self.me(),
+            &args,
+            (Some(&t.cause), None, Some(&self.op)),
+            &Header::Digests(files.collect()),
+            at.as_ref(),
+        )
+        .await
+        .expect("answered");
+        let v: Value = serde_json::from_str(&r).unwrap();
+        serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
     /// `more` 는 본문에 더하는 칸, `at` 은 위치.
     async fn raw(
         &self,
@@ -247,27 +363,7 @@ impl Env {
         if let Some(p) = at {
             r = r.header(grant_place::PLACE_HEADER, place(p));
         }
-        let me = Account {
-            id: self.agent.clone(),
-            handle: "cj_agent".into(),
-            display_name: "a".into(),
-            kind: "agent".into(),
-            is_admin: false,
-            role: "member".into(),
-            status: "online".into(),
-            status_text: None,
-            avatar_attachment_id: None,
-        };
-        let auth = Auth {
-            account: Some(me.clone()),
-            operator: Some(Operator {
-                id: self.op.clone(),
-                owner_account_id: self.owner.clone(),
-                name: "cj-op".into(),
-            }),
-            credential_hash: None,
-            via: Some(Via::Operator),
-        };
+        let (me, auth) = self.who();
         let st = Arc::new(JudgeState {
             read: self.pool.clone(),
             write: Some(self.write.clone()),
@@ -474,19 +570,7 @@ async fn mandate_lines_are_split_by_their_limits() {
     let Some(e) = bare().await else { return };
     e.confirm().await;
     let t = e.turn(true).await;
-    let mandate = one(
-        &e.pool,
-        "insert into mandate(owner_account_id, delegator_account_id, root_message_id, channel_id, thread_root_id) \
-         values ($1::uuid, $1::uuid, $2::uuid, $3::uuid, $2::uuid) returning id::text",
-        &[&e.owner, &e.root, &e.ch],
-    )
-    .await;
-    one(
-        &e.pool,
-        "update secret_turn_lease set mandate_id = $2::uuid where id = $1::uuid returning id::text",
-        &[&t.lease, &mandate],
-    )
-    .await;
+    let mandate = e.mandate(&t).await;
     let (later, past) = ("2999-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z");
     for (limits, want) in [
         (json!({ "until": later }), Some("mandate")),
@@ -518,5 +602,157 @@ async fn mandate_lines_are_split_by_their_limits() {
             &[&id],
         )
         .await;
+    }
+}
+
+/// 1회와 이번 실행은 청한 위치에서만 열리고, 다른 위치에서는 쓰이지도 않는다.
+#[tokio::test]
+async fn short_approvals_open_only_where_they_were_asked() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let line = "bash x.sh";
+    let ask = |p| e.ask(&t, line, json!({}), p);
+    for term in ["once", "turn"] {
+        let g = e.given(line, term, &t, &json!([])).await;
+        e.asked_at(&g, "web").await;
+        for other in [Some("api"), Some("."), None] {
+            assert_eq!(why(&ask(other).await), "no_approval", "{term} {other:?}");
+        }
+        assert_eq!(e.uses(&g).await, 0, "{term}");
+        assert_eq!(ask(Some("web")).await, open(term, &g));
+        e.clear().await;
+        // 위치를 적지 못한 승인은 그대로다.
+        let g = e.given(line, term, &t, &json!([])).await;
+        assert_eq!(ask(Some("api")).await, open(term, &g));
+        e.clear().await;
+    }
+    // 여기서 청한 것이 있으면 다른 위치의 것을 건너뛰고 그것을 쓴다.
+    let far = e.given(line, "once", &t, &json!([])).await;
+    e.asked_at(&far, "web").await;
+    let near = e.given(line, "once", &t, &json!([])).await;
+    e.asked_at(&near, "api").await;
+    assert_eq!(ask(Some("api")).await, open("once", &near));
+    assert_eq!(e.uses(&far).await, 0);
+}
+
+/// 옛 입구도 켜져 있을 때만 위치를 본다.
+#[tokio::test]
+async fn the_old_entry_checks_the_folder_only_when_on() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let files = json!([{ "path": "/k/config", "sha256": sha('a') }]);
+    for v in ["on", "shadow", "off"] {
+        e.switch(v).await;
+        let g = e.given(KUBE, "once", &t, &files).await;
+        e.asked_at(&g, "web").await;
+        let open = e.old_match(&t, KUBE, &files, Some("api")).await;
+        assert_eq!(open, v != "on", "{v}");
+        assert_eq!(e.uses(&g).await, i32::from(open), "{v}");
+        if v == "on" {
+            assert!(e.old_match(&t, KUBE, &files, Some("web")).await);
+        }
+        e.clear().await;
+    }
+}
+
+/// 명령 카드는 7일을 둘 수 없는 줄이어도 청한 위치를 적고, 기다리는 카드도 위치별로 가른다.
+#[tokio::test]
+async fn a_command_card_remembers_where_it_was_asked() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let none = json!([]);
+    let line = "bash x.sh";
+    let web = e.request(&t, line, &none, Some("web")).await;
+    let id = web["requestId"].as_str().expect("card").to_owned();
+    let at = one(
+        &e.pool,
+        "select repo || ':' || repo_path from permission_request where id = $1::uuid",
+        &[&id],
+    )
+    .await;
+    assert_eq!(at, "acme/app:web");
+    let again = e.request(&t, line, &none, Some("web")).await;
+    assert_eq!(
+        (&again["requestId"], &again["pending"]),
+        (&json!(id), &json!(true))
+    );
+    let api = e.request(&t, line, &none, Some("api")).await;
+    assert!(
+        api["requestId"].is_string() && api["requestId"] != json!(id),
+        "{api}"
+    );
+}
+
+/// 「이미 허가됨」은 실행 직전의 판정이 열 것만 가리킨다.
+#[tokio::test]
+async fn already_granted_follows_the_verdict() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    let files = json!([{ "path": "/k/config", "sha256": sha('a') }]);
+    // 1회·이번 실행까지만 둘 수 있는 줄이다.
+    let line = "kubectl --kubeconfig /k/config --context c1 exec web -- git push origin x";
+    let already = async |v: &str, at: &str| {
+        e.switch(v).await;
+        let r = e.request(&t, line, &files, Some(at)).await;
+        sqlx::query(
+            "delete from permission_request where agent_id = $1::uuid and status = 'pending'",
+        )
+        .bind(&e.agent)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        assert!(
+            r["alreadyGranted"] == true || r["requestId"].is_string(),
+            "{r}"
+        );
+        r["alreadyGranted"] == true
+    };
+    e.given(line, "hour", &t, &files).await;
+    for v in ["on", "shadow", "off"] {
+        assert_eq!(already(v, "web").await, v != "on", "{v}");
+    }
+    let g = e.given(line, "once", &t, &files).await;
+    e.asked_at(&g, "web").await;
+    assert!(already("on", "web").await);
+    assert!(!already("on", "api").await);
+    assert!(already("off", "api").await);
+    assert_eq!(e.uses(&g).await, 0);
+}
+
+/// 위임장의 이번 턴 줄도 청한 위치에서만 열린다.
+#[tokio::test]
+async fn a_turn_line_opens_only_where_it_was_asked() {
+    let Some(e) = bare().await else { return };
+    e.confirm().await;
+    let t = e.turn(true).await;
+    let mandate = e.mandate(&t).await;
+    for (path, api) in [("web", false), ("", true)] {
+        let req = one(
+            &e.pool,
+            "insert into permission_request(agent_id, kind, target, reason, channel_id, thread_root_id, expires_at, status, repo, repo_path) \
+             values ($1::uuid, 'tool', 'Bash(make test)', 'r', $2::uuid, $3::uuid, now() + interval '1 hour', 'granted', \
+                     case when $4 <> '' then 'acme/app' end, nullif($4, '')) returning id::text",
+            &[&e.agent, &e.ch, &e.root, path],
+        )
+        .await;
+        let limits = json!({ "turnCause": t.cause, "until": "2999-01-01T00:00:00.000Z" });
+        let id = one(
+            &e.pool,
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via, request_id) \
+             values ($1::uuid, 'tool', 'Bash(make test)', $2::jsonb, $3::uuid, 'button', $4::uuid) returning id::text",
+            &[&mandate, &limits.to_string(), &e.owner, &req],
+        )
+        .await;
+        let ask = |p| e.ask(&t, "make test", json!({}), p);
+        assert_eq!(ask(Some("web")).await, open("turn", &id));
+        for p in [Some("api"), None] {
+            let v = ask(p).await;
+            assert_eq!(v["state"] == "open", api, "{path} {p:?}: {v}");
+        }
+        sqlx::query("delete from mandate_line where id = $1::uuid")
+            .bind(&id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
     }
 }

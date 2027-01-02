@@ -8,6 +8,7 @@
 //!   적힌 위치로 같은 판정을 다시 한다([`for_grant`]) — 재지 못한 것을 빈 값으로 저장하지 않는다.
 //! - 위치가 적힌 허가는 `account_grant` 한 곳에만 적는다. 위임장의 줄에는 위치 칸이 없다.
 //! - 위치가 적힌 줄은 턴에 싣는 규칙([`super::grant_key`] 의 읽기)에 들지 않는다. 명령을 실행하기 직전에 그 위치로 [`find`] 가 찾는다.
+//! - 명령 카드에는 7일을 둘 수 없는 줄이어도 잰 위치를 적는다. 위치에 묶지 못한 도구 카드도 같다. 그 카드로 준 1회·이번 실행은 같은 위치에서만 통한다([`asked_elsewhere`]).
 //! - 위치 없이 이미 준 것은 [`leftover`] 가 정한다: 앞부분 꼴은 싣지 않고, 정확 꼴은 원래 기한과 켠 날부터 7일 가운데 빠른 쪽까지다.
 use super::approval_line::{self, NoWeek};
 use super::readiness::Gate;
@@ -40,6 +41,11 @@ pub fn ready() -> bool {
 
 /// 읽기 풀이 드는 칸.
 const READ_PRIVILEGES: &[(&str, &str)] = &[
+    ("command_grant.id", "SELECT"),
+    ("command_grant.request_id", "SELECT"),
+    ("mandate_line.id", "SELECT"),
+    ("mandate_line.request_id", "SELECT"),
+    ("permission_request.id", "SELECT"),
     ("permission_request.repo", "SELECT"),
     ("permission_request.repo_path", "SELECT"),
     ("account_grant.id", "SELECT"),
@@ -540,6 +546,31 @@ pub async fn find(pool: &PgPool, a: Ask<'_>) -> sqlx::Result<Option<Found>> {
     }
     let row: Option<(String, i64)> = q.fetch_optional(pool).await?;
     Ok(row.map(|(id, expires_ms)| Found { id, expires_ms }))
+}
+
+/// 명령 승인과 위임장 줄 `$1` 가운데, 청한 요청에 적힌 위치가 `$2`(저장소)·`$3`(위치)이 아닌 것.
+const ASKED_ELSEWHERE_SQL: &str = "select g.id::text from ( \
+       select id, request_id from command_grant where id = any($1::uuid[]) \
+       union all select id, request_id from mandate_line where id = any($1::uuid[])) g join permission_request r on r.id = g.request_id \
+     where r.repo_path is not null \
+       and (r.repo is distinct from $2::text or r.repo_path is distinct from $3::text)";
+
+/// 명령 승인과 위임장 줄들 가운데 다른 위치에서 청한 것의 id. 위치가 적히지 않은 요청의 것은 들지 않고, 지금 위치를 모르면 위치가 적힌 것은 모두
+/// 든다. 요청의 위치는 카드를 세울 때 한 번만 적히므로 승인을 쓰기 전에 한 번 보면 된다. [`ready`] 일 때만 부른다.
+pub async fn asked_elsewhere(
+    read: &PgPool,
+    ids: &[&str],
+    place: Option<&Place>,
+) -> sqlx::Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(ASKED_ELSEWHERE_SQL)
+        .bind(ids)
+        .bind(place.map(Place::repo))
+        .bind(place.map(Place::path))
+        .fetch_all(read)
+        .await
 }
 
 // ───────────────────────── 위치 없이 이미 준 것 ─────────────────────────
