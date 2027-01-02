@@ -342,8 +342,7 @@ fn hook_command_clears_env_and_reloads_only_spec_values() {
     for bad in ["BRIDGE", "LANE_API_KEY", "TURN_GRANT", "RUNNER"] {
         assert!(!cmd.contains(bad), "{bad}");
     }
-    assert!(cmd.ends_with("hook pretool --codex || exit 2"));
-    assert!(cmd.contains(r#""/opt/harkroom/harkroom-operator" hook"#));
+    assert!(cmd.ends_with(r#"' sh "/opt/harkroom/harkroom-operator" || exit 2"#));
     // 정본 JSON.stringify(…, null, 2) 와 같은 꼴.
     let j = codex_hooks_json(BIN);
     assert!(j.ends_with("}\n"));
@@ -355,6 +354,81 @@ fn hook_command_clears_env_and_reloads_only_spec_values() {
     assert_eq!(p["matcher"], ".*");
     assert_eq!(p["hooks"][0]["timeout"], CODEX_PERMISSION_HOOK_TIMEOUT_SEC);
     assert_eq!(p["hooks"][0]["command"], codex_permission_hook_command(BIN));
+}
+
+/// `op` 을 오퍼레이터로 두고 hook 명령을 그 셸로 돌린다 — (종료 코드, stdout, stderr).
+#[cfg(unix)]
+fn run_hook_command(shell: &str, op: &str) -> (Option<i32>, String, String) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = tmpdir();
+    let bin = dir.0.join("op $x's");
+    fs::write(&bin, format!("#!/bin/sh\n{op}\n")).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    // 경로의 `$` 는 바깥 셸이 푼다 — 여기서는 같은 글자로 풀리게 둔다.
+    let mut child = Command::new(shell)
+        .args(["-c", &codex_hook_command(&bin.to_string_lossy())])
+        .env("x", "$x")
+        .env(CODEX_HOOK_SPEC_ENV, "spec")
+        .env("LANE_SECRET", "no")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 입력을 읽지 않고 끝나는 경우도 있다.
+    let _ = child.stdin.take().unwrap().write_all(b"ask");
+    let out = child.wait_with_output().unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_command_passes_answers_through() {
+    for shell in ["/bin/sh", "/bin/bash"] {
+        let run = |op| run_hook_command(shell, op);
+        // 허락은 아무 말 없이 0 이다. 입력과 판정 값은 그대로 가고 나머지 env 는 가지 않는다.
+        assert_eq!(run("exit 0"), (Some(0), "".into(), "".into()));
+        assert_eq!(
+            run(
+                r#"[ "$*" = "hook pretool --codex" ] && [ "$(cat)" = ask ] && printf '%s' "$HARKROOM_CODEX_HOOK$LANE_SECRET""#
+            ),
+            (Some(0), "spec".into(), "".into())
+        );
+        // 막기는 stdout 의 답과 stderr 의 까닭이 글자 그대로다.
+        assert_eq!(
+            run(r#"echo '{"a":1}'; printf '까닭 %%s \\n "$x"\n둘째 줄\n' >&2; exit 2"#),
+            (
+                Some(2),
+                "{\"a\":1}\n".into(),
+                "까닭 %s \\n \"$x\"\n둘째 줄\n".into()
+            )
+        );
+        assert_eq!(
+            run("echo no >&2; exit 1"),
+            (Some(2), "".into(), "no\n".into())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_command_blocks_with_a_line_when_there_is_no_answer() {
+    let line = format!("{CODEX_HOOK_NO_ANSWER}\n");
+    for shell in ["/bin/sh", "/bin/bash"] {
+        for op in ["exit 2", "exit 1", "echo >&2; exit 2"] {
+            assert_eq!(
+                run_hook_command(shell, op),
+                (Some(2), "".into(), line.clone()),
+                "{shell}: {op}"
+            );
+        }
+        // 강제로 끝나면 셸이 제 말을 덧붙일 수 있다.
+        let (code, _, err) = run_hook_command(shell, "kill -9 $$");
+        assert_eq!(code, Some(2));
+        assert!(err.ends_with(&line), "{shell}: {err}");
+    }
 }
 
 #[test]

@@ -139,11 +139,21 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).expect("문자열 직렬화")
 }
 
+/// 오퍼레이터가 까닭을 쓰지 않고 끝났을 때 hook 이 대신 내는 한 줄.
+pub const CODEX_HOOK_NO_ANSWER: &str =
+    "harkroom: the command check ended without an answer, so this was not run. Try again.";
+
 /// hook 명령. `env -i` 로 codex 본체의 env(다리 열쇠·API 키)를 넘기지 않고, 판정에 쓰는 셋만 이름으로 다시 싣는다 — codex 가
-/// hook 을 셸로 띄우므로 `"$이름"` 이 codex 의 env 값으로 풀린다. hook 이 어떤 길로 죽어도 차단 종료 코드 2 로 끝낸다.
+/// hook 을 셸로 띄우므로 `"$이름"` 이 codex 의 env 값으로 풀린다.
+///
+/// 막는 답은 종료 코드 2 와 stderr 의 까닭이다. 오퍼레이터의 stderr 는 그대로 내보내고, 0 이 아닌데 비어 있으면
+/// [`CODEX_HOOK_NO_ANSWER`] 를 쓴다. 사용자의 셸 종류에 기대지 않게 `/bin/sh` 로 감싼다.
 pub fn codex_hook_command(operator_bin: &str) -> String {
+    let script = format!(
+        r#"exec 3>&1; e=$("$1" hook pretool --codex 2>&1 >&3 3>&-); c=$?; case $e in *[![:space:]]*) printf "%s\n" "$e" >&2;; *) [ $c = 0 ] || echo "{CODEX_HOOK_NO_ANSWER}" >&2;; esac; [ $c = 0 ] || exit 2"#
+    );
     format!(
-        "/usr/bin/env -i PATH=\"$PATH\" CODEX_HOME=\"$CODEX_HOME\" {CODEX_HOOK_SPEC_ENV}=\"${CODEX_HOOK_SPEC_ENV}\" {} hook pretool --codex || exit 2",
+        "/usr/bin/env -i PATH=\"$PATH\" CODEX_HOME=\"$CODEX_HOME\" {CODEX_HOOK_SPEC_ENV}=\"${CODEX_HOOK_SPEC_ENV}\" /bin/sh -c '{script}' sh {} || exit 2",
         json_str(operator_bin)
     )
 }
