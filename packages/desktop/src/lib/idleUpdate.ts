@@ -6,7 +6,8 @@
  * - 하크룸에(메인이든 따로 띄운 창이든) 마지막으로 손을 댄 지 `IDLE_AFTER_MS` 가 지났다. 맥 전체의 유휴가 아니라 **하크룸을 쓰지 않는 시간**이다 — 다른 앱에서
  *   일하는 동안 뒤에서 끝내는 것이 이 기능의 뜻이다.
  * - 잃을 것이 없다(`unsafeToRestart`). 창마다 본다. 작성창의 글은 기기에 저장되고 스레드·채널 창은 다시 열리므로 막지 않는다.
- *   스크롤을 올려 둔 것도 막지 않는다 — 잃는 내용이 없다.
+ *   스크롤을 올려 둔 것, 저장됨 칸, 채널 창에서 연 스레드, 계획판 창도 막지 않는다 — 다시 열면 되고 잃는 내용이 없다. 그 안에서 쓰던
+ *   것은 다른 창과 똑같이 본다.
  * - 이 기기에서 도는 에이전트 턴이 없다. 모르면 도는 것으로 본다.
  *
  * 판정이 바뀔 때마다 걸린 것을 전부 앱 데이터 폴더의 `idle-update.log` 에 남긴다.
@@ -27,8 +28,11 @@ export const IDLE_AFTER_MS = 10 * 60_000;
 export const MAX_TRIES = 3;
 /** 실패한 뒤 다시 해 보기까지. 한 번 실패할 때마다 한 칸씩 간다. */
 export const RETRY_AFTER_MS = [60 * 60_000, 6 * 60 * 60_000] as const;
-/** 깨울 때마다 새 판을 묻지는 않는다 — 앱을 안 보는 동안은 `useUpdateCheck` 의 주기 타이머가 멎어 있을 수 있어 여기서도 묻는다. */
-export const CHECK_EVERY_MS = 6 * 60 * 60_000;
+/**
+ * 설치할 수 있는 동안 새 판을 묻는 간격. 자리를 비운 틈은 짧아서 `useUpdateCheck` 의 6시간으로는 그 사이 나온 판을 놓친다.
+ * 물음이 실패해도 다음 물음은 이만큼 뒤다.
+ */
+export const CHECK_EVERY_MS = 10 * 60_000;
 
 const ENABLED_KEY = 'harkroom.idleUpdate';
 const TRIES_KEY = 'harkroom.idleUpdateTries';
@@ -111,16 +115,20 @@ function unsafeInDocument(doc: Document): string[] {
   return [
     ...(doc.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], dialog[open]') ? ['dialog'] : []),
     ...(hasUnsavedText(doc) ? ['unsaved-text'] : []),
+    // 계획판 「시작」 상자에서 고른 단계·담당은 글이 아니라서 위에 안 걸린다.
+    ...(doc.querySelector('[data-testid="plan-start-box"]') ? ['plan-start'] : []),
   ];
 }
 
-/** 따로 띄운 창 하나. 다시 열리지 않거나 상태를 모르면 그것만으로 막는다. */
+/** 따로 띄운 창 하나. 다시 열리지 않거나 상태를 모르면 그것만으로 막는다. 계획판 창은 다시 열리지 않아도 막지 않는다(소유자 결정 2027-01-02). */
 function unsafeInWindow(entry: AppWindowEntry): string[] {
   const why: string[] = [];
   try {
-    if (!reopensAfterRestart(entry)) why.push('not-reopened');
-    // 계획판·미리보기 창은 `inside` 를 적지 않는다. 그 창은 위에서 이미 막혔다.
-    else if (!entry.inside) why.push('unknown');
+    // 계획판·미리보기 창은 `inside` 를 적지 않는다.
+    if (entry.target.kind !== 'plan') {
+      if (!reopensAfterRestart(entry)) why.push('not-reopened');
+      else if (!entry.inside) why.push('unknown');
+    }
     why.push(...(entry.inside ?? []));
     if (!entry.win.document.getElementById('hk-window-root')) why.push('unknown');
     why.push(...unsafeInDocument(entry.win.document));
@@ -151,7 +159,6 @@ export function unsafeToRestart(labels: readonly string[] = []): string[] {
     if (s.terminalTarget) main('terminal');
     if (s.artifactPreview || s.channelSheetId) main('side-panel');
   }
-  if (railPanel === 'saved') main('saved-panel');
   main(...unsafeInDocument(document));
   const windows = useAppWindows.getState().entries.filter((e) => !e.win.closed);
   for (const e of windows) why.push(...unsafeInWindow(e).map((i) => `${windowName(e.key)}:${i}`));

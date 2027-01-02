@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
-  IDLE_AFTER_MS, MAX_TRIES, RETRY_AFTER_MS, idleUpdateTick, noteRailPanel, resetIdleUpdateForTest, setIdleUpdateEnabled,
+  CHECK_EVERY_MS, IDLE_AFTER_MS, MAX_TRIES, RETRY_AFTER_MS, idleUpdateTick, noteRailPanel, resetIdleUpdateForTest, setIdleUpdateEnabled,
   setIdleUpdateSurface, startIdleUpdate, takePlace, type IdleUpdateSurface, type Verdict, watchIdleInput,
 } from '../src/lib/idleUpdate';
 import { setAppUpdater, type AppUpdater } from '../src/lib/appUpdater';
@@ -139,7 +139,7 @@ describe('잃을 것이 있으면 기다린다', () => {
     ['terminal', () => getActiveStore().getState().set({ terminalTarget: { agentAccountId: 'a', channelId: 'c', threadRootId: 't' } })],
     ['dialog', body('<div role="dialog"></div>')],
     ['unsaved-text', body('<textarea>고치던 글</textarea>')],
-    ['saved-panel', () => noteRailPanel('saved')],
+    ['plan-start', body('<div data-testid="plan-start-box"><input type="checkbox"></div>')],
     ['not-in-workspace', () => { document.body.innerHTML = ''; }],
   ])('%s', async (why, arrange) => {
     arrange();
@@ -153,6 +153,36 @@ describe('잃을 것이 있으면 기다린다', () => {
     body('<div data-testid="composer"><textarea>쓰던 글</textarea></div>')();
     away(IDLE_AFTER_MS);
     expect(await idleUpdateTick()).toBe('restarting');
+  });
+});
+
+describe('새 판 확인', () => {
+  const tickEveryMinute = async (minutes: number) => { for (let i = 0; i < minutes; i++) { away(60_000); await idleUpdateTick(); } };
+  it('자리를 비운 사이에 나온 판을 10분 안에 찾아 깐다', async () => {
+    latest = null;
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('no-update');
+    latest = { version: '9.9.9' };
+    away(CHECK_EVERY_MS - 1);
+    expect(await idleUpdateTick()).toBe('no-update');
+    away(1);
+    expect(await idleUpdateTick()).toBe('restarting');
+  });
+  it('물음이 실패해도 10분에 한 번을 넘지 않는다', async () => {
+    const check = vi.fn(async () => { throw new Error('offline'); });
+    setAppUpdater({ check, downloadAndInstall: manual });
+    away(IDLE_AFTER_MS);
+    await tickEveryMinute(60);
+    expect(check).toHaveBeenCalledTimes(6);
+  });
+  it('쓰는 중이거나 막는 것이 있으면 묻지 않는다', async () => {
+    const check = vi.fn(async () => null);
+    setAppUpdater({ check, downloadAndInstall: manual });
+    await idleUpdateTick();
+    agents = 'busy';
+    away(IDLE_AFTER_MS);
+    await tickEveryMinute(30);
+    expect(check).not.toHaveBeenCalled();
   });
 });
 
@@ -199,14 +229,33 @@ describe('따로 띄운 창', () => {
     expect(await idleUpdateTick()).toBe('restarting');
   });
   it.each<[string, AppWindowTarget]>([
-    ['plan-0b7e2c1a', { kind: 'plan', channelId: 'c1', rootId: T1 }],
     ['artifact-a1', { kind: 'artifact', channelId: 'c1', attachmentId: 'a1' }],
   ])('다시 열리지 않는 창은 막는다: %s', async (name, target) => {
     openWindow(target);
     expect(await blockers()).toEqual([`${name}:not-reopened`]);
     expect(calls).toEqual([]);
   });
-  it.each(['terminal', 'side-panel', 'open-thread'] as const)('창 안의 %s 를 잃지 않는다', async (what) => {
+  const plan: AppWindowTarget = { kind: 'plan', channelId: 'c1', rootId: T1 };
+  it('계획판 창과 저장됨 칸은 다시 열리지 않아도 막지 않는다', async () => {
+    openWindow(plan);
+    noteRailPanel('saved');
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('restarting');
+  });
+  it.each([
+    ['unsaved-text', '<textarea>쓰던 글</textarea>'],
+    ['dialog', '<div role="menu"></div>'],
+    ['plan-start', '<div data-testid="plan-start-box"><select></select></div>'],
+  ])('계획판 창 안의 %s 는 막는다', async (why, html) => {
+    openWindow(plan, html);
+    expect(await blockers()).toEqual([`plan-0b7e2c1a:${why}`]);
+    expect(calls).toEqual([]);
+  });
+  it('그려지지 않은 계획판 창은 막는다', async () => {
+    openWindow(plan, '', false);
+    expect(await blockers()).toEqual(['plan-0b7e2c1a:unknown']);
+  });
+  it.each(['terminal', 'side-panel'] as const)('창 안의 %s 를 잃지 않는다', async (what) => {
     openWindow(thread);
     noteAppWindowInside(`thread-${T1}`, [what]);
     expect(await blockers()).toEqual([`thread-0b7e2c1a:${what}`]);
