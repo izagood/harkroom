@@ -4,6 +4,7 @@
 //!
 //! 1. 이름의 꼴을 본다([`Host::new`]). 내부 이름과 내부 주소는 여기서 끝난다.
 //! 2. 판정을 묻는다([`Turn::new`] 에 준 함수). **이름을 풀기 전에** 묻는다 — 이름을 푸는 것도 밖으로 나가는 일이다.
+//!    한 턴이 묻는 횟수에는 상한이 있고([`ASKS`]), 방금 거절된 곳은 잠깐 다시 묻지 않는다([`REFUSED_FOR`]).
 //! 3. 이름을 한 번만 풀고, 이어도 되는 주소만 남긴다([`routes::open_only`]).
 //! 4. 확인한 그 주소로 잇는다. 이름을 다시 풀지 않는다.
 //!
@@ -25,6 +26,11 @@ use super::routes;
 pub(super) const PORT: u16 = 3128;
 /// 한 턴이 밖으로 보낼 수 있는 양의 첫 값.
 pub(super) const TURN_SENDS: SendCap = SendCap(NonZeroU64::new(1_000_000).unwrap());
+/// 한 턴이 판정을 물을 수 있는 횟수. `curl` 로 작은 파일 하나를 받는 데 800바이트쯤 보내므로(재 봄), 열린 곳에만 잇는 명령은 대개
+/// [`TURN_SENDS`] 에 먼저 닿는다.
+const ASKS: u32 = 2000;
+/// 거절된 곳을 다시 묻지 않는 시간. 그사이 사람이 열어 주면 이만큼 늦게 열린다.
+const REFUSED_FOR: Duration = Duration::from_secs(10);
 /// 한 상자가 한꺼번에 여는 연결.
 const CONNECTIONS: usize = 64;
 const HEAD_MAX: usize = 16 * 1024;
@@ -70,6 +76,15 @@ pub struct Turn {
     find: Find,
     cap: SendCap,
     left: Mutex<u64>,
+    asks: Mutex<Asks>,
+}
+
+/// 판정을 물은 기록.
+#[derive(Default)]
+struct Asks {
+    made: u32,
+    /// 거절된 곳과 그때. 물은 횟수보다 많아지지 않는다.
+    refused: HashMap<(String, u16), Instant>,
 }
 
 impl std::fmt::Debug for Turn {
@@ -81,7 +96,7 @@ impl std::fmt::Debug for Turn {
 }
 
 impl Turn {
-    /// `judge` 는 새 연결마다 불린다. 답을 모르면 거짓을 돌려줘야 한다.
+    /// `judge` 는 새 연결마다 불린다([`Turn::may`] 가 거르는 것은 빼고). 답을 모르면 거짓을 돌려줘야 한다.
     pub fn new(judge: impl Fn(&Host) -> bool + Send + Sync + 'static) -> Self {
         Self {
             judge: Box::new(judge),
@@ -91,7 +106,33 @@ impl Turn {
             }),
             cap: TURN_SENDS,
             left: Mutex::new(TURN_SENDS.0.get()),
+            asks: Mutex::default(),
         }
+    }
+
+    /// 이어도 되는가. 아니면 까닭의 낱말.
+    fn may(&self, host: &Host) -> Result<(), &'static str> {
+        let place = (host.name().to_owned(), host.port());
+        {
+            let mut asks = lock(&self.asks);
+            if asks
+                .refused
+                .get(&place)
+                .is_some_and(|at| at.elapsed() < REFUSED_FOR)
+            {
+                return Err("not_opened");
+            }
+            if asks.made >= ASKS {
+                return Err("too_many_asks");
+            }
+            asks.made += 1;
+        }
+        // 답을 기다리는 동안 다른 연결을 막지 않는다.
+        if (self.judge)(host) {
+            return Ok(());
+        }
+        lock(&self.asks).refused.insert(place, Instant::now());
+        Err("not_opened")
     }
 
     /// 이름을 시험이 정한 주소로 푼다.
@@ -359,9 +400,7 @@ fn reach(seat: &Seat, w: &Wanted) -> Result<TcpStream, (u16, &'static str)> {
             DoorRefused::ClosedHost => (403, "closed_host"),
             _ => (400, "bad_host"),
         })?;
-    if !(turn.judge)(&host) {
-        return Err((403, "not_opened"));
-    }
+    turn.may(&host).map_err(|why| (403, why))?;
     // 이름도 밖으로 나가는 글자다.
     if !seat.shared.spend(host.name().len()) {
         return Err((403, "over_sent"));
@@ -506,6 +545,63 @@ mod tests {
         // 이름의 꼴은 `Host` 가 본다.
         let w = wanted(b"GET http://me@a.example.com/ HTTP/1.1\r\n\r\n").unwrap();
         assert!(Host::new(&w.name, w.port, TURN_SENDS, Seen::New).is_err());
+    }
+
+    fn place(name: &str, port: u16) -> Host {
+        Host::new(name, port, TURN_SENDS, Seen::New).unwrap()
+    }
+
+    /// 물을 때마다 세고, `yes.` 로 시작하는 이름만 연다.
+    fn counted() -> (Turn, Arc<Mutex<u32>>) {
+        let n = Arc::new(Mutex::new(0));
+        let m = n.clone();
+        let turn = Turn::new(move |h| {
+            *lock(&m) += 1;
+            h.name().starts_with("yes.")
+        });
+        (turn, n)
+    }
+
+    #[test]
+    fn a_place_just_refused_is_not_asked_about_again_for_a_while() {
+        let (turn, n) = counted();
+        for name in ["no.example.com", "NO.example.com"] {
+            assert_eq!(turn.may(&place(name, 443)), Err("not_opened"));
+        }
+        assert_eq!(*lock(&n), 1);
+        // 포트가 다르면 다른 곳이다. 열린 곳은 늘 묻는다.
+        assert!(turn.may(&place("no.example.com", 80)).is_err());
+        for _ in 0..2 {
+            assert_eq!(turn.may(&place("yes.example.com", 443)), Ok(()));
+        }
+        assert_eq!(*lock(&n), 4);
+        for at in lock(&turn.asks).refused.values_mut() {
+            *at -= REFUSED_FOR;
+        }
+        assert!(turn.may(&place("no.example.com", 443)).is_err());
+        assert_eq!(*lock(&n), 5);
+    }
+
+    #[test]
+    fn a_turn_asks_only_so_many_times() {
+        let (turn, n) = counted();
+        // 여러 연결이 한꺼번에 물어도 넘지 않는다.
+        std::thread::scope(|t| {
+            for k in 0..8 {
+                let turn = &turn;
+                t.spawn(move || {
+                    for i in 0..ASKS / 4 {
+                        let _ = turn.may(&place(&format!("no{k}-{i}.example.com"), 443));
+                    }
+                });
+            }
+        });
+        assert_eq!(*lock(&n), ASKS);
+        assert_eq!(
+            turn.may(&place("yes.example.com", 443)),
+            Err("too_many_asks")
+        );
+        assert_eq!(*lock(&n), ASKS);
     }
 
     #[test]
