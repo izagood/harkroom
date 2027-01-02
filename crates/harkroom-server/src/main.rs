@@ -7755,6 +7755,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
             enable_lease_work_gap(&pool).await;
             enable_merge_work(&pool).await;
             enable_merge_asked_shadow(&pool).await;
+            enable_merge_pr_facts(&pool).await;
             check_use_grant_revoke(&pool).await;
             Some(pool)
         }
@@ -8677,6 +8678,22 @@ async fn enable_merge_asked_shadow(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: merge asked shadow off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: merge asked shadow off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 머지 판정을 물을 때 온 PR 의 사실을 적는다(333). 권한이 모자라면 기록만 꺼지고 판정은 그대로다.
+async fn enable_merge_pr_facts(pool: &sqlx::PgPool) {
+    use harkroom_server::core::merge_pr_facts;
+    match write::missing_in(pool, merge_pr_facts::PRIVILEGES, &[]).await {
+        Ok(m) if m.is_empty() => {
+            eprintln!("front: merge pr facts on");
+            merge_pr_facts::enable(pool.clone());
+        }
+        Ok(m) => eprintln!("front: merge pr facts off — missing privileges {m:?}"),
+        Err(e) => eprintln!(
+            "front: merge pr facts off — privilege check failed ({})",
             db_trace::kind(&e)
         ),
     }
