@@ -5,8 +5,8 @@
 //!   한도가 사실상 두 배가 된다. 그래서 권한도 [`AUTH_SIGNUP_PRIVILEGES`] 하나로 묶었다 — 없으면 셋 다 TS 에 남는다.
 //! - 리미터는 login·step-up·재설정과 같은 인스턴스(`main.rs` 의 `auth_limiter`)다. 키 이름이 달라 서로 세지 않는다.
 //! - 순서(모두 리밋 훅 → 본문 읽기 다음):
-//!   - `/bootstrap`: 사람 계정이 있으면 409 `already_bootstrapped` → 본문 검증(400 `invalid_request`) → 해시 →
-//!     트랜잭션(계정 owner/admin INSERT + 기본 채널 `general`) → 커밋 뒤 감사 `account.created {via:bootstrap,isAdmin:true}`·
+//!   - `/bootstrap`: 사람 계정이 있으면 409 `already_bootstrapped` → 본문 검증(400 `invalid_request`) → 안 쓴 클레임
+//!     토큰이 있으면 403 `claim_required` → 해시 → 트랜잭션(계정 owner/admin INSERT + 기본 채널 `general`) → 커밋 뒤 감사 `account.created {via:bootstrap,isAdmin:true}`·
 //!     `channel.created {via:bootstrap}` → 201 `{id}`.
 //!   - `/claim`: 본문 검증(+`claimToken`) → 트랜잭션: 토큰 `for update`(없거나 썼으면 404 `invalid_claim`) → 사람
 //!     계정 있으면 409 → 같은 이름 집합이면 400 `handle_taken` → 해시 → 계정 + 채널 + 토큰 소진 → 커밋 뒤 감사(`via:claim`) → 201.
@@ -158,6 +158,14 @@ fn already_bootstrapped() -> Response {
     )
 }
 
+fn claim_required() -> Response {
+    json_err(
+        StatusCode::FORBIDDEN,
+        "claim_required",
+        "create the first account with this workspace's claim token",
+    )
+}
+
 fn handle_taken() -> Response {
     json_err(
         StatusCode::BAD_REQUEST,
@@ -207,6 +215,10 @@ async fn gate(st: &AuthSignupState, req: Request) -> Result<(Option<String>, Bod
 }
 
 const HUMAN_EXISTS_SQL: &str = "select 1 from account where kind = 'human' limit 1";
+/// (사람 계정이 있나, 안 쓴 클레임 토큰이 있나) — 한 문장이라 둘이 같은 순간의 값이다. 클레임은 계정 만들기와 토큰 소진을 한
+/// 트랜잭션으로 하므로, 그 사이에 클레임이 끝나도 둘 다 거짓으로 보이지 않는다.
+const FIRST_ACCOUNT_STATE_SQL: &str = "select exists (select 1 from account where kind = 'human'), \
+     exists (select 1 from claim_token where used_at is null)";
 const GROUP_BY_HANDLE_SQL: &str = "select 1 from handle_group g where lower(g.handle) = lower($1)";
 const INSERT_OWNER_SQL: &str = "insert into account (handle, login_id, display_name, kind, is_admin, role, password_hash) \
      values ($1, $2, $3, 'human', true, 'owner', $4) returning id::text";
@@ -248,7 +260,7 @@ async fn audit_first_admin(
     .await;
 }
 
-/// `POST /bootstrap`.
+/// `POST /bootstrap`. 거절 순서(409 → 400 → 403)는 약속이다 — harkroom-gate 가 409·400 으로 클레임 여부를 읽는다.
 pub async fn bootstrap(State(st): State<Arc<AuthSignupState>>, req: Request) -> Response {
     let (ip, body) = match gate(&st, req).await {
         Ok(v) => v,
@@ -265,6 +277,16 @@ pub async fn bootstrap(State(st): State<Arc<AuthSignupState>>, req: Request) -> 
     let Some(c) = parse_credentials(body, None) else {
         return bad_body();
     };
+    // 클레임 토큰을 심은 워크스페이스의 첫 계정은 `/claim` 이 만든다. 토큰이 없는 설치는 그대로 지나간다.
+    match sqlx::query_as::<_, (bool, bool)>(FIRST_ACCOUNT_STATE_SQL)
+        .fetch_one(&st.write)
+        .await
+    {
+        Ok((true, _)) => return already_bootstrapped(),
+        Ok((false, true)) => return claim_required(),
+        Ok((false, false)) => {}
+        Err(e) => return internal(e),
+    }
     let hash = crate::password::hash_async(c.password.clone()).await;
     let res: Result<(String, String), sqlx::Error> = async {
         let mut tx = st.write.begin().await?;

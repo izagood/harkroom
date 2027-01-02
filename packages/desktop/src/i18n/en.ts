@@ -6510,6 +6510,7 @@ export const en = {
   'apiError.internalWith': '{what} — something went wrong on the server. Try again in a moment.',
   'apiError.invalid_invite': 'That invite code is wrong, already used, canceled, or expired.',
   'apiError.already_bootstrapped': 'This workspace already has a person\'s account.',
+  'apiError.claim_required': 'Only the person who created this workspace can make its first account, in the app they created it with.',
   'apiError.handle_taken': 'That handle is already taken.',
   'apiError.name_taken': 'That name is already taken.',
   'apiError.channel_archived': 'This channel is archived — it\'s read-only.',
