@@ -827,6 +827,15 @@ pub(crate) async fn post_tx(
     let (body, attachment_ids) = (input.body.as_str(), input.attachment_ids.as_slice());
     let root = input.thread_root.as_deref();
     let mut tx = st.write.begin().await?;
+    // 외부 실행 에이전트의 글은 이 길로 쓰지 않는다 — 카드·위임·깨움이 딸려 온다. 인증이 먼저 막고 여기서 한 번 더 막는다.
+    if author_is_agent && super::external_agent::is_external(&mut *tx, author).await? {
+        tx.rollback().await?;
+        return Ok(Outcome::Rejected(Rejection {
+            status: 403,
+            code: super::external_agent::UNSUPPORTED.into(),
+            message: "an external agent cannot post this way".into(),
+        }));
+    }
     // TS 와 같이 트랜잭션 첫 줄 — 같은 채널의 최상위 글만 머리가 된다(지워진 머리도 받는다).
     if let Some(r) = root {
         let ok = sqlx::query(s.root_of.as_str())

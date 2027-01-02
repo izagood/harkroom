@@ -2,7 +2,7 @@
 //! `isEligibleDelegate`·`mayInvokeTeam`·`passesScope`)와 `replyGrants.ts::hasReplyGrant` 를 함수 하나씩 그대로 옮긴다.
 //!
 //! - 문장은 TS 정본 그대로 — `golden/sql_fragments.json` 의 `invoke_*` 키(`rustSqlFragments.test.ts` 가 바이트로 대조).
-//! - 판정 순서: 꺼진 에이전트 거절 → 부름 길이 `mention`·`team` 이 아니면 `community` 만 통과 → 관계 함수(`agent_use_relation`,
+//! - 판정 순서: 꺼진 에이전트·외부 실행 에이전트 거절 → 부름 길이 `mention`·`team` 이 아니면 `community` 만 통과 → 관계 함수(`agent_use_relation`,
 //!   [`super::use_relation`]): 부른 계정이 꺼졌으면 거절, 소유자(범위가 명단·채널이면 거기 있을 때만)·대리·허용이면 통과
 //!   → 회신권(084, `mention` 이고 스레드가 있을 때만). 팀 자체의 범위([`may_invoke_team`])는 함수가 다루지 않는다.
 //! - 모든 조회는 받은 연결 하나로 한다(트랜잭션 안에서도 쓸 수 있게 — 판정·inbox 쓰기를 한 트랜잭션에 묶는 C3a-3b-2·3c 가 부른다).
@@ -42,6 +42,9 @@ pub struct AgentFacts {
     pub invoke_scope: String,
     pub owner_account_id: Option<String>,
     pub off: bool,
+    /// 외부 실행 에이전트([`super::external_agent`]) — 부르는 길과 상관없이 언제나 거절한다. 조회에서 빼지 않는 까닭: 부르는 쪽이
+    /// 「facts 없음 = 사람」으로 읽는다.
+    pub external: bool,
 }
 
 /// TS `TeamInvokeFacts`.
@@ -81,7 +84,7 @@ fn sql() -> &'static Sql {
         Sql {
             // id 는 text 로 받는다(sqlx 가 uuid 를 모르는 꼴로 읽지 않게) — 나머지 칸은 TS 문장 그대로.
             facts: format!(
-                "select f.id::text, f.invoke_scope, f.owner_account_id::text, f.off from ({}) f",
+                "select f.id::text, f.invoke_scope, f.owner_account_id::text, f.off, is_external_agent(f.id) from ({}) f",
                 frag("invoke_facts")
             ),
             agent_invoker: frag("invoke_agent_invoker"),
@@ -113,13 +116,14 @@ pub async fn invoke_facts(
     if agent_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(sql().facts.as_str())
-        .bind(agent_ids)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows: Vec<(String, String, Option<String>, bool, bool)> =
+        sqlx::query_as(sql().facts.as_str())
+            .bind(agent_ids)
+            .fetch_all(&mut *conn)
+            .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, scope, owner, off)| {
+        .map(|(id, scope, owner, off, external)| {
             (
                 id.clone(),
                 AgentFacts {
@@ -127,6 +131,7 @@ pub async fn invoke_facts(
                     invoke_scope: scope,
                     owner_account_id: owner,
                     off,
+                    external,
                 },
             )
         })
@@ -142,17 +147,19 @@ pub async fn invoke_facts_ordered(
     if agent_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(sql().facts.as_str())
-        .bind(agent_ids)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows: Vec<(String, String, Option<String>, bool, bool)> =
+        sqlx::query_as(sql().facts.as_str())
+            .bind(agent_ids)
+            .fetch_all(&mut *conn)
+            .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, scope, owner, off)| AgentFacts {
+        .map(|(id, scope, owner, off, external)| AgentFacts {
             agent_id: id,
             invoke_scope: scope,
             owner_account_id: owner,
             off,
+            external,
         })
         .collect())
 }
@@ -250,7 +257,7 @@ pub async fn may_invoke(
     facts: &AgentFacts,
     ctx: &Ctx<'_>,
 ) -> Result<bool, sqlx::Error> {
-    if facts.off {
+    if facts.off || facts.external {
         return Ok(false);
     }
     if ctx.via != Via::Mention && ctx.via != Via::Team {

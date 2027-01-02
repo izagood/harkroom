@@ -145,12 +145,13 @@ fn agent_header(headers: &HeaderMap) -> Result<Option<&str>, ()> {
     first.to_str().map(Some).map_err(|_| ())
 }
 
-/// 살아 있는(지우거나 끄지 않은) 에이전트 계정.
+/// 살아 있는(지우거나 끄지 않은) 에이전트 계정. 외부 실행 에이전트는 빼고 본다 — 오퍼레이터가 그 계정으로 서지 못한다.
 async fn live_agent(pool: &PgPool, id: &str) -> Result<Option<AccountRow>, sqlx::Error> {
     sqlx::query_as(concat!(
         "select ",
         account_cols!(),
-        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
+        " from account a where a.id = $1::uuid and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
+           and not is_external_agent(a.id)"
     ))
     .bind(id)
     .fetch_optional(pool)
@@ -186,6 +187,9 @@ async fn record(w: &PgPool, sql: &'static str, hash: &str, defer: bool) {
     }
 }
 
+/// 외부 실행 에이전트가 쓸 토큰의 앞머리. 공용 인증은 이 토큰을 언제나 익명으로 읽는다.
+pub const EXTERNAL_BOT_TOKEN_PREFIX: &str = "hkbot_";
+
 pub async fn resolve_with(
     pool: &PgPool,
     write: Option<&PgPool>,
@@ -195,6 +199,10 @@ pub async fn resolve_with(
     let Some(raw) = bearer(headers) else {
         return Ok(Resolved::Ok(Box::default()));
     };
+    // 외부 봇 토큰은 이 인증으로 서지 않는다 — DB 를 읽기 전에 익명으로 돌린다.
+    if raw.starts_with(EXTERNAL_BOT_TOKEN_PREFIX) {
+        return Ok(Resolved::Ok(Box::default()));
+    }
     let hash = hash_token(raw);
 
     if raw.starts_with("hkop_") {
@@ -248,7 +256,8 @@ pub async fn resolve_with(
             account_cols!(),
             " from agent_assignment asg join account a on a.id = asg.agent_id \
               where asg.operator_id = $1::uuid and asg.agent_id = $2::uuid \
-                and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null"
+                and a.kind = 'agent' and a.deleted_at is null and a.disabled_at is null \
+                and not is_external_agent(a.id)"
         ))
         .bind(&op_id)
         .bind(agent_id)
@@ -304,7 +313,8 @@ pub async fn resolve_with(
         "select ",
         account_cols!(),
         " from pat p join account a on a.id = p.account_id \
-          where p.token_hash = $1 and p.revoked_at is null and a.deleted_at is null and a.disabled_at is null and a.kind = 'agent'"
+          where p.token_hash = $1 and p.revoked_at is null and a.deleted_at is null and a.disabled_at is null and a.kind = 'agent' \
+            and not is_external_agent(a.id)"
     ))
     .bind(&hash)
     .fetch_optional(pool)

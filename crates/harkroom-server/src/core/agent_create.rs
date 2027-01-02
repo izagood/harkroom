@@ -727,6 +727,9 @@ async fn patch_native(
         Err(e) => return crate::directory::internal(e),
     };
     let bv: Value = serde_json::from_str(&before).unwrap_or(Value::Null);
+    if bv["external"] == true && !super::external_agent::patch_allowed(m) {
+        return super::external_agent::unsupported();
+    }
     let bs = |k: &str| {
         bv.get(k)
             .and_then(Value::as_str)

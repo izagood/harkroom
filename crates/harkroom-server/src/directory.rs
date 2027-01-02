@@ -75,6 +75,10 @@ pub(crate) fn is_lock_timeout(e: &sqlx::Error) -> bool {
 
 /// DB 오류의 답 — 잠금을 못 잡은 것이면 503 `busy`(`retry-after`), 무거운 읽기의 차례를 못 얻었으면 503, 그 밖은 500.
 pub(crate) fn internal(e: sqlx::Error) -> Response {
+    // 외부 실행 에이전트에 안 되는 설정을 DB 가 막은 것 — 서버 오류가 아니라 거절이다.
+    if let Some(r) = crate::core::external_agent::refusal(&e) {
+        return r;
+    }
     eprintln!(
         "front: directory query failed: {}",
         crate::db_trace::kind(&e)
@@ -132,7 +136,7 @@ const ACCOUNTS: &str = concat!(
     "select a.id, a.handle, a.display_name as \"displayName\", a.kind, a.is_admin as \"isAdmin\", a.role, ",
     "a.disabled_at is not null as disabled, a.deleted_at is not null as deleted, ",
     "a.status, a.status_text as \"statusText\", a.avatar_attachment_id as \"avatarAttachmentId\", ",
-    "c.owner_account_id as \"ownerAccountId\" ",
+    "c.owner_account_id as \"ownerAccountId\", coalesce(c.execution = 'external', false) as external ",
     "from account a left join agent_config c on c.account_id = a.id) x), '[]'::json), ",
     // `listHandleGroups`(services/handleGroups.ts) 와 같은 칸.
     "'groups', coalesce((select json_agg(x order by x.handle) from (",

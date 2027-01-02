@@ -35,6 +35,7 @@ macro_rules! agent_view_json {
        'ownerAccountId', c.owner_account_id, \
        'invokeScope', coalesce(c.invoke_scope, 'community'), \
        'credentialScope', coalesce(c.credential_scope, 'none'), \
+       'external', coalesce(c.execution = 'external', false), \
        'invokers', coalesce((select json_agg(i.account_id order by i.account_id) from agent_invoker i where i.agent_id = a.id), '[]'::json), \
        'delegates', coalesce((select json_agg(d.delegate_id order by d.delegate_id) from agent_owner_delegate d where d.agent_id = a.id), '[]'::json), \
        'trustSiblings', coalesce(c.trust_siblings, true), \
