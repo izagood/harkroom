@@ -408,7 +408,7 @@ pub struct Event {
 pub const INSERT_SQL: &str = "insert into measure_event (kind, account_id, channel_id, thread_root_id, ref_id, value, detail) \
      values ($1, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7::jsonb)";
 
-/// 한 줄을 넣는다. 실패는 종류만 로그에 남기고 삼킨다.
+/// 한 줄을 넣는다. 실패는 종류만 로그에 남기고 삼킨다. 넣는 연결은 [`crate::lossy`] 가 켜져 있으면 그 풀이고, 꺼져 있을 때만 `pool` 이다.
 pub async fn record_with(pool: &PgPool, e: Event) {
     let r = sqlx::query(INSERT_SQL)
         .bind(e.kind)
@@ -418,7 +418,7 @@ pub async fn record_with(pool: &PgPool, e: Event) {
         .bind(e.ref_id)
         .bind(e.value)
         .bind(e.detail.unwrap_or_else(|| json!({})).to_string())
-        .execute(pool)
+        .execute(crate::lossy::pool_or(pool))
         .await;
     if let Err(err) = r {
         eprintln!(

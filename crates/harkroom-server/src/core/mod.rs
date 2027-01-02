@@ -200,6 +200,7 @@ pub mod mandate_line_revoke;
 pub mod mandate_line_write;
 pub mod mandate_lines_read;
 pub mod mandate_stamp;
+pub mod may_ask;
 pub mod mcp;
 pub mod mcp_login_flow;
 pub mod mcp_login_hand;

@@ -61,7 +61,7 @@ pub fn apply(servers: &mut Map<String, Value>) {
         return;
     }
     let folders = FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let operator = crate::box_git::operator();
+    let operator = crate::box_git::operator_path();
     servers.retain(
         |name, def| match operator.as_deref().and_then(Path::to_str) {
             _ if !is_local(name, def) => true,

@@ -30,7 +30,7 @@ fn untouched_when_not_needed() {
 #[test]
 fn local_servers_are_wrapped_or_left_out() {
     crate::box_git::install("/op".into());
-    let op = crate::box_git::operator().unwrap();
+    let op = crate::box_git::operator_path().unwrap();
     note_folder(Path::new("/w/hk-away"));
     note_folder(Path::new("/"));
     FORCED.set(true);

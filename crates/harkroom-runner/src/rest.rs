@@ -156,6 +156,8 @@ pub struct OpenTurn {
     pub keys: TurnKeys,
     /// 이 턴이 도는 작업 폴더. 오퍼레이터가 하네스의 말 대신 이것을 믿는다. 모르면 싣지 않는다.
     pub workspace: Option<String>,
+    /// 셸 명령이 샌드박스에서 도는 턴. 오퍼레이터가 이 턴에 git 자격을 주지 않는다.
+    pub boxed: bool,
 }
 
 /// 맡기지 못했다 — 그 턴은 띄우지 않는다. 문장에 열쇠 값을 싣지 않는다. `status: None` 은 링크(끊김).
@@ -1050,7 +1052,17 @@ impl<L: RunnerLink> HarkroomRestClient<L> {
         if let Some(w) = &turn.workspace {
             body["workspace"] = json!(w);
         }
-        match self.forward("POST", TURN_KEYS_PATH, Some(&body)).status {
+        if turn.boxed {
+            body["boxed"] = json!(true);
+        }
+        let r = self.forward("POST", TURN_KEYS_PATH, Some(&body));
+        // 표시를 모르는 오퍼레이터는 그 말을 되풀이하지 않는다 — 그런 턴은 띄우지 않는다.
+        let heard = || serde_json::from_str::<Value>(&r.body).is_ok_and(|v| v["boxed"] == true);
+        match r.status {
+            200 if turn.boxed && !heard() => {
+                let _ = self.end_turn_keys(&turn.turn_id);
+                Err(TurnKeyRegisterError { status: Some(200) })
+            }
             200 => Ok(()),
             0 => Err(TurnKeyRegisterError { status: None }),
             s => Err(TurnKeyRegisterError { status: Some(s) }),
@@ -1876,6 +1888,7 @@ mod tests {
             cause: None,
             keys: keys.clone(),
             workspace: (id == "t2").then(|| "/w/t2".into()),
+            boxed: false,
         };
         c.register_turn_keys(t("t1")).unwrap();
         assert_eq!(
@@ -1915,6 +1928,28 @@ mod tests {
             c.register_turn_keys(t("t4")).unwrap_err(),
             TurnKeyRegisterError { status: None }
         );
+    }
+
+    #[test]
+    fn a_boxed_turn_needs_an_operator_that_knows_it() {
+        let f = Fake::with(&[
+            (200, r#"{"ok":true,"boxed":true}"#),
+            (200, r#"{"ok":true}"#),
+            (200, r#"{"ok":true}"#),
+        ]);
+        let c = HarkroomRestClient::new(&f);
+        let turn = |id: &str| OpenTurn {
+            turn_id: id.into(),
+            cause: None,
+            keys: issue_turn_keys(),
+            workspace: None,
+            boxed: true,
+        };
+        c.register_turn_keys(turn("t1")).unwrap();
+        assert_eq!(last(&f).2.unwrap()["boxed"], true);
+        assert!(c.register_turn_keys(turn("t2")).is_err());
+        // 맡겼던 열쇠도 거둔다.
+        assert_eq!(last(&f).1, TURN_KEYS_END_PATH);
     }
 
     #[test]

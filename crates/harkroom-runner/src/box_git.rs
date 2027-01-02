@@ -1,4 +1,4 @@
-//! 작업 폴더의 저장소를 샌드박스에서 읽는 길(`harkroom-operator box-git`).
+//! 작업 폴더의 저장소를 샌드박스에서 읽는 길(`harkroom-operator box-git`)과, 그것을 새 폴더로 가져오는 길(`box-git-build`).
 //!
 //! 이 기기에서 샌드박스를 쓴 적이 있을 때만 쓴다([`harkroom_os::boxes::used`]). 그때는 샌드박스가 안 떠도 밖에서 대신 읽지 않는다.
 //! 쓴 적이 없는 기기와 리눅스가 아닌 기기는 전처럼 git 을 바로 부른다.
@@ -21,7 +21,7 @@ pub fn install(operator: PathBuf) {
     let _ = OPERATOR.set(operator);
 }
 
-pub(crate) fn operator() -> Option<PathBuf> {
+pub(crate) fn operator_path() -> Option<PathBuf> {
     OPERATOR.get().cloned()
 }
 
@@ -49,12 +49,45 @@ fn program() -> Option<PathBuf> {
     None
 }
 
-/// `dir` 의 저장소를 샌드박스에서 읽는 명령. 샌드박스를 쓰지 않는 기기면 `None`. 환경 변수는 홈을 찾는 데 드는 것만 준다.
+/// 샌드박스를 쓰는 기기인가.
+pub fn needed() -> bool {
+    program().is_some()
+}
+
+/// `dir` 의 저장소를 샌드박스에서 읽는 명령. 샌드박스를 쓰지 않는 기기면 `None`.
 pub fn command<S: AsRef<OsStr>>(
     dir: &Path,
     limit: Duration,
     args: impl IntoIterator<Item = S>,
 ) -> Option<Command> {
+    let mut c = operator()?;
+    c.arg("box-git")
+        .arg(limit.as_millis().to_string())
+        .arg(dir)
+        .args(args)
+        .stderr(Stdio::null());
+    Some(c)
+}
+
+/// 새로 만드는 폴더 `dir` 에서 git 을 돌리는 명령(`box-git-build`). 쓸 수 있는 곳은 `dir` 뿐이고, `from` 은 가져올 저장소다.
+/// git 의 오류 글은 표준 오류로 온다. 샌드박스를 쓰지 않는 기기면 `None`.
+pub fn build<S: AsRef<OsStr>>(
+    dir: &Path,
+    from: Option<&Path>,
+    limit: Duration,
+    args: impl IntoIterator<Item = S>,
+) -> Option<Command> {
+    let mut c = operator()?;
+    c.arg("box-git-build")
+        .arg(limit.as_millis().to_string())
+        .arg(dir)
+        .arg(from.unwrap_or(Path::new("")))
+        .args(args);
+    Some(c)
+}
+
+/// 환경 변수는 홈을 찾는 데 드는 것만 준다.
+fn operator() -> Option<Command> {
     let mut c = Command::new(program()?);
     c.env_clear();
     for k in ["HOME", "USER", "LOGNAME"] {
@@ -62,13 +95,7 @@ pub fn command<S: AsRef<OsStr>>(
             c.env(k, v);
         }
     }
-    c.arg("box-git")
-        .arg(limit.as_millis().to_string())
-        .arg(dir)
-        .args(args)
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
+    c.current_dir("/").stdin(Stdio::null());
     Some(c)
 }
 
