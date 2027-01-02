@@ -12,10 +12,10 @@
 //! - 감사는 grant 쓰기와 **같은 tx** 다. 승인을 쓴 임대(`leaseId`)도 적는다(넘겨받은 승인은 승인 줄의 임대와 다르다). TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
 //!   (`internal`) — 덜 여는 쪽이다.
 //! - 명령 판정 스위치([`super::switches::JUDGE`])가 `on` 이면 **찾기 → 판정 → 쓰기**다: 맞는 승인을 모두 읽고([`finding`]), 새 판정
-//!   ([`super::judge`])이 연 승인 하나만 쓴다([`only`]). 판정이 닫으면 아무것도 쓰지 않는다. 쓰는 문장은 찾을 때의 조건을 다시 다 본다. 청한 위치가 적힌 승인은 그 위치에서만 본다([`asked_here`]).
+//!   ([`super::judge`])이 연 승인 하나만 쓴다([`only`]). 판정이 닫으면 아무것도 쓰지 않는다. 쓰는 문장은 찾을 때의 조건을 다시 다 본다. 승인은 청한 위치에서만 본다([`asked_here`]).
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
-use super::grant_place::{self, Place};
+use super::grant_place::{self, Asked, Place};
 use super::grant_reads::{ok_no_store, through_operator};
 use super::judge::{Act, Approval, Covers, Facts, Files, Lease, Term, Verdict, judge};
 use super::judge_shadow::{Hit, Seen};
@@ -97,17 +97,18 @@ pub(crate) fn term_of((_, single_use, held): &Found) -> Term {
     }
 }
 
-/// 찾은 승인에서 다른 위치에서 청한 것을 뺀다. 위치 칸을 아직 확인하지 못했으면 그대로다.
+/// 찾은 승인 가운데 이 위치에서 청한 것. 위치 칸을 아직 확인하지 못했으면 하나도 없다.
 pub(crate) async fn asked_here(
     read: &PgPool,
     mut found: Vec<Found>,
     place: Option<&Place>,
 ) -> sqlx::Result<Vec<Found>> {
-    if grant_place::ready() {
-        let ids: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
-        let away = grant_place::asked_elsewhere(read, &ids, place).await?;
-        found.retain(|f| !away.contains(&f.0));
+    if !grant_place::ready() {
+        return Ok(Vec::new());
     }
+    let ids: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    let asked = grant_place::asked(read, &ids, place).await?;
+    found.retain(|f| asked.get(&f.0) == Some(&Asked::Here));
     Ok(found)
 }
 

@@ -813,17 +813,17 @@ const SUPERSEDE_CHANGED_SQL: &str = "update permission_request o \
         and o.thread_root_id = n.thread_root_id and o.superseded_by is null and o.status = 'pending' \
         and o.file_digests is distinct from $2::jsonb";
 
-/// [`SUPERSEDE_CHANGED_SQL`]. `by_asker` 면 다른 사람이 시킨 옛 요청은 대체하지 않는다 — 새 줄에 시킨 사람을 적은 뒤에 부른다.
-pub fn supersede_changed_sql(by_asker: bool) -> &'static str {
-    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if !by_asker {
-        return SUPERSEDE_CHANGED_SQL;
-    }
-    S.get_or_init(|| {
-        format!(
-            "{SUPERSEDE_CHANGED_SQL} and o.principal_account_id is not distinct from n.principal_account_id"
-        )
-    })
+/// [`SUPERSEDE_CHANGED_SQL`]. `by_asker` 면 다른 사람이 시킨 옛 요청을, `by_place` 면 다른 위치에서 청한 옛 요청을 대체하지 않는다 — 새 줄에
+/// 그 칸을 적은 뒤에 부른다.
+pub fn supersede_changed_sql(by_asker: bool, by_place: bool) -> &'static str {
+    static S: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
+    let all = S.get_or_init(|| {
+        let asker = " and o.principal_account_id is not distinct from n.principal_account_id";
+        let place = " and o.repo is not distinct from n.repo and o.repo_path is not distinct from n.repo_path";
+        [("", ""), (asker, ""), ("", place), (asker, place)]
+            .map(|(a, p)| format!("{SUPERSEDE_CHANGED_SQL}{a}{p}"))
+    });
+    &all[usize::from(by_asker) + 2 * usize::from(by_place)]
 }
 
 /// codex PermissionRequest hook 이 세운 카드(`bindTurn: true`, 오퍼레이터를 거친 부름만)를 **같은 tx 에서** 그 원인의 살아 있는
@@ -998,6 +998,10 @@ const ASK_EXACT_COMMAND: &str = "a tool rule would not reach this turn: it did n
 const ASK_WITHOUT_PLACE: &str = "this command runs code from files in the folder it runs in, and a 7-day rule could not be tied to one folder — \
      request kind \"command\" with the exact command line instead";
 
+/// 위치 칸을 아직 확인하지 못한 서버의 답 — 위치를 못 적은 카드는 승인해도 그 폴더에서 열리지 않는다.
+const ASK_LATER: &str =
+    "approvals for commands are not ready on this server yet — call again in a moment";
+
 /// 7일 허가를 쓸 준비가 끝나지 않은 서버의 도구 규칙 요청에 하는 답.
 const ASK_NOT_READY: &str = "7-day rules are not available on this server yet — \
      request kind \"command\" with the exact command line instead";
@@ -1111,6 +1115,13 @@ async fn accept_once(
         Ok(rule) => crate::core::grant_place::check(&rule, place),
         Err(why) => Err(why),
     });
+    if !place_ready
+        && placed
+            .as_ref()
+            .is_some_and(|p| a.kind == Kind::Command || p.is_err())
+    {
+        return Some(err("not_ready", ASK_LATER));
+    }
     let by_place = placed.is_some() && place_ready;
     let at = placed.as_ref().and_then(|p| p.as_ref().ok()?.as_ref());
     // 요청 줄에 적을 위치 — 명령과, 7일을 둘 수 없는 도구 규칙은 7일을 묶지 않아도 청한 위치를 적는다. 1회·이번 실행이 그 위치에서만 통한다.
@@ -1771,12 +1782,15 @@ impl crate::core::msg_post::BeforeCommit for RequestHook<'_> {
                     .await?;
             }
             if let Some(d) = &self.file_digests {
-                sqlx::query(supersede_changed_sql(self.req.asker.is_some()))
-                    .bind(&request_id)
-                    .bind(d)
-                    .bind(self.req.now)
-                    .execute(&mut **tx)
-                    .await?;
+                sqlx::query(supersede_changed_sql(
+                    self.req.asker.is_some(),
+                    self.same.place.is_some(),
+                ))
+                .bind(&request_id)
+                .bind(d)
+                .bind(self.req.now)
+                .execute(&mut **tx)
+                .await?;
             }
             let old: Vec<(String, String, String)> = sqlx::query_as(SUPERSEDED_OLD_SQL)
                 .bind(&request_id)
