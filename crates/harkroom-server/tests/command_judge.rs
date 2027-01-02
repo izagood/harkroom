@@ -490,23 +490,19 @@ async fn seven_days_needs_a_turn_from_a_person() {
     let Some(e) = env(true).await else { return };
     let (person, nobody) = (e.turn(true).await, e.turn(false).await);
     let bound = e.week("Bash(make test)", "web").await;
-    let wide = e.week("Bash(kubectl get pods:*)", "").await;
+    let wide = e.week("Bash(git log:*)", "").await;
     for (line, id) in [
         ("make test", &bound),
         // 뒤가 보기뿐이면 첫 조각의 허가로 연다.
         ("make test | tail -5", &bound),
-        ("kubectl get pods -n web", &wide),
-        ("kubectl get pods | tail -5", &wide),
+        ("git log --oneline", &wide),
+        ("git log | tail -5", &wide),
     ] {
         let ask = |t| e.ask(t, line, json!({}), Some("web"));
         assert_eq!(ask(&person).await, open("seven_days", id), "{line}");
         assert_eq!(why(&ask(&nobody).await), "no_approval", "{line}");
     }
-    for line in [
-        "make test | tee a",
-        "kubectl get pods & x",
-        "kubectl get podsx",
-    ] {
+    for line in ["make test | tee a", "git log & x", "git logx"] {
         let v = e.ask(&person, line, json!({}), Some("web")).await;
         assert_eq!(v["state"], "closed", "{line}: {v}");
     }
@@ -587,14 +583,100 @@ async fn mandate_lines_are_split_by_their_limits() {
         let id = one(
             &e.pool,
             "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
-             values ($1::uuid, 'tool', 'Bash(kubectl get pods:*)', $2::jsonb, $3::uuid, 'button') returning id::text",
+             values ($1::uuid, 'tool', 'Bash(git log:*)', $2::jsonb, $3::uuid, 'button') returning id::text",
             &[&mandate, &limits.to_string(), &e.owner],
         )
         .await;
-        let v = e.plain(&t, "kubectl get pods -n web").await;
+        let v = e.plain(&t, "git log --oneline").await;
         match want {
             Some(term) => assert_eq!(v, open(term, &id), "{limits}"),
             None => assert_eq!(why(&v), "no_approval", "{limits}"),
+        }
+        one(
+            &e.pool,
+            "delete from mandate_line where id = $1::uuid returning id::text",
+            &[&id],
+        )
+        .await;
+    }
+}
+
+/// 켜기 전에 준 규칙 · 청한 줄 · 여는가.
+const GIVEN_BEFORE: &[(&str, &str, bool)] = &[
+    (
+        "Bash(kubectl apply -f /w/x.yaml)",
+        "kubectl apply -f /w/x.yaml",
+        false,
+    ),
+    (
+        "Bash(kubectl --kubeconfig /k/config --context c1 get pods)",
+        KUBE,
+        false,
+    ),
+    ("Bash(kubectl apply:*)", "kubectl apply -f /w/x.yaml", false),
+    (
+        "Bash(kubectl get pods:*)",
+        "kubectl get pods --context other",
+        false,
+    ),
+    (
+        "Bash(kubectl get pods:*)",
+        "kubectl get pods | tail -5",
+        false,
+    ),
+    ("Bash(helm list:*)", "helm list -A", false),
+    ("Bash(kubectl get pods)", "kubectl get pods", true),
+    ("Bash(kubectl get pods)", "kubectl get pods | tail -5", true),
+    (
+        "Bash(kubectl -n web exec p --:*)",
+        "kubectl -n web exec p -- ls",
+        true,
+    ),
+    ("Bash(git log:*)", "git log --oneline", true),
+];
+
+fn kube_files() -> Value {
+    json!({ "files": [{ "path": "/k/config", "sha256": sha('a') }] })
+}
+
+/// 켜기 전에 준 7일 허가도 지금 카드와 같은 기준으로 다시 본다.
+#[tokio::test]
+async fn seven_day_rules_given_before_are_checked_again() {
+    let Some(e) = env(true).await else { return };
+    let t = e.turn(true).await;
+    for (rule, line, opens) in GIVEN_BEFORE {
+        let id = e.week(rule, "").await;
+        let v = e.ask(&t, line, kube_files(), None).await;
+        if *opens {
+            assert_eq!(v, open("seven_days", &id), "{rule}");
+        } else {
+            assert_eq!(why(&v), "no_approval", "{rule}");
+        }
+        e.clear().await;
+    }
+}
+
+/// 위임장의 상시 줄도 같다.
+#[tokio::test]
+async fn mandate_rules_given_before_are_checked_again() {
+    let Some(e) = bare().await else { return };
+    e.confirm().await;
+    let t = e.turn(true).await;
+    let mandate = e.mandate(&t).await;
+    let limits = json!({ "until": "2999-01-01T00:00:00.000Z" }).to_string();
+    for (rule, line, opens) in GIVEN_BEFORE {
+        let id = one(
+            &e.pool,
+            "insert into mandate_line(mandate_id, cap, scope, limits, granted_by, via) \
+             values ($1::uuid, 'tool', $2, $3::jsonb, $4::uuid, 'button') returning id::text",
+            &[&mandate, rule, &limits, &e.owner],
+        )
+        .await;
+        let v = e.ask(&t, line, kube_files(), None).await;
+        if *opens {
+            assert_eq!(v, open("mandate", &id), "{rule}");
+        } else {
+            assert_eq!(why(&v), "no_approval", "{rule}");
         }
         one(
             &e.pool,

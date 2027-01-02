@@ -54,14 +54,8 @@ pub fn parse_claude_reset(text: &str, now: f64) -> Option<f64> {
         (now_m - 1, now_d)
     };
     let mut at = zoned_to_epoch(year, month, day, hour, minute, tz)?;
-    // 적힌 분이 끝나는 때, 그것도 지났으면 1분 뒤.
-    if at <= now && now - at < JUST_PASSED_MS {
-        let minute_end = at + MINUTE_MS;
-        return Some(if minute_end > now {
-            minute_end
-        } else {
-            now + MINUTE_MS
-        });
+    if let Some(soon) = just_passed(at, now) {
+        return Some(soon);
     }
     if !dated && at < now {
         let (y, mo, d) = civil_from_days(today + 1);
@@ -72,6 +66,80 @@ pub fn parse_claude_reset(text: &str, now: f64) -> Option<f64> {
         at = zoned_to_epoch(year, month, day, hour, minute, tz)?;
     }
     Some(at)
+}
+
+/// 방금([`JUST_PASSED_MS`] 안에) 지난 때면 곧 다시 해 볼 시각 — 적힌 분이 끝나는 때, 그것도 지났으면 1분 뒤.
+fn just_passed(at: f64, now: f64) -> Option<f64> {
+    if at > now || now - at >= JUST_PASSED_MS {
+        return None;
+    }
+    let minute_end = at + MINUTE_MS;
+    Some(if minute_end > now {
+        minute_end
+    } else {
+        now + MINUTE_MS
+    })
+}
+
+static CODEX_RETRY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\btry again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) (am|pm)\.?\s*$")
+        .expect("codex retry regex")
+});
+
+/// codex 가 한도 오류 문장 끝에 적는 때(`… or try again at 11:04 PM.` · `… Try again at Jan 2nd, 2027 3:09 PM.`) → epoch ms.
+///
+/// codex 는 제 프로세스의 지역 시간대로 적고 시간대 이름은 안 적는다(`format_retry_timestamp`, 0.154.0·0.180.0 에서 같다). 풀리는 날이
+/// 적는 날과 같으면 시각만, 다르면 연도까지 붙은 날짜를 적는다 — 그래서 날짜가 없으면 `now` 의 **그날**이고 다음 날로 넘기지 않는다.
+/// `now` 는 그 문장이 적힌 때, `offset_secs` 는 그 순간의 지역 UTC 오프셋(초)이다.
+///
+/// codex 는 초를 버리고 적는다(실측 23:04:58 에 풀리는 한도가 「11:04 PM」). 적힌 분의 처음으로 읽으면 아직 안 풀린 계정을 다시 고르므로
+/// 그 **분이 끝나는 때**를 준다. 방금 지난 때는 [`parse_claude_reset`] 처럼 곧 다시 해 볼 시각으로 주고, 그보다 오래 지난 때는 `None` 이다.
+pub fn parse_codex_retry(text: &str, now: f64, offset_secs: &dyn Fn(i64) -> i64) -> Option<f64> {
+    let m = CODEX_RETRY_RE.captures(text)?;
+    let num = |i: usize| m.get(i).and_then(|g| g.as_str().parse::<i64>().ok());
+    let (hour12, minute) = (num(4)?, num(5)?);
+    if !(1..=12).contains(&hour12) || minute > 59 {
+        return None;
+    }
+    let hour = hour12 % 12
+        + if m[6].eq_ignore_ascii_case("pm") {
+            12
+        } else {
+            0
+        };
+    let on_day = |day: i64| {
+        let wall = day * 86_400 + hour * 3600 + minute * 60;
+        // 벽시계 값으로 잰 오프셋은 일광 절약이 바뀌는 날 어긋날 수 있어, 그것으로 얻은 순간에서 한 번 더 잰다.
+        let guess = wall - offset_secs(wall);
+        (wall - offset_secs(guess)) as f64 * 1000.0
+    };
+    let at = if let Some(mon) = m.get(1) {
+        let lower = mon.as_str().to_ascii_lowercase();
+        let month = MONTHS.iter().position(|x| *x == lower)? as i64 + 1;
+        let (d, y) = (num(2)?, num(3)?);
+        let day = days_from_civil(y, month, d);
+        // 그 달에 없는 날(2월 30일 등)은 읽지 않는다.
+        if civil_from_days(day) != (y, month, d) {
+            return None;
+        }
+        on_day(day)
+    } else {
+        let now_s = (now / 1000.0).floor() as i64;
+        let today = (now_s + offset_secs(now_s)).div_euclid(86_400);
+        // 자정 직전에 지은 문장이 자정 뒤에 적혔으면 어제의 그 시각이다.
+        let yesterday = on_day(today - 1);
+        if just_passed(yesterday, now).is_some() {
+            yesterday
+        } else {
+            on_day(today)
+        }
+    };
+    let minute_end = at + MINUTE_MS;
+    if minute_end > now {
+        Some(minute_end)
+    } else {
+        just_passed(at, now)
+    }
 }
 
 /// epoch ms → `2026-09-28T19:00:00Z`(RFC 3339, UTC, 초까지). 유한하지 않거나 서기 1~9999 밖이면 `None`.
@@ -253,6 +321,84 @@ mod tests {
                 "{now} · {text}"
             );
         }
+    }
+
+    /// codex 문장 — 시각만(그날)·날짜와 연도까지, 지역 시간대, 자정, 방금 지난 때.
+    #[test]
+    fn codex_retry_sentence_becomes_an_instant() {
+        let at = |s: &str| parse_rfc3339_utc(s).unwrap();
+        let seoul = |_: i64| 9 * 3600;
+        const PRO: &str = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or";
+        for (now, tail, want) in [
+            // 2026-12-30 실측 문구 — 22:41:27 KST 에 「11:04 PM」.
+            (
+                "2026-12-30T13:41:27Z",
+                "try again at 11:04 PM.",
+                Some("2026-12-30T14:05:00Z"),
+            ),
+            (
+                "2026-12-30T13:41:27Z",
+                "try again at Jan 2nd, 2027 3:09 PM.",
+                Some("2027-01-02T06:10:00Z"),
+            ),
+            (
+                "2026-12-30T14:59:00Z",
+                "try again at Dec 31st, 2026 12:05 AM.",
+                Some("2026-12-30T15:06:00Z"),
+            ),
+            // 그 분 안에 다시 걸렸다 — 내일이 아니다.
+            (
+                "2026-12-30T14:04:20Z",
+                "try again at 11:04 PM.",
+                Some("2026-12-30T14:05:00Z"),
+            ),
+            (
+                "2026-12-30T14:06:30Z",
+                "try again at 11:04 PM.",
+                Some("2026-12-30T14:07:30Z"),
+            ),
+            // 자정 직전에 지은 문장이 자정 뒤에 적혔다.
+            (
+                "2026-12-30T15:00:01Z",
+                "try again at 11:59 PM.",
+                Some("2026-12-30T15:01:01Z"),
+            ),
+            // 오래 지난 때·없는 날·없는 시각·때 없는 문장.
+            ("2026-12-30T14:30:00Z", "try again at 11:04 PM.", None),
+            (
+                "2026-12-30T14:30:00Z",
+                "try again at Dec 29th, 2026 1:00 PM.",
+                None,
+            ),
+            (
+                "2026-12-30T13:41:27Z",
+                "try again at Feb 30th, 2027 1:00 PM.",
+                None,
+            ),
+            ("2026-12-30T13:41:27Z", "try again at 13:04 PM.", None),
+            ("2026-12-30T13:41:27Z", "try again later.", None),
+        ] {
+            assert_eq!(
+                parse_codex_retry(&format!("{PRO} {tail}"), at(now), &seoul)
+                    .and_then(rfc3339_utc)
+                    .as_deref(),
+                want,
+                "{now} · {tail}"
+            );
+        }
+    }
+
+    /// 일광 절약이 바뀌는 날 — 바뀐 뒤의 시각은 바뀐 뒤의 오프셋으로 읽는다(뉴욕 2026-03-08 02:00 EST → EDT).
+    #[test]
+    fn codex_retry_uses_the_offset_of_that_instant() {
+        let ny = crate::tz::load("America/New_York").unwrap();
+        let now = parse_rfc3339_utc("2026-03-08T05:30:00Z").unwrap();
+        assert_eq!(
+            parse_codex_retry("Try again at 3:30 AM.", now, &|t| ny.offset_at(t))
+                .and_then(rfc3339_utc)
+                .as_deref(),
+            Some("2026-03-08T07:31:00Z")
+        );
     }
 
     /// 「오늘」은 적힌 시간대의 오늘이다 — UTC 날짜로 잡으면 하루 어긋난다.

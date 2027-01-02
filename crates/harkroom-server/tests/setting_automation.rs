@@ -553,3 +553,208 @@ async fn the_list_shows_only_the_grantors_automations() {
     let none = tool(&x, &x.bot, GET, &m, json!({ "automationId": theirs })).await;
     assert_eq!(code(&none), "not_found");
 }
+
+/// 되풀이된 실패로 부르는 자동화까지 켠 [`world`].
+async fn repeating() -> Option<World> {
+    // 시험 하나가 프로세스 하나다(nextest) — env 를 나눠 쓰지 않는다.
+    unsafe { std::env::set_var("HARKROOM_FAILURE_REPEAT", "on") };
+    harkroom_server::core::failure_call::enable();
+    world().await
+}
+
+/// `owner` 의 자동화를 에이전트 `speaker` 의 이름으로 내보낸다 — 선 글. `root` 가 있으면 그 스레드에 이어 쓴다.
+async fn spoken(
+    x: &World,
+    owner: &Account,
+    speaker: &Account,
+    body: &str,
+    root: Option<&str>,
+) -> String {
+    let id = own(x, owner, body).await;
+    x.run(
+        "update automation set speaker_id = $2::uuid, enabled = true, approved_at = now(), \
+                trigger = jsonb_build_object('kind', 'failure', 'channelIds', jsonb_build_array(channel_id::text)) \
+          where id = $1::uuid",
+        &[&id, &speaker.id],
+    )
+    .await;
+    let Some(root) = root else {
+        return sent(x, &id).await;
+    };
+    x.run(
+        "insert into failure_incident(automation_id, cause, calls, first_at, last_at, reached_at, hits, thread_root_id) \
+         values ($1::uuid, 'again', true, now(), now(), now(), 3, $2::uuid)",
+        &[&id, root],
+    )
+    .await;
+    x.run(
+        "with m as (insert into message(channel_id, author_id, kind, body) values ($1::uuid, $2::uuid, 'user', 'failed') returning id) \
+         insert into failure_hit(message_id, channel_id, thread_root_id, cause, calls, at) \
+         select m.id, $1::uuid, m.id, 'again', true, now() from m",
+        &[&x.ch, &speaker.id],
+    )
+    .await;
+    x.run(
+        "insert into automation_run(automation_id, event_key, trigger_kind, payload) \
+         values ($1::uuid, 'again', 'failure', '{\"vars\":{},\"failure\":{\"cause\":\"again\",\"round\":1}}')",
+        &[&id],
+    )
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let m = match deliver_one(&x.pool, &x.st, &mut vec![], now).await.unwrap() {
+        Delivered::Sent(m) => m,
+        other => panic!(
+            "not sent: {other:?} {:?}",
+            text(
+                x,
+                "select error from automation_run where automation_id = $1::uuid",
+                &id
+            )
+            .await
+        ),
+    };
+    let at =
+        "select author_id::text || ' ' || thread_root_id::text from message where id = $1::uuid";
+    assert_eq!(
+        text(x, at, &m).await.unwrap(),
+        format!("{} {root}", speaker.id)
+    );
+    m
+}
+
+/// 대기 중인 소식을 지금 보낸다.
+async fn flush(x: &World) {
+    x.run(
+        "update team_delegation_item set update_pending_at = now() - interval '2 minutes' \
+          where update_pending_message_id is not null",
+        &[],
+    )
+    .await;
+    harkroom_server::loops::delegation_deadline::sweep(&x.pool, true)
+        .await
+        .unwrap();
+}
+
+/// 글 `$1` 이 낸 깨움 — `<받는 이>:<사유>:<일>`.
+async fn wakes(x: &World, message: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "select account_id::text || ':' || reason || ':' || coalesce(auth_work_id::text, '-') \
+           from wake where message_id = $1::uuid order by 1",
+    )
+    .bind(message)
+    .fetch_all(&x.pool)
+    .await
+    .unwrap()
+}
+
+/// 자동화의 글은 담당의 이름으로 서도 맡긴 일의 소식이나 답이 아니다. 담당이 스스로 쓴 글은 그대로 위임자에게 간다.
+#[tokio::test]
+async fn an_automation_post_is_not_the_delegates_answer() {
+    let Some(x) = repeating().await else { return };
+    let mut wrong = Vec::new();
+    for (owner, speaker) in [(&x.b.0, &x.foreign), (&x.a.0, &x.second)] {
+        for expect in ["report", "reply"] {
+            let name = format!("{} {expect}", owner.handle);
+            let head = x.say(&x.a, None, "@sd-bot hand it over").await;
+            x.turn(&x.bot, &head).await;
+            let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "please", "to": [speaker.handle], "expect": expect });
+            let out = harkroom_server::core::mcp::msg_post::answer_call(
+                &x.st,
+                &x.bot,
+                &args,
+                Some(&head),
+                None,
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(!out.contains("isError\":true"), "{out}");
+            let call = "select d.message_id::text from team_delegation d where d.thread_root_id = $1::uuid";
+            let call = text(&x, call, &head).await.unwrap();
+            let work = "select k.id::text from auth_work k where k.source_message_id = $1::uuid and k.parent_id is null";
+            let work = text(&x, work, &head).await.unwrap();
+            let state = "select coalesce(i.outcome, 'open') || ':' || (i.update_pending_message_id is not null)::text \
+                           from team_delegation d join team_delegation_item i on i.delegation_id = d.id where d.thread_root_id = $1::uuid";
+
+            let auto = spoken(&x, owner, speaker, "look again", Some(&head)).await;
+            let got = text(&x, state, &head).await.unwrap();
+            flush(&x).await;
+            let woke = wakes(&x, &auto).await;
+            if got != "open:false" || !woke.is_empty() {
+                wrong.push(format!("{name}: {got} {woke:?} (asked: {work})"));
+                continue;
+            }
+
+            // 담당이 그 일을 하는 턴에서 쓴 글.
+            x.turn(speaker, &call).await;
+            let args = json!({ "channelId": x.ch, "threadRootId": head, "body": "half way" });
+            let out = harkroom_server::core::mcp::msg_post::answer(
+                &x.st,
+                speaker,
+                &args,
+                Some(&call),
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(!out.contains("isError\":true"), "{out}");
+            flush(&x).await;
+            let told = "select count(*)::text from wake w where w.reason in ('delegation_update', 'delegation_done') \
+                          and w.auth_work_id = $1::uuid";
+            assert_eq!(text(&x, told, &work).await.unwrap(), "1", "{name}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// 목적 다시 알림은 그 스레드에서 에이전트를 깨운 자동화를 그 주인이 깨운 것으로 센다.
+#[tokio::test]
+async fn a_reminder_counts_an_automation_as_its_owner() {
+    use harkroom_server::core::wake_origin::{Reminder, recalled};
+    let Some(x) = world().await else { return };
+    let mut got = Vec::new();
+    for (owner, speaker) in [
+        (&x.a.0, Some(&x.second)),
+        (&x.b.0, Some(&x.foreign)),
+        (&x.a.0, None),
+        (&x.b.0, None),
+    ] {
+        let top = match speaker {
+            Some(s) => spoken(&x, owner, s, "@sd-bot look", None).await,
+            None => sent(&x, &own(&x, owner, "@sd-bot look").await).await,
+        };
+        assert_eq!(wakes(&x, &top).await, [format!("{}:mention:-", x.bot.id)]);
+        let goal = x.say(&x.a, Some(&top), "@sd-bot go on").await;
+        x.turn(&x.bot, &goal).await;
+        let mut c = x.pool.acquire().await.unwrap();
+        let work = recalled(&mut c, &x.bot.id, &top, Reminder::Sweep, Some(&goal), None).await;
+        got.push((owner.handle.clone(), speaker.is_some(), work.is_some()));
+    }
+    let want = [
+        ("sd-a", true, true),
+        ("sd-b", true, false),
+        ("sd-a", false, true),
+        ("sd-b", false, false),
+    ];
+    assert_eq!(got, want.map(|(o, s, w)| (o.to_owned(), s, w)));
+}
+
+/// 도는 턴의 스레드에 선 자동화의 글은 그 주인의 말로 센다.
+#[tokio::test]
+async fn a_running_turn_counts_an_automation_as_its_owner() {
+    let Some(x) = repeating().await else { return };
+    let mut got = Vec::new();
+    for (owner, speaker) in [(&x.a.0, &x.second), (&x.b.0, &x.foreign)] {
+        let m = x.ready().await;
+        assert_eq!(setting_world::card(&x.plain(&m).await), None);
+        spoken(&x, owner, speaker, "look again", Some(&m)).await;
+        got.push(setting_world::card(&x.plain(&m).await));
+    }
+    use harkroom_server::core::setting_judge::CardWhy;
+    assert_eq!(got, [None, Some(CardWhy::OthersSpoke)]);
+}
