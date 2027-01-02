@@ -52,6 +52,7 @@ fn render(kind: &str, input: &Value) -> Vec<String> {
                 command_hook: flag(input, "commandHook"),
                 exact_shell_only: flag(input, "exactShellOnly"),
                 new_posts_hook: flag(input, "newPostsHook"),
+                ..Default::default()
             })
         }
         "api" => {
@@ -96,6 +97,40 @@ fn new_posts_line_only_with_hook() {
         ..Default::default()
     });
     assert_eq!(on[0], NEW_POSTS_LINE);
+}
+
+#[test]
+fn two_way_lines_only_when_fully_judged() {
+    use crate::turn_rules::LaneJudge;
+    let allows = ["Bash(gh pr view:*)".to_string()];
+    let with = |judge| {
+        permission_section(&PermissionOpts {
+            tool_allows: &allows,
+            new_posts_hook: true,
+            judge,
+            ..Default::default()
+        })
+    };
+    let off = with(LaneJudge::Off);
+    assert_eq!(off, with(LaneJudge::PromptsOnly));
+    let full = with(LaneJudge::Full);
+    // 새 글 줄 다음, 권한을 청하는 줄 앞.
+    assert_eq!(full[0], NEW_POSTS_LINE);
+    assert_eq!(full[2..2 + TWO_WAY_LINES.len()], TWO_WAY_LINES);
+    let rest: Vec<&String> = full[..2]
+        .iter()
+        .chain(&full[2 + TWO_WAY_LINES.len()..])
+        .collect();
+    // 나머지는 「돌아서 하지 않는다」 한 줄만 다르다.
+    assert_eq!(rest.len(), off.len());
+    let changed: Vec<&String> = rest
+        .into_iter()
+        .zip(&off)
+        .filter(|(a, b)| a != b)
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].contains("다른 기기·다른 연결"));
 }
 
 #[test]
@@ -326,6 +361,7 @@ fn full_prompt(base: &Value, input: &Value) -> String {
             command_hook: flag(p, "commandHook"),
             exact_shell_only: flag(p, "exactShellOnly"),
             new_posts_hook: flag(p, "newPostsHook"),
+            ..Default::default()
         }),
         api: a.map(|a| ApiOpts {
             operator_bin: a["operatorBin"].as_str().unwrap(),

@@ -1199,7 +1199,13 @@ mod tests {
             }
         }
         // 하네스가 부르는 이름 그대로다.
-        assert_eq!(closed, ["mcp__avcs__avcs_validate_run"]);
+        assert_eq!(
+            closed,
+            [
+                "mcp__avcs__avcs_validate_run",
+                "mcp__avcs__avcs_workspace_project"
+            ]
+        );
         assert!(READONLY_RULES.iter().all(|r| !r.contains("mcp__avcs")));
     }
 

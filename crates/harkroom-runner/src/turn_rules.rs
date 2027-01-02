@@ -95,7 +95,10 @@ pub const LANE_DENY: &[&str] = &[
 ];
 
 /// 공통 판정기를 쓰는 턴에서 빼는 MCP 도구. 하네스에서는 거부 목록이 허용 목록을 이긴다.
-const JUDGED_DENY_TOOLS: &[&str] = &["mcp__avcs__avcs_validate_run"];
+const JUDGED_DENY_TOOLS: &[&str] = &[
+    "mcp__avcs__avcs_validate_run",
+    "mcp__avcs__avcs_workspace_project",
+];
 
 /// API 키 멘션 턴이 공통 판정기를 쓰는 정도. 아직 모든 턴이 `Off` 다. 켜는 쪽은 이 값을 [`crate::turn_preset::RuleArgs`]
 /// 로만 준다 — `Off` 가 아니면 [`close_judged_tools`] 가 늘 함께 돈다.
