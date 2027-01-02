@@ -79,13 +79,14 @@ pub enum Meta {
 
 /// 사람에게 가는 카드로 보는 meta 칸 — 묶음 카드와 서버만 쓰는 카드(권한 요청·거울·머지 거절·API 막힘·맡긴 일이 막힘).
 /// 이 칸이 있으면 `ask.to` 를 보지 않고 사람 카드다(누를 사람이 사람뿐이다).
-pub const HUMAN_CARD_KEYS: [&str; 6] = [
+pub const HUMAN_CARD_KEYS: [&str; 7] = [
     "askBundle",
     "permissionRequest",
     "permissionMirror",
     "mergeDenial",
     "blocked",
     "stuckCard",
+    "deviceWaitCard",
 ];
 
 /// 사람이 누르거나 고칠 것이 달린 **시스템 줄**의 meta 칸 — 칸 판정에서 이것만 `human`, 나머지 시스템 줄은 `work`.

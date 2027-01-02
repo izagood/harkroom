@@ -572,7 +572,9 @@ const SEATS_SQL: &str = concat!(
      due as materialized ( \
        select k.account_id as a, coalesce(m.thread_root_id, m.id) as t, m.meta->'wake'->'reportTo'->>'threadRootId' as r, k.wake_at, k.created_at, \
               m.meta->'wake' ? 'quotaWait' as quota \
-         from agent_wake k join message m on m.id = k.message_id where k.fired_at is null and k.canceled_at is null \
+         from (select account_id, message_id, wake_at, created_at from agent_wake where fired_at is null and canceled_at is null \
+               union all select agent_id, line_id, 'infinity', created_at from device_wait where fired_at is null and ended_at is null) k \
+         join message m on m.id = k.message_id \
      ), called as materialized ( \
        select w.account_id as a, coalesce(m.thread_root_id, m.id) as t, w.created_at > now() - make_interval(secs => $3) as fresh \
          from wake w join message m on m.id = w.message_id \

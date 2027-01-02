@@ -133,6 +133,7 @@ pub mod delegation_stuck;
 pub mod delegation_thread;
 pub mod device_allow;
 pub mod device_pick;
+pub mod device_wait;
 pub mod dm_open;
 pub mod events;
 pub mod exec_combo;

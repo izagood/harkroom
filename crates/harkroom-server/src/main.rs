@@ -4905,6 +4905,18 @@ async fn main() {
             ),
         }
     }
+    // 꺼진 기기를 기다리는 부름(357) — 표·권한이 없으면 기다리지 않고 전처럼 거절한다.
+    if let Some(w) = &post_write {
+        use harkroom_server::core::device_wait;
+        match write::missing_in(w, device_wait::PRIVILEGES, &[]).await {
+            Ok(m) if m.is_empty() => device_wait::enable(),
+            Ok(m) => eprintln!("front: device wait not ready — missing privileges {m:?}"),
+            Err(e) => eprintln!(
+                "front: device wait not ready — privilege check failed ({})",
+                db_trace::kind(&e)
+            ),
+        }
+    }
     // 완료 보고의 새 칸(309) — 칸·권한이 없으면 스위치 `HARKROOM_REPORT_FIELDS` 를 켜도 받지 않는다.
     if let Some(w) = &post_write {
         use harkroom_server::core::report_fields;

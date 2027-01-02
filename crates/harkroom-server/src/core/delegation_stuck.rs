@@ -191,8 +191,9 @@ const ITEMS_SQL: &str = concat!(
      ), later as materialized ( \
        select a.account_id as who, coalesce(m.thread_root_id, m.id) as root, bool_or(m.meta->'wake' ? 'quotaWait') as quota, \
               bool_or(not (m.meta->'wake' ? 'quotaWait') and not (m.meta->'wake' ? 'loop')) as booked \
-         from agent_wake a join message m on m.id = a.message_id \
-        where a.fired_at is null and a.canceled_at is null group by 1, 2 \
+         from (select account_id, message_id from agent_wake where fired_at is null and canceled_at is null \
+               union all select agent_id, line_id from device_wait where fired_at is null and ended_at is null) a \
+         join message m on m.id = a.message_id group by 1, 2 \
      ), child as materialized ( \
        select distinct c.id, c.lead_account_id as who, c.thread_root_id as root, c.parent_delegation_id as parent \
          from team_delegation c join team_delegation_item ci on ci.delegation_id = c.id and ci.outcome is null \
