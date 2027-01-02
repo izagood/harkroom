@@ -181,7 +181,7 @@ pub fn idle_update_state(app: AppHandle) -> IdleUpdateState {
     }
 }
 
-/// 판정 한 줄을 남긴다. `result`·`blockers` 는 정해진 낱말(`main:reading`)이고 `found` 는 찾은 판이다.
+/// 판정 한 줄을 남긴다. `result`·`blockers` 는 정해진 낱말(`main:dialog`)이고 `found` 는 찾은 판이다.
 #[tauri::command(async)]
 pub fn idle_update_note(app: AppHandle, result: String, found: Option<String>, blockers: Vec<String>) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -466,9 +466,9 @@ mod tests {
     #[test]
     fn 기록은_정해진_낱말만_받는다() {
         let b = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let line = note_line("t", "1.0.0", "unsafe", Some("1.0.1-rc.1"), &b(&["in-use", "main:reading", "thread-0b7e2c1a:unsaved-text"])).unwrap();
+        let line = note_line("t", "1.0.0", "unsafe", Some("1.0.1-rc.1"), &b(&["in-use", "main:dialog", "thread-0b7e2c1a:unsaved-text"])).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(v["blockers"], json!(["in-use", "main:reading", "thread-0b7e2c1a:unsaved-text"]));
+        assert_eq!(v["blockers"], json!(["in-use", "main:dialog", "thread-0b7e2c1a:unsaved-text"]));
         assert_eq!((&v["running"], &v["found"]), (&json!("1.0.0"), &json!("1.0.1-rc.1")));
         for bad in ["쓰던 글", "a b", "a\nb", "", "A", &"a".repeat(49)] {
             assert_eq!(note_line("t", "1", "unsafe", None, &b(&[bad])), None, "{bad:?}");
