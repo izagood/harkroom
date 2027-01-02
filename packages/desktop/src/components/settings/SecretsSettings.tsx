@@ -876,6 +876,7 @@ function GrantsPanel({ secret, canGrant, expiredMine, onChanged, onOpenAgent }: 
         const msg = code === 'secret_expired' ? t('secrets.reapproveErrExpired')
           : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(g.agentId) })
           : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(g.agentId) })
+          : code === 'device_signed_out' ? t('secrets.reapproveErrSignedOut')
           : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled')
           : explain(e);
         setReapproving((r) => r && { ...r, error: msg });

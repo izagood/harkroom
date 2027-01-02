@@ -404,6 +404,8 @@ pub struct Entered {
     pub harness: String,
     /// H7 — 이 넣기로 에이전트 하네스 집합에 새로 든 하네스(있으면 비밀 부여가 정지됐다).
     pub new_harness: Option<String>,
+    /// 새 하네스인지 읽지 못했다.
+    pub harness_unknown: bool,
     /// 그래서 멈춘 비밀 허락의 id(정지 알림이 켜져 있을 때만).
     pub stopped: Vec<String>,
     /// 이 줄에 적은 기기(오퍼레이터 id) — 안 보냈거나 기록이 꺼졌으면 `None`.
@@ -508,10 +510,9 @@ pub async fn enter(
         .execute(&mut *tx)
         .await?;
     // H7 — 줄의 하네스가 집합에 새로 드나(247 트리거가 집합에 넣고 이 에이전트의 비밀 부여를 정지한다, X5b security ①).
-    let new_harness = xc::line_new_harness(&mut tx, agent_id, &credential_id)
-        .await
-        .ok()
-        .flatten();
+    let asked = xc::line_new_harness(&mut tx, agent_id, &credential_id).await;
+    let harness_unknown = asked.is_err();
+    let new_harness = asked.ok().flatten();
     sqlx::query_scalar::<_, i32>(xc::ALLOW_ADD_SQL)
         .bind(actor)
         .bind(agent_id)
@@ -554,6 +555,7 @@ pub async fn enter(
         provider: input.provider,
         harness,
         new_harness,
+        harness_unknown,
         device: input.device.filter(|_| recorded.on_line()),
     })
 }
@@ -664,19 +666,20 @@ pub async fn enter_route(
                 .await;
                 // 「키 넣기」는 로그인 세션만 받는다.
                 super::grant_pause::notify_line(&me, true, done.stopped.clone());
-                if let Some(h) = &done.new_harness {
-                    // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
-                    for (action, detail) in [
-                        (
-                            "agent.harnesses.auto",
-                            serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
-                        ),
-                        (
-                            "secret.grant.suspended",
-                            serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
-                                "fields": ["harnesses"], "added": [h], "credentialId": done.credential_id }),
-                        ),
-                    ] {
+                // H1(D3)·X5b 와 같은 감사 — 하네스 집합이 저절로 늘었고 부여가 정지됐다.
+                let auto = done.new_harness.as_ref().map(
+                    |h| serde_json::json!({ "credentialId": done.credential_id, "added": [h] }),
+                );
+                let suspended = super::exec_credential::suspended_detail(
+                    done.new_harness.as_deref(),
+                    done.harness_unknown,
+                    &done.credential_id,
+                );
+                for (action, detail) in [
+                    ("agent.harnesses.auto", auto),
+                    ("secret.grant.suspended", suspended),
+                ] {
+                    if let Some(detail) = detail {
                         crate::write::record_audit(
                             &st.write,
                             crate::write::AuditEntry {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { OperatorView } from '@harkroom/shared';
 import { getController } from '../state/controller';
 import type { PausedChange, SecretGrantView } from '../lib/api';
+import { defaultDevice, type DefaultDevice } from '../lib/grantPause';
 import { useLocale, useT } from '../i18n/useT';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Mark } from './settings/rows';
@@ -43,6 +44,17 @@ export function pausedReason(t: ReturnType<typeof useT>, locale: string, g: Pick
   }
 }
 
+/**
+ * 에이전트의 지금 기본 기기를 읽는다. 읽지 못하면 null — 그때 창은 기본 기기 안내를 뺀다. `assigned` 는 기기 고르기가 꺼진 서버에서만 부른다.
+ */
+export async function readDefaultDevice(agentId: string, assigned: () => Promise<string | null> | string | null): Promise<DefaultDevice | null> {
+  try {
+    const c = getController();
+    const view = typeof c.agentDevice === 'function' ? await c.agentDevice(agentId) : null;
+    return defaultDevice(view, view ? null : await assigned());
+  } catch { return null; }
+}
+
 /** 바뀐 칸 이름표. */
 export function FieldChip({ field }: { field: string }) {
   const t = useT();
@@ -54,7 +66,7 @@ export function FieldChip({ field }: { field: string }) {
  * 아니라 주 버튼. 멈춘 뒤 바뀐 칸(이름만 — 지시문 본문 같은 값은 서버도 주지 않는다), 범위 그대로 한 줄, 기기에 묶인 줄이면
  * **어느 기기에 묶여 있는지 이름**. 다시 허락해도 기기는 바뀌지 않는다. 이름은 `GET /operators` 에서 `lastChangedAt` 이 바뀔 때마다
  * 다시 읽고, 이름을 보이지 못하면(읽는 중·읽지 못함·목록에 없음) [다시 허락]을 잠근다. 지금 기본 기기가 허락의 기기와 다르면
- * 거기서는 못 받는다고 한 줄 더 말한다 — 기본 기기를 못 읽었거나 배정이 없으면 그 안내만 뺀다.
+ * 거기서는 못 받는다고 한 줄 더 말한다 — 기본 기기를 못 읽었거나 정한 것이 없으면 그 안내만 뺀다.
  */
 export function ReapproveDialog({ secretName, grant, changes, newSince = null, locked = false, again, error, busy, nameOf, channelLabel, onOpenAgent, onCancel, onConfirm }: {
   secretName: string; grant: ReapproveGrant; again: boolean;
@@ -71,7 +83,7 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
   const locale = useLocale();
   // 어느 상태에서 읽은 기기인지 함께 둔다 — 상태가 바뀐 그 렌더부터 앞서 읽은 이름을 쓰지 않는다.
   const machineKey = `${grant.agentId}|${grant.operatorId ?? ''}|${grant.lastChangedAt ?? ''}`;
-  const [got, setGot] = useState<{ key: string; ops: OperatorView[] | null; defaultId: string | null } | null>(null);
+  const [got, setGot] = useState<{ key: string; ops: OperatorView[] | null; main: DefaultDevice | null } | null>(null);
   const machine = got?.key === machineKey ? got : null;
   const failed = machine !== null && machine.ops === null;
   const bound = machine?.ops?.find((o) => o.id === grant.operatorId);
@@ -81,10 +93,10 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
   useEffect(() => {
     if (!grant.operatorId) return;
     let live = true;
-    const read = <T,>(f: () => Promise<T>) => Promise.resolve().then(f).catch(() => null);
+    const assigned = async () => (await getController().listAgents()).find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null;
     // 읽기가 실패하면 「…」에 멈추지 말고(security n3) 읽지 못했다고 말한 채 잠가 둔다.
-    void Promise.all([read(() => getController().operators()), read(() => getController().listAgents())]).then(([ops, agents]) => {
-      if (live) setGot({ key: machineKey, ops, defaultId: agents?.find((a) => a.id === grant.agentId)?.assignment?.operatorId ?? null });
+    void Promise.all([Promise.resolve().then(() => getController().operators()).catch(() => null), readDefaultDevice(grant.agentId, assigned)]).then(([ops, main]) => {
+      if (live) setGot({ key: machineKey, ops, main });
     });
     return () => { live = false; };
   }, [grant.agentId, grant.operatorId, machineKey]);
@@ -92,8 +104,9 @@ export function ReapproveDialog({ secretName, grant, changes, newSince = null, l
   const channels = grant.channelId ? channelLabel(grant.channelId) : t('secrets.allChannels');
   // 읽는 동안은 「…」 — 다른 말이 먼저 보였다가 이름으로 바뀌지 않게(designer n2).
   const machineName = machine === null ? '…' : bound?.name ?? t(hidden ? 'secrets.reapproveMachineHidden' : 'secrets.reapproveMachineUnknown');
-  const otherDefault = machine?.ops && machine.defaultId && machine.defaultId !== grant.operatorId
-    ? machine.ops.find((o) => o.id === machine.defaultId)?.name ?? t('secrets.machineOther') : null;
+  const main = machine?.main;
+  const otherDefault = machine?.ops && main && main.operatorId !== grant.operatorId
+    ? main.name ?? machine.ops.find((o) => o.id === main.operatorId)?.name ?? t('secrets.machineOther') : null;
   const [pre, post] = (grant.operatorId
     ? t('secrets.reapproveBind', { channels, machine: '\u0001' })
     : t('secrets.reapproveAny', { channels })).split('\u0001');

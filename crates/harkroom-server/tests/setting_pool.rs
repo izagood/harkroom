@@ -440,6 +440,12 @@ async fn a_new_harness_in_the_chain_is_recorded_for_paused_grants() {
     // 멈춘 동안에도 이미 쓰던 하네스는 적지 않는다.
     put(json!([[other], [codex2], [c1]])).await;
     assert_eq!(pause_records(&x, id).await.len(), 2);
+
+    // 새 하네스인지 읽지 못하면 이미 쓰던 하네스여도 적는다.
+    let ask = "alter function agent_exec_line_new_harness(uuid, uuid) rename to hidden_new_harness";
+    sqlx::query(ask).execute(&x.pool).await.unwrap();
+    put(json!([[other], [codex2], [c1], [c2]])).await;
+    assert_eq!(pause_records(&x, id).await.len(), 3);
     let now = paused_grant(&x, &base, id).await;
     let (s, b) = give_again(&x, &base, id, &now["changes"][0]["at"]).await;
     assert_eq!(s, 200, "{b}");

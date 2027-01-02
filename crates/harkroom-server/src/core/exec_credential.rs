@@ -1175,6 +1175,8 @@ async fn allow_add_wide_harness(
 pub struct Added {
     /// 새로 집합에 든 하네스.
     pub new_harness: Option<String>,
+    /// 새 하네스인지 읽지 못했다 — 정지는 트리거가 했을 수 있으니 기록은 남긴다([`suspended_detail`]).
+    pub harness_unknown: bool,
     /// 「키 넣기」 줄이 새로 들어 그 비밀의 부여도 세웠다.
     pub key_granted: bool,
     /// 기기를 더하며 그 기기를 키 줄의 쓸 기기에도 새로 적었다([`super::device_allow`] 만 채운다).
@@ -1224,6 +1226,23 @@ pub(crate) async fn line_new_harness(
             Err(e)
         }
     }
+}
+
+/// 줄을 넣은 뒤 남길 정지 기록(`secret.grant.suspended`)의 칸. 새 하네스가 없으면 `None` 이다. 읽지 못했으면(`unknown`) 「새 하네스인지
+/// 모름」으로 남긴다 — 다시 승인은 이 기록으로 본 뒤에 바뀌었는지를 본다.
+pub(crate) fn suspended_detail(
+    new_harness: Option<&str>,
+    unknown: bool,
+    credential_id: &str,
+) -> Option<serde_json::Value> {
+    let mut detail = serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
+        "fields": ["harnesses"], "credentialId": credential_id });
+    match new_harness {
+        Some(h) => detail["added"] = serde_json::json!([h]),
+        None if unknown => detail["harnessUnknown"] = true.into(),
+        None => return None,
+    }
+    Some(detail)
 }
 
 /// 넣기의 문장들을 **부른 쪽 tx 안에서** 돈다 — 목록 잠금 → 정의 잠금 → 줄 잠금 → 로컬 심기 → 넣기 → 기본 세우기 → 표지.
@@ -1298,6 +1317,7 @@ pub async fn allow_add_in_harness(
         .await?;
     let asked = line_new_harness(&mut *tx, agent_id, credential_id).await;
     let halts = !matches!(asked, Ok(None));
+    let harness_unknown = asked.is_err();
     let new_harness = asked.ok().flatten();
     let hit = sqlx::query_scalar::<_, i32>(allow_add_sql(wide, tier_on()))
         .bind(actor)
@@ -1337,6 +1357,7 @@ pub async fn allow_add_in_harness(
     let stopped = super::grant_pause::stopped_in(&mut *tx, agent_id, reason).await;
     Ok(Ok(Added {
         new_harness,
+        harness_unknown,
         key_granted: key.is_some(),
         key_device_added: false,
         stopped,

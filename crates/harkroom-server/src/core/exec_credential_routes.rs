@@ -190,24 +190,16 @@ pub async fn allow_add(
             super::exec_credential_push::line_changed(&st.write, &agent_id, &credential_id);
         }
         // H1(D3) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 집합에 넣고 비밀 부여를 정지했다. 하네스 집합 쓰기(X5b)와 같은 감사.
-        if let Ok(xc::Added {
-            new_harness: Some(h),
-            ..
-        }) = &res
-        {
-            let detail = json!({ "credentialId": credential_id, "added": [h] });
-            audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
-            let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
-            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
-            audit(
-                &st,
-                &parts,
-                &me,
-                "secret.grant.suspended",
-                &agent_id,
-                detail,
-            )
-            .await;
+        if let Ok(added) = &res {
+            let new = added.new_harness.as_deref();
+            if let Some(h) = new {
+                let detail = json!({ "credentialId": credential_id, "added": [h] });
+                audit(&st, &parts, &me, "agent.harnesses.auto", &agent_id, detail).await;
+            }
+            if let Some(detail) = xc::suspended_detail(new, added.harness_unknown, &credential_id) {
+                let action = "secret.grant.suspended";
+                audit(&st, &parts, &me, action, &agent_id, detail).await;
+            }
         }
         match res {
             Ok(added) => {

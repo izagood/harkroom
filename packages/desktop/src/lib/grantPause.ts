@@ -1,4 +1,4 @@
-import type { PausedGrantView } from './api';
+import type { AgentDeviceView, PausedGrantView } from './api';
 
 /**
  * 비밀 허락 정지 카드(서버 `core/grant_pause.rs`)의 `meta.grantPause`. 비밀 이름·채널 이름은 실리지 않는다 — 그것은 비밀 주인이 연
@@ -33,7 +33,7 @@ export function readGrantPause(meta: Record<string, unknown>): GrantPauseMeta | 
 }
 
 /** 멈춘 허락 하나가 지금 다시 허락될 수 있나. `paused` 만 확인 창에서 고를 수 있다. */
-export type GrantState = 'paused' | 'off' | 'owner' | 'expired' | 'noMachine' | 'done' | 'gone';
+export type GrantState = 'paused' | 'off' | 'owner' | 'expired' | 'noMachine' | 'notThere' | 'signedOut' | 'done' | 'gone';
 
 /**
  * `at` 은 카드가 센 정지의 시각이다. 지금 시각과 다르면 그 정지는 이미 풀렸고 뒤에 **또** 멈춘 것이다 — 그것은 다른 카드의 몫이라
@@ -45,8 +45,29 @@ export function grantState(g: PausedGrantView | undefined, at: string, me: strin
   if (g.agentOwnerId !== me) return 'owner';
   if (g.agentDisabled) return 'off';
   if (g.secretExpired) return 'expired';
-  if (g.operatorId && !g.assignedOperatorId) return 'noMachine';
-  return 'paused';
+  if (!g.operatorId) return 'paused';
+  switch (g.deviceState) {
+    case 'signed_out': return 'signedOut';
+    case 'unassigned': return 'noMachine';
+    case 'elsewhere': return 'notThere';
+    // 옛 서버는 배정만 본다.
+    case undefined: return g.assignedOperatorId ? 'paused' : 'noMachine';
+    // 서버가 읽지 못했으면 막지 않는다 — 누르면 서버가 다시 판정한다.
+    default: return 'paused';
+  }
+}
+
+/** 지금 기본 기기 — `operatorId` 는 지금 등록의 id, `name` 은 모르면 null. */
+export interface DefaultDevice { operatorId: string; name: string | null }
+
+/**
+ * 에이전트의 지금 기본 기기. 기기 고르기가 켜진 서버면 주인이 정해 둔 기기이고, 꺼졌거나 없는 서버(`view` 가 null)면 배정된 기기다.
+ * 정한 것이 없거나 그 기기를 목록에서 찾지 못하면 null — 틀린 기기를 말하지 않는다.
+ */
+export function defaultDevice(view: AgentDeviceView | null, assigned: string | null): DefaultDevice | null {
+  if (!view) return assigned ? { operatorId: assigned, name: null } : null;
+  const d = view.agentDevice && view.devices.find((x) => x.id === view.agentDevice!.deviceId);
+  return d?.operatorId ? { operatorId: d.operatorId, name: d.name } : null;
 }
 
 /** 멈춘 뒤 **또** 바뀌었나 — 그 허락의 기록이 둘 이상이면 그렇다. 첫 기록은 멈춘 그 일이고, 시각은 정지보다 조금 늦게 남는다. */

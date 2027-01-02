@@ -1,6 +1,6 @@
 // 비밀 허락 정지 카드와 [다시 허락] 창 — 버튼은 창을 열 뿐이고, 창은 보인 시각만 보내며, 묶음은 허락마다 따로 판정한다.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MessageRow } from '@harkroom/shared';
 import { useActiveStore as useAppStore } from '../src/state/communities';
 import { usePrefsStore } from '../src/state/prefsStore';
@@ -323,6 +323,75 @@ describe('정지 알림 카드', () => {
     expect((await screen.findByTestId('reapprove-default-differs-g-0')).textContent).toContain('지금 기본 기기는 다른 기기다.');
     expect(screen.queryByTestId('reapprove-hidden-g-0')).toBeNull();
     expect(bundleOk().textContent).toBe('2개 다시 허락');
+  });
+
+  it.each([
+    ['runs', null], ['unknown', null], ['signed_out', '로그인이 풀림 · 다시 로그인한 뒤 다시 허락'],
+    ['elsewhere', '처음에 준 기기에서 돌지 않음'], ['unassigned', '정해진 실행 기기가 없음'],
+  ] as const)('배정이 없어도 서버가 준 기기 상태(%s)로 카드를 잠그거나 연다', async (deviceState, why) => {
+    const c = setup({ mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', deviceState })]), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]) });
+    show(card(1));
+    if (why) {
+      await waitFor(() => expect(screen.getByTestId('grant-pause-agent').textContent).toContain(why));
+      expect(screen.queryByTestId('grant-pause-reapprove')).toBeNull();
+      return;
+    }
+    await waitFor(() => expect(c.mySecretGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    await waitFor(() => expect(c.reapproveSecretGrant).toHaveBeenCalledWith('s-1', 'g-0', T0));
+  });
+
+  it('누르는 사이 그 기기의 로그인이 풀렸으면 거두라고 하지 않고 다시 로그인하라고 말한다', async () => {
+    const c = setup({ mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', deviceState: 'runs' }), grant(1)]), operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }]),
+      reapproveSecretGrant: vi.fn(async (_s: string, id: string) => { if (id === 'g-0') throw new ApiError(409, 'device_signed_out', 'x'); return { grantId: id, operatorId: null }; }) });
+    show(card(2));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect(bundleOk().disabled).toBe(false));
+    fireEvent.click(bundleOk());
+    expect((await screen.findByTestId('reapprove-left')).textContent).toContain('다시 로그인한 뒤 다시 허락');
+    cleanup();
+    c.mySecretGrants.mockResolvedValue([grant(0, { operatorId: 'op-1', deviceState: 'runs' })]);
+    show(card(1));
+    fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+    await waitFor(() => expect((screen.getByTestId('confirm-ok') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('confirm-ok'));
+    expect((await screen.findByText(/로그인이 풀려 있다/)).textContent).not.toContain('거두기');
+  });
+
+  const pick = (deviceId: string | null) => vi.fn(async () => ({
+    agentDevice: deviceId ? { deviceId, only: false } : null, threadDevice: null,
+    devices: [{ id: 'd-1', operatorId: 'op-1', name: 'old-mbp', live: true }, { id: 'd-2', operatorId: 'op-2', name: 'new-mini', live: true }],
+  }));
+  // 배정은 늘 op-2 다 — 기기 고르기가 켜진 서버에서는 그것을 기본 기기라고 말하지 않는다.
+  it.each([
+    ['정해 둔 기기가 다르면 그 이름을 말한다', pick('d-2'), 'new-mini'],
+    ['정해 둔 기기가 허락의 기기면 말하지 않는다', pick('d-1'), null],
+    ['정하지 않았으면 말하지 않는다', pick(null), null],
+    ['정해 둔 기기가 목록에 없으면 말하지 않는다', pick('d-9'), null],
+    ['읽지 못하면 말하지 않는다', vi.fn(async () => { throw new Error('offline'); }), null],
+    ['기기 고르기가 꺼진 서버면 배정을 말한다', vi.fn(async () => null), 'new-mini'],
+  ])('기본 기기 안내 — %s', async (_label, agentDevice, name) => {
+    const world = (n: number) => setup({
+      agentDevice, mySecretGrants: vi.fn(async () => [grant(0, { operatorId: 'op-1', assignedOperatorId: 'op-2' }), grant(1)].slice(0, n)),
+      operators: vi.fn(async () => [{ id: 'op-1', name: 'old-mbp' }, { id: 'op-2', name: 'new-mini' }]),
+      listAgents: vi.fn(async () => [{ id: 'a-0', assignment: { agentId: 'a-0', operatorId: 'op-2' } }]),
+    });
+    for (const [n, ok, hint] of [[1, 'confirm-ok', 'secret-reapprove-default-differs'], [2, 'reapprove-bundle-ok', 'reapprove-default-differs-g-0']] as const) {
+      agentDevice.mockClear();
+      world(n);
+      show(card(n));
+      fireEvent.click(screen.getByTestId('grant-pause-reapprove'));
+      await waitFor(() => expect((screen.getByTestId(ok) as HTMLButtonElement).disabled).toBe(false));
+      await waitFor(() => expect(agentDevice).toHaveBeenCalledWith('a-0'));
+      if (name) expect((await screen.findByTestId(hint)).textContent).toContain(`지금 기본 기기는 ${name}다.`);
+      else {
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+        expect(screen.queryByTestId(hint)).toBeNull();
+      }
+      cleanup();
+    }
   });
 
   it('묶음에서 허락의 기기에서 돌지 않는 것은 까닭과 함께 남는다', async () => {

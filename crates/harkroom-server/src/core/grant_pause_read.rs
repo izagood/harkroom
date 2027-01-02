@@ -4,6 +4,8 @@
 //! - `GET /accounts/agents/{id}/paused-grants` → `{grants:[…], owners:[…], agentOwnerId, given}`. `grants` 는 부른 사람이 비밀 주인인
 //!   멈춘 허락이다. `owners` 는 멈춘 허락이 있는 비밀의 주인 id 전부다 — 주인이 아닌 사람에게는 「누가 풀 수 있나」만 보인다(비밀 이름·
 //!   고친 사람·바뀐 칸 없음). `given` 은 부른 사람의 비밀 가운데 가장 늦게 준 허락의 시각과 준 사람이다.
+//! - 기기에 묶인 허락은 `deviceState` 로 그 기기에서 지금 돌 수 있는지 말한다: `runs`·`signed_out`(다시 로그인하면 된다)·`unassigned`·
+//!   `elsewhere`(거두고 다시 준다)·`unknown`(읽지 못함). 기준은 다시 승인과 같다([`super::secret_grant_give::device_states`]).
 //! - 둘 다 사람의 로그인 세션만 받는다. 비밀 값은 읽지 않는다.
 use crate::auth::{Account, Auth, RequireAccount};
 use crate::directory::{internal, json_err, json_ok};
@@ -91,6 +93,37 @@ const AGENT_SQL: &str = concat!(
      from account x where x.id = $2::uuid and x.kind = 'agent' and x.deleted_at is null"
 );
 
+/// 기기에 묶인 허락마다 `deviceState` 를 채운다.
+async fn with_device_states(read: &PgPool, raw: String) -> String {
+    use super::secret_grant_give::{Bound, device_states};
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return raw;
+    };
+    let Some(grants) = v["grants"].as_array_mut() else {
+        return raw;
+    };
+    let (mut rows, mut of) = (Vec::new(), Vec::new());
+    for g in grants {
+        let text = |k: &str| g[k].as_str().map(str::to_owned);
+        if let (Some(agent), Some(device)) = (text("agentId"), text("operatorId")) {
+            let assigned = text("assignedOperatorId");
+            of.push(Bound {
+                agent,
+                device,
+                assigned,
+            });
+            rows.push(g);
+        }
+    }
+    if of.is_empty() {
+        return raw;
+    }
+    for (g, s) in rows.into_iter().zip(device_states(read, &of).await) {
+        g["deviceState"] = s.code().into();
+    }
+    v.to_string()
+}
+
 #[allow(clippy::result_large_err)] // 거절이 곧 axum 응답이다.
 fn human(me: &Account, auth: &Auth) -> Result<(), Response> {
     if super::decide_routes::human_session(me, auth) {
@@ -131,7 +164,7 @@ pub async fn mine(
         .fetch_one(&st.read)
         .await
     {
-        Ok(v) => json_ok(v),
+        Ok(v) => json_ok(with_device_states(&st.read, v).await),
         Err(e) => internal(e),
     }
 }
@@ -154,7 +187,7 @@ pub async fn of_agent(
         .fetch_optional(&st.read)
         .await
     {
-        Ok(Some(v)) => json_ok(v),
+        Ok(Some(v)) => json_ok(with_device_states(&st.read, v).await),
         Ok(None) => json_err(StatusCode::NOT_FOUND, "not_found", "no such agent"),
         Err(e) => internal(e),
     }

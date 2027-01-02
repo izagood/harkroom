@@ -117,6 +117,13 @@ pub const HOLDS_SQL: &str = concat!(
        order by 1"
 );
 
+/// 에이전트들(`$1`)을 세우는 (에이전트, 기기, 지금 돌 수 있나). 마지막 칸이 거짓이면 그 기기의 로그인이 모두 풀린 것이다 — 다시
+/// 로그인하면 돈다. 꺼 둔 에이전트도 센다.
+pub const STANDS_SQL: &str = concat!(
+    run_device_ctes!(asleep_too "a.id = any($1::text[]::uuid[])"),
+    " select b.agent_id::text, b.operator_id::text, bool_or(b.awake) from basis b group by 1, 2 order by 1, 2"
+);
+
 /// 기기(`$1`)에서 돌 수 있는 에이전트 — 근거는 늘 기기 주인의 에이전트에만 서므로 그 안에서만 셈한다.
 pub const AGENTS_SQL: &str = concat!(
     run_device_ctes!(
@@ -275,6 +282,20 @@ pub async fn devices_now(agents: &[String]) -> Result<Option<Vec<(String, String
     }
 }
 
+/// [`STANDS_SQL`] 의 답. 꺼져 있으면 `None`.
+pub async fn stands_now(
+    agents: &[String],
+) -> Result<Option<Vec<(String, String, bool)>>, sqlx::Error> {
+    match POOL.get() {
+        Some(db) => sqlx::query_as(STANDS_SQL)
+            .bind(agents)
+            .fetch_all(db)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
 /// [`devices_now`] 를 정의 보내기 차례 안에서 에이전트 하나만 — 읽기에 시한이 있다([`super::agent_disable::read_tx`]).
 pub(super) async fn devices_in_turn(
     agent: &str,
@@ -422,8 +443,10 @@ mod tests {
         assert_eq!(basis(DEVICES_SQL), shadow);
         assert_eq!(basis(AGENTS_SQL), shadow);
         assert_eq!(basis(HOLDS_SQL), shadow);
+        assert_eq!(basis(STANDS_SQL), shadow);
         let off = "a.disabled_at is null";
         assert!(!HOLDS_SQL.contains(off));
+        assert!(!STANDS_SQL.contains(off));
         assert!(
             [ADMITS_SQL, DEVICES_SQL, AGENTS_SQL]
                 .iter()

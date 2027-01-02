@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getController } from '../state/controller';
 import { useActiveStore } from '../state/communities';
 import { ApiError, type PausedGrantView } from '../lib/api';
-import { changedFieldsOf, grantState, movedDevice, type GrantState } from '../lib/grantPause';
+import { changedFieldsOf, grantState, movedDevice, type DefaultDevice, type GrantState } from '../lib/grantPause';
 import { useLocale, useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n';
 import { Overlay } from './Overlay';
-import { FieldChip, ReapproveDialog } from './ReapproveDialog';
+import { FieldChip, readDefaultDevice, ReapproveDialog } from './ReapproveDialog';
 import { Button } from './settings/primitives';
 import { Mark } from './settings/rows';
 import { useNames } from './settings/accountNames';
@@ -17,15 +17,15 @@ export interface PauseScope { id: string; at: string }
 /** 다시 허락한 것 — `moved` 는 서버의 답에 적힌 기기가 허락의 기기와 다를 때 그 기기 id. */
 interface Done { g: PausedGrantView; moved: string | null }
 
-export type LeftWhy = Exclude<GrantState, 'paused' | 'done'> | 'changed' | 'failed' | 'notThere';
+export type LeftWhy = Exclude<GrantState, 'paused' | 'done'> | 'changed' | 'failed';
 export const WHY: Record<LeftWhy, MessageKey> = {
   off: 'pause.stateOff', owner: 'pause.stateOwner', expired: 'pause.stateExpired', noMachine: 'pause.stateNoMachine',
   gone: 'pause.stateGone', changed: 'pause.stateChanged', failed: 'pause.stateFailed',
-  notThere: 'pause.stateNotThere',
+  notThere: 'pause.stateNotThere', signedOut: 'pause.stateSignedOut',
 };
 const CODE_WHY: Record<string, LeftWhy> = {
   changed_since: 'changed', state_changed: 'changed', agent_disabled: 'off', secret_expired: 'expired', not_assigned: 'noMachine',
-  not_own_agent: 'owner', not_found: 'gone', operator_not_allowed: 'notThere',
+  not_own_agent: 'owner', not_found: 'gone', operator_not_allowed: 'notThere', device_signed_out: 'signedOut',
 };
 
 /**
@@ -49,6 +49,8 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
   const [rows, setRows] = useState<PausedGrantView[] | null>(null);
   /** 내 목록의 기기 이름. `null` 은 읽는 중. */
   const [machines, setMachines] = useState<Record<string, string> | 'failed' | null>(null);
+  /** 에이전트마다 지금 기본 기기. 읽는 중이거나 읽지 못한 에이전트는 없다 — 그 줄에는 기본 기기 안내를 붙이지 않는다. */
+  const [mains, setMains] = useState<Record<string, DefaultDevice | null>>({});
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +72,18 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
       .catch(() => { if (live.current) setMachines('failed'); });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [read]);
+
+  useEffect(() => {
+    // 하나짜리 창은 제가 읽는다.
+    if (!rows || scope.length < 2) return;
+    let on = true;
+    setMains({});
+    const bound = new Map(rows.filter((g) => g.operatorId).map((g) => [g.agentId, g.assignedOperatorId]));
+    for (const [agentId, assigned] of bound) {
+      void readDefaultDevice(agentId, () => assigned).then((d) => { if (on) setMains((m) => ({ ...m, [agentId]: d })); });
+    }
+    return () => { on = false; };
+  }, [rows, scope]);
 
   const at = useMemo(() => new Map(scope.map((s) => [s.id, s.at])), [scope]);
   const open = (rows ?? []).filter((g) => grantState(g, at.get(g.id) ?? '', me) === 'paused');
@@ -116,6 +130,7 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
           setError(code === 'secret_expired' ? t('secrets.reapproveErrExpired')
             : code === 'not_assigned' ? t('secrets.reapproveErrNotAssigned', { name: nameOf(single.agentId) })
             : code === 'operator_not_allowed' ? t('secrets.reapproveErrDevice', { name: nameOf(single.agentId) })
+            : code === 'device_signed_out' ? t('secrets.reapproveErrSignedOut')
             : code === 'agent_disabled' ? t('secrets.reapproveErrDisabled') : t(WHY[CODE_WHY[code] ?? 'failed']));
         }
       } finally { if (live.current) setBusy(false); }
@@ -223,8 +238,9 @@ export function ReapproveFlow({ scope: asked, onClose, onOpenSettings }: {
                   const who = g.changes[0];
                   const machine = machines === null ? '…' : names === null ? t('secrets.reapproveMachineUnknown')
                     : names[g.operatorId ?? ''] ?? t('secrets.reapproveMachineHidden');
-                  const otherDefault = names !== null && g.operatorId && g.assignedOperatorId && g.assignedOperatorId !== g.operatorId
-                    ? names[g.assignedOperatorId] ?? t('secrets.machineOther') : null;
+                  const main = mains[g.agentId];
+                  const otherDefault = names !== null && g.operatorId && main && main.operatorId !== g.operatorId
+                    ? main.name ?? names[main.operatorId] ?? t('secrets.machineOther') : null;
                   const where = g.channelId ? channelLabel(g.channelId) : t('secrets.allChannels');
                   return (
                     <li key={g.id}>

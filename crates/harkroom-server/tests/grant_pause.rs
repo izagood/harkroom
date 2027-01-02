@@ -622,10 +622,13 @@ async fn every_assignment_change_is_recorded_while_paused() {
         (409, "changed_since".into())
     );
 
+    assert_eq!(second["deviceState"], json!("elsewhere"));
+
     // 배정을 거두었다가 다른 기기에 준 것도 바뀐 것이다.
     let path = format!("/accounts/agents/{bot}/assignment");
     let (s, _) = w.call(Method::DELETE, &path, BOSS, &json!({})).await;
     assert_eq!(s, 204);
+    assert_eq!(w.row(&g.1).await["deviceState"], json!("unassigned"));
     tokio::time::sleep(Duration::from_millis(5)).await;
     w.assign(&bot, &b).await;
     assert_eq!(
@@ -645,6 +648,7 @@ async fn every_assignment_change_is_recorded_while_paused() {
     );
     w.assign(&bot, &a).await;
     let back = w.row(&g.1).await;
+    assert_eq!(back["deviceState"], json!("runs"));
     assert_eq!(w.reapprove(&g, &back["lastChangedAt"]).await.0, 200);
     assert_eq!(w.device_of(&g.1).await, a);
 }
@@ -668,7 +672,9 @@ async fn reapproving_keeps_the_chosen_device() {
     w.bind(&g.1, &b).await;
     let pause = "update secret_grant set suspended_at = now(), suspend_reason = 'definition_changed' where id = $1::uuid returning 'ok'";
     one(&w.pool, pause, &[&g.1]).await;
-    let seen = w.row(&g.1).await["lastChangedAt"].clone();
+    let row = w.row(&g.1).await;
+    assert_eq!(row["deviceState"], json!("runs"));
+    let seen = row["lastChangedAt"].clone();
     assert_eq!(w.reapprove(&g, &seen).await.0, 200);
     assert_eq!(w.device_of(&g.1).await, b);
 
@@ -676,12 +682,75 @@ async fn reapproving_keeps_the_chosen_device() {
     one(&w.pool, pause, &[&g.1]).await;
     let drop = "delete from agent_operator_allow where agent_id = $1::uuid and operator_id = $2::uuid returning 'ok'";
     one(&w.pool, drop, &[&bot, &b]).await;
-    let seen = w.row(&g.1).await["lastChangedAt"].clone();
+    let row = w.row(&g.1).await;
+    assert_eq!(row["deviceState"], json!("elsewhere"));
+    let seen = row["lastChangedAt"].clone();
     assert_eq!(
         w.reapprove(&g, &seen).await,
         (409, "operator_not_allowed".into())
     );
     assert_eq!(w.device_of(&g.1).await, b);
+}
+
+/// 도는 기기를 줄에서 정하면 배정이 없어도 다시 켜고, 로그인만 풀린 것은 그 기기에서 돌지 않는 것과 다르게 답한다.
+/// 카드가 읽는 값은 늘 다시 승인의 답과 같다.
+#[tokio::test]
+async fn the_device_state_follows_the_lines() {
+    let Some(w) = World::new().await else { return };
+    harkroom_server::core::run_device::enable(w.pool.clone());
+    let bot = w.agent("gp-lines").await;
+    let g = w.grant(&w.alice, &bot).await;
+    let (a, _wa) = w.device(&[&bot], None).await;
+    w.bind(&g.1, &a).await;
+    let line = one(
+        &w.pool,
+        "insert into exec_credential(name, kind, harnesses, operator_id, pool_harness, pool_name) \
+         values ('gp-pool', 'pool', array['claude-code'], $1::uuid, 'claude-code', 'gp-pool') returning id::text",
+        &[&a],
+    )
+    .await;
+    for (sql, args) in [
+        (
+            "insert into credential_presence (credential_id, operator_id) values ($1::uuid, $2::uuid) returning 'ok'",
+            [line.as_str(), a.as_str()],
+        ),
+        (
+            "insert into agent_exec_credential (agent_id, credential_id, added_by) \
+             select g.account_id, $1::uuid, g.owner_account_id from agent_config g where g.account_id = $2::uuid returning 'ok'",
+            [line.as_str(), bot.as_str()],
+        ),
+        (
+            "insert into agent_exec_credential_set (agent_id) select a.id from account a \
+              where a.id = $2::uuid and $1 <> '' on conflict do nothing returning 'ok'",
+            [line.as_str(), bot.as_str()],
+        ),
+    ] {
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
+        for x in args {
+            q = q.bind(x);
+        }
+        q.execute(&w.pool).await.unwrap();
+    }
+    let pause = "update secret_grant set suspended_at = now(), suspend_reason = 'definition_changed' where id = $1::uuid returning 'ok'";
+    let usable = "update credential_presence set usable = $2::int where credential_id = $1::uuid returning 'ok'";
+    let gone = "delete from agent_exec_credential where credential_id = $1::uuid and $2 = '' returning 'ok'";
+    for (sql, arg, state, answer) in [
+        (usable, "1", "runs", (200, "")),
+        (usable, "0", "signed_out", (409, "device_signed_out")),
+        (usable, "2", "runs", (200, "")),
+        (gone, "", "elsewhere", (409, "operator_not_allowed")),
+    ] {
+        one(&w.pool, sql, &[&line, arg]).await;
+        one(&w.pool, pause, &[&g.1]).await;
+        let row = w.row(&g.1).await;
+        assert_eq!(
+            (&row["deviceState"], &row["assignedOperatorId"]),
+            (&json!(state), &Value::Null)
+        );
+        let (s, code) = w.reapprove(&g, &row["lastChangedAt"]).await;
+        assert_eq!((s, code.as_str()), answer, "{state}");
+    }
+    assert_eq!(w.device_of(&g.1).await, a);
 }
 
 /// 기기 등록을 갈음해 배정이 옮겨질 때도 같다.

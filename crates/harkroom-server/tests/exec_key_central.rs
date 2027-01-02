@@ -1534,3 +1534,53 @@ async fn a_provider_key_has_only_its_value_to_change() {
         .unwrap();
     assert_eq!((done.fields, done.version), (vec!["value"], Some(2)));
 }
+
+/// 새 하네스인지 읽지 못해도 정지 기록은 남는다. 읽어서 새 하네스가 아니면 남기지 않는다.
+#[tokio::test]
+async fn an_unread_harness_check_still_leaves_a_record() {
+    use axum::extract::{Path, State};
+    use harkroom_server::auth::RequireAccount;
+    let Some(pool) = db().await else { return };
+    harness_on();
+    rm::enable();
+    kc::enable();
+    sd::enable(sd::Mode::On);
+    let st = std::sync::Arc::new(edit_state(&pool).await);
+    let owner = human(&pool, "ku-owner").await;
+    let me = person(&owner, "member");
+    let first = agent(&pool, "ku-first", &owner, "claude-code").await;
+    let (id, _) = enter_on(&pool, &me, &first).await;
+    let give = async |bot: &str| {
+        let (parts, ()) = axum::http::Request::new(()).into_parts();
+        let who = RequireAccount(me.clone(), session());
+        let path = Path((id.clone(), bot.to_owned()));
+        let raw = axum::body::Bytes::new();
+        let r = kc::give_route(State(st.clone()), who, path, parts, raw).await;
+        assert_eq!(r.status().as_u16(), 200);
+        one(
+            &pool,
+            "select coalesce(json_agg(detail), '[]')::text from audit_log where action = 'secret.grant.suspended' and target = $1",
+            &[bot],
+        )
+        .await
+    };
+    let same = agent(&pool, "ku-same", &owner, "claude-code").await;
+    assert_eq!(give(&same).await, "[]");
+    let new = agent(&pool, "ku-new", &owner, "codex").await;
+    let got: Value = serde_json::from_str(&give(&new).await).unwrap();
+    assert_eq!(got[0]["added"], json!(["claude-code"]), "{got}");
+
+    let unread = agent(&pool, "ku-unread", &owner, "codex").await;
+    other_grant(&pool, &owner, &unread, "ku-else").await;
+    run(
+        &pool,
+        "alter function agent_exec_line_new_harness(uuid, uuid) rename to hidden_new_harness",
+        &[],
+    )
+    .await;
+    let got: Value = serde_json::from_str(&give(&unread).await).unwrap();
+    let want = json!([{ "reason": "definition_changed", "fields": ["harnesses"], "harnessUnknown": true, "credentialId": id }]);
+    assert_eq!(got, want);
+    // 다른 비밀의 허락은 멈췄다 — 방금 준 키의 허락만 산다.
+    assert_eq!(count(&pool, ACTIVE, &[&unread]).await, 1);
+}

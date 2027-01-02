@@ -322,11 +322,103 @@ const RE_DEVICE_SQL: &str = concat!(
     "select ",
     super::secret_device::bound_ok_sql!("$1::uuid", "$2::uuid")
 );
-/// [`RE_DEVICE_SQL`] 의 줄 판.
+/// [`RE_DEVICE_SQL`] 의 줄 판. 거짓은 그 기기의 로그인이 모두 풀린 것이고, 그 기기에 근거가 없으면 null 이다.
 const RE_DEVICE_LINES_SQL: &str = concat!(
-    "select ",
-    super::run_device::runs_on_sql!("a.id = $1::uuid", "$2::uuid")
+    super::run_device::run_device_ctes!("a.id = $1::uuid"),
+    " select bool_or(b.awake) from basis b where b.operator_id = $2::uuid"
 );
+
+/// 부여의 기기에서 그 에이전트가 지금 돌 수 있나 — 정지 카드가 다시 승인 앞에 보이는 값이다. 판정은 [`reapprove`] 가 다시 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeviceState {
+    Runs,
+    /// 근거는 있는데 그 기기의 로그인이 모두 풀렸다.
+    SignedOut,
+    /// 배정으로만 판정하는 서버인데 배정이 없다.
+    Unassigned,
+    Elsewhere,
+    /// 읽지 못했다.
+    Unknown,
+}
+
+impl DeviceState {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            DeviceState::Runs => "runs",
+            DeviceState::SignedOut => "signed_out",
+            DeviceState::Unassigned => "unassigned",
+            DeviceState::Elsewhere => "elsewhere",
+            DeviceState::Unknown => "unknown",
+        }
+    }
+}
+
+/// 기기에 묶인 부여 하나 — 에이전트, 부여의 기기, 지금 배정된 기기.
+pub(super) struct Bound {
+    pub agent: String,
+    pub device: String,
+    pub assigned: Option<String>,
+}
+
+const STATES_PICK_SQL: &str = concat!(
+    "select ",
+    super::secret_device::bound_ok_sql!("x.agent", "x.device"),
+    " from unnest($1::text[]::uuid[], $2::text[]::uuid[]) with ordinality x(agent, device, n) order by x.n"
+);
+
+/// 부여마다 지금 상태. [`reapprove`] 와 같은 기준이다. 답의 차례는 `of` 와 같다.
+pub(super) async fn device_states(read: &sqlx::PgPool, of: &[Bound]) -> Vec<DeviceState> {
+    let states = async {
+        let agents: Vec<String> = of.iter().map(|b| b.agent.clone()).collect();
+        if let Some(stands) = super::run_device::stands_now(&agents).await? {
+            let at = |b: &Bound| {
+                stands
+                    .iter()
+                    .find(|(a, d, _)| *a == b.agent && *d == b.device)
+                    .map(|s| s.2)
+            };
+            return Ok(of
+                .iter()
+                .map(|b| match at(b) {
+                    Some(true) => DeviceState::Runs,
+                    Some(false) => DeviceState::SignedOut,
+                    None => DeviceState::Elsewhere,
+                })
+                .collect());
+        }
+        if device_pick_on() {
+            let devices: Vec<&str> = of.iter().map(|b| b.device.as_str()).collect();
+            let ok: Vec<bool> = sqlx::query_scalar(STATES_PICK_SQL)
+                .bind(&agents)
+                .bind(&devices)
+                .fetch_all(read)
+                .await?;
+            return Ok(ok
+                .into_iter()
+                .map(|ok| match ok {
+                    true => DeviceState::Runs,
+                    false => DeviceState::Elsewhere,
+                })
+                .collect());
+        }
+        Ok::<Vec<_>, sqlx::Error>(
+            of.iter()
+                .map(|b| match &b.assigned {
+                    None => DeviceState::Unassigned,
+                    Some(a) if *a == b.device => DeviceState::Runs,
+                    Some(_) => DeviceState::Elsewhere,
+                })
+                .collect(),
+        )
+    };
+    match states.await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("grant device states: {}", crate::db_trace::kind(&e));
+            vec![DeviceState::Unknown; of.len()]
+        }
+    }
+}
 
 /// zod `{ seenChangedAt: datetime({offset:true}).nullable() }.strict()` — 본문이 없으면 `{}`(→ 거절).
 /// `Some(None)` 은 null, `Some(Some(s))` 는 원문 그대로(TS 도 원문을 `::timestamptz` 로 넘긴다).
@@ -363,7 +455,7 @@ fn paused() -> Response {
 /// 부여의 기기는 바꾸지 않는다 — 다른 기기에 주려면 거두고 다시 준다.
 /// 순서: 401 → 로그인 세션만 403 `session_required` → 사람·불러오기(`load`) → 소유자만 403 `owner_only` → grantId uuid 아니면 404 → 본문 400 →
 /// 없거나 지운 에이전트 404 → 정지 아님 409 → 만료 409 → 내 에이전트 아님 403 → 꺼짐 409 → 배정 없음 409 →
-/// 본 뒤 바뀜 409 `changed_since` → 부여의 기기에서 에이전트가 돌 수 없음 409 `operator_not_allowed` → 조건부 갱신 0 줄이면 409 `state_changed` → 감사 `secret.grant.reapproved` → 200.
+/// 본 뒤 바뀜 409 `changed_since` → 부여의 기기에서 에이전트가 돌 수 없음 409 `operator_not_allowed`(로그인이 풀린 것뿐이면 `device_signed_out`) → 조건부 갱신 0 줄이면 409 `state_changed` → 감사 `secret.grant.reapproved` → 200.
 pub async fn reapprove(
     State(st): State<Arc<SecretsReadState>>,
     Path((id, grant_id)): Path<(String, String)>,
@@ -500,13 +592,18 @@ pub async fn reapprove(
             } else {
                 RE_DEVICE_ASSIGNED_SQL
             };
-            let runs: bool = sqlx::query_scalar(sql)
+            let runs: Option<bool> = sqlx::query_scalar(sql)
                 .bind(&agent_id)
                 .bind(device)
                 .fetch_one(&mut *tx)
                 .await?;
-            if !runs {
-                return Ok(None);
+            // 로그인이 풀렸다는 답은 줄 판에서만 온다 — 나머지 둘의 거짓은 「그 기기에서 돌지 않는다」다.
+            match runs {
+                Some(true) => {}
+                Some(false) if super::run_device::on() => {
+                    return Ok(Err(DeviceState::SignedOut));
+                }
+                _ => return Ok(Err(DeviceState::Elsewhere)),
             }
         }
         let n = sqlx::query(RE_UPDATE_SQL)
@@ -519,12 +616,18 @@ pub async fn reapprove(
             .await?
             .rows_affected();
         tx.commit().await?;
-        Ok::<_, sqlx::Error>(Some(n))
+        Ok::<_, sqlx::Error>(Ok(n))
     }
     .await;
     let n = match written {
-        Ok(Some(n)) => n,
-        Ok(None) => {
+        Ok(Ok(n)) => n,
+        Ok(Err(DeviceState::SignedOut)) => {
+            return conflict(
+                "device_signed_out",
+                "the agent is signed out on the device of this grant; sign in there and re-approve again",
+            );
+        }
+        Ok(Err(_)) => {
             return conflict(
                 "operator_not_allowed",
                 "the agent no longer runs on the device of this grant; revoke the grant and give it again",

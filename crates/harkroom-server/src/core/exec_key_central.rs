@@ -341,6 +341,8 @@ pub struct Given {
     pub already: bool,
     /// 이 일로 하네스 집합에 새로 든 하네스.
     pub new_harness: Option<String>,
+    /// 새 하네스인지 읽지 못했다.
+    pub harness_unknown: bool,
     /// 새 하네스가 들어 멈춘 비밀 허락 수.
     pub suspended: i64,
     /// 그 허락들의 id(정지 알림이 켜져 있을 때만).
@@ -388,6 +390,7 @@ async fn give_in(
         agent_id: agent_id.to_owned(),
         already: true,
         new_harness: None,
+        harness_unknown: false,
         suspended: 0,
         stopped: Vec::new(),
         device: Recorded::No,
@@ -426,10 +429,9 @@ async fn give_in(
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    let new_harness = xc::line_new_harness(&mut *tx, agent_id, credential_id)
-        .await
-        .ok()
-        .flatten();
+    let asked = xc::line_new_harness(&mut *tx, agent_id, credential_id).await;
+    out.harness_unknown = asked.is_err();
+    let new_harness = asked.ok().flatten();
     sqlx::query_scalar::<_, i32>(xc::allow_add_sql(xc::wide_devices(), xc::tier_on()))
         .bind(actor)
         .bind(agent_id)
@@ -917,8 +919,10 @@ async fn audit_given(
     if let Some(h) = &g.new_harness {
         let detail = json!({ "credentialId": credential_id, "added": [h] });
         audit(st, parts, me, "agent.harnesses.auto", &g.agent_id, detail).await;
-        let detail = json!({ "reason": super::agent_harness::SUSPEND_REASON,
-            "fields": ["harnesses"], "added": [h], "credentialId": credential_id });
+    }
+    if let Some(detail) =
+        xc::suspended_detail(g.new_harness.as_deref(), g.harness_unknown, credential_id)
+    {
         audit(st, parts, me, "secret.grant.suspended", &g.agent_id, detail).await;
     }
     let mut detail = json!({ "credentialId": credential_id });

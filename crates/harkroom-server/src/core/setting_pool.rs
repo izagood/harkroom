@@ -186,6 +186,8 @@ pub(super) struct Written {
     /// 넣거나 뺀 줄.
     pub moved: Vec<String>,
     pub harnesses: Vec<String>,
+    /// 새 하네스인지 읽지 못한 줄이 있다.
+    pub harness_unknown: bool,
     /// 새 하네스가 들어 멈춘 비밀 허락의 수와, 알림이 켜져 있을 때의 id.
     pub paused: u64,
     pub stopped: Vec<String>,
@@ -238,6 +240,7 @@ pub(super) async fn write(
         match added {
             Ok(a) => {
                 out.harnesses.extend(a.new_harness);
+                out.harness_unknown |= a.harness_unknown;
                 out.stopped = a.stopped;
             }
             Err(xc::AddRefused::Line) => {
@@ -279,8 +282,8 @@ pub(super) async fn write(
         .execute(&mut *conn)
         .await?;
     out.paused = u64::try_from(before - live(conn).await?).unwrap_or(0);
-    // 새 하네스가 들었거나 이번에 멈춘 허락이 있으면 적는다.
-    if !out.harnesses.is_empty() || out.paused > 0 {
+    // 새 하네스가 들었거나(읽지 못했을 때도) 이번에 멈춘 허락이 있으면 적는다.
+    if !out.harnesses.is_empty() || out.harness_unknown || out.paused > 0 {
         let who = Actor { me, ip: None };
         suspended_audit(conn, who, agent, None, &["harnesses"], out.paused).await?;
     }

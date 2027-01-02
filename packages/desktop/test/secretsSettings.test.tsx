@@ -646,6 +646,17 @@ describe('정지된 부여 다시 허락', () => {
     expect(await within(dlg).findByText(/이 비밀을 받은 기기에서 돌지 않는다/)).toBeTruthy();
   });
 
+  it('그 기기의 로그인이 풀려 거절되면(device_signed_out) 다시 로그인하라고 말한다', async () => {
+    setup({ ...machines, listSecretGrants: vi.fn(async () => [paused()]), reapproveSecretGrant: vi.fn(async () => { throw new ApiError(409, 'device_signed_out', 'x'); }) });
+    render(<SecretsSettings />);
+    await expand('api-token');
+    fireEvent.click(await screen.findByTestId('secret-grant-reapprove-alpha'));
+    const dlg = await screen.findByRole('dialog');
+    await waitFor(() => expect((within(dlg).getByRole('button', { name: '다시 허락' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(within(dlg).getByRole('button', { name: '다시 허락' }));
+    expect((await within(dlg).findByText(/로그인이 풀려 있다/)).textContent).not.toContain('거두기');
+  });
+
   it('lastChangedAt 을 싣지 않는 옛 서버에는 [다시 허락] 이 없다', async () => {
     const old = paused(); delete (old as Record<string, unknown>).lastChangedAt;
     setup({ listSecretGrants: vi.fn(async () => [old]) });

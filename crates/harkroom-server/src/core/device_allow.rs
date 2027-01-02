@@ -859,9 +859,7 @@ pub async fn add_route(
         .await;
         // H2(security r1) — 줄의 하네스가 집합에 새로 들었으면 247 트리거가 부여를 정지했다. 허용 줄 넣기 라우트와 같은 감사.
         if let (Ok(Ok(added)), Some(cred)) = (&out, credential.as_deref()) {
-            if let Some(h) = &added.new_harness {
-                audit_new_harness(pool, &me, &agent, cred, h).await;
-            }
+            audit_new_harness(pool, &me, &agent, cred, added).await;
             if added.key_granted {
                 audit_key_granted(pool, &me, &agent, cred).await;
             }
@@ -1010,16 +1008,19 @@ async fn audit_new_harness(
     me: &crate::auth::Account,
     agent: &str,
     credential_id: &str,
-    harness: &str,
+    added: &super::exec_credential::Added,
 ) {
     use crate::write::{AuditEntry, record_audit};
-    let auto = serde_json::json!({ "credentialId": credential_id, "added": [harness], "via": "device_allow" });
-    let suspended = serde_json::json!({ "reason": super::agent_harness::SUSPEND_REASON,
-        "fields": ["harnesses"], "added": [harness], "credentialId": credential_id, "via": "device_allow" });
+    let new = added.new_harness.as_deref();
+    let auto = new.map(|h| serde_json::json!({ "credentialId": credential_id, "added": [h] }));
+    let suspended =
+        super::exec_credential::suspended_detail(new, added.harness_unknown, credential_id);
     for (action, detail) in [
         ("agent.harnesses.auto", auto),
         ("secret.grant.suspended", suspended),
     ] {
+        let Some(mut detail) = detail else { continue };
+        detail["via"] = "device_allow".into();
         let _ = record_audit(
             pool,
             AuditEntry {

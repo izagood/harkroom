@@ -86,6 +86,11 @@ export interface PausedGrantView {
   grantedBy: string; grantedAt: string; suspendedAt: string | null; suspendReason: string | null; lastChangedAt: string | null;
   changes: PausedChange[]; agentOwnerId: string | null; assignedOperatorId: string | null;
   agentDisabled: boolean; agentDeleted: boolean; secretExpired: boolean;
+  /**
+   * 기기에 묶인 허락이면 그 기기에서 에이전트가 지금 돌 수 있나 — 서버가 다시 승인과 같은 기준으로 셈한다. `signed_out` 은 로그인만
+   * 풀린 것, `unknown` 은 서버가 읽지 못한 것이다. 옛 서버는 칸이 없다.
+   */
+  deviceState?: 'runs' | 'signed_out' | 'unassigned' | 'elsewhere' | 'unknown';
 }
 /** 실패 카드가 읽는 것 — `grants`·`given` 은 비밀 주인에게만 찬다. 남에게는 `owners`(누가 풀 수 있나)뿐이다. */
 export interface AgentPausedGrants {
