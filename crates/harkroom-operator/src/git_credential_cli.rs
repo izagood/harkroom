@@ -84,6 +84,8 @@ pub fn decide(reply: &ToolReply) -> Answer {
     match body.pointer("/error/code").and_then(Value::as_str) {
         // 줄은 있는데 그 계정의 토큰을 못 꺼냈다.
         Some(c @ ("gh_user_not_logged_in" | "gh_token_failed")) => Answer::Quit(c.to_string()),
+        // 샌드박스 턴에는 사람의 도우미도 묻지 않는다.
+        Some(c @ crate::turn_git_credential::BOXED_CODE) => Answer::Quit(c.to_string()),
         // 줄 없음(`no_gh_user`)·임대 없음·연결 실패·모르는 도구(옛 오퍼레이터) — 전과 같게.
         _ => Answer::Fallback,
     }

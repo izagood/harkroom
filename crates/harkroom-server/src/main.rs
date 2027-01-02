@@ -7760,6 +7760,7 @@ async fn open_write_pool() -> Option<sqlx::PgPool> {
     match missing.await {
         Ok(m) if m.is_empty() => {
             eprintln!("front: write pool on");
+            enable_lossy(&url).await;
             enable_measure(&pool).await;
             enable_work_cost(&pool).await;
             enable_work_shadow(&pool).await;
@@ -7854,6 +7855,20 @@ async fn enable_work_cost(pool: &sqlx::PgPool) {
         Ok(m) => eprintln!("front: work cost write off — missing privileges {m:?}"),
         Err(e) => eprintln!(
             "front: work cost write off — privilege check failed ({})",
+            db_trace::kind(&e)
+        ),
+    }
+}
+
+/// 잃어도 되는 쓰기의 풀([`harkroom_server::lossy`]). 못 열면 전처럼 쓰기 풀로 쓴다.
+async fn enable_lossy(url: &str) {
+    match harkroom_server::lossy::open(url).await {
+        Ok(p) => {
+            harkroom_server::lossy::enable(p);
+            eprintln!("front: lossy write pool on");
+        }
+        Err(e) => eprintln!(
+            "front: lossy write pool off — connect failed ({}); these writes share the write pool",
             db_trace::kind(&e)
         ),
     }
@@ -9584,6 +9599,15 @@ const LOOP_POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(65 * 
 const READ_POOL_CONNECTIONS: u32 = 4;
 /// 요청이 쓰는 쓰기 풀(`DATABASE_WRITE_URL`, 앞단 쓰기 역할) 크기. s39 B — 2 에서 4 로(운영 쓰기 역할 한도 32).
 const WRITE_POOL_CONNECTIONS: u32 = 4;
+// 쓰기 역할의 합 — 아래 표의 31(검색 표 작업 포함). 풀을 늘리면 컴파일이 멈춘다: 표와 운영 역할 한도를 같이 고친다.
+const _: () = assert!(
+    WRITE_POOL_CONNECTIONS
+        + harkroom_server::lossy::CONNECTIONS
+        + LOOP_GATE_CONNECTIONS
+        + LOOP_SWEEP_CONNECTIONS
+        + 3
+        == 31
+);
 
 /// 요청 풀(읽기·쓰기) 설정 — 최대 `max`, **평소 1 개를 쥔다**(`min_connections 1`). 0 이면 한가한 뒤(sqlx 기본 idle 10분)
 /// 연결이 다 닫혀 다음 요청이 연결을 새로 맺는 시간만큼 늦는다(s39 측정). 연결 기다리는 시한은 3초(sqlx 기본 30초) —
@@ -9594,8 +9618,10 @@ const WRITE_POOL_CONNECTIONS: u32 = 4;
 /// | 역할 | 몫 | 파드 1 | 파드 2 |
 /// |---|---|---|---|
 /// | 읽기(`DATABASE_URL`) | 읽기 풀 4 + core outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 6 | 12 |
-/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 루프 문지기 19 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 28 | 56 |
-/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 29 | 58 |
+/// | 쓰기(`DATABASE_WRITE_URL`) | 쓰기 풀 4 + 잃어도 되는 쓰기([`harkroom_server::lossy`]) 2 + 루프 문지기 19 + sweep 3 + 루프 outbox 리스너 1 + 감시(`db_trace::watch`) 1 | 30 | 60 |
+/// | 쓰기, 검색 표 작업이 돌 때(`HARKROOM_MESSAGE_SEARCH_WORKER=on` 이거나 새 DB) | 위에 1 더 | 31 | 62 |
+///
+/// 쓰기 역할의 연결 한도는 파드 2(판올림 중 겹침) 칸보다 크게 둔다.
 // 파드 2 대에서도 12 까지 — 읽기 풀 + core 리스너 1 + 감시 1. 읽기 역할 한도(운영 14)에 2 를 남긴다. 늘리면 컴파일이 멈춘다.
 const _: () = assert!(2 * (READ_POOL_CONNECTIONS + 2) <= 12);
 // 자리를 잡고 도는 읽기(스레드 글 목록·받은함·검색·에이전트 폴)를 다 합쳐도 읽기 풀의 일부만 쥔다 — 남은 자리로 인증 확인·
