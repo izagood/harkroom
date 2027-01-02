@@ -5,6 +5,8 @@
 //! - 비었으면(셀프호스트) 아무것도 하지 않는다.
 //! - sha256 hex 64자가 아니면 **기동을 거절한다** — 원문을 잘못 넣으면 어떤 토큰으로도 클레임이 안 되는데, 그 사실이
 //!   클레임을 시도할 때까지 드러나지 않는다.
+//! - 받은 해시를 심지 못하면 까닭(쓰기 풀 없음·권한 부족·확인 실패)과 `HARKROOM_REQUIRE_GRANTS` 에 상관없이 **기동을 거절한다**.
+//!   다시 심을 것이 없는 서버([`settled`])만 그대로 뜬다.
 //! - `on conflict (token_hash) do nothing` — 재시작이 소진 기록(`used_at`)을 덮어 토큰을 되살리지 못하게 막는 유일한 장치다.
 
 /// 심기에 쓰는 연결에 있어야 하는 칸 권한 — homelab GRANT 와 같아야 한다.
@@ -39,6 +41,22 @@ pub async fn seed<'e, E: sqlx::PgExecutor<'e>>(ex: E, hash: &str) -> Result<bool
     .execute(ex)
     .await?;
     Ok(r.rows_affected() > 0)
+}
+
+/// 이번 기동에서 심지 못해도 되는 상태인가 — 사람 계정이 이미 있거나(클레임이 끝났다), 이 해시의 행이 이미 있다(소진됐어도).
+/// 계정을 먼저 본다: 이미 쓰고 있는 서버는 `claim_token` 을 못 읽어도 다시 뜬다. 읽지 못하면 `Err` — 부르는 쪽이 기동을 거절한다.
+pub async fn settled(read: &sqlx::PgPool, hash: &str) -> Result<bool, sqlx::Error> {
+    let human: bool =
+        sqlx::query_scalar("select exists(select 1 from account where kind = 'human')")
+            .fetch_one(read)
+            .await?;
+    if human {
+        return Ok(true);
+    }
+    sqlx::query_scalar("select exists(select 1 from claim_token where token_hash = $1)")
+        .bind(hash)
+        .fetch_one(read)
+        .await
 }
 
 #[cfg(test)]
