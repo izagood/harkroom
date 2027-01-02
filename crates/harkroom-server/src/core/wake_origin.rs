@@ -903,7 +903,7 @@ pub const BUNDLE_SQL: &str = concat!(
 );
 
 /// 스레드 `$2` 에서 에이전트 `$1` 을 깨운 글이나 카드 답에 사람 `$who` 가 아닌 사람의 것이 있거나, 다른 사람이 시킨 일로 깬 적이 있나. 일을
-/// 남기지 않는 글(고친 글·예약 글 등)도 세도록 취소된 깨움까지 본다.
+/// 남기지 않는 글(고친 글·예약 글 등)도 세도록 취소된 깨움까지 본다. 에이전트 이름으로 나간 자동화 글은 그 자동화의 주인이 쓴 것으로 센다.
 macro_rules! others_woke {
     ($who:literal) => {
         concat!(
@@ -916,6 +916,9 @@ macro_rules! others_woke {
                and ((a.kind is distinct from 'agent' and t.author_id <> ",
             $who,
             ") \
+                 or (a.kind = 'agent' and t.meta ? 'automation' and t.meta->'automation'->>'ownerId' is distinct from (",
+            $who,
+            ")::text) \
                  or (b.kind is distinct from 'agent' and t.meta->'ask'->>'answeredBy' <> (",
             $who,
             ")::text) \

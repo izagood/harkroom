@@ -75,6 +75,15 @@ pub struct Plan {
     env: Vec<(String, String)>,
     /// 작업 폴더를 경로로 묶는가. 아니면 띄우는 쪽이 연 폴더를 준다.
     by_path: bool,
+    scratch: Option<Scratch>,
+}
+
+/// 상자만의 빈 폴더 하나. 그 안의 자리는 띄우는 쪽이 묶음으로 채운다.
+#[derive(Debug, Clone)]
+struct Scratch {
+    at: PathBuf,
+    /// 그 안에 만들 링크(이름, 가리키는 곳).
+    links: Vec<(OsString, OsString)>,
 }
 
 /// 링크를 푼 절대 경로인가.
@@ -123,6 +132,7 @@ impl Plan {
             tools: tools.to_vec(),
             env: env.to_vec(),
             by_path: true,
+            scratch: None,
         })
     }
 
@@ -139,6 +149,15 @@ impl Plan {
             .collect();
         p.by_path = false;
         Ok(p)
+    }
+
+    /// `at` 을 상자만의 빈 폴더로 둔다. 명령이 끝나면 사라진다.
+    pub(super) fn with_scratch(mut self, at: &Path, links: Vec<(OsString, OsString)>) -> Self {
+        self.scratch = Some(Scratch {
+            at: at.to_path_buf(),
+            links,
+        });
+        self
     }
 
     /// 명령이 시작할 폴더. 작업 폴더 안이어야 한다.
@@ -208,6 +227,12 @@ impl Plan {
                 "--bind"
             };
             a.push(&[&bind, &self.workspace, &self.workspace]);
+        }
+        if let Some(s) = &self.scratch {
+            a.push(&[&"--perms", &"0700", &"--size", &tmp, &"--tmpfs", &s.at]);
+            for (name, to) in &s.links {
+                a.push(&[&"--symlink", to, &s.at.join(name)]);
+            }
         }
         for (k, v) in [
             ("HOME", HOME),
