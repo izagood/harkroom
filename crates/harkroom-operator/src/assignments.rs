@@ -2849,6 +2849,30 @@ mod tests {
         assert_eq!(spawn_count(&f), 3);
     }
 
+    /// 도는 턴이 있는 상주 러너를 풀로 바꿀 때 — 물러나라는 신호 한 번뿐이고(강제 종료 없음), 스스로 끝날 때까지 새로 띄우지 않는다.
+    #[test]
+    fn turning_pool_on_waits_for_the_running_turn() {
+        let (f, r) = setup();
+        r.on_assign("https://srv", def(CredentialScope::Community, None), None)
+            .unwrap();
+        let before = f.signals.lock().unwrap().len();
+        assert_eq!(r.set_local("a1", Some(pool())), "restarting");
+        // 같은 값을 다시 받아도 신호를 더 보내지 않는다.
+        assert_eq!(r.set_local("a1", Some(pool())), "updated");
+        f.advance(60 * 60_000);
+        let sent: Vec<Sig> = f.signals.lock().unwrap()[before..]
+            .iter()
+            .map(|s| s.1)
+            .collect();
+        assert_eq!(sent, vec![Sig::Term]);
+        assert_eq!(spawn_count(&f), 1);
+        f.kill("a1");
+        r.on_runner_exit("a1", Some(0), None);
+        f.advance(0);
+        assert_eq!(spawn_count(&f), 2);
+        assert_eq!(f.spawns.lock().unwrap()[1].1[RUNNER_ONE_JOB_ENV], "1");
+    }
+
     #[test]
     fn turning_pool_on_restarts_the_resident_runner_into_a_pool_runner() {
         let (f, r) = setup();

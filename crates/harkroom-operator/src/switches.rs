@@ -12,7 +12,7 @@
 //!   (`local_agents.rs` `runner_pool_choice`). 러너에는 따로 넘기지 않는다 — 에이전트마다 정해진 풀 여부가 이미 넘어간다.
 //! - 풀 기본값을 env 에도 설정에도 안 적었으면 이 판의 기본([`POOL_DEFAULT_BUILT_IN`])인데, **깨움으로 풀 러너를 띄울 줄 안다고 밝힌
 //!   서버에 붙었을 때만** 켠다([`PoolDefault`]). 깨움이 없는 옛 서버에서는 내려간 러너가 훑기 때만 일을 집는다. 밝히지 않으면
-//!   모르는 것으로 보고 상주한다. 적은 값과 에이전트의 `runnerPool` 은 서버와 상관없이 그대로 이긴다.
+//!   모르는 것으로 보고 상주한다. 끄려면 env `off` 나 `"poolDefault": false` 를 적는다. 적은 값과 에이전트의 `runnerPool` 은 서버와 상관없이 그대로 이긴다.
 //! - 오퍼레이터가 **뜰 때 한 번** 읽는다. 러너에는 띄울 때마다 그 값을 명시해 넘긴다(`assignments.rs` `runner_env`) —
 //!   오퍼레이터와 그 러너들이 늘 같은 값으로 돈다. 파일을 고친 뒤에는 오퍼레이터를 다시 띄워야 한다(판올림 때는 저절로 다시 뜬다).
 
@@ -30,7 +30,7 @@ pub const POOL_DEFAULT_KEY: &str = "poolDefault";
 pub const POOL_DEFAULT_ENV: &str = "HARKROOM_POOL_DEFAULT";
 
 /// env 에도 `operator.json` 에도 안 적었을 때의 풀 기본값 — 서버가 깨움을 밝혔을 때만 쓰인다([`PoolDefault`]).
-pub const POOL_DEFAULT_BUILT_IN: bool = false;
+pub const POOL_DEFAULT_BUILT_IN: bool = true;
 
 /// 지금 붙은 서버까지 본 풀 기본값. 복사본은 같은 값을 본다.
 #[derive(Clone, Debug)]
@@ -76,7 +76,7 @@ pub const EXTRA_HARNESSES_KEY: &str = "extraHarnesses";
 pub enum Source {
     Env,
     Config,
-    /// 어디에도 없다 — 기본(꺼짐).
+    /// 어디에도 없다 — 기본(꺼짐. 풀 기본값만 [`POOL_DEFAULT_BUILT_IN`] 을 따른다).
     Default,
 }
 
@@ -91,7 +91,8 @@ pub struct Switch {
 pub struct Switches {
     pub wake_turn: Switch,
     pub work_pull: Switch,
-    /// 풀 기본값 — 켜면 `runnerPool` 을 안 적은 에이전트도 풀이다.
+    /// 풀 기본값 — 켜면 `runnerPool` 을 안 적은 에이전트도 풀이다. 여기에는 **적은 값**만 담긴다: 안 적었으면 `on` 을 쓰지 말고
+    /// [`PoolDefault`] 로 읽는다.
     pub pool_default: Switch,
     pub extra_harnesses: Switch,
 }
@@ -165,11 +166,17 @@ impl Switches {
                 }
             )
         };
+        // 안 적었으면 이 판의 기본인데, 켜지는지는 붙는 서버에 달렸다 — 뜰 때는 그 조건까지만 적는다.
+        let pool = if self.pool_default.source == Source::Default && POOL_DEFAULT_BUILT_IN {
+            "켬(기본, 깨움을 밝힌 서버에서만)".to_string()
+        } else {
+            one(self.pool_default)
+        };
         format!(
             "스위치: 깨움 넘기기 {} · 좁히지 않은 잡기 {} · 풀 기본값 {} · 안 쓰는 하네스 {}",
             one(self.wake_turn),
             one(self.work_pull),
-            one(self.pool_default),
+            pool,
             one(self.extra_harnesses)
         )
     }
@@ -362,6 +369,36 @@ mod tests {
         assert!(!p.server_said(true) && !p.on());
     }
 
+    /// 이 판의 기본으로 에이전트 칸까지 — 안 적으면 풀, 끄는 길 셋(env·설정·에이전트)은 상주, 깨움을 밝히지 않은 서버는 상주.
+    #[test]
+    fn this_build_pools_unless_something_turns_it_off() {
+        let pooled = |env: &[(&str, &str)], c: Value, server_wakes: bool, agent: Value| {
+            let p = PoolDefault::new(read(env, Some(&cfg(c))).pool_default, POOL_DEFAULT_BUILT_IN);
+            p.server_said(server_wakes);
+            crate::community::local_agent_of(&agent, p.on()).pool
+        };
+        let env_off = [(POOL_DEFAULT_ENV, "off")];
+        let plain = || json!({"workingDir": "/w"});
+        assert!(pooled(&[], json!({}), true, plain()));
+        assert!(!pooled(&[], json!({}), false, plain()), "옛 서버");
+        assert!(!pooled(&env_off, json!({}), true, plain()));
+        assert!(!pooled(
+            &env_off,
+            json!({"poolDefault": true}),
+            true,
+            plain()
+        ));
+        assert!(!pooled(&[], json!({"poolDefault": false}), true, plain()));
+        assert!(!pooled(&[], json!({}), true, json!({"runnerPool": false})));
+        // 에이전트가 적은 것은 끈 기본값도 이긴다.
+        assert!(pooled(
+            &env_off,
+            json!({}),
+            false,
+            json!({"runnerPool": true})
+        ));
+    }
+
     #[test]
     fn blank_env_counts_as_absent() {
         let on = cfg(json!({"wakeTurn": true}));
@@ -377,8 +414,14 @@ mod tests {
         );
         assert_eq!(
             s.log_line(),
-            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env) · 풀 기본값 끔(기본) · 안 쓰는 하네스 끔(기본)"
+            "스위치: 깨움 넘기기 켬(operator.json) · 좁히지 않은 잡기 켬(env) · 풀 기본값 켬(기본, 깨움을 밝힌 서버에서만) · 안 쓰는 하네스 끔(기본)"
         );
+        // 적은 값은 적은 대로 찍힌다.
+        let off = cfg(json!({"poolDefault": false}));
+        let line = read(&[], Some(&off)).log_line();
+        assert!(line.contains("풀 기본값 끔(operator.json)"), "{line}");
+        let line = read(&[("HARKROOM_POOL_DEFAULT", "off")], None).log_line();
+        assert!(line.contains("풀 기본값 끔(env)"), "{line}");
     }
 
     #[test]
