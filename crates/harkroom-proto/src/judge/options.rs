@@ -62,6 +62,17 @@ pub(super) fn option<'a>(words: &'a [Word], spec: &Spec) -> Option<Opt<'a>> {
     opt(text, None, 1, known)
 }
 
+/// 값을 붙여서만 받는 짧은 옵션(`letters`)이 묶음에 있으면 그 글자와 자리, 붙은 값을 읽는다.
+pub(super) fn glued<'a>(w: &'a Word, spec: &Spec, letters: &str) -> Option<(char, usize, &'a str)> {
+    let group = w.text.strip_prefix('-').filter(|g| !g.starts_with('-'))?;
+    let (at, c) = group
+        .char_indices()
+        .find(|(_, c)| letters.contains(*c) || spec.short.contains(*c))?;
+    letters
+        .contains(c)
+        .then(|| (c, at + 1, &group[at + c.len_utf8()..]))
+}
+
 /// 앞부분만 적은 긴 옵션을 다 적은 이름으로 바꾼다. 여럿에 맞으면 `long` 의 앞쪽이다.
 pub(super) fn full_names(words: &[Word], long: &[&str]) -> Vec<Word> {
     let mut ended = false;
