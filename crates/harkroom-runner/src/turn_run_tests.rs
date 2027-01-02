@@ -183,6 +183,7 @@ fn input<'a>(
             cause: Some("m1".into()),
             keys: issue_turn_keys(),
             workspace: None,
+            boxed: false,
         },
         mount_secrets: Some(Box::new(move || {
             ops.push("mount");
