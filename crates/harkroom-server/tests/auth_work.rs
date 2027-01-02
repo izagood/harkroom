@@ -15698,11 +15698,11 @@ impl World {
         harkroom_server::core::measure::enable(self.pool.clone());
         let head = self.say(&self.a, None, "@aw-bot go").await;
         self.cut(&head, &self.bot).await;
-        let card = self.card_in(&head, &head).await;
+        let card = self.blank_card(&head, &head).await;
         (head, card)
     }
 
-    async fn card_in(&self, head: &str, cause: &str) -> String {
+    async fn blank_card(&self, head: &str, cause: &str) -> String {
         let l = self.lease(cause).await;
         let card = self.ask(head, cause).await;
         self.end(&l).await;
@@ -15710,7 +15710,7 @@ impl World {
     }
 
     /// 앱이 카드에 답하는 그 라우트 — `to` 는 카드나 묶음, `tail` 은 그 뒤 길.
-    async fn press(&self, who: &str, to: &str, tail: &str, body: Value) {
+    async fn press_card(&self, who: &str, to: &str, tail: &str, body: Value) {
         let base = self.ask_base().await;
         let (s, _, b) = common::send(
             &base,
@@ -15725,7 +15725,7 @@ impl World {
 
     /// A 가 원본에서 첫 선택지를 누른다 — bot 이 깨어 이을 일.
     async fn picked(&self, card: &str) -> Option<String> {
-        self.press(&self.a.1, card, "ask-answer", json!({ "optionId": "a" }))
+        self.press_card(&self.a.1, card, "ask-answer", json!({ "optionId": "a" }))
             .await;
         self.stamped(card, &self.bot, "ask_answered").await
     }
@@ -15755,7 +15755,7 @@ impl World {
             .call(second, None, &self.ch, &head, "aw-bot", "none")
             .await;
         self.cut(&call, &self.bot).await;
-        let card = self.card_in(&head, &call).await;
+        let card = self.blank_card(&head, &call).await;
         (head, call, card)
     }
 }
@@ -15813,7 +15813,7 @@ async fn a_written_answer_and_a_broken_record_open_a_root_too() {
     let Some(x) = world().await else { return };
     let (_, card) = x.bare_card().await;
     let said = json!({ "text": "이렇게 해 줘" });
-    x.press(&x.a.1, &card, "ask-answer", said).await;
+    x.press_card(&x.a.1, &card, "ask-answer", said).await;
     assert!(x.stamped(&card, &x.bot, "ask_answered").await.is_some());
 
     let second = x.agent_named("aw-second").await;
@@ -15826,7 +15826,7 @@ async fn a_written_answer_and_a_broken_record_open_a_root_too() {
         &[&m, &x.bot.id, &theirs],
     )
     .await;
-    let card = x.card_in(&head, &m).await;
+    let card = x.blank_card(&head, &m).await;
     let got = x.picked(&card).await;
     assert!(got.is_some() && got != Some(theirs), "{got:?}");
 
@@ -15876,7 +15876,7 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                 .fetch_one(&x.pool)
                 .await
                 .unwrap();
-                x.press(&x.a.1, &mirror, "ask-answer", pick).await;
+                x.press_card(&x.a.1, &mirror, "ask-answer", pick).await;
             }
             "bundle" | "bulk" => {
                 x.run(
@@ -15903,7 +15903,7 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                     ),
                     _ => ("ask-bundle/accept-recommended", json!({})),
                 };
-                x.press(&x.a.1, &bundle, tail, body).await;
+                x.press_card(&x.a.1, &bundle, tail, body).await;
             }
             "by_text" | "unmarked" => {
                 x.answer_raw(&card, &x.a.0.id, case).await;
@@ -15911,11 +15911,11 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                 let (bot, by) = (x.bot.id.as_str(), x.a.0.id.as_str());
                 wake_asker(&mut c, "test", Some(bot), by, &card, AskWake::Answered).await;
             }
-            "not_owner" => x.press(&x.b.1, &card, "ask-answer", pick).await,
+            "not_owner" => x.press_card(&x.b.1, &card, "ask-answer", pick).await,
             "owner_changed" => {
                 let own = "update agent_config set owner_account_id = $2::uuid where account_id = $1::uuid";
                 x.run(own, &[&x.bot.id, &x.b.0.id]).await;
-                x.press(&x.a.1, &card, "ask-answer", pick).await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
                 x.run(own, &[&x.bot.id, &x.a.0.id]).await;
             }
             "edited" => {
@@ -15924,13 +15924,13 @@ async fn an_answer_from_elsewhere_opens_nothing() {
                     &[&card],
                 )
                 .await;
-                x.press(&x.a.1, &card, "ask-answer", pick).await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
             }
             _ => {
                 let (head, _, l) = x.started(&x.b, None).await;
                 card = x.ask(&head, &head).await;
                 x.end(&l).await;
-                x.press(&x.a.1, &card, "ask-answer", pick).await;
+                x.press_card(&x.a.1, &card, "ask-answer", pick).await;
             }
         }
         let got = x.stamped(&card, &x.bot, "ask_answered").await;
@@ -16063,7 +16063,7 @@ async fn a_stop_or_someone_else_opens_nothing() {
                         .await;
                     }
                 }
-                card = x.card_in(&head, &call).await;
+                card = x.blank_card(&head, &call).await;
             }
         }
         assert_eq!(x.picked(&card).await, None, "{case}");
@@ -16101,7 +16101,7 @@ async fn a_permission_card_names_work_from_a_card_by_the_answer() {
         (json!({ "text": "이렇게 해 줘" }), "이렇게 해 줘"),
     ] {
         let (head, card) = x.bare_card().await;
-        x.press(&x.a.1, &card, "ask-answer", body).await;
+        x.press_card(&x.a.1, &card, "ask-answer", body).await;
         let (_, request) = x.stuck_merge(&head, &card).await;
         let v = x.seen_by(&x.bot, &request, &x.a.0.id).await;
         assert_eq!(v["answer"], said, "{v}");
