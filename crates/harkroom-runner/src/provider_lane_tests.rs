@@ -218,6 +218,50 @@ fn claude_custom_line_with_a_forbidden_env_is_refused() {
     }
 }
 
+/// 키에 고쳐 둔 명령은 이름표로 실린다 — 고치지 않은 키에는 없다. 모델이 없거나 격리를 켜 둔 auto·권한 검사를 건너뛰는 길은 막는다
+#[test]
+fn an_edited_command_is_checked_again_before_the_turn() {
+    use crate::turn_env::LANE_COMMAND_ENV;
+    let run = |extra: Value| {
+        let t = setup("tok-123\n");
+        let mut l = lane_at("https://gateway.example/", &t.path);
+        for (k, v) in extra.as_object().unwrap() {
+            l[k] = v.clone();
+        }
+        ProviderLane::new(deps(ok(l), &t.secrets_dir)).env_for("m1", AgentHarness::ClaudeCode)
+    };
+    let auto = json!({"permissionMode": "auto", "args": []});
+    let env = run(json!({"model": "vendor/m-1", "command": auto})).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&env[LANE_COMMAND_ENV]).unwrap(),
+        auto
+    );
+    for plain in [json!({}), json!({"command": null})] {
+        assert!(!run(plain).unwrap().contains_key(LANE_COMMAND_ENV));
+    }
+    for (bad, code) in [
+        (json!({"command": auto}), "bad_model"),
+        (
+            json!({"model": "m", "command": auto, "env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}}),
+            "bad_value",
+        ),
+        (
+            json!({"command": {"permissionMode": "bypassPermissions"}}),
+            "bad_value",
+        ),
+        (
+            json!({"command": {"args": ["--mcp-config=/x"]}}),
+            "bad_value",
+        ),
+        (
+            json!({"env": {"CLAUDE_CODE_PERMISSION_MODE": "x"}}),
+            "bad_value",
+        ),
+    ] {
+        assert_eq!(code_of(run(bad.clone())), code, "{bad}");
+    }
+}
+
 #[cfg(unix)]
 /// opencode 에는 턴 파일 경로(`OPENCODE_CONFIG`) 하나만 — 키 값은 env 에도 턴 파일에도 없다
 #[test]

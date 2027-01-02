@@ -3,11 +3,14 @@
 //!
 //! | 줄 | 하는 일 |
 //! |---|---|
-//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames, lineModels }` |
-//! | `PUT /exec/keys/{credentialId}/settings` | `{ baseUrl?, model?, env?, value? }` → 200 `{ id }` |
+//! | `GET /exec/keys/{credentialId}/settings` | 지금 설정 — `{ provider, custom, baseUrl, model, envNames, lineModels, command, keyIsolation, commandRules }` |
+//! | `PUT /exec/keys/{credentialId}/settings` | `{ baseUrl?, model?, env?, command?, value? }` → 200 `{ id }` |
 //!
 //! - 누가: **그 비밀의 주인인 사람의 로그인 세션**만. 커스텀 설정은 넣을 때와 같이 관리자이기도 해야 한다. 없는 것·남의 것은
 //!   가르지 않고 `Forbidden` 이다.
+//! - `command` 는 그 키로 도는 claude-code 턴의 권한 모드·추가 인자다(규칙 `harkroom_proto::exec_key_command`). `null` 이면 기본값으로
+//!   되돌린다. 커스텀 줄만 고친다. auto 를 새로 켤 때는 키를 다시 받는다 — 키 격리를 끄는 일이라 그 env 를 고칠 때와 같은 규칙이다.
+//!   거절은 `error.code`·`error.name` 으로 까닭을 댄다.
 //! - 공급자 표의 키는 고칠 설정이 없다(값만 바꾼다). 공급자와 커스텀을 서로 바꾸지 않는다 — 줄이 도는 하네스가 달라져 쓰던 에이전트의
 //!   연결이 깨진다.
 //! - 빠진 칸은 그대로 둔다. `model: null`·빈 글은 비운다. `env` 는 통째로 바꾸되, 값이 `null` 인 이름은 저장된 값을 그대로 쓴다 —
@@ -27,6 +30,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::Response;
+use harkroom_proto::exec_key_command::{self as kcmd, CommandError, KeyCommand};
 use harkroom_proto::exec_key_env::{ExtraEnv, parse_env};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -71,11 +75,11 @@ pub fn privileges() -> Vec<(&'static str, &'static str)> {
     out
 }
 
-/// 내 키 줄과 그 연결 — (비밀, 연결, 주소, 모델, env).
+/// 내 키 줄과 그 연결 — (비밀, 연결, 주소, 모델, env, 명령).
 macro_rules! settings {
     ($tail:literal) => {
         concat!(
-            "select s.id::text, k.id::text, k.base_url, k.model, k.env::text from exec_credential c \
+            "select s.id::text, k.id::text, k.base_url, k.model, k.env::text, k.command::text from exec_credential c \
                join exec_key_link k on k.id = c.key_link_id join secret s on s.id = k.secret_id \
               where c.id = $2::uuid and c.kind = 'key' and s.exec_entered and s.kind = 'text' \
                 and s.owner_account_id = $1::uuid",
@@ -87,8 +91,13 @@ pub const SETTINGS_SQL: &str = settings!("");
 /// 고치기용 — 비밀과 연결을 같이 잠근다(값 바꾸기·지우기·다른 고치기와 줄 선다).
 pub const SETTINGS_FOR_UPDATE_SQL: &str = settings!(" for update of s, k");
 
-pub const LINK_UPDATE_SQL: &str = "update exec_key_link set base_url = $2, model = $3, env = $4::jsonb, updated_at = now() \
+pub const LINK_UPDATE_SQL: &str = "update exec_key_link set base_url = $2, model = $3, env = $4::jsonb, command = $5::jsonb, updated_at = now() \
      where id = $1::uuid";
+
+/// 이 키를 모델 없이 쓰는 claude-code 연결이 있는가 — 모델을 고르기 전이라 아직 안 도는 줄은 세지 않는다.
+pub const LINE_WITHOUT_MODEL_SQL: &str = "select exists (select 1 from agent_exec_credential \
+      where credential_id = $1::uuid and coalesce(model, '') = '' and not needs_model \
+        and coalesce(harness, 'claude-code') = 'claude-code')";
 
 /// 서버가 지은 이름일 때만 새 주소의 이름으로 바꾼다 — 사람이 지은 이름은 덮지 않는다.
 pub const LINE_NAME_SQL: &str =
@@ -97,7 +106,14 @@ pub const LINE_NAME_SQL: &str =
 /// 모델 목록(`exec_key_models`)을 못 받은 까닭은 옛 주소의 것이다 — 주소가 바뀌면 지운다. 목록은 주소를 함께 적어 두어 저절로 가려진다.
 pub const FAILED_CLEAR_SQL: &str = "update exec_key_models set failed_code = null, failed_at = null where credential_id = $1::uuid";
 
-type Settings = (String, String, String, Option<String>, String);
+type Settings = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+);
 
 #[derive(Debug)]
 pub enum EditError {
@@ -106,8 +122,15 @@ pub enum EditError {
     ValueRequired,
     /// 주소가 바뀌는데 이어 쓰지 않는 env 값이 비었다.
     EnvValueRequired,
+    /// 명령(또는 명령과 추가 env 의 짝)을 받지 않는다.
+    Command(CommandError),
 }
 
+impl From<CommandError> for EditError {
+    fn from(e: CommandError) -> Self {
+        Self::Command(e)
+    }
+}
 impl From<ComboError> for EditError {
     fn from(e: ComboError) -> Self {
         Self::Combo(e)
@@ -127,6 +150,8 @@ pub struct Edit {
     pub model: Option<Option<String>>,
     /// 이름 → 새 값, `None` = 저장된 값 그대로.
     pub env: Option<Vec<(String, Option<String>)>>,
+    /// 기본값(`is_default`)이면 되돌린다.
+    pub command: Option<KeyCommand>,
 }
 
 /// env 값은 싣지 않는다.
@@ -140,6 +165,7 @@ impl std::fmt::Debug for Edit {
             .field("base_url", &self.base_url)
             .field("model", &self.model)
             .field("env", &env)
+            .field("command", &self.command)
             .finish()
     }
 }
@@ -151,12 +177,15 @@ impl Edit {
 }
 
 /// 본문의 설정 칸을 푼다. `value` 는 부른 쪽이 먼저 꺼낸다. 꼴이 어긋나면 그 칸 이름을 준다.
-pub fn parse(body: &Value) -> Result<Edit, ComboError> {
+pub fn parse(body: &Value) -> Result<Edit, EditError> {
     let o = body.as_object().ok_or(ComboError::Invalid("body"))?;
-    if o.keys()
-        .any(|k| !matches!(k.as_str(), "baseUrl" | "model" | "env" | "value"))
-    {
-        return Err(ComboError::Invalid("body"));
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "baseUrl" | "model" | "env" | "command" | "value"
+        )
+    }) {
+        return Err(ComboError::Invalid("body").into());
     }
     let base_url = match o.get("baseUrl") {
         None => None,
@@ -173,7 +202,7 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
         Some(Value::String(m)) if super::line_model::custom_model_ok(m.trim()) => {
             Some(Some(m.trim().to_owned()))
         }
-        Some(_) => return Err(ComboError::Invalid("model")),
+        Some(_) => return Err(ComboError::Invalid("model").into()),
     };
     let env = match o.get("env") {
         None => None,
@@ -186,12 +215,13 @@ pub fn parse(body: &Value) -> Result<Edit, ComboError> {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         ),
-        Some(_) => return Err(ComboError::Invalid("env")),
+        Some(_) => return Err(ComboError::Invalid("env").into()),
     };
     Ok(Edit {
         base_url,
         model,
         env,
+        command: o.get("command").map(kcmd::parse).transpose()?,
     })
 }
 
@@ -265,7 +295,7 @@ pub async fn read(
 ) -> Result<Value, ComboError> {
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
-    let (secret_id, _, base_url, model, env): Settings = sqlx::query_as(SETTINGS_SQL)
+    let (secret_id, _, base_url, model, env, command): Settings = sqlx::query_as(SETTINGS_SQL)
         .bind(actor)
         .bind(credential_id)
         .fetch_optional(&st.write)
@@ -273,9 +303,28 @@ pub async fn read(
         .ok_or(ComboError::Forbidden)?;
     let env = open_env(st, &secret_id, &env)?;
     let names: Vec<&String> = env.iter().map(|(k, _)| k).collect();
+    let isolated = env
+        .iter()
+        .find(|(k, _)| k == kcmd::ISOLATION_ENV)
+        .is_none_or(|(_, v)| kcmd::is_on(v));
+    // 저장된 명령이 지금 규칙에 어긋나면 턴은 뜨지 않는다 — 까닭을 보이고 되돌릴 수 있게 한다.
+    let (command, problem) = match kcmd::read(command.as_deref()) {
+        Ok(c) => (c, None),
+        Err(e) => (KeyCommand::default(), Some(e)),
+    };
+    let problem = problem.or_else(|| kcmd::check(&command, &env, true).err());
+    let custom = is_custom(&base_url, model.as_deref(), &env);
     Ok(json!({
+        "command": (!command.is_default()).then(|| command.to_json()),
+        "commandProblem": problem.map(|e| json!({ "code": e.code(), "name": e.name() })),
+        "keyIsolation": isolated && !command.auto,
+        "commandRules": custom.then(|| json!({
+            "permissionModes": ["auto"],
+            "args": kcmd::ARGS.iter().map(|(n, v)| json!({ "name": n, "value": v })).collect::<Vec<_>>(),
+            "lockedArgs": kcmd::LOCKED_ARGS,
+        })),
         "provider": provider_of(&base_url),
-        "custom": is_custom(&base_url, model.as_deref(), &env),
+        "custom": custom,
         "baseUrl": base_url, "model": model, "envNames": names, "lineModels": true,
     }))
 }
@@ -299,7 +348,7 @@ pub async fn edit(
     let actor = actor(account, auth)?;
     uuid(credential_id, "credentialId")?;
     let mut tx = st.write.begin().await?;
-    let (secret_id, link_id, base_url, model, env_text): Settings =
+    let (secret_id, link_id, base_url, model, env_text, command_text): Settings =
         sqlx::query_as(SETTINGS_FOR_UPDATE_SQL)
             .bind(actor)
             .bind(credential_id)
@@ -332,6 +381,27 @@ pub async fn edit(
             Some(e) => Some(merge_env(&env, e)?).filter(|e| *e != env),
             None => None,
         };
+        // 저장된 명령이 어긋나 있어도 되돌리기는 된다 — 명령을 보내지 않았을 때만 저장된 것을 읽는다.
+        let new_command = match &edit.command {
+            Some(c) => c.clone(),
+            None => kcmd::read(command_text.as_deref())?,
+        };
+        let command_json = (!new_command.is_default()).then(|| new_command.to_json().to_string());
+        if edit.command.is_some()
+            && (command_text.is_some() != command_json.is_some()
+                || kcmd::read(command_text.as_deref()).ok().as_ref() != Some(&new_command))
+        {
+            fields.push("command");
+        }
+        // auto 는 키 격리를 끈다 — 로그인 세션만으로 켜지 못하게 키를 다시 받는다. 끄기·되돌리기·추가 인자는 그대로 된다.
+        let was_auto = kcmd::read(command_text.as_deref()).is_ok_and(|c| c.auto);
+        if new_command.auto && !was_auto && value.is_none() {
+            return Err(EditError::ValueRequired);
+        }
+        // 판정 모델은 아래에서 연결 줄의 모델까지 고친 뒤에 본다.
+        if edit.env.is_some() || edit.command.is_some() {
+            kcmd::check(&new_command, new_env.as_ref().unwrap_or(&env), true)?;
+        }
         let env_text = match &new_env {
             Some(e) => {
                 fields.push("env");
@@ -345,6 +415,7 @@ pub async fn edit(
                 .bind(new_url)
                 .bind(new_model.as_deref())
                 .bind(env_text)
+                .bind(command_json)
                 .execute(&mut *tx)
                 .await?;
             if *new_model != model {
@@ -355,6 +426,14 @@ pub async fn edit(
                     .bind(actor)
                     .execute(&mut *tx)
                     .await?;
+            }
+            // 공급자의 주소는 판정 모델을 스스로 안다. 직접 정한 주소는 모델이 정해져 있어야 명령이 막히지 않는다.
+            if new_command.auto && provider_of(new_url) == "custom" {
+                let missing: bool = sqlx::query_scalar(LINE_WITHOUT_MODEL_SQL)
+                    .bind(credential_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                kcmd::check(&new_command, new_env.as_ref().unwrap_or(&env), !missing)?;
             }
         }
         // 목록이 꺼져 있으면 그 표의 권한을 확인하지 않은 것이다 — 건드리지 않는다.
@@ -399,6 +478,14 @@ fn fail(e: EditError) -> Response {
             StatusCode::BAD_REQUEST,
             "key_required",
             "this change needs the key again",
+        ),
+        EditError::Command(e) => super::exec_combo_routes::json_ok(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": {
+                "code": e.code(),
+                "message": "this command cannot be used for the key",
+                "name": e.name(),
+            } }),
         ),
         EditError::EnvValueRequired => crate::directory::json_err(
             StatusCode::BAD_REQUEST,
@@ -452,7 +539,7 @@ pub async fn edit_route(
             return fail(ComboError::Invalid("body").into());
         }
         Ok(v) => v,
-        Err(e) => return fail(e.into()),
+        Err(e) => return fail(e),
     };
     // 고치기부터 답까지 한 일이다 — 요청이 끊겨도, 저장됐으면 감사까지 간다.
     super::agent_disable::detached(async move {
@@ -535,7 +622,7 @@ mod tests {
             (json!({"provider": "openai"}), "body"),
         ] {
             assert!(
-                matches!(parse(&b), Err(ComboError::Invalid(f)) if f == field),
+                matches!(parse(&b), Err(EditError::Combo(ComboError::Invalid(f))) if f == field),
                 "{b}"
             );
         }
@@ -573,7 +660,7 @@ mod tests {
             Ok(()) => "ok",
             Err(EditError::ValueRequired) => "key",
             Err(EditError::EnvValueRequired) => "env",
-            Err(EditError::Combo(_)) => "other",
+            Err(EditError::Combo(_) | EditError::Command(_)) => "other",
         };
         // 그대로 두기·지우기·아는 이름 바꾸기는 키 없이 된다.
         for e in [

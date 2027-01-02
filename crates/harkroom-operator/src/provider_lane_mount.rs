@@ -421,6 +421,7 @@ pub fn mount_rebased(
             path,
             model,
             env,
+            command,
         }) => {
             // 커스텀 줄의 모델·추가 env 는 있을 때만 싣는다. 추가 env 에는 비밀이 들 수 있다 — 로그에 찍지 않는다.
             let to = rebase(&base_url);
@@ -434,6 +435,9 @@ pub fn mount_rebased(
             }
             if !env.is_empty() {
                 lane["env"] = env.to_json();
+            }
+            if !command.is_default() {
+                lane["command"] = command.to_json();
             }
             return Some(answer(req, 200, json!({ "lane": lane })));
         }
@@ -1406,6 +1410,7 @@ mod tests {
                 path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
                 model: None,
                 env: Default::default(),
+                command: Default::default(),
             })
         };
         // 본문의 다른 칸(조합 id·주소·이름)은 읽지 않는다 — 조합 물음에는 cause 만 간다.
@@ -1435,6 +1440,7 @@ mod tests {
     #[test]
     fn extra_env_reaches_the_runner_and_never_bypasses_the_relay() {
         let never = |_: &str, _: &str| -> Result<PathBuf, String> { panic!("로컬 길") };
+        let edited = json!({"permissionMode": "auto", "args": ["--verbose"]});
         let ask = |env: Value, rebase: &dyn Fn(&str) -> String| {
             let combo = |_: &str| {
                 Ok(ComboMount::Key {
@@ -1442,6 +1448,7 @@ mod tests {
                     path: PathBuf::from("/state/turn-secrets/lease-1/sec-9"),
                     model: None,
                     env: harkroom_proto::exec_key_env::parse_env(&env).unwrap(),
+                    command: harkroom_proto::exec_key_command::parse(&edited).unwrap(),
                 })
             };
             let req = fwd("POST", PROVIDER_LANE_MOUNT_PATH, r#"{"cause":"c1"}"#);
@@ -1463,6 +1470,7 @@ mod tests {
         ] {
             let (s, b) = ask(env.clone(), rebase);
             assert_eq!((s, &b["lane"]["env"]), (200, env));
+            assert_eq!(b["lane"]["command"], edited);
         }
         let (s, b) = ask(over, &relay);
         assert_eq!(

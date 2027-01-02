@@ -196,7 +196,10 @@ pub fn parse_with(
             };
             let env = match o.get("env") {
                 None | Some(Value::Null) => ExtraEnv::default(),
-                Some(v) => parse_env(v).ok_or(ComboError::Invalid("env"))?,
+                // 권한 검사·설정의 경계를 바꾸는 이름은 받지 않는다.
+                Some(v) => parse_env(v)
+                    .filter(|e| harkroom_proto::exec_key_command::check_env(e).is_ok())
+                    .ok_or(ComboError::Invalid("env"))?,
             };
             Ok(KeyInput {
                 provider: None,
