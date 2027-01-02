@@ -16,6 +16,8 @@ use std::path::{Component, Path, PathBuf};
 
 use harkroom_proto::protected_names::PROTECTED_NAMES;
 
+use super::procs::Mark;
+
 /// 홈의 숨김 폴더 가운데 도구로 열 수 있는 것. 로그인 파일은 이 폴더들의 위에 있다.
 const HOME_TOOLS: &[&str] = &[
     ".cargo/bin",
@@ -104,6 +106,8 @@ const SYSCTL: &[&str] = &[
     "kern.secure_kernel",
     "kern.usrstack64",
     "kern.version",
+    // 없으면 node 가 CPU 를 0개로 센다.
+    "machdep.cpu.brand_string",
     "sysctl.proc_cputype",
     "sysctl.proc_translated",
     "vm.loadavg",
@@ -117,6 +121,8 @@ const GIT_SETTINGS: &[&str] = &["config", "config.worktree", "commondir", "hooks
 pub enum ProfileError {
     Workspace,
     Scratch,
+    /// 표식이 상자가 쓰는 폴더 안에 있거나 적을 수 없는 경로다.
+    Mark,
     Tool(PathBuf),
 }
 
@@ -130,6 +136,8 @@ pub struct Profile<'a> {
     pub home: &'a Path,
     pub read_only: bool,
     pub tools: &'a [PathBuf],
+    /// 이 상자의 프로세스를 밖에서 알아보는 표식([`super::procs`]).
+    pub mark: &'a Mark,
 }
 
 fn is_real_dir(p: &Path) -> bool {
@@ -163,6 +171,10 @@ impl Profile<'_> {
         {
             return Err(ProfileError::Scratch);
         }
+        let mark = self.mark.path();
+        if !is_plain(mark) || [ws, scratch].iter().any(|d| mark.starts_with(d)) {
+            return Err(ProfileError::Mark);
+        }
         for t in self.tools {
             let known = SYSTEM_TOOLS.iter().any(|d| t.starts_with(d))
                 || HOME_TOOLS.iter().any(|d| t.starts_with(self.home.join(d)));
@@ -183,6 +195,11 @@ impl Profile<'_> {
         let tools: Vec<String> = self.tools.iter().map(|t| show(t)).collect();
         let mut s = String::from("(version 1)\n(deny default)\n");
 
+        let _ = writeln!(
+            s,
+            "(allow file-read-data (literal \"{}\"))",
+            show(self.mark.path())
+        );
         // 프로세스. 같은 상자의 것만 보고 끝낸다.
         s.push_str("(allow process-fork)\n(deny process-info*)\n");
         s.push_str("(allow process-info* signal (target same-sandbox))\n");
@@ -234,6 +251,10 @@ impl Profile<'_> {
         s.push_str("(allow pseudo-tty)\n");
         s.push_str("(allow file-read* file-write* file-ioctl (literal \"/dev/ptmx\"))\n");
         s.push_str("(allow file-read* file-write* file-ioctl (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n");
+
+        // 터미널의 이름을 찾을 때 읽는다.
+        s.push_str("(allow file-read-data file-read-metadata (literal \"/dev\"))\n");
+        s.push_str("(allow file-read-metadata (regex #\"^/dev/ttys[0-9]+$\"))\n");
 
         // 상자만의 폴더. 유닉스 소켓은 여기에만 만든다.
         let all = "file-read* file-write* process-exec file-map-executable";

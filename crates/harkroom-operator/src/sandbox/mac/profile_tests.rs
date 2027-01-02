@@ -5,13 +5,15 @@ use std::process::{Command, Stdio};
 
 use harkroom_proto::protected_names::PROTECTED_LITERALS;
 
+use super::procs::Mark;
 use super::profile::{Profile, ProfileError};
 
-struct Room {
+pub(super) struct Room {
     root: PathBuf,
     home: PathBuf,
     ws: PathBuf,
     scratch: PathBuf,
+    pub(super) mark: Mark,
 }
 
 impl Drop for Room {
@@ -30,7 +32,7 @@ fn developer() -> PathBuf {
 }
 
 /// 가짜 홈 안에 작업 폴더가 있는 방. 작업 폴더에는 저장소가 하나 있다.
-fn room() -> Room {
+pub(super) fn room() -> Room {
     let mut raw = [0u8; 8];
     harkroom_os::rand::fill(&mut raw).unwrap();
     let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -38,10 +40,12 @@ fn room() -> Room {
         .unwrap()
         .join(format!("box+test.{name}"));
     let home = root.join("home");
+    std::fs::create_dir_all(&root).unwrap();
     let r = Room {
         ws: home.join(".agent/ws"),
         scratch: root.join("scratch"),
         home,
+        mark: Mark::new(&root).unwrap(),
         root,
     };
     for d in [r.ws.clone(), r.scratch.join("home"), r.scratch.join("tmp")] {
@@ -59,6 +63,7 @@ impl Room {
             home: &self.home,
             read_only,
             tools: &[developer()],
+            mark: &self.mark,
         }
         .text()
         .unwrap()
@@ -88,12 +93,14 @@ impl Room {
         assert!(ok.unwrap().success(), "{script}");
     }
 
+    pub(super) fn boxed(&self, read_only: bool, script: &str) -> Command {
+        let mut c = self.command("/usr/bin/sandbox-exec");
+        c.args(["-p", &self.profile(read_only), "/bin/bash", "-c", script]);
+        c
+    }
+
     fn run(&self, read_only: bool, script: &str) -> (bool, String) {
-        let out = self
-            .command("/usr/bin/sandbox-exec")
-            .args(["-p", &self.profile(read_only), "/bin/bash", "-c", script])
-            .output()
-            .unwrap();
+        let out = self.boxed(read_only, script).output().unwrap();
         let text = [out.stdout, out.stderr].concat();
         (
             out.status.success(),
@@ -276,6 +283,7 @@ fn folders_that_would_open_too_much_are_refused() {
             home: &r.home,
             read_only: false,
             tools,
+            mark: &r.mark,
         }
         .text()
         .map(|_| ())
@@ -302,7 +310,45 @@ fn folders_that_would_open_too_much_are_refused() {
             Err(ProfileError::Tool(t))
         );
     }
+    let inside = Profile {
+        workspace: &r.ws,
+        scratch: &r.scratch,
+        home: &r.home,
+        read_only: false,
+        tools: &[],
+        mark: &Mark::new(&r.ws).unwrap(),
+    };
+    assert_eq!(inside.text(), Err(ProfileError::Mark));
     let bin = r.home.join(".cargo/bin");
     std::fs::create_dir_all(&bin).unwrap();
     assert_eq!(text(&r.ws, &r.scratch, &[bin]), Ok(()));
+}
+
+#[test]
+fn a_box_has_its_own_terminal_and_no_other() {
+    let r = room();
+    let (mut main, mut other) = (0, 0);
+    let mut name = [0 as libc::c_char; 128];
+    // SAFETY: 살아 있는 지역 값들이고, 이름은 이 크기보다 짧다.
+    let ok = unsafe {
+        libc::openpty(
+            &mut main,
+            &mut other,
+            name.as_mut_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(ok, 0);
+    // SAFETY: 방금 받은, NUL 로 끝나는 글자다.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+        .to_str()
+        .unwrap();
+    r.outside(&format!("echo x > {name}"));
+    r.fails(&format!("echo x > {name}"));
+    r.fails(&format!("cat < {name}"));
+    let text = r.works("script -q /dev/null /bin/sh -c 'tty; echo in'");
+    assert!(text.contains("/dev/ttys") && text.contains("in"), "{text}");
+    // SAFETY: 위에서 연 번호들이다.
+    unsafe { (libc::close(main), libc::close(other)) };
 }
