@@ -35,6 +35,11 @@ pub const GROK_LANE_KEY_ENV: &str = "HARKROOM_GROK_LANE_KEY";
 pub const GROK_LANE_BASE_URL_ENV: &str = "HARKROOM_GROK_LANE_BASE_URL";
 /// lane 턴의 모델 항목 이름 — `allowed_models` 의 `grok-*` 에 든다.
 pub const GROK_LANE_MODEL: &str = "grok-harkroom-lane";
+/// lane 턴의 판정 재료를 싣는 env — 오퍼레이터 `grok_hook::GROK_HOOK_SPEC_ENV` 와 같은 이름.
+pub const GROK_HOOK_SPEC_ENV: &str = "HARKROOM_GROK_HOOK";
+/// lane 턴의 grok 샌드박스. 작업·임시 폴더 밖에 쓰지 못하고, 홈의 hook·설정·신뢰 장부는 그 안에서도 못 고친다. 못 걸면 grok 이
+/// 뜨지 않는다(macOS·Linux).
+pub const GROK_LANE_SANDBOX: &str = "workspace";
 /// 하네스 env 에서 늘 빼는 이름 — 사람 셸에 있던 키·설정이 구독 연결의 로그인과 섞이지 않게.
 pub const DROPPED_ENV: [&str; 4] = [
     "XAI_API_KEY",
@@ -61,6 +66,8 @@ pub struct GrokPrep {
     pub base_path: Option<String>,
     /// 사람 홈 — 그 안의 `.grok` 은 프로젝트 설정이 아니다.
     pub user_home: PathBuf,
+    /// lane 턴의 도구를 판정할 오퍼레이터.
+    pub operator_bin: String,
 }
 
 /// lane 한 턴의 연결 값(키 값은 들지 않는다 — env 이름만 적는다).
@@ -154,6 +161,78 @@ pub fn config_toml(mcp: &Map<String, Value>, lane: Option<&GrokLane<'_>>) -> Str
         out.push_str(&body);
     }
     out
+}
+
+/// 러너가 lane 홈에 두는 hook 파일. `hooks/` 의 다른 파일은 턴마다 치운다.
+const HOOK_FILE: &str = "harkroom.json";
+/// lane 홈에서 러너가 쓰지 않는데 hook·도구·지시·정책을 바꾸는 이름. 턴마다 치운다.
+const STEERING_NAMES: [&str; 23] = [
+    "hooks",
+    "hooks-paths",
+    "disabled-hooks",
+    "managed_config.toml",
+    "managed_config.sig.json",
+    "managed_config.expired.sig.json",
+    "requirements.toml",
+    "team_hooks.json",
+    "team_hooks.sig.json",
+    "sandbox.toml",
+    "trusted_folders.toml",
+    "mcp.json",
+    "lsp.json",
+    "plugins",
+    "installed-plugins",
+    "agents",
+    "roles",
+    "rules",
+    "skills",
+    "commands",
+    "workflows",
+    "extensions",
+    "AGENTS.md",
+];
+
+/// 모든 도구에 거는 판정. 못 뜨거나 시한을 넘기거나 답을 못 읽으면 막힌다 — `failClosed` 와 차단 종료 2 를 겹친다.
+fn hook_json(operator_bin: &str) -> Result<String, String> {
+    let bin = crate::turn_rules::quoted_operator(operator_bin).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "hooks": { "PreToolUse": [{ "hooks": [{
+        "type": "command",
+        "command": format!("{bin} hook pretool --grok || exit 2"),
+        "timeout": 15,
+        "failClosed": true,
+    }] }] } })
+    .to_string())
+}
+
+/// 샌드박스와, 판정을 이루는 자리의 쓰기 거절. 샌드박스가 커널에서 막는 것과 겹친다.
+fn guard_toml(guarded: &[String]) -> String {
+    let deny: Vec<String> = guarded.iter().map(|p| q(&format!("Edit({p})"))).collect();
+    format!(
+        "\n[sandbox]\nprofile = {}\n\n[permission]\ndeny = [{}]\n",
+        q(GROK_LANE_SANDBOX),
+        deny.join(", ")
+    )
+}
+
+/// 한 턴의 판정 재료(`GROK_HOOK_SPEC_ENV` 값).
+pub fn encode_hook_spec(
+    rules: &[String],
+    workspace: &Path,
+    home: &Path,
+    operator_bin: &str,
+) -> String {
+    use base64::Engine;
+    let spec = serde_json::json!({ "rules": rules, "workspace": workspace, "guarded": [home, operator_bin] });
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(spec.to_string())
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+    }
 }
 
 const PROJECT_DIR: &str = ".grok";
@@ -327,7 +406,25 @@ impl GrokPrep {
         }
         let mcp = crate::turn_files::read_mcp_servers(&self.mcp_config_path)
             .map_err(|e| format!("MCP 표를 읽지 못했다: {e}"))?;
-        write_private(&home.join("config.toml"), &config_toml(&mcp, lane)).map_err(io)?;
+        let mut config = config_toml(&mcp, lane);
+        if self.lane {
+            // Windows 에서는 grok 이 샌드박스를 걸지 못한 채 뜬다.
+            if cfg!(windows) {
+                return Err("grok_sandbox_unsupported".into());
+            }
+            for name in STEERING_NAMES {
+                remove_any(&home.join(name)).map_err(io)?;
+            }
+            let hooks = home.join("hooks");
+            harkroom_os::privfs::create_dir_all_private(&hooks).map_err(io)?;
+            write_private(&hooks.join(HOOK_FILE), &hook_json(&self.operator_bin)?).map_err(io)?;
+            let real = std::fs::canonicalize(home).map_err(io)?;
+            config.push_str(&guard_toml(&[
+                format!("{}/**", real.to_string_lossy()),
+                self.operator_bin.clone(),
+            ]));
+        }
+        write_private(&home.join("config.toml"), &config).map_err(io)?;
         let rows = trust_rows(workspace).map_err(io)?;
         let path = home.join("trusted_folders.toml");
         // 같은 계정 홈을 여러 스레드가 함께 쓴다 — 다른 폴더의 줄은 남긴다.
