@@ -1,11 +1,14 @@
 import { readLoopStall, readStuckCard } from '@harkroom/shared';
 import type { useT } from '../i18n/useT';
+import { deviceWaitChoice } from './deviceWait';
 
 /**
  * 멈춤 카드(`meta.loopStall`) 선택지의 앱 문구 — 서버 글자는 한국어 고정이라 선택지 id 로 사전을 찾는다(옛 AskCard 와 같다).
- * 막힘 카드(`meta.stuckCard`)도 여기서 찾는다. 둘 다 아니거나 모르는 id 면 `null` — 그때는 서버 글자 그대로 그린다.
+ * 막힘 카드(`meta.stuckCard`)와 꺼진 기기를 기다리는 일의 물음(`meta.deviceWaitCard`)도 여기서 찾는다. 모두 아니거나 모르는 id 면 `null` — 그때는 서버 글자 그대로 그린다.
  */
 export function stallChoiceText(meta: Record<string, unknown>, id: string, t: ReturnType<typeof useT>): { label: string; hint: string | null } | null {
+  const device = deviceWaitChoice(meta, id, t);
+  if (device) return device;
   if (readStuckCard(meta) !== null) {
     switch (id) {
       case 'wait': return { label: t('ask.stuck.wait'), hint: t('ask.stuck.waitHint') };

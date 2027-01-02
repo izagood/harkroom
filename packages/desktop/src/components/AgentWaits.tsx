@@ -66,7 +66,7 @@ export function AgentWaits({ snapshot, accounts, titleOf, placeOf, onOpenThread,
                   <span className="max-w-full truncate text-body font-semibold text-fg" title={who}>{who}</span>
                   <span className="min-w-0 max-w-full truncate text-sub text-fg-muted" title={where}>{where}</span>
                 </span>
-                <span data-testid={`agent-wait-when-${wake.id}`} className="shrink-0 whitespace-nowrap text-sub text-fg-muted">{wakeWhen(wake.wakeAt, now, locale, t)}</span>
+                <span data-testid={`agent-wait-when-${wake.id}`} className="shrink-0 whitespace-nowrap text-sub text-fg-muted">{wake.deviceWait ? t('deviceWait.list') : wakeWhen(wake.wakeAt, now, locale, t)}</span>
               </span>
             </>
           );
@@ -74,7 +74,7 @@ export function AgentWaits({ snapshot, accounts, titleOf, placeOf, onOpenThread,
           return (
             <li key={wake.id} data-testid={`agent-wait-${wake.id}`}>
               {hidden ? <div className={row}>{body}</div> : (
-                <button type="button" data-testid={`agent-wait-open-${wake.id}`} title={wake.reason ?? undefined}
+                <button type="button" data-testid={`agent-wait-open-${wake.id}`} title={wake.deviceWait ? undefined : wake.reason ?? undefined}
                   onClick={() => onOpenThread(wake.threadRootId)} className={`${row} rounded-card hover:bg-surface-hover`}>
                   {body}
                 </button>

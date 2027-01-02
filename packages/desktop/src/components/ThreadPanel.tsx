@@ -796,7 +796,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
       {detailOpen && (
         <section data-testid="thread-detail" aria-label={t('thread.detail.title')} className="border-b border-border bg-surface-sunken py-1 text-sub">
           {activeChannelId && (
-            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded
+            <ThreadModelRow channelId={activeChannelId} rootId={threadRootId} thread={thread} expanded onOpenSettings={onOpenSettings}
               credentials={credentials.rows} onCredentialChanged={credentials.reload}
               panelOpen={agentsPanelOpen} onPanelOpenChange={setAgentsPanelOpen} />
           )}

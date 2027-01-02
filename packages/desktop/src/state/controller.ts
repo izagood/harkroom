@@ -8,7 +8,7 @@ import { planAskRecipient } from '@harkroom/shared';
 import type { MemoryEdit, MemoryEntry, MemoryRevision, MemoryAudit, MemoryBatchResult } from '../lib/memoryList';
 import { countsAsReply, countsInReplyTotal, isAccountRank, isPoolRank, notifyLevelOf, readFailureMeta } from '@harkroom/shared';
 import { accountChipOf } from '../lib/accountChip';
-import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
+import { ApiClient, ApiError, type AvatarSourceRef, type BundleAcceptResult, type DevicePref, type PlanStartDone, type PlanStartPreview, type PlanStartStep, type PreviewTicket, type SettingChangeQuery } from '../lib/api';
 import type { AvatarSave } from '../lib/avatarCrop';
 export type { BundleAcceptResult } from '../lib/api';
 import { addRange, coversSeq, type SeqRange } from '../lib/seqCoverage';
@@ -4210,6 +4210,11 @@ export class Controller {
   approveDelegation(grantId: string): Promise<void> { return this.api.approveDelegation(grantId); }
   getMergeAccounts(agentId: string, operatorId?: string) { return this.api.getMergeAccounts(agentId, operatorId); }
   listAllowedOperators(agentId: string) { return this.api.listAllowedOperators(agentId); }
+  agentDevice(agentId: string, threadRootId?: string) { return this.api.agentDevice(agentId, threadRootId); }
+  setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string) { return this.api.setAgentDevice(agentId, pick, threadRootId); }
+  deviceLine(messageId: string) { return this.api.deviceLine(messageId); }
+  startDeviceLine(messageId: string, deviceId: string) { return this.api.startDeviceLine(messageId, deviceId); }
+  stopDeviceLine(messageId: string) { return this.api.stopDeviceLine(messageId); }
   addAllowedOperator(agentId: string, operatorId: string, credentialId?: string) { return this.api.addAllowedOperator(agentId, operatorId, credentialId); }
   removeAllowedOperator(agentId: string, operatorId: string) { return this.api.removeAllowedOperator(agentId, operatorId); }
   ownerApproval(messageId: string) { return this.api.ownerApproval(messageId); }

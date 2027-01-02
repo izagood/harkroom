@@ -109,7 +109,9 @@ export interface DeviceLineChoice { id: string; name: string; kind: 'pool' | 'lo
 /** 고르는 목록의 묶음 순서. */
 const CHOICE_KINDS = ['pool', 'local', 'key'] as const;
 
-export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest, onListed, onMakeBase, onUnassign, agentName, flash = false }: {
+export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, isAdmin, myId, disabled, lineChoices, lineOf, canEditLines, noLine, runnerOf, whyShownAbove, lineless, onAddKey, onChanged, statusUnknown = false, onAddMode, addRequest, onListed, onMakeBase, onUnassign, agentName, flash = false, onRunDevice }: {
+  /** 도는 기기를 연결이 정하는 서버인가 — 그러면 기기를 더하고 빼고 기본으로 정하는 길을 두지 않는다. */
+  onRunDevice?: (on: boolean) => void;
   agentId: string;
   /** 칸 제목에 적는 에이전트 이름 — 화면 일부만 보아도 누구의 목록인지 알게 한다. */
   agentName?: string;
@@ -178,6 +180,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
     try {
       const v = await getController().listAllowedOperators(agentId);
       setView(v);
+      onRunDevice?.(v.runDevice === true);
       onAddMode?.(modeOf(v) === 'on' ? 'on' : 'off');
     } catch (e) {
       // 404·403 만 「꺼짐」이다. 서버 오류·끊김은 꺼진 것이 아니라 모르는 것이다.
@@ -185,7 +188,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
       // 404(꺼짐)·403·옛 서버 — 지금 화면 그대로 둔다.
       setView(null);
     }
-  }, [agentId, isAdmin, onAddMode]);
+  }, [agentId, isAdmin, onAddMode, onRunDevice]);
 
   useEffect(() => {
     setView(null); setNotice(null); setClearing(null); setMenuFor(null); setMerge(null); setAdding(false); setPick(''); setNeedLine(false); setLine('');
@@ -224,6 +227,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
   useEffect(() => () => onListed?.(false), [onListed]);
   if (!view || !drawn || list === null) return null;
 
+  /** 기기는 연결을 따라간다 — 여기서는 보고 다시 시작하기만 한다. */
+  const byLines = view.runDevice === true;
   const rows = deviceRows(view, assignedOperatorId, list, myId);
   const labels = operatorPickerLabels(list);
   const nameOf = (id: string) => labels.get(id) ?? operatorNameOf(list.find((o) => o.id === id)) ?? t(statusUnknown ? 'execCred.dev.name' : 'agents.assignment.unknownOperator');
@@ -370,7 +375,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
               />
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-meta text-fg" title={nameOf(r.operatorId)}>{nameOf(r.operatorId)}</span>
-                {r.base && <span className="shrink-0 rounded-full border border-state-active px-1.5 text-meta font-medium text-state-active">{t('agents.devices.base')}</span>}
+                {r.base && !byLines && <span className="shrink-0 rounded-full border border-state-active px-1.5 text-meta font-medium text-state-active">{t('agents.devices.base')}</span>}
                 {!statusUnknown && r.online && <span className="shrink-0 text-meta text-fg-muted">{t('agents.devices.online')}</span>}
                 {(statusUnknown || !r.online) && <span className="shrink-0 rounded-full bg-surface-sunken px-1.5 text-meta text-fg-muted">{statusUnknown ? <><span aria-hidden>? </span>{t('execCred.dev.state')}</> : t('agents.devices.offline')}</span>}
                 {!r.effective && <span className="shrink-0 rounded-full bg-warning-surface px-1.5 text-meta text-warning">{t('agents.devices.notEffective')}</span>}
@@ -416,19 +421,19 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
                   onClick={() => void showMerge(r.operatorId)}>
                   {t('agents.devices.mergeLine')}
                 </button>
-                {!r.base && r.effective && onMakeBase && (
+                {!byLines && !r.base && r.effective && onMakeBase && (
                   <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
                     onClick={() => void makeBase(r.operatorId)}>
                     {t('agents.devices.makeBase')}
                   </button>
                 )}
-                {r.base && onUnassign && (
+                {!byLines && r.base && onUnassign && (
                   <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-fg hover:bg-surface-sunken"
                     onClick={() => { setMenuFor(null); if (added.length > 0) setClearing({ error: null }); else void clearBase(); }}>
                     {t('agents.devices.clearBase')}
                   </button>
                 )}
-                {!r.base && (
+                {!byLines && !r.base && (
                   <button type="button" role="menuitem" className="block w-full border-t border-border px-3 py-1.5 text-left text-danger hover:bg-surface-sunken"
                     onClick={() => void remove(r.operatorId)}>
                     {t('agents.devices.remove')}
@@ -464,7 +469,7 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           {t(allowed.some((r) => refusedOf(r.operatorId)) ? 'agents.devices.modelHintRefused' : 'agents.devices.modelHint', { n: String(allowed.length) })}
         </p>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      {!byLines && <div className="mt-2 flex flex-wrap items-center gap-2">
         {!adding ? (
           <button ref={addRef} type="button" className="rounded-row px-1 text-meta font-medium text-link hover:underline disabled:opacity-50"
             disabled={off || addable.length === 0} onClick={() => setAdding(true)}>
@@ -488,8 +493,8 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
             {!needLine && addButtons}
           </>
         )}
-      </div>
-      {adding && needLine && (
+      </div>}
+      {!byLines && adding && needLine && (
         <fieldset className="mt-2 rounded-row bg-surface-sunken px-3 py-2 text-meta" data-testid="agent-extra-devices-need-line">
           <legend className="sr-only">{t('agents.devices.needLineTitle')}</legend>
           <p role="status" className="max-w-[68ch] text-fg [overflow-wrap:anywhere]">{t(firstChoice ? 'agents.devices.needLine' : 'agents.devices.needLineNone', { name: nameOf(pick) })}</p>
@@ -522,13 +527,13 @@ export function ExtraDevicesSection({ agentId, assignedOperatorId, operators, is
           {onAddKey && <p className="mt-1 max-w-[68ch] text-fg-subtle">{t('agents.devices.addKeyHint')}</p>}
         </fieldset>
       )}
-      {adding && needLine && <div className="mt-2 flex flex-wrap items-center gap-2">{addButtons}</div>}
+      {!byLines && adding && needLine && <div className="mt-2 flex flex-wrap items-center gap-2">{addButtons}</div>}
       {notice && (
         <p role={notice.tone === 'danger' ? 'alert' : 'status'} className={`mt-2 max-w-[68ch] text-meta ${toneClass[notice.tone]}`} data-testid="agent-extra-devices-notice">
           {notice.text}
         </p>
       )}
-      <p className="mt-2 max-w-[68ch] break-keep text-meta text-fg-subtle">{t(onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
+      <p className="mt-2 max-w-[68ch] break-keep text-meta text-fg-subtle">{t(byLines ? 'devicePick.byLines' : onMakeBase ? 'agents.devices.baseNoteMenu' : 'agents.devices.baseNote')}</p>
       {clearing && (
         <ConfirmDialog
           title={t('agents.devices.clearBaseTitle')}

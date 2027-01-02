@@ -1,9 +1,10 @@
-import { readWakeLoop, readWakeMeta, WAKE_CHECKED_EMOJI, type MessageRow } from '@harkroom/shared';
+import { readDeviceWait, readWakeLoop, readWakeMeta, WAKE_CHECKED_EMOJI, type MessageRow } from '@harkroom/shared';
 import { displayBody } from '../lib/mention';
 import { useActiveStore } from '../state/communities';
 import { selectAccountNames, shownHandle } from '../lib/accountNames';
 import { stampLabel } from '../lib/day';
 import { useLocale, useT } from '../i18n/useT';
+import { DeviceMoveRow, DeviceWaitRow } from './DeviceWaitRow';
 
 /**
  * 기다림을 **상태 한 줄**로 그린다(마이그레이션 040 · 규칙 02).
@@ -77,6 +78,10 @@ export function WakeRow({ message }: { message: MessageRow }) {
       </div>
     );
   }
+
+  // 시각이 아니라 기기나 이 턴의 끝을 기다리는 줄 — 적힌 시각을 「다시 본다」로 읽으면 틀린다.
+  if (wake && readDeviceWait(wake)) return <DeviceWaitRow message={message} wake={wake} />;
+  if (wake && !checked && (wake.deviceMove !== undefined || wake.notLinked !== undefined)) return <DeviceMoveRow message={message} wake={wake} />;
 
   return (
     <div data-testid="wake-row" className="px-4 py-0.5">
