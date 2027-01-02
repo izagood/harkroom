@@ -264,8 +264,9 @@ static OMP_READY: LazyLock<Regex> =
     LazyLock::new(|| re(r"\d+(?:\.\d+)?%[^\n]*?\b\d+(?:\.\d+)?[KM]\b"));
 static OMP_BUSY: LazyLock<Regex> = LazyLock::new(|| re(r"Working…|[\x{2800}-\x{28ff}] \d+s >"));
 /// 머리줄의 `<쓴 토큰> / <한도>k`. `❯` 는 세션이 준비되기 전에도, 일하는 중에도 보여 준비 표시로 쓸 수 없다(2.0.31 실측).
+/// 화면 제어를 걷으면 모델 이름에 바로 붙기도 한다(`…lane0 / 200k`) — 앞에 낱말 경계를 두지 않는다.
 static GROK_READY: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b\d+(?:\.\d+)?[kM]? / \d+(?:\.\d+)?[kM]\b"));
+    LazyLock::new(|| re(r"\d+(?:\.\d+)?[kM]? / \d+(?:\.\d+)?[kM]\b"));
 static GROK_BUSY: LazyLock<Regex> = LazyLock::new(|| {
     re(r"Ctrl\+c:cancel|Waiting for response…|Starting session…|Resuming session…")
 });

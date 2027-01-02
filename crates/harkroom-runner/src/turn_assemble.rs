@@ -64,6 +64,7 @@ pub fn assemble_attempt<'a>(
         cause: cause.map(str::to_string),
         keys,
         workspace: None,
+        boxed: false,
     });
     Ok(Assembled {
         plan,

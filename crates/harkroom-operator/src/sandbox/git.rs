@@ -1,4 +1,5 @@
 //! 에이전트가 쓰는 저장소를 읽는 git. 저장소 폴더와 그 `.git` 만 읽기로 보이고, 네트워크와 이 프로세스의 환경은 없다.
+//! worktree 와 브랜치를 지우는 것은 `git_remove.rs` 다.
 //!
 //! - 무엇을 묶을지는 [`find`] 가 정한다. git 에게도 묻지 않고, 명령의 `-C`·`--git-dir` 로도 바뀌지 않는다.
 //! - 묶는 것은 경로가 아니라 [`find`] 가 **연** 폴더다. 상자는 묶인 것이 그 폴더가 맞을 때만 시작한다.
@@ -23,7 +24,7 @@ use super::guard::Pin;
 use super::limits::find_tool;
 use super::plan::Plan;
 use super::run::{self, BoxError, What};
-use crate::workspace_cleanup::scan::{BOX_FAILED, SAFE_GIT_ARGS};
+use crate::workspace_cleanup::scan::{BOX_FAILED, DELETE_REF, REMOVE_WORKTREE, SAFE_GIT_ARGS};
 
 /// 호출 하나의 시한.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -42,6 +43,12 @@ const ENV: &[(&str, &str)] = &[
     ("GIT_NO_REPLACE_OBJECTS", "1"),
 ];
 
+#[path = "git_remove.rs"]
+mod remove;
+#[cfg(test)]
+pub(super) use remove::{BranchDeletion, Removal};
+pub use remove::{delete_branch, remove_worktree};
+
 #[derive(Debug)]
 pub enum GitError {
     /// 저장소가 아니다.
@@ -51,11 +58,23 @@ pub enum GitError {
     NoGit,
     TimedOut,
     TooMuch,
+    /// git 이 지우지 않았다. 폴더는 등록된 채 남아 있다.
+    Kept,
+    /// 일부만 지워졌다. 다음 청소가 이 폴더를 찾지 못할 수 있다.
+    Partly,
     Box(BoxError),
     Io(io::Error),
 }
 
 impl GitError {
+    /// 시한이나 상한으로 도중에 끝냈는가.
+    pub fn cut_short(&self) -> bool {
+        matches!(
+            self,
+            Self::TimedOut | Self::TooMuch | Self::Box(BoxError::Over(_))
+        )
+    }
+
     /// 로그에 적는 낱말. 경로는 싣지 않는다.
     pub fn code(&self) -> &'static str {
         match self {
@@ -64,6 +83,8 @@ impl GitError {
             Self::NoGit => "no_git",
             Self::TimedOut => "timed_out",
             Self::TooMuch => "too_much_output",
+            Self::Kept => "kept",
+            Self::Partly => "partly_removed",
             Self::Box(e) => e.code(),
             Self::Io(_) => "git_io",
         }
@@ -91,8 +112,8 @@ pub struct Repo {
     store: PathBuf,
     /// worktree 면 본체의 `.git`.
     main: Option<OwnedFd>,
-    /// worktree 면 본체의 `.git/worktrees/<이름>`.
-    entry: Option<OwnedFd>,
+    /// worktree 면 본체의 `.git/worktrees/<이름>` 과 그 이름.
+    entry: Option<(OsString, OwnedFd)>,
 }
 
 impl Repo {
@@ -105,7 +126,8 @@ impl Repo {
         &self.store
     }
 
-    /// git 이 읽는 이 저장소의 설정 파일이 모두 보통 파일이거나 없는가. 링크는 따라가지 않는다.
+    /// git 이 읽는 이 저장소의 설정 파일이 모두 보통 파일이거나 링크이거나 없는가. 링크는 따라가지 않는다 — 샌드박스에서는 안에
+    /// 보이는 것만 가리킬 수 있다.
     pub fn config_is_plain(&self) -> io::Result<bool> {
         let own;
         let store = match &self.main {
@@ -115,14 +137,15 @@ impl Repo {
                 &own
             }
         };
-        let worktree = self.entry.as_ref().map(|e| (e, "config.worktree"));
+        let worktree = self.entry.as_ref().map(|(_, e)| (e, "config.worktree"));
         for (at, name) in [(store, "config"), (store, "config.worktree")]
             .into_iter()
             .chain(worktree)
         {
             match open_at(Some(at), OsStr::new(name), libc::O_PATH) {
                 Ok(fd) => {
-                    if !File::from(fd).metadata()?.is_file() {
+                    let m = File::from(fd).metadata()?;
+                    if !(m.is_file() || m.is_symlink()) {
                         return Ok(false);
                     }
                 }
@@ -249,7 +272,7 @@ pub fn find(dir: &Path) -> Result<Repo, GitError> {
         return Ok(Repo {
             store: store.to_path_buf(),
             main: Some(main),
-            entry: Some(entry),
+            entry: Some((name.to_os_string(), entry)),
             dir,
             root,
             root_fd,
@@ -307,11 +330,7 @@ pub(super) fn run_in(
     stdin: &[u8],
     end: Instant,
 ) -> Result<Said, GitError> {
-    let (home, _) = harkroom_os::boxes::find_home().ok_or(GitError::Refused)?;
-    let plan = Plan::reading(&repo.root, &home, ENV).map_err(BoxError::from)?;
-    if !limits_set(&plan) {
-        return Err(BoxError::NoLimits.into());
-    }
+    let plan = plan_for(&repo.root)?;
     let mut binds = vec![Pin {
         source: repo.root_fd,
         dest: repo.root,
@@ -324,7 +343,22 @@ pub(super) fn run_in(
             read_only: true,
         });
     }
-    let mut r = run::start_reading(&plan, &repo.dir, What::Fixed(argv), binds, stdin)?;
+    let r = run::start_reading(&plan, &repo.dir, What::Fixed(argv), binds, stdin)?;
+    finish(r, end)
+}
+
+/// `workspace` 에서 도는, 하크룸이 스스로 띄우는 상자.
+fn plan_for(workspace: &Path) -> Result<Plan, GitError> {
+    let (home, _) = harkroom_os::boxes::find_home().ok_or(GitError::Refused)?;
+    let plan = Plan::reading(workspace, &home, ENV).map_err(BoxError::from)?;
+    if !limits_set(&plan) {
+        return Err(BoxError::NoLimits.into());
+    }
+    Ok(plan)
+}
+
+/// 끝날 때까지 기다린다. `end` 가 지나면 끝낸다.
+fn finish(mut r: run::Running, end: Instant) -> Result<Said, GitError> {
     let out = r.child.stdout.take().map(drain);
     let err = r.child.stderr.take().map(drain);
     let mut late = false;
@@ -386,5 +420,48 @@ pub fn main(args: Vec<OsString>) -> i32 {
     said.unwrap_or_else(|e| {
         eprintln!("{}", e.code());
         BOX_FAILED
+    })
+}
+
+/// `box-git-here <git 인자…>`. 지금 폴더의 저장소를 읽는다 — 샌드박스 턴의 하네스가 PATH 에서 만나는 `git` 이 이것을 부른다.
+///
+/// 인자는 묶을 저장소를 바꾸지 않는다. 표준 입력은 git 이 읽겠다고 한 때만 기다린다 — 하네스가 열어 둔 채 둘 수 있다.
+pub fn here_main(args: Vec<OsString>) -> i32 {
+    let run = || -> Result<Said, GitError> {
+        let args = args
+            .iter()
+            .map(|a| a.to_str().map(String::from).ok_or(GitError::Refused))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut stdin = Vec::new();
+        if reads_stdin(&args) {
+            io::stdin().take(MAX_OUTPUT + 1).read_to_end(&mut stdin)?;
+            if stdin.len() as u64 > MAX_OUTPUT {
+                return Err(GitError::TooMuch);
+            }
+        }
+        let dir = std::env::current_dir()?;
+        read_repo(find(&dir)?, &args, &stdin, LIMIT)
+    };
+    let said = run().and_then(|s| {
+        io::stdout().write_all(&s.stdout)?;
+        io::stdout().flush()?;
+        Ok(s.code)
+    });
+    match said {
+        Ok(code) => code,
+        Err(GitError::NoRepo) => {
+            eprintln!("fatal: not a git repository (or any of the parent directories): .git");
+            128
+        }
+        Err(e) => {
+            eprintln!("harkroom: git 을 돌리지 않았습니다 ({})", e.code());
+            BOX_FAILED
+        }
+    }
+}
+
+fn reads_stdin(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a.starts_with("--stdin") || a.starts_with("--batch") || a == "--pathspec-from-file=-"
     })
 }

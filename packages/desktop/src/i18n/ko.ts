@@ -4524,6 +4524,7 @@ export const ko = {
   'thread.close': '스레드 닫기',
   'thread.menu.terminal': '터미널 보기',
   'thread.side.label': '옆 칸',
+  'thread.side.resize': '옆 칸 너비 조절',
   'thread.side.plan': '계획',
   'thread.side.terminal': '터미널',
   'thread.side.preview': '미리보기',

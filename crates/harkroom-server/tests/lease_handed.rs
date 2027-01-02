@@ -106,6 +106,12 @@ async fn fx() -> Option<Fx> {
         .unwrap();
         ops.push(id);
     }
+    assert!(
+        harkroom_server::core::grant_place::prepare(&pool, &pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let [op1, op2, op3] = ops.try_into().unwrap();
     Some(Fx {
         pool,

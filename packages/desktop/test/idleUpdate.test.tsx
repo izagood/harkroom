@@ -133,12 +133,6 @@ describe('잃을 것이 있으면 기다린다', () => {
   const upload = (status: PendingUpload['status']): PendingUpload =>
     ({ localId: 'u', scope: 's', file: new File([], 'a.png'), status, fraction: null, row: null });
   const body = (html: string) => () => { document.body.innerHTML = `<div data-testid="workspace">${html}</div>`; };
-  const scrolled = (id: string) => () => {
-    body(`<div data-testid="${id}"></div>`)();
-    Object.defineProperties(document.querySelector(`[data-testid="${id}"]`)!, {
-      scrollHeight: { value: 1000 }, clientHeight: { value: 300 }, scrollTop: { value: 100 },
-    });
-  };
   it.each<[string, () => void]>([
     ['attachment', () => getActiveStore().getState().set({ uploads: { u: upload('uploading') } })],
     ['attachment', () => getActiveStore().getState().set({ uploads: { u: upload('done') } })],
@@ -146,8 +140,6 @@ describe('잃을 것이 있으면 기다린다', () => {
     ['dialog', body('<div role="dialog"></div>')],
     ['unsaved-text', body('<textarea>고치던 글</textarea>')],
     ['saved-panel', () => noteRailPanel('saved')],
-    ['reading', scrolled('channel-scroll')],
-    ['reading', scrolled('thread-scroll')],
     ['not-in-workspace', () => { document.body.innerHTML = ''; }],
   ])('%s', async (why, arrange) => {
     arrange();
@@ -163,6 +155,13 @@ describe('잃을 것이 있으면 기다린다', () => {
     expect(await idleUpdateTick()).toBe('restarting');
   });
 });
+
+/** 바닥에서 한참 올라가 있는 대화. */
+function scrollUp(doc: Document): void {
+  for (const el of doc.querySelectorAll('[data-testid$="-scroll"]')) {
+    Object.defineProperties(el, { scrollHeight: { value: 1000 }, clientHeight: { value: 300 }, scrollTop: { value: 100 } });
+  }
+}
 
 describe('따로 띄운 창', () => {
   const T1 = '0b7e2c1a-1111-4a4a-9c9c-123456789abc';
@@ -186,6 +185,16 @@ describe('따로 띄운 창', () => {
   it('다시 열리는 스레드·채널 창은 막지 않는다', async () => {
     openWindow(thread, '<div data-testid="composer"><textarea>쓰던 글</textarea></div>');
     openWindow({ kind: 'channel', channelId: 'c2' });
+    away(IDLE_AFTER_MS);
+    expect(await idleUpdateTick()).toBe('restarting');
+  });
+  it('어느 창이든 스크롤을 올려 둔 것은 막지 않는다', async () => {
+    document.body.innerHTML = '<div data-testid="workspace"><div data-testid="channel-scroll"></div><div data-testid="thread-scroll"></div></div>';
+    for (const doc of [
+      document,
+      openWindow(thread, '<div data-testid="thread-scroll"></div>'),
+      openWindow({ kind: 'channel', channelId: 'c2' }, '<div data-testid="channel-scroll"></div>'),
+    ]) scrollUp(doc);
     away(IDLE_AFTER_MS);
     expect(await idleUpdateTick()).toBe('restarting');
   });
