@@ -209,8 +209,8 @@ async fn a_key_is_given_no_matter_how_much_it_was_used_today() {
     for (n, (author, leased, asker)) in [
         (&bot, a.as_str(), Asker::Owner),
         (&bot, "", Asker::Owner),
-        (&owner, a.as_str(), Asker::Others),
-        (&owner, "", Asker::Others),
+        (&owner, a.as_str(), Asker::Relayed),
+        (&owner, "", Asker::Relayed),
     ]
     .into_iter()
     .enumerate()
