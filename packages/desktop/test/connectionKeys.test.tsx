@@ -419,6 +419,12 @@ describe('claude 명령 고치기', () => {
     expect(save().disabled).toBe(true);
   });
 
+  it('아직 쓰는 에이전트가 없으면 「0명」이라고 말하지 않는다', async () => {
+    await open(NOW, { execKeys: vi.fn(async () => [{ ...row, agentIds: [] }]) });
+    expect(form()).toContain('이 키를 쓰는 에이전트가 다음 턴부터');
+    expect(form()).not.toContain('0명');
+  });
+
   it('auto 를 고르면 바뀔 명령과 위험을 보이고, 키를 다시 넣어야 저장된다', async () => {
     const api = await open();
     fireEvent.click(screen.getByRole('radio', { name: 'auto' }));

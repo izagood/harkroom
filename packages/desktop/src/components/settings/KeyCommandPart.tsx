@@ -87,7 +87,7 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
   /** 저장하지 않은 내용이 있나. */
   editing: boolean;
   disabled: boolean;
-  /** 이 키를 쓰는 에이전트 수. 모르면 비운다. */
+  /** 이 키를 쓰는 에이전트 수. 모르거나 0 이면 수를 말하지 않는다. */
   agentCount?: number;
   baseUrl: string;
   /** 키에 적힌 모델. `null` = 연결마다 고른다. */
@@ -187,7 +187,7 @@ export function KeyCommandPart({ id, rules, saved, broken, editing, disabled, ag
           <div className="flex gap-2 rounded-row border border-border bg-surface-raised px-2.5 py-1.5 text-fg">
             <b aria-hidden="true" className="text-state-active">i</b>
             <span className="break-keep"><b className="font-semibold">{t('execKey.command.scope')}</b>{' '}
-              {agentCount === undefined ? t('execKey.command.scopeAgents') : t('execKey.command.scopeCount', { count: agentCount })}
+              {!agentCount ? t('execKey.command.scopeAgents') : t('execKey.command.scopeCount', { count: agentCount })}
               {(auto || args.length > 0) && <> {t('execKey.command.oldDevices')}</>}
             </span>
           </div>
