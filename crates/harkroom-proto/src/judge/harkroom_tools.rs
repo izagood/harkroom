@@ -76,6 +76,9 @@ pub const HARKROOM_TOOLS: &[&str] = &[
     "news.told",
     "settings.get",
     "settings.change",
+    "device.list",
+    "switch.change",
+    "harness.pass",
 ];
 
 /// 하크룸 도구이지만 [`super::WrapperAct`] 로 묻는 것. MCP 도구로 온 물음은 판정하지 않는다.
