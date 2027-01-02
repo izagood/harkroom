@@ -2117,7 +2117,8 @@ export class ApiClient {
    * 사람(403)이면 null 이고 화면은 지금 그대로다. 그 밖의 실패는 던진다 — 「정하지 않음」과 헷갈리지 않게.
    */
   async agentDevice(agentId: string, threadRootId?: string): Promise<AgentDeviceView | null> {
-    return this.orNull(() => this.req<AgentDeviceView>('GET', `/exec/agents/${agentId}/device${threadRootId ? `?threadRootId=${threadRootId}` : ''}`));
+    const q = threadRootId ? `?threadRootId=${encodeURIComponent(threadRootId)}` : '';
+    return this.orNull(() => this.req<AgentDeviceView>('GET', `/exec/agents/${agentId}/device${q}`));
   }
   /** 도는 기기를 정하거나(null 이면) 푼다. `threadRootId` 가 있으면 그 스레드에서만. */
   async setAgentDevice(agentId: string, pick: DevicePref | null, threadRootId?: string): Promise<void> {
