@@ -142,7 +142,7 @@ fn reply(req: &RunnerLinkRequest, r: Out) -> Option<RunnerLinkResponse> {
 /// 셸 명령이 샌드박스에서 도는 턴의 거절 코드.
 pub const BOXED_CODE: &str = "boxed_turn";
 
-/// 셸 명령이 샌드박스에서 도는 턴에는 자격을 주지 않는다. `boxed` 는 오퍼레이터의 장부(`TurnKeyLedger::boxed`)에서 온 값이다.
+/// 셸 명령이 샌드박스에서 도는 턴과 장부에 없는 턴에는 자격을 주지 않는다. `boxed` 는 오퍼레이터의 장부(`TurnKeyLedger::boxed`)에서 온 값이다.
 pub fn refuse_boxed(req: &RunnerLinkRequest, boxed: bool) -> Option<RunnerLinkResponse> {
     if !boxed || !is_git_credential_call(req) {
         return None;
@@ -151,7 +151,7 @@ pub fn refuse_boxed(req: &RunnerLinkRequest, boxed: bool) -> Option<RunnerLinkRe
         req,
         fail(
             BOXED_CODE,
-            "git.credential is not available in a sandboxed turn",
+            "git.credential is not available in a sandboxed turn or a turn that has ended",
         ),
     )
 }

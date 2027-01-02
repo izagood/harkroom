@@ -2250,6 +2250,7 @@ mod tests {
         for (turn, want) in [
             ("in", crate::turn_git_credential::BOXED_CODE),
             ("out", "unavailable"),
+            ("gone", crate::turn_git_credential::BOXED_CODE),
         ] {
             let mut req = tool("plain", "git.credential");
             if let RunnerLinkRequest::McpRequest { turn_id, .. } = &mut req {

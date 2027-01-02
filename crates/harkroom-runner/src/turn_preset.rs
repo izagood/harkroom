@@ -138,7 +138,15 @@ pub mod claude {
             return Ok(READONLY_RULES.clone());
         }
         if mode != TurnMode::Mention || mention_permission != MentionPermission::Auto {
-            return Ok(Vec::new());
+            return Ok(if a.boxed {
+                [&["--disallowedTools"], BOXED_DENY_TOOLS]
+                    .concat()
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            } else {
+                Vec::new()
+            });
         }
         let bin = a.operator_bin;
         // push 래퍼(`harkroom-operator push <repo> <branch>`) — 명령에 경로가 없어 규칙 하나로 끝난다. 범위·막음은 래퍼가 쥔다.

@@ -634,6 +634,13 @@ fn a_boxed_claude_turn_pins_its_path_and_cannot_enter_a_worktree() {
     o.mode = TurnMode::Interactive;
     let typed = build(&o).unwrap();
     assert_eq!(settings(&typed)["env"]["PATH"], typed.env["PATH"].as_str());
+    let at = pos(&typed.args, "--disallowedTools");
+    assert_eq!(typed.args[at + 1], "EnterWorktree");
+    assert!(typed.args[at + 2].starts_with("--"));
+    o.boxed_git = None;
+    let plain = build(&o).unwrap();
+    assert!(!plain.args.iter().any(|a| a == "--disallowedTools"));
+    o.boxed_git = Some("/state/git");
 
     o.harness = AgentHarness::Codex;
     assert!(matches!(

@@ -333,13 +333,13 @@ impl TurnKeyLedger {
         s.workspace.as_deref().filter(|_| fresh)
     }
 
-    /// 셸 명령이 샌드박스에서 도는 턴인가 — 러너가 relay 로 알린 값이다. 열쇠가 남아 있는 동안 답한다.
+    /// 셸 명령이 샌드박스에서 도는 턴인가 — 러너가 relay 로 알린 값이다. 장부에 없는 턴도 그렇다고 답한다.
     pub fn boxed(&self, runner_id: &str, turn_id: &str) -> bool {
         self.by_runner
             .get(runner_id)
             .and_then(|t| t.get(turn_id)?.first())
             .and_then(|d| self.by_digest.get(d))
-            .is_some_and(|s| s.boxed)
+            .is_none_or(|s| s.boxed)
     }
 
     /// 러너가 잊혔다 — 그 러너의 열쇠를 전부 지운다.
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_boxed_turn_is_what_the_runner_said() {
-        let (mut l, _) = ledger();
+        let (mut l, clock) = ledger();
         let mut put = |turn: &str, n: u8, boxed: Option<Value>| {
             let key = |c: u8| format!("{c:064x}");
             let mut body = json!({"turnId": turn, "keys": {"bridge": key(n), "shell": key(n + 1)}});
@@ -486,7 +486,14 @@ mod tests {
         for (turn, want) in [("none", false), ("no", false), ("yes", true), ("odd", true)] {
             assert_eq!(l.boxed("r", turn), want, "{turn}");
         }
-        assert!(!l.boxed("other", "yes"));
+        for (runner, turn) in [("other", "no"), ("r", "never")] {
+            assert!(l.boxed(runner, turn), "{runner} {turn}");
+        }
+        clock.fetch_add(TURN_KEY_MAX_AGE_MS + 1, Ordering::SeqCst);
+        l.sweep();
+        for turn in ["no", "yes"] {
+            assert!(l.boxed("r", turn), "{turn}");
+        }
     }
 
     #[test]
