@@ -284,6 +284,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/auth_work_shadow.rs", 2, 0, 0),
         // 도는 턴의 일에서 위쪽 스레드를 찾을 때 읽기만 한다(+ 권한 목록).
         ("src/core/thread_progress.rs", 3, 0, 0),
+        // 턴이 시작하거나 끝날 때 그 일의 위쪽 스레드를 찾으려고 읽기만 한다.
+        ("src/core/thread_progress_signal.rs", 4, 0, 0),
         // 일이 비었거나 담당이 다른 임대의 까닭 기록 — 읽기만 한다.
         ("src/core/lease_work_gap.rs", 13, 0, 0),
         // 카드에 적힌 일을 읽기만 한다 — 머지 권한 카드의 [이 일에 더하기].
