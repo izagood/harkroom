@@ -2,6 +2,7 @@
 //! codex 는 API 를 직접 부르는 `fetch_codex_provider_usage` 보다 먼저 쓰고(`cli_then_api`), claude 는 API 가 안 될 때 쓴다(`api_then_cli`).
 //!
 //! - Claude: `claude -p /usage` 를 `CLAUDE_CONFIG_DIR=<계정>` 으로 돌려 텍스트를 해석한다.
+//! - Grok: 문서에 있는 `grok usage --json` 을 `GROK_HOME=<계정>` 으로.
 //! - Codex: `codex app-server` 의 JSON-RPC `account/rateLimits/read` 를 `CODEX_HOME=<계정>` 으로.
 //!
 //! 토큰은 이 프로세스를 지나지 않는다 — CLI 가 자기 로그인으로 묻는다. 깨지면 던지지 않고 꼬리표
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use super::{ExtraWindow, Measured, UsageWindow, clamp_percent};
+use super::{ExtraWindow, Measured, UsageWindow, clamp_percent, num, parse_iso_ms};
 
 /// 프로브 하나의 상한(TS `PROBE_TIMEOUT_MS`). claude 는 node 앱이라 뜨는 데 몇 초가 걸린다.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -136,50 +137,100 @@ impl RunCommand for StdRunCommand {
         cwd: &Path,
         timeout: Duration,
     ) -> (Option<i32>, String) {
-        let mut c = Command::new(cmd);
-        c.args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for (k, v) in envs {
-            c.env(k, v);
-        }
-        let Ok(mut child) = c.spawn() else {
-            return (None, String::new());
-        };
-        let reader = child.stdout.take().map(|mut out| {
-            std::thread::spawn(move || {
-                // 상한을 넘으면 버리면서 끝까지 읽는다 — 파이프가 차서 자식이 멈추지 않게.
-                let mut keep = Vec::new();
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = out.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let room = STDOUT_CAP.saturating_sub(keep.len());
-                    keep.extend_from_slice(&buf[..n.min(room)]);
-                }
-                String::from_utf8_lossy(&keep).into_owned()
-            })
-        });
-        let deadline = Instant::now() + timeout;
-        let code = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st.code(),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-            }
-        };
-        let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-        (code, out)
+        run_collect(Command::new(cmd), args, envs, cwd, timeout)
     }
+}
+
+/// 이 프로세스의 환경에서 [`CLEAN_ENV_KEEP`] 만 물려주는 실행기 — 셸에 있던 API 키·다른 로그인이 계정 폴더의 로그인보다
+/// 먼저 쓰여 **남의 사용량**을 읽는 일을 막는다.
+pub struct CleanEnvRun;
+
+const CLEAN_ENV_KEEP: &[&str] = &[
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "LANG",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+impl RunCommand for CleanEnvRun {
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        envs: &[(&str, &OsStr)],
+        cwd: &Path,
+        timeout: Duration,
+    ) -> (Option<i32>, String) {
+        let mut c = Command::new(cmd);
+        c.env_clear();
+        for k in CLEAN_ENV_KEEP {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        run_collect(c, args, envs, cwd, timeout)
+    }
+}
+
+fn run_collect(
+    mut c: Command,
+    args: &[&str],
+    envs: &[(&str, &OsStr)],
+    cwd: &Path,
+    timeout: Duration,
+) -> (Option<i32>, String) {
+    c.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, v) in envs {
+        c.env(k, v);
+    }
+    let Ok(mut child) = c.spawn() else {
+        return (None, String::new());
+    };
+    let reader = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            // 상한을 넘으면 버리면서 끝까지 읽는다 — 파이프가 차서 자식이 멈추지 않게.
+            let mut keep = Vec::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let room = STDOUT_CAP.saturating_sub(keep.len());
+                keep.extend_from_slice(&buf[..n.min(room)]);
+            }
+            String::from_utf8_lossy(&keep).into_owned()
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.code(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    (code, out)
 }
 
 /// TS `claudeCliUsage`.
@@ -210,6 +261,65 @@ pub fn claude_cli_usage(
         return Measured::failed(now, "cli-unavailable");
     }
     parse_claude_usage_text(&stdout, now).unwrap_or_else(|| Measured::failed(now, "cli-unparsed"))
+}
+
+// ── Grok `usage --json` ─────────────────────────────────────────────────────────
+
+/// `grok usage --json` 의 답. 주 단위 한도를 알 때만 값을 준다 — `status` 가 `ok` 가 아니거나(API 키·팀 관리 등)
+/// `usedPercent` 가 `null` 이거나 월 단위면 `None` 이다. 0% 로 바꾸거나 월 한도를 주간 칸에 넣지 않는다.
+pub fn parse_grok_usage(text: &str, now: f64) -> Option<Measured> {
+    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    let word = |k: &str| v.get(k).and_then(Value::as_str);
+    if word("status") != Some("ok") || word("period") != Some("weekly") {
+        return None;
+    }
+    Some(Measured {
+        fetched_at_ms: now,
+        session: None,
+        weekly: Some(UsageWindow {
+            used_percent: clamp_percent(num(v.get("usedPercent"))?),
+            resets_at_ms: word("resetsAt").and_then(parse_iso_ms),
+            window_minutes: None,
+        }),
+        extra: None,
+        plan: word("plan").map(str::to_owned),
+        error: None,
+        source: Some("cli"),
+    })
+}
+
+/// `exe` 는 부르는 쪽이 판을 확인한 `grok` 이다. 로그인이 없는 폴더로는 부르지 않는다(그 폴더에 파일을 만든다).
+pub fn grok_cli_usage(
+    exe: &Path,
+    grok_home: &Path,
+    now: f64,
+    run: &dyn RunCommand,
+    probe_dir: &Path,
+) -> Measured {
+    ensure_probe_dir(probe_dir);
+    let Some(exe) = exe.to_str() else {
+        return Measured::failed(now, "cli-unavailable");
+    };
+    let on = OsStr::new("1");
+    let (code, stdout) = run.run(
+        exe,
+        &["usage", "--json"],
+        &[
+            ("GROK_HOME", grok_home.as_os_str()),
+            // 계정 폴더에는 러너 홈의 설정(자동 갱신·계측 끔)이 없다.
+            ("GROK_DISABLE_AUTOUPDATER", on),
+            ("DISABLE_TELEMETRY", on),
+        ],
+        probe_dir,
+        PROBE_TIMEOUT,
+    );
+    match code {
+        None => Measured::failed(now, "cli-unavailable"),
+        Some(0) => {
+            parse_grok_usage(&stdout, now).unwrap_or_else(|| Measured::failed(now, "cli-unparsed"))
+        }
+        Some(_) => Measured::failed(now, "cli-error"),
+    }
 }
 
 // ── Codex `app-server` ──────────────────────────────────────────────────────────

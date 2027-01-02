@@ -306,7 +306,7 @@ describe('이 기기의 연결 상자', () => {
     expect(within(line).getByTestId('claude-account-signed-out-reauth').textContent).toBe('다시 로그인');
   });
   it('로그인한 적 없는 터미널 로그인 계정은 「로그인 풀림」이 아니라 「로그인 필요」다', async () => {
-    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'grokPlan' };
     const snap = { root: '', mode: 'pools', defaultPool: null, agents: {}, order: {}, strays: [], pools: [] as unknown[] };
     (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
@@ -314,7 +314,8 @@ describe('이 기기의 연결 상자', () => {
         : cmd !== 'harness_accounts_request' ? snap
           : args?.verb === 'Harnesses' ? { harnesses: [grok] }
             : args?.verb === 'InstallStatus' ? { state: 'ready', supported: true, version: '2.0.31' }
-              : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
+              : args?.verb === 'Usage' ? { measuredAtMs: Date.now(), accounts: [{ account: 'a', pool: 'grok', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'no-credentials' }] }
+                : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
     };
     setup(() => payload([dev('d1', { pools: [] })]));
     useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
@@ -427,6 +428,24 @@ describe('이 기기의 연결 상자', () => {
     act(() => usePrefsStore.getState().setLocale('en'));
     expect(head()).toContain('Fable weekly');
     expect(head()).not.toContain('weekly weekly');
+  });
+  it('이 기기의 줄에 사용량이 서는 바로 그 화면에 칸 머리글과 맨 위 요약도 함께 선다', async () => {
+    machine([signedIn('a', 'Alpha')], [read('a', 34)]);
+    setup(() => payload([dev('d1', { pools: [pool('c1', 'work', [acct('a', { label: 'Alpha', group: 1, session: 34 })])] })]));
+    // 화면이 바뀔 때마다 그 순간을 적는다 — 끝난 화면만 보면 줄이 먼저 서고 머리글이 뒤따르는 틈을 놓친다.
+    const frames: { columns: boolean; counts: boolean }[] = [];
+    const seen = new MutationObserver(() => {
+      if (!screen.queryByTestId('claude-account-work-a')?.querySelector('[data-testid="usage-bar"]')) return;
+      if (!screen.queryByTestId('usage-device-d1') && !screen.queryByText('이 기기')) return;
+      frames.push({ columns: !!screen.queryByTestId('usage-columns'), counts: !!screen.queryByTestId('usage-counts') });
+    });
+    seen.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      render(<ProviderAccountsSettings />);
+      await screen.findByTestId('usage-columns');
+    } finally { seen.disconnect(); }
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.filter((f) => !f.columns || !f.counts)).toEqual([]);
   });
   it('이 기기에 없는 계정이 다른 기기 여럿에 있으면 모두 적는다', async () => {
     machine([signedIn('a', 'Alpha')], [read('a', 34)]);

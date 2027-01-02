@@ -22,14 +22,25 @@ function invoke(): Invoke | null {
   return g.__TAURI_INTERNALS__?.invoke ?? null;
 }
 
-export type ProviderKind = 'claude' | 'codex';
+export type ProviderKind = 'claude' | 'codex' | 'grok';
 
-const COMMAND: Record<ProviderKind, string> = {
+const COMMAND: Record<Exclude<ProviderKind, 'grok'>, string> = {
   claude: 'claude_accounts_provider_usage',
   codex: 'codex_accounts_provider_usage',
 };
 
-/** [Refresh usage] 의 대상. 비우면 전부, `account`(+claude 는 `pool`)를 주면 그 계정만. */
+/** 등록부의 사용량 꽂음 → 재는 길. 모르는 꽂음은 null(「모름」). */
+const KIND_OF: Readonly<Record<string, ProviderKind>> = { claudeOauth: 'claude', codexRateLimit: 'codex', grokPlan: 'grok' };
+export const usageKindOf = (usage: string): ProviderKind | null => (Object.hasOwn(KIND_OF, usage) ? KIND_OF[usage]! : null);
+
+/** grok 은 하네스 공통 계정 요청으로 묻는다. */
+function ask(call: Invoke, kind: ProviderKind, args: Record<string, unknown> = {}): Promise<unknown> {
+  return kind === 'grok'
+    ? call('harness_accounts_request', withCommunity({ verb: 'Usage', harness: 'grok', payload: args }))
+    : call(COMMAND[kind], withCommunity(args));
+}
+
+/** [Refresh usage] 의 대상. 비우면 전부, `account`(+codex 밖은 `pool`)를 주면 그 계정만. */
 export interface UsageRefreshTarget { pool?: string; account: string }
 
 /** 새로고침 중인 대상을 가리키는 키 — 전부면 `*`. */
@@ -73,7 +84,7 @@ export function useProviderUsage(kind: ProviderKind, enabled: boolean): {
     if (!call) return;
     const seq = ++sent.current;
     try {
-      const next = (await call(COMMAND[kind], withCommunity())) as ProviderUsageSnapshot;
+      const next = (await ask(call, kind)) as ProviderUsageSnapshot;
       if (seq > floor.current) setSnap(next);
     } catch {
       // 스냅샷을 지우지 않는다 — 한 번의 실패로 막대가 사라지면 사람은 한도가 풀린 줄 안다.
@@ -91,9 +102,9 @@ export function useProviderUsage(kind: ProviderKind, enabled: boolean): {
       const args: Record<string, unknown> = { force: true };
       if (target) {
         args.account = target.account;
-        if (kind === 'claude') args.pool = target.pool ?? '';
+        if (kind !== 'codex') args.pool = target.pool ?? '';
       }
-      const next = (await call(COMMAND[kind], withCommunity(args))) as ProviderUsageSnapshot;
+      const next = (await ask(call, kind, args)) as ProviderUsageSnapshot;
       floor.current = sent.current;
       setSnap(next);
       setRefreshError(null);

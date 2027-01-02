@@ -597,6 +597,20 @@ impl ServerState {
                     meters.codex_snapshot(&sys, &layout, &req)
                 }))
             }
+            "harnessPoolsProviderUsage" => {
+                let (h, port) = self.harness_pools(payload)?;
+                if h != harkroom_accounts::AccountHarness::Grok {
+                    return Err(bad(format!("{} 는 사용량을 재지 않는다", h.as_str())));
+                }
+                let grok = Arc::clone(self.grok_install()?);
+                let meters = self.usage_meters()?.clone();
+                let req = crate::usage_meter::read_usage_request(payload).map_err(bad)?;
+                let (root, pools) = (port.root().to_path_buf(), port.pools_path().to_path_buf());
+                Ok(Box::new(move || {
+                    let layout = claude_accounts::read_layout(&root, &pools);
+                    meters.grok_snapshot(&layout, &req, Arc::new(move || grok.ready_exe()))
+                }))
+            }
             // 첫 물음은 로그인 셸 PATH 를 읽고 `--version` 을 띄운다 — 접속을 막지 않게 사용률과 같은 길로 돈다.
             "harnessInstallStatus" => {
                 let g = Arc::clone(self.grok_install()?);
@@ -1259,9 +1273,9 @@ impl ServerState {
             }
             // ── 공급자 사용률(s21c3d-3, TS `server.ts` 의 같은 칸). 잰 결과만 돌려준다 — 토큰·URL 은 싣지 않는다.
             // ── 공급자 사용률(s21c3d-3) — 소켓에서는 `usage_job` 으로 따로 돈다. 여기는 같은 결과를 곧바로 낸다.
-            "claudeAccountsProviderUsage" | "codexAccountsProviderUsage" => {
-                Ok(self.usage_job(ty, payload)?())
-            }
+            "claudeAccountsProviderUsage"
+            | "codexAccountsProviderUsage"
+            | "harnessPoolsProviderUsage" => Ok(self.usage_job(ty, payload)?()),
             // ── codex 로그인 취소(s21c3c) — `accountsLoginCancel{codex}` 의 몸통. 옛 `codexAccount*` 목록·시작·지우기·활성은 H11d 에서 걷었다.
             "codexAccountLoginCancel" => {
                 let port = self.codex_logins()?;
@@ -1824,7 +1838,7 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Codex, "Remove") => "codexPoolAccountRemove",
         (Codex, "PoolRemove") => "codexPoolRemove",
         (Codex, "Usage") => "codexAccountsProviderUsage",
-        // H11c — 등록부의 나머지(터미널 로그인·사용량 모름). 사용량(`Usage`)·코드 붙여넣기는 없다.
+        // H11c — 등록부의 나머지(터미널 로그인). 코드 붙여넣기는 없고, 사용량(`Usage`)은 재는 길이 있는 grok 만 있다.
         (Opencode | Kilo | Pi | Omp | Grok, "List") => "harnessPoolsList",
         (Opencode | Kilo | Pi | Omp | Grok, "Configure") => "harnessPoolsConfigure",
         (Opencode | Kilo | Pi | Omp | Grok, "LoginStart") => "harnessPoolLoginStart",
@@ -1832,6 +1846,7 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
         (Opencode | Kilo | Pi | Omp | Grok, "Move") => "harnessPoolMove",
         (Opencode | Kilo | Pi | Omp | Grok, "Remove") => "harnessPoolAccountRemove",
         (Opencode | Kilo | Pi | Omp | Grok, "PoolRemove") => "harnessPoolRemove",
+        (Grok, "Usage") => "harnessPoolsProviderUsage",
         (Grok, "Install") => "harnessInstall",
         (Grok, "InstallStatus") => "harnessInstallStatus",
         _ => return None,
@@ -1842,7 +1857,10 @@ pub fn account_request_alias(ty: &str, payload: Option<&Value>) -> Option<&'stat
 fn is_slow_request(ty: &str) -> bool {
     matches!(
         ty,
-        "claudeAccountsProviderUsage" | "codexAccountsProviderUsage" | "harnessInstallStatus"
+        "claudeAccountsProviderUsage"
+            | "codexAccountsProviderUsage"
+            | "harnessPoolsProviderUsage"
+            | "harnessInstallStatus"
     )
 }
 
