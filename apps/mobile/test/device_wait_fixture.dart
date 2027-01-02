@@ -19,6 +19,9 @@ import 'package:http/testing.dart';
 
 /// 꺼진 기기를 기다리는 줄·옮기기·스레드의 기기·7일 뒤 물음의 시험 재료. 기기 이름은 모두 지어낸 것이다.
 
+/// 부른 글의 id — 링크는 UUID 일 때만 링크가 된다.
+const callId = '11111111-1111-4111-8111-111111111111';
+
 final now = DateTime.now().toUtc();
 
 MessageRow deviceRow(String kind, Map<String, Object?> meta, {String body = 'x'}) => MessageRow.fromJson({
@@ -40,7 +43,7 @@ MessageRow waitRow({Map<String, Object?> mark = const {}, Map<String, Object?> w
       'wake': {
         'wakeAt': now.add(Duration(days: askInDays)).toIso8601String(),
         'reason': '서버 글',
-        'deviceWait': {'callId': 'call', ...mark},
+        'deviceWait': {'callId': callId, ...mark},
         ...wake,
       },
     });
@@ -51,8 +54,8 @@ MessageRow moveRow({Map<String, Object?> wake = const {}}) => deviceRow('wake', 
     });
 
 MessageRow endedRow(String why) => deviceRow('system', {
-      'deviceWaitEnded': {'lineId': 'l', 'callId': 'call', 'why': why},
-    }, body: '서버 글: harkroom://message/call');
+      'deviceWaitEnded': {'lineId': 'l', 'callId': callId, 'why': why},
+    }, body: '서버 글: harkroom://message/$callId');
 
 MessageRow cardRow() => deviceRow('user', {
       'kind': 'ask',
@@ -63,7 +66,7 @@ MessageRow cardRow() => deviceRow('user', {
         'to': {'kind': 'account', 'accountId': 'me'},
         'prompt': '서버 물음',
       },
-      'deviceWaitCard': {'lineId': 'line', 'callId': 'call', 'days': 7},
+      'deviceWaitCard': {'lineId': 'line', 'callId': callId, 'days': 7},
     }, body: '서버 본문');
 
 const offDevice = {'id': 'd1', 'name': 'desk-one', 'live': false, 'usable': true, 'picked': true, 'order': 0};
