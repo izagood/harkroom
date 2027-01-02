@@ -520,3 +520,89 @@ fn real_codex_without_login() {
     assert!(r.error.is_some() || r.session.is_some());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+const GROK_OK: &str = r#"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":42.5,"resetsAt":"2026-06-08T00:00:00Z","payAsYouGo":{"mode":"disabled"},"partialFailure":null}"#;
+
+#[test]
+fn grok_usage_reads_the_weekly_limit() {
+    let m = parse_grok_usage(GROK_OK, 7.0).unwrap();
+    let w = m.weekly.unwrap();
+    assert_eq!(w.used_percent, 42.5);
+    assert_eq!(w.resets_at_ms, Some(1_780_876_800_000.0));
+    assert_eq!((m.session, m.extra, m.error), (None, None, None));
+    assert_eq!(m.plan.as_deref(), Some("Premium"));
+    // 풀리는 시각을 몰라도 쓴 비율은 쓴다.
+    let m = parse_grok_usage(&GROK_OK.replace(r#""2026-06-08T00:00:00Z""#, "null"), 7.0).unwrap();
+    assert_eq!(m.weekly.unwrap().resets_at_ms, None);
+}
+
+/// 모르는 값을 0% 로 만들지 않는다.
+#[test]
+fn grok_usage_unknown_is_not_zero() {
+    for text in [
+        &GROK_OK.replace("42.5", "null"),
+        &GROK_OK.replace("weekly", "monthly"),
+        &GROK_OK.replace(r#""weekly""#, "null"),
+        r#"{"status":"apiKey"}"#,
+        r#"{"status":"managedByTeam"}"#,
+        r#"{"status":"noBillingData"}"#,
+        "Usage limits are managed by your team.",
+        "",
+    ] {
+        assert_eq!(parse_grok_usage(text, 7.0), None, "{text}");
+    }
+}
+
+struct FakeGrok(Option<i32>, &'static str);
+impl RunCommand for FakeGrok {
+    fn run(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        envs: &[(&str, &OsStr)],
+        _cwd: &Path,
+        _timeout: Duration,
+    ) -> (Option<i32>, String) {
+        assert_eq!((cmd, args), ("/t/grok", &["usage", "--json"][..]));
+        assert!(envs.contains(&("GROK_HOME", OsStr::new("/acct"))));
+        assert!(envs.contains(&("GROK_DISABLE_AUTOUPDATER", OsStr::new("1"))));
+        (self.0, self.1.into())
+    }
+}
+
+#[test]
+fn grok_cli_failures_carry_only_a_label() {
+    let probe = std::env::temp_dir();
+    let run =
+        |f: FakeGrok| grok_cli_usage(Path::new("/t/grok"), Path::new("/acct"), 7.0, &f, &probe);
+    assert_eq!(run(FakeGrok(Some(0), GROK_OK)).error, None);
+    for (code, out, label) in [
+        (None, GROK_OK, "cli-unavailable"),
+        (Some(1), GROK_OK, "cli-error"),
+        (Some(0), "x", "cli-unparsed"),
+    ] {
+        let m = run(FakeGrok(code, out));
+        assert_eq!((m.error.as_deref(), m.weekly), (Some(label), None));
+    }
+}
+
+/// 셸에 있던 로그인·키는 물려주지 않는다.
+#[cfg(unix)]
+#[test]
+fn clean_env_run_drops_everything_but_the_kept_names() {
+    let (code, out) = CleanEnvRun.run(
+        "/usr/bin/env",
+        &[],
+        &[("GROK_HOME", OsStr::new("/acct"))],
+        Path::new("/"),
+        Duration::from_secs(10),
+    );
+    assert_eq!(code, Some(0));
+    assert!(out.lines().any(|l| l == "GROK_HOME=/acct"));
+    for l in out.lines() {
+        let k = l.split('=').next().unwrap();
+        assert!(k == "GROK_HOME" || CLEAN_ENV_KEEP.contains(&k), "{k}");
+    }
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert!(!out.contains("CARGO_MANIFEST_DIR="));
+}

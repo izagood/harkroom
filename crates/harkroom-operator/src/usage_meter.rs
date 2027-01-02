@@ -1,7 +1,7 @@
 //! 공급자 사용률 요청(s21c3d-3) — TS `claudeAccounts.ts::providerUsage`·`codexAccounts.ts::providerUsage`·
 //! `server.ts::readUsageRequest` 의 Rust 판.
 //!
-//! - 측정은 claude 는 `api_then_cli`(API 먼저, 안 되면 CLI), codex 는 `cli_then_api`(CLI 먼저)를 **캐시**(`UsageCache`, TTL 2분) 너머로 한다.
+//! - 측정은 claude 는 `api_then_cli`(API 먼저, 안 되면 CLI), codex 는 `cli_then_api`(CLI 먼저), grok 은 CLI 만 **캐시**(`UsageCache`, TTL 2분) 너머로 한다.
 //!   화면 요청과 폴러가 같은 계정을 따로 재지 않게 claude 캐시 하나를 함께 쓴다(TS `measureUsage`).
 //! - 응답에는 잰 결과만 싣는다 — 토큰·URL·CLI 원문은 싣지 않는다(`Measured` 의 칸이 전부다).
 //! - 계정마다 함께 잰다(TS `Promise.all`) — 다만 동시에 도는 측정은 `MAX_PARALLEL` 개까지다.
@@ -14,8 +14,8 @@ use serde_json::{Map, Value, json};
 use crate::claude_accounts::Layout;
 use crate::provider_usage::cache::{CacheOpts, UsageCache, sign_in_cache_key};
 use crate::provider_usage::cli::{
-    PROBE_TIMEOUT, StdRunCommand, StdSpawnRpc, claude_cli_usage, codex_cli_usage,
-    default_usage_probe_dir,
+    CleanEnvRun, PROBE_TIMEOUT, StdRunCommand, StdSpawnRpc, claude_cli_usage, codex_cli_usage,
+    default_usage_probe_dir, grok_cli_usage,
 };
 use crate::provider_usage::{
     Measured, UreqUsageHttp, api_then_cli, cli_then_api, fetch_claude_provider_usage,
@@ -62,13 +62,20 @@ pub fn read_usage_request(payload: Option<&Value>) -> Result<UsageRequest, Strin
 
 type MeasureDir = Arc<dyn Fn(&Path, f64) -> Measured + Send + Sync>;
 
-/// claude·codex 사용률 측정기. 복제는 같은 캐시를 가리킨다.
+/// (실행 파일, 계정 폴더, 지금) → 잰 값.
+type MeasureGrok = Arc<dyn Fn(&Path, &Path, f64) -> Measured + Send + Sync>;
+/// 판을 확인한 `grok`. 프로세스를 띄워 확인하므로 실제로 잴 때만 부른다.
+pub type GrokExe = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+
+/// claude·codex·grok 사용률 측정기. 복제는 같은 캐시를 가리킨다.
 #[derive(Clone)]
 pub struct UsageMeters {
     pub claude_cache: Arc<UsageCache>,
     pub codex_cache: Arc<UsageCache>,
+    grok_cache: Arc<UsageCache>,
     claude: MeasureDir,
     codex: MeasureDir,
+    grok: MeasureGrok,
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
 
@@ -93,9 +100,10 @@ impl UsageMeters {
                 || claude_cli_usage(dir, at, &StdRunCommand, &p1),
             )
         });
+        let p2 = probe.clone();
         let codex: MeasureDir = Arc::new(move |home: &Path, at: f64| {
             cli_then_api(
-                || codex_cli_usage(home, at, &StdSpawnRpc, &probe, PROBE_TIMEOUT),
+                || codex_cli_usage(home, at, &StdSpawnRpc, &p2, PROBE_TIMEOUT),
                 || fetch_codex_provider_usage(home, at, http.as_ref(), &read_codex_token),
             )
         });
@@ -106,6 +114,19 @@ impl UsageMeters {
             codex,
             Arc::new(wall_ms),
         )
+        .with_grok(
+            UsageCache::system(),
+            Arc::new(move |exe: &Path, home: &Path, at: f64| {
+                grok_cli_usage(exe, home, at, &CleanEnvRun, &probe)
+            }),
+        )
+    }
+
+    /// grok 을 재는 길을 꽂는다. 꽂지 않으면 늘 실패로 답한다.
+    pub fn with_grok(mut self, cache: Arc<UsageCache>, grok: MeasureGrok) -> Self {
+        self.grok_cache = cache;
+        self.grok = grok;
+        self
     }
 
     pub fn with(
@@ -118,8 +139,10 @@ impl UsageMeters {
         UsageMeters {
             claude_cache,
             codex_cache,
+            grok_cache: UsageCache::system(),
             claude,
             codex,
+            grok: Arc::new(|_: &Path, _: &Path, at| Measured::failed(at, "cli-unavailable")),
             now,
         }
     }
@@ -219,6 +242,58 @@ impl UsageMeters {
             .collect::<Vec<_>>();
         json!({ "measuredAtMs": crate::provider_usage::ms_value(at), "accounts": accounts })
     }
+
+    /// 연결(풀)의 계정마다. 로그인 파일이 없는 폴더로는 grok 을 띄우지 않는다.
+    ///
+    /// 캐시 열쇠에 로그인 파일의 수정 시각을 섞는다 — 로그인은 사람이 터미널에서 해 끝났다는 통지가 없으므로, 다른 계정으로
+    /// 다시 로그인한 뒤 앞 계정의 값이 남지 않게 하는 길이 이것뿐이다.
+    pub fn grok_snapshot(&self, layout: &Layout, req: &UsageRequest, exe: GrokExe) -> Value {
+        let at = (self.now)();
+        let targets: Vec<(&str, &str, &Path)> = layout
+            .pools
+            .iter()
+            .flat_map(|(pool, accounts)| {
+                accounts
+                    .iter()
+                    .map(move |a| (pool.as_str(), a.name.as_str(), a.dir.as_path()))
+            })
+            .collect();
+        let measured = in_batches(&targets, |(pool, name, dir)| {
+            let grok = harkroom_accounts::AccountHarness::Grok;
+            if !harkroom_accounts::account_logged_in(grok, dir) {
+                return Measured::failed(at, "no-credentials");
+            }
+            let forced = req.force
+                && req.account.as_ref().is_none_or(|a| a == name)
+                && req.pool.as_ref().is_none_or(|p| p == pool);
+            let (f, exe, home) = (self.grok.clone(), exe.clone(), dir.to_path_buf());
+            let key = sign_in_cache_key(&dir.to_string_lossy(), grok_sign_in(dir).as_deref());
+            self.grok_cache.get(
+                &key,
+                move || match exe() {
+                    Some(exe) => f(&exe, &home, at),
+                    None => Measured::failed(at, "cli-unavailable"),
+                },
+                mode(forced),
+            )
+        });
+        let accounts = targets
+            .iter()
+            .zip(measured)
+            .map(|((pool, name, _), m)| entry(name, Some(pool), &m))
+            .collect::<Vec<_>>();
+        json!({ "measuredAtMs": crate::provider_usage::ms_value(at), "accounts": accounts })
+    }
+}
+
+/// 로그인 파일의 수정 시각 — 내용은 읽지 않는다.
+fn grok_sign_in(dir: &Path) -> Option<String> {
+    let t = std::fs::metadata(dir.join("auth.json"))
+        .ok()?
+        .modified()
+        .ok()?;
+    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(d.as_nanos().to_string())
 }
 
 /// 화면 경로 — 지난 값을 곧바로 돌려주고 뒤에서 다시 잰다(`stale`). 사람이 [Refresh usage] 를 눌렀으면 새 값을 기다린다.

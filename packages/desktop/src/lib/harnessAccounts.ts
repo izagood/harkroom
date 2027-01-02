@@ -33,7 +33,7 @@ export interface HarnessSpec {
   /** 러너·서버 하네스 id — `claude-code`·`codex`. */
   runnerHarness: string;
   login: 'codePaste' | 'localhost' | 'terminal' | string;
-  usage: 'claudeOauth' | 'codexRateLimit' | 'unknown' | string;
+  usage: 'claudeOauth' | 'codexRateLimit' | 'grokPlan' | 'unknown' | string;
 }
 
 /** 옛 오퍼레이터(등록부 요청을 모름)일 때 — H11a 전 화면과 같은 두 칸. */

@@ -73,7 +73,7 @@ fn is_shell_meta(c: char) -> bool {
     )
 }
 
-fn has_shell_meta(s: &str) -> bool {
+pub(crate) fn has_shell_meta(s: &str) -> bool {
     s.chars().any(is_shell_meta)
 }
 
@@ -110,7 +110,7 @@ fn bash_inner(rule: &str) -> Option<&str> {
     (!inner.is_empty()).then_some(inner)
 }
 
-fn pre_tool_decision(decision: &str, reason: &str) -> Value {
+pub(crate) fn pre_tool_decision(decision: &str, reason: &str) -> Value {
     json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason } })
 }
 
