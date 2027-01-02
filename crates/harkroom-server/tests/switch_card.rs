@@ -849,7 +849,12 @@ async fn permission(x: &World, root: &str, kind: &str) -> String {
 #[tokio::test]
 async fn a_written_answer_to_mixed_cards_decides_what_it_names() {
     let Some((x, m)) = world().await else { return };
-    assert!(harkroom_server::core::decide_merge_once::check_merge_once_core(&x.pool).await);
+    {
+        use harkroom_server::core::{decide_approve, decide_merge_once};
+        assert!(decide_merge_once::check_merge_once_core(&x.pool).await);
+        assert!(decide_approve::check_mandate_core(&x.pool).await);
+        assert!(decide_approve::approve_pool(&x.pool).await.is_some());
+    }
     const WAITS: &str = "pending";
     for (body, merge_want, tool_want) in [
         ("{m} {t} 둘 다 승인", "approved_once", "granted"),
