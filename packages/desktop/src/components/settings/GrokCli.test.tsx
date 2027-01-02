@@ -9,17 +9,18 @@ import { usePrefsStore } from '../../state/prefsStore';
 import { ProviderAccountsSettings } from './ProviderAccountsSettings';
 
 const CLAUDE = { harness: 'claude', runnerHarness: 'claude-code', login: 'codePaste', usage: 'claudeOauth' };
-const GROK = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+const GROK = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'grokPlan' };
 const SOURCE = 'https://x.ai/cli/unified/agent-host-2.0.31-macos-aarch64';
 const base = { supported: true, targetVersion: '2.0.31', source: SOURCE, downloadBytes: 359_693_392 };
 
 let pools: { name: string; accounts: unknown[] }[];
 let status: HarnessInstallStatus | Error;
 let loginStart: (p: { pool: string; account: string }) => void;
+let usage: { account: string; pool: string; weekly?: unknown; error?: string }[];
 let calls: { verb: string; harness: string; payload: unknown }[];
 
 beforeEach(() => {
-  pools = []; calls = []; loginStart = () => undefined;
+  pools = []; usage = []; calls = []; loginStart = () => undefined;
   status = { ...base, state: 'ready', version: '2.0.31' };
   usePrefsStore.setState({ locale: 'ko' });
   vi.stubGlobal('__TAURI_INTERNALS__', {
@@ -34,6 +35,7 @@ beforeEach(() => {
       if (verb === 'Configure') pools = Object.keys(payload!.order!).map((name) => ({ name, accounts: pools.find((p) => p.name === name)?.accounts ?? [] }));
       if (verb === 'Install') status = { ...base, state: 'installing', receivedBytes: 42, totalBytes: 100 };
       if (verb === 'InstallStatus') { if (status instanceof Error) throw status; return status; }
+      if (verb === 'Usage') return { measuredAtMs: Date.now(), accounts: usage.map((u) => ({ session: null, weekly: null, fetchedAtMs: Date.now(), ...u })) };
       if (verb === 'LoginStart') loginStart(payload as unknown as { pool: string; account: string });
       return verb === 'LoginStart' ? { loginId: 'l1' } : {};
     }),
@@ -286,4 +288,26 @@ it('스위치가 꺼져 있으면 Grok 도 xAI 도 보이지 않는다', async (
   expect(within(form).queryByRole('radio', { name: /xAI/ })).toBeNull();
   expect(screen.queryByTestId('provider-grok')).toBeNull();
   expect(document.body.textContent).not.toContain('Grok');
+});
+
+describe('Grok 사용량', () => {
+  const signedIn = { name: 'a1', status: { loggedIn: true } };
+  const line = async () => { render(<ProviderAccountsSettings />); return screen.findByTestId('grok-account-home-grok-a1'); };
+
+  it('주간 한도와 쓴 비율을 그리고, 새로고침은 그 하네스에 새로 묻는다', async () => {
+    pools = [{ name: 'home-grok', accounts: [signedIn] }];
+    usage = [{ account: 'a1', pool: 'home-grok', weekly: { usedPercent: 37, resetsAtMs: Date.now() + 86_400_000 } }];
+    await line();
+    await waitFor(() => expect(screen.getByTestId('provider-grok').textContent).toContain('37%'));
+    expect(screen.getByTestId('provider-grok').textContent).not.toContain('사용량 모름');
+    expect(sent('Usage')[0]).toEqual({ verb: 'Usage', harness: 'grok', payload: {} });
+  });
+
+  it.each(['cli-unparsed', 'cli-unavailable', 'timeout'])('읽지 못하면(%s) 0%%나 「여유」로 보이지 않는다', async (error) => {
+    pools = [{ name: 'home-grok', accounts: [signedIn] }];
+    usage = [{ account: 'a1', pool: 'home-grok', error }];
+    await line();
+    await waitFor(() => expect(screen.getByTestId('provider-grok').textContent).toContain('사용량을'));
+    expect(screen.getByTestId('provider-grok').textContent).not.toMatch(/\d%|여유/);
+  });
 });

@@ -306,7 +306,7 @@ describe('이 기기의 연결 상자', () => {
     expect(within(line).getByTestId('claude-account-signed-out-reauth').textContent).toBe('다시 로그인');
   });
   it('로그인한 적 없는 터미널 로그인 계정은 「로그인 풀림」이 아니라 「로그인 필요」다', async () => {
-    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'unknown' };
+    const grok = { harness: 'grok', runnerHarness: 'grok', login: 'terminal', usage: 'grokPlan' };
     const snap = { root: '', mode: 'pools', defaultPool: null, agents: {}, order: {}, strays: [], pools: [] as unknown[] };
     (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
@@ -314,7 +314,8 @@ describe('이 기기의 연결 상자', () => {
         : cmd !== 'harness_accounts_request' ? snap
           : args?.verb === 'Harnesses' ? { harnesses: [grok] }
             : args?.verb === 'InstallStatus' ? { state: 'ready', supported: true, version: '2.0.31' }
-              : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
+              : args?.verb === 'Usage' ? { measuredAtMs: Date.now(), accounts: [{ account: 'a', pool: 'grok', session: null, weekly: null, fetchedAtMs: Date.now(), error: 'no-credentials' }] }
+                : { ...snap, pools: [{ name: 'grok', accounts: [{ name: 'a', status: { loggedIn: false } }] }] }),
     };
     setup(() => payload([dev('d1', { pools: [] })]));
     useActiveStore.getState().set({ serverVersion: { version: null, commit: null, startedAt: '', extraHarnesses: true } });
