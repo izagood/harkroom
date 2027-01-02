@@ -1,3 +1,4 @@
+import type { ExternalAgentView } from './externalAgents';
 import type { OperatorKnownState } from './autoRegisterOperator';
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from './memoryCleanupSettings';
 import type { DeviceRunner } from './deviceRunner';
@@ -1507,6 +1508,19 @@ export class ApiClient {
   listSecrets(): Promise<{ enabled: boolean; secrets: SecretView[] }> {
     return this.req('GET', '/secrets');
   }
+  // 외부 봇 — 판정은 전부 서버(관리자 로그인만). 기능이 꺼진 서버는 404 다.
+  listExternalAgents(): Promise<ExternalAgentView[]> {
+    return this.req<{ agents: ExternalAgentView[] }>('GET', '/external-agents').then((r) => r.agents);
+  }
+  externalAgent(id: string): Promise<ExternalAgentView> { return this.req('GET', `/external-agents/${id}`); }
+  createExternalAgent(body: { handle: string; displayName: string }): Promise<ExternalAgentView> { return this.req('POST', '/external-agents', body); }
+  setExternalWebhook(id: string, body: { url: string; key: string }): Promise<ExternalAgentView> { return this.req('PUT', `/external-agents/${id}/webhook`, body); }
+  createExternalToken(id: string): Promise<{ id: string; token: string; expiresAt: string }> { return this.req('POST', `/external-agents/${id}/tokens`, {}); }
+  revokeExternalToken(id: string, tokenId: string): Promise<ExternalAgentView> { return this.req('DELETE', `/external-agents/${id}/tokens/${tokenId}`); }
+  testExternalAgent(id: string): Promise<{ eventId: string }> { return this.req('POST', `/external-agents/${id}/test`, {}); }
+  allowExternalChannel(id: string, body: { channelId: string; confirmName: string }): Promise<ExternalAgentView> { return this.req('PUT', `/external-agents/${id}/channel`, body); }
+  endExternalChannel(id: string): Promise<ExternalAgentView> { return this.req('DELETE', `/external-agents/${id}/channel`); }
+  switchExternalAgent(id: string, on: boolean): Promise<ExternalAgentView> { return this.req('POST', `/external-agents/${id}/${on ? 'on' : 'off'}`, {}); }
   createSecret(body: { name: string; kind: 'text' | 'file'; filename?: string | null; description: string; expiresAt: string | null; value?: string; valueBase64?: string }): Promise<SecretView> {
     return this.req<{ secret: SecretView }>('POST', '/secrets', body).then((r) => r.secret);
   }

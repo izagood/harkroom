@@ -1,3 +1,4 @@
+import type { ExternalAgentsApi } from '../lib/externalAgents';
 import type { AgentBackground, AgentCleanup, BackgroundChange, CleanupSchedule, RevertResult } from '../lib/memoryCleanupSettings';
 import type { DmView, AccountStatus, AvatarSourceMeta, AddTeamToChannelResult, AgentModelOptions, AgentModelPick, AgentView, ThreadAgentModelView, ThreadPlanView, AgentTeamMemberRow, AgentTeamRow, AttachmentRow, ChannelAutoMentionMode, ChannelAutoMentionRow, ChannelDoc, ChannelRow, ChannelMemberRow, ChannelPrefRow, ChannelSectionRow, HandleGroupRow, InboxEntry, InviteCreated, InviteView, InvokeScope, MessageRow, NotifyLevel, SavedMessageRow, WsServerEvent, WorkspaceSkillView } from '@harkroom/shared';
 import { endSession, sessionNumber } from '../lib/sessionEnd';
@@ -4160,6 +4161,9 @@ export class Controller {
   createConnector(body: Parameters<ApiClient['createConnector']>[0]) { return this.api.createConnector(body); }
   patchConnector(id: string, body: Parameters<ApiClient['patchConnector']>[1]) { return this.api.patchConnector(id, body); }
   deleteConnector(id: string) { return this.api.deleteConnector(id); }
+
+  /** 외부 봇 설정 — 화면이 쓰는 호출 묶음. 판정은 서버. */
+  externalAgents(): ExternalAgentsApi { return this.api; }
 
   // 비밀 보관소(085) — 설정 › 나 › 비밀과 API. 판정은 서버.
   listSecrets() { return this.api.listSecrets(); }

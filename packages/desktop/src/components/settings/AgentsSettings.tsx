@@ -36,6 +36,7 @@ import type { Translate } from '../../i18n';
 // 그렇게 어긋났다.
 import { runnerStatusLabel } from '../RunnerStatus';
 import { AgentList } from './AgentList';
+import { ExternalAgentDetail, ExternalAgentsSection } from './ExternalAgents';
 import { LocalOperatorRow } from './LocalOperatorRow';
 import { formatModelValue } from '../../lib/threadModels';
 import { ModelPicker } from './ModelPicker';
@@ -286,6 +287,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    * 상세의 폭이 좁아져 문서가 세운 세 묶음이 다시 한 줄로 흐른다.
    */
   const [view, setView] = useState<'grid' | 'detail'>('grid');
+  /** 연 외부 봇 — 보통 에이전트의 상세(기기·모델·기억·비밀·호출 범위)를 쓰지 않고 제 화면을 연다. */
+  const [externalId, setExternalId] = useState<string | null>(null);
   /** 상세의 탭(`agentDetailTabs.ts`). 새 에이전트 만들기에는 탭이 없다 — 칸이 셋뿐이다. */
   const [detailTab, setDetailTab] = useState<AgentDetailTab>('profile');
   /**
@@ -1476,6 +1479,8 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
   );
   const avatarEdit = useAvatarEdit(applyAvatar, { accountId: selectedId, avatarAttachmentId: selected?.avatarAttachmentId });
 
+  /** 외부 봇은 아래 제 묶음에 선다 — 기기 상태로 나누는 이 목록에 섞으면 「고칠 것」으로 읽힌다. */
+  const listedAgents = useMemo(() => agents.filter((a) => a.external !== true), [agents]);
   const pick = (a: AgentView, tab: AgentDetailTab = 'profile') => {
     setSelected(a);
     setDetailTab(tab);
@@ -2114,6 +2119,15 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
    * 않는다. 문서의 목업이 그리드에는 곁창을 그리지 않았고 상세에는 `← 에이전트` 로 돌아가는
    * 길을 그렸다. 나란히 두면 상세의 폭이 좁아져 세 묶음이 다시 한 줄로 흐른다.
    */
+  const openExternal = externalId ?? (view === 'detail' && selected?.external === true ? selected.id : null);
+  if (openExternal !== null) {
+    const leave = () => { setExternalId(null); setView('grid'); setSelected(null); setError(null); };
+    return (
+      <ExternalAgentDetail key={openExternal} agentId={openExternal} onBack={leave}
+        onDeleted={(id) => { setAgents((prev) => prev.filter((a) => a.id !== id)); leave(); }} />
+    );
+  }
+
   if (view === 'grid') {
     return (
       <div ref={gridRef} className="relative h-full min-h-0 overflow-y-auto bg-surface-raised">
@@ -2147,7 +2161,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
         )}
         <OldVersionBand names={agents.filter((a) => states.get(a.id)?.attention.some((f) => f.code === 'old_version')).map((a) => a.displayName || a.handle)} />
         <AgentList
-          agents={agents}
+          agents={listedAgents}
           states={states}
           checking={listPending}
           load={agentsLoad}
@@ -2166,6 +2180,7 @@ export function AgentsSettings({ targetId, onOpenSection }: { targetId?: string;
             },
           } : {})}
         />
+        {isAdmin && agentsLoad === 'ok' && <ExternalAgentsSection onOpen={setExternalId} />}
         </div>
         {createdToastEl}
       </div>
