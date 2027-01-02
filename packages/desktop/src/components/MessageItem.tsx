@@ -1381,6 +1381,8 @@ const AuthorStatus = memo(function AuthorStatus({ id }: { id: string }) {
 
 const AuthorTerminal = memo(function AuthorTerminal({ id, message }: { id: string; message: MessageRow }) {
   const account = useActiveStore((s) => s.accounts[id]);
+  // 외부 봇은 기기가 없어 열 터미널도 없다.
+  if (account?.external === true) return null;
   return <TerminalChip account={account} message={message} />;
 });
 

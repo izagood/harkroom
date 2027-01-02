@@ -44,6 +44,7 @@ describe('외부 봇 표지', () => {
     expect(tags).toHaveLength(1);
     expect(tags[0]!.textContent).toBe('외부');
     expect(tags[0]!.parentElement?.textContent).toContain('outbot');
+    expect(screen.queryByText('터미널 보기')).toBeNull();
     expect(screen.getByTestId('external-channel-notice').textContent).toContain('외부 봇으로 전송 가능');
   });
 
