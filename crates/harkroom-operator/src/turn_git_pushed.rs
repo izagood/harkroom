@@ -45,6 +45,74 @@ fn args_of(payload: &Value) -> Option<(String, String, String)> {
     Some((repo, branch.into(), head.into()))
 }
 
+/// GitHub 의 브랜치 활동에서 그 head 가 올라간 시각 — 마지막 활동이 바로 그 head 일 때만. 활동은 push 보다 조금 늦게 보일 수 있어
+/// 몇 번 다시 읽는다. 못 읽으면 비운다.
+fn remote_at(
+    st: &TurnPrStatus,
+    repo: &str,
+    branch: &str,
+    head: &str,
+    token: &str,
+) -> Option<String> {
+    let args = [
+        "api".to_string(),
+        format!("repos/{repo}/activity?ref=refs/heads/{branch}&per_page=1"),
+    ];
+    for n in 0..ACTIVITY_READS {
+        if n > 0 {
+            (st.gate.sleep)(ACTIVITY_WAIT_MS);
+        }
+        let r = (st.gate.gh)(&args, &gh_env(&st.home, Some(token)));
+        if r.code != 0 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&r.stdout).ok()?;
+        let last = v.get(0);
+        let of = |k: &str| last.and_then(|l| l.get(k)).and_then(Value::as_str);
+        if of("after") == Some(head) {
+            return of("timestamp").map(str::to_owned);
+        }
+    }
+    None
+}
+
+const ACTIVITY_READS: u32 = 3;
+const ACTIVITY_WAIT_MS: u64 = 1_000;
+
+/// 머지 손잡이가 없는 오퍼레이터에서도 `git.pushed` 는 여기서 끝낸다 — 서버로 넘기지 않는다.
+pub fn refuse_unavailable(req: &RunnerLinkRequest) -> Option<RunnerLinkResponse> {
+    if !is_git_pushed_call(req) {
+        return None;
+    }
+    reply(
+        req,
+        fail_with(
+            "unavailable",
+            "git.pushed is not available on this operator",
+        ),
+    )
+}
+
+fn reply(req: &RunnerLinkRequest, r: Out) -> Option<RunnerLinkResponse> {
+    let RunnerLinkRequest::McpRequest { id, payload, .. } = req else {
+        return None;
+    };
+    let (v, is_error) = match r {
+        Ok(v) => (v, false),
+        Err(v) => (v, true),
+    };
+    let mut result = json!({"content": [{"type": "text", "text": v.to_string()}]});
+    if is_error {
+        result["isError"] = Value::Bool(true);
+    }
+    Some(RunnerLinkResponse::McpResponse {
+        id: id.clone(),
+        messages: vec![
+            json!({"jsonrpc": "2.0", "id": payload.get("id").cloned().unwrap_or(Value::Null), "result": result}),
+        ],
+    })
+}
+
 fn run(
     st: &TurnPrStatus,
     agent_id: &str,
@@ -88,9 +156,12 @@ fn run(
         Some(_) => return fail("head_moved"),
         None => return fail("gh_failed"),
     }
-    let body = json!({
+    let mut body = json!({
         "leaseId": lease.lease_id, "token": lease.token, "repo": repo, "branch": branch, "headSha": head,
     });
+    if let Some(at) = remote_at(st, &repo, &branch, &head, &tok.token) {
+        body["remoteAt"] = json!(at);
+    }
     match post(PUSHES_PATH, body.to_string()) {
         Ok((200 | 201, _)) => Ok(json!({"recorded": true})),
         Ok((s, _)) if (400..500).contains(&s) => fail("refused"),
@@ -111,7 +182,7 @@ pub fn maybe_handle(
     if !is_git_pushed_call(req) {
         return None;
     }
-    let RunnerLinkRequest::McpRequest { id, payload, .. } = req else {
+    let RunnerLinkRequest::McpRequest { payload, .. } = req else {
         return None;
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -125,20 +196,7 @@ pub fn maybe_handle(
             code.unwrap_or_default()
         ));
     }
-    let (v, is_error) = match r {
-        Ok(v) => (v, false),
-        Err(v) => (v, true),
-    };
-    let mut result = json!({"content": [{"type": "text", "text": v.to_string()}]});
-    if is_error {
-        result["isError"] = Value::Bool(true);
-    }
-    Some(RunnerLinkResponse::McpResponse {
-        id: id.clone(),
-        messages: vec![
-            json!({"jsonrpc": "2.0", "id": payload.get("id").cloned().unwrap_or(Value::Null), "result": result}),
-        ],
-    })
+    reply(req, r)
 }
 
 #[cfg(test)]
@@ -151,6 +209,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const AGENT: &str = "11111111-2222-4333-8444-555555555555";
+    const AT: &str = "2027-01-02T03:04:05Z";
     const H: &str = "0123456789012345678901234567890123456789";
 
     fn st(remote: &str, scope: &'static str) -> TurnPrStatus {
@@ -160,12 +219,16 @@ mod tests {
             stderr: String::new(),
         };
         let out = json!({"object": {"sha": remote}}).to_string();
+        let log = json!([{"after": remote, "timestamp": AT, "activity_type": "push"}]).to_string();
         TurnPrStatus {
             gate: PrGate {
-                gh: Arc::new(move |a: &[String], _: &[(String, String)]| {
-                    assert_eq!(a, ["api", "repos/o/r/git/ref/heads/feat/x"]);
-                    ok(out.clone())
-                }),
+                gh: Arc::new(
+                    move |a: &[String], _: &[(String, String)]| match a[1].as_str() {
+                        "repos/o/r/git/ref/heads/feat/x" => ok(out.clone()),
+                        "repos/o/r/activity?ref=refs/heads/feat/x&per_page=1" => ok(log.clone()),
+                        other => panic!("{other}"),
+                    },
+                ),
                 now: Arc::new(|| 1),
                 first_seen: Arc::new(Mutex::new(HashMap::new())),
                 sleep: Arc::new(|_| {}),
@@ -221,6 +284,58 @@ mod tests {
         (serde_json::from_str(text).unwrap(), sent.into_inner())
     }
 
+    /// 활동이 늦게 보이면 다시 읽고, 끝내 다른 head 이거나 못 읽으면 시각 없이 보고한다.
+    #[test]
+    fn the_remote_time_is_sent_only_for_that_head() {
+        let other = "f".repeat(40);
+        for (late, code, want, slept) in [
+            (1, 0, json!(AT), 1),
+            (9, 0, Value::Null, 2),
+            (0, 1, Value::Null, 0),
+        ] {
+            let mut s = st(H, "o/*");
+            let (reads, naps) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+            let (r, n, other) = (reads.clone(), naps.clone(), other.clone());
+            s.gate.gh = Arc::new(move |a: &[String], _: &[(String, String)]| {
+                let (code, stdout) = if a[1].contains("/activity?") {
+                    let mut r = r.lock().unwrap();
+                    *r += 1;
+                    let head = if *r > late { H } else { other.as_str() };
+                    (code, json!([{"after": head, "timestamp": AT}]).to_string())
+                } else {
+                    (0, json!({"object": {"sha": H}}).to_string())
+                };
+                ExecResult {
+                    code,
+                    stdout,
+                    stderr: String::new(),
+                }
+            });
+            s.gate.sleep = Arc::new(move |_| *n.lock().unwrap() += 1);
+            let args = json!({"repo": "o/r", "branch": "feat/x", "head": H});
+            let (v, sent) = call(&s, args, RunnerLinkKind::Wrapper, true, 201);
+            assert_eq!(v["recorded"], true);
+            assert_eq!(sent[0]["remoteAt"], want);
+            assert_eq!(*naps.lock().unwrap(), slept);
+        }
+    }
+
+    #[test]
+    fn without_a_merge_handle_it_ends_here() {
+        let req = |name: &str| {
+            serde_json::from_value(json!({"type": "mcp.request", "id": "w1", "cause": "c1",
+                "payload": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}}}))
+            .unwrap()
+        };
+        let Some(RunnerLinkResponse::McpResponse { messages, .. }) =
+            refuse_unavailable(&req(GIT_PUSHED_TOOL))
+        else {
+            panic!("답이 없다");
+        };
+        assert_eq!(messages[0]["result"]["isError"], true);
+        assert!(refuse_unavailable(&req("message.post")).is_none());
+    }
+
     #[test]
     fn a_push_is_reported_only_when_the_branch_has_that_head() {
         let good = json!({"repo": "O/R", "branch": "feat/x", "head": H});
@@ -230,7 +345,7 @@ mod tests {
         assert_eq!(
             sent,
             [
-                json!({"leaseId": "l1", "token": "lt", "repo": "o/r", "branch": "feat/x", "headSha": H})
+                json!({"leaseId": "l1", "token": "lt", "repo": "o/r", "branch": "feat/x", "headSha": H, "remoteAt": AT})
             ]
         );
         let other = "f".repeat(40);
