@@ -6187,6 +6187,7 @@ export const en = {
   'thread.close': 'Close thread',
   'thread.menu.terminal': 'Show terminal',
   'thread.side.label': 'Side panel',
+  'thread.side.resize': 'Resize the side panel',
   'thread.side.plan': 'Plan',
   'thread.side.terminal': 'Terminal',
   'thread.side.preview': 'Preview',
