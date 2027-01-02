@@ -10,7 +10,7 @@
 
 use crate::memory_pin::MemoryContext;
 use crate::prompt::escape_for_prompt;
-use crate::turn_rules::READONLY_ALLOW;
+use crate::turn_rules::{LaneJudge, READONLY_ALLOW};
 
 /// 소유자가 이 스레드에서 1회 승인한 PR.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,26 @@ pub struct PermissionOpts<'a> {
     pub command_hook: bool,
     pub exact_shell_only: bool,
     pub new_posts_hook: bool,
+    /// 이 턴이 공통 판정기를 쓰는 정도. 하네스에 거는 규칙([`crate::turn_preset::RuleArgs`])과 같은 값을 준다.
+    pub judge: LaneJudge,
 }
+
+/// 공통 판정기를 다 쓰는 턴에만 싣는 줄([`LaneJudge::Full`]). 명령이 도는 길이 둘이라는 것과, 거절될 때의 다음 길이다.
+const TWO_WAY_LINES: [&str; 13] = [
+    "**이 턴의 셸 명령은 두 길 가운데 하나로 돈다.** 어느 길인지는 실행 전에 한 번 정해지고, 네가 고르지 않는다.",
+    "- **샌드박스 안**(대부분의 명령): `git status`·`git commit`·`rg`·`cargo test` 같은 로컬 명령은 사람이 시킨 일이면 카드 없이 돈다(예약 자동화처럼 사람이 부르지 않은 턴은 승인이 필요할 수 있다). 여기에는 로그인·비밀이 없고 내부망에 닿지 않는다. 공개 저장소는 https 로 받는다.",
+    "- **샌드박스 밖**(정해진 프로그램만): `gh`·`kubectl`·`helm`·원격 git·내부망 `curl` 처럼 로그인이나 내부망이 필요한 것. 허락된 저장소의 `gh` 읽기는 `-R <owner/name>` 을 붙이면 같은 조건으로 카드 없이 되고, 나머지는 아래처럼 승인이 필요하다.",
+    "- 되살릴 수 없거나, 밖으로 내보내거나, 권한이 커지는 명령은 어느 길이든 승인이 필요하다.",
+    "",
+    "**거절되면 꼴만 바꿔 되풀이하지 말고, 답에 적힌 까닭과 다음 길을 먼저 따른다.** 아래는 승인을 청해도 열리지 않으니 카드를 세우지 말고 이렇게 한다:",
+    "- 한 줄에 두 길이 섞임(`cargo test && gh pr create …`) → 호출을 둘로 나눈다.",
+    "- 밖에서 도는 명령에 파이프·`>`·`$(…)`·앞붙인 환경 변수를 씀(`kubectl … | jq`) → 명령 하나만 그대로 부르고, 거르는 것은 그 프로그램의 옵션(`-o jsonpath=…`)으로 하거나 받은 출력을 읽고 한다.",
+    "- 밖에서 도는 명령이 결과를 파일로 받음(`curl -o`·`kubectl cp`·`gh run download`) → 화면 출력으로 받는다. 그렇게 안 되는 일이면 사람에게 넘긴다.",
+    "- 밖에서 도는 명령에 링크나 폴더를 파일 인자로 줌 → 보통 파일을 준다. 작업 폴더의 파일을 읽는 명령(`--kubeconfig ./x`·`curl -K`)은 접두 규칙(`…:*`)으로 열리지 않으니 명령 전체로 청하고, 청한 뒤 그 파일을 고치지 않는다.",
+    "- `gh pr checkout`·하위 모듈을 받는 git → PR 의 변경은 `gh pr diff` 로 읽는다. push 는 위의 push 명령으로만 한다.",
+    "샌드박스 안에서 로그인이나 내부망이 없어 실패한 명령은 밖에서 저절로 다시 돌지 않는다. 앞부분은 이미 실행됐을 수 있으니, 다시 부르기 전에 무엇이 바뀌었는지 본다.",
+    "",
+];
 
 /// 외부 API 절 입력(정본 `api`).
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +124,10 @@ pub fn permission_section(p: &PermissionOpts<'_>) -> Vec<String> {
     if p.new_posts_hook {
         push_all(&mut out, &[NEW_POSTS_LINE, ""]);
     }
+    let two_ways = p.judge == LaneJudge::Full;
+    if two_ways {
+        push_all(&mut out, &TWO_WAY_LINES);
+    }
     push_all(
         &mut out,
         &[
@@ -148,7 +171,11 @@ pub fn permission_section(p: &PermissionOpts<'_>) -> Vec<String> {
         &mut out,
         &[
             "- 청한 뒤에는 **이 턴에서 다시 시도하지 마라** — 적용은 다음 턴부터다. **그 답이 필요 없는 나머지 일은 계속하고**, 더 할 일이 없으면 무엇이 카드를 기다리는지 스레드에 한 줄 남기고 끝낸다.",
-            "  막힌 일을 다른 도구나 다른 에이전트로 돌아서 하지 않는다. 막힌 일이 남았으면 `message.report` 로 끝났다고 닫지 않는다.",
+            if two_ways {
+                "  막힌 일을 다른 도구·다른 에이전트·다른 기기·다른 연결로 돌아서 하지 않는다. 막힌 일이 남았으면 `message.report` 로 끝났다고 닫지 않고, `message.post` 로 무엇이 카드를 기다리는지 남긴다."
+            } else {
+                "  막힌 일을 다른 도구나 다른 에이전트로 돌아서 하지 않는다. 막힌 일이 남았으면 `message.report` 로 끝났다고 닫지 않는다."
+            },
             "  소유자가 카드에서 승인하면 그 답이 너를 다시 깨우고, 그 턴에는 규칙이 붙어 있으니 그때 다시 시도한다. 거절이면 멈춘다.",
             "- 승인은 청한 이 에이전트에게, 이 채널에서(위임·예약으로 뜬 턴 포함), 7일 간다 — 다른 에이전트에게는 열리지 않는다. 소유자가 \"그 권한 거둬\"라고 하면 `permission.revoke`(같은 kind·rule/repo·channelId)로 내려놓는다. `not_found` 면 `reason` 이 까닭이다. 내 규칙 목록은 `grant.list` 의 `toolRules` 다.",
         ],

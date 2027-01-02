@@ -26,7 +26,7 @@ use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
     claude, codex, grok, lane_shell_allows, omp, opencode, pi, preset_of,
 };
-use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
+use crate::turn_rules::{LaneJudge, turn_off_plan_plugin, with_lane_shell_env, with_path};
 
 /// omp 스레드 자리(TS `ompThread`).
 #[derive(Debug, Clone, Copy)]
@@ -401,6 +401,7 @@ pub fn build_turn_command(
         claude_config_dir,
         command_hook: o.command_hook,
         provider_lane,
+        lane_judge: LaneJudge::Off,
         boxed: o.boxed_git.is_some(),
         post_tool_since_seq: o.post_tool_since_seq,
     };

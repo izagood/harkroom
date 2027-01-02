@@ -118,6 +118,7 @@ impl SystemInputs {
                 command_hook: p.command_hook,
                 exact_shell_only: p.exact_shell_only,
                 new_posts_hook: p.new_posts_hook,
+                judge: crate::turn_rules::LaneJudge::Off,
             }),
             api: self.api.as_ref().map(|a| ApiOpts {
                 operator_bin: &a.operator_bin,

@@ -94,6 +94,34 @@ pub const LANE_DENY: &[&str] = &[
     "Write(./.mcp.json)",
 ];
 
+/// 공통 판정기를 쓰는 턴에서 빼는 MCP 도구. 하네스에서는 거부 목록이 허용 목록을 이긴다.
+const JUDGED_DENY_TOOLS: &[&str] = &[
+    "mcp__avcs__avcs_validate_run",
+    "mcp__avcs__avcs_workspace_project",
+];
+
+/// API 키 멘션 턴이 공통 판정기를 쓰는 정도. 아직 모든 턴이 `Off` 다. 켜는 쪽은 이 값을 [`crate::turn_preset::RuleArgs`]
+/// 로만 준다 — `Off` 가 아니면 [`close_judged_tools`] 가 늘 함께 돈다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LaneJudge {
+    #[default]
+    Off,
+    /// 확인 창의 자동 거절만 쓴다(샌드박스가 아직 없는 OS).
+    PromptsOnly,
+    Full,
+}
+
+/// 거부 목록에 [`JUDGED_DENY_TOOLS`] 를 실었다는 표시. [`close_judged_tools`] 만 만든다. 막는 hook([`LookHook::Guard`])은
+/// 이것이 있어야 걸 수 있다.
+#[derive(Debug, PartialEq, Eq)]
+pub struct JudgedToolsClosed(());
+
+/// `deny` 는 `--disallowedTools` 에 이어 붙는 이름들이다.
+pub fn close_judged_tools(deny: &mut Vec<String>) -> JudgedToolsClosed {
+    deny.extend(JUDGED_DENY_TOOLS.iter().map(|s| s.to_string()));
+    JudgedToolsClosed(())
+}
+
 pub const GRANT_DELEGATE_TOOL: &str = "mcp__harkroom__grant_delegate";
 pub const PERMISSION_REQUEST_TOOL: &str = "mcp__harkroom__permission_request";
 
@@ -261,7 +289,7 @@ pub enum LookHook<'a> {
     Record,
     /// 판정을 듣지 못하면 막는다. hook 이 뜨지 못하거나 죽어도 차단 종료 2 다. 아직 아무 턴도 쓰지 않는다.
     /// 설정과 스킬도 이 턴이 시작할 때 본 것([`Checked`])만 쓰게 한다.
-    Guard(&'a Checked),
+    Guard(&'a Checked, &'a JudgedToolsClosed),
 }
 
 /// 셸 명령을 돌리는 도구 — 오퍼레이터의 `hook_cli::LOOK_TOOLS` 와 같은 목록이다.
@@ -286,7 +314,7 @@ pub fn with_look_hook(
     pre.push(match mode {
         LookHook::Record => json!({ "matcher": LOOK_MATCHER, "hooks": [{ "type": "command", "command": format!("{bin} hook look"), "timeout": LOOK_HOOK_TIMEOUT_SEC }] }),
         // hook 은 하네스의 시한보다 먼저(10초) 스스로 막고 끝난다.
-        LookHook::Guard(checked) => blocking_hook_entry(
+        LookHook::Guard(checked, _) => blocking_hook_entry(
             if checked.agents {
                 GUARD_MATCHER
             } else {
@@ -299,7 +327,7 @@ pub fn with_look_hook(
         ),
     });
     let mut hooks = vec![("PreToolUse", Value::Array(pre))];
-    if let LookHook::Guard(_) = mode {
+    if let LookHook::Guard(..) = mode {
         // `--settings` 의 값은 작업 폴더·계정 설정의 같은 키를 이긴다.
         base.insert("disableAllHooks".into(), Value::Bool(false));
         base.insert("disableSkillShellExecution".into(), Value::Bool(true));
