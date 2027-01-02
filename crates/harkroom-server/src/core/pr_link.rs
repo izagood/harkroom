@@ -66,7 +66,8 @@ pub fn on() -> bool {
     ready() && super::switches::read(&super::switches::PR_LINK) == "on"
 }
 
-/// 임대 `$1` 이 `$2` 저장소의 `$3` 브랜치에 올린 `$4` 의 위임을 적는다. push 한 에이전트가 담당인 위임만 본다.
+/// 임대 `$1` 이 `$2` 저장소의 `$3` 브랜치에 올린 `$4` 의 위임을 적는다. push 한 에이전트가 담당인 위임만 본다. GitHub 이 말한 올린 시각이
+/// 임대보다 이르면 이 턴이 올린 것이 아니라 잇지 않는다.
 const PUSHED_SQL: &str = "insert into delegation_push (push_id, delegation_id, via) \
      select p.id, c.id, c.via \
        from work_push p join secret_turn_lease l on l.id = p.lease_id \
@@ -85,6 +86,7 @@ const PUSHED_SQL: &str = "insert into delegation_push (push_id, delegation_id, v
           where exists (select 1 from team_delegation_item i where i.delegation_id = x.id and i.delegate_account_id = p.agent_account_id) \
           order by x.rank, x.created_at desc limit 1) c \
       where p.lease_id = $1::uuid and p.scope = $2 and p.branch = $3 and p.head_sha = $4 \
+        and (p.remote_at is null or p.remote_at >= l.created_at) \
      on conflict (push_id) do nothing";
 
 /// `$1` 저장소에서 `$3` head 를 올린 위임들에 PR `$2` 를 잇는다. `$4` 가 있으면 그 push 하나만.
