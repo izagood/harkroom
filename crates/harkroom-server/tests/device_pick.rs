@@ -1337,6 +1337,13 @@ async fn a_call_to_an_off_device_is_posted_and_carries_its_list() {
             .await,
         "1"
     );
+    assert_eq!(
+        x.count(
+            "select meta->'deviceWaitEnded'->>'callId' from message where meta ? 'deviceWaitEnded'"
+        )
+        .await,
+        call
+    );
     // 그 밖의 까닭으로 시작하지 못하면 맡긴 쪽에 돌려준다.
     x.live(&x.b, false).await;
     let out = answer_call(&st, &me, &args, Some(&root), None, true, true)

@@ -146,6 +146,13 @@ fn write_script(script: &Path, body: &str) -> Result<(), String> {
     f.write_all(body.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// 이 기기에서 로그인 창을 열 수 있나. 여는 길([`os_open_in_terminal`])이 macOS 의 `open` 하나뿐이다.
+pub const CAN_OPEN_TERMINAL: bool = cfg!(target_os = "macos");
+
+/// 로그인 창을 열지 못했다는 표지 — 거절 글의 맨 앞에 붙고, 화면이 이것을 보고 제 말로 바꿔 적는다. 창을 여는 데까지 가지 못한
+/// 실패(폴더·스크립트를 못 만듦)에는 붙이지 않는다.
+pub const LOGIN_TERMINAL_FAILED: &str = "login-terminal-failed";
+
 /// 운영 배선: `open -a Terminal <스크립트>`(TS `nodeOpenInTerminal`).
 pub fn os_open_in_terminal(script: &Path) -> Result<(), String> {
     let status = std::process::Command::new("open")
@@ -218,8 +225,14 @@ fn write_and_open_login(
         &format!("{pool}/{account}"),
     );
     // 계정 터미널과 같은 작성기 — 유닉스 0700 다시 못박기 · Windows 비공개 DACL.
-    write_script(&script, &body)?;
-    open(&script)
+    let opened = write_script(&script, &body)
+        .and_then(|()| open(&script).map_err(|e| format!("{LOGIN_TERMINAL_FAILED}: {e}")));
+    if opened.is_err() {
+        // 스크립트가 돌지 않았으니 스스로 치우지 못한다. 작업 폴더는 비어 있을 때만 지운다.
+        let _ = fs::remove_file(&script);
+        let _ = fs::remove_dir(&work_dir);
+    }
+    opened
 }
 
 /// [`open_login_terminal`] 의 스크립트 — 하네스 홈 env 만 계정 폴더로 주고 등록부의 로그인 명령을 돌린다.
@@ -335,12 +348,18 @@ mod h11c_login_tests {
         let run = |account: &str, open: &OpenInTerminal<'_>| {
             open_login_terminal(&root, "grok", account, H::Grok, None, open)
         };
-        assert_eq!(run("a1", &fail).unwrap_err(), "open failed");
+        assert_eq!(
+            run("a1", &fail).unwrap_err(),
+            "login-terminal-failed: open failed"
+        );
         assert!(!root.join("grok/a1").exists(), "새로 만든 폴더는 지운다");
         assert!(root.join("grok").is_dir(), "연결은 남는다");
+        let left = || fs::read_dir(root.join(".terminal")).unwrap().count();
+        assert_eq!(left(), 0, "스크립트와 작업 폴더를 남기지 않는다");
         run("b2", &|_: &Path| Ok(())).unwrap();
         let accounts = fs::read_dir(root.join("grok")).unwrap().count();
         assert_eq!(accounts, 1, "다시 누르면 계정은 하나다");
+        assert_eq!(left(), 2, "열렸으면 스크립트와 작업 폴더가 있다");
         // 있던 계정은 비어 있어도 지우지 않는다.
         assert!(run("b2", &fail).is_err());
         assert!(root.join("grok/b2").is_dir());

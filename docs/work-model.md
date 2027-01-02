@@ -207,6 +207,19 @@ head 만의 1회 승인은 따로 남는다. 판정은 감사 `repo.merge.checke
 4. `select count(*) from switch_canary;` 가 0 인지 보고 `HARKROOM_SWITCH_CARD=on` 으로 다시 띄운다.
 5. 에이전트별로 먼저 켜 둘 것이 있으면 카드를 새로 청한다.
 
+**하네스 통과 기록** — 어느 하네스의 어느 판이 어느 OS 에서 시험을 통과했는지를 서버에 적어 두는 표다(`core/harness_pass.rs`). 지금 이 기록을 읽어 일을 가르는 곳은 없다.
+
+- 한 줄은 하네스 · OS(`macos`·`linux`) · 항목(`bridge` 명령 전에 판정에 묻는 연결, `stage1` 조사, `stage2` 작업) · 하크룸 연결 판마다 하나다.
+- 판 규칙: 막은 판을 먼저 보고, 시험한 판은 통과다. `claude-code` 만 `minVersion`(이 판부터)을 쓸 수 있고, 2.1.295 보다 낮은 판은 적을 수 없다. `1.2.3` 꼴이 아닌 판은 통과가 아니다.
+- 줄이 없으면 통과가 아니다. 표를 읽지 못하면 오류이고, 사본을 쓰지 않는다.
+- 더하기: 에이전트가 `harness.pass` 로 카드를 청하고, 스위치 카드와 같은 사람(그 에이전트의 소유자이면서 역할이 `owner`, 앱 로그인 세션)이 누른다. 시험 결과 글과 검토 글은 카드가 서는 채널의 서로 다른 글이어야 한다. 카드를 세운 뒤 두 글의 본문이나 이 자리의 기록이 바뀌었으면(거둔 것도 포함) 적지 않고 카드를 닫는다. 두 글의 본문 해시는 기록에 남는다. 같은 자리의 기록은 새 것으로 바뀐다.
+- 거두기: 로그인한 관리자가 `DELETE /harness-passes/{id}` 로 바로 거둔다. 목록은 `GET /harness-passes` 다. 카드 장치가 꺼져 있어도 된다.
+- 더하기와 거두기는 감사 기록 `harness_pass.added`·`harness_pass.refused`·`harness_pass.revoked` 에 남는다.
+
+| 스위치 | 기본 | 하는 일 |
+|---|---|---|
+| `HARKROOM_HARNESS_PASS` | 꺼짐 | `on` 이면 통과 기록 카드(도구 `harness.pass`)를 켠다. 기동 때 한 번 읽는다. 청할 수 있는 에이전트는 `HARKROOM_SWITCH_TRIAL_OPENERS` 와 같다. 쓰기 역할에 `harness_pass` SELECT·INSERT·UPDATE, `harness_pass_request` SELECT·INSERT 가 있어야 한다. 없으면 기동 로그에 까닭이 남고 청하기가 거절된다. 이 값으로 기록이 생기거나 지워지지는 않는다 |
+
 ## 4. 계획판 — 스레드마다 공개 계획 한 장
 
 여러 단계·여러 담당으로 갈리는 일은 스레드 계획판(`thread.plan` · `thread.plan.item`)에 적는다. 그룹·단계·담당·

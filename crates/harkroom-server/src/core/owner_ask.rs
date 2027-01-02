@@ -49,11 +49,15 @@ const OPEN_IN_THREAD: i64 = 3;
 /// 한 에이전트에서 한 사람이 시킨 일로 기다릴 수 있는 카드 — 스레드를 새로 열어도 센다.
 const OPEN_TOTAL: i64 = 10;
 
-/// 전용 길로만 허락하는 카드 종류인가(이 모듈의 둘·설정 변경·스위치 변경) — 다른 결정 길은 이 종류를 허락하지 않는다.
+/// 전용 길로만 허락하는 카드 종류인가(이 모듈의 둘·설정 변경·스위치 변경·하네스 통과 기록) — 다른 결정 길은 이 종류를 허락하지 않는다.
 pub fn is_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "secret" | "api" | super::setting_card::KIND | super::switch_card::KIND
+        "secret"
+            | "api"
+            | super::setting_card::KIND
+            | super::switch_card::KIND
+            | super::harness_pass::KIND
     )
 }
 
@@ -62,7 +66,7 @@ pub fn is_kind(kind: &str) -> bool {
 #[macro_export]
 macro_rules! owner_card_kinds {
     () => {
-        "('secret', 'api', 'setting', 'switch')"
+        "('secret', 'api', 'setting', 'switch', 'harness')"
     };
 }
 

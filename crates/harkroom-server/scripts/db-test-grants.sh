@@ -638,6 +638,7 @@ TESTS=(
   switch_value
   switch_trial
   switch_card
+  harness_pass
   use_grant_schema
   use_grant_revoke
   use_grant_write

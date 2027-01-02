@@ -3221,6 +3221,25 @@ async fn main() {
             },
         }
     }
+    // 하네스 통과 기록을 적는 사람 카드(356) — 장치 env 가 켜져 있고 권한이 다 있을 때만. 없으면 청하기가 거절될 뿐이다.
+    if harkroom_server::core::harness_pass::device_on() {
+        use harkroom_server::core::harness_pass;
+        let (tables, sequences) = harness_pass::needed();
+        match &state.write {
+            None => eprintln!("front: harness pass cards off — no write pool"),
+            Some(w) => match write::missing_in(w, &tables, &sequences).await {
+                Ok(m) if m.is_empty() => {
+                    harness_pass::enable();
+                    eprintln!("front: harness pass cards on");
+                }
+                Ok(m) => eprintln!("front: harness pass cards off — missing privileges {m:?}"),
+                Err(e) => eprintln!(
+                    "front: harness pass cards off — privilege check failed ({})",
+                    db_trace::kind(&e)
+                ),
+            },
+        }
+    }
     // S5.4 — 에이전트 고치기(PATCH) 성공 길(설정·스위치 칸만). 쓰기 풀에 그 권한이 다 있을 때만 — 아니면 TS.
     let agent_patch_write = match &state.write {
         Some(w) => match write::missing_in(
@@ -6881,6 +6900,21 @@ async fn main() {
             core_routes.router = core_routes.router.merge(ar.router);
             core_routes.http.extend(ar.http);
             core_routes.sockets.extend(ar.sockets);
+        }
+        // 하네스 통과 기록의 목록과 거두기 — 관리자만.
+        {
+            use harkroom_server::core::harness_pass;
+            let hp = harness_pass::routes(
+                harness_pass::PassState {
+                    read: state.pool.clone(),
+                    write: state.write.clone(),
+                },
+                auth.clone(),
+                state.cors.clone(),
+            );
+            core_routes.router = core_routes.router.merge(hp.router);
+            core_routes.http.extend(hp.http);
+            core_routes.sockets.extend(hp.sockets);
         }
         // S5.4 — grant 거두기 1줄. 권한이 있을 때만 — 아니면 TS 에 남는다.
         if let Some(write) = account_grant_revoke_write {

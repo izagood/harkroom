@@ -593,7 +593,7 @@ async fn end(pool: &PgPool, row: &Row, why: Why) -> sqlx::Result<()> {
     let mut meta = Map::new();
     meta.insert(
         "deviceWaitEnded".into(),
-        json!({ "lineId": row.line, "why": why.code() }),
+        json!({ "lineId": row.line, "callId": row.call, "why": why.code() }),
     );
     let at = Place {
         channel: &row.channel,

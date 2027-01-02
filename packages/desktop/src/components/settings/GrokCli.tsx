@@ -56,7 +56,22 @@ export function useGrokCli(on: boolean): GrokCli {
 }
 
 /** 판이 안 맞아 지금 로그인할 수 없는가. 상태를 모르면 막지 않는다 — 오퍼레이터가 창을 열기 전에 잰다. */
-export const grokBlocked = (cli: GrokCli): boolean => cli.kind === 'loading' || (cli.kind === 'known' && cli.status?.state !== 'ready');
+export const grokBlocked = (cli: GrokCli): boolean => cli.kind === 'loading' || grokNeedsCli(cli) || grokNoLogin(cli);
+
+/** 쓸 수 있는 판이 없는 것이 확실한가. */
+export const grokNeedsCli = (cli: GrokCli): boolean => cli.kind === 'known' && cli.status?.state !== 'ready';
+
+/** 이 기기에서 구독 로그인을 할 수 없는 것이 확실한가. */
+export const grokNoLogin = (cli: GrokCli): boolean => cli.status?.canLogin === false;
+
+/** 로그인 안내를 세울 자리인가. 하크룸이 설치할 수도 없는 기기에서는 API 키로도 일하지 못한다 — 그때는 `GrokCliRow` 의 까닭만 보인다. */
+export const grokLoginNote = (cli: GrokCli): boolean => grokNoLogin(cli) && (cli.status?.supported !== false || cli.status.state === 'ready');
+
+/** 구독 로그인을 할 수 없는 기기의 안내. */
+export function GrokNoLoginNote() {
+  const t = useT();
+  return <div data-testid="grok-no-login" className="break-keep px-3.5 py-3 text-meta text-fg"><span aria-hidden="true">! </span>{t('grok.loginUnsupported')}</div>;
+}
 
 const FAILED: Record<string, MessageKey> = { network: 'grok.failed', disk: 'grok.failedDisk' };
 
