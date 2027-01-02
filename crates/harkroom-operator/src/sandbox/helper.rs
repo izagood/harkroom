@@ -4,8 +4,8 @@
 //!
 //! | 방향 | 줄 |
 //! |---|---|
-//! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` |
-//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
+//! | 러너 → | 첫 줄 [`Setup`], 그 뒤 `{"id", "job": {"command", "cwd"} \| null}` 또는 `{"id", "open": true \| false}` |
+//! | → 러너 | `{"ready": true}`, `{"id", "ticket"}`(이 번호의 명령을 달라), `{"id", "host": {"name", "port", "seen"}}`(여기에 이어도 되나, `net` 을 켠 턴만), `{"moved": [이름]}`, `{"partial": true}`(하위 저장소를 다 못 묶음, 턴에 한 번) |
 //! | 셸 → | `{"ticket"}` 하나. 다른 칸이 있으면 거절 |
 //! | → 셸 | `{"out"}`·`{"err"}`(base64), 끝에 `{"exit"}` 또는 `{"refused"}` |
 //!
@@ -27,6 +27,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::gate;
 use super::limits::wait_for_memory;
 use super::place::{Place, PlaceError, books_dir};
 use super::plan::Plan;
@@ -56,6 +57,9 @@ pub struct Setup {
     pub read_only: bool,
     pub tools: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// 문지기로 네트워크를 여는가. 적지 않으면 네트워크가 없다.
+    #[serde(default)]
+    pub net: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,23 +79,48 @@ struct Job {
 #[serde(deny_unknown_fields)]
 struct Answer {
     id: u64,
+    #[serde(default)]
     job: Option<Job>,
+    #[serde(default)]
+    open: bool,
 }
 
 type Out = Box<dyn Write + Send>;
+
+/// 러너에게 묻고 답을 받는 길.
+struct Talk {
+    runner: Mutex<Out>,
+    waiting: Mutex<HashMap<u64, Sender<Answer>>>,
+    next: AtomicU64,
+    /// 끝내는 중이다. 새 상자를 띄우지 않고, 도는 상자는 죽인다.
+    stopping: AtomicBool,
+}
+
+impl Talk {
+    /// `ask` 에 번호를 붙여 묻는다. 답이 없으면 `None`.
+    fn ask(&self, mut ask: Value) -> Option<Answer> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        ask["id"] = id.into();
+        let (tx, rx) = channel();
+        lock(&self.waiting).insert(id, tx);
+        let asked =
+            !self.stopping.load(Ordering::SeqCst) && say(&mut *lock(&self.runner), &ask).is_ok();
+        let answer = asked
+            .then_some(())
+            .and_then(|()| rx.recv_timeout(ANSWER_WAIT).ok());
+        lock(&self.waiting).remove(&id);
+        answer
+    }
+}
 
 struct Helper {
     plan: Plan,
     place: Arc<Place>,
     /// 턴이 시작할 때 이미 있던, 대소문자만 다른 보호 이름.
     known: BTreeSet<String>,
-    runner: Mutex<Out>,
-    waiting: Mutex<HashMap<u64, Sender<Option<Job>>>>,
-    next: AtomicU64,
+    talk: Arc<Talk>,
     boxes: AtomicUsize,
     told_partial: AtomicBool,
-    /// 끝내는 중이다. 새 상자를 띄우지 않고, 도는 상자는 죽인다.
-    stopping: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -155,20 +184,32 @@ pub fn serve(
     std::fs::set_permissions(&setup.socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|_| "bad_socket")?;
     let known = super::guard::case_variants(&setup.workspace).map_err(|_| "bad_plan")?;
+    let talk = Arc::new(Talk {
+        runner: Mutex::new(output),
+        waiting: Mutex::default(),
+        next: AtomicU64::new(1),
+        stopping: AtomicBool::new(false),
+    });
+    let plan = if setup.net {
+        let talk = talk.clone();
+        plan.with_net(Arc::new(gate::Turn::new(move |h| {
+            let host = json!({ "name": h.name(), "port": h.port(), "seen": h.seen() });
+            talk.ask(json!({ "host": host })).is_some_and(|a| a.open)
+        })))
+    } else {
+        plan
+    };
     let h = Arc::new(Helper {
         plan,
         place,
         known,
-        runner: Mutex::new(output),
-        waiting: Mutex::default(),
-        next: AtomicU64::new(1),
+        talk,
         boxes: AtomicUsize::new(0),
         told_partial: AtomicBool::new(false),
-        stopping: AtomicBool::new(false),
     });
     // 적지 못해도 턴은 그대로 돈다 — 기기의 표시가 「모름」이 된다([`crate::turn_mix`]).
     let _ = h.place.mark_boxed();
-    say(&mut *lock(&h.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
+    say(&mut *lock(&h.talk.runner), &json!({ "ready": true })).map_err(|_| "runner_gone")?;
     {
         let h = h.clone();
         std::thread::spawn(move || {
@@ -181,9 +222,9 @@ pub fn serve(
     for line in input.lines() {
         let Ok(line) = line else { break };
         if let Ok(a) = serde_json::from_str::<Answer>(&line)
-            && let Some(tx) = lock(&h.waiting).remove(&a.id)
+            && let Some(tx) = lock(&h.talk.waiting).remove(&a.id)
         {
-            let _ = tx.send(a.job);
+            let _ = tx.send(a);
         }
     }
     h.stop();
@@ -207,9 +248,9 @@ impl Drop for Slot<'_> {
 impl Helper {
     /// 도는 상자를 죽이고 정리가 끝나기를 기다린다. 못 끝낸 것은 장부에 남아 다음 도우미가 치운다.
     fn stop(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        self.talk.stopping.store(true, Ordering::SeqCst);
         // 답을 기다리는 쪽을 깨운다.
-        lock(&self.waiting).clear();
+        lock(&self.talk.waiting).clear();
         let end = Instant::now() + STOP_WAIT;
         while self.boxes.load(Ordering::SeqCst) > 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
@@ -222,7 +263,7 @@ impl Helper {
     }
 
     fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+        self.talk.stopping.load(Ordering::SeqCst)
     }
 
     fn connection(&self, mut s: UnixStream) {
@@ -266,16 +307,7 @@ impl Helper {
 
     /// 번호를 명령으로 바꾼다. 장부는 오퍼레이터에 있고, 러너가 이어 준다.
     fn redeem(&self, no: &str) -> Option<Job> {
-        let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = channel();
-        lock(&self.waiting).insert(id, tx);
-        let asked = !self.stopping()
-            && say(&mut *lock(&self.runner), &json!({ "id": id, "ticket": no })).is_ok();
-        let job = asked
-            .then_some(())
-            .and_then(|()| rx.recv_timeout(ANSWER_WAIT).ok());
-        lock(&self.waiting).remove(&id);
-        job.flatten()
+        self.talk.ask(json!({ "ticket": no }))?.job
     }
 
     fn run(&self, job: &Job, s: &UnixStream) -> Result<i32, BoxError> {
@@ -287,13 +319,13 @@ impl Helper {
             &[],
         )?;
         if r.partial() && !self.told_partial.swap(true, Ordering::SeqCst) {
-            let _ = say(&mut *lock(&self.runner), &json!({ "partial": true }));
+            let _ = say(&mut *lock(&self.talk.runner), &json!({ "partial": true }));
         }
         let (out, err) = (r.child.stdout.take(), r.child.stderr.take());
         let to = Mutex::new(s);
         let over = AtomicBool::new(false);
         std::thread::scope(|t| {
-            let watcher = t.spawn(|| watch(s, &mut r, &over, &self.stopping));
+            let watcher = t.spawn(|| watch(s, &mut r, &over, &self.talk.stopping));
             // 관은 상자가 통째로 끝나야 닫힌다(`bwrap` 도 함께 쥐고 있다).
             let pumps = [
                 t.spawn(|| pump(out, "out", &to)),
@@ -309,10 +341,10 @@ impl Helper {
         let code = r.wait()?;
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
         if let Ok(moved) =
-            run::move_case_variants(&self.plan, &self.place, &self.known, &self.stopping)
+            run::move_case_variants(&self.plan, &self.place, &self.known, &self.talk.stopping)
             && !moved.is_empty()
         {
-            let _ = say(&mut *lock(&self.runner), &json!({ "moved": moved }));
+            let _ = say(&mut *lock(&self.talk.runner), &json!({ "moved": moved }));
         }
         Ok(code)
     }

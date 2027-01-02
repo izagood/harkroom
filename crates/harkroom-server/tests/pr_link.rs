@@ -191,6 +191,7 @@ impl T {
             repo: "O/R".into(),
             branch: branch.into(),
             head_sha: sha(head),
+            remote_at: None,
         };
         note(&self.pool, agent, &self.operator, &b).await.unwrap();
         pr_link::pushed(&self.pool, &b).await;

@@ -347,7 +347,7 @@ export function ThreadPanel({ onOpenProfile, onOpenSettings, reserveLeft = MIN_C
     else openThreadFromWindow(view, rootId, channelId);
   }, [view]);
   const exceptions = headExceptions(progress, workItems, (id) => isPermissionCardMeta(thread.find((m) => m.id === id)?.meta ?? {}));
-  const terminals = useThreadTerminals(thread);
+  const terminals = useThreadTerminals(thread, threadRootId ?? null, turns.kind === 'known' ? turns.turns : NO_TURNS);
   // 이 스레드에 올라온 가장 최근 미리보기 — 옆 칸의 「미리보기」 탭과 ⋯ 메뉴가 연다.
   const latestPreview = useMemo(() => {
     for (let i = thread.length - 1; i >= 0; i -= 1) {
