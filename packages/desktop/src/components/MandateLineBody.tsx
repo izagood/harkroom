@@ -266,7 +266,11 @@ export function monthDayTime(iso: string, locale: string): string {
 function WorkBox({ card, agent, everyone, ended, mine, denyOnly, canDecide }: { card: CardWorkState; agent: string; everyone: boolean; ended: boolean; mine: boolean; denyOnly: boolean; canDecide: boolean }) {
   const t = useT();
   const { state, work } = card;
-  const name = work?.name || t('mandateCard.work.unnamed');
+  // 카드의 글은 에이전트가 쓴 것이라, 답해서 선 일은 시킨 글처럼 보이지 않게 앞머리를 붙인다.
+  const answer = work?.answer;
+  const name = typeof answer === 'string'
+    ? (answer ? t('mandateCard.work.answered', { answer }) : t('mandateCard.work.answeredCard'))
+    : work?.name || t('mandateCard.work.unnamed');
   const note = ended || !work?.visible || !work.why ? null : WORK_NOTE[work.why];
   return (
     <div className="mt-1 rounded-row border border-border bg-surface-raised px-2 py-1.5" data-testid="card-work" data-state={state} data-visible={work?.visible ?? undefined}>

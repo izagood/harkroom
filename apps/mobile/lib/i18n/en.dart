@@ -693,6 +693,10 @@ class StringsEn implements Strings {
 
   @override
   String get permWorkUnnamed => 'Unnamed work';
+  @override
+  String get permWorkAnsweredCard => 'Answered a card';
+  @override
+  String permWorkAnswered(String answer) => 'Answered a card: $answer';
 
   @override
   String get permWorkHidden => "This work is in a channel you can't see, so you can't add to it";

@@ -420,7 +420,7 @@ enum DecideLoad { none, loading, failed, ready }
 /// [visible] 이 거짓이면 그 일의 자리를 볼 수 없는 사람이다(이름·링크·버튼 없음). [why] 는 더할 수 없는 까닭
 /// (`closed`·`not_requester`·`not_pending`·`cannot_decide`)이다. 판정은 누를 때 서버가 다시 한다.
 class CardWork {
-  const CardWork({required this.visible, required this.canAdd, this.everyone = false, this.canRevoke = false, this.why, this.name, this.messageId});
+  const CardWork({required this.visible, required this.canAdd, this.everyone = false, this.canRevoke = false, this.why, this.name, this.answer, this.messageId});
 
   final bool visible;
   final bool canAdd;
@@ -432,6 +432,9 @@ class CardWork {
   final bool canRevoke;
   final String? why;
   final String? name;
+
+  /// 카드에 답해 선 일이면 고른 선택지나 직접 쓴 글. 글로 시킨 일이면 null 이다.
+  final String? answer;
   final String? messageId;
 
   static CardWork fromJson(Map<String, Object?> j) => CardWork(
@@ -441,6 +444,7 @@ class CardWork {
         canRevoke: j['canRevoke'] == true,
         why: j['why'] is String ? j['why'] as String : null,
         name: j['name'] is String ? j['name'] as String : null,
+        answer: j['answer'] is String ? j['answer'] as String : null,
         messageId: j['messageId'] is String ? j['messageId'] as String : null,
       );
 }

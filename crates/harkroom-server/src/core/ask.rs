@@ -62,6 +62,31 @@ pub struct AskState {
     pub owner_notice: Option<super::msg_post::PostState>,
 }
 
+/// 답을 어디서 눌렀나(`meta.ask.answeredOn`) — 서버가 적고, 사람이 그 카드의 글을 보고 답했는지를 [`super::card_root`] 가 본다. 일괄·글·권한
+/// 결정의 답에는 적지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnsweredOn {
+    /// 로그인 세션으로 카드 원본에서.
+    Original,
+    /// 원본이지만 로그인 세션이 아니다.
+    Token,
+    /// 다른 자리에 옮긴 거울에서.
+    Mirror,
+    /// 묶음 카드의 한 줄에서.
+    Bundle,
+}
+
+impl AnsweredOn {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            AnsweredOn::Original => "original",
+            AnsweredOn::Token => "token",
+            AnsweredOn::Mirror => "mirror",
+            AnsweredOn::Bundle => "bundle",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum To {
     Human,
@@ -280,17 +305,19 @@ async fn answer_ask_row(
     actor: &str,
     text: Option<&str>,
     answered_via: Option<&str>,
+    answered_on: AnsweredOn,
     skip_wake_if_inbox_for: Option<&str>,
     decided: bool,
 ) -> sqlx::Result<Option<String>> {
     // 직접 쓴 답만 `answeredText` 를 싣는다 — 보통 답의 meta 모양은 그대로다(TS 와 같은 문장 둘).
-    const ANSWERED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
-                '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())) \
+    const ANSWERED: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
+                '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredOn}', to_jsonb($4::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
           returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
-    const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
-                '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)) \
+    const ANSWERED_TEXT: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(jsonb_set(jsonb_set(meta::jsonb, '{ask,answeredWith}', to_jsonb($2::text)), \
+                '{ask,answeredBy}', to_jsonb($3::text)), '{ask,answeredAt}', to_jsonb(now())), '{ask,answeredText}', to_jsonb($4::text)), \
+                '{ask,answeredOn}', to_jsonb($5::text)) \
           where id = $1::uuid and deleted_at is null and meta->'ask'->>'answeredWith' is null \
             and (meta->'ask'->>'closedAt' is null or meta->'ask'->>'closedReason' in ('replied', 'held')) \
           returning author_id::text, meta->'loopStall'->>'workId', meta ? 'stuckCard'";
@@ -317,9 +344,11 @@ async fn answer_ask_row(
         .bind(option)
         .bind(actor);
     if let Some(t) = text {
-        q = q.bind(t);
+        q = q.bind(t).bind(answered_on.as_str());
     } else if let Some(v) = answered_via {
         q = q.bind(v);
+    } else if !decided {
+        q = q.bind(answered_on.as_str());
     }
     let Some((author, stall_work, stuck)) = q.fetch_optional(&mut *conn).await? else {
         return Ok(None);
@@ -441,6 +470,7 @@ async fn close_ask_row(
 }
 
 /// TS `recordAskAnswer`(라우트가 부르는 꼴 — `viaPermissionDecision`·`answeredVia`·`skipWakeIfInboxFor` 없음).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_ask_answer(
     read: &PgPool,
     conn: &mut PgConnection,
@@ -449,6 +479,7 @@ pub(super) async fn record_ask_answer(
     option: &str,
     written: Option<&str>,
     answered_via: Option<&str>,
+    answered_on: AnsweredOn,
 ) -> sqlx::Result<Outcome> {
     record_ask_answer_with(
         read,
@@ -458,6 +489,7 @@ pub(super) async fn record_ask_answer(
         option,
         written,
         answered_via,
+        answered_on,
         None,
         false,
     )
@@ -473,7 +505,17 @@ pub async fn answer_with_option(
     actor: &str,
     option: &str,
 ) -> sqlx::Result<bool> {
-    let out = record_ask_answer(read, conn, id, actor, option, None, None).await?;
+    let out = record_ask_answer(
+        read,
+        conn,
+        id,
+        actor,
+        option,
+        None,
+        None,
+        AnsweredOn::Original,
+    )
+    .await?;
     Ok(matches!(out, Outcome::Row(_)))
 }
 
@@ -517,6 +559,7 @@ pub(super) async fn record_chat_answer(
         option,
         None,
         Some("chat"),
+        AnsweredOn::Token,
         Some(posted_message_id),
         false,
     )
@@ -539,7 +582,19 @@ pub(super) async fn record_permission_answer(
     actor: &str,
     option: &str,
 ) -> sqlx::Result<Outcome> {
-    record_ask_answer_with(read, conn, id, actor, option, None, None, None, true).await
+    record_ask_answer_with(
+        read,
+        conn,
+        id,
+        actor,
+        option,
+        None,
+        None,
+        AnsweredOn::Token,
+        None,
+        true,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -551,6 +606,7 @@ async fn record_ask_answer_with(
     option: &str,
     written: Option<&str>,
     answered_via: Option<&str>,
+    answered_on: AnsweredOn,
     skip_wake: Option<&str>,
     via_permission: bool,
 ) -> sqlx::Result<Outcome> {
@@ -612,6 +668,7 @@ async fn record_ask_answer_with(
             actor,
             written,
             answered_via,
+            AnsweredOn::Mirror,
             skip_wake,
             false,
         )
@@ -635,6 +692,7 @@ async fn record_ask_answer_with(
         actor,
         written,
         answered_via,
+        answered_on,
         skip_wake,
         via_permission,
     )
@@ -995,6 +1053,10 @@ pub async fn answer(
         Err(e) => return internal(e),
     }
     let actor = me.id.clone();
+    let on = match super::decide_routes::human_session(&me, &auth) {
+        true => AnsweredOn::Original,
+        false => AnsweredOn::Token,
+    };
     let stop = matches!(&ans, Answer::Option(o) if o == super::stuck_card::OPTION_STOP);
     let r = commit_with(&st, &id, move |read, conn| {
         Box::pin(async move {
@@ -1008,11 +1070,12 @@ pub async fn answer(
                         ASK_TEXT_OPTION_ID,
                         Some(t),
                         None,
+                        on,
                     )
                     .await
                 }
                 Answer::Option(o) => {
-                    record_ask_answer(read, conn, &message, &actor, o, None, None).await
+                    record_ask_answer(read, conn, &message, &actor, o, None, None, on).await
                 }
             }
         })

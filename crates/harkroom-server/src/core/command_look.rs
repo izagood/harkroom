@@ -37,11 +37,16 @@ pub const KIND_LOOK: &str = "command.look";
 /// 걸린 것 없는 명령의 묶음 — `value` 는 묶음 크기, `detail.branch` 는 `clear`·`unread`.
 pub const KIND_LOOK_REST: &str = "command.look_rest";
 /// 새 판정기라면 무엇을 했을까 — 필요한 것이 있거나 묻는 명령 한 건. `value` 는 줄에서 읽은 보내는 양(KiB), `ref_id` 는 임대 id.
-/// `detail.root` 는 `person`(사람이 시킨 일이 임대에 적힘)·`unknown`, `detail.branch` 는 `<root>_<할 일>`([`judged`]).
+/// `detail.root` 는 `person`(사람의 글이 세운 일이 임대에 적힘)·`card`(사람이 카드에 답해 선 일 — 그 글은 에이전트가 썼다)·`unknown`, `detail.branch` 는 `<root>_<할 일>`([`judged`]).
 pub const KIND_JUDGE: &str = "command.judge";
 pub const REST_BATCH: i64 = 50;
 
-pub const LOOK_PRIVILEGES: &[(&str, &str)] = &[("secret_turn_lease", "SELECT")];
+pub const LOOK_PRIVILEGES: &[(&str, &str)] = &[
+    ("secret_turn_lease", "SELECT"),
+    ("auth_work", "SELECT"),
+    ("message.id", "SELECT"),
+    ("message.meta", "SELECT"),
+];
 
 /// 기록이 꺼졌다는 답. 오퍼레이터(`turn_command_look`)가 같은 글자를 견준다. 상태는 옛 앱이 읽는 404 그대로다.
 const OFF_CODE: &str = "command_look_off";
@@ -50,8 +55,14 @@ const BAD: &str = "leaseId, token, answer, why, rules, spared and micros are req
 const RULES_MAX: usize = 16;
 const MICROS_MAX: i64 = 60_000_000;
 
-/// 살아 있는 임대의 채널·스레드와, 사람이 시킨 일이 적혔나 — `$1` 임대, `$2` 토큰 해시, `$3` 에이전트, `$4` 오퍼레이터.
-const LEASE_SQL: &str = "select l.channel_id::text, l.thread_root_id::text, l.auth_work_id is not null from secret_turn_lease l \
+/// 살아 있는 임대의 채널·스레드와, 적힌 일의 뿌리가 무엇에서 섰나(`person` 사람의 글·`card` 카드의 답, 일이 없으면 null) — `$1` 임대, `$2` 토큰
+/// 해시, `$3` 에이전트, `$4` 오퍼레이터. 하위 일도 뿌리의 근거 글로 가르고, 일이 있는데 뿌리나 그 글을 못 찾으면 `unknown` 이다.
+const LEASE_SQL: &str = "select l.channel_id::text, l.thread_root_id::text, \
+            case when l.auth_work_id is null then null when s.id is null then 'unknown' \
+                 when s.meta->>'kind' = 'ask' then 'card' else 'person' end \
+       from secret_turn_lease l \
+       left join auth_work k on k.id = l.auth_work_id left join auth_work r on r.id = k.root_id and r.parent_id is null \
+       left join message s on s.id = r.source_message_id \
       where l.id = $1::uuid and l.token_hash = $2 and l.agent_id = $3::uuid and l.operator_id = $4::uuid \
         and l.expires_at > now() and l.ended_at is null";
 
@@ -185,7 +196,7 @@ fn done(s: &Sketch) -> String {
 /// 새 판정기의 답을 어림한 줄. 필요한 것도 묻는 것도 없는 명령은 늘 상자라서 적지 않는다([`KIND_LOOK_REST`] 의 수와 같다).
 ///
 /// 뿌리를 모르면 역할이 있을 때와 없을 때를 둘 다 적는다 — 역할을 적는 표가 아직 없다. `branch` 는 역할이 있을 때다.
-pub fn judged(agent: &str, place: (&str, &str), by_person: bool, l: &Look) -> Option<Event> {
+pub fn judged(agent: &str, place: (&str, &str), root: Option<&str>, l: &Look) -> Option<Event> {
     let needs = l.needs.as_ref()?;
     let (answer, why) = match l.branch {
         "clear" => (Answer::Clear, None),
@@ -197,8 +208,8 @@ pub fn judged(agent: &str, place: (&str, &str), by_person: bool, l: &Look) -> Op
         return None;
     }
     let on = |f| done(&sketch(answer, why, l.asks, needs, f));
-    let mut detail = if by_person {
-        json!({ "root": "person", "branch": format!("person_{}", on(Footing::Person)) })
+    let mut detail = if let Some(r) = root.filter(|r| matches!(*r, "person" | "card")) {
+        json!({ "root": r, "branch": format!("{r}_{}", on(Footing::Person)) })
     } else {
         json!({
             "root": "unknown", "branch": format!("unknown_{}", on(Footing::Role)),
@@ -218,13 +229,13 @@ pub fn judged(agent: &str, place: (&str, &str), by_person: bool, l: &Look) -> Op
     })
 }
 
-/// 이 임대의 채널·스레드와, 사람이 시킨 일이 적혔나. 살아 있지 않거나 남의 것이면 `None`.
+/// 이 임대의 채널·스레드와, 적힌 일의 뿌리([`LEASE_SQL`]). 살아 있지 않거나 남의 것이면 `None`.
 pub async fn place(
     pool: &PgPool,
     agent: &str,
     operator: &str,
     l: &Look,
-) -> sqlx::Result<Option<(String, String, bool)>> {
+) -> sqlx::Result<Option<(String, String, Option<String>)>> {
     sqlx::query_as(LEASE_SQL)
         .bind(&l.lease_id)
         .bind(sha256_hex(&l.token))
@@ -304,12 +315,12 @@ pub async fn look_route(
             "lease_invalid",
             "not recorded: lease_invalid",
         ),
-        Ok(Some((channel, thread, by_person))) => {
+        Ok(Some((channel, thread, root))) => {
             let rest = REST.get_or_init(Rest::default);
             if let Some(e) = event(rest, &me.id, (&channel, &thread), &l) {
                 measure::record(e);
             }
-            if let Some(e) = judged(&me.id, (&channel, &thread), by_person, &l) {
+            if let Some(e) = judged(&me.id, (&channel, &thread), root.as_deref(), &l) {
                 measure::record(e);
             }
             json_ok(StatusCode::ACCEPTED, json!({ "noted": true }).to_string())
@@ -395,8 +406,8 @@ mod tests {
             parse_body(Some(&v)).unwrap()
         };
         let clear = || sent("clear", Value::Null, json!([]));
-        let on = |by, l: &Look| {
-            let d = judged("a", place, by, l)?.detail?;
+        let on = |by: bool, l: &Look| {
+            let d = judged("a", place, by.then_some("person"), l)?.detail?;
             Some((d["branch"].clone(), d["noRole"].clone()))
         };
         // 옛 오퍼레이터와 읽지 못하는 꼴은 그 줄만 없다.
@@ -422,6 +433,13 @@ mod tests {
         let push = with(sent("ask", json!("listed"), json!(["rm_tree"])), "ls");
         let lost = Some((json!("person_card_irreversible"), Value::Null));
         assert_eq!(on(true, &push), lost);
+        // 카드의 답에서 선 일은 할 일은 같게 어림하고 이름만 가른다. 모르는 뿌리는 모름이다.
+        let root = |r| {
+            let d = judged("a", place, Some(r), &get).unwrap().detail.unwrap();
+            (d["root"].clone(), d["branch"].clone())
+        };
+        assert_eq!(root("card"), (json!("card"), json!("card_box")));
+        assert_eq!(root("unknown").0, "unknown");
     }
 
     #[tokio::test]

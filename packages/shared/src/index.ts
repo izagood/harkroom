@@ -1577,6 +1577,11 @@ export interface AskMeta {
      */
     answeredVia?: 'bundle_bulk' | 'chat' | null;
     /**
+     * 답을 어디서 눌렀나 — 서버만 적는다. `original` = 로그인 세션으로 카드 원본에서, `token` = 원본이지만 세션이 아님, `mirror` = 옮긴 거울에서,
+     * `bundle` = 묶음 카드의 한 줄에서. 일괄·글·권한 결정의 답과 옛 답에는 없다. 화면은 쓰지 않는다.
+     */
+    answeredOn?: 'original' | 'token' | 'mirror' | 'bundle';
+    /**
      * 사람이 선택지를 고르지 않고 **이 카드에 직접 쓴 답**(소유자 결정 2026-11-04). 그때 `answeredWith` 는 `ASK_TEXT_OPTION_ID` 다 —
      * 답이 있다는 판정(`answeredWith != null`)이 서버 SQL·화면·러너 곳곳에 있어 그 뜻을 그대로 쓴다. 스레드 글이 아니라서
      * 같은 스레드의 다른 카드를 닫지 않는다(`closeAsksByReply` 는 글에서만 돈다). 평문이다 — 마크다운·멘션으로 해석하지 않는다.

@@ -847,6 +847,10 @@ describe('일에 더하는 카드', () => {
     expect(screen.getByTestId('mandate-line-scope').textContent).toBe('repo:example-org/svc');
     expect(screen.queryByTestId('mandate-chip')).toBeNull();
   });
+  it('카드에 답해 선 일은 시킨 글이 아니라 답한 것으로 적는다', async () => {
+    await show(work({ name: '카드에 답함: 전부 진행', answer: '전부 진행' }));
+    expect((await screen.findByTestId('card-work-link')).textContent).toBe('카드에 답함: 전부 진행');
+  });
   it('답을 받기 전에는 허락 버튼이 잠기고, 받은 뒤에도 버튼 자리가 그대로다', async () => {
     let arrive: (v: unknown) => void = () => {};
     await show(new Promise((r) => { arrive = r; }));

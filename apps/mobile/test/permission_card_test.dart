@@ -946,6 +946,14 @@ void main() {
       expect(calls.single, contains('approve_work'));
     });
 
+    testWidgets('카드에 답해 선 일은 시킨 글이 아니라 답한 것으로 적는다', (tester) async {
+      final app = (await tester.runAsync(_open))!;
+      cardWork = () async => work({'name': '카드에 답함: 전부 진행', 'answer': '전부 진행'});
+      await tester.pumpWidget(wrap(app, card(meta())));
+      await tester.pumpAndSettle();
+      expect(find.text('카드에 답함: 전부 진행'), findsOneWidget);
+    });
+
     testWidgets('못 받으면 더하기만 잠근 채 첫 자리에 두고 다시 묻는다', (tester) async {
       final app = (await tester.runAsync(_open))!;
       cardWork = () async => throw StateError('x');

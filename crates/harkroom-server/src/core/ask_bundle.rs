@@ -15,7 +15,8 @@
 //! - 문장은 TS 상수를 골든으로 받는다(`bundle_*`). 쓰기 권한은 C3b-1 의 `ASK_PRIVILEGES` 와 같다(같은 표·같은 칸을 쓴다) —
 //!   `ask::routes` 가 이 두 줄을 함께 붙이므로 권한이 모자라면 둘 다 TS 에 남는다.
 use super::ask::{
-    AskState, Outcome, read_ask_meta, read_ask_row, read_bytes, record_ask_answer, to_ts,
+    AnsweredOn, AskState, Outcome, read_ask_meta, read_ask_row, read_bytes, record_ask_answer,
+    to_ts,
 };
 use super::audience::audience_on;
 use super::decide_routes::BundleLine;
@@ -219,7 +220,17 @@ async fn answer_root(
             "that card is itself a mirror — bundle the original card",
         ));
     }
-    let out = record_ask_answer(&st.read, &mut tx, root, actor, option, None, via).await?;
+    let out = record_ask_answer(
+        &st.read,
+        &mut tx,
+        root,
+        actor,
+        option,
+        None,
+        via,
+        AnsweredOn::Bundle,
+    )
+    .await?;
     let res = match out {
         Outcome::NotFound => {
             ItemResult::Refused(StatusCode::NOT_FOUND, "not_found", "no such choice request")

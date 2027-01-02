@@ -5032,6 +5032,20 @@ async fn main() {
                         ),
                     }
                 }
+                // 이을 일이 없는 카드의 답에서 새 일을 세우는 데 드는 권한 — 없으면 그 답의 일만 빈다.
+                {
+                    use harkroom_server::core::card_root;
+                    match write::missing_in(w, card_root::CARD_ROOT_PRIVILEGES, &[]).await {
+                        Ok(m) if m.is_empty() => card_root::enable(),
+                        Ok(m) => eprintln!(
+                            "front: wake work link (card root) off — missing privileges {m:?}"
+                        ),
+                        Err(e) => eprintln!(
+                            "front: wake work link (card root) off — privilege check failed ({})",
+                            db_trace::kind(&e)
+                        ),
+                    }
+                }
                 // 계획 단계 담당의 일을 잇는 데 드는 권한 — 없으면 그 깨움의 일만 빈다. 도는 턴을 채우는 권한은 또 따로 본다.
                 {
                     use harkroom_server::core::step_work;
