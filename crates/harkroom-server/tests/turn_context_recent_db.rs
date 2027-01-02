@@ -122,4 +122,30 @@ async fn window_counts_plain_posts_per_stream() {
     let w = read_window(&pool, &me, &root).await.unwrap();
     assert_eq!(w.fail_total, 2);
     assert_eq!(w.fail_last.map(|r| r.id), Some(last));
+
+    // 외부 봇 글 표지는 `meta.external` 이 참(`true`)인 글에만 선다.
+    const META: &str = "insert into message(channel_id, author_id, body, kind, thread_root_id, lane, meta) \
+         values ($1::uuid, $2::uuid, $3, 'user', $4::uuid, 'human', $5::jsonb) returning id::text";
+    for (body, meta) in [
+        ("ext true", r#"{"external":true}"#),
+        ("ext false", r#"{"external":false}"#),
+        ("ext string", r#"{"external":"true"}"#),
+        ("ext null", r#"{"external":null}"#),
+        ("ext none", "{}"),
+    ] {
+        one(&pool, META, &[&ch, &other, body, &root, meta]).await;
+    }
+    let w = read_window(&pool, &me, &root).await.unwrap();
+    let marked: Vec<&str> = w
+        .chat
+        .iter()
+        .chain(&w.work)
+        .filter(|r| r.external)
+        .map(|r| r.body.as_str())
+        .collect();
+    assert_eq!(marked, vec!["ext true"]);
+    assert_eq!(
+        w.chat.iter().filter(|r| r.body.starts_with("ext ")).count(),
+        5
+    );
 }

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+use harkroom_proto::external_post::{EXTERNAL_POST_NOTE, is_external_post};
 use regex::Regex;
 use serde_json::Value;
 
@@ -193,7 +194,16 @@ fn js_display(v: Option<&Value>) -> String {
     }
 }
 
+/// 줄바꿈·이어진 공백·제어 문자를 공백 하나로 접어 한 줄로 만든다.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 정본 `renderLine` — `작성자 (표시): 본문 [첨부: …]` 한 줄. 시스템 줄은 작성자 대신 `SYSTEM_LINE_LABEL`.
+/// 외부 봇 글(`meta.external`)은 어느 칸에 실리든 그 표시를 함께 달고, 본문을 한 줄로 접는다(표시가 글 전체에 걸리게).
 pub fn render_line(m: &Value, handles: &HashMap<String, String>, note: Option<&str>) -> String {
     let author = if str_field(m, "kind") == Some("system") {
         SYSTEM_LINE_LABEL
@@ -202,9 +212,12 @@ pub fn render_line(m: &Value, handles: &HashMap<String, String>, note: Option<&s
             .and_then(|a| handles.get(a))
             .map_or("알 수 없는 사용자", String::as_str)
     };
-    let handle = match note {
-        Some(n) if !n.is_empty() => format!("{author} ({n})"),
-        _ => author.to_owned(),
+    let external = is_external_post(m.get("meta"));
+    let handle = match (note.filter(|n| !n.is_empty()), external) {
+        (Some(n), true) => format!("{author} ({n} · {EXTERNAL_POST_NOTE})"),
+        (None, true) => format!("{author} ({EXTERNAL_POST_NOTE})"),
+        (Some(n), false) => format!("{author} ({n})"),
+        (None, false) => author.to_owned(),
     };
     let attachments = m
         .get("attachments")
@@ -228,7 +241,12 @@ pub fn render_line(m: &Value, handles: &HashMap<String, String>, note: Option<&s
     // s108(EC3 후속 n2) — 앵커(`<your-task>`)·앞 대화(`<thread-context>`)·위임 갱신 줄로 실리는 남의 글도 비밀 꼴을 가린다.
     // 줄은 통째로 싣고 자르지 않으므로(fit_delta 는 글 단위로 고른다) 가림이 자르기보다 늘 먼저다.
     let body = js_display(m.get("body"));
-    format!("{handle}: {}{attachment_note}", mask_secret_shapes(&body))
+    let text = format!("{}{attachment_note}", mask_secret_shapes(&body));
+    if external {
+        format!("{handle}: {}", one_line(&text))
+    } else {
+        format!("{handle}: {text}")
+    }
 }
 
 static LEADING_HANDLES: LazyLock<Regex> =
@@ -279,6 +297,7 @@ fn at_list(handles: &[&str]) -> String {
 }
 
 /// 정본 `lineNote` — 델타의 한 줄이 이 턴에서 무엇인지(앵커 / 남에게 간 글). 표시가 없으면 `None`.
+/// 외부 봇 글의 표시는 여기가 아니라 `render_line` 이 붙인다.
 pub fn line_note(m: &Value, ctx: &LineNoteCtx<'_>) -> Option<String> {
     let id = str_field(m, "id");
     if ctx.mention_id.is_some() && id == ctx.mention_id {
