@@ -472,7 +472,7 @@ pub struct HarnessTurnError {
     pub kind: HarnessErrorKind,
     /// 하네스의 오류 이름 그대로(codex `codex_error_info` — `usage_limit_exceeded`·`unauthorized`·`other` …). 로그용.
     pub info: String,
-    /// 하네스가 적은 오류 문장(원문). 모델 거절(`turn_policy::model_rejected`) 말고는 **판정에 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
+    /// 하네스가 적은 오류 문장(원문). 모델 거절(`turn_policy::model_rejected`) 말고는 **무슨 오류인지 가르는 데 쓰지 않는다** — 실패 글로 나갈 때는 가림(`quoted_line`)을 거친다.
     pub message: String,
 }
 
@@ -490,7 +490,7 @@ impl std::fmt::Debug for HarnessTurnError {
 /// 구조값 오류의 갈래.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HarnessErrorKind {
-    /// 사용량 한도. 풀리는 때(epoch ms)는 같은 턴의 한도 창에서 읽는다(D3) — 못 읽으면 `None`.
+    /// 사용량 한도. 풀리는 때(epoch ms)는 같은 턴의 한도 창에서, 거기 없으면 그 오류 문장에서 읽는다 — 못 읽으면 `None`.
     Quota { resets_at_ms: Option<i64> },
     /// 로그인이 풀렸다(토큰 갱신 실패 등).
     Credential,
@@ -551,7 +551,22 @@ fn codex_exhausted_resets_at_ms<'a>(recs: impl Iterator<Item = &'a Value>) -> Op
 
 /// codex rollout 꼬리에서 이 턴의 오류 — 마지막 차례 표지가 이 턴의 `task_complete` 이고 `error.codex_error_info` 가 있을 때만.
 /// 일하는 중(`task_started` 가 마지막)·중단(`turn_aborted`)·오류 없는 끝·앞 턴의 끝은 `None`.
+///
+/// 한도의 풀리는 때는 구조값(다 쓴 창의 `resets_at`)이 먼저다. codex 가 다 쓴 창을 안 적은 한도 턴이 있어(2026-12-30 실측) 그때만
+/// 같은 줄의 오류 문장(`… try again at 11:04 PM.`)에서 읽는다. 한도인지는 늘 `codex_error_info` 이름이 정한다.
 pub fn codex_turn_error_from_rollout(text: &str, since_ms: i64) -> Option<CodexTurnError> {
+    // codex 는 러너의 자식이라 같은 기계·같은 `TZ` 의 지역 시간대로 적는다.
+    codex_turn_error_in_zone(text, since_ms, &|t| {
+        i64::from(crate::local_clock::utc_offset_minutes(t)) * 60
+    })
+}
+
+/// [`codex_turn_error_from_rollout`] 의 몸통 — 지역 UTC 오프셋(초)을 받아 시험이 시간대를 정한다.
+pub fn codex_turn_error_in_zone(
+    text: &str,
+    since_ms: i64,
+    offset_secs: &dyn Fn(i64) -> i64,
+) -> Option<CodexTurnError> {
     let recs: Vec<Value> = records_backward(text).collect();
     let mut at_end = None;
     for (i, rec) in recs.iter().enumerate() {
@@ -573,9 +588,7 @@ pub fn codex_turn_error_from_rollout(text: &str, since_ms: i64) -> Option<CodexT
     }
     let i = at_end?;
     let done = &recs[i];
-    if record_at(done).is_none_or(|at| at < since_ms) {
-        return None;
-    }
+    let done_at = record_at(done).filter(|at| *at >= since_ms)?;
     let error = done.get("payload")?.get("error")?;
     if !error.is_object() {
         return None;
@@ -603,7 +616,11 @@ pub fn codex_turn_error_from_rollout(text: &str, since_ms: i64) -> Option<CodexT
                         .and_then(Value::as_str)
                         == Some("token_count")
             });
-        *resets_at_ms = codex_exhausted_resets_at_ms(turn);
+        *resets_at_ms = codex_exhausted_resets_at_ms(turn).or_else(|| {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            harkroom_accounts::reset_time::parse_codex_retry(&message, done_at as f64, offset_secs)
+                .map(|ms| ms as i64)
+        });
     }
     Some(CodexTurnError {
         kind,
