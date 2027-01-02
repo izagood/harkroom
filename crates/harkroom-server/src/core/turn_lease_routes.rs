@@ -546,8 +546,11 @@ pub async fn end(
             if let Some(changed) = workdir {
                 super::workdir_note::put(&id, changed);
             }
-            // 다른 기기로 옮기는 예약은 이 턴이 정상으로 끝나야 울린다.
-            super::device_pick::lease_ended(&st.write, &id, &agent_id).await;
+            // 다른 기기로 옮기는 예약은 이 턴이 정상으로 끝나야 울린다. 되돌린 부름은 끝난 것이 아니라 다음 러너가 이어 돈다 —
+            // 놓아 주면 같은 일이 옮긴 기기와 이어받은 기기에서 두 번 돈다. 그대로 두면 예약 훑기가 접는다([`super::device_pick::DROP_SQL`]).
+            if !handed_back {
+                super::device_pick::lease_ended(&st.write, &id, &agent_id).await;
+            }
             // 턴 끝 판정(그림자) — 요청 밖에서 기록만 한다. 응답은 그대로다.
             super::turn_end_judge::turn_ended(&id, &agent_id);
             // X4b — 풀린 자격 줄을 가진 기기에 반납 알림(단계 `on` 일 때만, 요청 밖).
