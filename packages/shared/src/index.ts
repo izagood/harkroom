@@ -1648,7 +1648,14 @@ export const ASK_TEXT_MAX_CHARS = 2000;
 export function askTakesText(meta: Record<string, unknown> | null | undefined): boolean {
   if (!meta) return false;
   return meta.permissionRequest === undefined && meta.permissionMirror === undefined
-    && meta.mergeDenial === undefined && meta.chainBackstop === undefined;
+    && meta.mergeDenial === undefined && meta.chainBackstop === undefined && meta.deviceWaitCard === undefined;
+}
+
+/**
+ * 고르지 않고 닫을 수 있는 카드인가 — 꺼진 기기를 기다리는 일의 물음(`deviceWaitCard`)은 서버가 닫기를 받지 않는다(「그만두기」가 선택지에 있다).
+ */
+export function askClosable(meta: Record<string, unknown> | null | undefined): boolean {
+  return meta?.deviceWaitCard === undefined;
 }
 
 /**

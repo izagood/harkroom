@@ -1121,8 +1121,9 @@ async fn a_picked_call_goes_out_at_once_and_only_to_its_device() {
     assert!(to_a.is_empty() && to_b.is_empty(), "{to_a:?} {to_b:?}");
 }
 
+use harkroom_server::core::card_ui::{ORIGIN_SERVER_CHOICE, project_card_ui};
 use harkroom_server::core::device_wait::{self, Answered, decide};
-use harkroom_server::core::requester_wakes;
+use harkroom_server::core::{delegation_recall, msg_edit, requester_wakes};
 
 /// 봇은 기기 b 에서만 돌고 b 는 꺼져 있다.
 async fn waiting() -> Option<X> {
@@ -1175,6 +1176,35 @@ impl X {
         )
         .await;
         s.as_u16()
+    }
+
+    /// 부름을 남긴 채 글자만 고친다.
+    async fn edit(&self, token: &str, message: &str) {
+        let r = msg_edit::routes(
+            msg_edit::EditState {
+                read: self.pool.clone(),
+                write: self.pool.clone(),
+            },
+            AuthPools {
+                read: self.pool.clone(),
+                write: Some(self.pool.clone()),
+            },
+            std::sync::Arc::new(harkroom_server::cors::Cors::from_env_value(None)),
+        );
+        let base = format!("http://{}", common::serve(r.router).await);
+        let bearer = format!("Bearer {token}");
+        let (s, _, b) = common::send(
+            &base,
+            axum::http::Method::PATCH,
+            &format!("/channels/{}/messages/{message}", self.ch),
+            &[
+                ("authorization", bearer.as_str()),
+                ("content-type", "application/json"),
+            ],
+            &json!({ "body": "@dp-bot go, please" }).to_string(),
+        )
+        .await;
+        assert_eq!(s.as_u16(), 200, "{b:?}");
     }
 
     /// 부른 글 `call` 의 기다림 — `open`, `fired`, 아니면 끝난 까닭.
@@ -1264,6 +1294,28 @@ async fn a_call_to_an_off_device_is_posted_and_carries_its_list() {
     assert_eq!(x.wait_of(&call).await, "open", "{}", x.wakes(&call).await);
     let kept = one(&x.pool, "select (k.assignee_account_id = $1::uuid and k.parent_id is not null and d.requester_id = $2::uuid and d.delegation_id is not null and p.devices = array[$3]::uuid[])::text from device_wait d join auth_work k on k.id = d.auth_work_id join turn_device_pick p on p.message_id = d.line_id and p.agent_id = d.agent_id where d.call_id = $4::uuid", &[&to, &x.owner, &x.b, &call]).await;
     assert_eq!(kept, "true");
+    // 기다리는 동안과 막 시작했을 때는 「턴이 안 섬」 이 아니다.
+    run(
+        &x.pool,
+        "update team_delegation set created_at = now() - interval '1 hour'",
+        &[],
+    )
+    .await;
+    for (fired, seen) in [
+        ("null", 0),
+        ("now() - interval '1 minute'", 0),
+        ("now() - interval '30 minutes'", 1),
+        ("null", 0),
+    ] {
+        run(
+            &x.pool,
+            &format!("update device_wait set fired_at = {fired}"),
+            &[],
+        )
+        .await;
+        let found = delegation_recall::unjudged(&x.pool, 600, 60).await.unwrap();
+        assert_eq!(found.len(), seen, "{fired}: {found:?}");
+    }
     // 맡긴 일이 닫히면 기기가 켜져도 시작하지 않고 알린다.
     run(
         &x.pool,
@@ -1281,7 +1333,7 @@ async fn a_call_to_an_off_device_is_posted_and_carries_its_list() {
     x.sweep().await;
     assert_eq!(x.wait_of(&call).await, "closed");
     assert_eq!(
-        x.count("select count(*)::text from message where meta ? 'deviceWaitEnded'")
+        x.count("select count(*)::text from message where meta ? 'deviceWaitEnded' and kind = 'system' and lane = 'human'")
             .await,
         "1"
     );
@@ -1404,6 +1456,63 @@ async fn stopping_closes_the_waits_of_that_person_only() {
 }
 
 #[tokio::test]
+async fn an_edited_call_still_starts_from_its_line_only() {
+    let Some(x) = waiting().await else { return };
+    for case in ["start", "stop", "revoke"] {
+        x.live(&x.b, false).await;
+        let call = x.post("dp-other-token", None).await;
+        x.sweep().await;
+        assert_eq!(x.wait_of(&call).await, "open", "{case}");
+        let line = x.line_of(&call).await;
+        x.edit("dp-other-token", &call).await;
+        match case {
+            "stop" => {
+                let scope = requester_wakes::Scope {
+                    agent: &x.bot,
+                    thread: &call,
+                    who: &x.other,
+                    delegation: None,
+                };
+                requester_wakes::close(&x.pool, scope).await;
+            }
+            "revoke" => {
+                run(
+                    &x.pool,
+                    "update agent_config set invoke_scope = 'owner'",
+                    &[],
+                )
+                .await
+            }
+            _ => {}
+        }
+        x.live(&x.b, true).await;
+        x.sweep().await;
+        // 시작했거나 끝난 뒤에 고쳐도 같다.
+        x.edit("dp-other-token", &call).await;
+        x.sweep().await;
+        let (wait, wakes) = match case {
+            "stop" => ("stopped", ""),
+            "revoke" => ("requester", ""),
+            _ => ("fired", "device_wait:pending"),
+        };
+        assert_eq!(x.wait_of(&call).await, wait, "{case}");
+        assert_eq!(x.wakes(&line).await, wakes, "{case}");
+        assert_eq!(x.wakes(&call).await, "human_post:canceled", "{case}");
+        assert!(
+            matches!(
+                issue(&x.pool, &x.bot, &x.b, &call, None).await.unwrap(),
+                Issue::NotInvoked
+            ),
+            "{case}"
+        );
+        if case == "start" {
+            let lease = x.lease(&x.b, &line).await;
+            x.end(&lease).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn after_seven_days_only_the_owner_decides() {
     let Some(x) = waiting().await else { return };
     let overdue = "update device_wait set ask_at = now(), created_at = now() - interval '7 days' where call_id = $1::uuid";
@@ -1456,10 +1565,44 @@ async fn after_seven_days_only_the_owner_decides() {
         async move { decide(&pool, &owner, true, &card, option).await.unwrap() }
     };
     assert_eq!(press(asked.clone(), "release").await, Answered::Over);
+    // 화면은 입력 칸을 그리지 않는다.
+    let fields = one(
+        &x.pool,
+        "select meta::text from message where id = $1::uuid",
+        &[&asked],
+    )
+    .await;
+    let tree = project_card_ui(
+        &serde_json::from_str(&fields).unwrap(),
+        Some(ORIGIN_SERVER_CHOICE),
+    )
+    .unwrap()
+    .to_string();
+    assert!(!tree.contains("TextField"), "{tree}");
     assert_eq!(press(asked.clone(), "keep").await, Answered::Done);
     assert_eq!(press(asked, "keep").await, Answered::NotMine);
+    // 대기 줄의 날짜도 다시 물을 날로 바뀐다.
+    let moved = "select (d.ask_at > now() + $2::interval and date_trunc('milliseconds', d.ask_at) = (l.meta->'wake'->>'wakeAt')::timestamptz)::text from device_wait d join message l on l.id = d.line_id where d.call_id = $1::uuid";
+    assert_eq!(one(&x.pool, moved, &[&call, "6 days"]).await, "true");
     x.sweep().await;
     assert_eq!(x.wait_of(&call).await, "fired");
+
+    // 답 없이 지워진 카드는 하루 뒤에 다시 묻는다.
+    x.live(&x.b, false).await;
+    let call = x.post("dp-other-token", None).await;
+    x.sweep().await;
+    run(&x.pool, overdue, &[&call]).await;
+    x.sweep().await;
+    let gone = card(call.clone()).await;
+    run(
+        &x.pool,
+        "update message set deleted_at = now() where id = $1::uuid",
+        &[&gone],
+    )
+    .await;
+    x.sweep().await;
+    assert_eq!(card(call.clone()).await, "");
+    assert_eq!(one(&x.pool, moved, &[&call, "23 hours"]).await, "true");
 
     // 부름에 적은 기기는 풀 수 있다 — 근거는 처음 시킨 사람의 일 그대로다.
     x.live(&x.b, false).await;

@@ -424,7 +424,7 @@ class _AskCardState extends State<AskCard> with CardDecisionState<AskCard> {
             if (canWrite) _writeBox(context, app),
             // 보류할 수 없는 카드(멈춤·사슬·특정 계정 앞 카드 등)에는 옛 「답하지 않기」가 남는다 — 서버가 그 카드의 보류를
             // 거절하므로(`hold_not_allowed`), 이 줄까지 빼면 닫을 길이 없어진다.
-            if (ask.isOpen && mine && !canHold)
+            if (ask.isOpen && mine && !canHold && askClosable(widget.message.meta))
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(

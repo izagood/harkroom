@@ -275,6 +275,10 @@ void main() {
       expect(find.descendant(of: find.byKey(const Key('ask-decline-m1')), matching: find.text('답하지 않기')), findsOneWidget,
           reason: '$meta');
     }
+    // 꺼진 기기를 기다리는 일의 물음은 서버가 닫기를 받지 않는다 — 둘 다 없다.
+    await boot(tester, _meta(const {'to': {'kind': 'account', 'accountId': 'me-1'}}, const {'deviceWaitCard': <String, Object?>{}}));
+    expect(find.byKey(const Key('ask-decline-m1')), findsNothing);
+    expect(find.byKey(const Key('ask-hold-m1')), findsNothing);
     // 남에게 간 카드에는 둘 다 없다.
     await boot(tester, _meta(const {'to': {'kind': 'account', 'accountId': 'agent-2'}}));
     expect(find.byKey(const Key('ask-decline-m1')), findsNothing);

@@ -149,7 +149,7 @@ fn js_truthy(v: &Value) -> bool {
 
 /// TS shared `askTakesText`.
 fn ask_takes_text(meta: &Value) -> bool {
-    meta.is_object() && TS_ONLY_MARKERS.iter().all(|k| meta.get(*k).is_none())
+    meta.is_object() && !has_marker(meta, TS_ONLY_MARKERS) && !has_marker(meta, DEVICE_WAIT)
 }
 
 const DEVICE_WAIT: &[&str] = &[super::device_wait::CARD_KEY];

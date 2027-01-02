@@ -423,7 +423,7 @@ class _BundleRow extends StatelessWidget {
                     onPressed: busy || root == null ? null : () => onHold(root!.channelId),
                     child: Text(t.bundleHold),
                   )
-                else
+                else if (askClosable(root!.meta))
                   // 보류할 수 없는 원본 — 옛 「답하지 않기」가 남는다(빼면 이 줄을 닫을 길이 없다).
                   TextButton(
                     key: Key('ask-bundle-decline-${item.rootId}'),

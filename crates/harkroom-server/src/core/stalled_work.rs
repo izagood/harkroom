@@ -47,6 +47,7 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("channel_member", "SELECT"),
     ("wake", "SELECT"),
     ("agent_wake", "SELECT"),
+    ("device_wait", "SELECT"),
     ("pr_watch", "SELECT"),
     ("pr_watch_subscriber", "SELECT"),
     ("thread_plan", "SELECT"),

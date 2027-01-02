@@ -83,6 +83,17 @@ pub async fn waits_for(pool: &PgPool, agent: &str, thread: Option<&str>, listed:
     })
 }
 
+/// 글 `call` 의 부름을 대기 줄로 맡은 에이전트들 — 이미 시작했거나 끝난 것도 든다.
+pub(super) async fn called(c: &mut PgConnection, call: &str) -> sqlx::Result<Vec<String>> {
+    if !ready() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar("select agent_id::text from device_wait where call_id = $1::uuid")
+        .bind(call)
+        .fetch_all(c)
+        .await
+}
+
 /// 기다리게 둘 깨움의 출처 — 사람이나 에이전트가 부른 것과 기기를 옮기는 예약.
 const PARKED_ORIGINS: &str =
     "('human_post', 'human_reply', 'message_edit', 'agent_call', 'delegation', 'scheduled')";
@@ -234,7 +245,7 @@ impl Why {
             Why::Closed => "맡긴 일이 이미 닫혔습니다",
             Why::Canceled => "시킨 일이 멈췄습니다",
             Why::Unknown => "어느 일에서 온 부름인지 확인하지 못했습니다",
-            Why::Devices => "고른 기기와 기기 설정이 맞지 않습니다",
+            Why::Devices => "기기 설정이 서로 달라 시작할 기기가 없습니다",
             Why::Stopped => "그만두기를 골랐습니다",
         }
     }
@@ -324,13 +335,22 @@ struct Place<'a> {
     agent: &'a str,
 }
 
+/// 세우는 글의 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Wake,
+    Card,
+    /// 시스템 줄 — 에이전트를 깨우지 않고, 그 에이전트가 일하는 중으로 읽히지 않는다.
+    Notice,
+}
+
 /// 그 에이전트 이름으로 글 하나. `hook` 이 거절하면 글도 없다. 돌려주는 것은 글 id 와 알림을 받은 사람들.
 async fn post(
     pool: &PgPool,
     at: Place<'_>,
     body: String,
     meta: Map<String, Value>,
-    (wake, quiet): (bool, bool),
+    line: Line,
     hook: &dyn BeforeCommit,
 ) -> sqlx::Result<Option<(String, Vec<String>)>> {
     let audience = audience_for(pool, at.channel).await?.to_json();
@@ -348,10 +368,10 @@ async fn post(
     };
     let origin = Origin {
         meta,
-        wake,
+        wake: line == Line::Wake,
+        system: line == Line::Notice,
         server_notice: true,
         no_mentions: true,
-        progress: quiet,
         lane_cause: Some(at.thread.to_owned()),
         before_commit: Some(hook),
         ..Origin::default()
@@ -478,7 +498,7 @@ async fn park(pool: &PgPool) -> sqlx::Result<()> {
                 thread,
                 agent,
             };
-            post(pool, at, body, meta, (true, false), &hook)
+            post(pool, at, body, meta, Line::Wake, &hook)
                 .await
                 .map(|_| ())
         };
@@ -580,7 +600,7 @@ async fn end(pool: &PgPool, row: &Row, why: Why) -> sqlx::Result<()> {
         thread: &row.thread,
         agent: &row.agent,
     };
-    if let Ok(Some(_)) = post(pool, at, body, meta, (false, true), &hook).await {
+    if let Ok(Some(_)) = post(pool, at, body, meta, Line::Notice, &hook).await {
         return Ok(());
     }
     let mut tx = pool.begin().await?;
@@ -673,6 +693,24 @@ async fn take_back(pool: &PgPool) -> sqlx::Result<()> {
 
 // ───────────────────────── 물음 ─────────────────────────
 
+/// 다음에 물을 때를 미룬다 — 대기 줄의 `wakeAt` 도 같은 tx 에서 고치고 화면에 알린다.
+async fn ask_later(tx: &mut PgConnection, id: &str, line: &str, days: i32) -> sqlx::Result<()> {
+    let at: String = sqlx::query_scalar(
+        "update device_wait set ask_at = now() + make_interval(days => $2) where id = $1::uuid \
+         returning to_char(ask_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
+    )
+    .bind(id)
+    .bind(days)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(LINE_MARK_SQL)
+        .bind(line)
+        .bind(json!({ "wakeAt": at }))
+        .execute(&mut *tx)
+        .await?;
+    announce_updated(tx, line).await
+}
+
 /// 지금 답할 사람 — 그 에이전트의 살아 있는 주인.
 async fn owner_of(c: &mut PgConnection, agent: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
@@ -740,10 +778,18 @@ async fn ask(pool: &PgPool, r: &Row) -> sqlx::Result<()> {
     };
     let Some(owner) = owner else {
         // 물을 사람이 없어도 답 없이 시작하지 않는다. 하루 뒤에 다시 본다.
-        sqlx::query("update device_wait set asked = true, ask_at = now() + interval '1 day' where id = $1::uuid and card_id is null")
-            .bind(&r.id)
-            .execute(pool)
-            .await?;
+        let mut tx = pool.begin().await?;
+        let n = sqlx::query(
+            "update device_wait set asked = true \
+              where id = $1::uuid and card_id is null and fired_at is null and ended_at is null and ask_at <= now()",
+        )
+        .bind(&r.id)
+        .execute(&mut *tx)
+        .await?;
+        if n.rows_affected() > 0 {
+            ask_later(&mut tx, &r.id, &r.line, 1).await?;
+        }
+        tx.commit().await?;
         eprintln!("device wait: not asked (no owner to ask)");
         return Ok(());
     };
@@ -751,10 +797,10 @@ async fn ask(pool: &PgPool, r: &Row) -> sqlx::Result<()> {
         json!({ "id": OPTION_KEEP, "label": "계속 기다리기", "hint": "기기가 켜지면 시작합니다. 7일 뒤에도 꺼져 있으면 다시 묻습니다" }),
     ];
     if release {
-        options.push(json!({ "id": OPTION_RELEASE, "label": "다른 기기에서 시작", "hint": "이 일에 고른 기기를 풀고, 켜져 있는 기기에서 시작합니다" }));
+        options.push(json!({ "id": OPTION_RELEASE, "label": "다른 기기에서 시작", "hint": "이 일에 고른 기기를 풀고, 켜져 있는 기기에서 시작합니다. 켜진 기기가 없으면 먼저 켜지는 기기에서 시작합니다" }));
     }
     options.push(
-        json!({ "id": OPTION_STOP, "label": "그만두기", "hint": "이 일을 시작하지 않습니다" }),
+        json!({ "id": OPTION_STOP, "label": "그만두기", "hint": "이 일을 시작하지 않고, 맡긴 일이면 맡긴 쪽에 알립니다" }),
     );
     let Value::Object(meta) = json!({
         "kind": "ask",
@@ -764,7 +810,7 @@ async fn ask(pool: &PgPool, r: &Row) -> sqlx::Result<()> {
         return Ok(());
     };
     let body = format!(
-        "고른 기기가 {}일째 꺼져 있어 시작하지 못한 일이 있습니다. 답하기 전에는 기기가 켜져도 시작하지 않습니다.\nharkroom://message/{}",
+        "고른 기기를 {}일 기다렸지만 아직 시작하지 못한 일이 있습니다. 답하기 전에는 기기가 켜져도 시작하지 않습니다.\nharkroom://message/{}",
         r.days, r.call
     );
     let at = Place {
@@ -772,7 +818,7 @@ async fn ask(pool: &PgPool, r: &Row) -> sqlx::Result<()> {
         thread: &r.thread,
         agent: &r.agent,
     };
-    if let Some((card, notified)) = post(pool, at, body, meta, (false, false), &Ask(r)).await?
+    if let Some((card, notified)) = post(pool, at, body, meta, Line::Card, &Ask(r)).await?
         && !notified.contains(&owner)
     {
         sqlx::query(super::permission_card::enqueue_ask_push_sql())
@@ -809,14 +855,30 @@ async fn settle_cards(pool: &PgPool) -> sqlx::Result<()> {
         }
         tx.commit().await?;
     }
-    sqlx::query(
-        "update device_wait d set card_id = null, ask_at = now() + interval '1 day' from message m \
-          where m.id = d.card_id and d.asked and d.fired_at is null and d.ended_at is null \
-            and (m.deleted_at is not null or (m.meta->'ask'->>'closedAt' is not null and m.meta->'ask'->>'answeredWith' is null))",
+    let dropped: Vec<(String, String, String)> = sqlx::query_as(
+        "select d.id::text, d.line_id::text, d.card_id::text from device_wait d join message m on m.id = d.card_id \
+          where d.asked and d.fired_at is null and d.ended_at is null \
+            and (m.deleted_at is not null or (m.meta->'ask'->>'closedAt' is not null and m.meta->'ask'->>'answeredWith' is null)) \
+          limit 100",
     )
-    .execute(pool)
-    .await
-    .map(|_| ())
+    .fetch_all(pool)
+    .await?;
+    for (id, line, card) in &dropped {
+        let mut tx = pool.begin().await?;
+        let n = sqlx::query(
+            "update device_wait set card_id = null \
+              where id = $1::uuid and card_id = $2::uuid and fired_at is null and ended_at is null",
+        )
+        .bind(id)
+        .bind(card)
+        .execute(&mut *tx)
+        .await?;
+        if n.rows_affected() > 0 {
+            ask_later(&mut tx, id, line, 1).await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(())
 }
 
 const ANSWER_SQL: &str = "update message set meta = jsonb_set(jsonb_set(jsonb_set(meta, '{ask,answeredWith}', to_jsonb($2::text)), \
@@ -889,11 +951,12 @@ pub async fn decide(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("update device_wait set asked = $2, card_id = null, ask_at = now() + interval '7 days' where id = $1::uuid")
+    sqlx::query("update device_wait set asked = $2, card_id = null where id = $1::uuid")
         .bind(&row.id)
         .bind(option == OPTION_STOP)
         .execute(&mut *tx)
         .await?;
+    ask_later(&mut tx, &row.id, &row.line, 7).await?;
     announce_updated(&mut tx, card).await?;
     tx.commit().await?;
     if option == OPTION_STOP {
