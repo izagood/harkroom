@@ -56,6 +56,10 @@ pub struct SessionRecord {
     /// 이 세션이 누구의 일로 돌았나(서버 `contextAsker`). 다른 사람의 일이 오면 앞 대화를 잇지 않는다. 옛 레코드·가르지 않는 서버는 `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
+    /// 하네스 샌드박스를 켠 채 시작한 세션인가. 시작할 때의 샌드박스를 바꿔 이을 수 없는 하네스만 본다
+    /// ([`crate::adapter::session_pins_sandbox`]) — 칸이 없는 옛 기록은 켜지 않은 세션이다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 /// [`SessionRecord::parked`] 의 한 칸 — 하네스 하나의 대화 기억.
@@ -119,6 +123,8 @@ impl SessionRecord {
             claude_account,
             claude_pool,
             parked,
+            // 넣어 둔 세션이 어떻게 시작했는지는 적어 두지 않았다.
+            sandboxed: false,
             ..self
         }
     }

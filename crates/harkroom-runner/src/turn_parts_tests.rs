@@ -124,6 +124,7 @@ fn attempt_command_sets_only_attempt_fields() {
         canceled_by: None,
         parked: Default::default(),
         asker: None,
+        sandboxed: false,
     };
     let session = TurnSession {
         rec: rec.clone(),
@@ -168,6 +169,7 @@ fn account_folder_is_applied_last() {
         canceled_by: None,
         parked: Default::default(),
         asker: None,
+        sandboxed: false,
     };
     let session = TurnSession {
         rec: rec.clone(),

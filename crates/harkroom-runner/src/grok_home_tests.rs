@@ -74,6 +74,7 @@ fn turn_values_are_names_not_values_and_only_for_our_bridge() {
     assert!(!web.contains("HARKROOM_") && web.contains("headers = { \"H\" = \"v\" }"));
 }
 
+#[cfg(not(windows))]
 #[test]
 fn account_home_links_only_that_login_and_keeps_other_trusted_folders() {
     let d = Dir::new("pool");
@@ -208,6 +209,7 @@ fn person_home_counts_only_when_it_is_the_project() {
     assert!(has_project_config(&home, &home), "홈이 작업 폴더다");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn trust_covers_the_git_root_and_the_main_checkout() {
     let d = Dir::new("trust");
@@ -229,10 +231,10 @@ fn trust_covers_the_git_root_and_the_main_checkout() {
     }
 }
 
-/// 판정을 이루는 자리는 턴마다 러너가 쓴 것만 남는다. 구독 연결의 홈은 그대로다.
+/// 판정을 이루는 자리는 턴마다 러너가 쓴 것만 남는다. 구독과 API 키의 홈이 같다.
 #[cfg(not(windows))]
 #[test]
-fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
+fn every_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
     let d = Dir::new("judge");
     let lane = GrokLane {
         base_url: "https://api.x.ai",
@@ -251,28 +253,26 @@ fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
                 std::fs::write(at.join("planted.json"), "planted").unwrap();
             }
         }
-        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        for dir in ["sessions", "hooks"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("hooks/planted.json"), "planted").unwrap();
         p.ensure(&home, &d.0.join("ws"), key.then_some(&lane))
             .unwrap();
         let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
-        assert_eq!(config.contains("[sandbox]\nprofile = \"workspace\"\n"), key);
-        assert_eq!(config.contains("\"Edit(/op dir/op)\""), key);
+        assert_eq!(
+            config
+                .matches("[sandbox]\nprofile = \"workspace\"\n")
+                .count(),
+            1
+        );
+        assert!(config.contains("\"Edit(/op dir/op)\""));
         assert!(home.join("sessions").is_dir());
-        if !key {
-            assert!(home.join("hooks/planted.json").exists());
-            assert!(!home.join("hooks").join(HOOK_FILE).exists());
-            continue;
-        }
-        for name in STEERING_NAMES
-            .iter()
-            .filter(|n| !["hooks", "trusted_folders.toml"].contains(n))
-        {
+        for name in STEERING_NAMES {
             assert!(!home.join(name).exists(), "{name}");
         }
         let hooks: Vec<_> = std::fs::read_dir(home.join("hooks")).unwrap().collect();
         assert_eq!(hooks.len(), 1);
-        let trusted = std::fs::read_to_string(home.join("trusted_folders.toml")).unwrap();
-        assert!(!trusted.contains("planted"));
         let hook: Value = serde_json::from_str(
             &std::fs::read_to_string(home.join("hooks").join(HOOK_FILE)).unwrap(),
         )
@@ -294,10 +294,51 @@ fn key_home_keeps_only_our_hook_and_turns_the_sandbox_on() {
     );
 }
 
-/// Windows 에서는 샌드박스가 걸리지 않으므로 API 키 턴을 띄우지 않는다.
+/// 한 홈을 두 턴이 쓸 때 — 다음 턴이 홈을 맞추는 동안에도 우리 hook 은 한순간도 비지 않고, 신뢰 장부의 줄도 잃지 않는다.
+#[cfg(not(windows))]
+#[test]
+fn a_shared_home_never_loses_the_hook_while_another_turn_starts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = Dir::new("shared");
+    let p = d.prep(false);
+    for i in 0..8 {
+        std::fs::create_dir_all(d.0.join(format!("w{i}"))).unwrap();
+    }
+    p.ensure(&p.home, &d.0.join("ws"), None).unwrap();
+    let hook = p.home.join("hooks").join(HOOK_FILE);
+    let want = std::fs::read_to_string(&hook).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let watch = s.spawn(|| {
+            let mut seen = 0;
+            while !done.load(Ordering::Relaxed) || seen == 0 {
+                assert_eq!(std::fs::read_to_string(&hook).unwrap(), want);
+                seen += 1;
+            }
+        });
+        let turns: Vec<_> = (0..8)
+            .map(|i| {
+                let (p, ws) = (&p, d.0.join(format!("w{i}")));
+                s.spawn(move || {
+                    for _ in 0..5 {
+                        p.ensure(&p.home, &ws, None).unwrap();
+                    }
+                })
+            })
+            .collect();
+        let ok = turns.into_iter().all(|t| t.join().is_ok());
+        done.store(true, Ordering::Relaxed);
+        watch.join().unwrap();
+        assert!(ok);
+    });
+    let trust = std::fs::read_to_string(p.home.join("trusted_folders.toml")).unwrap();
+    assert_eq!(trust.matches("trusted = true").count(), 9);
+}
+
+/// Windows 에서는 샌드박스가 걸리지 않으므로 어떤 연결로도 띄우지 않는다.
 #[cfg(windows)]
 #[test]
-fn key_home_is_refused_where_the_sandbox_is_not_enforced() {
+fn every_home_is_refused_where_the_sandbox_is_not_enforced() {
     let d = Dir::new("nosandbox");
     let p = d.prep(true);
     let home = p.turn_home("t1");

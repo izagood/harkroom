@@ -349,7 +349,7 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
-    /// grok lane 턴의 판정 재료(`grok_home::encode_hook_spec`).
+    /// grok 턴의 판정 재료(`grok_home::encode_hook_spec`).
     pub grok_hook_spec: Option<&'a str>,
     /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 읽는다(hook 입력에 없다).
     pub turn_channel: Option<&'a str>,

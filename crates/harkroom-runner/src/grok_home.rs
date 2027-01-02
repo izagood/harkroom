@@ -35,11 +35,11 @@ pub const GROK_LANE_KEY_ENV: &str = "HARKROOM_GROK_LANE_KEY";
 pub const GROK_LANE_BASE_URL_ENV: &str = "HARKROOM_GROK_LANE_BASE_URL";
 /// lane 턴의 모델 항목 이름 — `allowed_models` 의 `grok-*` 에 든다.
 pub const GROK_LANE_MODEL: &str = "grok-harkroom-lane";
-/// lane 턴의 판정 재료를 싣는 env — 오퍼레이터 `grok_hook::GROK_HOOK_SPEC_ENV` 와 같은 이름.
+/// 턴의 판정 재료를 싣는 env — 오퍼레이터 `grok_hook::GROK_HOOK_SPEC_ENV` 와 같은 이름.
 pub const GROK_HOOK_SPEC_ENV: &str = "HARKROOM_GROK_HOOK";
-/// lane 턴의 grok 샌드박스. 작업·임시 폴더 밖에 쓰지 못하고, 홈의 hook·설정·신뢰 장부는 그 안에서도 못 고친다. 못 걸면 grok 이
+/// 모든 턴의 grok 샌드박스. 작업·임시 폴더 밖에 쓰지 못하고, 홈의 hook·설정·신뢰 장부는 그 안에서도 못 고친다. 못 걸면 grok 이
 /// 뜨지 않는다(macOS·Linux).
-pub const GROK_LANE_SANDBOX: &str = "workspace";
+pub const GROK_SANDBOX: &str = "workspace";
 /// 하네스 env 에서 늘 빼는 이름 — 사람 셸에 있던 키·설정이 구독 연결의 로그인과 섞이지 않게.
 pub const DROPPED_ENV: [&str; 4] = [
     "XAI_API_KEY",
@@ -66,7 +66,7 @@ pub struct GrokPrep {
     pub base_path: Option<String>,
     /// 사람 홈 — 그 안의 `.grok` 은 프로젝트 설정이 아니다.
     pub user_home: PathBuf,
-    /// lane 턴의 도구를 판정할 오퍼레이터.
+    /// 턴의 도구를 판정할 오퍼레이터.
     pub operator_bin: String,
 }
 
@@ -163,11 +163,10 @@ pub fn config_toml(mcp: &Map<String, Value>, lane: Option<&GrokLane<'_>>) -> Str
     out
 }
 
-/// 러너가 lane 홈에 두는 hook 파일. `hooks/` 의 다른 파일은 턴마다 치운다.
+/// 러너가 홈에 두는 hook 파일. `hooks/` 의 다른 파일은 턴마다 치운다.
 const HOOK_FILE: &str = "harkroom.json";
-/// lane 홈에서 러너가 쓰지 않는데 hook·도구·지시·정책을 바꾸는 이름. 턴마다 치운다.
-const STEERING_NAMES: [&str; 23] = [
-    "hooks",
+/// 홈에서 러너가 쓰지 않는데 hook·도구·지시·정책을 바꾸는 이름. 턴마다 치운다.
+const STEERING_NAMES: [&str; 21] = [
     "hooks-paths",
     "disabled-hooks",
     "managed_config.toml",
@@ -177,7 +176,6 @@ const STEERING_NAMES: [&str; 23] = [
     "team_hooks.json",
     "team_hooks.sig.json",
     "sandbox.toml",
-    "trusted_folders.toml",
     "mcp.json",
     "lsp.json",
     "plugins",
@@ -204,12 +202,34 @@ fn hook_json(operator_bin: &str) -> Result<String, String> {
     .to_string())
 }
 
+/// `hooks/` 에 우리 파일만 남긴다. 같은 홈에서 다른 턴이 돌고 있을 수 있어 폴더를 지웠다 만들지 않는다 — 그 사이에 뜬 하위 에이전트는
+/// 판정 없이 돈다. 우리 파일은 바꿔치기(rename)로 쓴다.
+fn write_only_hook(home: &Path, body: &str) -> std::io::Result<()> {
+    let hooks = home.join("hooks");
+    if std::fs::symlink_metadata(&hooks).is_ok_and(|m| !m.is_dir()) {
+        remove_any(&hooks)?;
+    }
+    harkroom_os::privfs::create_dir_all_private(&hooks)?;
+    let ours = hooks.join(HOOK_FILE);
+    if std::fs::symlink_metadata(&ours).is_ok_and(|m| !m.is_file()) {
+        remove_any(&ours)?;
+    }
+    write_private(&ours, body)?;
+    for e in std::fs::read_dir(&hooks)? {
+        let e = e?;
+        if e.file_name() != HOOK_FILE {
+            remove_any(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// 샌드박스와, 판정을 이루는 자리의 쓰기 거절. 샌드박스가 커널에서 막는 것과 겹친다.
 fn guard_toml(guarded: &[String]) -> String {
     let deny: Vec<String> = guarded.iter().map(|p| q(&format!("Edit({p})"))).collect();
     format!(
         "\n[sandbox]\nprofile = {}\n\n[permission]\ndeny = [{}]\n",
-        q(GROK_LANE_SANDBOX),
+        q(GROK_SANDBOX),
         deny.join(", ")
     )
 }
@@ -387,6 +407,13 @@ impl GrokPrep {
         if has_project_config(workspace, &self.user_home) {
             return Err(PROJECT_CONFIG_CODE.into());
         }
+        // Windows 에서는 grok 이 샌드박스를 걸지 못한 채 뜬다.
+        if cfg!(windows) {
+            return Err("grok_sandbox_unsupported".into());
+        }
+        // 구독 홈은 여러 스레드가 함께 쓴다 — 신뢰 장부를 읽고 고쳐 쓰는 사이에 다른 턴의 줄을 잃지 않게 한 번에 하나씩.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         let io = |e: std::io::Error| format!("grok 홈: {}", e.kind());
         harkroom_os::privfs::create_dir_all_private(home).map_err(io)?;
         let login = home.join(LOGIN_FILE);
@@ -407,23 +434,15 @@ impl GrokPrep {
         let mcp = crate::turn_files::read_mcp_servers(&self.mcp_config_path)
             .map_err(|e| format!("MCP 표를 읽지 못했다: {e}"))?;
         let mut config = config_toml(&mcp, lane);
-        if self.lane {
-            // Windows 에서는 grok 이 샌드박스를 걸지 못한 채 뜬다.
-            if cfg!(windows) {
-                return Err("grok_sandbox_unsupported".into());
-            }
-            for name in STEERING_NAMES {
-                remove_any(&home.join(name)).map_err(io)?;
-            }
-            let hooks = home.join("hooks");
-            harkroom_os::privfs::create_dir_all_private(&hooks).map_err(io)?;
-            write_private(&hooks.join(HOOK_FILE), &hook_json(&self.operator_bin)?).map_err(io)?;
-            let real = std::fs::canonicalize(home).map_err(io)?;
-            config.push_str(&guard_toml(&[
-                format!("{}/**", real.to_string_lossy()),
-                self.operator_bin.clone(),
-            ]));
+        for name in STEERING_NAMES {
+            remove_any(&home.join(name)).map_err(io)?;
         }
+        write_only_hook(home, &hook_json(&self.operator_bin)?).map_err(io)?;
+        let real = std::fs::canonicalize(home).map_err(io)?;
+        config.push_str(&guard_toml(&[
+            format!("{}/**", real.to_string_lossy()),
+            self.operator_bin.clone(),
+        ]));
         write_private(&home.join("config.toml"), &config).map_err(io)?;
         let rows = trust_rows(workspace).map_err(io)?;
         let path = home.join("trusted_folders.toml");

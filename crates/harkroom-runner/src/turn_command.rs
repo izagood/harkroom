@@ -24,7 +24,7 @@ use crate::turn_files::{
 };
 use crate::turn_preset::{
     CodexSandbox, PresetCheckError, RuleArgs, TurnMode, TurnPresetError, assert_valid_session,
-    claude, codex, grok, lane_shell_allows, omp, opencode, pi, preset_of,
+    claude, codex, grok, omp, opencode, pi, preset_of, shell_allows,
 };
 use crate::turn_rules::{turn_off_plan_plugin, with_lane_shell_env, with_path};
 
@@ -425,13 +425,13 @@ pub fn build_turn_command(
     };
     input.pi_home = if uses_pi_home(h) { o.pi_home } else { None };
     input.grok_home = if uses_grok_home(h) { o.grok_home } else { None };
-    // API 키 턴의 판정 재료. 읽기 전용 턴에는 승인된 명령이 없다.
-    let grok_hook_spec = match input.grok_home.filter(|_| provider_lane) {
+    // 판정 재료 — 구독과 API 키가 같은 규칙을 쓴다. 읽기 전용 턴에는 승인된 명령이 없다.
+    let grok_hook_spec = match input.grok_home {
         None => None,
         Some(gh) => {
             let ws = o.workspace_dir.ok_or(missing("workspaceDir"))?;
             let rules = if mention && is_auto {
-                lane_shell_allows(&rule_args)
+                shell_allows(&rule_args)
             } else {
                 Vec::new()
             };
@@ -615,11 +615,7 @@ pub fn build_turn_command(
             rules: Vec::new(),
             chrome: Vec::new(),
             mcp: Vec::new(),
-            lane: if provider_lane {
-                grok::lane_args()
-            } else {
-                Vec::new()
-            },
+            lane: grok::sandbox_args(),
             model: grok::model(o.model),
             effort: grok::effort(o.effort),
             prompt: Vec::new(),

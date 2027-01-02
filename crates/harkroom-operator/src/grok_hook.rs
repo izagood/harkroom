@@ -1,4 +1,4 @@
-//! grok API 키 턴의 PreToolUse 판정(`hook pretool --grok`).
+//! grok 턴의 PreToolUse 판정(`hook pretool --grok`).
 //!
 //! grok 은 `--always-approve` 로 떠서 이 판정 말고는 막는 것이 없다. Claude Code 의 `--lane` 판정은 경로를 하네스가 본다고 보고
 //! 이름만 가리므로 여기서는 쓰지 않는다 — 파일 도구는 실제 경로가 작업 폴더 안인지까지 본다. 아는 이름만 허락한다.

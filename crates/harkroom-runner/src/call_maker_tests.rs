@@ -588,6 +588,7 @@ fn the_work_folder_mark_follows_the_session_record_when_there_is_one() {
                 canceled_by: None,
                 parked: Default::default(),
                 asker: None,
+                sandboxed: false,
             },
         )
         .unwrap();

@@ -102,6 +102,7 @@ impl Fx {
             canceled_by: None,
             parked: Default::default(),
             asker: None,
+            sandboxed: false,
         };
         self.store.put(KEY, rec).unwrap();
     }
