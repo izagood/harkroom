@@ -3,6 +3,7 @@
 -- - `harness_pass`: 한 줄이 (하네스, OS, 항목, 연결 판) 하나다. 끝나지 않은 줄은 그 넷마다 하나뿐이다.
 --   - `min_version`: 이 판부터 통과(없으면 `tested` 의 판만). `blocked`: 먼저 보는 막은 판.
 --   - `adapter`: 하크룸이 그 하네스를 잇는 코드의 판. `test_message_id`·`review_message_id`: 시험 결과와 검토 글.
+--   - `test_sha256`·`review_sha256`: 카드를 세울 때의 두 글 본문.
 --   - 거두거나 바꾸면 지우지 않고 `ended_at`·`end_reason` 을 적는다.
 -- - `harness_pass_request`: 요청 줄과 1:1. 카드에 적힌 그대로의 기록이다. 적을 때는 이 줄만 쓴다.
 -- - `permission_request.kind` 에 `harness` 를 더한다. 값만 넓힌다.
@@ -39,6 +40,8 @@ create table harness_pass (
   blocked           text[] not null default '{}' check (cardinality(blocked) <= 32),
   test_message_id   uuid not null,
   review_message_id uuid not null,
+  test_sha256       text not null check (test_sha256 ~ '^[0-9a-f]{64}$'),
+  review_sha256     text not null check (review_sha256 ~ '^[0-9a-f]{64}$'),
   request_id        uuid references permission_request(id) on delete set null,
   approved_by       uuid references account(id) on delete set null,
   created_at        timestamptz not null default now(),

@@ -145,6 +145,14 @@ impl Room {
             .unwrap()
     }
 
+    async fn body(&self, card: &str) -> String {
+        sqlx::query_scalar("select body from message where id = $1::uuid")
+            .bind(card)
+            .fetch_one(&self.x.pool)
+            .await
+            .unwrap()
+    }
+
     async fn status(&self, card: &str) -> String {
         sqlx::query_scalar("select status from permission_request where card_message_id = $1::uuid")
             .bind(card)
@@ -175,11 +183,7 @@ async fn a_pressed_card_records_exactly_what_it_says() {
     );
     r.untouched().await;
     assert!(!r.ok("2.1.300").await, "a waiting card is not a record");
-    let body: String = sqlx::query_scalar("select body from message where id = $1::uuid")
-        .bind(&card)
-        .fetch_one(&r.x.pool)
-        .await
-        .unwrap();
+    let body = r.body(&card).await;
     for part in [
         "claude-code (macos)",
         "2.1.300 부터",
@@ -341,6 +345,70 @@ async fn a_change_after_the_card_records_nothing() {
     assert_eq!(r.count(refused).await, 3);
 }
 
+/// 기록이 없을 때 세운 카드는 그 사이 적고 거둔 뒤에 눌리지 않는다.
+#[tokio::test]
+async fn a_card_from_before_a_revoke_records_nothing() {
+    let Some(r) = room("on").await else { return };
+    let old = r.raise(&r.line(&["2.1.300", "2.1.305"])).await;
+    r.record(&r.line(&["2.1.305"])).await;
+    let (_, b) = r.list(&r.x.a.1).await;
+    let id = b["passes"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(r.revoke(&r.x.a.1, &id).await, 204);
+    let got = r.press(&r.x.a.1, &old, "approve_once").await;
+    assert_eq!(got, (409, "harness_pass_changed".into()));
+    assert!(!r.ok("2.1.305").await);
+    // 새 카드는 거둔 것을 보이고, 누르면 적힌다.
+    let card = r.raise(&r.line(&["2.1.306"])).await;
+    let body = r.body(&card).await;
+    assert!(
+        body.contains("거둔 기록 있음: 2.1.305 부터") && body.contains("KST 에 거둠"),
+        "{body}"
+    );
+    assert_eq!(r.press(&r.x.a.1, &card, "approve_once").await.0, 200);
+    assert!(r.ok("2.1.306").await && !r.ok("2.1.305").await);
+    // 바꾼 뒤에도 거둔 기록은 계속 보인다.
+    let next = r.raise(&r.line(&["2.1.307"])).await;
+    assert!(r.body(&next).await.contains("거둔 기록 있음: 2.1.305 부터"));
+}
+
+#[tokio::test]
+async fn an_edited_linked_message_records_nothing() {
+    let Some(r) = room("on").await else { return };
+    let edit = "update message set body = body || '.' where id = $1::uuid";
+    for id in [&r.test, &r.review] {
+        let card = r.raise(&r.line(&["2.1.300"])).await;
+        r.x.run(edit, &[id]).await;
+        let got = r.press(&r.x.a.1, &card, "approve_once").await;
+        assert_eq!(got, (409, "harness_pass_changed".into()));
+    }
+    r.untouched().await;
+    // 적은 줄에는 그때의 본문이 남고, 그 뒤 고친 글은 다시 적을 수 있다.
+    let line = r.line(&["2.1.300"]);
+    r.record(&line).await;
+    let same = "select count(*) from harness_pass h \
+        join message t on t.id = h.test_message_id join message v on v.id = h.review_message_id \
+        where h.ended_at is null and h.test_sha256 = encode(sha256(convert_to(t.body, 'UTF8')), 'hex') \
+          and h.review_sha256 = encode(sha256(convert_to(v.body, 'UTF8')), 'hex')";
+    assert_eq!(r.count(same).await, 1);
+    assert_eq!(r.code(&line).await, "already_set");
+    r.x.run(edit, &[&r.review]).await;
+    assert_eq!(r.count(same).await, 0);
+    r.record(&line).await;
+    assert_eq!(r.count(same).await, 1);
+}
+
+#[tokio::test]
+async fn the_card_says_when_one_account_wrote_both() {
+    let Some(r) = room("on").await else { return };
+    let note = "같은 계정이 썼다";
+    let card = r.raise(&r.line(&["2.1.300"])).await;
+    assert!(!r.body(&card).await.contains(note));
+    let mut line = r.line(&["2.1.301"]);
+    line["reviewMessageId"] = json!(r.x.say(&r.x.a, None, "my own review").await);
+    let card = r.raise(&line).await;
+    assert!(r.body(&card).await.contains(note));
+}
+
 /// 답하기 라우트 말고는 적을 길이 없다. 거절은 언제나 된다.
 #[tokio::test]
 async fn the_shared_approval_entry_refuses_this_kind() {
@@ -473,8 +541,9 @@ async fn with_the_device_off_nothing_can_be_added_but_records_can_be_revoked() {
     let Some(r) = room("off").await else { return };
     assert_eq!(r.code(&r.line(&["2.1.300"])).await, "harness_pass_off");
     let id: String = sqlx::query_scalar(
-        "insert into harness_pass(harness, os, item, adapter, tested, test_message_id, review_message_id) \
-         values ('claude-code', 'macos', 'bridge', 1, '{2.1.300}', $1::uuid, $2::uuid) returning id::text",
+        "insert into harness_pass(harness, os, item, adapter, tested, test_message_id, review_message_id, \
+            test_sha256, review_sha256) \
+         values ('claude-code', 'macos', 'bridge', 1, '{2.1.300}', $1::uuid, $2::uuid, repeat('0', 64), repeat('0', 64)) returning id::text",
     )
     .bind(&r.test)
     .bind(&r.review)

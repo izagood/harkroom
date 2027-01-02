@@ -140,7 +140,7 @@ impl From<sqlx::Error> for Stop {
     }
 }
 
-/// 지금 줄의 id·최소 판·시험한 판·막은 판·시험 결과 글·검토 글.
+/// 지금 줄의 id·최소 판·시험한 판·막은 판·시험 결과 글·검토 글·두 글의 본문 해시.
 type Current = (
     String,
     Option<String>,
@@ -148,13 +148,48 @@ type Current = (
     Vec<String>,
     String,
     String,
+    String,
+    String,
+);
+
+/// 카드가 링크한 글.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Linked {
+    author: String,
+    handle: String,
+    sha256: String,
+}
+
+/// 이 자리에서 마지막으로 거둔 줄.
+#[derive(Debug, Clone)]
+struct Revoked {
+    rule: Stored,
+    at: String,
+}
+
+/// 이 자리의 줄 수 · 거둔 줄 수 · 마지막으로 거둔 줄. 줄은 지우지 않으므로 적기와 거두기마다 두 수 가운데 하나가 는다.
+const PAST_SQL: &str = "select count(*) over (), count(*) filter (where end_reason = 'revoked') over (), \
+       end_reason is not distinct from 'revoked', min_version, tested, blocked, \
+       to_char(ended_at at time zone 'Asia/Seoul', 'YYYY-MM-DD HH24:MI') \
+     from harness_pass where harness = $1 and os = $2 and item = $3 and adapter = $4 \
+     order by (end_reason is not distinct from 'revoked') desc, ended_at desc, id limit 1";
+
+type Past = (
+    i64,
+    i64,
+    bool,
+    Option<String>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
 );
 
 struct Checked {
     /// 같은 (하네스, OS, 항목, 연결 판)의 지금 줄.
     now: Option<(String, Stored)>,
-    /// 링크한 글 id → 쓴 이의 핸들.
-    authors: HashMap<String, String>,
+    revoked: Option<Revoked>,
+    test: Linked,
+    review: Linked,
     digest: String,
 }
 
@@ -174,8 +209,8 @@ async fn check(
     let owner = sc::presser(&mut *conn, agent)
         .await?
         .ok_or(Stop::No("no_owner_to_ask"))?;
-    let authors: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-        "select m.id::text, a.handle from message m join account a on a.id = m.author_id \
+    let mut links: HashMap<String, Linked> = sqlx::query_as::<_, (String, String, String, String)>(
+        "select m.id::text, a.id::text, a.handle, encode(sha256(convert_to(m.body, 'UTF8')), 'hex') from message m join account a on a.id = m.author_id \
           where m.id in ($1::uuid, $2::uuid) and m.channel_id = $3::uuid and m.deleted_at is null and m.kind = 'user'",
     )
     .bind(&line.test)
@@ -184,35 +219,51 @@ async fn check(
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
+    .map(|(id, author, handle, sha256)| (id, Linked { author, handle, sha256 }))
     .collect();
     // 둘이 같은 글이면 하나만 온다 — 그것도 거절이다.
-    if authors.len() != 2 {
+    let (Some(test), Some(review)) = (links.remove(&line.test), links.remove(&line.review)) else {
         return Err(Stop::No("links_not_found"));
-    }
+    };
     let row: Option<Current> =
         sqlx::query_as(
-            "select id::text, min_version, tested, blocked, test_message_id::text, review_message_id::text \
+            "select id::text, min_version, tested, blocked, test_message_id::text, review_message_id::text, test_sha256, review_sha256 \
                from harness_pass where harness = $1 and os = $2 and item = $3 and adapter = $4 and ended_at is null",
         )
         .bind(&line.harness)
         .bind(&line.os)
         .bind(&line.item)
         .bind(line.adapter)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let past: Option<Past> = sqlx::query_as(PAST_SQL)
+        .bind(&line.harness)
+        .bind(&line.os)
+        .bind(&line.item)
+        .bind(line.adapter)
         .fetch_optional(conn)
         .await?;
-    if let Some((_, min, tested, blocked, test, review)) = &row
+    if let Some((_, min, tested, blocked, test_id, review_id, test_sha, review_sha)) = &row
         && *min == line.rule.min.map(|v| v.to_string())
         && *tested == words(&line.rule.tested)
         && *blocked == words(&line.rule.blocked)
-        && (test, review) == (&line.test, &line.review)
+        && (test_id, review_id) == (&line.test, &line.review)
+        && (test_sha, review_sha) == (&test.sha256, &review.sha256)
     {
         return Err(Stop::No("already_set"));
     }
-    let who = [&line.test, &line.review].map(|id| authors.get(id));
-    let digest = sha256_hex(&json!([row.as_ref().map(|r| &r.0), who]).to_string());
+    let counts = past.as_ref().map(|p| (p.0, p.1));
+    let posts = [&test, &review].map(|l| (&l.author, &l.handle, &l.sha256));
+    let digest = sha256_hex(&json!([row.as_ref().map(|r| &r.0), counts, posts]).to_string());
+    let revoked = past.filter(|p| p.2).map(|p| Revoked {
+        rule: (p.3, p.4, p.5),
+        at: p.6.unwrap_or_default(),
+    });
     let checked = Checked {
-        now: row.map(|(id, min, tested, blocked, _, _)| (id, (min, tested, blocked))),
-        authors,
+        now: row.map(|r| (r.0, (r.1, r.2, r.3))),
+        revoked,
+        test,
+        review,
         digest,
     };
     Ok((checked, owner))
@@ -238,13 +289,10 @@ fn lines(line: &Line, c: &Checked) -> Vec<String> {
         "stage1" => "1단계(조사)",
         _ => "2단계(작업)",
     };
-    let link = |id: &String| {
-        let who = c.authors.get(id).map_or("?", String::as_str);
-        format!("harkroom://message/{id} ({who} 의 글)")
-    };
+    let link = |id: &str, l: &Linked| format!("harkroom://message/{id} ({} 의 글)", l.handle);
     let rule = &line.rule;
     let min = rule.min.map(|v| v.to_string());
-    vec![
+    let mut out = vec![
         format!("하네스: {} ({})", line.harness, line.os),
         format!("통과한 것: {item}"),
         format!(
@@ -252,8 +300,8 @@ fn lines(line: &Line, c: &Checked) -> Vec<String> {
             rule_words(min.as_deref(), &words(&rule.tested), &words(&rule.blocked))
         ),
         format!("하크룸 연결 판: {}", line.adapter),
-        format!("시험 결과: {}", link(&line.test)),
-        format!("검토: {}", link(&line.review)),
+        format!("시험 결과: {}", link(&line.test, &c.test)),
+        format!("검토: {}", link(&line.review, &c.review)),
         match &c.now {
             None => "지금 기록: 없음".to_owned(),
             Some((_, (min, tested, blocked))) => format!(
@@ -261,7 +309,19 @@ fn lines(line: &Line, c: &Checked) -> Vec<String> {
                 rule_words(min.as_deref(), tested, blocked)
             ),
         },
-    ]
+    ];
+    if c.test.author == c.review.author {
+        out.push("시험 결과와 검토를 같은 계정이 썼다".to_owned());
+    }
+    if let Some(r) = &c.revoked {
+        let (min, tested, blocked) = &r.rule;
+        out.push(format!(
+            "거둔 기록 있음: {} — {} KST 에 거둠",
+            rule_words(min.as_deref(), tested, blocked),
+            r.at
+        ));
+    }
+    out
 }
 
 const HEAD: &str = "하네스가 시험을 통과했다고 적으려 한다";
@@ -607,6 +667,7 @@ async fn audit(
 async fn write(
     conn: &mut PgConnection,
     line: &Line,
+    seen: &Checked,
     request: &str,
     by: &str,
 ) -> sqlx::Result<String> {
@@ -623,8 +684,8 @@ async fn write(
     .await?;
     sqlx::query_scalar(
         "insert into harness_pass (harness, os, item, adapter, min_version, tested, blocked, \
-                test_message_id, review_message_id, request_id, approved_by) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $9::uuid, $10::uuid, $11::uuid) returning id::text",
+                test_message_id, review_message_id, request_id, approved_by, test_sha256, review_sha256) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $9::uuid, $10::uuid, $11::uuid, $12, $13) returning id::text",
     )
     .bind(&line.harness)
     .bind(&line.os)
@@ -637,6 +698,8 @@ async fn write(
     .bind(&line.review)
     .bind(request)
     .bind(by)
+    .bind(&seen.test.sha256)
+    .bind(&seen.review.sha256)
     .fetch_one(conn)
     .await
 }
@@ -680,7 +743,7 @@ async fn press(
     if now.digest != row.before_digest {
         return Err(Stop::No(CHANGED));
     }
-    let id = write(conn, &line, &row.request_id, human).await?;
+    let id = write(conn, &line, &now, &row.request_id, human).await?;
     let (at, at_iso, _, _): (String, String, String, String) = sqlx::query_as(da::TIMES)
         .bind(da::COMMAND_GRANT_TTL)
         .fetch_one(&mut *conn)
@@ -838,6 +901,7 @@ const LIST_SQL: &str = concat!(
     "select json_build_object('id', h.id, 'harness', h.harness, 'os', h.os, 'item', h.item, 'adapter', h.adapter, \
         'minVersion', h.min_version, 'tested', h.tested, 'blocked', h.blocked, \
         'testMessageId', h.test_message_id, 'reviewMessageId', h.review_message_id, \
+        'testSha256', h.test_sha256, 'reviewSha256', h.review_sha256, \
         'approvedBy', h.approved_by, 'createdAt', ",
     crate::iso!("h.created_at"),
     ", 'endedAt', ",
