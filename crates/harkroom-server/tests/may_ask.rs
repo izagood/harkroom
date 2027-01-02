@@ -255,12 +255,17 @@ async fn a_team_agent_works_for_its_team() {
     assert_eq!(w.why(&w.mate).await, Some(Why::NotMember));
     assert_eq!(w.why(&other).await, Some(Why::NotMember));
     w.join(&group, &w.mate).await;
+    assert_eq!(w.why(&w.mate).await, Some(Why::NotAllowed));
+    // 허용의 단계가 낮아도 역할이 작업으로 올린다.
+    w.give(&w.bot, "group", &group, "", "1").await;
     assert_eq!(w.why(&w.mate).await, None);
 
     // 이름을 적은 줄은 팀원에게도 먼저다.
     w.give(&w.bot, "person", &w.mate, "", "1").await;
     assert_eq!(w.why(&w.mate).await, Some(Why::LowStage));
     w.take_back(&w.bot).await;
+    assert_eq!(w.why(&w.mate).await, Some(Why::NotAllowed));
+    w.give(&w.bot, "group", &group, "", "1").await;
     assert_eq!(w.why(&w.mate).await, None);
 
     w.role_of(&w.mate, "guest").await;
@@ -280,6 +285,7 @@ async fn a_stopped_role_gives_nothing() {
     let Some(w) = world().await else { return };
     let group = w.team(&w.bot).await;
     w.join(&group, &w.mate).await;
+    w.give(&w.bot, "group", &group, "", "1").await;
     w.role_of(&w.owner, "guest").await;
     assert_eq!(w.why(&w.mate).await, Some(Why::RoleStopped));
     w.role_of(&w.owner, "member").await;
@@ -343,6 +349,30 @@ async fn a_connector_is_opened_by_name() {
     )
     .await;
     assert!(w.ask(&w.mate, &w.bot).await.connector(&id));
+
+    // 팀원에게도 그 연결을 적은 줄의 단계로 본다.
+    let crew = agent(&w.pool, "ma-crew-bot", "owner", &w.owner).await;
+    exec(
+        &w.pool,
+        "insert into account_grant(account_id, capability, scope, granted_by) values ($1::uuid, 'api.call', 'connector:' || $2, $3::uuid)",
+        &[&crew, &id, &w.owner],
+    )
+    .await;
+    let group = w.team(&crew).await;
+    w.join(&group, &w.mate).await;
+    for (stage, open) in [("1", false), ("2", true)] {
+        w.give(&crew, "group", &group, "", stage).await;
+        exec(
+            &w.pool,
+            "update agent_use_grant set api_connector_ids = array[$2::uuid] where agent_id = $1::uuid and revoked_at is null",
+            &[&crew, &id],
+        )
+        .await;
+        let may = w.ask(&w.mate, &crew).await;
+        assert_eq!(may.yes_no(), YesNo::Yes, "{stage}");
+        assert_eq!(may.connector(&id), open, "{stage}");
+        w.take_back(&crew).await;
+    }
 }
 
 #[tokio::test]

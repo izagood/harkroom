@@ -3,14 +3,14 @@
 //! | 에이전트 | 시켜도 되는 사람 |
 //! |---|---|
 //! | 역할 없음 · 개인 비서 | 소유자, 소유자가 작업 단계([`WORK`]) 이상으로 허용한 사람 |
-//! | 팀 에이전트 | 소유자, 역할에 적힌 사람 묶음의 팀원. 팀원이라도 소유자가 이름을 적은 줄이 있으면 그 줄의 단계를 따른다 |
+//! | 팀 에이전트 | 소유자, 역할에 적힌 사람 묶음의 팀원 가운데 지금 허용받은 사람. 단계는 역할이 작업으로 올린다 — 소유자가 이름을 적은 줄이 있으면 그 줄의 단계를 따른다 |
 //! | 역할이 멈춤 | 소유자 |
 //!
 //! - 허용과 단계는 `agent_use_relation`(275)의 답만 쓴다. 옛 범위로 부르는 사람·채널 멤버·누구나는 조사 단계라 들지 않는다.
 //! - 게스트는 이름을 적어 허용했어도, 소유자여도 들지 않는다. 사람 계정이 아니거나 꺼졌거나 지워졌어도 같다.
 //! - 넘어온 일([`of_work`])은 뿌리를 시킨 사람을 사슬의 **담당마다**, 그 일이 선 채널과 뿌리의 채널 **둘 다**에서 본다. 하나라도
 //!   아니면 아니다 — 거쳐 온 에이전트가 범위를 넓히지 못한다.
-//! - 연결은 답과 따로 본다([`MayAsk::connector`]): 소유자이거나 그 연결을 적어 허용한 사람만. 팀원이라는 것만으로는 안 열린다.
+//! - 연결은 답과 따로 본다([`MayAsk::connector`]): 소유자이거나, 그 연결을 적은 줄이 작업 단계 이상인 사람만. 역할이 올린 단계는 연결에 쓰지 않는다.
 //! - 답을 간직하지 않는다. 문을 열 때마다 다시 부른다. 사실은 한 문장으로 읽어 서로 다른 때의 것이 섞이지 않는다.
 //! - 읽지 못하면 오류를 돌려준다. 부르는 쪽은 닫는다.
 use super::agent_role::role_stopped;
@@ -93,21 +93,15 @@ impl Look {
         match self.role {
             Role::Stopped => return Some(Why::RoleStopped),
             Role::Team { member: false } => return Some(Why::NotMember),
-            // 이 사람을 적은 줄이나 끝난 줄이 있으면 그 답이 먼저다.
-            Role::Team { member: true }
-                if !matches!(self.relation.reason.as_str(), "person" | "expired") =>
-            {
-                return None;
-            }
-            Role::Team { .. } | Role::Personal | Role::None => {}
+            Role::Team { member: true } | Role::Personal | Role::None => {}
         }
         if self.relation.relation != "allowed" {
-            Some(Why::NotAllowed)
-        } else if self.relation.stage < WORK {
-            Some(Why::LowStage)
-        } else {
-            None
+            return Some(Why::NotAllowed);
         }
+        // 팀원의 단계는 역할이 올린다. 이 사람을 적은 줄이 있으면 그 줄의 단계가 먼저다.
+        let raised =
+            matches!(self.role, Role::Team { member: true }) && self.relation.reason != "person";
+        (!raised && self.relation.stage < WORK).then_some(Why::LowStage)
     }
 }
 
@@ -145,11 +139,12 @@ impl MayAsk {
             && own.peek().is_some()
             && own.all(|l| {
                 l.owner()
-                    || l.relation.items.as_ref().is_some_and(|i| {
-                        i["apis"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|x| x == id))
-                    })
+                    || (l.relation.stage >= WORK
+                        && l.relation.items.as_ref().is_some_and(|i| {
+                            i["apis"]
+                                .as_array()
+                                .is_some_and(|a| a.iter().any(|x| x == id))
+                        }))
             })
     }
 }
@@ -313,6 +308,8 @@ mod tests {
         for r in ["", "none", "delegate", "OWNER", "other"] {
             let l = seen(r, 3, "x", Role::Personal);
             assert_eq!(l.why(), Some(Why::NotAllowed), "{r}");
+            let l = seen(r, 3, "x", Role::Team { member: true });
+            assert_eq!(l.why(), Some(Why::NotAllowed), "{r}");
         }
     }
 
@@ -320,11 +317,13 @@ mod tests {
     fn a_connector_needs_its_own_permission() {
         let named = of(vec![seen("allowed", 2, "person", Role::None)]);
         assert!(named.connector("c1") && !named.connector("c2"));
-        let mut member = seen("none", 0, "no_row", Role::Team { member: true });
-        member.relation.items = None;
-        let member = of(vec![member]);
-        assert_eq!(member.yes_no(), YesNo::Yes);
-        assert!(!member.connector("c1"));
+        let team = Role::Team { member: true };
+        for (stage, open) in [(1, false), (2, true), (3, true)] {
+            let member = of(vec![seen("allowed", stage, "group", team)]);
+            assert_eq!(member.yes_no(), YesNo::Yes, "{stage}");
+            assert_eq!(member.connector("c1"), open, "{stage}");
+            assert!(!member.connector("c2"), "{stage}");
+        }
         assert!(of(vec![seen("owner", 3, "owner", Role::None)]).connector("c2"));
     }
 }
