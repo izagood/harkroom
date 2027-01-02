@@ -2401,6 +2401,164 @@ abstract class Strings {
   String get searchSortRelevanceHint;
   String get searchSortRecent;
   String get searchSortRecentHint;
+
+  // ── 사용 허용(폰은 보기와 거두기) · 누구의 일 — 문구는 데스크톱 `use.*`·`agentTurns.by*`·`toolAllow.*` 와 같다 ──
+  String get useHeading;
+  String get useListFailed;
+  String get useListFailedHint;
+  String get useKeep;
+  String get useClose;
+  String get useOwnerOnlyHead;
+  String useOwnerOnlyHow(String owner, String who, String agent);
+  String get useStage1;
+  String get useStage2;
+  String get useStage3;
+  String get useNone;
+  String get useKindPerson;
+  String get useKindGroup;
+  String get useSubjectChannelMembers;
+  String get useSubjectAnyone;
+  String get useSubjectSomeone;
+  String get useSubjectSomeGroup;
+  String get usePlaceAll;
+  String get usePlaceHidden;
+  String usePlaceOnlyIn(String place);
+  String useUntil(String day);
+  String get useNoExpiry;
+  String useBelowGroup(String group);
+  String useItemSecret(String name);
+  String useItemApi(String name);
+  String get useItemMemory;
+  String useItemMcp(String name);
+  String get useItemNone;
+  String get useItemWideNone;
+  String get useOnlyMe;
+  String useOnlyOwner(String owner);
+  String get useOnlyMeHint;
+  String get useFailOff;
+  String useRevokeTitle(String who);
+  String useRevokeTitleExpired(String who);
+  String useRevokeChangedTitle(String who);
+  String useRevokeRefusedTitle(String who);
+  String get useRevokeChangedHead;
+  String useRevokeUnknownAdmin(String owner);
+  String get useRevokeRevives;
+  String get useRevokeHigh;
+  String get useRevokeDo;
+  String useRevokeDoOne(String who);
+  String useRevokeDoRemains(String stage);
+  String useRevokeDoRevive(String stage);
+  String useRevokeDoRise(String stage);
+  String get useRevokeBlind;
+  String get useRevokeRecheck;
+  String get useRevokeAgain;
+  String useRevokeFailed(String who);
+  String useRevokeBusy(String who);
+  String get useRevokeUnsure;
+  String useStageShort(String n);
+  String useLockFirst(String what);
+  String useLockFirstGroup(String what);
+  String useGrowStage(String stage);
+  String useGrowStageItems(String stage, String items);
+  String useGrowItems(String items);
+  String useGrowItemsPaused(String items);
+  String get useGrowExpiryNone;
+  String get useGrowExpiryLater;
+  String useRevokeHead(String what);
+  String useRevokeHeadNow(String what);
+  String useRevokeRemains(String stage);
+  String useRevokeRemainsWider(String stage);
+  String get useRevokeUnknownHead;
+  String get useRevokeUnknownOwner;
+  String useRevokeOpenedNow(String place);
+  String get useRevokeAskAgain;
+  String useRevokeBackTo(String stage);
+  String get useRevokeRefusedOwner;
+  String useRevokeDoItems(String kind);
+  String get useRevokeDoExpiryNone;
+  String get useRevokeDoExpiryLater;
+  String useRevokeDoMoreItems(String kind);
+  String get useRevokeDoMoreExpiry;
+  String get useItemKindSecret;
+  String get useItemKindApi;
+  String get useItemKindMemory;
+  String get useItemKindMcp;
+  String get useItemKindMixed;
+  String get useChangeStage;
+  String get useChangeItems;
+  String get useChangeExpiry;
+  String get useChangeSame;
+  String get useChangeUp;
+  String get useChangeDown;
+  String get useChangeItemsUp;
+  String get useChangeItemsDown;
+  String get useChangeItemsOff;
+  String get useChangeExpiryUp;
+  String get useChangeExpiryNew;
+  String get useChangeExpiryDown;
+  String get useChangeNone;
+  String useChangeCount(String n);
+  String useChangeEnded(String day);
+  String useChangePaused(String item);
+  String get useChangeNothing;
+  String get useWhyNone;
+  String get useWhyPerson;
+  String useWhyGroup(String group);
+  String useWhyGroupAgain(String group);
+  String get useWhyChannelMembers;
+  String get useWhyAnyone;
+  String useDoneRevoked(String who);
+  String useDoneStopping(String who, String n);
+  String useDoneLost(String who, String n, String device);
+  String agentTurnsByName(String name);
+  String agentTurnsByTwo(String a, String b);
+  String agentTurnsByMeAnd(String name);
+  String agentTurnsByMany(String name, String n);
+  String agentTurnsByMeAndMany(String n);
+  String get agentTurnsBySomeone;
+  String get agentTurnsByUnknown;
+  String get toolAllowHeading;
+  String get toolAllowForMine;
+  String toolAllowForOther(String name);
+  String get toolAllowForUnknown;
+  String get toolAllowForHidden;
+  String get toolAllowRevokeHiddenTitle;
+  String toolAllowRevokeTitle(String rule);
+  String toolAllowRevokeDetail(String handle);
+  String get toolAllowUnknownChannel;
+  String useTitle(String agent);
+  String useOpenAria(String agent);
+  String get useNoteMine;
+  String useNoteOwner(String owner);
+  String get useDesktopOnly;
+  String get useEditDesktop;
+  String useItemCount(String n);
+  String get useItemCountNone;
+  String useDaysLeft(String n);
+  String get useEnded;
+  String useEndedOn(String day);
+  String useEndedThen(String stage);
+  String useEndedThenGroup(String stage);
+  String get useRevokeThis;
+  String get useLabelItems;
+  String get useLabelWhere;
+  String get useLabelUntil;
+  String get useLabelBy;
+  String get useLabelFor;
+  String get useLockedGrows;
+  String get useLowerDesktop;
+  String get useStopsSoon;
+  String get useRevoking;
+  String get useGone;
+  String get useRecheckFailed;
+  String toolAllowPhoneTitle(String agent);
+  String toolAllowPhoneBy(String name, String day);
+  String get toolAllowLoadFailed;
+  String get toolAllowEmpty;
+  String get toolAllowRevokeFailed;
+  String get toolAllowRevokeUnsure;
+  String get toolAllowRevoked;
+  String useDay(int month, int day);
 }
 
 /// **영어와 같아도 되는 키.** 고유명사처럼 번역이 존재하지 않는 것들이다.
@@ -2409,6 +2567,10 @@ abstract class Strings {
 /// 무조건 빨개지고, 그 시험을 끄면 진짜로 번역이 빠진 키도 함께 통과한다. 예외를
 /// **값으로** 적어 두는 것이 시험을 끄는 것보다 낫다 — 늘어나면 눈에 보인다.
 const Set<String> i18nAllowSameAsEnglish = {
+  // 항목 이름표 「API …」·「MCP …」 — 약어라 두 언어가 같다(데스크톱 `use.item.*`).
+  'useItemApi',
+  'useItemMcp',
+  'useItemKindMcp',
   // 결과물 줄 앞 표지 「PR」 — 약어라 두 언어가 같다(s132 E designer 3, 데스크톱 `thread.results.label.merge`).
   'resultsLabelPr',
   // 띠 칩 「🎨 N」·「PR N」 — 그림 글자·약어와 수뿐이라 두 언어가 같다(데스크톱 `speech.band.chip.*`).
@@ -3659,6 +3821,162 @@ Map<String, String> stringsToMap(Strings s) => {
       'ownerAskDeniedApi': s.ownerAskDeniedApi('w', 't'),
       'ownerAskExpired': s.ownerAskExpired,
       'ownerAskRanOut': s.ownerAskRanOut,
+      'useHeading': s.useHeading,
+      'useListFailed': s.useListFailed,
+      'useListFailedHint': s.useListFailedHint,
+      'useKeep': s.useKeep,
+      'useClose': s.useClose,
+      'useOwnerOnlyHead': s.useOwnerOnlyHead,
+      'useOwnerOnlyHow': s.useOwnerOnlyHow('owner', 'who', 'agent'),
+      'useStage1': s.useStage1,
+      'useStage2': s.useStage2,
+      'useStage3': s.useStage3,
+      'useNone': s.useNone,
+      'useKindPerson': s.useKindPerson,
+      'useKindGroup': s.useKindGroup,
+      'useSubjectChannelMembers': s.useSubjectChannelMembers,
+      'useSubjectAnyone': s.useSubjectAnyone,
+      'useSubjectSomeone': s.useSubjectSomeone,
+      'useSubjectSomeGroup': s.useSubjectSomeGroup,
+      'usePlaceAll': s.usePlaceAll,
+      'usePlaceHidden': s.usePlaceHidden,
+      'usePlaceOnlyIn': s.usePlaceOnlyIn('place'),
+      'useUntil': s.useUntil('day'),
+      'useNoExpiry': s.useNoExpiry,
+      'useBelowGroup': s.useBelowGroup('group'),
+      'useItemSecret': s.useItemSecret('name'),
+      'useItemApi': s.useItemApi('name'),
+      'useItemMemory': s.useItemMemory,
+      'useItemMcp': s.useItemMcp('name'),
+      'useItemNone': s.useItemNone,
+      'useItemWideNone': s.useItemWideNone,
+      'useOnlyMe': s.useOnlyMe,
+      'useOnlyOwner': s.useOnlyOwner('owner'),
+      'useOnlyMeHint': s.useOnlyMeHint,
+      'useFailOff': s.useFailOff,
+      'useRevokeTitle': s.useRevokeTitle('who'),
+      'useRevokeTitleExpired': s.useRevokeTitleExpired('who'),
+      'useRevokeChangedTitle': s.useRevokeChangedTitle('who'),
+      'useRevokeRefusedTitle': s.useRevokeRefusedTitle('who'),
+      'useRevokeChangedHead': s.useRevokeChangedHead,
+      'useRevokeUnknownAdmin': s.useRevokeUnknownAdmin('owner'),
+      'useRevokeRevives': s.useRevokeRevives,
+      'useRevokeHigh': s.useRevokeHigh,
+      'useRevokeDo': s.useRevokeDo,
+      'useRevokeDoOne': s.useRevokeDoOne('who'),
+      'useRevokeDoRemains': s.useRevokeDoRemains('stage'),
+      'useRevokeDoRevive': s.useRevokeDoRevive('stage'),
+      'useRevokeDoRise': s.useRevokeDoRise('stage'),
+      'useRevokeBlind': s.useRevokeBlind,
+      'useRevokeRecheck': s.useRevokeRecheck,
+      'useRevokeAgain': s.useRevokeAgain,
+      'useRevokeFailed': s.useRevokeFailed('who'),
+      'useRevokeBusy': s.useRevokeBusy('who'),
+      'useRevokeUnsure': s.useRevokeUnsure,
+      'useStageShort': s.useStageShort('n'),
+      'useLockFirst': s.useLockFirst('what'),
+      'useLockFirstGroup': s.useLockFirstGroup('what'),
+      'useGrowStage': s.useGrowStage('stage'),
+      'useGrowStageItems': s.useGrowStageItems('stage', 'items'),
+      'useGrowItems': s.useGrowItems('items'),
+      'useGrowItemsPaused': s.useGrowItemsPaused('items'),
+      'useGrowExpiryNone': s.useGrowExpiryNone,
+      'useGrowExpiryLater': s.useGrowExpiryLater,
+      'useRevokeHead': s.useRevokeHead('what'),
+      'useRevokeHeadNow': s.useRevokeHeadNow('what'),
+      'useRevokeRemains': s.useRevokeRemains('stage'),
+      'useRevokeRemainsWider': s.useRevokeRemainsWider('stage'),
+      'useRevokeUnknownHead': s.useRevokeUnknownHead,
+      'useRevokeUnknownOwner': s.useRevokeUnknownOwner,
+      'useRevokeOpenedNow': s.useRevokeOpenedNow('place'),
+      'useRevokeAskAgain': s.useRevokeAskAgain,
+      'useRevokeBackTo': s.useRevokeBackTo('stage'),
+      'useRevokeRefusedOwner': s.useRevokeRefusedOwner,
+      'useRevokeDoItems': s.useRevokeDoItems('kind'),
+      'useRevokeDoExpiryNone': s.useRevokeDoExpiryNone,
+      'useRevokeDoExpiryLater': s.useRevokeDoExpiryLater,
+      'useRevokeDoMoreItems': s.useRevokeDoMoreItems('kind'),
+      'useRevokeDoMoreExpiry': s.useRevokeDoMoreExpiry,
+      'useItemKindSecret': s.useItemKindSecret,
+      'useItemKindApi': s.useItemKindApi,
+      'useItemKindMemory': s.useItemKindMemory,
+      'useItemKindMcp': s.useItemKindMcp,
+      'useItemKindMixed': s.useItemKindMixed,
+      'useChangeStage': s.useChangeStage,
+      'useChangeItems': s.useChangeItems,
+      'useChangeExpiry': s.useChangeExpiry,
+      'useChangeSame': s.useChangeSame,
+      'useChangeUp': s.useChangeUp,
+      'useChangeDown': s.useChangeDown,
+      'useChangeItemsUp': s.useChangeItemsUp,
+      'useChangeItemsDown': s.useChangeItemsDown,
+      'useChangeItemsOff': s.useChangeItemsOff,
+      'useChangeExpiryUp': s.useChangeExpiryUp,
+      'useChangeExpiryNew': s.useChangeExpiryNew,
+      'useChangeExpiryDown': s.useChangeExpiryDown,
+      'useChangeNone': s.useChangeNone,
+      'useChangeCount': s.useChangeCount('n'),
+      'useChangeEnded': s.useChangeEnded('day'),
+      'useChangePaused': s.useChangePaused('item'),
+      'useChangeNothing': s.useChangeNothing,
+      'useWhyNone': s.useWhyNone,
+      'useWhyPerson': s.useWhyPerson,
+      'useWhyGroup': s.useWhyGroup('group'),
+      'useWhyGroupAgain': s.useWhyGroupAgain('group'),
+      'useWhyChannelMembers': s.useWhyChannelMembers,
+      'useWhyAnyone': s.useWhyAnyone,
+      'useDoneRevoked': s.useDoneRevoked('who'),
+      'useDoneStopping': s.useDoneStopping('who', 'n'),
+      'useDoneLost': s.useDoneLost('who', 'n', 'device'),
+      'agentTurnsByName': s.agentTurnsByName('name'),
+      'agentTurnsByTwo': s.agentTurnsByTwo('a', 'b'),
+      'agentTurnsByMeAnd': s.agentTurnsByMeAnd('name'),
+      'agentTurnsByMany': s.agentTurnsByMany('name', 'n'),
+      'agentTurnsByMeAndMany': s.agentTurnsByMeAndMany('n'),
+      'agentTurnsBySomeone': s.agentTurnsBySomeone,
+      'agentTurnsByUnknown': s.agentTurnsByUnknown,
+      'toolAllowHeading': s.toolAllowHeading,
+      'toolAllowForMine': s.toolAllowForMine,
+      'toolAllowForOther': s.toolAllowForOther('name'),
+      'toolAllowForUnknown': s.toolAllowForUnknown,
+      'toolAllowForHidden': s.toolAllowForHidden,
+      'toolAllowRevokeHiddenTitle': s.toolAllowRevokeHiddenTitle,
+      'toolAllowRevokeTitle': s.toolAllowRevokeTitle('rule'),
+      'toolAllowRevokeDetail': s.toolAllowRevokeDetail('handle'),
+      'toolAllowUnknownChannel': s.toolAllowUnknownChannel,
+      'useTitle': s.useTitle('agent'),
+      'useOpenAria': s.useOpenAria('agent'),
+      'useNoteMine': s.useNoteMine,
+      'useNoteOwner': s.useNoteOwner('owner'),
+      'useDesktopOnly': s.useDesktopOnly,
+      'useEditDesktop': s.useEditDesktop,
+      'useItemCount': s.useItemCount('n'),
+      'useItemCountNone': s.useItemCountNone,
+      'useDaysLeft': s.useDaysLeft('n'),
+      'useEnded': s.useEnded,
+      'useEndedOn': s.useEndedOn('day'),
+      'useEndedThen': s.useEndedThen('stage'),
+      'useEndedThenGroup': s.useEndedThenGroup('stage'),
+      'useRevokeThis': s.useRevokeThis,
+      'useLabelItems': s.useLabelItems,
+      'useLabelWhere': s.useLabelWhere,
+      'useLabelUntil': s.useLabelUntil,
+      'useLabelBy': s.useLabelBy,
+      'useLabelFor': s.useLabelFor,
+      'useLockedGrows': s.useLockedGrows,
+      'useLowerDesktop': s.useLowerDesktop,
+      'useStopsSoon': s.useStopsSoon,
+      'useRevoking': s.useRevoking,
+      'useGone': s.useGone,
+      'useRecheckFailed': s.useRecheckFailed,
+      'toolAllowPhoneTitle': s.toolAllowPhoneTitle('agent'),
+      'toolAllowPhoneBy': s.toolAllowPhoneBy('name', 'day'),
+      'toolAllowLoadFailed': s.toolAllowLoadFailed,
+      'toolAllowEmpty': s.toolAllowEmpty,
+      'toolAllowRevokeFailed': s.toolAllowRevokeFailed,
+      'toolAllowRevokeUnsure': s.toolAllowRevokeUnsure,
+      'toolAllowRevoked': s.toolAllowRevoked,
+      'useDay': s.useDay(1, 20),
       'settingAskTitle': s.settingAskTitle('a'),
       'settingAskTitleDelete': s.settingAskTitleDelete('a', 'n'),
       'settingAskCaption': s.settingAskCaption('o'),

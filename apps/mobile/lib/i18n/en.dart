@@ -3287,6 +3287,475 @@ class StringsEn implements Strings {
   String get ownerAskRanOut => 'The 1-hour approval ran out · never used · the agent has to ask again';
 
   @override
+  String get useHeading => 'Who can use it';
+
+  @override
+  String get useListFailed => 'Couldn’t load who can use it';
+
+  @override
+  String get useListFailedHint => 'This doesn’t mean nobody is allowed.';
+
+  @override
+  String get useKeep => 'Leave as is';
+
+  @override
+  String get useClose => 'Close';
+
+  @override
+  String get useOwnerOnlyHead => 'Only the owner can remove this';
+
+  @override
+  String useOwnerOnlyHow(String owner, String who, String agent) => 'To change it, ask the owner @$owner. If it is urgent, stop the work of $who or pause $agent.';
+
+  @override
+  String get useStage1 => 'Level 1 Look';
+
+  @override
+  String get useStage2 => 'Level 2 Work';
+
+  @override
+  String get useStage3 => 'Level 3 Trust';
+
+  @override
+  String get useNone => '✗ Not allowed';
+
+  @override
+  String get useKindPerson => 'Person';
+
+  @override
+  String get useKindGroup => 'Group';
+
+  @override
+  String get useSubjectChannelMembers => 'Members of the channel it is called in';
+
+  @override
+  String get useSubjectAnyone => 'Anyone';
+
+  @override
+  String get useSubjectSomeone => 'Unknown person';
+
+  @override
+  String get useSubjectSomeGroup => 'Unknown group';
+
+  @override
+  String get usePlaceAll => 'All channels';
+
+  @override
+  String get usePlaceHidden => 'A channel you can’t see';
+
+  @override
+  String usePlaceOnlyIn(String place) => 'Only in $place';
+
+  @override
+  String useUntil(String day) => 'Until $day';
+
+  @override
+  String get useNoExpiry => 'No end date';
+
+  @override
+  String useBelowGroup(String group) => 'Kept below group $group';
+
+  @override
+  String useItemSecret(String name) => 'Secret $name';
+
+  @override
+  String useItemApi(String name) => 'API $name';
+
+  @override
+  String get useItemMemory => 'Read memory';
+
+  @override
+  String useItemMcp(String name) => 'MCP $name';
+
+  @override
+  String get useItemNone => 'Nothing turned on';
+
+  @override
+  String get useItemWideNone => 'Nothing can be turned on';
+
+  @override
+  String get useOnlyMe => 'Only you can use it';
+
+  @override
+  String useOnlyOwner(String owner) => 'Only the owner @$owner can use it';
+
+  @override
+  String get useOnlyMeHint => 'When someone else calls it, it doesn’t start and says so in that thread.';
+
+  @override
+  String get useFailOff => 'This server doesn’t support this yet. Nothing changed.';
+
+  @override
+  String useRevokeTitle(String who) => 'Remove access for $who?';
+
+  @override
+  String useRevokeTitleExpired(String who) => 'Remove the ended access for $who?';
+
+  @override
+  String useRevokeChangedTitle(String who) => 'Access for $who is not removed yet';
+
+  @override
+  String useRevokeRefusedTitle(String who) => 'Access for $who was not removed';
+
+  @override
+  String get useRevokeChangedHead => 'More would remain than before';
+
+  @override
+  String useRevokeUnknownAdmin(String owner) => 'You can remove it once this is checked. Only the owner @$owner can remove it without checking.';
+
+  @override
+  String get useRevokeRevives => 'Removing it lets them use the agent again';
+
+  @override
+  String get useRevokeHigh => 'Level 3 can use almost everything on your computer.';
+
+  @override
+  String get useRevokeDo => 'Remove';
+
+  @override
+  String useRevokeDoOne(String who) => 'Remove the row for $who';
+
+  @override
+  String useRevokeDoRemains(String stage) => 'Remove it even though $stage remains';
+
+  @override
+  String useRevokeDoRevive(String stage) => 'Remove it and restore $stage';
+
+  @override
+  String useRevokeDoRise(String stage) => 'Remove it and raise to $stage';
+
+  @override
+  String get useRevokeBlind => 'Remove without checking';
+
+  @override
+  String get useRevokeRecheck => 'Check again';
+
+  @override
+  String get useRevokeAgain => 'Try removing again';
+
+  @override
+  String useRevokeFailed(String who) => 'Not removed yet. $who can still use it.';
+
+  @override
+  String useRevokeBusy(String who) => 'Not removed yet. $who can still use it. The server is handling another change.';
+
+  @override
+  String get useRevokeUnsure => 'It’s unclear whether it was removed. Check again.';
+
+  @override
+  String useStageShort(String n) => 'level $n';
+
+  @override
+  String useLockFirst(String what) => 'If removed, $what';
+
+  @override
+  String useLockFirstGroup(String what) => 'If removed, for some members $what';
+
+  @override
+  String useGrowStage(String stage) => 'it rises to $stage';
+
+  @override
+  String useGrowStageItems(String stage, String items) => 'it rises to $stage and $items turns on';
+
+  @override
+  String useGrowItems(String items) => '$items turns on';
+
+  @override
+  String useGrowItemsPaused(String items) => '$items turns on (once it is resumed)';
+
+  @override
+  String get useGrowExpiryNone => 'the end date goes away';
+
+  @override
+  String get useGrowExpiryLater => 'the end date moves later';
+
+  @override
+  String useRevokeHead(String what) => 'If removed, $what';
+
+  @override
+  String useRevokeHeadNow(String what) => 'If removed now, $what';
+
+  @override
+  String useRevokeRemains(String stage) => 'Still $stage after removing it';
+
+  @override
+  String useRevokeRemainsWider(String stage) => 'Still $stage, with more items and a later end date';
+
+  @override
+  String get useRevokeUnknownHead => 'Couldn’t check what remains after removing it';
+
+  @override
+  String get useRevokeUnknownOwner => 'The level, items, or end date may end up higher than now.';
+
+  @override
+  String useRevokeOpenedNow(String place) => '$place · when opened → now';
+
+  @override
+  String get useRevokeAskAgain => 'You are asked again even though the level is the same.';
+
+  @override
+  String useRevokeBackTo(String stage) => 'Removing it brings back $stage.';
+
+  @override
+  String get useRevokeRefusedOwner => 'Only the owner can remove a row like this.';
+
+  @override
+  String useRevokeDoItems(String kind) => 'Remove and turn on $kind';
+
+  @override
+  String get useRevokeDoExpiryNone => 'Remove and drop the end date';
+
+  @override
+  String get useRevokeDoExpiryLater => 'Remove and move the end date later';
+
+  @override
+  String useRevokeDoMoreItems(String kind) => 'Remove even though more $kind turns on';
+
+  @override
+  String get useRevokeDoMoreExpiry => 'Remove even with a later end date';
+
+  @override
+  String get useItemKindSecret => 'secrets';
+
+  @override
+  String get useItemKindApi => 'APIs';
+
+  @override
+  String get useItemKindMemory => 'memory';
+
+  @override
+  String get useItemKindMcp => 'MCP';
+
+  @override
+  String get useItemKindMixed => 'items';
+
+  @override
+  String get useChangeStage => 'Level';
+
+  @override
+  String get useChangeItems => 'Items';
+
+  @override
+  String get useChangeExpiry => 'Until';
+
+  @override
+  String get useChangeSame => 'Same';
+
+  @override
+  String get useChangeUp => 'Higher';
+
+  @override
+  String get useChangeDown => 'Lower';
+
+  @override
+  String get useChangeItemsUp => 'Turned on';
+
+  @override
+  String get useChangeItemsDown => 'Some off';
+
+  @override
+  String get useChangeItemsOff => 'All off';
+
+  @override
+  String get useChangeExpiryUp => 'Later';
+
+  @override
+  String get useChangeExpiryNew => 'New';
+
+  @override
+  String get useChangeExpiryDown => 'Sooner';
+
+  @override
+  String get useChangeNone => 'none';
+
+  @override
+  String useChangeCount(String n) => '$n on';
+
+  @override
+  String useChangeEnded(String day) => 'ended $day';
+
+  @override
+  String useChangePaused(String item) => '$item (paused now)';
+
+  @override
+  String get useChangeNothing => 'Nothing changes';
+
+  @override
+  String get useWhyNone => 'Not covered by another row';
+
+  @override
+  String get useWhyPerson => 'Another row names them';
+
+  @override
+  String useWhyGroup(String group) => 'Because they are in group $group';
+
+  @override
+  String useWhyGroupAgain(String group) => 'The access of group $group applies again';
+
+  @override
+  String get useWhyChannelMembers => 'Because they are a member of that channel';
+
+  @override
+  String get useWhyAnyone => 'Because anyone can use it';
+
+  @override
+  String useDoneRevoked(String who) => 'Removed access for $who.';
+
+  @override
+  String useDoneStopping(String who, String n) => 'Removed access for $who. Stopping running work ($n), done within 4 minutes.';
+
+  @override
+  String useDoneLost(String who, String n, String device) => 'Removed access for $who. It’s unclear whether running work stopped ($n). Not connected: $device. No new work will start.';
+
+  @override
+  String agentTurnsByName(String name) => '$name asked for this';
+
+  @override
+  String agentTurnsByTwo(String a, String b) => '$a and $b asked for this';
+
+  @override
+  String agentTurnsByMeAnd(String name) => 'You and $name asked for this';
+
+  @override
+  String agentTurnsByMany(String name, String n) => '$name and $n more asked for this';
+
+  @override
+  String agentTurnsByMeAndMany(String n) => 'You and $n more asked for this';
+
+  @override
+  String get agentTurnsBySomeone => 'Someone unnamed';
+
+  @override
+  String get agentTurnsByUnknown => 'Not known who asked';
+
+  @override
+  String get toolAllowHeading => 'Commands allowed ahead of time';
+
+  @override
+  String get toolAllowForMine => '■ Only for work you asked for';
+
+  @override
+  String toolAllowForOther(String name) => 'Only for work $name asked for';
+
+  @override
+  String get toolAllowForUnknown => '? Unknown whose work · ✗ applies to no work';
+
+  @override
+  String get toolAllowForHidden => 'A command in a channel you can’t see';
+
+  @override
+  String get toolAllowRevokeHiddenTitle => 'Remove the command approval in a channel you can’t see?';
+
+  @override
+  String toolAllowRevokeTitle(String rule) => 'Revoke the allowed command $rule?';
+
+  @override
+  String toolAllowRevokeDetail(String handle) => 'From its next turn, @$handle will raise a permission card again before running this command.';
+
+  @override
+  String get toolAllowUnknownChannel => '(unknown channel)';
+
+  @override
+  String useTitle(String agent) => '$agent · Who can use it';
+
+  @override
+  String useOpenAria(String agent) => 'Who can use $agent';
+
+  @override
+  String get useNoteMine => 'You are the owner and can always use it.';
+
+  @override
+  String useNoteOwner(String owner) => 'The owner @$owner can always use it.';
+
+  @override
+  String get useDesktopOnly => 'Allowing and editing are done on the desktop.';
+
+  @override
+  String get useEditDesktop => 'Editing is done on the desktop.';
+
+  @override
+  String useItemCount(String n) => '$n on';
+
+  @override
+  String get useItemCountNone => 'Nothing turned on';
+
+  @override
+  String useDaysLeft(String n) => 'days left: $n';
+
+  @override
+  String get useEnded => 'Ended';
+
+  @override
+  String useEndedOn(String day) => 'Ended $day';
+
+  @override
+  String useEndedThen(String stage) => 'if removed, $stage';
+
+  @override
+  String useEndedThenGroup(String stage) => 'if removed, $stage from a group';
+
+  @override
+  String get useRevokeThis => 'Remove access';
+
+  @override
+  String get useLabelItems => 'Items';
+
+  @override
+  String get useLabelWhere => 'Where';
+
+  @override
+  String get useLabelUntil => 'Until';
+
+  @override
+  String get useLabelBy => 'Allowed by';
+
+  @override
+  String get useLabelFor => 'For whose work';
+
+  @override
+  String get useLockedGrows => 'Removing it would allow more';
+
+  @override
+  String get useLowerDesktop => 'To keep it low, edit it on the desktop to level 1 with nothing turned on.';
+
+  @override
+  String get useStopsSoon => 'Running work stops within 4 minutes. Posted answers and edited files stay.';
+
+  @override
+  String get useRevoking => 'Removing…';
+
+  @override
+  String get useGone => 'This row was already removed.';
+
+  @override
+  String get useRecheckFailed => 'Couldn’t check again.';
+
+  @override
+  String toolAllowPhoneTitle(String agent) => '$agent · Commands allowed ahead of time';
+
+  @override
+  String toolAllowPhoneBy(String name, String day) => 'Allowed by $name · $day';
+
+  @override
+  String get toolAllowLoadFailed => 'Couldn’t load the commands allowed ahead of time';
+
+  @override
+  String get toolAllowEmpty => 'No commands are allowed ahead of time';
+
+  @override
+  String get toolAllowRevokeFailed => 'Couldn’t remove it. The approval is still there.';
+
+  @override
+  String get toolAllowRevokeUnsure => 'It’s unclear whether it was removed. Check the list again.';
+
+  @override
+  String get toolAllowRevoked => 'Removed the command approval.';
+
+  @override
+  String useDay(int month, int day) =>
+      '${const ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][month - 1]} $day';
+
+  @override
   String settingAskTitle(String agent) => '$agent wants to change Harkroom settings';
 
   @override
