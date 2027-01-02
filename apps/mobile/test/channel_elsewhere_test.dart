@@ -229,6 +229,6 @@ void main() {
     }
     // 사람이 멈춘 스레드도 「멈춤」 대신 남은 일을 말한다.
     final stopped = mark('done', 'stopped').withElsewhere(ElsewhereState.waiting)!;
-    expect(threadStatusSentence(stopped, stringsFor('en'), (_) => null), 'Waiting · Waiting on work in another thread');
+    expect(threadStatusSentence(stopped, stringsFor('en'), (_) => null), 'Waiting · Waiting on delegated work');
   });
 }
