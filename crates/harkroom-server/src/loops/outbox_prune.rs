@@ -24,8 +24,9 @@ pub const OUTBOX_PRUNE_PRIVILEGES: &[(&str, &str)] = &[("event_outbox", "DELETE"
 
 /// TS `pruneEventOutbox` — 지운 수.
 pub async fn prune(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    // 잃으면(DB 비정상 종료) 다음 회차가 다시 지운다.
     Ok(sqlx::query(OUTBOX_PRUNE_SQL)
-        .execute(pool)
+        .execute(crate::lossy::pool_or(pool))
         .await?
         .rows_affected())
 }
