@@ -54,7 +54,7 @@ export function appWindowLabel(key: string): string {
   return `win-${key}`;
 }
 
-export type WindowInside = 'terminal' | 'side-panel' | 'open-thread';
+export type WindowInside = 'terminal' | 'side-panel';
 
 /** 열린 창 하나. `win` 은 포털이 그릴 문서를 쥔 같은 출처 `Window` 다. */
 export interface AppWindowEntry {
@@ -75,7 +75,7 @@ export interface AppWindowEntry {
   /** 미리보기 창이 그릴 첨부(판 하나). `target.kind === 'artifact'` 일 때만 있다. */
   attachment?: AttachmentRow;
   /**
-   * 이 창 안에만 있고 복원되지 않는 것(터미널·미리보기·채널 창에서 연 스레드). 창이 그려지면 스스로 적는다 —
+   * 이 창 안에만 있고 복원되지 않는 것(터미널·미리보기). 창이 그려지면 스스로 적는다 —
    * 없으면 아직 모르는 것이다(`lib/idleUpdate.ts` 가 기다린다).
    */
   inside?: readonly WindowInside[];
