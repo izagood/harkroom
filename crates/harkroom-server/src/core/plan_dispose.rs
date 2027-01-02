@@ -95,13 +95,13 @@ pub struct Facts {
 }
 
 /// 문서의 ISO 시각 칸 → epoch 초. 없거나 읽을 수 없으면 `None`.
-fn epoch(v: &Value) -> Option<i64> {
+pub(super) fn epoch(v: &Value) -> Option<i64> {
     v.as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|t| t.timestamp())
 }
 
-fn filled(v: &Value) -> bool {
+pub(super) fn filled(v: &Value) -> bool {
     v.as_str().is_some_and(|s| !s.trim().is_empty())
 }
 

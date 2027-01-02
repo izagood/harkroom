@@ -9,9 +9,13 @@
 //! - PR 은 이어진 위임 가운데 **브랜치까지 맞는** 가장 새 위임 하나의 것이다([`owner_sql!`]). 같은 커밋이 다른 브랜치에도 올라가 있으면 어느 쪽의
 //!   PR 인지 몰라 새 자리를 열지 않는다. 이은 줄들의 브랜치가 서로 다른데 지금 head 가 push 기록에 없을 때도 같다.
 //! - 담당의 자리는 위임마다 하나다. 앞 위임이 끝난 뒤 같은 스레드에서 같은 담당에게 다시 넘긴 일은 그 시계를 잇는다([`agent_place`]).
+//! - 못 했다고 끝난 일은 이어받은 기록이 있으면 놓는다([`FAILED_SQL`]): 같은 담당의 다음 위임·보고, 같은 계획 단계를 다시 넘김, 그 위임을 낳은
+//!   맡긴 쪽의 일이 실패 뒤에 끝남(보고나 끝 선언). 보통 글·다른 일의 보고·글로만 적은 「내가 이어서 한다」는 근거가 아니다.
+//! - 위임이 걸린 계획 단계를 넘긴 뒤에 보류했거나(다시 볼 때까지) 끝냈으면 그 담당은 멈춘 것이 아니다([`aside`]).
 //! - 사람 앞 카드가 열려 있으면 기다림이고 새 자리를 열지 않는다. 이미 열린 자리의 시계는 그대로 간다.
 //! - 목적 루프가 스스로 건 예약(`meta.wake.loop`)과 한도 대기(`quotaWait`)는 기다릴 근거로 보지 않는다 — 둘 다 담당이 멈춘 것이다.
 //! - 배포와 앱 릴리스는 보지 않는다. 실패는 로그 한 줄(오류 종류만)로 삼킨다.
+use super::plan_dispose::{epoch, filled, review_due_at};
 use super::pr_watch_status::{Status, mergeable};
 use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -43,6 +47,8 @@ pub const PRIVILEGES: &[(&str, &str)] = &[
     ("secret_turn_lease.expires_at", "SELECT"),
     ("merge_denial", "SELECT"),
     ("review_verdict", "SELECT"),
+    ("work", "SELECT"),
+    ("thread_plan", "SELECT"),
 ];
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -207,13 +213,27 @@ const ITEMS_SQL: &str = concat!(
       order by d.id, d.who"
 );
 
-/// 못 했다고 끝난 의무(`$1` 위임, `$2` 담당 — 나란한 배열) 가운데 뒤이은 위임도 보고도 없는 것.
+/// 못 했다고 끝난 의무(`$1` 위임, `$2` 담당 — 나란한 배열) 가운데 아무도 이어받지 않은 것. 이어받았다고 보는 기록:
+/// 같은 담당의 뒤이은 위임·보고 · 실패한 뒤 누구에게든 같은 계획 단계로 다시 넘긴 위임 · 이 위임을 낳은 맡긴 쪽의 일(하위 작업의 부모)이
+/// 실패한 뒤 `done` 으로 닫힘. 그 일은 맡긴 쪽이 보고하거나 끝을 선언했고 아래에 안 끝난 일이 없을 때만 닫힌다([`super::turn_end_judge`]).
 const FAILED_SQL: &str = "select d.id::text, i.delegate_account_id::text from unnest($1::uuid[], $2::uuid[]) as x(id, who) \
        join team_delegation d on d.id = x.id join team_delegation_item i on i.delegation_id = d.id and i.delegate_account_id = x.who \
       where not exists (select 1 from team_delegation n join team_delegation_item ni on ni.delegation_id = n.id \
                where n.thread_root_id = d.thread_root_id and ni.delegate_account_id = i.delegate_account_id and n.created_at > d.created_at) \
         and not exists (select 1 from message m where m.thread_root_id = d.thread_root_id and m.author_id = i.delegate_account_id \
-               and m.deleted_at is null and m.meta->>'kind' = 'report' and m.created_at > i.closed_at)";
+               and m.deleted_at is null and m.meta->>'kind' = 'report' and m.created_at > i.closed_at) \
+        and not exists (select 1 from team_delegation n where n.thread_root_id = d.thread_root_id \
+               and n.plan_step_id = d.plan_step_id and n.created_at > i.closed_at) \
+        and not exists (select 1 from work w join work p on p.id = w.parent_id \
+               where w.delegation_id = d.id and w.assignee_account_id = i.delegate_account_id \
+                 and p.assignee_account_id = d.lead_account_id and p.state = 'done' and p.closed_at > i.closed_at)";
+
+/// `$1` 위임들이 걸린 계획 단계와, 그 위임에서 마지막으로 바뀐 때(넘긴 때, 못 했다고 끝났으면 그때 — epoch 초).
+const STEPS_SQL: &str = "select d.id::text, extract(epoch from greatest(d.created_at, (select max(i.closed_at) from team_delegation_item i \
+            where i.delegation_id = d.id and i.outcome in ('failed', 'timeout'))))::int8, s.step::text \
+       from team_delegation d join thread_plan p on p.root_id = d.thread_root_id \
+       cross join lateral (select e as step from jsonb_array_elements(p.doc->'steps') e where e->>'id' = d.plan_step_id limit 1) s \
+      where d.id = any($1::uuid[]) and d.plan_step_id is not null";
 
 /// `$1` 스레드들에 선 `$2` 위임 가운데 사람 앞 카드가 열려 있는 것. 글은 스레드마다 한 번만 읽는다 — `lateral` 안의 `distinct` 는 계획이
 /// 글 표를 통째로 읽는 조인으로 바뀌지 않게 한다.
@@ -427,6 +447,8 @@ struct Item {
     booked: bool,
     child: bool,
     card: bool,
+    /// 걸린 계획 단계를 보류했거나 끝냈다.
+    aside: bool,
 }
 
 impl Item {
@@ -449,7 +471,7 @@ struct Pr {
 
 /// 담당이 멈췄는가 — 할 일이 남았는데 도는 턴도 기다릴 것도 없다.
 fn stopped(i: &Item, prs: &[Pr]) -> Option<&'static str> {
-    if !(i.open || i.failed) || i.moving() || i.card || i.child || i.booked {
+    if !(i.open || i.failed) || i.moving() || i.card || i.child || i.booked || i.aside {
         return None;
     }
     if i.quota {
@@ -491,6 +513,9 @@ fn decide(items: &[Item], prs: &[Pr], block: Option<&str>) -> (&'static str, Str
     }
     if any(|i| i.booked) {
         return to("waiting", "booked");
+    }
+    if any(|i| i.aside) {
+        return to("waiting", "held");
     }
     to("waiting", if prs.is_empty() { "other" } else { "merge" })
 }
@@ -584,11 +609,43 @@ pub async fn items(tx: &mut PgConnection) -> sqlx::Result<Vec<ItemRow>> {
         .collect())
 }
 
+/// 계획 단계 `step` 을 `since`(넘긴 때나 실패한 때) 뒤에 보류했거나 끝냈나(순수). 보류는 다시 볼 때가 지나면 근거가 아니다. 그 앞에 적힌
+/// 보류·끝은 이번 위임을 두고 한 말이 아니라 세지 않는다.
+fn set_aside(step: &serde_json::Value, since: i64, now: i64) -> bool {
+    let after = |v: &serde_json::Value| epoch(v).is_some_and(|t| t >= since);
+    if step["state"] == "done" {
+        return after(&step["result"]["at"]);
+    }
+    filled(&step["hold"]) && after(&step["heldAt"]) && review_due_at(step).is_some_and(|t| now < t)
+}
+
+/// `ids` 가운데 걸린 계획 단계를 보류했거나 끝낸 위임.
+async fn aside(tx: &mut PgConnection, ids: &[&str]) -> sqlx::Result<HashSet<String>> {
+    let now: i64 = sqlx::query_scalar("select extract(epoch from now())::int8")
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut out = HashSet::new();
+    for part in ids.chunks(BATCH) {
+        let rows: Vec<(String, i64, String)> = sqlx::query_as(STEPS_SQL)
+            .bind(part)
+            .fetch_all(&mut *tx)
+            .await?;
+        out.extend(rows.into_iter().filter_map(|(d, since, step)| {
+            let step = serde_json::from_str(&step).ok()?;
+            set_aside(&step, since, now).then_some(d)
+        }));
+    }
+    Ok(out)
+}
+
 async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
     let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
     let mut tx = pool.begin_with(LOAD_BEGIN).await?;
     let rows = items(&mut tx).await?;
+    let ids: BTreeSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let aside = aside(&mut tx, &ids.into_iter().collect::<Vec<_>>()).await?;
     for (d, who, open, failed, live, fresh, quota, booked, child, card) in rows {
+        let aside = aside.contains(&d);
         jobs.entry(d).or_default().items.push(Item {
             who,
             open,
@@ -599,6 +656,7 @@ async fn load(pool: &PgPool) -> sqlx::Result<BTreeMap<String, Job>> {
             booked,
             child,
             card,
+            aside,
         });
     }
     let rows: Vec<(String, String, i32, String, bool, bool, bool)> =
@@ -827,6 +885,7 @@ mod tests {
             |i: &mut Item| i.booked = true,
             |i: &mut Item| i.child = true,
             |i: &mut Item| i.card = true,
+            |i: &mut Item| i.aside = true,
             |i: &mut Item| i.open = false,
         ] {
             let mut i = item();
@@ -843,6 +902,32 @@ mod tests {
             ..Item::default()
         };
         assert_eq!(stopped(&failed, &[]), Some("failed"));
+    }
+
+    #[test]
+    fn a_step_is_set_aside_only_by_what_came_after_the_handoff() {
+        let (since, now) = (1_798_800_000, 1_798_810_000);
+        let iso = |t: i64| super::super::msg_post::iso_ms(t * 1000);
+        let held = |at: i64, due: i64| serde_json::json!({ "id": "s1", "state": "active", "hold": "h", "heldAt": iso(at), "reviewAt": iso(due) });
+        assert!(set_aside(&held(since + 1, now + 1), since, now));
+        assert!(
+            !set_aside(&held(since + 1, now), since, now),
+            "다시 볼 때가 지남"
+        );
+        assert!(
+            !set_aside(&held(since - 1, now + 1), since, now),
+            "넘기기 전의 보류"
+        );
+        let done = |at: i64| serde_json::json!({ "state": "done", "result": { "kind": "done", "at": iso(at) } });
+        assert!(set_aside(&done(since + 1), since, now));
+        assert!(!set_aside(&done(since - 1), since, now));
+        for s in [
+            serde_json::json!({ "state": "done" }),
+            serde_json::json!({ "state": "active" }),
+            serde_json::json!({ "state": "blocked", "blockedReason": "r", "heldAt": iso(since + 1) }),
+        ] {
+            assert!(!set_aside(&s, since, now), "{s}");
+        }
     }
 
     #[test]

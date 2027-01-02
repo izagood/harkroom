@@ -1015,9 +1015,9 @@ class StringsKo implements Strings {
   @override
   String get elsewhereLess => '접기';
   @override
-  String get elsewhereStuck => '다른 스레드의 일이 막힘';
+  String get elsewhereStuck => '맡긴 일이 막힘';
   @override
-  String get elsewhereWaiting => '다른 스레드의 일을 기다리는 중';
+  String get elsewhereWaiting => '맡긴 일을 기다리는 중';
   @override
   String get elsewhereWaitAgent => '맡은 일이 남음, 지금은 쉬는 중';
   @override
