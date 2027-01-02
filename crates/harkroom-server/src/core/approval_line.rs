@@ -173,10 +173,10 @@ fn cluster_unread(line: &str) -> bool {
     is_cluster(&words) && cluster_command(&words).is_none()
 }
 
-/// 줄 속의 kubectl·helm 명령들. 이은 줄과 다 읽지 못한 줄도 거칠게 나눠 본다 — 카드의 문구에만 쓴다.
-fn cluster_pieces(command: &str) -> impl Iterator<Item = Vec<&str>> {
+/// 줄 속의 명령들. 이은 줄과 다 읽지 못한 줄도 거칠게 나눠 본다 — 카드의 문구에만 쓴다.
+fn pieces(command: &str) -> impl Iterator<Item = Vec<&str>> {
     command
-        .split([';', '&', '|', '(', ')', '<', '>'])
+        .split([';', '&', '|', '(', ')', '<', '>', '`'])
         .map(|piece| {
             let mut rest = piece.trim_ascii_start();
             // 앞에 붙은 `이름=값` 은 건너뛴다.
@@ -188,11 +188,134 @@ fn cluster_pieces(command: &str) -> impl Iterator<Item = Vec<&str>> {
             }
             words_of(rest)
         })
-        .filter(|words| is_cluster(words))
 }
 
-/// 이 줄의 kubectl·helm 이 읽는 파일·차트 가운데 승인이 내용에 묶지 못한 것이 있는가. `measured` 는 해시를 맞춘 경로다.
+fn cluster_pieces(command: &str) -> impl Iterator<Item = Vec<&str>> {
+    pieces(command).filter(|words| is_cluster(words))
+}
+
+/// 뒤의 낱말을 명령으로 실행하는 프로그램과 셸 예약어.
+const RUNS_NEXT: &[&str] = &[
+    "env",
+    "sudo",
+    "doas",
+    "xargs",
+    "exec",
+    "command",
+    "builtin",
+    "nohup",
+    "time",
+    "timeout",
+    "gtimeout",
+    "nice",
+    "setsid",
+    "stdbuf",
+    "caffeinate",
+    "arch",
+    "uv",
+    "uvx",
+    "poetry",
+    "pipenv",
+    "bundle",
+    "npx",
+    "bunx",
+    "!",
+    "{",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "while",
+    "until",
+    "do",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"];
+/// 스크립트 파일을 실행하는 프로그램과, 코드를 줄에서 바로 받는 짧은 옵션.
+const SCRIPT_RUNNERS: &[(&str, &str)] = &[
+    ("python", "c"),
+    ("pypy", "c"),
+    ("node", "ep"),
+    ("bun", "ep"),
+    ("deno", ""),
+    ("tsx", "ep"),
+    ("ts-node", "ep"),
+    ("ruby", "e"),
+    ("perl", "eE"),
+    ("php", "r"),
+    ("lua", "e"),
+    ("osascript", "e"),
+    ("rscript", "e"),
+    ("pwsh", "c"),
+];
+const SCRIPT_ENDS: &[&str] = &[
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua",
+];
+/// 이 폴더의 프로그램은 작업 중에 바뀌는 파일로 보지 않는다.
+const SYSTEM_DIRS: &[&str] = &["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/"];
+
+/// 이 명령이 파일에 적힌 코드를 실행하는가(`bash x.sh`, `python x.py`, `./x.sh`). 글자만 본다 — 애매하면 실행한다고 본다.
+fn runs_script(words: &[&str]) -> bool {
+    let plain = |w: &str| w.trim_matches(['"', '\'']).to_owned();
+    let Some((head, rest)) = words.split_first() else {
+        return false;
+    };
+    let head = plain(head);
+    let name = head.rsplit('/').next().unwrap_or("").to_lowercase();
+    if head.contains('/') && !head.contains('=') && !SYSTEM_DIRS.iter().any(|d| head.starts_with(d))
+        || SCRIPT_ENDS.iter().any(|e| name.ends_with(e))
+    {
+        return true;
+    }
+    if matches!(name.as_str(), "." | "source") {
+        return !rest.is_empty();
+    }
+    if RUNS_NEXT.contains(&name.as_str()) {
+        return (0..rest.len()).any(|i| runs_script(&rest[i..]));
+    }
+    // `python3.12` 도 `python` 이다.
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let shell = SHELLS.contains(&bare);
+    let Some(inline) = SCRIPT_RUNNERS
+        .iter()
+        .find_map(|(n, i)| (*n == bare).then_some(*i))
+        .or(shell.then_some("c"))
+    else {
+        return false;
+    };
+    let mut at = 0;
+    while let Some(w) = rest.get(at).filter(|w| w.starts_with('-')) {
+        at += 1;
+        if matches!(*w, "--version" | "--help" | "-V" | "-h") {
+            return false;
+        }
+        if matches!(w.split('=').next(), Some("--eval" | "--print")) {
+            return false;
+        }
+        if w.starts_with("--") {
+            continue;
+        }
+        for (i, c) in w.char_indices().skip(1) {
+            if inline.contains(c) {
+                // 셸이 받은 줄은 그 안의 명령을 본다.
+                return shell && runs_script(&rest[at..]);
+            }
+            // 값을 받는 옵션 — 붙은 글자나 다음 낱말이 그 값이다.
+            if "oOWXIMr".contains(c) {
+                at += usize::from(i + 1 == w.len());
+                break;
+            }
+        }
+    }
+    true
+}
+
+/// 이 줄이 읽는 파일 가운데 승인이 내용에 묶지 못한 것이 있는가 — kubectl·helm 이 읽는 파일·차트와, 줄이 실행하는 스크립트. `measured` 는
+/// 해시를 맞춘 경로다. 스크립트는 재지 않으므로 있으면 늘 참이다.
 pub fn files_unchecked(command: &str, measured: &[&str]) -> bool {
+    pieces(command).any(|words| runs_script(&words)) || cluster_files_unchecked(command, measured)
+}
+
+fn cluster_files_unchecked(command: &str, measured: &[&str]) -> bool {
     cluster_pieces(command).any(|words| {
         let follows = follows(&words);
         // `--from-file=이름=/경로` 는 마지막 `=` 뒤가 경로다.
@@ -695,6 +818,72 @@ mod tests {
             o.body_warning(),
             Some(format!("⚠ {SOME_FILES_UNCHECKED_KO}"))
         );
+    }
+
+    #[test]
+    fn 스크립트를_실행하는_줄은_파일_내용을_확인하지_않았다고_말한다() {
+        for c in [
+            "bash x.sh",
+            "bash -eu x.sh a",
+            "bash -euo pipefail x.sh",
+            "sh < x.sh",
+            "cat x.sh | bash",
+            "source x",
+            ". ./x",
+            "./x.sh",
+            "scripts/run a",
+            "/w/x",
+            "x.sh a",
+            "python x.py",
+            "python3.12 -W ignore x.py",
+            "python3 -m pytest",
+            "node x.js",
+            "node -r ./a x.js",
+            "perl -MData::Dumper x.pl",
+            "ruby x",
+            "/usr/bin/python3 x.py",
+            "cd /w && bash x.sh",
+            "make a; ./x.sh > out",
+            "A=1 B=2 ./x.sh",
+            "env A=1 bash x.sh",
+            "sudo -u a ./x.sh",
+            "timeout 5 python x.py",
+            "uv run x.py",
+            "bash -c './x.sh a'",
+            "bash -lc 'make a && python x.py'",
+            "echo $(python x.py)",
+            "if ./x.sh; then make a; fi",
+        ] {
+            assert!(files_unchecked(c, &[]), "{c}");
+            assert_eq!(
+                offer(c, false, false, &[]).body_warning(),
+                Some(format!("⚠ {FILES_UNCHECKED_KO}")),
+                "{c}"
+            );
+        }
+        for c in [
+            "make test",
+            "cargo test -p x",
+            "git log -- src/a.py",
+            "cat ./x.sh",
+            "ls scripts/",
+            "rm /w/x.py",
+            "python3 --version",
+            "python -c pass",
+            "python3 -Bc pass",
+            "node -e 1",
+            "node --eval=1",
+            "perl -ne print a",
+            "bash -c 'make a'",
+            "bash -lc make",
+            "/bin/ls /w",
+            "/usr/bin/git status",
+            "env",
+            "env A=1 make a",
+            "docker exec web ls",
+        ] {
+            assert!(!files_unchecked(c, &[]), "{c}");
+        }
     }
 
     #[test]
