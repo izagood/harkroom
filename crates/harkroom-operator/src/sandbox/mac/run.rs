@@ -339,6 +339,16 @@ fn open_fds() -> io::Result<Vec<i32>> {
 }
 
 impl Running {
+    /// 맥에서는 이름의 규칙이 하위 저장소까지 막으므로 늘 다 묶은 것이다.
+    pub fn partial(&self) -> bool {
+        false
+    }
+
+    /// 지켜보는 쪽이 끝내기로 한 까닭.
+    pub fn over(&self) -> Option<&BoxError> {
+        self.shared.why.get()
+    }
+
     /// 상자를 끝내게 한다. 기다리지 않는다.
     pub fn kill(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);

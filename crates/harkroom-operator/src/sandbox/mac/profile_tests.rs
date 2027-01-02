@@ -233,11 +233,17 @@ fn the_network_and_outside_sockets_are_closed() {
     let port = tcp.local_addr().unwrap().port();
     let outside = r.home.join("s");
     let _unix = std::os::unix::net::UnixListener::bind(&outside).unwrap();
+    r.outside(&format!("exec 3<>/dev/tcp/127.0.0.1/{port}"));
     r.fails(&format!("exec 3<>/dev/tcp/127.0.0.1/{port}"));
     r.fails(&format!("nc -z -w 2 127.0.0.1 {port}"));
     r.fails("nc -zu -w 2 192.0.2.1 53 && echo sent");
     r.fails("nc -l 127.0.0.1 0 & sleep 0.3; kill %1");
-    r.fails(&format!("nc -zU '{}'", outside.display()));
+    let connect = format!(
+        "perl -MIO::Socket::UNIX -e 'exit !IO::Socket::UNIX->new(Peer => shift)' '{}'",
+        outside.display()
+    );
+    r.outside(&connect);
+    r.fails(&connect);
     // 상자 안의 것끼리는 된다.
     r.works("cd \"$TMPDIR\" && (nc -lU s > got & echo hi | nc -w 1 -U s || (sleep 0.5; echo hi | nc -w 1 -U s); wait; grep -q hi got)");
 }
@@ -250,11 +256,17 @@ fn nothing_about_other_processes_is_visible() {
         format!("kill -0 {me}"),
         format!("kill -9 {me}"),
         "/bin/ps -p 1".into(),
-        "sysctl kern.proc.all".into(),
+        "pgrep -a -x launchd".into(),
+        "sysctl -n kern.boottime".into(),
+        // 이름 하나만 열려도 드러난다.
+        "uptime | grep ' up '".into(),
         "sudo -n true".into(),
     ] {
         r.fails(&c);
     }
+    r.outside(&format!(
+        "kill -0 {me} && pgrep -a -x launchd && sysctl -n kern.boottime && uptime | grep ' up '"
+    ));
     r.works("sleep 5 & kill $!");
 }
 

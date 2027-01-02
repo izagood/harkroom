@@ -204,3 +204,22 @@ fn ending_one_box_does_not_touch_a_box_that_is_starting() {
         assert!(codes.iter().all(|c| matches!(c, Ok(0))), "{codes:?}");
     });
 }
+
+#[test]
+fn cleaning_leaves_a_box_that_is_being_made() {
+    let h = home();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = clean_leftovers(&h.plan.under);
+                }
+            });
+        }
+        let made: Vec<_> = (0..300).map(|_| Seat::new(&h.plan.under)).collect();
+        done.store(true, Ordering::Relaxed);
+        assert!(made.iter().flatten().all(|s| s.scratch.exists()));
+        assert!(made.iter().all(Result::is_ok));
+    });
+}

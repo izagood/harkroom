@@ -24,7 +24,7 @@ const PREFIX: &str = "b.";
 const FRESH: Duration = Duration::from_secs(60);
 
 pub struct Seat {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     pub scratch: PathBuf,
     /// 비어 있으면 상자를 다 끝내지 못한 것이다. 폴더를 두어 다음에 치운다.
     mark: Option<Mark>,
@@ -40,8 +40,10 @@ impl Seat {
         let dir = under.join(format!("{PREFIX}{no}"));
         DirBuilder::new().mode(0o700).create(&dir)?;
         let made = || {
-            let lock = File::create_new(dir.join("lock"))?;
+            // 잠근 뒤에 제 이름을 준다. 치우는 쪽은 잠기지 않은 `lock` 을 주인이 죽은 것으로 본다.
+            let lock = File::create_new(dir.join("new"))?;
             lock.lock()?;
+            std::fs::rename(dir.join("new"), dir.join("lock"))?;
             let scratch = dir.join("s");
             std::fs::create_dir(&scratch)?;
             std::fs::create_dir(scratch.join("home"))?;
