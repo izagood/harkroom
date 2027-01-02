@@ -160,6 +160,7 @@ fn file_tools_stay_in_the_working_folder() {
         );
     }
     assert_eq!(d.ask("read_file", json!({})), Err(PATH_REASON));
+    std::fs::remove_file(d.0.join("ws/link")).unwrap();
     assert_eq!(d.ask("grep", json!({ "pattern": "../x|/etc" })), Ok(()));
     for g in ["/etc/*", "../*", "{a,/etc/*}", "~/*"] {
         assert_eq!(
@@ -316,4 +317,55 @@ fn files_handed_to_a_subagent_come_from_the_working_folder() {
     assert_eq!(ask(json!(["a.txt"])), Ok(()));
     assert_eq!(ask(json!([])), Ok(()));
     assert_eq!(ask(json!(["a.txt", d.at("out/b.txt")])), Err(PATH_REASON));
+}
+
+/// 찾기는 링크를 따라간다 — 찾을 폴더에서 밖으로 가는 링크에 닿으면 막고, 없는 좁은 폴더는 연다.
+#[test]
+fn searches_never_follow_a_link_out_of_the_working_folder() {
+    let d = Dir::new("links");
+    let ws = d.0.join("ws");
+    let both = |v: Value| {
+        let mut list = v.clone();
+        if let Some(p) = list.as_object_mut().unwrap().remove("path") {
+            list["target_directory"] = p;
+        }
+        let (a, b) = (d.ask("grep", v), d.ask("list_dir", list));
+        assert_eq!(a, b);
+        a
+    };
+    // 폴더 링크: 경로가 없거나 작업 폴더면 막는다.
+    for v in [
+        json!({}),
+        json!({ "path": null }),
+        json!({ "path": "." }),
+        json!({ "path": d.at("ws") }),
+    ] {
+        assert_eq!(both(v), Err(LINK_REASON));
+    }
+    assert_eq!(
+        d.ask("grep", json!({ "glob": "link/**" })),
+        Err(LINK_REASON)
+    );
+    assert_eq!(
+        d.ask("list_dir", json!({ "pattern": "link/*" })),
+        Err(LINK_REASON)
+    );
+    assert_eq!(both(json!({ "path": "src" })), Ok(()));
+    assert_eq!(both(json!({ "path": "a.txt" })), Ok(()));
+    // 안쪽 링크 너머의 폴더에 밖으로 가는 링크가 있다.
+    std::fs::create_dir_all(ws.join("lib/deep")).unwrap();
+    symlink(ws.join("lib"), ws.join("src/to-lib")).unwrap();
+    assert_eq!(both(json!({ "path": "src" })), Ok(()));
+    symlink(d.0.join("out/b.txt"), ws.join("lib/deep/file")).unwrap();
+    assert_eq!(both(json!({ "path": "src" })), Err(LINK_REASON));
+    assert_eq!(both(json!({ "path": "lib" })), Err(LINK_REASON));
+    // 밖으로 가는 것이 없으면 전체 찾기가 열린다. 서로 도는 링크와 끊긴 링크는 괜찮다.
+    std::fs::remove_file(ws.join("link")).unwrap();
+    std::fs::remove_file(ws.join("lib/deep/file")).unwrap();
+    symlink(&ws, ws.join("lib/up")).unwrap();
+    assert_eq!(both(json!({})), Ok(()));
+    assert_eq!(
+        links_stay_inside(vec![ws.clone()], &ws, 2),
+        Err(TOO_BIG_REASON)
+    );
 }

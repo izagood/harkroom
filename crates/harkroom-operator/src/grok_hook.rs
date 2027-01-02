@@ -22,7 +22,14 @@ pub const GROK_HOOK_SPEC_ENV: &str = "HARKROOM_GROK_HOOK";
 
 pub const PATH_REASON: &str = "harkroom: this agent's file tools only work inside this turn's working folder, by a plain path without \"..\" or \"~\". Use a path inside the working folder.";
 pub const PROTECTED_REASON: &str = "harkroom: this file changes how later turns or git behave (agent instructions, tool settings or .git), so this agent may not write it.";
+pub const LINK_REASON: &str = "harkroom: this folder holds a link that leads outside this turn's working folder, and searches follow links. Search a narrower folder that has no such link.";
+pub const TOO_BIG_REASON: &str =
+    "harkroom: this folder is too large to check before searching. Search a narrower folder.";
 pub const SHELL_FIELD_REASON: &str = "harkroom: tools run only in this turn's working folder. Run it again without a different working directory or extra options.";
+
+/// 찾기 전에 훑는 상한. 넘으면 막는다 — hook 의 시한(15초) 안에 답해야 한다.
+const WALK_MAX: usize = 300_000;
+const WALK_TIME: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// 셸 도구에서 받아들이는 칸. 그 밖의 칸은 실행 자리나 방식을 바꿀 수 있어 막는다.
 const SHELL_FIELDS: [&str; 6] = [
@@ -121,11 +128,11 @@ pub fn decide(raw: &str, spec: &GrokHookSpec) -> Result<(), &'static str> {
         "spawn_subagent" => check_paths(args, None, Access::Read, spec),
         "list_dir" => {
             plain_pattern(args, "pattern")?;
-            check_paths(args, None, Access::Read, spec)
+            search(args, spec)
         }
         "grep" => {
             plain_pattern(args, "glob")?;
-            check_paths(args, None, Access::Read, spec)
+            search(args, spec)
         }
         "ListMcpResources" | "FetchMcpResource" => {
             let server = args.get("server").and_then(Value::as_str);
@@ -196,17 +203,80 @@ fn check_paths(
     if must.is_some_and(|k| !args.get(k).is_some_and(Value::is_string)) {
         return Err(PATH_REASON);
     }
-    for (k, v) in args {
-        let low = k.to_lowercase();
-        let pathy = ["path", "file", "dir", "folder", "notebook", "root", "cwd"]
-            .iter()
-            .any(|w| low.contains(w));
-        if !pathy || v.is_null() || v.is_boolean() || v.is_number() {
+    for p in path_values(args) {
+        check_path(p.as_str().ok_or(PATH_REASON)?, access, spec)?;
+    }
+    Ok(())
+}
+
+fn path_values(args: &Map<String, Value>) -> impl Iterator<Item = &Value> {
+    args.iter()
+        .filter(|(k, v)| {
+            let low = k.to_lowercase();
+            ["path", "file", "dir", "folder", "notebook", "root", "cwd"]
+                .iter()
+                .any(|w| low.contains(w))
+                && !(v.is_null() || v.is_boolean() || v.is_number())
+        })
+        .flat_map(|(_, v)| {
+            v.as_array()
+                .map_or(std::slice::from_ref(v), Vec::as_slice)
+                .iter()
+        })
+}
+
+/// 찾기·목록은 폴더 아래의 링크를 따라간다(2.0.31 실측). 찾을 폴더에서 닿는 링크가 모두 작업 폴더 안에 머무는지 본다.
+fn search(args: &Map<String, Value>, spec: &GrokHookSpec) -> Result<(), &'static str> {
+    check_paths(args, None, Access::Read, spec)?;
+    let mut roots = path_values(args)
+        .map(|p| real_path(p.as_str()?, &spec.workspace))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(PATH_REASON)?;
+    if roots.is_empty() {
+        roots.push(spec.workspace.clone());
+    }
+    links_stay_inside(roots, &spec.workspace, WALK_MAX)
+}
+
+fn links_stay_inside(
+    mut todo: Vec<PathBuf>,
+    workspace: &Path,
+    max: usize,
+) -> Result<(), &'static str> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let until = std::time::Instant::now() + WALK_TIME;
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    while let Some(dir) = todo.pop() {
+        // 안쪽 링크끼리 돌고 도는 것을 끊는다. 여기 오는 경로는 모두 링크를 푼 것이다.
+        if !seen.insert(dir.clone()) {
             continue;
         }
-        let one = std::slice::from_ref(v);
-        for p in v.as_array().map_or(one, Vec::as_slice) {
-            check_path(p.as_str().ok_or(PATH_REASON)?, access, spec)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            // 파일이거나 그 사이 사라졌다 — 그 아래에 링크가 없다.
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
+            Err(_) => return Err(PATH_REASON),
+        };
+        for e in entries {
+            count += 1;
+            if count > max || std::time::Instant::now() > until {
+                return Err(TOO_BIG_REASON);
+            }
+            let e = e.map_err(|_| PATH_REASON)?;
+            let kind = e.file_type().map_err(|_| PATH_REASON)?;
+            if kind.is_dir() {
+                todo.push(e.path());
+            } else if kind.is_symlink() {
+                match std::fs::canonicalize(e.path()) {
+                    // 링크 너머의 폴더에 또 밖으로 가는 링크가 있을 수 있다.
+                    Ok(to) if to.starts_with(workspace) => todo.push(to),
+                    Ok(_) => return Err(LINK_REASON),
+                    // 끊긴 링크로는 읽을 것이 없다.
+                    Err(e) if e.kind() == NotFound => {}
+                    Err(_) => return Err(LINK_REASON),
+                }
+            }
         }
     }
     Ok(())
