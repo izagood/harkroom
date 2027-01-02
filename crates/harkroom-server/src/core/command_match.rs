@@ -12,9 +12,10 @@
 //! - 감사는 grant 쓰기와 **같은 tx** 다. 승인을 쓴 임대(`leaseId`)도 적는다(넘겨받은 승인은 승인 줄의 임대와 다르다). TS 는 커밋 뒤 따로 쓰고 실패를 삼키지만, 여기서는 감사가 실패하면 grant 도 쓰지 않는다
 //!   (`internal`) — 덜 여는 쪽이다.
 //! - 명령 판정 스위치([`super::switches::JUDGE`])가 `on` 이면 **찾기 → 판정 → 쓰기**다: 맞는 승인을 모두 읽고([`finding`]), 새 판정
-//!   ([`super::judge`])이 연 승인 하나만 쓴다([`only`]). 판정이 닫으면 아무것도 쓰지 않는다. 쓰는 문장은 찾을 때의 조건을 다시 다 본다.
+//!   ([`super::judge`])이 연 승인 하나만 쓴다([`only`]). 판정이 닫으면 아무것도 쓰지 않는다. 쓰는 문장은 찾을 때의 조건을 다시 다 본다. 청한 위치가 적힌 승인은 그 위치에서만 본다([`asked_here`]).
 //! - 오퍼레이터를 거친 에이전트만(사람·에이전트 PAT 는 403). 403·400 은 DB 를 읽기 전에 낸다. `cache-control: no-store` 는
 //!   200(`lease_invalid` 포함)에만 붙는다 — TS 가 zod 뒤에 헤더를 단다.
+use super::grant_place::{self, Place};
 use super::grant_reads::{ok_no_store, through_operator};
 use super::judge::{Act, Approval, Covers, Facts, Files, Lease, Term, Verdict, judge};
 use super::judge_shadow::{Hit, Seen};
@@ -94,6 +95,20 @@ pub(crate) fn term_of((_, single_use, held): &Found) -> Term {
         (_, true) => Term::Turn,
         _ => Term::Hour,
     }
+}
+
+/// 찾은 승인에서 다른 위치에서 청한 것을 뺀다. 위치 칸을 아직 확인하지 못했으면 그대로다.
+pub(crate) async fn asked_here(
+    read: &PgPool,
+    mut found: Vec<Found>,
+    place: Option<&Place>,
+) -> sqlx::Result<Vec<Found>> {
+    if grant_place::ready() {
+        let ids: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+        let away = grant_place::asked_elsewhere(read, &ids, place).await?;
+        found.retain(|f| !away.contains(&f.0));
+    }
+    Ok(found)
 }
 
 /// 찾은 승인들로 이 명령을 판정한다. 파일 지문은 찾는 문장이 이미 맞췄다. 기기의 OS 는 본문에 아직 없다.
@@ -362,6 +377,7 @@ async fn match_grant(
     channel: Option<&str>,
     thread: Option<&str>,
     b: &MatchBody,
+    place: Option<&Place>,
     now: &str,
 ) -> sqlx::Result<(Value, Seen)> {
     let ExactCommandVerdict::Ok { command, files, .. } = validate_exact_command(&b.command) else {
@@ -393,7 +409,8 @@ async fn match_grant(
     };
     // 쓴 승인(id, 한 번만)과, 기록에 남길 찾은 승인의 종류.
     let (hit, term, took): (Option<(String, bool)>, Option<Term>, _) = if judged {
-        let mut found = ask.find(&mut tx, turn).await?;
+        let found = ask.find(&mut tx, turn).await?;
+        let mut found = asked_here(&st.read, found, place).await?;
         let took = started.elapsed();
         let lease = Lease {
             agent,
@@ -453,7 +470,13 @@ async fn match_grant(
     ))
 }
 
-async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx::Result<Value> {
+async fn run(
+    st: &MatchState,
+    me: &Account,
+    auth: &Auth,
+    b: &MatchBody,
+    place: Option<&Place>,
+) -> sqlx::Result<Value> {
     let operator = auth
         .operator
         .as_ref()
@@ -473,7 +496,7 @@ async fn run(st: &MatchState, me: &Account, auth: &Auth, b: &MatchBody) -> sqlx:
     };
     // 채널·스레드가 빈 임대는 TS 처럼 null 을 그대로 묶는다 — 같음 비교가 어떤 줄에도 맞지 않아 `{ allow: false }` 다.
     let (channel, thread) = (channel.as_deref(), thread.as_deref());
-    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, &now).await?;
+    let (answer, seen) = match_grant(st, &me.id, channel, thread, b, place, &now).await?;
     super::judge_shadow::note(&me.id, channel, thread, seen);
     Ok(answer)
 }
@@ -495,7 +518,8 @@ pub async fn match_route(
     let Some(b) = parse_body(parsed.as_ref()) else {
         return json_err(StatusCode::BAD_REQUEST, "bad_request", BAD);
     };
-    match run(&st, &me, &auth, &b).await {
+    let place = grant_place::from_headers(true, &parts.headers);
+    match run(&st, &me, &auth, &b, place.as_ref()).await {
         Ok(v) => ok_no_store(&v),
         Err(e) => internal(e),
     }
