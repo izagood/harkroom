@@ -49,7 +49,6 @@ export function useThreadSide({ rootId, progress, paneWidth, terminals, latestPr
 }): ThreadSideState {
   const docked = paneWidth === null || paneWidth >= SIDE_DOCK_MIN;
   const [chosen, setChosen] = useState(() => paneStorage.loadSideWidth());
-  // 참조가 바뀌면 `PaneResizer` 가 끌기를 끝낸 것으로 본다 — 고정해 둔다.
   const setWidth = useCallback((next: number) => { setChosen(next); paneStorage.saveSideWidth(next); }, []);
   // 저장한 폭이 지금 자리보다 넓으면 서는 폭은 줄어든다. 끌기의 원점도 이 값이어야 선이 손을 바로 따라온다.
   const width = paneWidth === null ? chosen : Math.min(chosen, Math.max(MIN_SIDE_WIDTH, paneWidth - MIN_THREAD_WIDTH));
