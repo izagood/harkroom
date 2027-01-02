@@ -256,7 +256,7 @@ pub(super) fn notice(code: i32, refused: &Refusals, mut clues: Clues, net: bool)
         "이 명령은 샌드박스 안에서 돌았고, 아래가 실패한 까닭일 수 있습니다."
     };
     let text = format!(
-        "harkroom: {first}\n- {}\n- 같은 명령을 그대로 되풀이하지 말고 나머지 일을 계속하세요. 꼭 필요한데 길이 없으면 무엇이 왜 필요한지 스레드에 \
+        "harkroom: {first}\n- {}\n- 같은 명령을 그대로 되풀이하거나 막힌 곳을 다른 방법으로 돌아가지 말고, 나머지 일을 계속하세요. 꼭 필요한데 길이 없으면 무엇이 왜 필요한지 스레드에 \
          적으세요.\n",
         lines.join("\n- ")
     );
@@ -381,6 +381,7 @@ mod tests {
         ]);
         let t = text(0, &r, clues(&[]), true).unwrap();
         assert!(t.contains("종료 코드 0"), "{t}");
+        assert!(t.contains("돌아가지 말고"), "{t}");
         assert!(t.contains("- a.example.com:443, b.example.com:80: "), "{t}");
         assert!(t.contains("- 10.0.0.1:80: ") && t.contains("(closed_host)"));
         assert_eq!(t.matches("(not_opened)").count(), 1, "{t}");

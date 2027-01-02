@@ -80,3 +80,23 @@ fn the_runner_hears_of_the_second_command_blocked_for_the_same_reason() {
     h.input.shutdown(std::net::Shutdown::Both).unwrap();
     assert_eq!(h.done.join().unwrap(), Ok(()));
 }
+
+#[test]
+fn names_are_moved_before_the_shell_is_told() {
+    use std::io::{BufRead, Write};
+    let Some(r) = room() else { return };
+    let h = help_with(&r, "echo x > agents.md; echo x > CLAUDE.md", None);
+    let mut s = std::os::unix::net::UnixStream::connect(&h.socket).unwrap();
+    writeln!(s, "{}", serde_json::json!({ "ticket": GOOD })).unwrap();
+    // 마지막 `err` 가 안내다. 그 앞의 `err` 는 명령이 도는 동안 온다.
+    let mut there = Vec::new();
+    for line in std::io::BufReader::new(&s).lines() {
+        if line.unwrap().contains("\"err\"") {
+            there.push(r.ws.join("agents.md").exists());
+        }
+    }
+    assert!(there.len() >= 2, "{there:?}");
+    assert_eq!(there.last(), Some(&false));
+    h.input.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(h.done.join().unwrap(), Ok(()));
+}

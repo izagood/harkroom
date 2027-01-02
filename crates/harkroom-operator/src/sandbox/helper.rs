@@ -40,6 +40,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// 한 턴에서 한꺼번에 도는 상자.
 const BOXES_MAX: usize = 8;
 const REQUEST_MAX: u64 = 256;
+/// 안내를 셸 쪽이 받기를 기다리는 시간.
+const NOTICE_WAIT: Duration = Duration::from_secs(2);
 /// 상자 하나가 도는 시간의 상한.
 const RUN_MAX: Duration = Duration::from_secs(2 * 3600);
 /// 끝낼 때 상자들의 정리를 기다리는 시간. 러너는 이보다 오래 기다린다(`box_helper.rs` 의 `STOP_WAIT`).
@@ -346,13 +348,13 @@ impl Helper {
         let code = r.wait()?;
         let clues = clues.into_inner().unwrap_or_else(|p| p.into_inner());
         let net = refused.is_some();
-        if let Some(n) = notice::notice(code, &refused.unwrap_or_default(), clues, net) {
-            // 셸 쪽이 받지 않아도 러너는 안다.
+        let notice = notice::notice(code, &refused.unwrap_or_default(), clues, net);
+        // 셸 쪽에 적는 것은 맨 뒤다 — 받지 않는 셸이 나머지를 늦추지 못한다.
+        if let Some(n) = &notice {
             let twice = lock(&self.blocked).add(&n.whys);
             for why in twice {
                 let _ = say(&mut *lock(&self.talk.runner), &json!({ "blocked": why }));
             }
-            let _ = say(&mut *lock(&to), &json!({ "err": STANDARD.encode(n.text) }));
         }
         // 못 옮겨도 다음 상자와 러너의 폴더 검사가 다시 본다.
         if let Ok(moved) =
@@ -361,7 +363,20 @@ impl Helper {
         {
             let _ = say(&mut *lock(&self.talk.runner), &json!({ "moved": moved }));
         }
+        if let Some(n) = notice {
+            tell(s, &n.text);
+        }
         Ok(code)
+    }
+}
+
+/// 셸 쪽에 안내를 적는다. [`NOTICE_WAIT`] 동안 받지 않으면 연결을 끊는다 — 반만 적힌 줄 뒤에 끝을 적지 않는다.
+fn tell(mut s: &UnixStream, text: &str) {
+    let sent = s
+        .set_write_timeout(Some(NOTICE_WAIT))
+        .and_then(|()| say(&mut s, &json!({ "err": STANDARD.encode(text) })));
+    if sent.is_err() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -404,6 +419,21 @@ fn pump(from: Option<impl Read>, key: &'static str, to: &Mutex<&UnixStream>, clu
         lock(clues).look(key, &buf[..n]);
         let _ = say(&mut *lock(to), &json!({ key: STANDARD.encode(&buf[..n]) }));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_shell_that_does_not_read_cannot_hold_the_notice() {
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    mine.set_nonblocking(true).unwrap();
+    while (&mine).write(&[b' '; 4096]).is_ok() {}
+    mine.set_nonblocking(false).unwrap();
+    let began = Instant::now();
+    tell(&mine, "x");
+    assert!(began.elapsed() < NOTICE_WAIT * 3);
+    // 끊겼다.
+    let mut rest = Vec::new();
+    (&theirs).read_to_end(&mut rest).unwrap();
 }
 
 /// `box-helper` 의 본체.
