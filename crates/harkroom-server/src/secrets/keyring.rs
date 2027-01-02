@@ -126,9 +126,27 @@ impl LoginAad<'_> {
     }
 }
 
+/// 외부 실행 에이전트의 웹훅 값 — 봇·용도·판까지 묶는다(다른 봇 줄이나 다른 칸으로 옮기면 열리지 않는다).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExternalAad<'a> {
+    pub purpose: &'static str,
+    pub agent_id: &'a str,
+    pub version: i32,
+}
+
+impl ExternalAad<'_> {
+    fn text(&self) -> String {
+        format!(
+            "harkroom-external-agent-v1|{}|{}|{}",
+            self.purpose, self.agent_id, self.version
+        )
+    }
+}
+
 /// 봉투 머리 — 비밀 보관소(v2)와 MCP 로그인(m1)은 서로의 봉투를 열지 않는다.
 const SECRET_HEAD: &str = "v2";
 const LOGIN_HEAD: &str = "m1";
+const EXTERNAL_HEAD: &str = "x1";
 
 impl SecretAad<'_> {
     fn text(&self) -> String {
@@ -426,6 +444,11 @@ impl SecretKeyring {
         self.open_as(LOGIN_HEAD, sealed, &aad.text())
     }
 
+    /// 외부 실행 에이전트의 웹훅 값 열기.
+    pub(crate) fn open_external(&self, sealed: &str, aad: &ExternalAad<'_>) -> Option<SecretBytes> {
+        self.open_as(EXTERNAL_HEAD, sealed, &aad.text())
+    }
+
     fn open_as(&self, head: &str, sealed: &str, aad: &str) -> Option<SecretBytes> {
         let parts: Vec<&str> = sealed.split('.').collect();
         let [v, kid, salt, iv, tag, ct] = parts[..] else {
@@ -481,6 +504,15 @@ impl SecretKeyring {
         getrandom::fill(&mut salt).expect("os random");
         getrandom::fill(&mut iv).expect("os random");
         self.seal_as(LOGIN_HEAD, plain, &aad.text(), &salt, &iv)
+    }
+
+    /// 외부 실행 에이전트의 웹훅 값 봉인.
+    pub(crate) fn seal_external(&self, plain: &[u8], aad: &ExternalAad<'_>) -> String {
+        let mut salt = [0u8; SALT_LEN];
+        let mut iv = [0u8; IV_LEN];
+        getrandom::fill(&mut salt).expect("os random");
+        getrandom::fill(&mut iv).expect("os random");
+        self.seal_as(EXTERNAL_HEAD, plain, &aad.text(), &salt, &iv)
     }
 
     /// 난수를 밖에서 받는 봉인 — 시험이 TS 와 같은 바이트를 대조하는 데 쓴다.
