@@ -6,6 +6,7 @@
  * - 하크룸에(메인이든 따로 띄운 창이든) 마지막으로 손을 댄 지 `IDLE_AFTER_MS` 가 지났다. 맥 전체의 유휴가 아니라 **하크룸을 쓰지 않는 시간**이다 — 다른 앱에서
  *   일하는 동안 뒤에서 끝내는 것이 이 기능의 뜻이다.
  * - 잃을 것이 없다(`unsafeToRestart`). 창마다 본다. 작성창의 글은 기기에 저장되고 스레드·채널 창은 다시 열리므로 막지 않는다.
+ *   스크롤을 올려 둔 것도 막지 않는다 — 잃는 내용이 없다.
  * - 이 기기에서 도는 에이전트 턴이 없다. 모르면 도는 것으로 본다.
  *
  * 판정이 바뀔 때마다 걸린 것을 전부 앱 데이터 폴더의 `idle-update.log` 에 남긴다.
@@ -28,8 +29,6 @@ export const MAX_TRIES = 3;
 export const RETRY_AFTER_MS = [60 * 60_000, 6 * 60 * 60_000] as const;
 /** 깨울 때마다 새 판을 묻지는 않는다 — 앱을 안 보는 동안은 `useUpdateCheck` 의 주기 타이머가 멎어 있을 수 있어 여기서도 묻는다. */
 export const CHECK_EVERY_MS = 6 * 60 * 60_000;
-/** 바닥에서 이만큼 올라가 있으면 지난 글을 읽던 중이다. */
-const SCROLLED_UP_PX = 80;
 
 const ENABLED_KEY = 'harkroom.idleUpdate';
 const TRIES_KEY = 'harkroom.idleUpdateTries';
@@ -97,11 +96,6 @@ export function watchIdleInput(win: Window): () => void {
 let railPanel: RailPanel = 'home';
 export function noteRailPanel(panel: RailPanel): void { railPanel = panel; }
 
-function scrolledUp(doc: Document): boolean {
-  return [...doc.querySelectorAll<HTMLElement>('[data-testid="channel-scroll"], [data-testid="thread-scroll"]')]
-    .some((el) => el.scrollHeight - el.clientHeight - el.scrollTop > SCROLLED_UP_PX);
-}
-
 const TEXT_FIELDS = 'textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="search"], input[type="url"], input[type="email"], input[type="number"], input[type="password"]';
 /** 작성창 말고 글이 들어 있는 칸 — 메시지 고치기·카드 답·채널 문서·설정. 저장되지 않으므로 재시작하면 사라진다. */
 function hasUnsavedText(doc: Document): boolean {
@@ -117,7 +111,6 @@ function unsafeInDocument(doc: Document): string[] {
   return [
     ...(doc.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], dialog[open]') ? ['dialog'] : []),
     ...(hasUnsavedText(doc) ? ['unsaved-text'] : []),
-    ...(scrolledUp(doc) ? ['reading'] : []),
   ];
 }
 

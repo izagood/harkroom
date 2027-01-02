@@ -388,3 +388,65 @@ fn another_sign_in_does_not_get_the_cached_reading() {
     assert_eq!(count(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// grok — 로그인 파일이 있는 계정만 재고, 다시 로그인하면 앞 값을 쓰지 않는다. 실행 파일이 없으면 「모름」으로 남을 실패다.
+#[test]
+fn grok_snapshot_measures_signed_in_accounts_and_forgets_on_new_sign_in() {
+    let root = std::env::temp_dir().join(format!("hk-grok-usage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = |a: &str| root.join("g").join(a);
+    for a in ["in", "out"] {
+        std::fs::create_dir_all(dir(a)).unwrap();
+    }
+    let auth = dir("in").join("auth.json");
+    std::fs::write(&auth, "{}").unwrap();
+    let mut l = layout(&[("g", &["in", "out"])]);
+    for a in &mut l.pools[0].1 {
+        a.dir = dir(&a.name);
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let m = meters(Arc::default()).with_grok(
+        UsageCache::new(120_000.0, || 1000.0),
+        Arc::new(move |exe: &Path, home: &Path, at| {
+            log.lock()
+                .unwrap()
+                .push((exe.to_path_buf(), home.to_path_buf()));
+            ok(at)
+        }),
+    );
+    let exe: GrokExe = Arc::new(|| Some(PathBuf::from("/t/grok")));
+    let snap = m.grok_snapshot(&l, &UsageRequest::default(), exe.clone());
+    assert_eq!(snap["accounts"][0]["pool"], "g");
+    assert_eq!(snap["accounts"][0]["session"]["usedPercent"], 12.0);
+    assert_eq!(snap["accounts"][1]["error"], "no-credentials");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(PathBuf::from("/t/grok"), dir("in"))]
+    );
+    // 캐시 안에서는 다시 재지 않고, 사람이 누르면 다시 잰다.
+    m.grok_snapshot(&l, &UsageRequest::default(), exe.clone());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let force = |account: &str| UsageRequest {
+        force: true,
+        pool: Some("g".into()),
+        account: Some(account.into()),
+    };
+    m.grok_snapshot(&l, &force("out"), exe.clone());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    m.grok_snapshot(&l, &force("in"), exe.clone());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    // 다시 로그인했다.
+    std::fs::File::options()
+        .write(true)
+        .open(&auth)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5))
+        .unwrap();
+    let none: GrokExe = Arc::new(|| None);
+    let snap = m.grok_snapshot(&l, &UsageRequest::default(), none);
+    assert_eq!(snap["accounts"][0]["error"], "cli-unavailable");
+    assert_eq!(snap["accounts"][0]["weekly"], Value::Null);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{AgentHarness, MentionPermission};
 use crate::turn_rules::{
-    self, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS, MERGE_DENY_RULES,
-    PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES, SETTINGS_SELF_EDIT_DENY_RULES,
-    TurnRulesError,
+    self, BOXED_DENY_TOOLS, GRANT_DELEGATE_TOOL, LANE_BASE_ALLOW, LANE_DENY, MENTION_DENY_TOOLS,
+    MERGE_DENY_RULES, PERMISSION_REQUEST_TOOL, POST_TOOLS, READONLY_RULES,
+    SETTINGS_SELF_EDIT_DENY_RULES, TurnRulesError,
 };
 
 /// TS `TurnMode`.
@@ -60,6 +60,7 @@ pub struct RuleArgs<'a> {
     pub command_hook: bool,
     pub provider_lane: bool,
     pub lane_judge: turn_rules::LaneJudge,
+    pub boxed: bool,
     pub post_tool_since_seq: Option<i64>,
 }
 
@@ -138,17 +139,19 @@ pub mod claude {
             return Ok(READONLY_RULES.clone());
         }
         if mode != TurnMode::Mention || mention_permission != MentionPermission::Auto {
-            return Ok(Vec::new());
+            return Ok(if a.boxed {
+                [&["--disallowedTools"], BOXED_DENY_TOOLS]
+                    .concat()
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            } else {
+                Vec::new()
+            });
         }
         let bin = a.operator_bin;
         // push 래퍼(`harkroom-operator push <repo> <branch>`) — 명령에 경로가 없어 규칙 하나로 끝난다. 범위·막음은 래퍼가 쥔다.
-        let mut allow = vec![
-            format!("Bash({bin} merge:*)"),
-            format!("Bash({bin} push:*)"),
-        ];
-        if !a.api_connectors.is_empty() {
-            allow.push(format!("Bash({bin} api:*)"));
-        }
+        let mut allow = operator_allows(a);
         if !a.api_delegatable.is_empty() {
             allow.push(GRANT_DELEGATE_TOOL.into());
         }
@@ -164,6 +167,9 @@ pub mod claude {
         out.extend(SETTINGS_SELF_EDIT_DENY_RULES.iter().map(|s| s.to_string()));
         out.extend(turn_rules::config_settings_deny_rules(a.claude_config_dir));
         out.extend(MENTION_DENY_TOOLS.iter().map(|s| s.to_string()));
+        if a.boxed {
+            out.extend(BOXED_DENY_TOOLS.iter().map(|s| s.to_string()));
+        }
         if a.provider_lane {
             out.extend(LANE_DENY.iter().map(|s| s.to_string()));
         }
@@ -201,6 +207,30 @@ pub mod claude {
         )?);
         Ok(out)
     }
+}
+
+/// 승인 없이 여는 오퍼레이터 명령 — 범위와 막음은 그 명령이 쥔다.
+fn operator_allows(a: &RuleArgs<'_>) -> Vec<String> {
+    let bin = a.operator_bin;
+    let mut allow = vec![
+        format!("Bash({bin} merge:*)"),
+        format!("Bash({bin} push:*)"),
+    ];
+    if !a.api_connectors.is_empty() {
+        allow.push(format!("Bash({bin} api:*)"));
+    }
+    allow
+}
+
+/// API 키 턴의 셸 승인 규칙 전부 — 판정을 오퍼레이터에 맡기는 하네스(grok)가 쓴다.
+pub fn lane_shell_allows(a: &RuleArgs<'_>) -> Vec<String> {
+    let mut allow = operator_allows(a);
+    allow.extend(
+        turn_rules::safe_tool_allows(a.tool_allows)
+            .into_iter()
+            .filter(|r| r.starts_with("Bash(")),
+    );
+    allow
 }
 
 /// 에이전트별 codex 샌드박스 설정(에이전트 정의 `codexSandbox`: `{ networkAccess, writableRoots }`). 칸이 없거나 모양이 틀리면
@@ -708,6 +738,11 @@ pub mod grok {
 
     pub fn effort(effort: Option<&str>) -> Vec<String> {
         effort.map(|e| v(&["--effort", e])).unwrap_or_default()
+    }
+
+    /// 설정 파일에도 적지만, 이어 여는 세션은 저장된 프로필을 따를 수 있어 인자로 못박는다.
+    pub fn lane_args() -> Vec<String> {
+        v(&["--sandbox", crate::grok_home::GROK_LANE_SANDBOX])
     }
 
     /// 읽기 전용은 셸·쓰기 도구를 모델에 주지 않고, harkroom 밖 MCP 는 묻지 않고 거절한다.

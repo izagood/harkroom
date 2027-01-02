@@ -30,6 +30,7 @@ fn explain(why: &str) -> (String, i32) {
             "샌드박스의 메모리 상한을 넘어 명령을 끝냈습니다. 임시 폴더에 쓴 것도 셉니다"
         }
         "over_tasks" => "샌드박스의 프로세스 수 상한(스레드 포함)을 넘어 명령을 끝냈습니다",
+        "over_sent" => "이 턴이 인터넷으로 보낼 수 있는 양을 넘어 명령을 끝냈습니다",
         "machine_memory" => "이 기기의 메모리가 모자라 명령을 끝냈습니다. 잠시 뒤 다시 돌려 주세요",
         _ => "",
     };
@@ -52,7 +53,7 @@ fn explain(why: &str) -> (String, i32) {
 #[cfg(test)]
 #[test]
 fn a_command_that_was_ended_is_told_apart_from_one_that_never_ran() {
-    for why in ["over_memory", "over_tasks", "machine_memory"] {
+    for why in ["over_memory", "over_tasks", "over_sent", "machine_memory"] {
         let (text, code) = explain(why);
         assert!(text.contains("끝냈습니다") && text.contains(why), "{text}");
         assert_eq!(code, ENDED);

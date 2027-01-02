@@ -19,7 +19,7 @@ use super::{client, guard, helper};
 pub(super) struct Room {
     pub(super) root: PathBuf,
     pub(super) home: PathBuf,
-    ws: PathBuf,
+    pub(super) ws: PathBuf,
     state: PathBuf,
 }
 
@@ -58,10 +58,10 @@ pub(super) fn room() -> Option<Room> {
 }
 
 impl Room {
-    fn place(&self) -> Arc<Place> {
+    pub(super) fn place(&self) -> Arc<Place> {
         Arc::new(Place::open(&self.ws, &self.state).unwrap())
     }
-    fn plan(&self) -> Plan {
+    pub(super) fn plan(&self) -> Plan {
         Plan::new(&self.ws, &self.home, false, &[], &[]).unwrap()
     }
     fn sh(&self, c: &str) -> (i32, String) {
@@ -89,7 +89,12 @@ fn names_in(dir: &Path) -> Vec<String> {
     n
 }
 
-fn sh_in(plan: &Plan, place: &Arc<Place>, cwd: &Path, c: &str) -> Result<(i32, String), BoxError> {
+pub(super) fn sh_in(
+    plan: &Plan,
+    place: &Arc<Place>,
+    cwd: &Path,
+    c: &str,
+) -> Result<(i32, String), BoxError> {
     let mut r = run::start(
         plan,
         place,
@@ -185,6 +190,15 @@ fn the_environment_and_other_processes_are_not_visible() {
         "for f in /proc/[0-9]*/fd/*; do readlink $f; done | grep ^/ | grep -v ^/proc | sort -u",
     );
     assert_eq!(fds, "/dev/null\n", "밖의 폴더를 가리키는 fd 가 없다");
+}
+
+#[test]
+fn a_command_uses_the_git_of_the_machine() {
+    let Some(r) = room() else { return };
+    // 하네스가 만나는 읽기용 `git` 이 아니다.
+    let (code, out) =
+        r.sh("command -v git; git init -q new && git -C new config a.b c && echo wrote");
+    assert_eq!((code, out.as_str()), (0, "/usr/bin/git\nwrote\n"));
 }
 
 #[test]
@@ -908,7 +922,7 @@ fn plans_that_would_show_too_much_are_refused() {
 /* ───────────── 도우미 ───────────── */
 
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Shared(Arc<Mutex<Vec<u8>>>);
 impl Write for Shared {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().write(b)
@@ -918,27 +932,35 @@ impl Write for Shared {
     }
 }
 impl Shared {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
 }
 
-const GOOD: &str = "00112233445566778899aabbccddeeff";
+pub(super) const GOOD: &str = "00112233445566778899aabbccddeeff";
 
 /// 도우미를 띄우고 러너 노릇을 한다: `GOOD` 이면 `command` 를 주고 아니면 없다고 답한다.
-struct Helped {
-    socket: PathBuf,
-    input: UnixStream,
-    done: std::thread::JoinHandle<Result<(), &'static str>>,
+pub(super) struct Helped {
+    pub(super) socket: PathBuf,
+    pub(super) input: UnixStream,
+    pub(super) done: std::thread::JoinHandle<Result<(), &'static str>>,
 }
 
 fn help(r: &Room, command: &str) -> Helped {
+    help_with(r, command, None)
+}
+
+/// `open` 이 있으면 네트워크를 켜고, 그 이름에만 이어도 된다고 답한다.
+pub(super) fn help_with(r: &Room, command: &str, open: Option<&'static str>) -> Helped {
     let socket = r.root.join("s");
     let (mine, theirs) = UnixStream::pair().unwrap();
     let (out_r, out_w) = UnixStream::pair().unwrap();
     let mut input = mine.try_clone().unwrap();
-    let setup = json!({"workspace": r.ws, "user": "", "home": r.home, "socket": socket,
+    let mut setup = json!({"workspace": r.ws, "user": "", "home": r.home, "socket": socket,
         "readOnly": false, "tools": [], "env": []});
+    if open.is_some() {
+        setup["net"] = true.into();
+    }
     writeln!(input, "{setup}").unwrap();
     let books = r.state.clone();
     let done =
@@ -954,6 +976,9 @@ fn help(r: &Room, command: &str) -> Helped {
             } else if let Some(no) = v["ticket"].as_str() {
                 let job = if no == GOOD { job.clone() } else { Value::Null };
                 writeln!(input, "{}", json!({"id": v["id"], "job": job})).unwrap();
+            } else if let Some(name) = v["host"]["name"].as_str() {
+                let open = open == Some(name);
+                writeln!(input, "{}", json!({"id": v["id"], "open": open})).unwrap();
             }
         }
     });

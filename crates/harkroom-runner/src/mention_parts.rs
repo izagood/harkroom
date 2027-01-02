@@ -67,6 +67,8 @@ pub struct SystemInputs {
     pub secret_create: bool,
     /// API 키 레인의 모델 ID.
     pub lane_model: Option<String>,
+    /// 이 턴에 싣지 못한 MCP 서버([`crate::mcp_away::left_out`]).
+    pub mcp_left_out: Vec<String>,
 }
 
 /// 머지 절 재료(정본 `merge`).
@@ -125,6 +127,7 @@ impl SystemInputs {
             }),
             secret_create: self.secret_create,
             lane_model: self.lane_model.as_deref(),
+            mcp_left_out: &self.mcp_left_out,
             read_only: self.read_only,
         }
     }
@@ -2362,6 +2365,10 @@ fn attempt_cmd<'s>(
     cmd.opencode_home = homes.opencode;
     cmd.pi_home = homes.pi;
     cmd.grok_home = homes.grok;
+    if homes.grok.is_some() {
+        // 오퍼레이터의 판정이 파일 도구를 이 폴더 안으로 묶는다.
+        cmd.workspace_dir = Some(Path::new(&c.prepared.session.rec.workspace_dir));
+    }
     cmd.opencode_turn_config = homes.opencode_turn_config;
     cmd.extra_mcp_servers = &c.extra_mcp;
     cmd.preset_avcs = c.preset_avcs;

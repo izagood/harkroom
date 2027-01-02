@@ -244,6 +244,7 @@ async fn waits_for_ts_runner_lock_then_runs_serially() {
 
 use harkroom_server::migrate::{MigrateError, RunOptions};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 fn short(opts: &PgConnectOptions) -> RunOptions {
     RunOptions {
@@ -438,14 +439,17 @@ async fn lock_timeout_retries_then_applies_or_gives_up() {
     .await
     .unwrap();
 
-    // 1) 상대가 ~350ms 쥐다 놓는다 → 한두 번 실패 뒤 붙는다.
+    // 1) 상대는 첫 시도가 잠금 실패로 끝난 것을 보고 놓는다 → 한 번 이상 실패한 뒤 붙는다.
+    // (정한 시간만 쥐면 안 된다 — DB 가 느려 첫 시도가 늦게 시작하면 `lock_timeout` 전에 풀려 실패 없이 붙는다.)
     let mut holder = opts.connect().await.unwrap();
     sqlx::raw_sql("begin; lock table t in access exclusive mode;")
         .execute(&mut holder)
         .await
         .unwrap();
+    let first_retry = Arc::new(Notify::new());
+    let seen = first_retry.clone();
     let release = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        seen.notified().await;
         sqlx::raw_sql("commit").execute(&mut holder).await.unwrap();
         holder
     });
@@ -453,7 +457,13 @@ async fn lock_timeout_retries_then_applies_or_gives_up() {
         ("001_t.sql", "create table t (x int);"),
         ("002_ins.sql", "insert into t values (1);"),
     ];
-    let (logs, log) = collect();
+    let (logs, collect_log) = collect();
+    let log = |m: &str| {
+        collect_log(m);
+        if m.contains("lock retry 1/3") {
+            first_retry.notify_one();
+        }
+    };
     let applied = migrate::run_with(&mut c, &files, &short(&opts), &log)
         .await
         .unwrap();

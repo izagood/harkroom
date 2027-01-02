@@ -137,6 +137,17 @@ fn main() {
             let rest = std::env::args_os().skip(2).collect();
             std::process::exit(harkroom_operator::sandbox::git::main(rest));
         }
+        // 샌드박스 턴의 하네스가 스스로 부르는 git.
+        #[cfg(target_os = "linux")]
+        Some("box-git-here") => {
+            let rest = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::sandbox::git::here_main(rest));
+        }
+        #[cfg(target_os = "linux")]
+        Some("box-git-build") => {
+            let rest = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::sandbox::git::build_main(rest));
+        }
         #[cfg(target_os = "linux")]
         Some("box-run") => {
             use harkroom_operator::sandbox::client;
@@ -174,6 +185,12 @@ fn main() {
             std::process::exit(harkroom_operator::git_credential_cli::git_credential_entry(
                 &args[1..],
             ));
+        }
+        // MCP 서버를 작업 폴더 밖에서 띄운다. 러너가 MCP 설정에 적는다.
+        #[cfg(unix)]
+        Some("mcp-away") => {
+            let rest: Vec<_> = std::env::args_os().skip(2).collect();
+            std::process::exit(harkroom_operator::mcp_away::main(&rest));
         }
         Some("mcp-bridge") => {
             std::process::exit(harkroom_operator::mcp_bridge::mcp_bridge_main());

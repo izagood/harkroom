@@ -58,6 +58,33 @@ fn ready_patterns_judge_real_screens() {
     assert!(!ready(AgentHarness::Omp).is_match("3%\n200K"));
 }
 
+/// grok 의 준비 표시 — 바뀐 칸만 다시 그려 토큰 수가 모델 이름에 바로 붙은 화면(`joined`)도 알아본다. 세션을 여는 화면은 아니다.
+#[test]
+fn grok_ready_mark_on_recorded_screens() {
+    let ready = injection_facts_for(AgentHarness::Grok)
+        .unwrap()
+        .ready_pattern;
+    for (name, is_ready) in [
+        ("ready", true),
+        ("resumed-ready", true),
+        ("ready-joined-1", true),
+        ("ready-joined-2", true),
+        ("starting", false),
+        ("resumed-loading", false),
+    ] {
+        let path = format!(
+            "{}/../fixtures/harness-tui/grok-2.0.31-{name}.txt",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let screen = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(
+            crate::pty::looks_ready_for_prompt(&screen, Some(ready)),
+            is_ready,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn busy_and_unsent_hints() {
     let busy = |h| screen_idle_facts_for(h).unwrap().busy;

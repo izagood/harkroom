@@ -660,3 +660,44 @@ fn placeholder_gone_after_listing_is_absent() {
     assert!(is_sandbox_placeholder_in_parent(&d, ".claude"));
     assert!(!is_sandbox_placeholder_in_parent(&d, ".codex"));
 }
+
+// 작업 폴더·위 폴더·홈의 프로젝트 파일·홈의 설치 폴더가 모두 같은 꼴로 이름을 견준다.
+#[test]
+fn workspace_names_are_compared_in_one_form() {
+    let d = dirs();
+    write(&d.ws.join("agent\u{17f}.md"));
+    assert_eq!(
+        lane_workspace_violations(&d.ws, &d.skills),
+        ["agent\u{17f}.md"]
+    );
+}
+
+#[test]
+fn parent_names_are_compared_in_one_form() {
+    let p = tree();
+    write(&p.home.join(".harkroom-agent").join("agent\u{17f}.md"));
+    assert_eq!(
+        lane_parent_violations(&p.ws, &p.home),
+        [j(&[".harkroom-agent", "agent\u{17f}.md"])]
+    );
+}
+
+#[test]
+fn home_project_names_are_compared_in_one_form() {
+    let h = tree();
+    write(&h.home.join("opencode.j\u{17f}on"));
+    assert_eq!(
+        lane_parent_violations(&h.ws, &h.home),
+        [j(&["~", "opencode.j\u{17f}on"])]
+    );
+}
+
+#[test]
+fn home_install_names_are_compared_in_one_form() {
+    let i = tree();
+    mkdirp(&i.home.join(".\u{212a}ilo").join("plugin"));
+    assert_eq!(
+        lane_parent_violations(&i.ws, &i.home),
+        [j(&["~", ".\u{212a}ilo", "plugin"])]
+    );
+}

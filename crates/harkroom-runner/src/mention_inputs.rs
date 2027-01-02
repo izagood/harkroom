@@ -206,6 +206,7 @@ pub fn system_inputs(
         }),
         secret_create: r.secret_create,
         lane_model: c.lane_model,
+        mcp_left_out: Vec::new(),
     }
 }
 

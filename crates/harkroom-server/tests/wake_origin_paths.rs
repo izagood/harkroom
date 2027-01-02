@@ -290,14 +290,14 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/card_work.rs", 1, 0, 0),
         // 읽기만 한다 — 일이 안 적힌 머지 카드의 허락에서, 카드를 세운 턴부터 거슬러 올라가 원래 일을 찾는다.
         ("src/core/card_resume.rs", 8, 0, 0),
-        // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정.
-        ("src/core/decide_stage.rs", 1, 0, 0),
+        // 카드에 적힌 일의 시킨 사람을 읽기만 한다 — 단계별로 누를 사람을 정하는 판정 · 권한 목록.
+        ("src/core/decide_stage.rs", 2, 0, 0),
         // 임대의 일을 읽기만 한다 — 설정 변경이 지정한 사람의 요청에서 이어졌는지 판정할 때.
         ("src/core/setting_judge.rs", 1, 0, 0),
         // 끝난 임대의 일을 읽기만 한다 — 시킨 사람을 찾아 다른 사람의 글을 센다(+ 권한 목록).
         ("src/core/others_spoke.rs", 2, 0, 0),
-        // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가(임대 id 로), 권한 목록.
-        ("src/core/grant_key.rs", 5, 0, 0),
+        // 읽기만 한다 — 7일 허가를 시킨 사람별로 가를 때: 턴의 일을 시킨 사람, 일이 비었는지(도구만), 머지 허가와 1회 승인(임대 id 로), 권한 목록.
+        ("src/core/grant_key.rs", 6, 0, 0),
         // 읽기만 한다 — 시킨 본인이 멈춘 뒤 예약·감시·깨움에 적힌 일이 그 사람이 시킨 것인지 견준다.
         ("src/core/requester_wakes.rs", 6, 0, 0),
         // 턴이 사람의 일에서 이어졌는지(채널 도구 허가를 실을지)와 일이 비었는지(「이번 턴만」 예외) 읽기만 한다.
@@ -317,6 +317,8 @@ fn every_place_that_touches_the_work_column_is_counted() {
         ("src/core/turn_stopped.rs", 1, 0, 0),
         // push 기록 — 임대의 일을 읽기만 한다.
         ("src/core/work_push.rs", 1, 0, 0),
+        // 시킨 일의 머지 — 임대의 일이 카드 답에서 이어졌는지 읽기만 한다.
+        ("src/core/merge_asked_judge.rs", 1, 0, 0),
         // 새 판정기의 답 기록 — 임대의 일이 비었는지 읽기만 한다.
         ("src/core/command_look.rs", 1, 0, 0),
         // 읽기만 한다 — 턴에 지정한 연결을 이어 갈 한도 대기 줄을 고를 때 같은 일의 것을 먼저 본다.

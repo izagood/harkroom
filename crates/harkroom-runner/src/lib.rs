@@ -74,6 +74,7 @@ pub mod link;
 pub mod link_secrets;
 pub mod local_clock;
 pub mod mcp;
+pub mod mcp_away;
 pub mod memory_cache;
 pub mod memory_pin;
 pub mod mention_admit;
@@ -148,6 +149,8 @@ pub mod turn_env_plan;
 pub mod turn_failure;
 pub mod turn_files;
 pub mod turn_gate;
+#[cfg(unix)]
+pub mod turn_git;
 pub mod turn_guard;
 pub mod turn_io;
 pub mod turn_lane_first;

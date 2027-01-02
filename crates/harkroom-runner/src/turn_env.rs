@@ -349,12 +349,16 @@ pub struct ChildEnvInput<'a> {
     /// 이 턴의 MCP 준비 표식 자리(T4c) — 있으면 `HARKROOM_MCP_READY_FILE` 로 싣는다.
     pub mcp_ready_file: Option<&'a Path>,
     pub codex_hook_spec: Option<&'a str>,
+    /// grok lane 턴의 판정 재료(`grok_home::encode_hook_spec`).
+    pub grok_hook_spec: Option<&'a str>,
     /// 이 턴의 채널·스레드 id — codex 승인 요청 hook 이 읽는다(hook 입력에 없다).
     pub turn_channel: Option<&'a str>,
     pub turn_thread: Option<&'a str>,
     /// 오퍼레이터 실행 파일 — 있으면 턴 셸의 git 이 `https://github.com` 자격을 그 `git-credential` 명령에 묻게 한다
     /// ([`add_git_credential_env`]). 턴 열쇠가 있는 턴에만, API 키 연결(lane) 턴이 아닐 때만 얹는다.
     pub git_credential_bin: Option<&'a str>,
+    /// 샌드박스 턴이면 읽기용 `git` 이 든 폴더([`crate::turn_git`]) — PATH 맨 앞에 서고, git 자격은 얹지 않는다.
+    pub git_dir: Option<&'a str>,
 }
 
 impl fmt::Debug for ChildEnvInput<'_> {
@@ -387,9 +391,11 @@ impl<'a> ChildEnvInput<'a> {
             gate_file: None,
             mcp_ready_file: None,
             codex_hook_spec: None,
+            grok_hook_spec: None,
             turn_channel: None,
             turn_thread: None,
             git_credential_bin: None,
+            git_dir: None,
         }
     }
 }
@@ -471,6 +477,7 @@ pub fn child_env(
         RUNNER_TURN_ID_ENV,
         RUNNER_GATE_FILE_ENV,
         CODEX_HOOK_SPEC_ENV,
+        crate::grok_home::GROK_HOOK_SPEC_ENV,
         RUNNER_TURN_KEY_SHELL_ENV,
         RUNNER_TURN_KEY_BRIDGE_ENV,
     ] {
@@ -568,6 +575,9 @@ pub fn child_env(
     if let Some(spec) = input.codex_hook_spec {
         env.insert(CODEX_HOOK_SPEC_ENV.into(), spec.into());
     }
+    if let Some(spec) = input.grok_hook_spec {
+        env.insert(crate::grok_home::GROK_HOOK_SPEC_ENV.into(), spec.into());
+    }
     // 채널·스레드는 늘 덮는다(없으면 빈 값) — 부모 env 에 남은 옛 값이 다른 턴의 카드 자리로 흐르지 않게.
     env.insert(
         RUNNER_TURN_CHANNEL_ENV.into(),
@@ -599,6 +609,7 @@ pub fn child_env(
     if let Some(bin) = input.git_credential_bin.filter(|b| !b.is_empty())
         && input.turn_keys.is_some()
         && input.provider_env.is_none()
+        && input.git_dir.is_none()
     {
         add_git_credential_env(&mut env, bin);
     }
@@ -611,7 +622,15 @@ pub fn child_env(
             env.entry(k.into()).or_default();
         }
     }
-    let path = harness_path(h, env.get("PATH").map(String::as_str), home);
+    let mut path = harness_path(h, env.get("PATH").map(String::as_str), home);
+    if let Some(d) = input.git_dir {
+        drop_git_credential_env(&mut env);
+        path = if path.is_empty() {
+            d.to_owned()
+        } else {
+            format!("{d}{PATH_LIST_SEP}{path}")
+        };
+    }
     if !path.is_empty() {
         env.insert("PATH".into(), path);
     }
@@ -626,8 +645,29 @@ pub const GIT_CREDENTIAL_ENTRIES: usize = 3;
 const GIT_CREDENTIAL_SECTION: &str = "credential.https://github.com";
 
 /// 셸의 작은따옴표 낱말 하나로.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn count_of(env: &BTreeMap<String, String>) -> usize {
+    env.get("GIT_CONFIG_COUNT")
+        .and_then(|c| c.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+/// 부모 env 에 남은 우리 세 줄([`add_git_credential_env`])을 걷는다.
+fn drop_git_credential_env(env: &mut BTreeMap<String, String>) {
+    if let Some(at) = env
+        .remove(GIT_CREDENTIAL_AT_ENV)
+        .and_then(|a| a.parse::<usize>().ok())
+        && count_of(env) == at + GIT_CREDENTIAL_ENTRIES
+    {
+        for i in at..at + GIT_CREDENTIAL_ENTRIES {
+            env.remove(&format!("GIT_CONFIG_KEY_{i}"));
+            env.remove(&format!("GIT_CONFIG_VALUE_{i}"));
+        }
+        env.insert("GIT_CONFIG_COUNT".into(), at.to_string());
+    }
 }
 
 /// 턴 env 에 git 설정 세 줄을 얹는다(`GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_<n>`·`GIT_CONFIG_VALUE_<n>` — 파일을 고치지 않는다).
@@ -640,22 +680,7 @@ fn sh_quote(s: &str) -> String {
 /// 이미 있던 `GIT_CONFIG_COUNT` 줄들은 그대로 두고 그 뒤에 잇는다. 부모 env 에 우리가 얹은 줄이 이미 있으면(턴 안에서 뜬
 /// 러너) 그 줄을 먼저 걷는다 — 줄이 겹쳐 쌓이지 않는다.
 pub fn add_git_credential_env(env: &mut BTreeMap<String, String>, operator_bin: &str) {
-    let count_of = |env: &BTreeMap<String, String>| {
-        env.get("GIT_CONFIG_COUNT")
-            .and_then(|c| c.parse::<usize>().ok())
-            .unwrap_or(0)
-    };
-    if let Some(at) = env
-        .remove(GIT_CREDENTIAL_AT_ENV)
-        .and_then(|a| a.parse::<usize>().ok())
-        && count_of(env) == at + GIT_CREDENTIAL_ENTRIES
-    {
-        for i in at..at + GIT_CREDENTIAL_ENTRIES {
-            env.remove(&format!("GIT_CONFIG_KEY_{i}"));
-            env.remove(&format!("GIT_CONFIG_VALUE_{i}"));
-        }
-        env.insert("GIT_CONFIG_COUNT".into(), at.to_string());
-    }
+    drop_git_credential_env(env);
     let at = count_of(env);
     let entries: [(String, String); GIT_CREDENTIAL_ENTRIES] = [
         (format!("{GIT_CREDENTIAL_SECTION}.helper"), String::new()),

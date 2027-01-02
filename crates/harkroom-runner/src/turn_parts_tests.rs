@@ -67,6 +67,7 @@ fn opts<'a>(memory: &'a MemoryContext) -> SystemPromptOpts<'a> {
         api: None,
         secret_create: false,
         lane_model: None,
+        mcp_left_out: &[],
         read_only: false,
     }
 }

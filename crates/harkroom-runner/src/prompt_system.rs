@@ -976,6 +976,8 @@ pub struct SystemPromptOpts<'a> {
     pub secret_create: bool,
     /// API 키 레인의 모델 ID. 비었으면 뺀다(정본은 빈 문자열도 거짓으로 본다).
     pub lane_model: Option<&'a str>,
+    /// 이 턴에 싣지 못한 MCP 서버의 이름. 비면 줄이 없다.
+    pub mcp_left_out: &'a [String],
     pub read_only: bool,
 }
 
@@ -1023,6 +1025,14 @@ pub fn build_system_prompt(o: &SystemPromptOpts<'_>) -> String {
     }
     push_all(&mut out, &MODEL_TAIL);
     out.extend(feature_section(o.read_only, o.secret_create));
+    if !o.mcp_left_out.is_empty() {
+        let names: Vec<String> = o.mcp_left_out.iter().map(|n| format!("`{n}`")).collect();
+        out.push(format!(
+            "**이 턴에는 MCP 서버 {} 이(가) 없다.** 이 기기는 MCP 서버를 작업 폴더 밖에서 띄우는데, 이 서버는 작업 폴더의 파일이나 상대 경로로 뜨게 등록돼 있다. 그 도구가 꼭 필요하면 다른 길로 돌아가지 말고, 작업 폴더 밖의 절대 경로로 다시 등록해 달라고 사람에게 말한다.",
+            names.join("·")
+        ));
+        out.push(String::new());
+    }
     push_all(&mut out, &LIFETIME_LINES);
     if let Some(ms) = o.turn_budget_ms {
         out.push(format!(

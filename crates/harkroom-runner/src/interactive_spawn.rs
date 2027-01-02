@@ -270,7 +270,7 @@ fn prepare_workspace(
     claude_dir: Option<&Path>,
     codex_home: Option<&Path>,
     home: &Path,
-) -> Result<(), crate::skills_sync::FolderInTheWay> {
+) -> Result<(), crate::skills_sync::SettingsInTheWay> {
     crate::skills_sync::scrub_workspace_settings(Path::new(workspace_dir))?;
     crate::workspace_trust::prepare_harness_gates(
         harness,
@@ -368,6 +368,7 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
                 eprintln!("[interactive] {e}");
                 "작업 폴더를 준비하지 못했다".to_string()
             })?;
+        crate::mcp_away::note_folder(Path::new(&rec.workspace_dir));
         let is_first_turn = rec.turns_run == 0 || rec.session_id.is_none();
 
         // 사람이 연 터미널 턴도 스레드 지정 모델을 따른다(결정 7).
@@ -523,10 +524,16 @@ impl<L: AgentLink + Send + Sync + 'static> RunnerMaker<L> {
         };
         // codex 는 MCP 설정 파일을 못 받는다 — harkroom·avcs 밖 항목을 턴마다 다시 읽어 `-c` 로 싣는다(정본 `readTurnMcp`).
         let extra_mcp = extra_mcp_for(harness, Path::new(&self.mcp_config), &|l| eprintln!("{l}"));
+        let mcp_config = crate::mcp_away::config_file(&c.state_dir, Path::new(&self.mcp_config))
+            .map_err(|e| {
+                eprintln!("[interactive] MCP 설정을 쓰지 못했다: {}", e.local_detail());
+                "MCP 설정을 준비하지 못했다".to_string()
+            })?;
+        let mcp_config = mcp_config.to_string_lossy();
         let plan = {
             let mut o =
                 TurnCommandOptions::new(harness, TurnMode::Interactive, perm, &c.operator_bin);
-            o.mcp_config_path = &self.mcp_config;
+            o.mcp_config_path = &mcp_config;
             o.session_id = rec.session_id.as_deref();
             o.is_first_turn = is_first_turn;
             o.model = turn_model.model.as_deref();
@@ -1038,35 +1045,45 @@ mod roster_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// 설정 자리의 폴더를 못 옮기면 터미널도 띄우지 않는다.
+    /// 설정 자리의 폴더를 못 옮기거나 파일을 못 지우면 터미널도 띄우지 않는다.
     #[cfg(unix)]
     #[test]
-    fn a_settings_folder_that_cannot_be_moved_stops_the_terminal() {
+    fn settings_that_cannot_be_cleared_stop_the_terminal() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("hk-int-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let dot = d.join("ws/.claude");
-        std::fs::create_dir_all(dot.join("settings.json")).unwrap();
-        let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
-        let run = || {
-            prepare_workspace(
-                AgentHarness::ClaudeCode,
-                &d.join("ws").to_string_lossy(),
-                Some(&d),
-                None,
-                &d,
-            )
-        };
-        mode(0o555);
-        let blocked = std::fs::write(dot.join("probe"), "").is_err();
-        let ran = run();
-        mode(0o755);
-        if blocked {
-            assert!(ran.is_err());
-            run().unwrap();
-            assert!(!dot.join("settings.json").exists());
+        for folder in [true, false] {
+            let d =
+                std::env::temp_dir().join(format!("hk-int-stuck-{folder}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let dot = d.join("ws/.claude");
+            let at = dot.join("settings.json");
+            if folder {
+                std::fs::create_dir_all(&at).unwrap();
+            } else {
+                std::fs::create_dir_all(&dot).unwrap();
+                std::fs::write(&at, "{}").unwrap();
+            }
+            let mode =
+                |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap();
+            let run = || {
+                prepare_workspace(
+                    AgentHarness::ClaudeCode,
+                    &d.join("ws").to_string_lossy(),
+                    Some(&d),
+                    None,
+                    &d,
+                )
+            };
+            mode(0o555);
+            let blocked = std::fs::write(dot.join("probe"), "").is_err();
+            let ran = run();
+            mode(0o755);
+            if blocked {
+                assert!(ran.is_err());
+                run().unwrap();
+                assert!(!at.exists());
+            }
+            let _ = std::fs::remove_dir_all(&d);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
