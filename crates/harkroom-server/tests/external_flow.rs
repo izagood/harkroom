@@ -501,6 +501,84 @@ async fn a_mention_goes_out_is_read_and_answered_once() {
     );
 }
 
+/// 봇의 답은 에이전트를 깨우지 않는다 — 스레드를 연 에이전트, 거기서 말하던 에이전트, 이름·id·채널 전체로 부른 에이전트 모두.
+#[tokio::test]
+async fn a_bot_answer_wakes_no_agent() {
+    let Some(x) = world().await else { return };
+    let (bot, token) = x.bot("ef-quiet", Some(&x.channel)).await;
+    let mut agents = Vec::new();
+    for handle in ["ef-opener", "ef-talker"] {
+        let id: String = sqlx::query_scalar(
+            "insert into account(handle, display_name, kind) values ($1, $1, 'agent') returning id::text",
+        )
+        .bind(handle)
+        .fetch_one(&x.p)
+        .await
+        .unwrap();
+        run(
+            &x.p,
+            "insert into agent_config(account_id, owner_account_id, invoke_scope) values ($1::uuid, $2::uuid, 'community')",
+            &[&id, &x.owner],
+        )
+        .await;
+        run(
+            &x.p,
+            "insert into channel_member(channel_id, account_id) values ($1::uuid, $2::uuid) on conflict do nothing",
+            &[&x.channel, &id],
+        )
+        .await;
+        agents.push(id);
+    }
+    let root = one(
+        &x.p,
+        "insert into message(channel_id, author_id, body, kind) values ($1::uuid, $2::uuid, '연 글', 'user') returning id::text",
+        &[&x.channel, &agents[0]],
+    )
+    .await;
+    run(
+        &x.p,
+        "insert into message(channel_id, thread_root_id, author_id, body, kind) values ($1::uuid, $2::uuid, $3::uuid, '말', 'user')",
+        &[&x.channel, &root, &agents[1]],
+    )
+    .await;
+    let calls = format!(
+        "@ef-opener @ef-talker @channel <@{}> <@{}>",
+        agents[0], agents[1]
+    );
+    let all = async || {
+        let mut n = Vec::new();
+        for a in &agents {
+            n.push(wakes(&x.p, a).await);
+        }
+        // 예약·깨움·위임 줄도 생기지 않는다.
+        n.push(
+            one(
+                &x.p,
+                "select concat_ws('/', (select count(*) from agent_wake), (select count(*) from wake), (select count(*) from team_delegation))",
+                &[],
+            )
+            .await,
+        );
+        n
+    };
+    x.say("ef-owner", &x.channel, "@ef-quiet 봐 줘", Some(&root))
+        .await;
+    assert_eq!(x.sweep().await, 1);
+    let (event, ..) = x.last(&bot).await;
+    let before = all().await;
+    let r = x
+        .tool(&token, "reply", json!({ "event_id": event, "body": calls }))
+        .await;
+    assert_eq!(r["status"], "recorded", "{r}");
+    assert_eq!(all().await, before);
+    // 같은 글을 사람이 쓰면 둘 다 깨어난다 — 위 단언이 빈 것이 아님을 본다.
+    x.say("ef-owner", &x.channel, &calls, Some(&root)).await;
+    let after = all().await;
+    for (b, a) in before.iter().zip(&after).take(agents.len()) {
+        assert_ne!(b, a, "{before:?} {after:?}");
+    }
+}
+
 #[tokio::test]
 async fn retries_follow_the_table_and_stale_events_never_leave() {
     let Some(x) = world().await else { return };
