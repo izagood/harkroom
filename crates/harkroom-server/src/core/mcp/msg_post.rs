@@ -470,7 +470,9 @@ fn parse_notice(args: &Value) -> Option<NoticeArgs> {
     let key = o
         .get("key")?
         .as_str()
-        .filter(|k| matches!(*k, "blocked_by_turn" | "fenced" | "controlled"))?
+        .filter(|k| {
+            matches!(*k, "blocked_by_turn" | "fenced" | "controlled") || box_notice(k).is_some()
+        })?
         .to_owned();
     let handle = match o.get("handle") {
         None => None,
@@ -500,12 +502,35 @@ fn notice_handle(h: Option<&str>) -> Option<&str> {
     })
 }
 
+/// 샌드박스에서 명령이 같은 까닭으로 두 번 막혔을 때의 줄 — i18n 키와 본문. 어디에 닿으려 했는지는 명령이 정한 글자라 받지 않는다.
+fn box_notice(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        "box_network" => (
+            "system.runner.boxNetwork",
+            "(이 에이전트의 명령이 밖으로 연결하려다 같은 까닭으로 두 번 막혔다 — 샌드박스가 열어 두지 않은 곳이다. 결과가 일부 빠졌을 수 있다)",
+        ),
+        "box_files" => (
+            "system.runner.boxFiles",
+            "(이 에이전트의 명령이 작업 폴더 밖이나 보호된 파일에 닿으려다 같은 까닭으로 두 번 막힌 것으로 보인다. 결과가 일부 빠졌을 수 있다)",
+        ),
+        "box_tools" => (
+            "system.runner.boxTools",
+            "(이 에이전트의 명령이 docker 나 유닉스 소켓처럼 샌드박스에서 쓸 수 없는 것을 쓰려다 같은 까닭으로 두 번 막힌 것으로 보인다. 결과가 일부 빠졌을 수 있다)",
+        ),
+        _ => return None,
+    })
+}
+
 /// TS `runnerNotice(key, agentId, { handle, pending })` — 본문과 `meta.i18n`. 서버가 짓는다(자유 본문을 받지 않는다).
 fn runner_notice(n: &NoticeArgs, agent: &str) -> (String, Value) {
     let clip = |s: &str| -> String {
         // TS `slice(0, 200)` 은 UTF-16 단위 — handle 은 ASCII 라 바이트와 같다. agentId 는 uuid 다.
         s.chars().take(I18N_MAX_ARG).collect()
     };
+    if let Some((key, body)) = box_notice(&n.key) {
+        let i18n = serde_json::json!({ "key": key, "args": { "agentId": clip(agent) } });
+        return (body.to_owned(), i18n);
+    }
     match n.key.as_str() {
         "blocked_by_turn" => (
             "(이 스레드에서 앞 턴이 아직 돌고 있습니다 — 이 글은 그 턴이 끝나면 읽습니다. 바로 멈추려면 도는 턴 목록이나 그 턴의 터미널 창에서 「멈추기」를 누르세요)".to_owned(),
@@ -3890,6 +3915,16 @@ mod tests {
         );
         let (_, i) = runner_notice(&n("fenced", None, None), R);
         assert_eq!(i["key"], "system.runner.fenced");
+        for (key, i18n) in [
+            ("box_network", "system.runner.boxNetwork"),
+            ("box_files", "system.runner.boxFiles"),
+            ("box_tools", "system.runner.boxTools"),
+        ] {
+            let asked = parse_notice(&json!({ "channelId": C, "key": key })).unwrap();
+            let (b, i) = runner_notice(&asked, R);
+            assert!(b.contains("두 번 막"), "{b}");
+            assert_eq!(i, json!({ "key": i18n, "args": { "agentId": R } }));
+        }
         let (b, i) = runner_notice(&n("controlled", Some("bob.x-1"), Some(3)), R);
         assert!(
             b.contains("지금 bob.x-1 이(가)") && b.contains("대기 3건째"),

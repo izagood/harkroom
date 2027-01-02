@@ -2960,6 +2960,9 @@ class StringsEn implements Strings {
         'system.runner.fenced': 'Another run of {agentId} took over this thread and folded this turn — its hold on the thread expired while it was disconnected from the server. The run that took over continues the rest.',
         'system.runner.controlled': '{handle} is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
         'system.runner.controlledByOwner': 'The owner is controlling {agentId} directly right now — this mention is waiting at #{pending}. It will be handled when control ends: exit the AI tool in the terminal, or press End control on the Agents screen.',
+        'system.runner.boxNetwork': 'Commands run by {agentId} were stopped twice for the same reason while connecting out — the sandbox does not allow that destination. Some results may be missing.',
+        'system.runner.boxFiles': 'Commands run by {agentId} appear to have been stopped twice for the same reason while reaching files that are protected or outside the working folder. Some results may be missing.',
+        'system.runner.boxTools': 'Commands run by {agentId} appear to have been stopped twice for the same reason while using something the sandbox does not support, such as docker or Unix sockets. Some results may be missing.',
       };
 
   @override

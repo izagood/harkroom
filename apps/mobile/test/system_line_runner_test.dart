@@ -30,6 +30,14 @@ void main() {
     expect(systemRecordIcon(fenced), '↪');
   });
 
+  test('샌드박스에서 거듭 막힌 줄은 기록 줄 — ⓘ', () {
+    for (final key in ['boxNetwork', 'boxFiles', 'boxTools']) {
+      final m = _runner('system.runner.$key', {'agentId': 'a1'});
+      expect(systemLineShape(m), SystemLineShape.record);
+      expect(systemRecordIcon(m), 'ⓘ');
+    }
+  });
+
   test('실행 자격 넘김 줄은 기록 줄 — ↪', () {
     for (final key in ['system.credFailover.quota', 'system.credFailover.keyCap']) {
       final m = _runner(key, {'agentId': 'a1', 'from': 'work sub', 'to': 'team key'});

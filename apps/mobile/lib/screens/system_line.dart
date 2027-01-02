@@ -60,6 +60,7 @@ String systemRecordIcon(MessageRow m) {
   if (key == 'system.runner.fenced' || key.startsWith('system.credFailover.')) return '↪';
   if (key.startsWith('system.plan.')) return '▶';
   if (key.startsWith('system.uiCheck.')) return '☑';
+  if (key.startsWith('system.runner.box')) return 'ⓘ';
   if (key.startsWith('system.runner.')) return '⏳';
   if (key.startsWith('system.sharedInstructions.')) return '📌';
   if (key.startsWith('system.runDevice.')) return '🖥️';

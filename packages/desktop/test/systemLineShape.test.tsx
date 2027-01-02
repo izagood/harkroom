@@ -129,6 +129,11 @@ describe('시스템 줄 두 겹', () => {
     expect(systemRecordIcon(runner('system.runner.blockedByTurn', { agentId: 'a1' }))).toBe('⏳');
     expect(systemRecordIcon(runner('system.runner.controlledByOwner', { agentId: 'a1', pending: 1 }))).toBe('⏳');
     expect(systemRecordIcon(runner('system.runner.fenced', { agentId: 'a1' }))).toBe('↪');
+    for (const key of ['boxNetwork', 'boxFiles', 'boxTools']) {
+      const m = runner(`system.runner.${key}`, { agentId: 'a1' });
+      expect(systemLineShape(m)).toBe('record');
+      expect(systemRecordIcon(m)).toBe('ⓘ');
+    }
 
     render(<MessageItem message={msg('s9', 'c1', 1, 'x', 'a1', runner('system.runner.blockedByTurn', { agentId: 'a1' }))} />);
     expect(screen.queryByTestId('author-name')).toBeNull();
