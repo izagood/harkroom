@@ -4,7 +4,7 @@
 //! |---|---|
 //! | 시스템, 개발 도구, 정한 도구 폴더 | 읽기·실행 |
 //! | 작업 폴더 | 읽기·쓰기(보호 이름과 git 설정은 읽기) |
-//! | 상자만의 홈과 임시 폴더 | 읽기·쓰기. 명령이 끝나면 지운다 |
+//! | 상자만의 홈과 임시 폴더 | 읽기·쓰기(git 설정은 읽기). 명령이 끝나면 지운다 |
 //! | 네트워크 | 없음. 임시 폴더 안의 유닉스 소켓만 |
 //! | 시스템 서비스(mach) | 없음 |
 //! | 그 밖 | 없음 |
@@ -114,7 +114,7 @@ const SYSCTL: &[&str] = &[
 ];
 const SYSCTL_PREFIX: &[&str] = &["hw.optional.", "hw.perflevel"];
 
-/// 작업 폴더 안 어디에 있든 쓰지 않는 git 폴더의 것.
+/// 상자가 쓰는 폴더 안 어디에 있든 쓰지 않는 git 폴더의 것.
 const GIT_SETTINGS: &[&str] = &["config", "config.worktree", "commondir", "hooks"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,44 +292,68 @@ impl Profile<'_> {
         Ok(s)
     }
 
-    /// 작업 폴더에서 쓰지 않는 것을 닫는다. 맨 끝에 온다.
+    /// 쓰지 않는 것을 닫는다. 맨 끝에 온다.
     fn close(&self, s: &mut String) {
         let ws = literal(&show(self.workspace));
-        let any = |names: &[&str]| {
-            let all: Vec<String> = names.iter().map(|n| same_names(n)).collect();
-            format!("({})", all.join("|"))
-        };
-        let git = same_names(".git");
-        // 저장소의 git 폴더와, 그 안의 하위 모듈·워크트리의 것.
-        let dirs = format!(
-            "^{ws}/(.*/)?{git}(/({})/.*)?",
-            any(&["modules", "worktrees"])
+        // 다른 이름을 붙여 그 이름으로 쓰는 것도 막는다.
+        let _ = writeln!(
+            s,
+            "(deny file-write* file-link (regex #\"^{ws}/{}(/|$)\"))",
+            any(PROTECTED_NAMES)
         );
-        let closed = [
-            format!("^{ws}/{}(/|$)", any(PROTECTED_NAMES)),
-            format!("{dirs}/{}(/|$)", any(GIT_SETTINGS)),
-        ];
-        for r in &closed {
-            // 다른 이름을 붙여 그 이름으로 쓰는 것도 막는다.
-            let _ = writeln!(s, "(deny file-write* file-link (regex #\"{r}\"))");
+        // 상자가 쓰는 폴더는 git 에 대해 모두 같다.
+        for dir in [self.workspace, self.scratch] {
+            close_git(s, &literal(&show(dir)));
         }
-        // git 폴더 자신은 새로 만들거나 옮기지 못한다 — 옮기면 안의 설정이 다른 이름이 된다.
+    }
+}
+
+/// `dir`(정규식) 아래 모든 저장소의 git 설정을 닫는다.
+fn close_git(s: &mut String, dir: &str) {
+    let git = format!("^{dir}/(.*/)?{}", same_names(".git"));
+    let inner = format!("{git}/{}", any(&["modules", "worktrees"]));
+    // 저장소의 git 폴더와, 그 안의 하위 모듈·워크트리의 것.
+    let _ = writeln!(
+        s,
+        "(deny file-write* file-link (regex #\"{git}(/{}/.*)?/{}(/|$)\"))",
+        any(&["modules", "worktrees"]),
+        any(GIT_SETTINGS)
+    );
+    // git 폴더 자신은 새로 만들거나 옮기지 못한다 — 옮기면 안의 설정이 다른 이름이 된다.
+    let _ = writeln!(
+        s,
+        "(deny file-write-create file-write-unlink file-link (regex #\"{git}$\"))"
+    );
+    // 하위 모듈과 워크트리의 폴더도 같다. git 이 일하며 만들고 지우는 폴더만 뺀다.
+    let work = "rebase-merge|rebase-apply|sequencer";
+    let store = "objects/[0-9a-f][0-9a-f]|(refs|logs)/.*";
+    // 하위 모듈은 이름이 경로라 어느 깊이에나 있을 수 있다. 그래서 만드는 것은 지우는 것보다 좁다.
+    let made = format!("(modules|worktrees)/.+/({store})|worktrees/[^/]+/({work})");
+    for (what, free) in [
+        ("file-write-create", made),
+        ("file-write-unlink", format!("{work}|{store}")),
+    ] {
         let _ = writeln!(
             s,
-            "(deny file-write-create file-write-unlink file-link (regex #\"^{ws}/(.*/)?{git}$\"))"
-        );
-        // 하위 모듈과 워크트리의 폴더도 같다. git 이 일하며 지우는 폴더만 뺀다.
-        let _ = writeln!(
-            s,
-            "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #\"^{ws}/(.*/)?{git}/{}(/|$)\") (require-not (regex #\"/(rebase-merge|rebase-apply|sequencer|objects/[0-9a-f][0-9a-f]|(refs|logs)/.*)$\"))))",
-            any(&["modules", "worktrees"])
-        );
-        // `.git` 이 파일인 저장소(워크트리)는 그 파일이 설정의 자리를 정한다.
-        let _ = writeln!(
-            s,
-            "(deny file-write* (require-all (vnode-type REGULAR-FILE) (regex #\"^{ws}/(.*/)?{git}$\")))"
+            "(deny {what} (require-all (vnode-type DIRECTORY) (regex #\"{inner}(/|$)\") (require-not (regex #\"/({free})$\"))))"
         );
     }
+    // 폴더를 대신하는 링크.
+    let _ = writeln!(
+        s,
+        "(deny file-write-create (require-all (vnode-type SYMLINK) (regex #\"{inner}(/|$)\")))"
+    );
+    // `.git` 이 파일인 저장소(워크트리)는 그 파일이 설정의 자리를 정한다.
+    let _ = writeln!(
+        s,
+        "(deny file-write* (require-all (vnode-type REGULAR-FILE) (regex #\"{git}$\")))"
+    );
+}
+
+/// 이름들 가운데 하나에 맞는 꼴.
+fn any(names: &[&str]) -> String {
+    let all: Vec<String> = names.iter().map(|n| same_names(n)).collect();
+    format!("({})", all.join("|"))
 }
 
 fn show(p: &Path) -> String {

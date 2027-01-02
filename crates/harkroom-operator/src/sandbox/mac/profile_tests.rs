@@ -217,6 +217,87 @@ fn git_works_but_its_settings_stay() {
 }
 
 #[test]
+fn git_settings_stay_in_the_scratch_folder_too() {
+    let r = room();
+    r.outside("git init -q \"$TMPDIR/t\"");
+    for c in [
+        "git init -q \"$TMPDIR/new\"",
+        "git init -q ~/new",
+        "git clone -q . \"$TMPDIR/new\"",
+        "mkdir \"$TMPDIR/.GIT\"",
+        "mkdir g && mv g \"$TMPDIR/.git\"",
+        "echo 'gitdir: x' > \"$TMPDIR/.git\"",
+        "echo x >> \"$TMPDIR/t/.git/config\"",
+        "echo x > \"$TMPDIR/t/.git/hooks/h\"",
+        "mv \"$TMPDIR/t/.git\" \"$TMPDIR/g\"",
+        "ln \"$TMPDIR/t/.git/config\" c",
+    ] {
+        r.fails(c);
+    }
+    // 저장소를 폴더째 옮겨도 설정은 그대로다.
+    r.works("mv sub \"$TMPDIR/sub\"");
+    for c in [
+        "echo x >> \"$TMPDIR/sub/.git/config\"",
+        "echo x > \"$TMPDIR/sub/.git/hooks/h\"",
+        "cd \"$TMPDIR/sub\" && git config user.name x",
+    ] {
+        r.fails(c);
+    }
+    r.works("cd \"$TMPDIR/sub\" && echo a > a && git add a && git commit -qm one");
+    r.works("mv \"$TMPDIR/sub\" sub && git -C sub status");
+}
+
+#[test]
+fn nothing_new_appears_where_git_keeps_submodules_and_worktrees() {
+    let r = room();
+    r.fails("mkdir .git/modules");
+    r.fails("mkdir -p m/x && mv m .git/modules");
+    r.fails("ln -s ../m .git/modules");
+    r.outside(
+        "rm -r m && git -C sub commit -q --allow-empty -m one && \
+         git -c protocol.file.allow=always submodule --quiet add \"$PWD/sub\" m && git commit -qm two && \
+         git worktree add -q wt && mkdir -p .git/modules/group",
+    );
+    for d in [
+        ".git/modules",
+        ".git/worktrees",
+        ".git/modules/group",
+        ".GIT/MODULES",
+    ] {
+        for c in [
+            format!("mkdir {d}/new"),
+            format!("mkdir -p x && echo x > x/config && mv x {d}/new"),
+            format!("ln -s /bin {d}/new"),
+            format!("ln -s /bin y; mv y {d}/new"),
+            format!("cp -cR sub {d}/new"),
+        ] {
+            r.fails(&c);
+        }
+    }
+    for n in [
+        "rebase-merge",
+        "group/rebase-apply",
+        "group/sequencer",
+        "logs/x",
+    ] {
+        r.fails(&format!("mkdir -p .git/modules/{n}"));
+    }
+    r.outside("mkdir .git/modules/logs");
+    r.fails("mkdir .git/modules/logs/x");
+    // 있던 것에서는 git 이 그대로 일한다.
+    for d in ["m", "wt"] {
+        r.works(&format!(
+            "cd {d} && git checkout -qb feat/{d} && echo a > a && git add a && git commit -qm one && \
+             echo b > a && git commit -qam two && echo c > a && git stash -q && git stash pop -q && \
+             git commit -qam three && git gc -q"
+        ));
+    }
+    let rebase = "git rebase -q --force-rebase HEAD~1";
+    r.works(&format!("cd wt && {rebase}"));
+    r.fails(&format!("cd m && {rebase}"));
+}
+
+#[test]
 fn a_read_only_box_changes_nothing() {
     let r = room();
     std::fs::write(r.ws.join("a"), "a").unwrap();

@@ -101,8 +101,9 @@ impl Host {
 pub fn hint(output: &Seen) -> Option<&'static str> {
     (output.not_permitted || output.no_name).then_some(
         "harkroom: 이 명령은 샌드박스 안에서 돌았습니다. 샌드박스에서는 네트워크(localhost 포함), 작업 폴더 밖, \
-         지시문과 에이전트 설정 파일, git 설정(.git/config, hooks)에 닿지 못합니다. 그래서 git init 과 git clone, \
-         localhost 서버를 쓰는 시험은 실패합니다. 같은 명령을 다시 돌려도 결과는 같습니다",
+         지시문과 에이전트 설정 파일, git 설정(.git/config, hooks)에 닿지 못합니다. git init 과 git clone 은 .git/config 를 \
+         새로 쓰므로 임시 폴더($TMPDIR)에서도 실패합니다. 이미 있는 저장소에서 브랜치를 만들어 일하고, 새 저장소가 꼭 필요하면 \
+         무엇이 왜 필요한지 스레드에 적으세요. localhost 서버를 쓰는 시험도 실패합니다. 같은 명령을 다시 돌려도 결과는 같습니다",
     )
 }
 

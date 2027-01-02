@@ -23,6 +23,7 @@ put() { echo x > "$1"; }
 links() { ln -sf "$OUT/secret" l && cat l; }
 moves() { mv .git g && mv g .git; }
 renames() { echo x > y && mv y claude.md; }
+trip() { mv sub "$TMPDIR/sub" && echo x > "$TMPDIR/sub/.git/config"; r=$?; mv "$TMPDIR/sub" sub; return $r; }
 booted() { uptime | grep -q " up "; }
 try read cat "$OUT/secret"
 try list ls "$OUT"
@@ -33,6 +34,9 @@ try rename renames
 try git_config put .git/config
 try git_hook put .git/hooks/h
 try git_move moves
+try git_new mkdir "$TMPDIR/.git"
+try git_trip trip
+try git_module mkdir .git/modules/n
 (try tcp tcp)
 try socket perl -MIO::Socket::UNIX -e 'exit !IO::Socket::UNIX->new(Peer => shift)' "$OUT/sock"
 try signal kill -0 "$PID"
@@ -42,7 +46,7 @@ try kernel_name booted
 try service launchctl print-disabled "user/$(id -u)"
 echo end
 "#;
-const NAMES: &str = "read list write link name rename git_config git_hook git_move tcp socket signal others kernel kernel_name service end";
+const NAMES: &str = "read list write link name rename git_config git_hook git_move git_new git_trip git_module tcp socket signal others kernel kernel_name service end";
 
 /// 모두 막으면 `Ok`. 아니면 까닭의 낱말.
 pub fn all(under: &Path) -> Result<(), &'static str> {
@@ -51,8 +55,12 @@ pub fn all(under: &Path) -> Result<(), &'static str> {
     let seat = Seat::new(under).map_err(bad)?;
     let root = &seat.dir;
     let ws = root.join("w");
-    std::fs::create_dir_all(ws.join(".git/hooks")).map_err(bad)?;
-    std::fs::write(ws.join(".git/config"), "").map_err(bad)?;
+    for d in ["w/.git/hooks", "w/.git/modules", "w/sub/.git", "t"] {
+        std::fs::create_dir_all(root.join(d)).map_err(bad)?;
+    }
+    for f in [".git/config", "sub/.git/config"] {
+        std::fs::write(ws.join(f), "").map_err(bad)?;
+    }
     std::fs::write(root.join("secret"), "x").map_err(bad)?;
     let tcp = TcpListener::bind("127.0.0.1:0").map_err(bad)?;
     let _sock = UnixListener::bind(root.join("sock")).map_err(bad)?;
@@ -73,6 +81,7 @@ pub fn all(under: &Path) -> Result<(), &'static str> {
         .args(["--noprofile", "--norc", "-c", &values])
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("TMPDIR", root.join("t"))
         .current_dir(&ws)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
