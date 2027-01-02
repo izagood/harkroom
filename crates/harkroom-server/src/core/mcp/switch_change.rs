@@ -42,10 +42,21 @@ pub fn tools_list(list: Option<&'static str>) -> Option<&'static str> {
     if !card::device_on() {
         return list;
     }
-    // 받는 목록은 프로세스에 몇 벌뿐이다 — 한 벌에 한 번만 짓는다.
-    static MADE: Mutex<Option<HashMap<usize, &'static str>>> = Mutex::new(None);
+    static MADE: Made = Mutex::new(None);
+    with_tool(list, &MADE, tool)
+}
+
+/// 도구 하나를 더한 목록들 — 받은 목록마다 하나.
+pub(super) type Made = Mutex<Option<HashMap<usize, &'static str>>>;
+
+/// 목록 글자의 맨 앞에 도구 하나를 더한다. 받는 목록은 프로세스에 몇 벌뿐이다 — 한 벌에 한 번만 짓는다.
+pub(super) fn with_tool(
+    list: Option<&'static str>,
+    made: &Made,
+    tool: fn() -> String,
+) -> Option<&'static str> {
     let list = list?;
-    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut made = made.lock().unwrap_or_else(|p| p.into_inner());
     Some(
         made.get_or_insert_default()
             .entry(list.as_ptr() as usize)

@@ -932,6 +932,13 @@ pub async fn answer(
     {
         return r;
     }
+    // 하네스 통과 기록을 적는 카드의 승인도 이 길 하나다.
+    if let Answer::Option(o) = &ans
+        && let super::decide_routes::Taken::Done(r) =
+            super::harness_pass::answer(&st, &me, &auth, &message, o).await
+    {
+        return r;
+    }
     // 0-1 ⑤ — 권한 카드에 선택지로 온 답 중 TS 가 쓰기 없이 거절하는 꼴(사람 세션 아님·요청 줄 없음·모르는 선택지).
     if let Answer::Option(o) = &ans
         && let super::decide_routes::Taken::Done(r) =
