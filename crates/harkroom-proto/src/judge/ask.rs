@@ -1,11 +1,15 @@
 //! 판정기에 묻는 것. 하네스별 구현체가 채운다 — 그래서 「누가 시켰나」는 여기 없다([`super::RootFacts`]).
 
+use super::id::{ConnectionId, SecretId};
 use super::state;
 use serde::{Deserialize, Serialize};
 
 /// 물음 하나.
 ///
 /// 시킨 사람이나 바깥 글 표시를 끼워 보내면 읽기부터 거절된다.
+///
+/// 경로(`place`·`turn_dir`·[`Act`] 의 `paths`·`root`)는 모두 링크를 푼 절대 경로다. 파일이 있는 기기에서 물음을 만들 때
+/// [`Ask::on_disk`] 를 지나게 한다 — JSON 을 읽거나 판정할 때는 디스크를 보지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Ask {
@@ -24,12 +28,15 @@ pub struct Ask {
 pub enum Act {
     Shell(ShellAct),
     Read {
+        /// 링크를 푼 절대 경로.
         paths: Vec<String>,
     },
     Write {
+        /// 링크를 푼 절대 경로. 아직 없는 파일이면 있는 폴더까지 푼 것.
         paths: Vec<String>,
     },
     Search {
+        /// 링크를 푼 절대 경로.
         root: String,
     },
     Mcp {
@@ -78,13 +85,17 @@ pub enum WrapperAct {
         repo: String,
         branch: String,
     },
+    /// 연결의 이름은 바뀔 수 있어 id 와 판으로 가리킨다.
     Api {
-        connector: String,
+        connection: ConnectionId,
+        version: u32,
         method: String,
         path: String,
     },
+    /// 비밀 하나의 한 판. 이름이 아니라 id 로 가리킨다.
     Secret {
-        name: String,
+        id: SecretId,
+        version: u32,
     },
 }
 

@@ -28,9 +28,15 @@ use crate::workspace_cleanup::scan::{BOX_FAILED, DELETE_REF, REMOVE_WORKTREE, SA
 
 /// 호출 하나의 시한.
 pub const LIMIT: Duration = Duration::from_secs(60);
+/// 새 폴더를 만드는 호출([`build`]) 하나의 시한.
+const BUILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// `.git` 파일과 `gitdir` 파일의 크기 상한.
 const MAX_LINK: u64 = 8192;
+/// 로그에 남기는 git 오류 글의 상한.
+pub(super) const MAX_LOG: usize = 4096;
+
+const PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
 
 /// 상자 안 git 의 환경.
 const ENV: &[(&str, &str)] = &[
@@ -39,7 +45,7 @@ const ENV: &[(&str, &str)] = &[
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_NO_LAZY_FETCH", "1"),
-    ("GIT_ALLOW_PROTOCOL", "none"),
+    (PROTOCOL, "none"),
     ("GIT_NO_REPLACE_OBJECTS", "1"),
 ];
 
@@ -284,6 +290,7 @@ pub fn find(dir: &Path) -> Result<Repo, GitError> {
 pub struct Said {
     pub code: i32,
     pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 /// `dir` 에서 git 을 읽기로 돌린다. 저장소가 아니면 git 처럼 128 로 답한다.
@@ -295,6 +302,7 @@ pub fn read(dir: &Path, args: &[String], stdin: &[u8], limit: Duration) -> Resul
         Err(GitError::NoRepo) => Ok(Said {
             code: 128,
             stdout: Vec::new(),
+            stderr: Vec::new(),
         }),
         Err(e) => Err(e),
     }
@@ -349,8 +357,12 @@ pub(super) fn run_in(
 
 /// `workspace` 에서 도는, 하크룸이 스스로 띄우는 상자.
 fn plan_for(workspace: &Path) -> Result<Plan, GitError> {
+    plan_with(workspace, ENV)
+}
+
+fn plan_with(workspace: &Path, env: &[(&str, &str)]) -> Result<Plan, GitError> {
     let (home, _) = harkroom_os::boxes::find_home().ok_or(GitError::Refused)?;
-    let plan = Plan::reading(workspace, &home, ENV).map_err(BoxError::from)?;
+    let plan = Plan::reading(workspace, &home, env).map_err(BoxError::from)?;
     if !limits_set(&plan) {
         return Err(BoxError::NoLimits.into());
     }
@@ -375,7 +387,7 @@ fn finish(mut r: run::Running, end: Instant) -> Result<Said, GitError> {
         t.and_then(|t| t.join().ok())
             .unwrap_or_else(|| Err(io::ErrorKind::BrokenPipe.into()))
     };
-    let (out, _) = (take(out), take(err));
+    let (out, err) = (take(out), take(err));
     if late {
         return Err(GitError::TimedOut);
     }
@@ -383,7 +395,11 @@ fn finish(mut r: run::Running, end: Instant) -> Result<Said, GitError> {
     if stdout.len() as u64 > MAX_OUTPUT {
         return Err(GitError::TooMuch);
     }
-    Ok(Said { code, stdout })
+    Ok(Said {
+        code,
+        stdout,
+        stderr: err.unwrap_or_default(),
+    })
 }
 
 /// 상한보다 하나 더 읽으면 관을 놓는다 — 쓰던 쪽은 거기서 끝난다.
@@ -395,23 +411,102 @@ fn drain(from: impl Read + Send + 'static) -> std::thread::JoinHandle<io::Result
     })
 }
 
+/// 하크룸이 새로 만드는 폴더 `dir` 에서 git 을 돌린다. 쓸 수 있는 곳은 `dir` 뿐이다. `from` 이 있으면 그 저장소의 `.git` 만 읽기로
+/// 함께 묶고, 그때만 이 기기의 폴더에서 가져올 수 있다.
+pub fn build(
+    dir: &Path,
+    from: Option<&Path>,
+    args: &[String],
+    limit: Duration,
+) -> Result<Said, GitError> {
+    let end = Instant::now() + limit;
+    let mut binds = vec![Pin {
+        source: open_dir(dir)?,
+        dest: dir.to_path_buf(),
+        read_only: false,
+    }];
+    let mut env = ENV.to_vec();
+    if let Some(from) = from {
+        let r = find(from)?;
+        if r.store.starts_with(dir) || dir.starts_with(&r.store) {
+            return Err(GitError::Refused);
+        }
+        let source = match r.main {
+            Some(fd) => fd,
+            None => open_at(Some(&r.root_fd), OsStr::new(".git"), DIR)?,
+        };
+        binds.push(Pin {
+            source,
+            dest: r.store,
+            read_only: true,
+        });
+        env.retain(|(k, _)| *k != PROTOCOL);
+        env.push((PROTOCOL, "file"));
+    }
+    let git = find_tool("git").ok_or(GitError::NoGit)?;
+    let mut argv = vec![git.to_str().ok_or(GitError::NoGit)?];
+    argv.extend(SAFE_GIT_ARGS);
+    argv.extend(args.iter().map(String::as_str));
+    let plan = plan_with(dir, &env)?;
+    let r = run::start_fixed(&plan, dir, What::Fixed(&argv), binds, &[])?;
+    finish(r, end)
+}
+
 /// `box-git <시한 ms> <폴더> <git 인자…>`. 표준 입력은 끝까지 읽어 git 에 준다. 읽지 못했으면 [`BOX_FAILED`] 로 끝난다.
 pub fn main(args: Vec<OsString>) -> i32 {
-    let run = || -> Result<Said, GitError> {
-        let text = |a: &OsString| a.to_str().map(String::from).ok_or(GitError::Refused);
+    answer(|| {
         let [limit, dir, rest @ ..] = args.as_slice() else {
             return Err(GitError::Refused);
         };
-        let limit: u64 = text(limit)?.parse().map_err(|_| GitError::Refused)?;
-        let rest = rest.iter().map(text).collect::<Result<Vec<_>, _>>()?;
+        let rest = texts(rest)?;
         let mut stdin = Vec::new();
         io::stdin().take(MAX_OUTPUT + 1).read_to_end(&mut stdin)?;
         if stdin.len() as u64 > MAX_OUTPUT {
             return Err(GitError::TooMuch);
         }
-        let limit = Duration::from_millis(limit).min(LIMIT);
-        read(Path::new(dir), &rest, &stdin, limit)
-    };
+        read(Path::new(dir), &rest, &stdin, limit_of(limit, LIMIT)?)
+    })
+}
+
+/// `box-git-build <시한 ms> <새 폴더> <원본 폴더, 없으면 빈 글자> <git 인자…>`. git 의 오류 글도 전한다. 돌리지 못했으면 [`BOX_FAILED`] 로 끝난다.
+pub fn build_main(args: Vec<OsString>) -> i32 {
+    answer(|| {
+        let [limit, dir, from, rest @ ..] = args.as_slice() else {
+            return Err(GitError::Refused);
+        };
+        let from = (!from.is_empty()).then(|| Path::new(from));
+        let limit = limit_of(limit, BUILD_LIMIT)?;
+        let said = build(Path::new(dir), from, &texts(rest)?, limit)?;
+        io::stderr().write_all(log_lines(&said.stderr).as_bytes())?;
+        Ok(said)
+    })
+}
+
+/// 로그에 남길 git 의 오류 글. 끝의 [`MAX_LOG`] 바이트만 두고, 줄마다 `git: ` 을 붙인다.
+pub(super) fn log_lines(said: &[u8]) -> String {
+    let tail = &said[said.len().saturating_sub(MAX_LOG)..];
+    String::from_utf8_lossy(tail)
+        .split(['\n', '\r'])
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| format!("git: {}\n", l.replace(char::is_control, "?")))
+        .collect()
+}
+
+fn texts(args: &[OsString]) -> Result<Vec<String>, GitError> {
+    args.iter()
+        .map(|a| a.to_str().map(String::from).ok_or(GitError::Refused))
+        .collect()
+}
+
+fn limit_of(text: &OsString, most: Duration) -> Result<Duration, GitError> {
+    let ms: u64 = text
+        .to_str()
+        .and_then(|t| t.parse().ok())
+        .ok_or(GitError::Refused)?;
+    Ok(Duration::from_millis(ms).min(most))
+}
+
+fn answer(run: impl FnOnce() -> Result<Said, GitError>) -> i32 {
     let said = run().and_then(|s| {
         io::stdout().write_all(&s.stdout)?;
         io::stdout().flush()?;
@@ -420,5 +515,48 @@ pub fn main(args: Vec<OsString>) -> i32 {
     said.unwrap_or_else(|e| {
         eprintln!("{}", e.code());
         BOX_FAILED
+    })
+}
+
+/// `box-git-here <git 인자…>`. 지금 폴더의 저장소를 읽는다 — 샌드박스 턴의 하네스가 PATH 에서 만나는 `git` 이 이것을 부른다.
+///
+/// 인자는 묶을 저장소를 바꾸지 않는다. 표준 입력은 git 이 읽겠다고 한 때만 기다린다 — 하네스가 열어 둔 채 둘 수 있다.
+pub fn here_main(args: Vec<OsString>) -> i32 {
+    let run = || -> Result<Said, GitError> {
+        let args = args
+            .iter()
+            .map(|a| a.to_str().map(String::from).ok_or(GitError::Refused))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut stdin = Vec::new();
+        if reads_stdin(&args) {
+            io::stdin().take(MAX_OUTPUT + 1).read_to_end(&mut stdin)?;
+            if stdin.len() as u64 > MAX_OUTPUT {
+                return Err(GitError::TooMuch);
+            }
+        }
+        let dir = std::env::current_dir()?;
+        read_repo(find(&dir)?, &args, &stdin, LIMIT)
+    };
+    let said = run().and_then(|s| {
+        io::stdout().write_all(&s.stdout)?;
+        io::stdout().flush()?;
+        Ok(s.code)
+    });
+    match said {
+        Ok(code) => code,
+        Err(GitError::NoRepo) => {
+            eprintln!("fatal: not a git repository (or any of the parent directories): .git");
+            128
+        }
+        Err(e) => {
+            eprintln!("harkroom: git 을 돌리지 않았습니다 ({})", e.code());
+            BOX_FAILED
+        }
+    }
+}
+
+fn reads_stdin(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a.starts_with("--stdin") || a.starts_with("--batch") || a == "--pathspec-from-file=-"
     })
 }
